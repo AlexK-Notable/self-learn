@@ -80,6 +80,13 @@ def test_file_cache_tracks_change_removal_and_creation(tmp_path):
         time.sleep(0.05)  # Separate the two NTFS change timestamps on the VM.
     path.write_text("X" * len(BRIEF))  # same size and mtime; ctime changes
     os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    # The kernel stamps ctime from a coarse clock (one tick is several ms
+    # on Linux), so a rewrite inside the same tick keeps the old ctime and
+    # the cache rightly sees no change. Re-stamp until ctime has moved.
+    deadline = time.monotonic() + 2
+    while p._path_stat(path).st_ctime_ns == old.st_ctime_ns and time.monotonic() < deadline:
+        time.sleep(0.005)
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
     changed = p._path_stat(path)
     assert (changed.st_size, changed.st_mtime_ns) == (old.st_size, old.st_mtime_ns)
     assert changed.st_ctime_ns != old.st_ctime_ns
