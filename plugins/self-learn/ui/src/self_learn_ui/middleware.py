@@ -126,7 +126,7 @@ def write_token_file(token: str) -> Path:
     if os.name == "nt":
         # A folder that is a link, belongs to someone else or is readable by
         # others is refused here, before the token is written.
-        path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.ensure_private_parent(path.parent)
         fsops.private_write(path, token)
         return path
     path.parent.mkdir(parents=True, exist_ok=True)

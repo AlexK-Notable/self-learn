@@ -132,7 +132,7 @@ def _build_server_app(env: EnvConfig) -> tuple["FastAPI", str]:
                 "wired — nothing to stop (embedding without _serve?)"
             )
             return
-        import signal; os.kill(os.getpid(), signal.SIGTERM)
+        server.should_exit = True
 
     app = create_app(
         env=env,

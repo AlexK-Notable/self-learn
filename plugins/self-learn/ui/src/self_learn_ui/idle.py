@@ -134,6 +134,7 @@ def default_exit() -> None:
     ``should_exit`` on the uvicorn servers :func:`register_server` recorded
     instead (the same flag the production callback sets: a clean exit 0)."""
     if os.name == "nt":
+        _windows_exit()
         return
     os.kill(os.getpid(), signal.SIGTERM)
 

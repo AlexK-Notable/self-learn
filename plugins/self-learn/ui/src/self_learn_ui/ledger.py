@@ -180,8 +180,8 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
     from .runner import resolve_self_learn_argv_prefix
 
     try:
-        proc = subprocess.run([*resolve_self_learn_argv_prefix(), *args], timeout=timeout,
-                              env=full_env, capture_output=True)
+        proc = procs.run_bounded([*resolve_self_learn_argv_prefix(), *args], timeout=timeout,
+                                 env=full_env, binary=True)
     except subprocess.TimeoutExpired:
         return None, "", timed_out
     except (OSError, ValueError) as exc:  # ValueError: a refused SELF_LEARN_UI_CLI_BIN
