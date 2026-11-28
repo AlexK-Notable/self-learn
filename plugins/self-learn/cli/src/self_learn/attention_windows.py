@@ -332,12 +332,12 @@ def _inspect(record: dict, unit: str, access: int) -> tuple[str, Any]:
         return "closed", None
     job = _open_job(name, access)
     if job is None:
-        return "open", None  # BREAK B
+        return "closed", None
     try:
         if _active(job) == 0:
             job.Close()
             return "closed", None
-        if True or any(_member_in(job, pid, identity) for pid, identity in members):  # BREAK C
+        if any(_member_in(job, pid, identity) for pid, identity in members):
             return "open", job
     except BaseException:
         job.Close()
@@ -493,7 +493,7 @@ def _wt_safe(args: Sequence[str]) -> bool:
 
 def wt_argv(wt: str, program: Sequence[str]) -> list[str]:
     """``wt.exe -w new new-tab -- <program>``, each ``;`` escaped."""
-    return [wt, "-w", "new", "new-tab", "--", *program]  # BREAK H
+    return [wt, "-w", "new", "new-tab", "--", *(arg.replace(";", "\\;") for arg in program)]
 
 
 def _start(argv: Sequence[str], *, flags: int, cwd: str | None) -> subprocess.Popen:
