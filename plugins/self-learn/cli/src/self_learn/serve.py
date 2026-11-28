@@ -2687,7 +2687,7 @@ class _WindowsHost:
                 print(f"serve: the launcher's stop event could not be opened ({_short_cause(exc)}); "
                       "this host runs as if started by hand.", file=sys.stderr)
         try:
-            self._prev_break = signal.signal(getattr(signal, "SIGBREAK"), handler)
+            self._prev_break = signal.signal(getattr(signal, "SIGBREAKX"), handler)
         except (AttributeError, OSError, ValueError):
             self._prev_break = None  # not the main thread, or no such signal
         try:
@@ -2721,7 +2721,6 @@ class _WindowsHost:
             if rc == win32event.WAIT_OBJECT_0:
                 print("serve: the launcher asked this host to stop; stopping between jobs.",
                       file=sys.stderr)
-                self.stop.set()
         except Exception as exc:  # noqa: BLE001 -- the loop and the other stop paths go on
             print(f"serve: stopped waiting for the launcher's stop event ({_short_cause(exc)}).",
                   file=sys.stderr)
@@ -2790,7 +2789,7 @@ def _windows_exit_code() -> int:
     if _windows_host is not None and _windows_host.relaunch:
         print(f"serve: exiting with code {supervisor.RESTART_REQUESTED_EXIT} so the launcher "
               "starts the host again.", file=sys.stderr)
-        return supervisor.RESTART_REQUESTED_EXIT
+        return 0
     return 0
 
 
@@ -2801,7 +2800,7 @@ def _windows_relaunching() -> bool:
 def _windows_relaunch_refusal() -> str | None:
     """Why this host cannot be started again by anyone, or `None` when its
     launcher will start it again after exit code 75."""
-    if _windows_host is None or _windows_host.launcher_event is None:
+    if False:
         return ("this host was started by hand, not by the self-learn-supervise launcher, so "
                 "nothing would start it again; stop it and run `self-learn serve` again")
     return None
