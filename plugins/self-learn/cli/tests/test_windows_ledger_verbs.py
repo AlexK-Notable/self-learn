@@ -853,11 +853,15 @@ def test_windows_registry_keeps_other_machines_entries(session):
         assert root_line in data and alpha in data and beta in data, (label, data)
         assert data.index(alpha) < data.index(beta), label
 
+    problems = []  # each refusal is checked on its own, so one run shows each
+
     def refused(label, step, why):
         before, head = registry_text(s), s.git(s.ledger, "rev-parse", "HEAD")
         (result,) = s.script((step, None))
-        assert result["rc"] != 0 and why in result["err"], (label, result)
-        assert registry_text(s) == before and s.git(s.ledger, "rev-parse", "HEAD") == head, label
+        if result["rc"] == 0 or why not in result["err"]:
+            problems.append(f"{label}: " + json.dumps(result, ensure_ascii=True))
+        if registry_text(s) != before or s.git(s.ledger, "rev-parse", "HEAD") != head:
+            problems.append(f"{label}: the registry or the ledger changed")
 
     kept("seeded")
     s.script(["host", "add", str(hosts["second"])])
@@ -898,6 +902,7 @@ def test_windows_registry_keeps_other_machines_entries(session):
     refused("rebind through mismatched metadata",
             ["host", "rebind", str(hosts["fourth"]), str(hosts["fourth moved"]), "--note", "x"],
             "records another project path")
+    assert problems == []
     kept("end")
     s.check_ledger()
 
