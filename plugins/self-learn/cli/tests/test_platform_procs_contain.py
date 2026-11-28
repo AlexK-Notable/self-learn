@@ -184,6 +184,59 @@ def _assign(job, pid):
         win32api.CloseHandle(opened)
 
 
+def _facts(pid):
+    """What a limited handle says about *pid*, for failure reports."""
+    import pywintypes
+    import win32api
+    import win32con
+    from self_learn.primitives import _procs_windows as backend
+
+    try:
+        handle = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    except pywintypes.error as exc:
+        return {"pid": pid, "open": exc.winerror}
+    try:
+        facts = {"pid": pid}
+        for key, read in (("image", backend._image_of), ("created", backend._created_of),
+                          ("parent", backend._parent_of)):
+            try:
+                facts[key] = read(handle)
+            except OSError as exc:
+                facts[key] = f"winerror {getattr(exc, 'winerror', None)}"
+        return facts
+    finally:
+        win32api.CloseHandle(handle)
+
+
+def _strays(handle, ours):
+    """The left_out entries a test cannot put down to the system's own processes.
+
+    A snapshot row names one of *ours* as the parent of an older process
+    whenever that process's long-dead parent's number has passed to it
+    (measured on the runner: csrss.exe, wininit.exe and winlogon.exe, whose
+    parents exit at boot, in 4 of 1500 containments). The sweep leaves such a
+    process out as not younger than its parent, by design. Each one is checked
+    again here on its own handle: outside *ours*, naming a member of *ours*,
+    and created no later than it. Everything reported is printed, so a
+    failure explains itself."""
+    ours = [int(pid) for pid in ours]
+    if handle.left_out or handle.uncovered:
+        print("CONTAINMENT REPORT", json.dumps({
+            "ours": [_facts(pid) for pid in ours], "left_out": handle.left_out,
+            "uncovered": handle.uncovered, "reported": [_facts(pid) for pid, _ in
+                                                        (*handle.left_out, *handle.uncovered)]}, default=str))
+    strays = []
+    for pid, reason in handle.left_out:
+        facts = _facts(pid)
+        if pid in ours or reason != "not-younger-than-parent":
+            strays.append((pid, reason))
+        elif "created" in facts and not (
+                facts["parent"] in ours and isinstance(facts["created"], int)
+                and facts["created"] <= procs.process_identity(facts["parent"]).created):
+            strays.append((pid, reason))
+    return strays
+
+
 def _set_last_error_and_fail(code):
     import ctypes
 
@@ -226,7 +279,8 @@ def test_windows_contain_then_terminate_kills_child_and_grandchild(tmp_path):
         handle = procs.contain_child(child)
         assert handle is not None and handle.pid == child
         assert handle.identity == procs.process_identity(child)
-        assert handle.adopted == (grandchild,) and handle.left_out == () and handle.uncovered == ()
+        assert handle.adopted == (grandchild,) and _strays(handle, [child, grandchild]) == []
+        assert handle.uncovered == ()
         assert handle.complete
         assert _in_job(child, handle._job) and _in_job(grandchild, handle._job)
         assert backend._active_processes(handle._job) == 2
@@ -280,7 +334,7 @@ def test_windows_early_grandchild_race_is_closed_by_adoption(tmp_path):
     try:
         handle = procs.contain_child(pids[0])
         assert sorted(handle.adopted) == sorted(pids[1:])
-        assert handle.complete and not handle.uncovered and not handle.left_out
+        assert handle.complete and _strays(handle, pids) == [] and not handle.uncovered
         assert all(_in_job(pid, handle._job) for pid in pids)
         assert len(handle._processes) == 4
         procs.terminate_contained(handle)
@@ -503,7 +557,7 @@ def test_windows_child_spawned_during_assignment_is_adopted(tmp_path, monkeypatc
         handle = procs.contain_child(child)
         late = int(late_file.read_text())
         watch = _Watch([child, grandchild, late])
-        assert not handle.left_out
+        assert _strays(handle, [child, grandchild, late]) == []
         assert sorted(handle.adopted) == sorted([grandchild, late])
         procs.terminate_contained(handle)
         assert watch.alive() == [False, False, False]

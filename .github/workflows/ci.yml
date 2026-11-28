@@ -504,6 +504,23 @@ jobs:
             throw "Windows containment test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
           }
 
+      - name: Windows containment refusal contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "containment-refusals.xml"
+          uv run --no-sync python -m pytest tests/test_windows_contain_refusals.py -p no:cacheprovider -q -rs --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $expected = @(
+            'test_windows_a_refused_candidate_is_uncovered_only_if_it_may_be_ours[protected-and-older]'
+            'test_windows_a_refused_candidate_is_uncovered_only_if_it_may_be_ours[ours-and-refused]'
+          )
+          if ($skips.Count -or (Compare-Object $expected $ran)) {
+            throw "Windows containment refusal test selection changed: ran $($ran -join ', '), skipped $($skips.Count)"
+          }
+
       - name: Windows detached and owned child contracts
         working-directory: plugins/self-learn/cli
         run: |
