@@ -463,8 +463,14 @@ def broken_tail(premise: Mapping, rows: Iterable[Mapping]) -> list[dict] | None:
     tail = _question_tail(premise, rows)
     if len(tail) < BROKEN_PROBE_SWEEPS:
         return None
-    if os.name == "nt" and any(r.get("cause") == premises.CAUSE_PLATFORM for r in tail):
-        # A kind this operating system cannot run is not a broken probe.
+    if premises.platform_label(premise.get("probe")) is not None and any(
+        r.get("cause") == premises.CAUSE_PLATFORM for r in tail
+    ):
+        # A kind this operating system cannot run, or a path that names a
+        # file on another one, is not a broken probe (S-178; extension 1).
+        # Only such a probe: a ``platform`` row cached for one of this
+        # system's own probes (a copied cache, a corrupted line) is judged
+        # like any other row.
         return None
     ref = _epoch(tail[-1].get("observed_at") or tail[-1].get("sweep"))
     if all(r.get("state") == premises.OBS_UNAVAILABLE and not _waiting(r, ref) for r in tail):
@@ -1764,20 +1770,21 @@ def _ago(epoch: float | None, now: float) -> str:
 
 
 def _platform_rows(placed: Iterable[tuple[Any, Record]]) -> list[DoctorRow]:
-    """Windows: one INFO row counting the written probes of a kind this
-    operating system cannot run (``premises.WINDOWS_UNAVAILABLE``), which
-    are never counted as broken."""
-    kinds = sorted(
-        str(premise["probe"]["kind"])
+    """One INFO row counting the written probes this operating system
+    cannot run (``premises.platform_label``): on Windows a kind of
+    ``premises.WINDOWS_UNAVAILABLE`` or a path from Linux, elsewhere a path
+    from Windows. They are never counted as broken. No such probe, no row."""
+    labels = sorted(
+        label
         for _bucket, record in placed
         for premise in _premise_by_id(record).values()
-        if isinstance(premise.get("probe"), Mapping)
-        and premise["probe"].get("kind") in premises.WINDOWS_UNAVAILABLE
+        if (label := premises.platform_label(premise.get("probe"))) is not None
     )
-    if not kinds:
+    if not labels:
         return []
+    system = "Windows" if os.name == "nt" else "Linux"
     return [DoctorRow("INFO", "platform-unavailable",
-                      f"{len(kinds)} probe(s) cannot run on Windows ({', '.join(sorted(set(kinds)))}); "
+                      f"{len(labels)} probe(s) cannot run on {system} ({', '.join(sorted(set(labels)))}); "
                       "they are never counted as broken")]
 
 
@@ -1828,8 +1835,7 @@ def doctor_rows(
                       f"they count as broken after {MOUNT_WAIT_DAYS} days")
         )
 
-    if os.name == "nt":
-        rows.extend(_platform_rows(placed))
+    rows.extend(_platform_rows(placed))
 
     failing: list[str] = []
     unavailable = 0

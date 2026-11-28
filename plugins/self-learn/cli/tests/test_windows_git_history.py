@@ -6,6 +6,7 @@ from datetime import date, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
 import socket
 import sqlite3
 import subprocess
@@ -352,6 +353,50 @@ def test_windows_ask_history(repo, monkeypatch):
     assert "révision 東京" in result and "decoy commit" not in result
 
 
+def _explain_slow_push(repo, trace, start, port):
+    """Print where a push that overran its bound spent its time, so a rare
+    overrun explains itself: the trace2 events with their times, then a
+    fresh refused connect to the same port and a fresh ``ssh -vvv`` with the
+    arrival time of each line. Measured on the runner, the push
+    normally takes 2.1 to 3.1 s (150 runs), 2.0 s of it Windows retrying the
+    refused loopback connect; this test's own overrun of 8 s was seen once and
+    not reproduced."""
+    import threading
+
+    print(f"PUSH OVERRAN after {time.monotonic() - start:.3f} s")
+    try:
+        events = [json.loads(line) for line in trace.read_bytes().splitlines()]
+        print("TRACE2", json.dumps([[e["event"], e.get("time"), e.get("child_id"),
+                                      (e.get("argv") or [None])[0], e.get("code")] for e in events
+                                     if e["event"] in ("start", "child_start", "child_exit", "exit", "atexit")]))
+    except Exception as exc:  # noqa: BLE001 - a report, never a second failure
+        print("TRACE2 unreadable", repr(exc))
+    began = time.monotonic()
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=30).close()
+        print("CONNECT accepted?!")
+    except OSError as exc:
+        print(f"CONNECT {exc!r} after {time.monotonic() - began:.3f} s")
+    ssh = Path(git(repo, "--exec-path").decode().strip()).parents[2] / "usr" / "bin" / "ssh.exe"
+    began = time.monotonic()
+    child = subprocess.Popen([str(ssh), "-vvv", "-o", "BatchMode=yes", "-p", str(port), "127.0.0.1"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(
+        (round(time.monotonic() - began, 3), line.decode(errors="replace").rstrip()) for line in child.stderr),
+        daemon=True)
+    reader.start()
+    try:
+        code = child.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        code = "killed after 30 s"
+    reader.join(5)
+    print(f"SSH -vvv exit {code} after {time.monotonic() - began:.3f} s")
+    for when, line in lines:
+        print(f"  {when:7.3f} {line}")
+
+
 @windows
 @pytest.mark.parametrize("source", ["default", "env", "config"])
 def test_windows_ssh_override(repo, tmp_path, monkeypatch, source):
@@ -371,7 +416,12 @@ def test_windows_ssh_override(repo, tmp_path, monkeypatch, source):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         remote = f"ssh://127.0.0.1:{reserved.getsockname()[1]}/unreachable"
-        result = gitops._git(repo, "push", remote, "HEAD", timeout=8)
+        start = time.monotonic()
+        try:
+            result = gitops._git(repo, "push", remote, "HEAD", timeout=8)
+        except gitops.GitOpsError:
+            _explain_slow_push(repo, trace, start, reserved.getsockname()[1])
+            raise
     assert result.returncode != 0
     events = [json.loads(line) for line in trace.read_bytes().splitlines()]
     assert any(e["event"] == "child_start" and e["argv"][0] == ssh for e in events)

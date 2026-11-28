@@ -16,6 +16,7 @@ the question, so it never counts (:func:`statements.typed_turn`).
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -38,9 +39,31 @@ PLAIN_YES_RE = re.compile(r"\s*y(es)?\s*[.!]?\s*", re.IGNORECASE)
 def names_path(text: str, path: str) -> bool:
     """True when *text* holds *path* as a whole path: not the front of a longer
     one (`/srv/app` inside `/srv/app-old` or `/srv/app/sub`), not the tail of
-    one (`/home/user/srv/app`). A closing `?`, `,`, `.` or quote is fine."""
+    one (`/home/user/srv/app`). A closing `?`, `,`, `.` or quote is fine.
+
+    Windows (:func:`_names_windows_path`): either separator is a boundary
+    and spells a separator, and the match ignores case."""
+    if os.name == "nt":
+        return _names_windows_path(text, path)
     return (
         re.search(rf"(?<![\w/.~-]){re.escape(path)}(?![\w/-])(?!\.\w)", text) is not None
+    )
+
+
+def _names_windows_path(text: str, path: str) -> bool:
+    """:func:`names_path` on Windows. The question shows a path the way a
+    person types it there: `C:\\Work\\Repo`, `c:/work/repo` and `C:\\WORK/repo`
+    name one folder, so each separator in *path* matches either separator
+    in *text* and letters match in any case. A backslash or a colon is a
+    path character on both sides, so `C:\\Users\\me` is not named by a text
+    about `C:\\Users\\me\\sandbox` (a parent prefix never matches) nor by one
+    about `D:\\x\\C:\\Users\\me`. Case folding is Python's (``re.IGNORECASE``),
+    which differs from NTFS's own upper-case table on a few non-ASCII
+    letters; such a pair is simply not matched, the safe side."""
+    body = r"[\\/]".join(re.escape(part) for part in re.split(r"[\\/]", path))
+    return (
+        re.search(rf"(?<![\w/\\.~:-]){body}(?![\w/\\-])(?!\.\w)", text, re.IGNORECASE)
+        is not None
     )
 
 
