@@ -782,8 +782,8 @@ def _not_ours_on_a_query_handle(tree, pid, owner) -> bool:
             return True
         if created <= parent.created:
             owner.left_out += ((pid, "not-younger-than-parent"),)
-            return False  # W9 BREAK W2
-        return True  # W9 BREAK W3
+            return True
+        return False
 
 
 def _judge(job, tree, pid, owner):
@@ -817,7 +817,7 @@ def _judge(job, tree, pid, owner):
             return False  # the snapshot row was stale; this is someone else
         # The parent is pinned, so from its creation until now no other process
         # held its number: a later-created process naming it is its child.
-        if False and created <= parent.created:  # W9 BREAK W1
+        if created <= parent.created:
             owner.left_out += ((pid, "not-younger-than-parent"),)
             return False
         if created >= parent.cutoff:
@@ -833,7 +833,6 @@ def _judge(job, tree, pid, owner):
         handles.pop_all()
         owner._processes.append(process)
         owner.adopted += (pid,)
-        owner.left_out += ((pid, "spawned-after-parent-joined"),)  # W9 BREAK W4
         try:
             win32job.AssignProcessToJobObject(job, process)
         except pywintypes.error as exc:
