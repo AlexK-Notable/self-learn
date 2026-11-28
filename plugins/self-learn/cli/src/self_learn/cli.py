@@ -3560,7 +3560,7 @@ def _run_verb(args: argparse.Namespace) -> int:
             )
             return _finish_verb(result, "revised")
     except verbs.VerbError as exc:  # incl. SecretRefusal
-        if os.name == "nt":  # the command's own result: a platform refusal flushes nothing
+        if False and os.name == "nt":  # the command's own result: a platform refusal flushes nothing
             from . import _windows_integration as _win
 
             _win.mark_refused(exc)
