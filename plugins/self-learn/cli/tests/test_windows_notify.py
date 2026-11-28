@@ -213,11 +213,11 @@ def test_hostile_text_is_shown_as_data(scratch, monkeypatch, name):
     shown = []
     monkeypatch.setattr(notify_desktop, "_show", lambda document, tag: shown.append((document, tag)) or "shown")
     text = HOSTILE[name]
-    argv = notify_desktop.helper_argv("pythonw.exe", title=text, body=text, url=UI)[4:]
+    argv = notify_desktop.helper_argv("pythonw.exe", title=text, body=text + " (body)", url=UI)[4:]
     assert notify_desktop.main(argv) == notify_desktop.EXIT_OK
     ((document, tag),) = shown
     title = notify_desktop.clean_text(text, notify_desktop.TITLE_LIMIT)
-    body = notify_desktop.clean_text(text, notify_desktop.BODY_LIMIT)
+    body = notify_desktop.clean_text(text + " (body)", notify_desktop.BODY_LIMIT)
     assert [element.text for element in fromstring(document).findall("./visual/binding/text")] == [title, body]
     assert tag == notify_desktop.toast_tag(title, body)
     (line,) = _log_lines()
@@ -242,6 +242,7 @@ def test_the_watchdog_ends_a_helper_that_hangs(scratch, monkeypatch):
 _HUNG = (
     "import sys, time, self_learn.notify_desktop as n\n"
     "n.DEADLINE_SECONDS = 0.3\n"
+    "n.EXPIRE_GRACE_SECONDS = 20 if sys.argv[1] == 'logs' else 0.5\n"
     "n._show = lambda *args: time.sleep(60)\n"
     "if sys.argv[1] == 'log-stalls':\n"
     "    n._log = lambda message: time.sleep(60)\n"
@@ -253,13 +254,14 @@ _HUNG = (
 def test_expire_ends_the_helper_process(scratch, case):
     """The real `_expire`, in a real helper process whose toast hangs: the
     process ends with status 0 shortly after the deadline, with its log line;
-    when even the log line hangs, the backstop still ends it."""
+    when even the log line hangs, the backstop still ends it. With a long
+    grace, a process that ends at once proves `_expire` itself ends it."""
     started = time.monotonic()
     result = subprocess.run([sys.executable, "-I", "-c", _HUNG, case], capture_output=True,
                             timeout=30, env=_child_env(scratch), stdin=subprocess.DEVNULL)
     elapsed = time.monotonic() - started
     assert (result.returncode, result.stdout, result.stderr) == (0, b"", b"")
-    assert elapsed < 0.3 + notify_desktop.EXPIRE_GRACE_SECONDS + 8  # interpreter start-up included
+    assert elapsed < 10  # deadline 0.3 s, plus interpreter start-up; the long grace is 20 s
     if case == "logs":
         (line,) = _log_lines()
         assert line.endswith("notify: timed out after 0.3 s")
