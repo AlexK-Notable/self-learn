@@ -422,6 +422,11 @@ _HOST = textwrap.dedent(r"""
     sys.exit(rc)
 """)
 
+#: How long a Windows test waits for a process or a file: well above what
+#: the runner takes when the contract holds (seconds), short enough that
+#: a broken contract fails inside the job's time limit.
+_PROCESS_SECS = 25.0
+
 _STAND_IN_CLI = textwrap.dedent(r"""
     import json, os, sys, time
     from pathlib import Path
@@ -451,7 +456,7 @@ _KICKER = textwrap.dedent(r"""
 """)
 
 
-def _wait_for(predicate, timeout=45.0, what="condition"):
+def _wait_for(predicate, timeout=_PROCESS_SECS, what="condition"):
     deadline = time.monotonic() + timeout
     while True:
         value = predicate()
@@ -609,7 +614,7 @@ def test_windows_host_is_poked_then_stops_cleanly_on_the_launchers_event(win, mo
     assert _wait_for(lambda: (out / "poked").is_file() and (out / "poked").read_text()) == str(pid)
     began = time.monotonic()
     assert win.tasks.request_stop(name)
-    assert launcher.wait(timeout=45) == 0
+    assert launcher.wait(timeout=_PROCESS_SECS) == 0
     assert time.monotonic() - began < 20, "the host ended on its own, long before the 60 s grace"
     assert (out / f"exit-{pid}").read_text() == "0"
     log = win.log(name)
@@ -629,7 +634,7 @@ def test_windows_serve_stop_ends_the_host_with_a_clean_exit(win, monkeypatch, ca
     pid = win.host_up(out)
     assert cli.main(["serve", "--stop"]) == 0
     assert json.loads(capsys.readouterr().out)["host_pid"] == pid
-    assert launcher.wait(timeout=45) == 0
+    assert launcher.wait(timeout=_PROCESS_SECS) == 0
     assert (out / f"exit-{pid}").read_text() == "0"
     log = win.log(name)
     assert "a stop was requested (serve --stop)" in log
@@ -653,7 +658,7 @@ def test_windows_restart_request_relaunches_exactly_once(win):
     log = win.log(name)
     assert log.count("asked to be restarted; relaunching now") == 1
     assert "a restart was requested; restarting the host process between jobs" in log
-    assert win.tasks.request_stop(name) and launcher.wait(timeout=45) == 0
+    assert win.tasks.request_stop(name) and launcher.wait(timeout=_PROCESS_SECS) == 0
 
 
 @windows
@@ -663,28 +668,38 @@ def test_windows_crash_is_relaunched_and_a_duplicate_launcher_is_refused(win):
     first = win.host_up(out)
     duplicate_out = win.out("duplicate")
     duplicate = win.launcher(name, duplicate_out)
-    assert duplicate.wait(timeout=45) == supervisor.LAUNCHER_ALREADY_RUNNING_EXIT
+    assert duplicate.wait(timeout=_PROCESS_SECS) == supervisor.LAUNCHER_ALREADY_RUNNING_EXIT
     assert win.launches(duplicate_out) == [] and win.launches(out) == [first]
     (out / "crash").write_text("now")
     second = win.host_up(out, count=2)
     assert second != first and not (out / f"exit-{first}").exists()
     assert "the command exited 3; relaunching in 0.5 s" in win.log(name)
-    assert win.tasks.request_stop(name) and launcher.wait(timeout=45) == 0
+    assert win.tasks.request_stop(name) and launcher.wait(timeout=_PROCESS_SECS) == 0
 
 
 @windows
-def test_windows_by_hand_restart_is_refused_and_ctrl_break_stops_cleanly(win):
+def test_windows_by_hand_restart_is_refused_and_the_host_keeps_running(win):
     out = win.out("by-hand")
     proc = win.by_hand(out)
     pid = win.host_up(out)
     receipt = serve.request_restart(win.cache())
     result = Path(receipt["result_path"])
-    _wait_for(lambda: result.is_file() and json.loads(result.read_text())["status"] == "refused",
-              what="the refusal")
-    assert "started by hand" in json.loads(result.read_text())["error"]
+    _wait_for(lambda: result.is_file() and json.loads(result.read_text())["status"] != "restarting"
+              and json.loads(result.read_text())["status"], what="the restart's outcome")
+    outcome = json.loads(result.read_text())
+    assert outcome["status"] == "refused" and "started by hand" in outcome["error"]
+    time.sleep(4)  # more than one tick later the host still runs, on its first image
     assert proc.poll() is None and win.launches(out) == [pid]
+    assert serve.read_heartbeat(win.cache())["pid"] == pid
+
+
+@windows
+def test_windows_ctrl_break_stops_a_host_run_by_hand_cleanly(win):
+    out = win.out("ctrl-break")
+    proc = win.by_hand(out)
+    pid = win.host_up(out)
     os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
-    assert proc.wait(timeout=45) == 0
+    assert proc.wait(timeout=_PROCESS_SECS) == 0
     assert (out / f"exit-{pid}").read_text() == "0"
 
 

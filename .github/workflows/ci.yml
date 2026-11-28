@@ -53,6 +53,50 @@ jobs:
         working-directory: plugins/self-learn/ui
         run: uv run --no-sync python -m pytest --noconftest -p conftest tests/test_home_floor.py -p no:cacheprovider -q -rs
 
+      - name: Windows background host contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "serve-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_windows_serve.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_stop_request_is_cache_only_and_needs_a_live_host'
+            'test_cli_stop_prints_a_receipt_and_never_starts_the_loop'
+            'test_a_stop_during_a_job_lets_it_finish_then_exits_0[stop-request]'
+            'test_a_stop_during_a_job_lets_it_finish_then_exits_0[sigterm]'
+            'test_an_idle_host_takes_a_stop_request_within_about_a_second'
+            'test_a_stop_request_waiting_at_start_is_honoured_only_while_young[660.0-False]'
+            'test_a_stop_request_waiting_at_start_is_honoured_only_while_young[5-True]'
+            'test_the_launchers_stop_event_sets_the_stop_flag'
+            'test_a_restart_under_the_launcher_exits_75_and_the_next_image_records_it'
+            'test_a_new_image_does_not_claim_a_refused_request'
+            'test_a_restart_by_hand_is_refused_before_any_sync_and_the_host_keeps_running'
+            'test_new_code_by_hand_is_held_on_the_old_code'
+            'test_a_sync_that_finds_files_in_use_holds_the_host_on_its_code'
+            'test_a_windows_sync_without_uv_says_so'
+            'test_an_absent_embedding_key_is_said_once_per_start[env0-True]'
+            'test_an_absent_embedding_key_is_said_once_per_start[env1-False]'
+            'test_an_absent_embedding_key_is_said_once_per_start[env2-False]'
+            'test_windows_kicks_refuse_while_background_is_off'
+            'test_windows_worker_kick_detaches_the_linux_command'
+            'test_windows_miner_watchdog_detaches_the_linux_command_with_no_live_host[False]'
+            'test_windows_miner_watchdog_detaches_the_linux_command_with_no_live_host[True]'
+            'test_windows_miner_watchdog_pokes_a_live_host_instead'
+            'test_windows_host_is_poked_then_stops_cleanly_on_the_launchers_event'
+            'test_windows_serve_stop_ends_the_host_with_a_clean_exit'
+            'test_windows_restart_request_relaunches_exactly_once'
+            'test_windows_crash_is_relaunched_and_a_duplicate_launcher_is_refused'
+            'test_windows_by_hand_restart_is_refused_and_the_host_keeps_running'
+            'test_windows_ctrl_break_stops_a_host_run_by_hand_cleanly'
+            'test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kicker'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Windows background host test selection changed: ran $($ran.Count), skipped $($skips.Count)"
+          }
+
       - name: Windows canon destinations
         working-directory: plugins/self-learn/cli
         run: |
@@ -817,49 +861,6 @@ jobs:
           $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
           if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
             throw "Windows UI package data test selection changed: ran $ran, skipped $($skips.Count)"
-          }
-
-      - name: Windows background host contracts
-        working-directory: plugins/self-learn/cli
-        run: |
-          $report = Join-Path $env:RUNNER_TEMP "serve-contracts.xml"
-          uv run --no-sync python -m pytest tests/test_windows_serve.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
-          $expected = @(
-            'test_stop_request_is_cache_only_and_needs_a_live_host'
-            'test_cli_stop_prints_a_receipt_and_never_starts_the_loop'
-            'test_a_stop_during_a_job_lets_it_finish_then_exits_0[stop-request]'
-            'test_a_stop_during_a_job_lets_it_finish_then_exits_0[sigterm]'
-            'test_an_idle_host_takes_a_stop_request_within_about_a_second'
-            'test_a_stop_request_waiting_at_start_is_honoured_only_while_young[660.0-False]'
-            'test_a_stop_request_waiting_at_start_is_honoured_only_while_young[5-True]'
-            'test_the_launchers_stop_event_sets_the_stop_flag'
-            'test_a_restart_under_the_launcher_exits_75_and_the_next_image_records_it'
-            'test_a_new_image_does_not_claim_a_refused_request'
-            'test_a_restart_by_hand_is_refused_before_any_sync_and_the_host_keeps_running'
-            'test_new_code_by_hand_is_held_on_the_old_code'
-            'test_a_sync_that_finds_files_in_use_holds_the_host_on_its_code'
-            'test_a_windows_sync_without_uv_says_so'
-            'test_an_absent_embedding_key_is_said_once_per_start[env0-True]'
-            'test_an_absent_embedding_key_is_said_once_per_start[env1-False]'
-            'test_an_absent_embedding_key_is_said_once_per_start[env2-False]'
-            'test_windows_kicks_refuse_while_background_is_off'
-            'test_windows_worker_kick_detaches_the_linux_command'
-            'test_windows_miner_watchdog_detaches_the_linux_command_with_no_live_host[False]'
-            'test_windows_miner_watchdog_detaches_the_linux_command_with_no_live_host[True]'
-            'test_windows_miner_watchdog_pokes_a_live_host_instead'
-            'test_windows_host_is_poked_then_stops_cleanly_on_the_launchers_event'
-            'test_windows_serve_stop_ends_the_host_with_a_clean_exit'
-            'test_windows_restart_request_relaunches_exactly_once'
-            'test_windows_crash_is_relaunched_and_a_duplicate_launcher_is_refused'
-            'test_windows_by_hand_restart_is_refused_and_ctrl_break_stops_cleanly'
-            'test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kicker'
-          )
-          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
-          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
-          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
-            throw "Windows background host test selection changed: ran $($ran.Count), skipped $($skips.Count)"
           }
 
       - name: Verify LF line endings on armor-pinned fixtures
