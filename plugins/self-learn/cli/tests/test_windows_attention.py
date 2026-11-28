@@ -710,6 +710,19 @@ def _run_claim_stop(ledger, tmp_path, monkeypatch, pins, *, wt: bool):
     exe = _claude_exe(tmp_path / AWKWARD / "bin", out, mode="session", claim=_claim_argv(item_id),
                       env=_child_env())
     _use_standin(monkeypatch, exe, wt=wt)
+    window = None
+    if wt:
+        # A Windows Terminal already running: `wt.exe` hands the new window
+        # to it, so the session's tab is that process's child, never ours.
+        marker = tmp_path / "first-window.pid"
+        first = [_BASE, "-c", f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); time.sleep(300)"]
+        procs.spawn_detached(aw.wt_argv(aw.find_windows_terminal(), first))
+        first_pid = int(_wait_for(lambda: marker.is_file() and marker.read_text(), 60, "a first Windows Terminal window"))
+        pins.pin(first_pid)
+        from self_learn.primitives import _procs_windows
+
+        window = dict(_procs_windows._process_parents()).get(first_pid)
+        print("first window:", " <- ".join(_chain(first_pid)))
 
     result = answers.run(home, item_id)
     assert result.exit == answers.EXIT_OK, result.message
@@ -731,6 +744,9 @@ def _run_claim_stop(ledger, tmp_path, monkeypatch, pins, *, wt: bool):
     if found is not None and os.path.samefile(found.image, sys.executable) and \
             not os.path.samefile(record["holder"]["image"], sys.executable):
         tab = pins.pin(parent)
+    if window is not None:
+        host = dict(_procs_windows._process_parents()).get(tab.pid)
+        assert host == window, f"the new tab is hosted by {host}, not the running Windows Terminal {window}"
 
     # Claude Code got exactly the brief's message, with every awkward character.
     seen = _session_pids(out)
