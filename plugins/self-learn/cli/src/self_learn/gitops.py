@@ -368,7 +368,7 @@ def unstage(repo: Path, paths: Iterable[Path | str]) -> None:
     given = [names.git_arg(repo, p) for p in paths]
     if not given:
         return
-    proc = _git(repo, "reset", "-q", "--", *given)
+    proc = _git(repo, "reset", "-q")
     if proc.returncode != 0:
         _git_ok(repo, "rm", "-q", "--cached", "--ignore-unmatch", "--", *given)
 
