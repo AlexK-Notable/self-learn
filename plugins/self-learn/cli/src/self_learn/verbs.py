@@ -3114,6 +3114,8 @@ def _prepare_one_motion_hook(
     # one happens to exist.
     meta = _hook_route_meta(hook, rel, data["script"], data["examples"])
     snippet = settings_snippet(list(hook["tools"]), spec.target.name, event=hook_event(hook))
+    if os.name == "nt":
+        snippet = _native_snippet(hook, spec.target.name, record.id)
     return _HookRoute(
         spec=spec, meta=meta, snippet=snippet, script=data["script"]
     )
@@ -3200,6 +3202,8 @@ def _prepare_hook_route(
     # replay for ANY normally-routed record.
     meta = _hook_route_meta(hook, rel, script, data["examples"])
     snippet = settings_snippet(list(hook["tools"]), spec.target.name, event=hook_event(hook))
+    if os.name == "nt":
+        snippet = _native_snippet(hook, spec.target.name, record.id)
     return _HookRoute(spec=spec, meta=meta, snippet=snippet, script=script)
 
 
@@ -3277,6 +3281,17 @@ def _hook_manual_steps(
             f"{_HOOK_PLACED_STEP} (hooks, under {event}):\n     {snippet}",
         ]
     target = record_id or "<id>"
+    if os.name == "nt":
+        # Native Windows (fix round 1, w5-activation n1): activation there
+        # writes a rule file and registers self-learn-hook.exe for it.
+        rule = name.removesuffix(".sh") + ".rule.json"
+        return [
+            _HOOK_MANUAL_HEADER,
+            f"{_HOOK_MANUAL_STEP1} {target} — it writes the ~/.claude/hooks/{rule} "
+            "rule file, registers self-learn-hook.exe to run it and verifies it "
+            '(from an agent\'s shell add --note "<why>")',
+            f"{_HOOK_MANUAL_STEP2} (hooks, under {event}):\n     {snippet}",
+        ]
     return [
         _HOOK_MANUAL_HEADER,
         f"{_HOOK_MANUAL_STEP1} {target} — it places the ~/.claude/hooks/{name} "
@@ -3284,6 +3299,21 @@ def _hook_manual_steps(
         '--note "<why>")',
         f"{_HOOK_MANUAL_STEP2} (hooks, under {event}):\n     {snippet}",
     ]
+
+
+def _native_snippet(hook: dict, name: str, record_id: str) -> str:
+    """The settings.json entry native Windows activation registers for this
+    route (fix round 1, w5-activation n1), in :func:`settings_snippet`'s
+    shape: the exec-form handler running ``self-learn-hook.exe evaluate``
+    on the rule file, never a shell command naming the script."""
+    from . import hook_activation, selfcheck
+
+    rule = selfcheck.claude_runtime_dir() / "hooks" / hook_activation.rule_file_name(name)
+    entry = hook_activation.rule_hook_entry(
+        hook_activation.hook_program(), rule, hook_mode(hook), record_id
+    )
+    item = {"matcher": "|".join(hook["tools"]), "hooks": [entry]}
+    return f"{json.dumps(hook_event(hook))}: [{json.dumps(item)}]"
 
 
 def without_hook_manual_steps(notes: list[str]) -> list[str]:
@@ -3327,6 +3357,12 @@ def _write_hook_script(target: Path, script: str) -> HookApplyResult:
         target.read_text(encoding="utf-8") if target.is_file() else None
     )
     executable = target.is_file() and bool(target.stat().st_mode & 0o100)
+    if os.name == "nt":
+        # Windows keeps no execute bit (``st_mode`` shows one only for .exe,
+        # .bat, .cmd and .com), and the guard runs there through its rule
+        # file, never this script (lane w5-activation): byte-identical text
+        # is unchanged, or every recompile would rewrite every guard.
+        executable = True
     if current == script and executable:
         return HookApplyResult(path=target, changed=False)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -3666,6 +3702,15 @@ def _remove_hook_script(
         f"hook) and the dead ~/.claude/hooks/{name} "
         "symlink (install.sh only adds links, it never removes them)"
     )
+    if os.name == "nt":
+        # Native Windows (lane w5-activation): an activated guard there is a
+        # rule file and an exec-form entry, not a symlink.
+        rule = name.removesuffix(".sh") + ".rule.json"
+        post_notes[-1] = (
+            "hook retired — finish by hand: remove the settings.json hook entry "
+            f"that runs self-learn-hook.exe evaluate --rule <claude dir>\\hooks\\{rule} "
+            "(PreToolUse, or PostToolUse for a warning hook) and that rule file"
+        )
     if not script.is_file():
         warnings.append(
             f"hook script {script} already absent — nothing to remove"
@@ -12993,8 +13038,9 @@ def _drop_rules_entry(home: Path, spec: TargetSpec, *, by: str) -> Path | None:
 
 
 #: S-133: the reason a regeneration leaves a warning hook whose
-#: file a person changed. ``recompile`` keys on this prefix to leave the
-#: file alone too (it is kept out of the hook re-apply).
+#: file a person changed. ``recompile`` leaves the file alone too, as it
+#: does for every refused regeneration (it is kept out of the hook re-apply;
+#: lane w5-activation B1: before, only this prefix kept a file out).
 WARN_HOOK_HAND_EDITED = "hand-edited"
 #: S-133 suite-fix gate r1 MINOR-2: why a warning hook whose record file
 #: trips P2-7's secret scan is left -- never the matched span, because this
@@ -13071,6 +13117,10 @@ def _warn_refresh_refusal(
             on_disk = script_abs.read_bytes()  # bytes: a CRLF-only edit is an edit
         except OSError:
             on_disk = None
+        if os.name == "nt":
+            # Native Windows (lane w5-activation): a CRLF checkout of either
+            # script (Git for Windows' core.autocrlf) is that script.
+            on_disk = _native_script_bytes(on_disk, stored, new)
         if on_disk not in (stored.encode("utf-8"), new.encode("utf-8")):
             return (
                 f"{WARN_HOOK_HAND_EDITED}: {script_abs} matches neither its approved "
@@ -13446,7 +13496,10 @@ def recompile(
     # S-133: a placed warning hook whose stored bytes the current
     # compiler no longer produces is regenerated first (ledger only, never a
     # deny guard); the hook re-apply below writes the new bytes to the host.
-    # An outdated one a person edited is left: out of the re-apply too.
+    # An outdated one whose regeneration was refused, for ANY reason (a
+    # person's edit, no examples, a failed replay, ...), is left: out of the
+    # re-apply too (lane w5-activation, B1: a refused regeneration writes
+    # nothing to that file).
     hand_edited_hooks: set[str] = set()
     regenerated_from: dict[str, str] = {}
     pending_place: list[str] = []
@@ -13464,8 +13517,7 @@ def recompile(
         regenerated_from = dict(refresh.previous)
         for rid, why in sorted(refresh.refused.items()):
             result.warnings.append(f"{rid}: warning hook not regenerated — {why}")
-            if why.startswith(WARN_HOOK_HAND_EDITED):
-                hand_edited_hooks.add(rid)
+            hand_edited_hooks.add(rid)
         # Gate r2: hooks recorded pending by an earlier failed write.
         pending_place, pending_left, pending_done = _pending_verdicts(home, only_records)
         for rid, why in sorted(pending_left.items()):
@@ -14679,6 +14731,8 @@ def recompile(
     finally:
         hold.release()
     _confirm_regenerated(home, result, regenerated_from, pending_place, span_commits)
+    if os.name == "nt":
+        _refresh_rule_files(home, result, only_records, span_commits)
     return result
 
 
@@ -14748,6 +14802,71 @@ def _confirm_regenerated(
         if rid not in confirmed and rid not in placed
     ]
     hook_pending.drop(home, placed, earlier_commits=span_commits)
+
+
+def _native_script_bytes(on_disk: bytes | None, stored: str, new: str) -> bytes | None:
+    """Native Windows (lane w5-activation): *on_disk* as the LF script it
+    is a checkout of (:func:`hook_activation.approved_script_bytes`: the
+    exact bytes, or every LF turned into CRLF), else unchanged -- so a CRLF
+    checkout is regenerated, and any other difference is still an edit."""
+    from .hook_activation import approved_script_bytes
+
+    for text in (stored, new):
+        if approved_script_bytes(on_disk, text):
+            return text.encode("utf-8")
+    return on_disk
+
+
+def _refresh_rule_files(
+    home: Path, result: RecompileResult, only_records: Iterable[str] | None,
+    span_commits: list[str],
+) -> None:
+    """Native Windows (lane w5-activation, fix round 3): an activated guard
+    runs its RULE FILE, not the host script, so every recompile compares
+    each live guard's rule file with the rule its approved script produces
+    and rewrites it when behind (:func:`hook_activation.refresh_rule_file`,
+    which also verifies it as the doctor does). Nothing is remembered
+    between runs: a refresh that fails is a warning now, the doctor's hooks
+    row FAILs the stale or missing rule meanwhile, and the next recompile
+    that covers the record tries again. *only_records* limits it as it
+    limits the rest of the run. Never raises."""
+    from . import hook_activation, selfcheck
+
+    wanted = set(only_records) if only_records is not None else None
+    claude_dir = selfcheck.claude_runtime_dir()
+    guards: list[Record] = []
+    for bucket in discover_buckets(home):
+        for path in sorted((bucket.path / "resolved").glob("lrn-*.md")):
+            try:
+                record = Record.from_path(path)
+            except ledger_ops.UNREADABLE_RECORD_ERRORS:
+                continue  # recompile's own walk names it
+            routing = record.routing or {}
+            meta = routing.get("hook")
+            if (
+                (wanted is None or record.id in wanted)
+                and routing.get("destination") == "hook"
+                and domain.is_canon_live(record)
+                and isinstance(meta, dict) and meta.get("script")
+            ):
+                guards.append(record)
+    if not guards:
+        return
+    try:
+        with _ledger_write(home, earlier_commits=span_commits) as recovered:
+            intents.announce_recovered(recovered)
+            for record in guards:
+                try:
+                    problem = hook_activation.refresh_rule_file(home, record, claude_dir)
+                except Exception as exc:  # noqa: BLE001 -- report, never abort a finished recompile
+                    problem = (f"{record.id}: its rule file could not be refreshed "
+                               f"({type(exc).__name__}: {exc}) — run `self-learn hook "
+                               f"activate {record.id}`")
+                if problem is not None:
+                    result.warnings.append(problem)
+    except Exception as exc:  # noqa: BLE001 -- the ledger lock itself; same rule
+        result.warnings.append(f"rule files not refreshed ({type(exc).__name__}: {exc}) — "
+                               "the next recompile tries again")
 
 
 @dataclass(frozen=True)
