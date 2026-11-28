@@ -783,7 +783,6 @@ def hold(spec_path: Path) -> int:
     try:
         child = _start([program, *args], flags=0, cwd=cwd)
     except OSError as exc:
-        win32api.CloseHandle(handle)  # BREAK M4: the job closes under the holder
         return refuse(f"{program} did not start: {exc}", 70)
     holder, session = _identity_record(os.getpid()), _identity_record(child.pid)
     if holder is None or session is None:
