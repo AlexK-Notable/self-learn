@@ -424,9 +424,11 @@ def test_a_left_claim_is_removed_at_start(host, monkeypatch):
 # ============================================= the launcher's event (any platform)
 
 
-def test_the_real_watcher_stops_the_host_on_the_launchers_event(host, monkeypatch, launcher):
+def test_the_real_watcher_stops_the_host_on_the_launchers_event(host, monkeypatch, launcher, capsys):
     """Only the fake launcher's event is set here; the host's own watcher
-    thread must turn it into the stop."""
+    thread must turn it into the stop. Every handle is released (on Windows
+    the console handler too, which pywin32 removes only by the object it
+    registered)."""
     ticks = _stand_in_ticks(monkeypatch)
     timer = threading.Timer(0.3, launcher.signalled.set)
     timer.start()
@@ -436,6 +438,7 @@ def test_the_real_watcher_stops_the_host_on_the_launchers_event(host, monkeypatc
         timer.join()
     assert launcher.opened == ["Local\\fake-stop"] and len(ticks) == 1
     assert launcher.quit.is_set() and launcher.closed == ["fake-quit", "fake-event"]
+    assert "could not release" not in capsys.readouterr().err
 
 
 def test_an_event_set_before_the_host_starts_stops_it_before_the_first_tick(host, monkeypatch, launcher):
