@@ -270,7 +270,7 @@ NOT_REPO_TRUTH = {
     "serve._consider_restart": "XDG cache: atomically renames serve.restart to serve.restart.claimed",
     "serve.request_poke": "XDG cache: cache_dir()/serve.poke (Sec 5.3's verb-to-daemon poke request)",
     "serve._consume_poke": "XDG cache: cache_dir()/serve.poke, unlinked once the tick has read it",
-    # S-NEXT-w7-serve: Windows only. `serve --stop`'s request in the
+    # S-188: Windows only. `serve --stop`'s request in the
     # per-user control folder, the host's claim and removal of it, and the
     # restart id a host hands to its launcher before it exits 75.
     "_serve_windows.request_stop": "runtime root: <runtime>/self-learn/serve-control/stop-<digest>.json, one private stop request written only while a host's heartbeat is fresh; never ledger truth",

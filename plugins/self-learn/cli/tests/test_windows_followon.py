@@ -1,5 +1,5 @@
 """The worker's run-end follow-on on Windows with the `background`
-capability off (S-NEXT-w7-serve). It runs a real `worker.run` against
+capability off (S-188). It runs a real `worker.run` against
 `test_worker.py`'s ledger and SDK fixtures, whose stand-in model is a
 Bash shim, so it runs where Bash does; its subject is the shared window
 opener's Windows branch, reached by an `os` named "nt" for that one call.
