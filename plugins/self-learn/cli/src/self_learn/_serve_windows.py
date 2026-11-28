@@ -268,9 +268,6 @@ def launcher_verified() -> bool:
         return False
     launcher_pid, launcher_created = claimed
     try:
-        launcher = procs.process_identity(launcher_pid)
-        if launcher is None or launcher.created != launcher_created:
-            return False
         me = procs.process_identity(os.getpid())
         if me is None or me.created is None:
             return False

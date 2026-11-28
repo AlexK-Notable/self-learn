@@ -262,50 +262,54 @@ def test_a_stop_request_waiting_at_start_is_honoured_only_while_young(host, monk
     assert list(host.stop_file.parent.iterdir()) == []
 
 
+def _padded():
+    """A well-formed request padded past the size limit."""
+    return json.dumps({"v": 1, "requested_at": time.time(), "id": "req1", "ledger": "{ledger}"}).replace(
+        "{", "{" + " " * sw.STOP_REQUEST_MAX_BYTES, 1).encode()
+
+
+#: name -> (the file's bytes, or the fields that differ from a good request; why it is discarded)
 _BAD = {
-    "empty": b"",
-    "utf16-bom": '{"v": 1}'.encode("utf-16"),  # Python writes the byte-order mark first
-    "not-utf8": b"\xff\xfe\xfd",
-    "not-json": b"stop please",
-    "a-list": b"[]",
-    "no-fields": b"{}",
-    "oversized": b'{"v": 1' + b" " * sw.STOP_REQUEST_MAX_BYTES + b"}",
-    "deeply-nested": b"[" * 2000 + b"]" * 2000,
-}
-_BAD_FIELDS = {
-    "extra-key": {"extra": 1},
-    "version-2": {"v": 2},
-    "version-true": {"v": True},
-    "version-float": {"v": 1.0},
-    "time-huge-int": {"requested_at": 10 ** 400},
-    "time-text": {"requested_at": "now"},
-    "time-bool": {"requested_at": True},
-    "time-negative": {"requested_at": -5},
-    "time-future": {"requested_at": "FUTURE"},
-    "id-path": {"id": "../escape"},
-    "id-number": {"id": 7},
-    "other-ledger": {"ledger": "elsewhere"},
+    "empty": (b"", "it is not JSON"),
+    "utf16-bom": ('{"v": 1}'.encode("utf-16"), "it is not UTF-8 text"),  # Python writes the mark first
+    "not-utf8": (b"\xff\xfe\xfd", "it is not UTF-8 text"),
+    "not-json": (b"stop please", "it is not JSON"),
+    "a-list": (b"[]", "it is not a stop request"),
+    "no-fields": (b"{}", "it is not a stop request"),
+    "oversized": (_padded, f"it is larger than {sw.STOP_REQUEST_MAX_BYTES} bytes"),
+    "deeply-nested": (b"[" * 2000 + b"]" * 2000, "it is not a stop request"),  # parses: no RecursionError
+    "extra-key": ({"extra": 1}, "it is not a stop request"),
+    "version-2": ({"v": 2}, "its format version is unknown"),
+    "version-true": ({"v": True}, "its format version is unknown"),
+    "version-float": ({"v": 1.0}, "its format version is unknown"),
+    "time-huge-int": ({"requested_at": 10 ** 400}, "it could not be read (OverflowError)"),
+    "time-text": ({"requested_at": "now"}, "its time is not a number"),
+    "time-bool": ({"requested_at": True}, "its time is not a number"),
+    "time-negative": ({"requested_at": -5}, "its time is not a positive finite number"),
+    "time-nan": ({"requested_at": float("nan")}, "its time is not a positive finite number"),
+    "time-future": ({"requested_at": "FUTURE"}, "it is dated in the future"),
+    "id-path": ({"id": "../escape"}, "its id is not a safe identifier"),
+    "id-number": ({"id": 7}, "its id is not a safe identifier"),
+    "other-ledger": ({"ledger": "elsewhere"}, "it is for another ledger"),
 }
 
 
 @pytest.mark.parametrize("when", ["at-start", "while-running"])
-@pytest.mark.parametrize("bad", [*_BAD, *_BAD_FIELDS])
+@pytest.mark.parametrize("bad", list(_BAD))
 def test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host(
         host, monkeypatch, capsys, bad, when):
+    content, why = _BAD[bad]
+
     def write():
-        if bad in _BAD:
-            _request(host.home, raw=_BAD[bad])
-            return
-        fields = dict(_BAD_FIELDS[bad])
-        if fields.get("requested_at") == "FUTURE":
-            fields["requested_at"] = time.time() + 3600
-        if bad == "time-huge-int":  # json.dumps writes the digits; float() of them overflows
-            raw = json.dumps({"v": 1, "requested_at": 0, "id": "req1",
-                              "ledger": sw.ledger_identity(host.home)}).replace(
-                '"requested_at": 0', '"requested_at": ' + "9" * 400).encode()
-            _request(host.home, raw=raw)
-            return
-        _request(host.home, **fields)
+        if isinstance(content, bytes):
+            _request(host.home, raw=content)
+        elif callable(content):
+            _request(host.home, raw=content().replace(b"{ledger}", sw.ledger_identity(host.home).encode()))
+        else:
+            fields = dict(content)
+            if fields.get("requested_at") == "FUTURE":
+                fields["requested_at"] = time.time() + 3600
+            _request(host.home, **fields)
 
     if when == "at-start":
         write()
@@ -320,8 +324,24 @@ def test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host(
     assert serve.run_forever(host.home, cache_dir=host.cache, tick_secs=0.01, max_ticks=4) == 0
     assert len(ticks) == 4, "a bad request never stops the host"
     assert list(host.stop_file.parent.iterdir()) == [], "discarded, claim included"
-    assert "discarded a stop request" in capsys.readouterr().err
+    assert f"discarded a stop request: {why}." in capsys.readouterr().err
     assert _journal(host.cache) == []
+
+
+def test_a_control_folder_that_fails_its_check_never_crashes_the_host(host, monkeypatch, capsys):
+    _request(host.home)
+    checks = []
+
+    def refuse(path):
+        checks.append(path)
+        raise ValueError("the folder is not private")
+
+    monkeypatch.setattr(sw.fsops, "ensure_private_parent", refuse)
+    ticks = _stand_in_ticks(monkeypatch)
+    assert serve.run_forever(host.home, cache_dir=host.cache, tick_secs=0.01, max_ticks=4) == 0
+    assert len(ticks) == 4 and len(checks) >= 4, "checked at every read, refused every time"
+    assert host.stop_file.is_file(), "an unverified folder's request is never read"
+    assert capsys.readouterr().err.count("could not read a stop request") == 1, "said once"
 
 
 def test_the_same_request_written_well_does_stop_the_host(host, monkeypatch):
@@ -531,29 +551,38 @@ def test_a_new_image_does_not_claim_a_refused_request(host, monkeypatch):
     assert serve._RESTART_ID_ENV not in os.environ and not claimed.exists()
 
 
-@pytest.mark.parametrize("kind", ["file", "event"])
+@pytest.mark.parametrize("kind", ["file", "event", "ctrl-c"])
 @pytest.mark.parametrize("phase", ["sync", "import", "exit"])
 def test_a_stop_during_a_restart_wins(host, monkeypatch, launcher, phase, kind):
     """A stop that arrives during the sync, the import check or after the
     decision to relaunch ends the host with 0, never 75; the restart
-    request is settled refused and nothing is handed to the launcher."""
+    request is settled refused and nothing is handed to the launcher. The
+    launcher's watcher thread is kept from seeing the event, so only the
+    re-samples can find it."""
     receipt = serve.request_restart(host.cache)
+    launcher.watch = False
+    imports = []
 
     def stop_now():
         if kind == "file":
             _request(host.home)
-        else:
+        elif kind == "event":
             launcher.signalled.set()
-            if phase == "exit":
-                time.sleep(0.2)  # the watcher's turn
+        else:
+            signal.raise_signal(signal.SIGINT)
 
+    def imports_ok():
+        imports.append(1)
+        if phase == "import":
+            stop_now()
+        return True, ""
+
+    monkeypatch.setattr(serve, "_new_code_imports", imports_ok)
     if phase == "sync":
         _environment_changes(monkeypatch)
         monkeypatch.setattr(serve, "_project_root", lambda: host.cache)
         monkeypatch.setattr(serve, "_sync_venv", lambda p: (stop_now(), (True, ""))[1])
-    elif phase == "import":
-        monkeypatch.setattr(serve, "_new_code_imports", lambda: (stop_now(), (True, ""))[1])
-    else:
+    elif phase == "exit":
         relaunch_now = sw.WindowsHost.relaunch_now
 
         def then_stop(self, request_id):
@@ -561,7 +590,6 @@ def test_a_stop_during_a_restart_wins(host, monkeypatch, launcher, phase, kind):
             stop_now()
 
         monkeypatch.setattr(sw.WindowsHost, "relaunch_now", then_stop)
-    launcher.watch = kind == "event" and phase == "exit"  # else only the re-samples may see it
     ticks = _stand_in_ticks(monkeypatch)
     monkeypatch.setattr(serve, "_reexec", serve._reexec)
     assert serve.run_forever(host.home, cache_dir=host.cache, tick_secs=0.05, max_ticks=20) == 0
@@ -569,6 +597,11 @@ def test_a_stop_during_a_restart_wins(host, monkeypatch, launcher, phase, kind):
     result = _result(receipt)
     assert result["status"] == "refused" and result["error"] == "the host was asked to stop"
     assert not launcher.handoff.exists() and serve._RESTART_ID_ENV not in os.environ
+    statuses = [row["status"] for row in _journal(host.cache)]
+    if phase == "sync":
+        assert imports == [], "no import check after a stop during the sync"
+    if phase != "exit":
+        assert "reexec" not in statuses, "the restart was never announced"
     if host.stop_file.parent.exists():
         assert list(host.stop_file.parent.iterdir()) == []
 
