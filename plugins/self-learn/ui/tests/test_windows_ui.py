@@ -713,7 +713,8 @@ def test_windows_server_token_cookie_and_a_page(live_server):
         swap = client.get(f"/?token={live_server.token}", follow_redirects=False)
         assert swap.status_code == 303 and swap.headers["location"] == "/"
         cookie = swap.headers["set-cookie"].lower()
-        assert "httponly" in cookie and "samesite=strict" in cookie
+        # Booleans only: a failure must not print the cookie's token into a CI log.
+        assert ("httponly" in cookie, "samesite=strict" in cookie) == (True, True)
         page = client.get("/")
         assert page.status_code == 200, page.text[:2000]
         assert "<html" in page.text.lower() and page.headers["content-security-policy"]
