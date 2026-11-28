@@ -233,3 +233,185 @@ def contain_self() -> bool:
     process groups there).
     """
     return _backend().contain_self()
+
+
+# S-183: background work that must outlive the command that started
+# it, and asyncio children whose whole tree the caller owns.
+
+from typing import TYPE_CHECKING  # noqa: E402
+
+if TYPE_CHECKING:
+    from ._detached import DetachedChild, OutputTruncated  # noqa: F401
+
+
+def __getattr__(name: str) -> Any:
+    # The result types live in a small module imported on first use, so
+    # importing this module does no more work than it did before they existed;
+    # the import lock publishes exactly one class.
+    if name in ("DetachedChild", "OutputTruncated"):
+        from . import _detached
+
+        value = globals()[name] = getattr(_detached, name)
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def spawn_detached(
+    argv: Sequence[str],
+    *,
+    cwd: str | None = None,
+    env: Mapping[str, str] | None = None,
+    log_path: Any = None,
+) -> DetachedChild:
+    """Start *argv* so that it outlives this process, and return at once a
+    ``DetachedChild``.
+
+    POSIX: the ``subprocess.Popen(..., start_new_session=True)`` the three
+    background launch sites make today, copied argument for argument. With
+    *log_path*: ``worker._spawn_window`` and ``miner._spawn_run`` (the log
+    opened ``"a"`` as UTF-8 text, ``stdout`` to it, ``stderr=STDOUT``, stdin
+    inherited); without it: ``overseer.notify.send`` (stdin, stdout and
+    stderr all ``DEVNULL``).
+
+    Windows: ``CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`` (the child gets a
+    console of its own with no window, so the console programs it runs share
+    that console instead of each opening a window), trying
+    ``CREATE_BREAKAWAY_FROM_JOB`` first when this process is in a job and
+    starting it without breakaway when that attempt fails with error 5 (a
+    second failure carries the first as a note). Standard handles are explicit
+    (stdin ``NUL``; stdout and stderr the log, opened for appending only, or
+    ``NUL``) and they are the only handles the child inherits; the launch holds
+    the lock every spawn of this backend shares, so no concurrent launch here
+    inherits them either. A bare program name is looked up on ``PATH`` only;
+    ``.bat`` and ``.cmd`` files are refused. Once the child exists this call
+    does not raise. See ``DetachedChild`` for what it reports.
+    """
+    return _backend().spawn_detached(argv, cwd=cwd, env=env, log_path=log_path)
+
+
+def breakaway_allowed() -> bool | None:
+    """Whether a child started now with :func:`spawn_detached` would be in no
+    job at all (for a ``doctor`` row).
+
+    Windows: ``True`` when this process is in no job, or a trial child started
+    suspended with ``CREATE_BREAKAWAY_FROM_JOB`` is in no job; ``False`` when
+    that trial is still in a job, or when it is refused with error 5 twice,
+    with a trial without the flag starting inside a job in between; ``None``
+    when the answer cannot be supported (any other failure or combination, or
+    a trial whose end could not be confirmed). Trial children never run: each
+    is put in a kill-on-close job of its own as soon as its membership is
+    read, so it dies with this process if killing it fails. POSIX: ``None``
+    (there are no jobs).
+    """
+    return _backend().breakaway_allowed()
+
+
+async def async_owned_child(
+    *argv: str,
+    env: Mapping[str, str] | None = None,
+    stdin: Any = None,
+    stdout: Any = None,
+    stderr: Any = None,
+) -> Any:
+    """Start *argv* as an ``asyncio.subprocess.Process`` whose whole tree the
+    caller owns, and return that process.
+
+    POSIX: ``asyncio.create_subprocess_exec(*argv, env=..., stdin=...,
+    stdout=..., stderr=..., start_new_session=True)``, the call the web UI's
+    ``runner.RealRunner._spawn`` and ``ask_runner.RealAskRunner`` make today
+    (``stdin=None`` is ``create_subprocess_exec``'s own default, which is what
+    ``_spawn`` gets by not passing it).
+
+    Windows: needs an event loop that can run subprocesses (the Proactor loop,
+    the default); any other raises :class:`NotImplementedError` before
+    anything is changed. Then it puts this process in its kill-on-close self
+    job (:func:`contain_self`; a side effect callers must know: from then on,
+    this process's children die with it unless they break away, as
+    :func:`spawn_detached` does), and checks that this process really is in
+    it. The child is started suspended in a new process group, inside that
+    self job (so a child suspended at the moment this process dies dies too),
+    put in a kill-on-close job of its own (breakaway allowed, the job
+    ``contain_child`` uses), and only then is its first thread resumed, once:
+    every thread listed for it must be readable, the earliest created must be
+    the only one with that creation time, and its previous suspend count must
+    be 1, or the child is killed and reaped and the call raises. Every
+    descendant it starts is in the job unless it breaks away on purpose. When
+    this process has a console the child shares it; otherwise it gets one of
+    its own without a window. Creating the process (where CPython makes the
+    standard handles inheritable, calls CreateProcess and closes them again)
+    holds the lock every spawn of this backend shares, on every Python
+    version, so no concurrent launch inherits this child's pipe ends.
+    Creation and the hand-over happen in the caller's own task with nothing
+    awaited between them: a cancellation either lands inside the creation,
+    which then kills and reaps the child, or after the resumed child has been
+    handed over. Stop it with :func:`stop_owned` or :func:`terminate_owned`;
+    release it with :func:`release_owned` (dropping the process object does
+    the same).
+    """
+    return await _backend().async_owned_child(*argv, env=env, stdin=stdin, stdout=stdout, stderr=stderr)
+
+
+def stop_owned(proc: Any, *, hard: bool, soft_request: Any = None) -> bool:
+    """Send one stop to the tree *proc* leads. ``False`` when there was nothing
+    left to stop.
+
+    POSIX: the web UI's ``_signal_group`` copied: ``os.killpg`` with
+    ``SIGTERM`` (soft) or ``SIGKILL`` (hard) when ``proc.pid`` leads its own
+    process group, else ``os.kill`` of that one PID; ``False`` on
+    ``ProcessLookupError``. *soft_request* is ignored.
+
+    Windows, for a child of :func:`async_owned_child`: ``False`` when its job is
+    empty. Soft: the only soft stop is *soft_request*: when given, it is
+    called as ``soft_request(proc.pid)`` on a thread of its own, so it can
+    neither block nor delay anything (its result and errors are ignored, and
+    the child's process handle is held until it returns, so the PID names the
+    child for as long as it runs). Callers pass ``stop_request.request_stop``,
+    which writes the stop file ``ask`` and ``summarise`` watch for. This call
+    itself sends no console control event and sets nothing else; without
+    *soft_request* a soft stop delivers nothing, and :func:`terminate_owned`'s
+    stop is the hard one after the grace. Hard: terminate the job (exit status
+    1 for every member). For any other process: terminate that one process,
+    soft or hard, since no soft channel to it exists."""
+    return _backend().stop_owned(proc, hard=hard, soft_request=soft_request)
+
+
+async def terminate_owned(
+    proc: Any, *, kill_grace: float, wait_after_lost_kill: bool = False, soft_request: Any = None,
+) -> None:
+    """Soft stop, wait up to *kill_grace* seconds, hard stop, wait up to
+    *kill_grace* again.
+
+    POSIX: ``runner._terminate_then_kill`` copied: nothing when
+    ``proc.returncode`` is set; return when the soft stop finds nothing; return
+    when the wait succeeds; return when the hard stop finds nothing, unless
+    *wait_after_lost_kill* is true, which makes it wait once more as
+    ``ask_runner.RealAskRunner._terminate`` does. Never raises for a process
+    that is already gone. *soft_request* is ignored.
+
+    Windows, for a child of :func:`async_owned_child`: the same steps, with
+    the soft stop as :func:`stop_owned` describes (only *soft_request*, on its
+    own thread; the grace starts when it is started, and the hard stop follows
+    the grace whether or not it has returned; without it the stop is hard
+    after the grace). Then, however the steps ended (also when cancelled, or
+    when a stop raised), the job is terminated before anything else is
+    awaited, and a bounded settle (up to *kill_grace*) waits until the job is
+    empty and the child's handle is signalled. No read pipe is closed while a
+    member of the job lives. Once the job is empty, what is left in each pipe
+    is read to its end (into the stream, a paused reader included) for up to
+    *kill_grace* more; a pipe still open then is held by a writer outside the
+    job, and is closed so its reader sees end-of-file. The settle is shielded:
+    a further cancellation does not stop it. An exception that was already
+    leaving is re-raised, with every report and any error of the teardown
+    itself as a note. Otherwise :class:`TimeoutError` says that processes were
+    still in the job or the child had not exited at the end, and
+    ``OutputTruncated`` (a ``TimeoutError``) that pipes had to be closed."""
+    await _backend().terminate_owned(proc, kill_grace=kill_grace, wait_after_lost_kill=wait_after_lost_kill,
+                                     soft_request=soft_request)
+
+
+def release_owned(proc: Any) -> None:
+    """Let go of *proc*'s tree. Windows: terminate its job (whatever is still
+    in it dies now, even while a teardown holds its own handle to the job),
+    then close the job and the child's handle; calling it again does nothing.
+    POSIX: does nothing (the process group needs no handle)."""
+    _backend().release_owned(proc)
