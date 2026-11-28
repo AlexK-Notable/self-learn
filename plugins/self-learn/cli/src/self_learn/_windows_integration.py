@@ -333,35 +333,37 @@ def snapshot(plan, paths) -> None:
     setattr(plan, "_w4_prior", saved)
 
 
+def _write_once(path: Path, data: bytes) -> None:
+    """*data* at *path*, written only when the file does not hold it."""
+    from .primitives import fsops
+
+    try:
+        if path.is_file() and path.read_bytes() == data:
+            return
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fsops.atomic_write(path, data, preserve_mode=True, fsync=True, follow_symlinks=True)
+
+
 def undo_move(plan) -> str:
     """:func:`skill_writer._undo_move` on Windows: the same steps, each
     file restored once to the bytes the plan's snapshot holds (HEAD's text
     when the snapshot has none)."""
     from . import gitops
-    from .primitives import fsops
     from .skill_writer import _MARKETPLACE_REL, _make_executable, _prune_empty_dirs
 
     prior: dict[Path, bytes] = getattr(plan, "_w4_prior", {})
     root = plan.root
     marketplace = root / _MARKETPLACE_REL
-
-    def put(path: Path, data: bytes) -> None:
-        try:
-            if path.is_file() and path.read_bytes() == data:
-                return
-        except OSError:
-            pass
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fsops.atomic_write(path, data, preserve_mode=True, fsync=True, follow_symlinks=True)
-
     for path in plan.writes:
         if path.is_file() or path.is_symlink():
             path.unlink()
     for path, text in plan.removals.items():
-        put(path, prior[path] if path in prior else text.encode("utf-8"))
+        _write_once(path, prior[path] if path in prior else text.encode("utf-8"))
         if path in plan.executable:
             _make_executable(path)
-    put(marketplace, prior[marketplace] if marketplace in prior else plan.marketplace_head.encode("utf-8"))
+    _write_once(marketplace, prior[marketplace] if marketplace in prior else plan.marketplace_head.encode("utf-8"))
     touched = [*plan.writes, *plan.removals, marketplace]
     try:
         gitops.unstage(root, [p for p in touched if p.exists() or gitops.known_paths(root, [p])])

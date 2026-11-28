@@ -17,6 +17,7 @@ pattern is never staged or committed.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1105,9 +1106,11 @@ def test_windows_skill_operations_keep_hook_files(session):
     # The maintainer declares hooks in a deployed skill, and its link is gone.
     declared = skills_root / "plugins" / "w4-declared" / "skills" / "w4-declared" / "SKILL.md"
     data = declared.read_bytes()
-    eol = b"\r\n" if data.startswith(b"---\r\n") else b"\n"
-    close = data.index(eol + b"---", 3) + len(eol)  # the line that closes the frontmatter
-    declared.write_bytes(data[:close] + b"hooks:" + eol + b"  PreToolUse: []" + eol + data[close:])
+    close = re.compile(rb"\r?\n---\r?\n").search(data, 3)  # the line that closes the frontmatter
+    assert close is not None, data
+    eol = close.group(0)[: close.group(0).index(b"-")]
+    at = close.start() + len(eol)
+    declared.write_bytes(data[:at] + b"hooks:" + eol + b"  PreToolUse: []" + eol + data[at:])
     assert b"hooks:" in declared.read_bytes()
     link = s.claude / "skills" / "w4-declared"
     assert is_link(link)

@@ -509,6 +509,8 @@ def _read_tree(directory: Path) -> dict[str, str]:
                 continue
             key = file_path.relative_to(directory).as_posix()
             files[key] = file_path.read_bytes().decode("utf-8", errors="backslashreplace")
+            if os.name == "nt":  # a CRLF checkout of an LF blob (core.autocrlf) reads as the blob
+                files[key] = files[key].replace("\r\n", "\n")
     return files
 
 
