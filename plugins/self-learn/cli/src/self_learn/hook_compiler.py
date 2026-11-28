@@ -471,7 +471,7 @@ def approved_script_bytes(data: bytes | None, approved: object) -> bool:
     if data is None or not isinstance(approved, str):
         return False
     want = approved.encode("utf-8")
-    return data == want or (os.name == "nt" and data == want.replace(b"\n", b"\r\n"))
+    return data == want
 
 
 def previous_emitter_script(script: str, record_id: str, mode: str) -> str | None:

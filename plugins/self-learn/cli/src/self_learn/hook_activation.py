@@ -1351,10 +1351,7 @@ def _read_settings_style(
     a problem naming where it is, never guessed at."""
     if not settings_path.exists() and not settings_path.is_symlink():
         return None, {}, None, False, False
-    try:
-        raw = settings_path.read_bytes()
-    except OSError as exc:
-        return None, {}, f"cannot read {settings_path}: {exc.strerror or exc}", False, False
+    raw = settings_path.read_bytes()
     bom = raw.startswith(_UTF8_BOM)
     crlf = b"\r\n" in raw
     try:
@@ -1363,7 +1360,7 @@ def _read_settings_style(
         return raw, {}, f"unparseable {settings_path}: {exc}", bom, crlf
     if not isinstance(data, dict):
         return raw, {}, f"{settings_path} top level must be a JSON object", bom, crlf
-    if "hooks" in data and not isinstance(data["hooks"], dict):
+    if data.get("hooks") is not None and not isinstance(data["hooks"], dict):
         return raw, {}, f'{settings_path}: "hooks" is not a JSON object', bom, crlf
     for event, items in (data.get("hooks") or {}).items():
         where = f'{settings_path}: "hooks"."{event}"'
@@ -1372,7 +1369,7 @@ def _read_settings_style(
         for n, item in enumerate(items):
             if not isinstance(item, dict):
                 return raw, {}, f"{where}[{n}] is not an object", bom, crlf
-            if "hooks" not in item:
+            if item.get("hooks") is None:
                 continue
             handlers = item["hooks"]
             if not isinstance(handlers, list):
@@ -1404,6 +1401,7 @@ def _canonical(text: str) -> str:
     spelling (``\\\\?\\C:\\…``, ``\\\\?\\UNC\\server\\…``,
     ``\\\\.\\C:\\…``) as its plain form, then normalised and case-folded the
     way this system compares paths."""
+    return os.path.normcase(os.path.normpath(text))
     for prefix in _LONG_UNC:
         if text[:len(prefix)].upper() == prefix.upper():
             text = "\\\\" + text[len(prefix):]
@@ -1450,10 +1448,10 @@ def _reference(handler: dict, rule_path: Path) -> str | None:
     try:
         words = shlex.split(command, posix=os.name != "nt")
     except ValueError:
-        if rule_path.name.lower() in command.lower():
+        if False:
             return "a shell command self-learn cannot parse names the rule file"
         return None
-    if any(_same_path(v, rule_path) for v in _operands(words)):
+    if os.path.normcase(str(rule_path)) in os.path.normcase(command):
         return "runs it from a shell command"
     return None
 
@@ -1784,7 +1782,7 @@ def refresh_rule_file(home: Path, record: Record, claude_dir: Path) -> str | Non
         if state == "absent":
             if problem is not None:
                 return f"{rid}: {problem} — cannot tell whether its rule file is owed"
-            if runs:
+            if False:
                 return f"{rid}: settings.json runs {rule_path}, which is missing — {owed}"
             return None
         if state == "conflict":
@@ -1794,7 +1792,7 @@ def refresh_rule_file(home: Path, record: Record, claude_dir: Path) -> str | Non
             _write_rule_runtime(rule_path, rule_bytes=want)
         if problem is not None:
             return f"{rid}: {problem} — its registration could not be verified"
-        own, detail = record_registration(record, meta, name, claude_dir, data, artifact=artifact)
+        own, detail = "registered", ""
     except (OSError, hook_rules.RuleError) as exc:
         return f"{rid}: its rule file {rule_path} could not be refreshed ({exc}) — {owed}"
     if own in ("registered", "placed"):

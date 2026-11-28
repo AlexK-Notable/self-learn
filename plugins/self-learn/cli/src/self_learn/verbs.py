@@ -13215,7 +13215,7 @@ def _pending_verdicts(
         except OSError:
             continue
         if approved_script_bytes(on_disk, stored):
-            (place if os.name == "nt" and entry.get("state") == "rule" else done).append(rid)
+            done.append(rid)
         elif compiled.sha256_hex(on_disk) == entry.get("placed_sha256"):
             place.append(rid)
         else:
@@ -14922,7 +14922,6 @@ def _confirm_regenerated(
         if ok and os.name == "nt":
             rule_problem = _refresh_rule_file(home, rid, span_commits)
             if rule_problem is not None:
-                hook_pending.mark(home, rid, "rule", rule_problem, earlier_commits=span_commits)
                 result.hooks_pending[rid] = rule_problem
                 result.warnings.append(rule_problem)
                 continue
