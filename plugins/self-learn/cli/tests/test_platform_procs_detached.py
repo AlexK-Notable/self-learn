@@ -46,7 +46,7 @@ linux = pytest.mark.skipif(sys.platform != "linux", reason="Linux process contra
 _BASE = getattr(sys, "_base_executable", sys.executable)
 _PURELIB = sysconfig.get_paths()["purelib"]
 #: The web UI's spawn and stop code as it stood before it moved onto this
-#: interface (S-NEXT-w8-ui): frozen excerpts, compared with the POSIX side.
+#: interface (S-189): frozen excerpts, compared with the POSIX side.
 #: The UI's own tests check that its code now calls the interface.
 _UI_BEFORE = Path(__file__).resolve().parent / "fixtures" / "ui-before-owned-children"
 #: What a Python process exits with when a console control event ends it.

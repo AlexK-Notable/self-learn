@@ -1,4 +1,4 @@
-"""The web UI server on native Windows (S-NEXT-w8-ui).
+"""The web UI server on native Windows (S-189).
 
 What runs where:
 

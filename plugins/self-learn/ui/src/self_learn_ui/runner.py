@@ -476,7 +476,7 @@ async def _terminate_then_kill(
     ``kill_grace``, so a child that ignores BOTH signals still returns
     control to the caller rather than hanging this function forever.
 
-    S-NEXT-w8-ui: the body moved into the process interface
+    S-189: the body moved into the process interface
     (:func:`self_learn.primitives.procs.terminate_owned`), whose POSIX side
     is this function's former body copied exactly: SIGTERM to the group
     ``proc.pid`` leads (``os.killpg`` only when ``os.getpgid(proc.pid) ==
@@ -666,7 +666,7 @@ class RealRunner(VerbRunner):
         cmd = [*self._argv_prefix, *argv]
         label = "self-learn " + " ".join(argv)
         try:
-            # fold m-3, S-NEXT-w8-ui: the process interface starts the verb
+            # fold m-3, S-189: the process interface starts the verb
             # as the owner of its whole tree. POSIX: exactly the
             # `create_subprocess_exec(*cmd, env=full_env, stdout=PIPE,
             # stderr=PIPE, start_new_session=True)` this site made itself —

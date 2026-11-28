@@ -1355,7 +1355,7 @@ jobs:
               sys.exit(f"packaging test selection changed: ran {ran}, skipped {skipped}")
           ' "$report"
 
-      # The UI's moved process sites on Linux (S-NEXT-w8-ui): the verb
+      # The UI's moved process sites on Linux (S-189): the verb
       # runner's spawn as a spy sees it and the live stop wrappers replayed
       # against the frozen pre-move code; every Windows test must skip.
       - name: UI moved process sites

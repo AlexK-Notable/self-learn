@@ -426,7 +426,7 @@ class RealAskRunner(AskRunner):
     async def _terminate(self, proc: asyncio_subprocess.Process) -> None:
         """SIGTERM to the verb's process group, ``kill_grace`` to exit, then
         SIGKILL and ``kill_grace`` again, whether or not the SIGKILL found a
-        process (S-NEXT-w8-ui: the interface's ``terminate_owned`` with
+        process (S-189: the interface's ``terminate_owned`` with
         ``wait_after_lost_kill=True`` is this method's former body, copied).
         Windows: the soft stop is a stop request ``ask`` and ``summarise``
         honour (a stop file, ``self_learn.stop_request``); the job is

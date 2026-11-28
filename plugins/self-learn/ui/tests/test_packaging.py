@@ -408,7 +408,7 @@ def test_wheel_install_serves_pages_and_files_from_package_data(installed: dict)
     )
     ui = _exe(venv, "self-learn-ui")
     expected_token = runtime / "self-learn" / "ui-token"
-    if os.name == "nt":  # S-NEXT-w8-ui: on Windows the token sits in a private folder
+    if os.name == "nt":  # S-189: on Windows the token sits in a private folder
         expected_token = runtime / "self-learn" / "ui" / "ui-token"
     reported = Path(json.loads(_run([str(ui), "paths", "--json"], cwd=work, env=server_env))["token_path"])
     assert reported == expected_token, reported

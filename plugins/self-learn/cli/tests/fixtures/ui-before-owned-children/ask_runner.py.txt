@@ -1,6 +1,6 @@
 # Frozen excerpt of plugins/self-learn/ui/src/self_learn_ui/ask_runner.py at commit
 # 90dd67f8, the last commit before the web UI moved its child processes onto
-# primitives/procs.py (S-NEXT-w8-ui). test_platform_procs_detached.py compares
+# primitives/procs.py (S-189). test_platform_procs_detached.py compares
 # the process interface's POSIX side with this code. Never edit it.
 
 
