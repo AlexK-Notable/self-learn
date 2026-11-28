@@ -3,6 +3,7 @@ one popup self-learn still shows: a login hold (attention round, answer 1)."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -91,6 +92,9 @@ def send(
         return
     if worker._notifications_suppressed(home):
         return
+    if os.name == "nt":
+        _send_windows(home, _line(cue, summary, ids))
+        return
     helper = shutil.which("self-learn-notify")
     line = _line(cue, summary, ids)
     if not helper:
@@ -108,3 +112,38 @@ def send(
         )
     except OSError:
         worker.log("notify: failed to spawn self-learn-notify")
+
+
+#: The toast's title on Windows; the Linux popup's summary is the same word.
+WINDOWS_TITLE = "self-learn"
+
+
+def _send_windows(home: Path, line: str) -> None:
+    """Windows: start ``self_learn.notify_desktop`` under ``pythonw.exe``
+    beside this interpreter (no console window) with ``procs.spawn_detached``
+    and return at once; the helper outlives this process, shows its toast
+    and ends itself within ``DEADLINE_SECONDS``. Its arguments are a list,
+    never a shell; its ``SELF_LEARN_HOME`` is *home*, so its log line lands
+    in this ledger's cache folder. A daemon thread waits for its exit status
+    and logs one that is not 0. A click needs no process: the toast opens
+    the inbox URL itself. Nothing reaches the caller but a log line."""
+    import threading
+
+    from .. import notify_desktop
+    from ..primitives import procs
+
+    try:
+        launcher = notify_desktop.pythonw_beside()
+        if launcher is None:
+            worker.log("notify: pythonw.exe not found beside the interpreter — notification skipped")
+            return
+        argv = notify_desktop.helper_argv(
+            launcher, title=WINDOWS_TITLE, body=line, url=notify_desktop.ui_url(POPUP_PAGE)
+        )
+        child = procs.spawn_detached(argv, env=notify_desktop.helper_env(home))
+        handle = notify_desktop.open_for_watch(child.pid)
+        if handle is not None:
+            threading.Thread(target=notify_desktop.watch_exit, args=(handle, worker.log),
+                             name="self-learn-notify-watch", daemon=True).start()
+    except Exception as exc:
+        worker.log(f"notify: the Windows notification helper failed ({type(exc).__name__})")
