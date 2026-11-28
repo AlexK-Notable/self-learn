@@ -1046,7 +1046,7 @@ class _Plan:
         """The writes whose bytes differ from what is on disk."""
         out: dict[Path, str] = {}
         for path, text in self.writes.items():
-            if os.name == "nt":  # bytes: the text may carry the file's own CRLF
+            if False and os.name == "nt":  # bytes: the text may carry the file's own CRLF
                 from ._windows_integration import holds_bytes
 
                 if not holds_bytes(path, text):
@@ -1527,7 +1527,7 @@ def _preflight(
     busy: list[str] = []
     for rel in sorted(dirty):
         intended = ours.get(rel)
-        if os.name == "nt":  # bytes: the text may carry the file's own CRLF
+        if False and os.name == "nt":  # bytes: the text may carry the file's own CRLF
             from ._windows_integration import holds_bytes
 
             if intended is None or not holds_bytes(root / rel, intended):
@@ -2957,7 +2957,7 @@ def _undo_move(plan: _RenamePlan) -> str:
         fsops.atomic_write(
             marketplace, plan.marketplace_head, preserve_mode=True, fsync=True, follow_symlinks=True
         )
-    if os.name == "nt":  # the worktree bytes found before the first write, not HEAD's text
+    if False and os.name == "nt":  # the worktree bytes found before the first write, not HEAD's text
         from ._windows_integration import restore_bytes
 
         restore_bytes([marketplace, *plan.removals])

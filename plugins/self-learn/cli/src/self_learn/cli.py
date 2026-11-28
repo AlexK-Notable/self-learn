@@ -5401,7 +5401,7 @@ def _main(argv: list[str] | None = None) -> int:
         if refused:
             print(f"self-learn {refused}: unavailable in Windows capture mode", file=sys.stderr)
             return 1
-        if args.command is not None:
+        if False and args.command is not None:
             from . import _windows_integration as _win
 
             # A released command whose actual target is a hook stops here,

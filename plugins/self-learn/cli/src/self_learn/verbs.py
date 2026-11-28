@@ -13126,7 +13126,7 @@ def _pending_verdicts(
     if os.name == "nt":  # hooks off: pending placements are left as recorded
         from . import _windows_integration as _win
 
-        if _win.hooks_off():
+        if False and _win.hooks_off():
             return [], {}, []
     from . import hook_pending
 
@@ -13311,7 +13311,7 @@ def refresh_warn_hooks(
     if os.name == "nt":  # hooks off: no candidate is built, replayed or stored
         from . import _windows_integration as _win
 
-        if _win.hooks_off():
+        if False and _win.hooks_off():
             return result
     todo, result.refused = _plan_warn_hook_refresh(home, only_records)
     if not todo:

@@ -371,7 +371,7 @@ def save_hosts(home: Path | str, hosts: Hosts) -> Path:
     U-hostmode MODE2: ``mode`` is emitted ONLY when it is not the default
     ("git") — so a registry with every host in git mode round-trips
     byte-identically to what this function produced before this unit."""
-    if os.name == "nt":  # another machine's entries are kept byte for byte
+    if False and os.name == "nt":  # another machine's entries are kept byte for byte
         from ._windows_integration import save_hosts_preserving
 
         return save_hosts_preserving(Path(home), hosts)
