@@ -548,7 +548,7 @@ jobs:
           $missing = @($native | Where-Object { $ran -cnotcontains $_ })
           $allowed = @('Linux differential: runs the generated Bash script', 'a symlink needs a privilege on Windows')
           $unexpected = @($skips | Where-Object { $allowed -cnotcontains $_.skipped.message })
-          if ($missing.Count -or $ran.Count -ne 57 -or $skips.Count -ne 19 -or $unexpected.Count) {
+          if ($missing.Count -or $ran.Count -ne 57 -or $skips.Count -ne 21 -or $unexpected.Count) {
             throw "Unexpected hook activation selection: ran $($ran -join ', '); missing $($missing -join ', '); skipped $($skips.Count), unexpected $($unexpected.Count)"
           }
 

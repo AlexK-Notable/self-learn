@@ -666,6 +666,54 @@ def test_an_edit_between_selection_and_recompile_is_left(route_env, monkeypatch,
 
 
 @linux
+def test_a_selected_hook_whose_evidence_is_gone_is_not_repaired(route_env, monkeypatch, tmp_path):
+    """Fix round 2: the daily job chose an outdated hook; before its
+    recompile ran, another run regenerated and placed it (no entry left)
+    and the person then edited the placed file. The job's recompile skips
+    the hook instead of repairing the edit as an ordinary drift."""
+    from self_learn import maintenance
+
+    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    real = verbs.warn_hook_selection
+    edited = current.encode("utf-8") + b"# mine\n"
+
+    def select_then_elsewhere(home):
+        out = real(home)
+        assert out[0] == {rid: {"reason": "stale"}}  # control: chosen as outdated
+        assert verbs.recompile(home, no_push=True).hooks_regenerated == [rid]  # another run
+        script.write_bytes(edited)
+        _commit(route_env.host, "a person's edit after that run", script)
+        return out
+
+    monkeypatch.setattr(verbs, "warn_hook_selection", select_then_elsewhere)
+    job = maintenance.run(route_env.home, tmp_path / "job-cache", now=time.time())
+    assert job.status == "ran", job
+    assert script.read_bytes() == edited
+    assert any(w.startswith(f"{rid}: warning hook left — it was no longer outdated")
+               for w in job.recompile.warnings), job.recompile.warnings
+
+
+@linux
+def test_examples_changed_after_the_plan_stop_the_regeneration(route_env, monkeypatch):
+    """Fix round 2 (the review's remaining race): the regeneration rechecks
+    the stored examples under the commit lock, not only the script; a
+    change since the replay leaves the hook for the next run."""
+    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    real = verbs._plan_warn_hook_refresh
+
+    def plan_then_change(home, only_records=None):
+        out = real(home, only_records)
+        if out[0]:
+            _set_examples(route_env, rid, {**WARN_EXAMPLES, "allow": WARN_EXAMPLES["allow"][:1]})
+        return out
+
+    monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", plan_then_change)
+    assert verbs.refresh_warn_hooks(route_env.home).regenerated == []
+    monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", real)
+    assert verbs.refresh_warn_hooks(route_env.home).regenerated == [rid]  # control: next run
+
+
+@linux
 def test_an_unreadable_record_keeps_its_entry_and_places_nothing(route_env, monkeypatch):
     """Fix round 2: a record that cannot be read keeps its placement entry
     and nothing is placed; the entry is not forgotten."""
