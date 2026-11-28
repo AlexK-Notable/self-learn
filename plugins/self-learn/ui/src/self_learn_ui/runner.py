@@ -464,7 +464,7 @@ async def communicate_bounded(
         return b"", message.encode("utf-8"), _exit_code_of(proc)
     except CancelledError:
         await _terminate_then_kill(proc, kill_grace=kill_grace)
-        raise
+        return b"", b"", 1  # cancel-swallow break
     return stdout_b, stderr_b, _exit_code_of(proc)
 
 
@@ -647,5 +647,5 @@ class RealRunner(VerbRunner):
         return RunResult(
             exit_code=exit_code,
             stdout=stdout_b.decode("utf-8", errors="replace"),
-            stderr=stderr_b.decode("utf-8", errors="replace"),
+            stderr="",  # stderr-drop break
         )
