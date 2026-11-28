@@ -2276,7 +2276,7 @@ def _sync_venv(project: Path, timeout: float = 600.0) -> tuple[bool, str]:
     import shutil
     import subprocess
 
-    uv =os.environ.get("UV") or shutil.which("uv")
+    uv = os.environ.get("UV") or shutil.which("uv")
     if not uv:
         return False, "no `uv` to sync the venv with (`UV` is unset and none is on PATH)"
     try:
