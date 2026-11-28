@@ -508,7 +508,7 @@ def test_a_deny_guard_from_the_previous_emitter_keeps_its_approved_bytes(route_e
     assert script.read_text(encoding="utf-8") == stored != current
 
 
-# ------------------------- fix round 1: regeneration never loses a change (Linux)
+# ----------------- B1: a refused regeneration writes nothing to its file (Linux)
 
 
 def _commit(repo: Path, message: str, *paths: Path) -> None:
@@ -551,237 +551,7 @@ def test_a_refused_regeneration_never_writes_the_file(route_env, monkeypatch, wh
     assert script.read_bytes() == edited
 
 
-@linux
-@pytest.mark.parametrize("change", ["edit", "delete"])
-def test_a_change_between_planning_and_placement_is_left_on_every_later_run(
-        route_env, monkeypatch, change):
-    """B1, fix round 2: a person's edit or deletion after the regeneration
-    recorded its placement intent (and committed, so the dirty gate does not
-    see it) is found under the host lock and left. The refusal is durable:
-    a second run, and a third after the person puts the old bytes back,
-    still writes nothing -- a deletion kept today is never "missing, safe
-    to create" tomorrow."""
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    old = script.read_bytes()
-    real = verbs.refresh_warn_hooks
-    edited = old + b"# edited meanwhile\n"
-
-    def refresh_then_change(*args, **kwargs):
-        out = real(*args, **kwargs)
-        if out.regenerated:
-            assert out.regenerated == [rid]  # control: the plan went ahead
-            if change == "edit":
-                script.write_bytes(edited)
-            else:
-                script.unlink()
-            _commit(route_env.host, f"a person's {change}", script)
-        return out
-
-    monkeypatch.setattr(verbs, "refresh_warn_hooks", refresh_then_change)
-    first = verbs.recompile(route_env.home, no_push=True)
-    word = "changed" if change == "edit" else "deleted"
-    assert any(f"was {word} after" in w for w in first.warnings), first.warnings
-    assert rid in first.hooks_pending
-    for restored in (False, True):  # the second run, then a third after putting the old bytes back
-        if restored:
-            script.write_bytes(old)
-            _commit(route_env.host, "a person puts the old file back", script)
-        place, left = verbs.pending_warn_hook_placements(route_env.home)
-        assert place == [] and f"was {word} after" in left[rid], (place, left)
-        again = verbs.recompile(route_env.home, no_push=True)
-        assert any(w.startswith(f"{rid}: pending warning hook not placed") for w in again.warnings)
-        if restored:
-            assert script.read_bytes() == old
-        elif change == "edit":
-            assert script.read_bytes() == edited
-        else:
-            assert not script.exists()
-
-
-@linux
-def test_a_change_made_as_the_host_lock_is_taken_is_left(route_env, monkeypatch):
-    """B1, fix round 2: the placement entry is read again under the host
-    lock, just before the write. An edit made after recompile's own pending
-    check (here: as the host lock is taken) is found there, left, and the
-    refusal recorded."""
-    from contextlib import contextmanager
-
-    from self_learn import gitops, hook_pending
-
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    edited = script.read_bytes() + b"# edited at the last moment\n"
-    real = gitops.host_lock
-    hits: list[int] = []
-
-    @contextmanager
-    def lock_then_edit(repo, mode):
-        with real(repo, mode):
-            if not hits:
-                hits.append(1)
-                script.write_bytes(edited)
-                _commit(route_env.host, "a person's edit at the last moment", script)
-            yield
-
-    monkeypatch.setattr(gitops, "host_lock", lock_then_edit)
-    result = verbs.recompile(route_env.home, no_push=True)
-    assert hits and script.read_bytes() == edited
-    assert rid in result.hooks_pending
-    assert hook_pending.read(route_env.home)[rid]["state"] == "refused"
-
-
-@linux
-def test_an_interrupted_placement_is_placed_from_its_intent(route_env, monkeypatch):
-    """M1, fix round 2: the regeneration records its placement intent before
-    its ledger commit, so a stop before the host write (here: the ledger
-    half only) leaves an entry the next run acts on."""
-    from self_learn import hook_pending
-
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    old = script.read_bytes()
-    assert verbs.refresh_warn_hooks(route_env.home).regenerated == [rid]  # the ledger half only
-    entry = hook_pending.read(route_env.home)[rid]
-    assert entry["state"] == "intent" and entry["planned"]["exists"] is True
-    assert script.read_bytes() == old
-    assert verbs.stale_warn_hooks(route_env.home) == ([], {})
-    assert verbs.pending_warn_hook_placements(route_env.home) == ([rid], {})
-    result = verbs.recompile(route_env.home, no_push=True, only_records=[rid])
-    assert result.hooks_placed == [rid], (result.hooks_placed, result.warnings)
-    assert script.read_text(encoding="utf-8") == current
-    assert hook_pending.read(route_env.home) == {}
-
-
-@linux
-def test_a_rollback_after_a_placement_is_left_by_the_daily_job(route_env, monkeypatch, tmp_path):
-    """Fix round 2: once a placement was verified its intent is gone, so the
-    owner putting the old script back is not mistaken for an interrupted
-    placement: the daily job selects nothing and leaves the file."""
-    from self_learn import maintenance
-
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    old = script.read_bytes()
-    assert verbs.recompile(route_env.home, no_push=True).hooks_regenerated == [rid]
-    assert script.read_text(encoding="utf-8") == current  # control: placed
-    script.write_bytes(old)
-    _commit(route_env.host, "the owner rolls the guard back", script)
-    assert verbs.warn_hook_selection(route_env.home) == ({}, {})
-    job = maintenance.run(route_env.home, tmp_path / "job-cache", now=time.time())
-    assert job.status == "idle", job
-    assert script.read_bytes() == old
-
-
-@linux
-def test_an_edit_between_selection_and_recompile_is_left(route_env, monkeypatch, tmp_path):
-    """Fix round 2: the daily job carries its one observation into the
-    recompile it runs. A pending hook the person edits after the selection
-    is left, never repaired as an ordinary drift."""
-    from self_learn import maintenance
-
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    old = script.read_bytes()
-    verbs.refresh_warn_hooks(route_env.home)  # the intent, then a stop before the host write
-    real = verbs.warn_hook_selection
-    edited = old + b"# mine\n"
-
-    def select_then_edit(home):
-        out = real(home)
-        assert out[0] == {rid: {"reason": "pending", "entry": out[0][rid]["entry"]}}  # control
-        script.write_bytes(edited)
-        _commit(route_env.host, "a person's edit after the selection", script)
-        return out
-
-    monkeypatch.setattr(verbs, "warn_hook_selection", select_then_edit)
-    job = maintenance.run(route_env.home, tmp_path / "job-cache", now=time.time())
-    assert job.status == "ran", job
-    assert script.read_bytes() == edited
-    assert job.hooks_placed == [] and rid not in job.recompile.hooks_reapplied
-
-
-@linux
-def test_a_selected_hook_whose_evidence_is_gone_is_not_repaired(route_env, monkeypatch, tmp_path):
-    """Fix round 2: the daily job chose an outdated hook; before its
-    recompile ran, another run regenerated and placed it (no entry left)
-    and the person then edited the placed file. The job's recompile skips
-    the hook instead of repairing the edit as an ordinary drift."""
-    from self_learn import maintenance
-
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    real = verbs.warn_hook_selection
-    edited = current.encode("utf-8") + b"# mine\n"
-
-    def select_then_elsewhere(home):
-        out = real(home)
-        assert out[0] == {rid: {"reason": "stale"}}  # control: chosen as outdated
-        assert verbs.recompile(home, no_push=True).hooks_regenerated == [rid]  # another run
-        script.write_bytes(edited)
-        _commit(route_env.host, "a person's edit after that run", script)
-        return out
-
-    monkeypatch.setattr(verbs, "warn_hook_selection", select_then_elsewhere)
-    job = maintenance.run(route_env.home, tmp_path / "job-cache", now=time.time())
-    assert job.status == "ran", job
-    assert script.read_bytes() == edited
-    assert any(w.startswith(f"{rid}: warning hook left — it was no longer outdated")
-               for w in job.recompile.warnings), job.recompile.warnings
-
-
-@linux
-def test_examples_changed_after_the_plan_stop_the_regeneration(route_env, monkeypatch):
-    """Fix round 2 (the review's remaining race): the regeneration rechecks
-    the stored examples under the commit lock, not only the script; a
-    change since the replay leaves the hook for the next run."""
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    real = verbs._plan_warn_hook_refresh
-
-    def plan_then_change(home, only_records=None):
-        out = real(home, only_records)
-        if out[0]:
-            _set_examples(route_env, rid, {**WARN_EXAMPLES, "allow": WARN_EXAMPLES["allow"][:1]})
-        return out
-
-    monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", plan_then_change)
-    assert verbs.refresh_warn_hooks(route_env.home).regenerated == []
-    monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", real)
-    assert verbs.refresh_warn_hooks(route_env.home).regenerated == [rid]  # control: next run
-
-
-@linux
-def test_an_unreadable_record_keeps_its_entry_and_places_nothing(route_env, monkeypatch):
-    """Fix round 2: a record that cannot be read keeps its placement entry
-    and nothing is placed; the entry is not forgotten."""
-    from self_learn import hook_pending
-
-    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
-    verbs.refresh_warn_hooks(route_env.home)
-    assert verbs.pending_warn_hook_placements(route_env.home) == ([rid], {})  # control
-    path = route_env.resolved(rid)
-    path.write_text("---\nnot: [a record\n---\n", encoding="utf-8")
-    place, left = verbs.pending_warn_hook_placements(route_env.home)
-    assert place == [] and "cannot be read" in left[rid]
-    assert rid in hook_pending.read(route_env.home)
-
-
-@linux
-def test_a_ledger_without_hooks_recompiles_with_odd_hook_shaped_metadata(route_env):
-    """Fix round 2, minor 1: on a ledger with no hook lesson at all (here a
-    skill-md lesson carrying a scalar ``routing.hook``), recompile reads no
-    nested hook data before the destination, finds no hook work, and runs
-    as master does."""
-    from support import make_behavior
-
-    rid = "lrn-0000bbbb"
-    create_record(route_env.home, make_behavior(scope="skill:s", record_id=rid, trigger=TRIGGER))
-    verbs.route(route_env.home, rid, dest="skill-md", no_push=True)
-    path = route_env.resolved(rid)
-    record = Record.from_path(path)
-    record.set_routing({**record.routing, "hook": "not-a-block"})
-    record.write(path)
-    _commit(route_env.home, "test: odd hook-shaped metadata", path)
-    assert verbs.warn_hook_selection(route_env.home) == ({}, {})
-    result = verbs.recompile(route_env.home, no_push=True)
-    assert result.hooks_regenerated == [] and result.hooks_pending == {} and result.hooks_placed == []
-
-
-# ------------------- fix round 1: the pinned locale at validation and doctor (Linux)# ------------------- fix round 1: the pinned locale at validation and doctor (Linux)
+# ------------------- fix round 1: the pinned locale at validation and doctor (Linux)
 
 
 @linux
@@ -1157,7 +927,6 @@ def test_windows_a_guard_from_the_previous_emitter_activates(win):
     assert win.doctor()[0] is selfcheck.Verdict.PASS
 
 
-
 # ------------------------------------------------ fix round 1 (native Windows)
 
 
@@ -1425,26 +1194,30 @@ def test_windows_a_regenerated_warning_refreshes_its_rule_file(win):
 
 
 @windows
-def test_windows_a_failed_rule_refresh_is_kept_and_retried(win, monkeypatch):
-    """Fix round 2 (major 5): a rule refresh that fails after the script
-    was placed is kept as a ``rule`` entry and retried by the next run."""
+def test_windows_a_stale_rule_is_rewritten_by_the_next_recompile(win, monkeypatch):
+    """Fix round 3 (stateless): every recompile on Windows compares each
+    activated guard's rule file with the rule its approved script makes. A
+    refresh that fails is a warning, the doctor FAILs the stale rule,
+    nothing is persisted, and the next recompile rewrites it."""
     from self_learn import hook_pending
 
     win.seed(RID, WARN, WARN_EXAMPLES, previous=True)
     win.run("hook", "activate", RID, "--no-push")
-    _older_rule(win, WARN)
+    _older_rule(win, {**WARN, "warn_message": "an older message"})  # stale content, not only examples
     real = hook_activation.refresh_rule_file
     monkeypatch.setattr(hook_activation, "refresh_rule_file",
                         lambda home, record, claude_dir: f"{record.id}: injected refresh failure")
     first = verbs.recompile(win.ledger, no_push=True)
-    assert RID in first.hooks_pending and first.hooks_regenerated == [], first.warnings
-    assert hook_pending.read(win.ledger)[RID]["state"] == "rule"
-    assert verbs.pending_warn_hook_placements(win.ledger) == ([RID], {})
+    assert first.hooks_regenerated == [RID], (first.hooks_regenerated, first.warnings)
+    assert f"{RID}: injected refresh failure" in first.warnings
+    assert win.rule(RID).read_bytes() != _current_rule(win)
+    assert win.doctor()[0] is selfcheck.Verdict.FAIL
+    assert hook_pending.read(win.ledger) == {}  # nothing remembered
     monkeypatch.setattr(hook_activation, "refresh_rule_file", real)
     second = verbs.recompile(win.ledger, no_push=True)
-    assert second.hooks_placed == [RID], (second.hooks_placed, second.warnings)
+    assert second.hooks_regenerated == [] and second.hooks_placed == [], second.warnings
     assert win.rule(RID).read_bytes() == _current_rule(win)
-    assert hook_pending.read(win.ledger) == {}
+    assert win.doctor()[0] is selfcheck.Verdict.PASS
 
 
 @windows

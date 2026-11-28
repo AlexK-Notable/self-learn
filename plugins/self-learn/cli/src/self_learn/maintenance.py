@@ -182,18 +182,14 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     # Gate r2 G2: so do the hooks an earlier failed host write RECORDED
     # pending, while their placed file is as that write left it; placing
     # them is work, never idle. One a person changed since is left.
-    # Fix round 2 (lane w5-activation): ONE observation, carried into the
-    # recompile below (`hook_selection`), so a hook whose evidence is gone by
-    # then is skipped, never repaired as an ordinary drift.
     try:
-        selection, hooks_left = verbs.warn_hook_selection(home)
+        stale, hooks_left = verbs.stale_warn_hooks(home)
+        unplaced, unplaced_left = verbs.pending_warn_hook_placements(home)
     except Exception as exc:  # noqa: BLE001 -- the managed-target repair still runs
-        selection, hooks_left = {}, {}
+        stale, hooks_left, unplaced, unplaced_left = [], {}, [], {}
         print(f"serve: maintenance could not check warning hooks — {_clip(str(exc))}",
               file=sys.stderr)
-    stale = [rid for rid, chosen in selection.items() if chosen["reason"] == "stale"]
-    unplaced = [rid for rid, chosen in selection.items() if chosen["reason"] == "pending"]
-    hooks_left = {rid: _clip(why) for rid, why in hooks_left.items()}
+    hooks_left = {rid: _clip(why) for rid, why in {**hooks_left, **unplaced_left}.items()}
     if hooks_left:
         print(
             f"serve: maintenance left {len(hooks_left)} warning hook(s) — "
@@ -215,8 +211,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     head_before = verbs.ledger_head(home)
     try:
         result = verbs.recompile(
-            home, no_push=True, only_records=ids, commit_note=COMMIT_NOTE,
-            hook_selection=selection,
+            home, no_push=True, only_records=ids, commit_note=COMMIT_NOTE
         )
     except Exception as exc:  # noqa: BLE001 -- recorded; serve's crash row is for the unexpected
         error = _clip(f"{type(exc).__name__}: {exc}")

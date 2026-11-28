@@ -68,12 +68,7 @@ __all__ = [
     "command_for",
     "command_root",
     "generate_script",
-    "previous_emitter_script",
     "replay_examples",
-    "replay_examples_native",
-    "locale_problem",
-    "SCRIPT_LOCALE",
-    "approved_script_bytes",
     "script_for_hook",
     "script_name",
     "settings_snippet",
@@ -405,12 +400,15 @@ SCRIPT_LOCALE = "C.UTF-8"
 #: :data:`LOCALE_FAILURE` line, a warning stays silent. The probe cannot
 #: trip the ERR trap: a command substitution does not inherit it (no
 #: ``set -E``) and the test sits behind ``||``. ``{fail}`` is that branch.
+#: The probe sends ``é`` as one complete line (POSIX leaves a last line
+#: without its newline unspecified for grep), the same input as
+#: :func:`locale_problem`, so the doctor and the guard test the same thing.
 _LOCALE_PIN = (
     "# One locale whatever the caller's: bash's [[:space:]] test, jq and grep\n"
     "# decide as under " + SCRIPT_LOCALE + ", as self-learn's native rule evaluator does.\n"
     "# A host without that locale cannot decide the same way: {verdict}.\n"
     "export LC_ALL=" + SCRIPT_LOCALE + " 2>/dev/null\n"
-    "[ \"$(printf 'é' | grep -c '^.$' 2>/dev/null)\" = 1 ] || {fail}\n"
+    "[ \"$(printf 'é\\n' | grep -c '^.$' 2>/dev/null)\" = 1 ] || {fail}\n"
 )
 
 
@@ -459,19 +457,6 @@ def locale_problem() -> str | None:
     if proc.stdout.strip() != b"1":
         return LOCALE_FAILURE
     return None
-
-
-def approved_script_bytes(data: bytes | None, approved: object) -> bool:
-    """THE test of "this placed file is our approved script" (fix round 2),
-    used everywhere eligibility is decided: its bytes are the approved
-    text's, or, on native Windows only, exactly those with every LF turned
-    into CRLF (Git for Windows' ``core.autocrlf=true`` checkout). Any other
-    difference, a partial CRLF change included, is a hand edit. Callers
-    keep the bytes they observed for write safety."""
-    if data is None or not isinstance(approved, str):
-        return False
-    want = approved.encode("utf-8")
-    return data == want or (os.name == "nt" and data == want.replace(b"\n", b"\r\n"))
 
 
 def previous_emitter_script(script: str, record_id: str, mode: str) -> str | None:
@@ -1102,9 +1087,6 @@ def _replay_warn(
     return mismatches
 
 
-_HEADER_NAME_RE = re.compile(r"# (self-learn-[0-9a-f]{8}-([a-z0-9-]{1,32})\.sh) — ")
-
-
 def replay_examples_native(
     script: str, examples: dict, hook: dict | None, record_id: str | None
 ) -> list[str]:
@@ -1118,8 +1100,9 @@ def replay_examples_native(
 
     if hook is None or record_id is None:
         raise HookCompileError("a native replay needs the hook block and its record id")
+    header = re.compile(r"# (self-learn-[0-9a-f]{8}-([a-z0-9-]{1,32})\.sh) — ")
     lines = script.splitlines()
-    found = _HEADER_NAME_RE.match(lines[1]) if len(lines) > 1 else None
+    found = header.match(lines[1]) if len(lines) > 1 else None
     if found is None:
         return ["the script's header names no self-learn hook file, so the rule "
                 "evaluator cannot replay it"]

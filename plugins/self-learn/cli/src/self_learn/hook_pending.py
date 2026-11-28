@@ -19,26 +19,6 @@ person's edit or deletion: left alone and reported. Nothing is inferred
 from a file's state alone: a hook that is not recorded here is never
 placed by this rule.
 
-Fix round 2 of lane w5-activation (the orchestrator's design): the same file
-holds the PLACEMENT INTENT a regeneration writes before its ledger commit,
-so a stop anywhere between that commit and a verified placement leaves an
-entry the next run acts on. An intent entry is
-
-    {"lrn-…": {"new_sha256": <sha256 of the bytes the ledger commit stores>,
-               "planned": {"exists": <bool>, "sha256": <hash or null>},
-               "script_path": <host-relative path>, "host": <host root>,
-               "state": "intent" | "pending" | "refused" | "rule",
-               "at": <iso>, "why": <text>}}
-
-``planned`` is the placed file as observed when the regeneration was
-committed, and nothing ever rewrites it (:func:`mark` changes only
-``state`` and ``why``): a file that differs from it later is the owner's
-decision, ``refused`` for good, until the ledger's bytes change again (a
-new intent replaces the entry). ``rule`` (native Windows): the script is
-in place and the activated rule file is still owed. An entry written by an
-earlier version has only ``placed_sha256``/``missing``, which intent
-entries mirror: every reader judges both shapes by those two keys.
-
 Why a cache file, not the ledger record: the entry is about THIS machine's
 host write, not about the lesson; writing it needs no extra ledger commit
 at the moment a host commit has just failed; and losing it fails safe --
@@ -60,7 +40,7 @@ from typing import Any
 
 from .primitives import chrono, fsops
 
-__all__ = ["FILENAME", "SUBDIR", "drop", "mark", "path_for", "read", "record", "record_intent"]
+__all__ = ["FILENAME", "SUBDIR", "drop", "path_for", "read", "record"]
 
 SUBDIR = "hooks"
 FILENAME = "pending-placements.json"
@@ -124,36 +104,6 @@ def record(home: Path | str, rid: str, *, placed_sha256: str | None, missing: bo
         "script_path": script_path, "at": chrono.now_iso(), "why": why,
     }
     _locked_update(Path(home), lambda data: data.__setitem__(rid, entry), earlier_commits)
-
-
-def record_intent(home: Path | str, rid: str, *, new_sha256: str, planned: dict[str, Any],
-                  script_path: str, host: str, why: str,
-                  earlier_commits: list[str] | None = None) -> None:
-    """Record a placement intent BEFORE the ledger commit that stores
-    *new_sha256* (fix round 2). It replaces any earlier entry for *rid*:
-    the ledger's bytes are changing, so the earlier decision is moot.
-    ``placed_sha256``/``missing`` mirror ``planned`` in the earlier shape,
-    which every reader understands."""
-    exists = bool(planned.get("exists"))
-    sha = planned.get("sha256") if exists else None
-    entry = {"new_sha256": new_sha256, "planned": {"exists": exists, "sha256": sha},
-             "placed_sha256": sha, "missing": not exists, "script_path": script_path,
-             "host": host, "state": "intent", "at": chrono.now_iso(), "why": why}
-    _locked_update(Path(home), lambda data: data.__setitem__(rid, entry), earlier_commits)
-
-
-def mark(home: Path | str, rid: str, state: str, why: str, *,
-         earlier_commits: list[str] | None = None) -> None:
-    """Change one entry's ``state`` and ``why``, never what it observed
-    (``planned``, ``placed_sha256``, ``missing``). A ``refused`` entry stays
-    refused. Nothing happens when *rid* has no entry."""
-
-    def change(data: dict) -> None:
-        entry = data.get(rid)
-        if entry is not None and not (entry.get("state") == "refused" and state != "refused"):
-            entry.update(state=state, why=why, at=chrono.now_iso())
-
-    _locked_update(Path(home), change, earlier_commits)
 
 
 def drop(home: Path | str, rids: list[str], *,

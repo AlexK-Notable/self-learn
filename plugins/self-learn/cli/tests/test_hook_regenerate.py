@@ -668,13 +668,12 @@ def _assert_refusal_names_the_regeneration(excinfo, planted) -> None:
 
 def test_r1_minor1_a_stop_at_the_pending_record_names_the_regeneration_commit(
         env, monkeypatch, claude_dir):
-    """`_confirm_regenerated`'s pending-cache write after a failed host
-    write (`hook_pending.mark` since fix round 2 of lane w5-activation)."""
+    """`_confirm_regenerated`'s `hook_pending.record` (host write failed)."""
     from self_learn import intents
 
     _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
     _fail_host_commits(env)
-    planted = _stop_before(monkeypatch, "mark")
+    planted = _stop_before(monkeypatch, "record")
     with pytest.raises(intents.LedgerStoppedError) as excinfo:
         verbs.recompile(env.home, no_push=True)
     _assert_refusal_names_the_regeneration(excinfo, planted)
@@ -721,14 +720,14 @@ def test_r1_minor1_the_pending_take_announces_what_it_recovered(
 
     _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
     _fail_host_commits(env)
-    real = hook_pending.mark
+    real = hook_pending.record
     planted: list = []
 
     def wrapper(home, *args, **kwargs):
         planted.append(_plant_restorable(Path(home), _probe_file(Path(home), "crash.txt")))
         return real(home, *args, **kwargs)
 
-    monkeypatch.setattr(hook_pending, "mark", wrapper)
+    monkeypatch.setattr(hook_pending, "record", wrapper)
     capsys.readouterr()
     verbs.recompile(env.home, no_push=True)
     assert len(planted) == 1  # control: planted right before the take under test
@@ -791,23 +790,20 @@ def test_r1_minor2_a_record_the_scan_refuses_is_never_offered_as_work(
 def test_r1_minor3_a_placement_after_a_lost_pending_entry_is_reported(
         env, monkeypatch, claude_dir, capsys):
     """The remaining race (S-133 row): a STOP at the pending-cache write
-    after the regeneration commit. Once the STOP is cleared, a recompile by
-    hand puts the stored bytes in place and SAYS so. Since fix round 2 of
-    lane w5-activation the regeneration's placement INTENT was recorded
-    before its ledger commit, so the entry is not lost: it survives the
-    STOP, and the hook is placed from it (`hooks_placed`, and the CLI
-    line), not merely re-applied."""
+    refuses it after the regeneration commit, so the entry is lost. Once the
+    STOP is cleared, a recompile by hand puts the stored bytes in place and
+    SAYS so (`hooks_reapplied`, and the CLI line)."""
     from self_learn import cli, intents
 
     script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
     old = _meta(env)["script"]
     blocker = _fail_host_commits(env)
-    planted = _stop_before(monkeypatch, "mark")
+    planted = _stop_before(monkeypatch, "record")
     with pytest.raises(intents.LedgerStoppedError):
         verbs.recompile(env.home, no_push=True)
     new = _current(env)
     assert _meta(env)["script"] == new and script.read_text(encoding="utf-8") == old
-    assert _pending(env)[RID]["state"] == "intent"  # the intent survived the STOP
+    assert _pending(env) == {}  # the entry was lost
     assert intents.clear_stopped(env.home, planted[0].id) == "cleared"
     _git(env.home, "add", "-A")
     _git(env.home, "commit", "-qm", "test: settle the probe file")
@@ -830,6 +826,6 @@ def test_r1_minor3_a_placement_after_a_lost_pending_entry_is_reported(
     out = capsys.readouterr().out
     assert rc == 0 and len(results) == 1
     assert script.read_text(encoding="utf-8") == new
-    assert results[0].hooks_placed == [RID]
-    assert results[0].hooks_regenerated == [] and results[0].hooks_reapplied == []
-    assert f"placed warning hook(s) an earlier failed write left pending: {RID}" in out
+    assert results[0].hooks_reapplied == [RID]
+    assert results[0].hooks_regenerated == [] and results[0].hooks_placed == []
+    assert f"re-applied the stored bytes of hook(s) whose placed file differed: {RID}" in out

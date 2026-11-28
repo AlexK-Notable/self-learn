@@ -1565,14 +1565,26 @@ def _classify_rule(rule_path: Path, want: bytes | None, record_id: str) -> tuple
     return "ours", prior
 
 
+def approved_script_bytes(data: bytes | None, approved: object) -> bool:
+    """Native Windows (lane w5-activation): THE test of "this placed file
+    is our approved script", used wherever Windows decides eligibility
+    (activation, the doctor, regeneration): its bytes are the approved
+    text's, or, on native Windows only, exactly those with every LF turned
+    into CRLF (Git for Windows' ``core.autocrlf=true`` checkout). Any other
+    difference, a partial CRLF change included, is a hand edit. Callers
+    keep the bytes they observed for write safety."""
+    if data is None or not isinstance(approved, str):
+        return False
+    want = approved.encode("utf-8")
+    return data == want or (os.name == "nt" and data == want.replace(b"\n", b"\r\n"))
+
+
 def _script_bytes_match(script_abs: Path, approved: object) -> bool:
     """The Windows hand-edit check on the host script (m5): its bytes are the
     approved bytes, or exactly those with every LF turned into CRLF (the
     form Git for Windows' ``core.autocrlf=true`` checks a shared repository
     out in). Anything else, a CRLF-only edit of another shape included, is a
     hand edit."""
-    from .hook_compiler import approved_script_bytes
-
     try:
         data = script_abs.read_bytes()
     except OSError:
@@ -1743,16 +1755,17 @@ def record_registration(
 
 
 def refresh_rule_file(home: Path, record: Record, claude_dir: Path) -> str | None:
-    """After a warning hook was regenerated or placed on Windows (S-133,
-    fix rounds 1-2, M3): an activated guard runs its RULE FILE, not the host
-    script, so the rule file is what must follow. When this record's rule
+    """One guard's rule file on Windows, checked by every recompile there
+    (:func:`verbs._refresh_rule_files`; S-133, M3, made stateless in fix
+    round 3): an activated guard runs its RULE FILE, not the host script,
+    so the rule file is what must follow. When this record's rule
     file is self-learn's older rule (``ours``) it is rewritten from the
     record's current approved block; then the rule and its registration
     are verified as the doctor verifies them (:func:`record_registration`:
     placed, or registered exactly, and replaying clean). A guard not
     activated here stays unactivated. Returns why the rule is not right,
-    naming the reactivation owed (the caller keeps it as a ``rule`` entry),
-    else ``None``. A rule file missing while settings.json still runs it,
+    naming the reactivation owed (the caller reports it; nothing is kept:
+    the next recompile checks again), else ``None``. A rule file missing while settings.json still runs it,
     and a settings.json that cannot be read, are failures. Never raises on
     a read or write. Callers hold the ledger lock."""
     from . import hook_rules
