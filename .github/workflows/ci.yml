@@ -1163,6 +1163,76 @@ jobs:
             throw "Windows UI package data test selection changed: ran $ran, skipped $($skips.Count)"
           }
 
+      - name: Windows UI server
+        working-directory: plugins/self-learn/ui
+        timeout-minutes: 8
+        run: |
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP "ms-playwright"
+          uv run --no-sync python -m playwright install --only-shell chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path $env:RUNNER_TEMP "ui-windows-server.xml"
+          uv run --no-sync python -m pytest tests/test_windows_ui.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_windows_override_is_an_explicit_program_never_shell_split'
+            'test_windows_reads_and_verbs_run_the_program_their_environment_names'
+            'test_every_spawn_moved_onto_owned_children_with_its_arguments[runner.py]'
+            'test_every_spawn_moved_onto_owned_children_with_its_arguments[ask_runner.py]'
+            'test_stops_moved_onto_terminate_owned_with_the_matching_wait_rule'
+            'test_idle_fallback_sets_should_exit_on_registered_servers'
+            'test_windows_default_exit_does_not_signal_this_process'
+            'test_idle_shutdown_ends_the_real_server_with_status_zero'
+            'test_windows_server_is_one_process_whatever_web_concurrency'
+            'test_windows_token_is_written_in_a_private_folder_under_the_runtime_root'
+            'test_windows_token_refuses_a_folder_others_can_read'
+            'test_windows_private_files_are_checked_after_they_are_written[token]'
+            'test_windows_private_files_are_checked_after_they_are_written[reply]'
+            'test_windows_reply_file_is_private'
+            'test_windows_verb_watchdog_stops_the_tree_and_reports_a_kill'
+            'test_windows_verb_that_exited_by_itself_keeps_its_status[0]'
+            'test_windows_verb_that_exited_by_itself_keeps_its_status[1]'
+            'test_windows_cancelled_verb_takes_its_tree'
+            'test_windows_verb_result_reaches_the_runner'
+            'test_windows_ask_stop_is_soft_first'
+            'test_windows_ask_that_ends_by_itself_during_the_grace_keeps_its_status[0]'
+            'test_windows_ask_that_ends_by_itself_during_the_grace_keeps_its_status[1]'
+            'test_windows_ask_stop_turns_hard_after_the_grace'
+            'test_windows_ask_input_pipe_is_utf8_at_both_ends'
+            'test_windows_read_helper_is_bounded_and_takes_its_tree'
+            'test_windows_server_token_cookie_and_a_page'
+            'test_windows_server_listens_on_ipv4_loopback_only_and_checks_host'
+            'test_windows_refresh_arrives_after_a_ledger_commit'
+            'test_windows_action_runs_a_stand_in_cli_and_shows_its_result'
+            'test_windows_page_in_headless_chromium'
+          )
+          $posix = @(
+            'test_posix_verb_spawn_reaches_create_subprocess_exec_with_a_new_session'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-already-exited]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-exits-on-term]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-getpgid-lookup]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-gone-at-kill]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-gone-at-term]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-ignores-both]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-needs-kill]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-not-a-leader]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-already-exited]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-exits-on-term]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-getpgid-lookup]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-gone-at-kill]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-gone-at-term]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-ignores-both]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-needs-kill]'
+            'test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-not-a-leader]'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $unexpected = @($skips | Where-Object { $_.skipped.message -cne "POSIX UI contract" })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $unexpected.Count -or
+              (Compare-Object -CaseSensitive $posix @($skips | ForEach-Object { $_.name }))) {
+            throw "Windows UI server test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count)"
+          }
+
       - name: Verify LF line endings on armor-pinned fixtures
         run: |
           $files = @(
@@ -1283,6 +1353,72 @@ jobs:
           print(f"{len(ran)} packaging tests ran, {len(skipped)} skipped")
           if sorted(ran) != sorted(expected) or skipped:
               sys.exit(f"packaging test selection changed: ran {ran}, skipped {skipped}")
+          ' "$report"
+
+      # The UI's moved process sites on Linux (S-NEXT-w8-ui): the verb
+      # runner's spawn as a spy sees it and the live stop wrappers replayed
+      # against the frozen pre-move code; every Windows test must skip.
+      - name: UI moved process sites
+        working-directory: plugins/self-learn/ui
+        env:
+          SELF_LEARN_UI_NO_BROWSER: "1"
+        run: |
+          report="${RUNNER_TEMP}/ui-moved-sites.xml"
+          uv run --no-sync pytest tests/test_windows_ui.py -p no:cacheprovider -q -rA --junitxml="$report"
+          uv run --no-sync python -c '
+          import sys, xml.etree.ElementTree as ET
+          expected = [
+              "test_windows_override_is_an_explicit_program_never_shell_split",
+              "test_every_spawn_moved_onto_owned_children_with_its_arguments[runner.py]",
+              "test_every_spawn_moved_onto_owned_children_with_its_arguments[ask_runner.py]",
+              "test_stops_moved_onto_terminate_owned_with_the_matching_wait_rule",
+              "test_idle_fallback_sets_should_exit_on_registered_servers",
+              "test_idle_shutdown_ends_the_real_server_with_status_zero",
+              "test_posix_verb_spawn_reaches_create_subprocess_exec_with_a_new_session",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-already-exited]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-exits-on-term]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-getpgid-lookup]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-gone-at-kill]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-gone-at-term]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-ignores-both]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-needs-kill]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[runner-not-a-leader]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-already-exited]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-exits-on-term]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-getpgid-lookup]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-gone-at-kill]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-gone-at-term]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-ignores-both]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-needs-kill]",
+              "test_posix_live_stop_wrappers_replay_the_frozen_ui[ask-not-a-leader]",
+          ]
+          cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          ran = [c.get("name") for c in cases if c.find("skipped") is None]
+          skipped = [c for c in cases if c.find("skipped") is not None]
+          odd = [c.get("name") for c in skipped if c.find("skipped").get("message") != "Windows UI contract"]
+          print(f"{len(ran)} UI moved-site tests ran, {len(skipped)} skipped")
+          if sorted(ran) != sorted(expected) or len(skipped) != 24 or odd:
+              sys.exit(f"UI moved-site selection changed: ran {ran}, unexpected skips {odd}")
+          ' "$report"
+
+      # The interface's POSIX side against the UI's frozen pre-move code: the
+      # spawn keywords, every stop and every stop sequence.
+      - name: CLI differential against the UI's moved sites
+        working-directory: plugins/self-learn/cli
+        run: |
+          report="${RUNNER_TEMP}/cli-ui-differential.xml"
+          uv run --no-sync pytest tests/test_platform_procs_detached.py -p no:cacheprovider -q -rA --junitxml="$report" \
+            -k "test_async_copy_matches_each_ui_spawn or test_stop_owned_sends_what_the_ui_signal_group_sends or test_stop_sequence_equals_the_ui"
+          uv run --no-sync python -c '
+          import sys, xml.etree.ElementTree as ET
+          cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          ran = [c.get("name") for c in cases if c.find("skipped") is None]
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          names = sorted({n.split("[")[0] for n in ran})
+          print(f"{len(ran)} differential tests ran, {len(skipped)} skipped")
+          if len(ran) != 26 or skipped or names != ["test_async_copy_matches_each_ui_spawn",
+                  "test_stop_owned_sends_what_the_ui_signal_group_sends", "test_stop_sequence_equals_the_ui"]:
+              sys.exit(f"differential selection changed: ran {ran}, skipped {skipped}")
           ' "$report"
 
   linux-suite:
