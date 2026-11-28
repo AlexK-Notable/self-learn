@@ -164,6 +164,7 @@ with patch.object(hosts, '_host_add') as add, patch.object(intents, 'ledger_writ
 assert main(['teach','--user','--no-push','--fact','synthetic capture']) == 0
 assert 'self_learn.primitives.capabilities' not in sys.modules
 assert 'self_learn.primitives._capture_windows' not in sys.modules
+assert 'self_learn._serve_windows' not in sys.modules
 from self_learn import cli
 with patch.object(cli.miner, 'maybe_kick', return_value='disabled') as watchdog:
     assert main(['status', '--unexpected']) == cli.EXIT_USAGE
