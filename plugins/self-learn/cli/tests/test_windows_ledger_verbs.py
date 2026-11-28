@@ -907,6 +907,14 @@ win.runtime_refusal = early
 shown = cli.main(["show", other, "--json"])  # reads the hook proposal: not validated here
 routed = cli.main(["route", other, "--dest", "claude-md:rules:w4", "--no-push"])
 h2 = head()
+# A route inferring its destination from a hook proposal, refused inside
+# the verb (the proposal check raises while the sibling is read).
+win.runtime_refusal = lambda args, home: None
+cli.main(["telemetry", "note", "offer-made"])
+h5 = head()
+inferred = cli.main(["route", third, "--no-push"])
+h6 = head()
+win.runtime_refusal = early
 # A proposal that was no hook when validated and is one when stamped (the
 # race the lock does not bind): the stamp refuses, and nothing is flushed.
 from self_learn import selfcheck
@@ -917,7 +925,8 @@ h3 = head()
 raced = cli.main(["proposal", "validate", third])
 h4 = head()
 print(json.dumps({"refused": refused, "refused_flushed": h1 != h0, "shown": shown, "routed": routed,
-                  "routed_changed": changed(h1, h2), "raced": raced, "raced_flushed": h4 != h3}))
+                  "routed_changed": changed(h1, h2), "raced": raced, "raced_flushed": h4 != h3,
+                  "inferred": inferred, "inferred_flushed": h6 != h5}))
 """
 
 
@@ -949,6 +958,7 @@ def test_windows_refusal_state_belongs_to_one_command(tmp_path):
     assert f"{fresh}: {REFUSED}" in proc.stderr
     assert (result["shown"], result["routed"]) == (0, 0), (result, proc.stderr)
     assert any(path.startswith("telemetry/") for path in result["routed_changed"]), result
+    assert result["inferred"] != 0 and result["inferred_flushed"] is False, (result, proc.stderr)
     assert result["raced"] != 0 and result["raced_flushed"] is False, (result, proc.stderr)
     assert "self-learn proposal validate: a hook proposal is not validated on this platform" in proc.stderr, \
         proc.stderr

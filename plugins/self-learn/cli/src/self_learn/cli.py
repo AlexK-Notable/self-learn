@@ -5106,10 +5106,6 @@ def _cmd_proposal(args: argparse.Namespace) -> int:
     try:
         return selfcheck.proposal_validate(resolve_home(), args.id)
     except LedgerOpsError as exc:  # unknown/malformed record id: usage, not P2-8
-        if os.name == "nt":  # a hook proposal reached at the stamp: a platform refusal
-            from . import _windows_integration as _win
-
-            _win.mark_refused(exc)
         print(f"self-learn proposal validate: {exc}", file=sys.stderr)
         return EXIT_USAGE
 
