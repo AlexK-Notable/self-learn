@@ -981,6 +981,8 @@ def _platform_reason(probe: object) -> str | None:
         return None
     if os.name == "nt":
         kind = probe.get("kind")
+        if isinstance(kind, str) and kind in WINDOWS_UNAVAILABLE:
+            return WINDOWS_UNAVAILABLE[kind]
         return None  # BREAK Y3
     return _drive_foreign_reason(probe)
 
