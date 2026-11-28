@@ -200,7 +200,11 @@ _HONOURS_STOP = textwrap.dedent("""
     with open(os.environ["STANDIN_PIDS"], "w", encoding="utf-8") as fh:
         fh.write(f"{os.getpid()}\\n")
     out({"ev": "start"})
-    time.sleep(120)
+    # Short sleeps, as a working command runs bytecode: on Windows a raised
+    # SIGBREAK runs its handler only once the main thread runs Python again,
+    # and one long sleep is woken by Ctrl+C alone.
+    for _ in range(1200):
+        time.sleep(0.1)
 """)
 
 
@@ -735,16 +739,20 @@ def _sse_reader(base: str, token: str, sink: "queue.Queue[dict]", ready: threadi
                 stop: threading.Event) -> None:
     import httpx
 
-    with httpx.Client(base_url=base, timeout=httpx.Timeout(10, read=60)) as client:
-        client.cookies.set("slu_token", token)
-        with client.stream("GET", "/events") as response:
-            assert response.status_code == 200
-            ready.set()
-            for line in response.iter_lines():
-                if stop.is_set():
-                    return
-                if line.startswith("data: "):
-                    sink.put(json.loads(line[len("data: "):]))
+    try:
+        with httpx.Client(base_url=base, timeout=httpx.Timeout(10, read=60)) as client:
+            client.cookies.set("slu_token", token)
+            with client.stream("GET", "/events") as response:
+                assert response.status_code == 200
+                ready.set()
+                for line in response.iter_lines():
+                    if stop.is_set():
+                        return
+                    if line.startswith("data: "):
+                        sink.put(json.loads(line[len("data: "):]))
+    except httpx.HTTPError:
+        if not stop.is_set():  # the server went away while the test still listened
+            raise
 
 
 def _collect(base: str, token: str):
