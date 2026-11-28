@@ -132,17 +132,18 @@ def _send_windows(home: Path, line: str) -> None:
     from .. import notify_desktop
     from ..primitives import procs
 
-    launcher = notify_desktop.pythonw_beside()  # BREAK W2
     try:
+        launcher = notify_desktop.pythonw_beside()
         if launcher is None:
             worker.log("notify: pythonw.exe not found beside the interpreter — notification skipped")
             return
         argv = notify_desktop.helper_argv(
             launcher, title=WINDOWS_TITLE, body=line, url=notify_desktop.ui_url(POPUP_PAGE)
         )
-        child = procs.spawn_detached(argv)  # BREAK W1
+        child = procs.spawn_detached(argv, env=notify_desktop.helper_env(home))
         handle = notify_desktop.open_for_watch(child.pid)
         if handle is not None:
-            notify_desktop.watch_exit(handle, worker.log)  # BREAK W4
+            threading.Thread(target=notify_desktop.watch_exit, args=(handle, worker.log),
+                             name="self-learn-notify-watch", daemon=True).start()
     except Exception as exc:
         worker.log(f"notify: the Windows notification helper failed ({type(exc).__name__})")
