@@ -136,7 +136,7 @@ NOT_REPO_TRUTH = {
     # host. The red control is
     # `test_the_installer_exemptions_each_cover_a_real_write`.
     "install_windows._write_manifest": "installer state folder: %LOCALAPPDATA%/self-learn/install/manifest.json, what the installer wrote",
-    "install_windows._remove_file": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
+    "install_windows._unlink_owned": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
     "install_windows._place_link": "Claude folder: the <claude>/skills/self-learn and <claude>/commands/self-learn junctions into the checkout",
     "install_windows._drop_link": "Claude folder: removes a junction the installer made, after checking it still points where it made it",
     "install_windows._write_settings": "Claude folder: <claude>/settings.json (the two observer entries) and its backup, through hook_activation's writer",
@@ -807,7 +807,7 @@ def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch)
     each entry is load-bearing and says why."""
     expected = {
         "install_windows._write_manifest": "fsops.atomic_write",
-        "install_windows._remove_file": "Path.unlink",
+        "install_windows._unlink_owned": "Path.unlink",
         "install_windows._place_link": "links.create",
         "install_windows._drop_link": "links.remove",
         "install_windows._write_settings": "hook_activation._write_claude_runtime",

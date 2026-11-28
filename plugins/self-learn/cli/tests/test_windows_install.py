@@ -27,6 +27,7 @@ import os
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -249,8 +250,10 @@ def profile(tmp_path, monkeypatch):
     for name, value in (("USERPROFILE", p.user), ("HOME", p.user), ("APPDATA", p.user / "AppData" / "Roaming"),
                         ("LOCALAPPDATA", p.local), ("SELF_LEARN_HOME", p.ledger),
                         ("XDG_CACHE_HOME", root / "cache"), ("CLAUDE_CONFIG_DIR", p.claude),
-                        ("SELF_LEARN_CLAUDE_DIR", p.claude)):
+                        ("SELF_LEARN_CLAUDE_DIR", p.claude), ("TEMP", root / "temp"), ("TMP", root / "temp")):
         monkeypatch.setenv(name, str(value))
+    (root / "temp").mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(root / "temp"))  # the temporary folder is the profile's too
     (p.user / ".local" / "bin").mkdir(parents=True)
     (p.user / ".local" / "bin" / "claude.exe").write_bytes(b"")
     (p.user / "AppData" / "Roaming").mkdir(parents=True)
@@ -674,7 +677,10 @@ def test_windows_add_to_path_writes_the_registry_and_uninstall_restores_it(profi
         assert profile.run("--uninstall", user_env=registry) == 0, profile.out
         assert registry.read() == ("C:\\Tools;%SystemRoot%", winreg.REG_EXPAND_SZ)
         events = [w for w in profile.writes if w[0] in _REGISTRY_EVENTS]
-        assert events and all(key.split("\\")[-1] in w[1] or "HKEY" in w[1] or "PyHKEY" in w[1] for w in events)
+        leaf = key.split("\\")[-1]
+        opened = [w for w in events if w[0] == "winreg.CreateKey"]
+        assert opened and all(leaf in w[1] for w in opened), events  # only the scratch key was opened to write
+        assert not any("Environment" in w[1] for w in events), events
     finally:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
 

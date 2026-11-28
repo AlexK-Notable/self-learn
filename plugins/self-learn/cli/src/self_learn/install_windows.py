@@ -413,7 +413,7 @@ class Manifest:
     def remove(self) -> list[str]:
         """Delete the manifest and the folders its first save created, when
         they are empty; the folders it kept."""
-        _remove_file(self.path)
+        _unlink_owned(self.path)
         self.exists = False
         kept = []
         for folder in reversed([Path(p) for p in self.data.get("created_folders") or []]):
@@ -437,7 +437,7 @@ def _write_manifest(path: Path, data: bytes) -> None:
     fsops.atomic_write(path, data)
 
 
-def _remove_file(path: Path) -> None:
+def _unlink_owned(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
@@ -978,7 +978,7 @@ def _settings_forget(manifest: Manifest, ids: list[str]) -> None:
 
 
 def _file_remove(manifest: Manifest, entry_id: str, path: Path) -> None:
-    _remove_file(path)
+    _unlink_owned(path)
     manifest.drop(entry_id)
 
 
