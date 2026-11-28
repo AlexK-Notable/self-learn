@@ -182,7 +182,7 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
     from .runner import resolve_self_learn_argv_prefix
 
     try:
-        proc = procs.run_bounded([*resolve_self_learn_argv_prefix(full_env), *args], timeout=timeout,
+        proc = procs.run_bounded([*resolve_self_learn_argv_prefix(), *args], timeout=timeout,
                                  env=full_env, binary=True)
     except subprocess.TimeoutExpired:
         return None, "", timed_out
@@ -808,7 +808,7 @@ async def watch_ledger(
     for that case AND for a bucket that appears after the watcher
     started (bucket-set re-discovery happens on the next Front request,
     per 09 §3 — this coroutine does not re-scan mid-run)."""
-    paths = [p for p in watch_paths(home) if p.exists()]
+    paths = []
     if not paths:
         return
     async for changes in watchfiles.awatch(

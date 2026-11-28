@@ -5220,7 +5220,7 @@ def main(argv: list[str] | None = None) -> int:
     if os.name == "nt" and not os.environ.get("PYTHONIOENCODING"):
         import io
 
-        for stream in (sys.stdin, sys.stdout, sys.stderr):
+        for stream in (sys.stdout, sys.stderr):
             if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
                 stream.reconfigure(encoding="utf-8")
     if os.name == "nt":
