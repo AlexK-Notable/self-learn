@@ -886,7 +886,7 @@ IN_PROCESS = """import json, subprocess, sys
 from self_learn import cli
 from self_learn import _windows_integration as win
 
-fresh, other, home = sys.argv[1:4]
+fresh, other, third, home = sys.argv[1:5]
 
 def head():
     return subprocess.run(["git", "-C", home, "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -906,29 +906,41 @@ win.runtime_refusal = early
 shown = cli.main(["show", other, "--json"])  # reads the hook proposal: not validated here
 routed = cli.main(["route", other, "--dest", "claude-md:rules:w4", "--no-push"])
 h2 = head()
+# A proposal that was no hook when validated and is one when stamped (the
+# race the lock does not bind): the stamp refuses, and nothing is flushed.
+from self_learn import selfcheck
+selfcheck.validate_proposal = lambda *args, **kwargs: None
+win.runtime_refusal = lambda args, home: None
+cli.main(["telemetry", "note", "offer-made"])
+h3 = head()
+raced = cli.main(["proposal", "validate", third])
+h4 = head()
 print(json.dumps({"refused": refused, "refused_flushed": h1 != h0, "shown": shown, "routed": routed,
-                  "routed_changed": changed(h1, h2)}))
+                  "routed_changed": changed(h1, h2), "raced": raced, "raced_flushed": h4 != h3}))
 """
 
 
 @windows
 def test_windows_refusal_state_belongs_to_one_command(tmp_path):
-    """Round 2's MAJOR: a platform refusal keeps its own command's epilogue
-    from flushing; a later command in the same interpreter, including one
-    whose proposal read met a hook proposal, flushes as usual."""
+    """Round 2's MAJOR and MINOR: a platform refusal keeps its own command's
+    epilogue from flushing; a later command in the same interpreter,
+    including one whose proposal read met a hook proposal, flushes as usual;
+    a proposal that becomes a hook between validation and stamping is
+    refused at the stamp, unstamped and unflushed."""
     s = Session(tmp_path.resolve())
     (s.proj / ".claude" / "rules").mkdir(parents=True)
     (s.proj / ".claude" / "rules" / "w4.md").write_bytes(b"# W4 rules\n")
     s.git(s.proj, "add", "--", ".claude/rules/w4.md")
     s.git(s.proj, "commit", "-q", "-m", "rules")
-    fresh, other = s.setup_lessons(2)
-    sibling = record_path(s, other).parent.parent / "proposals" / f"{other}.yaml"
-    sibling.parent.mkdir(exist_ok=True)
-    sibling.write_bytes(HOOK_PROPOSAL.encode("utf-8"))
-    s.git(s.ledger, "add", "--", sibling.relative_to(s.ledger).as_posix())
-    s.git(s.ledger, "commit", "-q", "-m", "a hook proposal written on Linux")
+    fresh, other, third = s.setup_lessons(3)
+    siblings = [record_path(s, rid).parent.parent / "proposals" / f"{rid}.yaml" for rid in (other, third)]
+    for sibling in siblings:
+        sibling.parent.mkdir(exist_ok=True)
+        sibling.write_bytes(HOOK_PROPOSAL.encode("utf-8"))
+        s.git(s.ledger, "add", "--", sibling.relative_to(s.ledger).as_posix())
+    s.git(s.ledger, "commit", "-q", "-m", "hook proposals written on Linux")
     s.script(["telemetry", "note", "offer-made"])  # a nonempty spool
-    proc = subprocess.run([sys.executable, "-c", IN_PROCESS, fresh, other, str(s.ledger)], cwd=s.proj,
+    proc = subprocess.run([sys.executable, "-c", IN_PROCESS, fresh, other, third, str(s.ledger)], cwd=s.proj,
                           env=s.env, capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     result = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -936,6 +948,10 @@ def test_windows_refusal_state_belongs_to_one_command(tmp_path):
     assert f"{fresh}: {REFUSED}" in proc.stderr
     assert (result["shown"], result["routed"]) == (0, 0), (result, proc.stderr)
     assert any(path.startswith("telemetry/") for path in result["routed_changed"]), result
+    assert result["raced"] != 0 and result["raced_flushed"] is False, (result, proc.stderr)
+    assert "self-learn proposal validate: a hook proposal is not validated on this platform" in proc.stderr, \
+        proc.stderr
+    assert siblings[1].read_bytes() == HOOK_PROPOSAL.encode("utf-8")  # not stamped
     assert show(s, other)["status"] == "routed" and show(s, fresh)["status"] == "pending"
     s.check_ledger()
 
@@ -1088,7 +1104,10 @@ def test_windows_skill_operations_keep_hook_files(session):
     (skills_root / "plugins" / "w4-cased" / "Hooks" / "guard.sh").write_bytes(GUARD)
     # The maintainer declares hooks in a deployed skill, and its link is gone.
     declared = skills_root / "plugins" / "w4-declared" / "skills" / "w4-declared" / "SKILL.md"
-    declared.write_bytes(declared.read_bytes().replace(b"\n---\n", b"\nhooks:\n  PreToolUse: []\n---\n", 1))
+    data = declared.read_bytes()
+    eol = b"\r\n" if data.startswith(b"---\r\n") else b"\n"
+    close = data.index(eol + b"---", 3) + len(eol)  # the line that closes the frontmatter
+    declared.write_bytes(data[:close] + b"hooks:" + eol + b"  PreToolUse: []" + eol + data[close:])
     assert b"hooks:" in declared.read_bytes()
     link = s.claude / "skills" / "w4-declared"
     assert is_link(link)
