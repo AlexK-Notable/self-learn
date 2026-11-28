@@ -120,6 +120,10 @@ def main():
             counts["reported"] += bool(handle.left_out or handle.uncovered)
             counts["left_out"] += len(handle.left_out)
             counts["uncovered"] += len(handle.uncovered)
+            if len(sys.argv) > 3:  # round 3: the tests' own assertions
+                strays = t._strays(handle, [child, grandchild])
+                counts["strays"] += len(strays)
+                counts["assertion-would-fail"] += bool(strays or handle.uncovered or handle.adopted != (grandchild,))
             if bad or hit:
                 snap = {pid: (parent, exe) for pid, parent, exe in rows()}
                 report = {

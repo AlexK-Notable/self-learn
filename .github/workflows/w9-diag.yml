@@ -27,10 +27,10 @@ jobs:
       - run: uv sync --locked --project plugins/self-learn/cli
       - name: Containment loop
         working-directory: plugins/self-learn/cli
-        run: uv run --no-sync python tests/w9_diag_contain.py 1500 (Join-Path $env:RUNNER_TEMP "contain")
+        run: uv run --no-sync python tests/w9_diag_contain.py 3000 (Join-Path $env:RUNNER_TEMP "contain") strays
       - name: Publish race loop
         working-directory: plugins/self-learn/cli
-        run: uv run --no-sync python tests/w9_diag_publish.py 6000 (Join-Path $env:RUNNER_TEMP "publish")
+        run: uv run --no-sync python tests/w9_diag_publish.py 9000 (Join-Path $env:RUNNER_TEMP "publish")
 
   ssh-diag:
     runs-on: windows-latest
@@ -54,3 +54,36 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed++ }
           }
           "SSH TEST LOOP: 100 runs, $failed failed"
+
+  ssh-cold:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: First and later ssh pushes on a fresh runner
+        run: |
+          "DEFENDER realtime: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
+          $repo = Join-Path $env:RUNNER_TEMP "cold repo"
+          git init -q -b main $repo
+          git -C $repo -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty -m x
+          $env:GIT_SSH_COMMAND = "ssh -o BatchMode=yes"
+          $env:GIT_TERMINAL_PROMPT = "0"
+          foreach ($i in 1..4) {
+            $listener = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp)
+            $listener.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
+            $port = $listener.LocalEndPoint.Port
+            $t = Measure-Command { git -C $repo push "ssh://127.0.0.1:$port/unreachable" HEAD 2>&1 | Out-Null }
+            $listener.Dispose()
+            "PUSH $i : $([math]::Round($t.TotalSeconds, 3)) s"
+          }
+          $ssh = "C:\Program Files\Git\usr\bin\ssh.exe"
+          foreach ($i in 1..3) {
+            $t = Measure-Command { & $ssh -V 2>&1 | Out-Null }
+            "SSH-V $i : $([math]::Round($t.TotalSeconds, 3)) s"
+          }

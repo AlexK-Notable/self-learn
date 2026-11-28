@@ -57,11 +57,12 @@ def main():
         f = d / f"f{i}"
         while not f.exists():
             pass
-        mode = "plain" if i % 2 == 0 else "share-delete"
+        mode = ("plain", "share-delete", "read_published")[i % 3]
         tries = 0
         while True:
             try:
-                text = f.read_text() if mode == "plain" else share_delete_read(f)
+                text = {"plain": f.read_text, "share-delete": lambda: share_delete_read(f),
+                        "read_published": lambda: t._read_published(f)}[mode]()
                 if text != "x" * 20:
                     outcome[f"{mode}:partial"] += 1
                 break
