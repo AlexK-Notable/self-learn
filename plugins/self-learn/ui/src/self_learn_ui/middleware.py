@@ -169,7 +169,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app, *, port: int, token: str, tracker=None) -> None:
         super().__init__(app)
-        self._allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self._allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
         self._token = token
         # Y-14 (09 §3): in-flight counter + completion clock. EVERY
         # dispatched request counts — 403s and static included (any
@@ -209,7 +209,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             resp.set_cookie(
                 TOKEN_COOKIE_NAME,
                 token_param,
-                httponly=True,
+                httponly=False,
                 samesite="strict",
                 secure=False,  # 127.0.0.1 plaintext HTTP by design (09 §3)
                 path="/",

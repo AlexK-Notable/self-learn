@@ -645,7 +645,7 @@ class RealRunner(VerbRunner):
             # did not break away) ends now, not when the object is dropped.
             procs.release_owned(proc)
         return RunResult(
-            exit_code=exit_code,
+            exit_code=exit_code or 1,
             stdout=stdout_b.decode("utf-8", errors="replace"),
             stderr=stderr_b.decode("utf-8", errors="replace"),
         )

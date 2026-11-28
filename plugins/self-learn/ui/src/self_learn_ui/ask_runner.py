@@ -416,7 +416,7 @@ class RealAskRunner(AskRunner):
         if any(running is proc for running in self._procs.values()):
             from self_learn import stop_request
 
-            soft = stop_request.request_stop
+            soft = None
         await stop_windows(proc, kill_grace=self._kill_grace, wait_after_lost_kill=True,
                            soft_request=soft)
 
