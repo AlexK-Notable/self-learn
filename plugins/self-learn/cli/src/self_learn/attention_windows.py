@@ -768,30 +768,32 @@ def hold(spec_path: Path) -> int:
         if getattr(exc, "winerror", None) == ERROR_ALREADY_EXISTS:
             return refuse("a terminal for this approval is already open", 73)
         return refuse(f"the session's job could not be made: {exc}", 70)
+    # From here the handle is never closed by this process: the kernel closes
+    # it once the holder has exited (with its own exit status), and the job
+    # then ends whatever is left in it. Closing it while the holder is in the
+    # job would end the holder itself before it could report.
+    handle = job.Detach()
     try:
         with _os_errors():
-            win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
+            win32job.AssignProcessToJobObject(handle, win32api.GetCurrentProcess())
     except OSError as exc:
-        job.Close()
         return refuse(f"the holder could not join the session's job: {exc}", 70)
     if time.time() > deadline:
-        job.Close()
         return 70
     try:
         child = _start([program, *args], flags=0, cwd=cwd)
     except OSError as exc:
-        job.Close()
+        win32api.CloseHandle(handle)  # BREAK M4: the job closes under the holder
         return refuse(f"{program} did not start: {exc}", 70)
     holder, session = _identity_record(os.getpid()), _identity_record(child.pid)
     if holder is None or session is None:
-        job.Close()  # ends the session: an unidentified session is never left running
+        # Reported first; then this process exits and the job ends the
+        # session: an unidentified session is never left running.
         if child.poll() is not None:
             return refuse(f"{program} exited at once (exit status {child.returncode})", 70)
         return refuse("the started session could not be identified", 70)
     _write_ready(ready, {"holder": holder, "session": session, "job": job_name})
-    code = child.wait()
-    job.Close()
-    return code
+    return child.wait()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

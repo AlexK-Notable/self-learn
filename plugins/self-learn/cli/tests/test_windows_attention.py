@@ -844,6 +844,24 @@ def test_windows_a_session_that_exited_is_a_closed_terminal(ledger, tmp_path, mo
 
 
 @windows
+def test_windows_a_program_that_cannot_start_is_reported_at_once(ledger, tmp_path, monkeypatch):
+    """The holder is inside the session's job when it starts Claude Code, so
+    a failure there is reported before anything closes the job (closing it
+    would end the holder itself). Mutation: close the job handle before the
+    report -> red (the launch waits out its bound: "no session reported")."""
+    from self_learn import attention_answers as answers
+
+    home, approved = ledger
+    _use_standin(monkeypatch, tmp_path / "gone" / "claude.exe", wt=False)
+    began = time.monotonic()
+    result = answers.run(home, approved["id"])
+    assert result.exit == answers.EXIT_REFUSED
+    assert "did not start" in result.message and "no session reported" not in result.message, result.message
+    assert time.monotonic() - began < aw.READY_SECS
+    assert attention._run_record(home, approved["id"]) is None
+
+
+@windows
 def test_windows_login_terminal_runs_claude_alone_in_the_home_folder(ledger, tmp_path, monkeypatch, pins):
     """"Open a login terminal": the installed `claude.exe` with no
     arguments, in the home folder, held like any session. Mutation: pass
