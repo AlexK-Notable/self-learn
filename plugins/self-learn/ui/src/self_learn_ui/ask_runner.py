@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
 import uuid
 from abc import ABC, abstractmethod
 from asyncio import subprocess as asyncio_subprocess
@@ -43,8 +42,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from self_learn.primitives import procs
+
 from . import uilog
-from .runner import resolve_self_learn_argv_prefix
+from .runner import release_after, resolve_self_learn_argv_prefix, stop_windows, windows_stopped_code
 
 __all__ = [
     "SUMMARY_PREFIX",
@@ -241,17 +242,6 @@ class AskRunner(ABC):
 # ===================================================================== #
 
 
-def _signal_group(pid: int, sig: int) -> bool:
-    try:
-        if os.getpgid(pid) == pid:
-            os.killpg(pid, sig)
-        else:
-            os.kill(pid, sig)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 class RealAskRunner(AskRunner):
     """Spawns the CLI verb per turn (production)."""
 
@@ -301,11 +291,10 @@ class RealAskRunner(AskRunner):
             return refused
         turn = self._begin(item_id, message)
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await procs.async_owned_child(
                 *self._argv_prefix, "ask", item_id, "--message-file", "-", "--stream",
                 env=self._full_env(), stdin=asyncio_subprocess.PIPE,
                 stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
-                start_new_session=True,
             )
         except OSError as exc:
             self._relay(turn, {"ev": "error", "code": "failed",
@@ -313,6 +302,8 @@ class RealAskRunner(AskRunner):
             self._end(turn, None)
             return None
         self._procs[item_id] = proc
+        if os.name == "nt":
+            return await self._feed_windows(turn, proc, message)
         assert proc.stdin is not None
         proc.stdin.write(message.encode("utf-8"))
         try:
@@ -330,12 +321,11 @@ class RealAskRunner(AskRunner):
             return refused
         turn = self._begin(key, "", channel="summary")
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await procs.async_owned_child(
                 *self._argv_prefix, "summarise", f"{kind}:{ref}", "--stream",
                 *(["--again"] if again else []),
                 env=self._full_env(), stdin=asyncio_subprocess.DEVNULL,
                 stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
-                start_new_session=True,
             )
         except OSError as exc:
             self._relay(turn, {"ev": "error", "code": "failed",
@@ -344,6 +334,28 @@ class RealAskRunner(AskRunner):
             return None
         self._procs[key] = proc
         self._tasks[key] = asyncio.ensure_future(self._drive(turn, proc))
+        return None
+
+    async def _feed_windows(self, turn: AskTurn, proc: asyncio_subprocess.Process,
+                            message: str) -> str | None:
+        """Windows: :meth:`start`'s rest. The message goes in as UTF-8 (the
+        CLI reads its standard input as UTF-8 there); if writing it is
+        interrupted, the turn ends and the child's job is released before
+        the exception leaves, so no child runs without a driver."""
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(message.encode("utf-8"))
+            try:
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            proc.stdin.close()
+        except BaseException as leaving:
+            self._procs.pop(turn.item, None)
+            self._end(turn, None)
+            release_after(proc, leaving)
+            raise
+        self._tasks[turn.item] = asyncio.ensure_future(self._drive(turn, proc))
         return None
 
     async def _drive(self, turn: AskTurn, proc: asyncio_subprocess.Process) -> None:
@@ -358,6 +370,8 @@ class RealAskRunner(AskRunner):
                 await self._terminate(proc)
                 terminal_seen = await self._pump(turn, proc, drain_only=True) or terminal_seen
             code = await proc.wait()
+            if os.name == "nt":
+                code = windows_stopped_code(proc, code)
             stderr = b""
             if proc.stderr is not None:
                 try:
@@ -379,6 +393,11 @@ class RealAskRunner(AskRunner):
         finally:
             self._procs.pop(turn.item, None)
             self._tasks.pop(turn.item, None)
+            if os.name == "nt":
+                try:
+                    procs.release_owned(proc)
+                except Exception as exc:  # noqa: BLE001 - never replaces how the turn ended
+                    uilog.log(f"ask {turn.item}: releasing the job of PID {proc.pid}: {exc!r}")
 
     async def _pump(self, turn: AskTurn, proc: asyncio_subprocess.Process, *,
                     drain_only: bool = False) -> bool:
@@ -405,20 +424,28 @@ class RealAskRunner(AskRunner):
                 terminal = True
 
     async def _terminate(self, proc: asyncio_subprocess.Process) -> None:
-        if proc.returncode is not None:
+        """SIGTERM to the verb's process group, ``kill_grace`` to exit, then
+        SIGKILL and ``kill_grace`` again, whether or not the SIGKILL found a
+        process (S-189: the interface's ``terminate_owned`` with
+        ``wait_after_lost_kill=True`` is this method's former body, copied).
+        Windows: the soft stop is a stop request ``ask`` and ``summarise``
+        honour (a stop file, ``self_learn.stop_request``); the job is
+        terminated after the grace."""
+        if os.name == "nt":
+            await self._terminate_windows(proc)
             return
-        if not _signal_group(proc.pid, signal.SIGTERM):
-            return
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=self._kill_grace)
-            return
-        except TimeoutError:
-            pass
-        _signal_group(proc.pid, signal.SIGKILL)
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=self._kill_grace)
-        except TimeoutError:
-            pass
+        await procs.terminate_owned(proc, kill_grace=self._kill_grace, wait_after_lost_kill=True)
+
+    async def _terminate_windows(self, proc: asyncio_subprocess.Process) -> None:
+        """Only an ``ask`` or ``summarise`` turn watches for a stop request;
+        the login check gets none (it would only leave a file behind)."""
+        soft = None
+        if any(running is proc for running in self._procs.values()):
+            from self_learn import stop_request
+
+            soft = stop_request.request_stop
+        await stop_windows(proc, kill_grace=self._kill_grace, wait_after_lost_kill=True,
+                           soft_request=soft)
 
     async def stop(self, item_id: str) -> bool:
         proc = self._procs.get(item_id)
@@ -438,13 +465,15 @@ class RealAskRunner(AskRunner):
             return LoginCheck(75, "A login check is already running.")
         async with self._login_lock:
             try:
-                proc = await asyncio.create_subprocess_exec(
+                proc = await procs.async_owned_child(
                     *self._argv_prefix, "attention", "check-login", env=self._full_env(),
                     stdin=asyncio_subprocess.DEVNULL, stdout=asyncio_subprocess.PIPE,
-                    stderr=asyncio_subprocess.PIPE, start_new_session=True,
+                    stderr=asyncio_subprocess.PIPE,
                 )
             except OSError as exc:
                 return LoginCheck(1, f"the login check could not be started: {exc}")
+            if os.name == "nt":
+                return await self._login_windows(proc)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=CHECK_LOGIN_TIMEOUT_SECS)
             except TimeoutError:
@@ -453,6 +482,26 @@ class RealAskRunner(AskRunner):
             code = proc.returncode if proc.returncode is not None else 1
             words = (out if code == 0 else err or out).decode("utf-8", "replace").strip()
             return LoginCheck(code, words)
+
+    async def _login_windows(self, proc: asyncio_subprocess.Process) -> LoginCheck:
+        """Windows: :meth:`check_login`'s rest, with the child's job released
+        on every way out; a cancelled check ends its child at once (the
+        release terminates the job)."""
+        try:
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=CHECK_LOGIN_TIMEOUT_SECS)
+            except TimeoutError:
+                await self._terminate(proc)
+                result = LoginCheck(1, f"the login check took longer than {CHECK_LOGIN_TIMEOUT_SECS:.0f}s")
+            else:
+                code = proc.returncode if proc.returncode is not None else 1
+                words = (out if code == 0 else err or out).decode("utf-8", "replace").strip()
+                result = LoginCheck(code, words)
+        except BaseException as leaving:
+            release_after(proc, leaving)
+            raise
+        release_after(proc, None)
+        return result
 
     async def shutdown(self) -> None:
         for task in list(self._tasks.values()):

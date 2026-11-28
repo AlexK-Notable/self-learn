@@ -192,6 +192,31 @@ _REGISTER_KEYS = frozenset({"path", "mode", "kind", "action"})
 REGISTER_ACTIONS = ("add", "set-mode")
 
 
+def _normalize_register_windows(
+    path: object, mode: object, kind: object, action: object, text: str
+) -> tuple[dict[str, str] | None, str | None]:
+    """:func:`normalize_register` on Windows from the path rule on: the
+    path is one drive-rooted path whose every component Windows opens as
+    typed (``premises.windows_drive_path_problem``; a path starting with
+    ``/`` names nothing here), and every other rule is the Linux one."""
+    from ..premises import windows_drive_path_problem
+
+    if not isinstance(path, str) or windows_drive_path_problem(path) is not None or path != path.strip() or any(
+        ch in path for ch in "\n\r\x00"
+    ):
+        return None, "register.path must be one absolute path"
+    if mode not in hosts.HOST_MODES:
+        return None, f"register.mode must be one of {list(hosts.HOST_MODES)}"
+    if kind not in hosts.HOST_KINDS:
+        return None, f"register.kind must be one of {list(hosts.HOST_KINDS)}"
+    if not _names_path(text, path) or not _names_mode(text, str(mode)):
+        return None, "the ask's text must name register.path exactly and its mode"
+    register = {"kind": str(kind), "path": path, "mode": str(mode)}
+    if action != "add":
+        register["action"] = str(action)
+    return register, None
+
+
 def normalize_register(raw: object, text: str) -> tuple[dict[str, str] | None, str | None]:
     """Check an ask's `register` field. Returns `(register, None)` with the
     kind defaulted to `project`, or `(None, problem)`.
@@ -207,6 +232,8 @@ def normalize_register(raw: object, text: str) -> tuple[dict[str, str] | None, s
     action = raw.get("action", "add")
     if action not in REGISTER_ACTIONS:
         return None, f"register.action must be one of {list(REGISTER_ACTIONS)}"
+    if os.name == "nt":
+        return _normalize_register_windows(path, mode, kind, action, text)
     if not isinstance(path, str) or not path.startswith("/") or path != path.strip() or any(
         ch in path for ch in "\n\r\x00"
     ):

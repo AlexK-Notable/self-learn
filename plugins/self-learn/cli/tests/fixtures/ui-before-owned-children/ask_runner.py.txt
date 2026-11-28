@@ -1,0 +1,105 @@
+# Frozen excerpt of plugins/self-learn/ui/src/self_learn_ui/ask_runner.py at commit
+# 90dd67f8, the last commit before the web UI moved its child processes onto
+# primitives/procs.py (S-189). test_platform_procs_detached.py compares
+# the process interface's POSIX side with this code. Never edit it.
+
+
+def _signal_group(pid: int, sig: int) -> bool:
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class RealAskRunner:
+    async def start(self, item_id: str, message: str, *, header: dict | None = None) -> str | None:
+        refused = self.refusal(item_id)
+        if refused is not None:
+            return refused
+        turn = self._begin(item_id, message)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *self._argv_prefix, "ask", item_id, "--message-file", "-", "--stream",
+                env=self._full_env(), stdin=asyncio_subprocess.PIPE,
+                stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._relay(turn, {"ev": "error", "code": "failed",
+                               "message": f"the ask agent could not be started: {exc}", "fix": None})
+            self._end(turn, None)
+            return None
+        self._procs[item_id] = proc
+        assert proc.stdin is not None
+        proc.stdin.write(message.encode("utf-8"))
+        try:
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        proc.stdin.close()
+        self._tasks[item_id] = asyncio.ensure_future(self._drive(turn, proc))
+        return None
+
+    async def start_summary(self, kind: str, ref: str, *, again: bool = False) -> str | None:
+        key = summary_key(kind, ref)
+        refused = self.refusal(key)
+        if refused is not None:
+            return refused
+        turn = self._begin(key, "", channel="summary")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *self._argv_prefix, "summarise", f"{kind}:{ref}", "--stream",
+                *(["--again"] if again else []),
+                env=self._full_env(), stdin=asyncio_subprocess.DEVNULL,
+                stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._relay(turn, {"ev": "error", "code": "failed",
+                               "message": f"the summary could not be started: {exc}", "fix": None})
+            self._end(turn, None)
+            return None
+        self._procs[key] = proc
+        self._tasks[key] = asyncio.ensure_future(self._drive(turn, proc))
+        return None
+
+    async def _terminate(self, proc: asyncio_subprocess.Process) -> None:
+        if proc.returncode is not None:
+            return
+        if not _signal_group(proc.pid, signal.SIGTERM):
+            return
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=self._kill_grace)
+            return
+        except TimeoutError:
+            pass
+        _signal_group(proc.pid, signal.SIGKILL)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=self._kill_grace)
+        except TimeoutError:
+            pass
+
+    async def check_login(self) -> LoginCheck:
+        if self._login_lock.locked():
+            return LoginCheck(75, "A login check is already running.")
+        async with self._login_lock:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *self._argv_prefix, "attention", "check-login", env=self._full_env(),
+                    stdin=asyncio_subprocess.DEVNULL, stdout=asyncio_subprocess.PIPE,
+                    stderr=asyncio_subprocess.PIPE, start_new_session=True,
+                )
+            except OSError as exc:
+                return LoginCheck(1, f"the login check could not be started: {exc}")
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=CHECK_LOGIN_TIMEOUT_SECS)
+            except TimeoutError:
+                await self._terminate(proc)
+                return LoginCheck(1, f"the login check took longer than {CHECK_LOGIN_TIMEOUT_SECS:.0f}s")
+            code = proc.returncode if proc.returncode is not None else 1
+            words = (out if code == 0 else err or out).decode("utf-8", "replace").strip()
+            return LoginCheck(code, words)

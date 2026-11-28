@@ -46,6 +46,13 @@ def _resolve(home: Path, argument: str) -> tuple[Path, Path]:
     if hosts.skills_root is None:
         raise RegistrationError("no skills root is registered")
     root = validate_host_path(home, hosts.skills_root, "skills-root").resolve()
+    if os.name == "nt" and ("\\" in argument or ":" in argument):
+        # Windows: a backslash or a drive (C:\x, C:x) makes it a path, as
+        # "/" does below; a skill name never holds either.
+        path = Path(argument).expanduser().absolute()
+        if not path.is_dir():
+            raise RegistrationError(f"skill directory does not exist: {path}")
+        return root, path
     if "/" in argument or argument.startswith(".") or argument.startswith("~"):
         path = Path(argument).expanduser().absolute()
     else:

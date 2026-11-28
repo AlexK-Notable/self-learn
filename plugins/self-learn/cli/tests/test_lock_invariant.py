@@ -270,6 +270,13 @@ NOT_REPO_TRUTH = {
     "serve._consider_restart": "XDG cache: atomically renames serve.restart to serve.restart.claimed",
     "serve.request_poke": "XDG cache: cache_dir()/serve.poke (Sec 5.3's verb-to-daemon poke request)",
     "serve._consume_poke": "XDG cache: cache_dir()/serve.poke, unlinked once the tick has read it",
+    # S-188: Windows only. `serve --stop`'s request in the
+    # per-user control folder, the host's claim and removal of it, and the
+    # restart id a host hands to its launcher before it exits 75.
+    "_serve_windows.request_stop": "runtime root: <runtime>/self-learn/serve-control/stop-<digest>.json, one private stop request written only while a host's heartbeat is fresh; never ledger truth",
+    "_serve_windows.StopRequests.take": "runtime root: renames <runtime>/self-learn/serve-control/stop-<digest>.json to a unique claim name before reading it",
+    "_serve_windows._discard": "runtime root and launcher state: unlinks a claimed or stale stop request, or the launcher's <cache>/home-<digest>/supervisor/<name>.handoff",
+    "_serve_windows.WindowsHost.relaunch_now": "XDG cache: writes the restart request's id to the launcher's <cache>/home-<digest>/supervisor/<name>.handoff before the host exits 75",
     "serve._today_mine_target": "XDG cache: cache_dir()/serve.schedule (the day's jittered mine-pass target, Sec 5.2/5.8.1 Persistent=true parity)",
     "serve._log_job_crash": "XDG cache: cache_dir()/serve.journal.jsonl, one row per crashed job with no journal of its own (2026-09-27, fail-state audit finding 6)",
     "serve._write_holds": "XDG cache: cache_dir()/serve.holds.json (U1/A13 -- which job a failing due check is currently holding, and its cause, so the heartbeat and `doctor`'s serve row can name it and the notification fires once per cause; no ledger path, no commit)",

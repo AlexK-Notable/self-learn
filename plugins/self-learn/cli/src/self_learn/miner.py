@@ -2634,6 +2634,19 @@ def _spawn_run(home: Path, *, no_push: bool = False) -> int:
     env.pop(worker.NO_PUSH_ENV, None)
     if no_push:
         env[worker.NO_PUSH_ENV] = "1"
+    if os.name == "nt":
+        # The same command, cwd, environment and log, detached the Windows
+        # way (breaking away from a job when allowed).
+        from .primitives import procs
+
+        child = procs.spawn_detached(
+            [sys.executable, "-m", "self_learn.cli", "mine", "run", "--trigger", "kick"],
+            cwd=str(home), env=env, log_path=miner_dir() / "miner.log",
+        )
+        if child.in_job:
+            log(f"run pid {child.pid} did not break away from an enclosing job; "
+                "it will end with that job")
+        return child.pid
     with open(miner_dir() / "miner.log", "a", encoding="utf-8") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "self_learn.cli", "mine", "run",
@@ -2681,7 +2694,10 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
     no live daemon, every leg below is byte-identical to before this
     unit."""
     if os.name == "nt":
-        return "disabled"
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["background"]:
+            return "disabled"
     # U-settings Phase 1: both switches resolve through the registry
     # (`miner.enabled` / `miner.autokick`, config.yaml > env > `True` --
     # U-flip 2026-09-01, S-58: config wins).

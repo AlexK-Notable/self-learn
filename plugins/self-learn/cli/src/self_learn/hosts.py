@@ -685,6 +685,10 @@ def host_path_problem(
     idempotent re-add (M-4) both need the real check."""
     target = Path(path).expanduser()
     label = f"{kind} host {target}"
+    if os.name == "nt":
+        problem = _windows_host_link_problem(target, label)
+        if problem is not None:
+            return problem
     if not target.is_dir():
         return (
             f"{label} does not exist on disk — the repo moved or was "
@@ -714,6 +718,55 @@ def host_path_problem(
             "truth, never a canon host (doc 13 §2); re-point it with "
             "`self-learn host rebind` or remove the entry"
         )
+    return None
+
+
+def _windows_host_link_problem(target: Path, label: str) -> str | None:
+    """Windows: a junction or symbolic link (any name-surrogate reparse
+    point, ``fsops.is_link``) AT a host's own entry, before anything
+    resolves it. Every level below a skills root is already checked for
+    links on the way to a write (``skill_scripts._redirected``) and ``host
+    add`` refuses one at registration (``_capture_windows.checked_path``),
+    but the gates read the registered path through ``resolve()``, which
+    follows a link swapped in at the entry itself. Only the entry is
+    inspected, never a folder above it."""
+    try:
+        linked = fsops.is_link(target)
+    except OSError as exc:
+        return f"{label} cannot be checked for a link ({exc})"
+    if not linked:
+        return None
+    return (
+        f"{label} is a junction or symbolic link — on Windows a host is "
+        "registered by its real folder, so a write never follows a link "
+        "at its root; `self-learn host remove` this entry and `self-learn "
+        "host add` the folder the link points at"
+    )
+
+
+def _windows_registered_link_problem(hosts: Hosts, target: Path) -> str | None:
+    """Windows, ``host set-mode``: the registered entries that name
+    *target* (the skills root and the project entries, compared as
+    :func:`is_project_host` compares them) are checked for a link at their
+    own stored, unresolved path before anything is written. A user who
+    names the real folder behind a registered junction would otherwise
+    match that entry through the junction and get a marker written for a
+    registration that every gate refuses."""
+    key = names.registration_key(target)
+    entries = [Path(p) for p in hosts.projects]
+    if hosts.skills_root is not None:
+        entries.append(Path(hosts.skills_root))
+    for entry in entries:
+        stored = entry.expanduser()
+        problem = _windows_host_link_problem(stored, f"registered host {stored}")
+        if problem is None:
+            continue
+        try:
+            same = names.registration_key(stored.resolve()) == key
+        except (OSError, ValueError):
+            same = False
+        if same:
+            return problem
     return None
 
 
@@ -1075,6 +1128,10 @@ def _host_set_mode(
         raise HostsError(f"ledger home {home} does not exist")
     refuse_shared_registry(home)
     target = Path(path).expanduser()
+    if os.name == "nt":
+        linked = _windows_host_link_problem(target, f"host {target}")
+        if linked is not None:
+            raise HostsError(linked)
     if not target.is_dir():
         raise HostsError(
             f"host {target} does not exist on disk — the repo moved or was "
@@ -1089,6 +1146,10 @@ def _host_set_mode(
         and names.registration_key(Path(hosts.skills_root).expanduser().resolve()) == names.registration_key(target)
     )
     project_hit = is_project_host(hosts, target)
+    if os.name == "nt":
+        linked = _windows_registered_link_problem(hosts, target)
+        if linked is not None:
+            raise HostsError(linked)
     if not root_hit and not project_hit:
         raise HostsError(
             f"{target} is not a registered host — `self-learn host add {target} "
@@ -2097,6 +2158,8 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
     walk operates on the live cwd it is given (U-ancestry §6.1 note): a
     host reached only through a symlink whose realpath sits elsewhere is
     out of scope — not live on any registered host today."""
+    if os.name == "nt":
+        return _ancestors_of_windows(hosts, path)
     target = Path(path).resolve()
     target_str = str(target)
     candidates = []
@@ -2106,6 +2169,36 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
         if target_str.startswith(prefix):
             candidates.append(candidate)
     # Nearest-first: the longest matching prefix is the closest ancestor.
+    candidates.sort(key=lambda p: len(str(p)), reverse=True)
+    return candidates
+
+
+def windows_strictly_under(root: Path | str, path: Path | str) -> bool:
+    """Windows: is *path* strictly below *root*, compared as Windows
+    compares names (case-insensitively, either separator,
+    ``premises._windows_covers``)? Never *root* itself, never a sibling
+    (``C:\\xy`` is not under ``C:\\x``). Pure."""
+    import ntpath
+
+    from .premises import _windows_covers
+
+    def key(p: Path | str) -> str:
+        text = str(p)
+        if text.startswith("\\\\?\\") and text[5:6] == ":":
+            text = text[4:]
+        return ntpath.normcase(text).rstrip("\\")
+
+    return _windows_covers(str(root), str(path)) and key(root) != key(path)
+
+
+def _ancestors_of_windows(hosts: Hosts, path: Path | str) -> list[Path]:
+    """:func:`ancestors_of` on Windows: the same relation, with the prefix
+    test case-insensitive (:func:`windows_strictly_under`)."""
+    target = Path(path).resolve()
+    candidates = [
+        candidate for candidate in (Path(project).resolve() for project in hosts.projects)
+        if windows_strictly_under(candidate, target)
+    ]
     candidates.sort(key=lambda p: len(str(p)), reverse=True)
     return candidates
 
@@ -2168,6 +2261,8 @@ def _removed_worktree_host(hosts: Hosts, target: Path) -> Path | None:
     innermost is tried first. Path arithmetic only — the caller has
     already established that the directory is gone, which is the only
     case this may ever be asked about."""
+    if os.name == "nt":
+        return _removed_worktree_host_windows(hosts, target)
     parts = target.parts
     n = len(_WORKTREES_PARTS)
     for i in range(len(parts) - n - 1, 0, -1):
@@ -2177,6 +2272,57 @@ def _removed_worktree_host(hosts: Hosts, target: Path) -> Path | None:
         if is_project_host(hosts, candidate):
             return candidate.resolve()
     return None
+
+
+def _worktree_segments_at(parts: tuple[str, ...]) -> list[int]:
+    """Windows: the indexes ``i`` (innermost first, never the anchor) where
+    *parts* holds ``.claude`` then ``worktrees`` followed by at least one
+    more component, compared as Windows compares names: case-insensitively
+    (``.Claude\\Worktrees``). Pure, so the Linux suite runs it."""
+    folded = tuple(part.casefold() for part in parts)
+    n = len(_WORKTREES_PARTS)
+    return [
+        i for i in range(len(parts) - n - 1, 0, -1)
+        if folded[i : i + n] == _WORKTREES_PARTS
+    ]
+
+
+def _removed_worktree_host_windows(hosts: Hosts, target: Path) -> Path | None:
+    """:func:`_removed_worktree_host` on Windows. A transcript's recorded
+    working directory can differ in case (``c:\\users\\…\\.Claude\\…``) or
+    separator from the registered host: ``target`` is a ``WindowsPath``, so
+    either separator is already one, and the segments match
+    case-insensitively here, and the host part is compared with each
+    registered project through ``names.registration_key``, Windows'
+    case-folded key. The answer is the registered host's own path (its
+    on-disk spelling when it exists, else as registered), never the
+    transcript's casing. A prefix the key refuses (``C:\\repo.``,
+    ``C:\\NUL``, a rooted path without a drive) or a registered entry that
+    cannot be keyed matches nothing: the caller keeps the path unchanged."""
+    parts = target.parts
+    for i in _worktree_segments_at(parts):
+        try:
+            key = names.registration_key(Path(*parts[:i]).resolve())
+        except (OSError, ValueError):
+            continue
+        for project in hosts.projects:
+            try:
+                registered = Path(project).expanduser().resolve()
+                if names.registration_key(registered) == key:
+                    return registered
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def _windows_unkeyable(path: Path) -> bool:
+    """Windows: ``names.registration_key`` refuses *path* (not an ordinary
+    drive path), so it can match no registered host."""
+    try:
+        names.registration_key(path.resolve())
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def capture_host_path(home: Path | str, path: Path | str) -> Path:
@@ -2250,6 +2396,8 @@ def capture_host_path(home: Path | str, path: Path | str) -> Path:
         common_dir = (target / lines[1]).resolve()
         if git_dir == common_dir:
             return original  # a main working tree, not a linked worktree
+        if os.name == "nt" and _windows_unkeyable(Path(lines[2])):
+            return original
         if is_project_host(hosts, Path(lines[2])):
             return original  # the worktree itself is a registered host
         if os.name == "nt":
@@ -2263,7 +2411,7 @@ def capture_host_path(home: Path | str, path: Path | str) -> Path:
                 return original
             if first.startswith("worktree "):
                 main = Path(first.removeprefix("worktree "))
-                if is_project_host(hosts, main):
+                if not _windows_unkeyable(main) and is_project_host(hosts, main):
                     return main.resolve()
             return original
         listing = _git_stdout(target, "worktree", "list", "--porcelain")

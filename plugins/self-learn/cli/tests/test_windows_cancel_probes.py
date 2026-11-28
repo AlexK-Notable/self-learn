@@ -746,4 +746,8 @@ def test_linux_systemd_probe_still_runs_and_platform_rows_still_count():
     assert obs.state == premises.OBS_OK and len(calls) == 2
     premise = {"id": "p1", "claim": "x", "probe": _LINUX_ONLY_PROBES[0]}
     assert premise_sweep.broken_tail(premise, _rows_of_platform(premise)) is not None
+    # w6-paths: a probe of the other system (a drive path on Linux) is the
+    # one whose platform rows never count; a native probe's rows still do.
+    drive = {"id": "p1", "claim": "x", "probe": {"kind": "path", "path": "C:\\x\\a.md"}}
+    assert premise_sweep.broken_tail(drive, _rows_of_platform(drive)) is None
     assert not premises.read_mount_table("/nonexistent/mountinfo").readable
