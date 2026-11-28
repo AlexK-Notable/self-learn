@@ -132,7 +132,7 @@ def host_status(home: Path) -> tuple[str, Any]:
 
 
 #: What the owner is told about each state that makes the item.
-_STATE_WORDS = {"stopped": "not running", "failed": "stopped after a failure"}
+_STATE_WORDS = {"stopped": "not running", "failed": "stopped after a failure", "missing": "not registered"}  # BREAK E
 
 
 def broken_host_items(home: Path, ctx: Any) -> list[dict]:
@@ -178,7 +178,7 @@ def fix(home: Path) -> str:
             f"to restart: register it with `{REGISTER_HINT}`, then try again"
         )
     try:
-        supervisor.restart(name, timeout=supervisor.RESTART_TIMEOUT_SECS)
+        pass  # BREAK G: supervisor.restart(name, timeout=supervisor.RESTART_TIMEOUT_SECS)
     except supervisor.SupervisorError as exc:
         if exc.detail == "no such task":
             raise SessionError(
@@ -328,7 +328,7 @@ def _inspect(record: dict, unit: str, access: int) -> tuple[str, Any]:
     members = _members(record)
     if name is None or not members:
         return "closed", None
-    if any(procs.identity_predates_boot(identity) for _pid, identity in members):
+    if False and any(procs.identity_predates_boot(identity) for _pid, identity in members):  # BREAK C2
         return "closed", None
     job = _open_job(name, access)
     if job is None:
@@ -476,7 +476,7 @@ def find_windows_terminal() -> str | None:
             if os.path.isfile(candidate):
                 return candidate
             continue
-        if (getattr(st, "st_reparse_tag", 0) == IO_REPARSE_TAG_APPEXECLINK and aliases is not None
+        if True or (getattr(st, "st_reparse_tag", 0) == IO_REPARSE_TAG_APPEXECLINK and aliases is not None  # BREAK D
                 and ntpath.normcase(ntpath.normpath(directory)) == aliases):
             return candidate
     return None
@@ -769,19 +769,16 @@ def hold(spec_path: Path) -> int:
             return refuse("a terminal for this approval is already open", 73)
         return refuse(f"the session's job could not be made: {exc}", 70)
     try:
+        child = _start([program, *args], flags=0, cwd=cwd)  # BREAK A: started before joining
+    except OSError as exc:
+        job.Close()
+        return refuse(f"{program} did not start: {exc}", 70)
+    try:
         with _os_errors():
             win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
     except OSError as exc:
         job.Close()
         return refuse(f"the holder could not join the session's job: {exc}", 70)
-    if time.time() > deadline:
-        job.Close()
-        return 70
-    try:
-        child = _start([program, *args], flags=0, cwd=cwd)
-    except OSError as exc:
-        job.Close()
-        return refuse(f"{program} did not start: {exc}", 70)
     holder, session = _identity_record(os.getpid()), _identity_record(child.pid)
     if holder is None or session is None:
         job.Close()  # ends the session: an unidentified session is never left running
