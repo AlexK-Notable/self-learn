@@ -14732,7 +14732,7 @@ def recompile(
         hold.release()
     _confirm_regenerated(home, result, regenerated_from, pending_place, span_commits)
     if os.name == "nt":
-        pass
+        _refresh_rule_files(home, result, only_records, span_commits)
     return result
 
 

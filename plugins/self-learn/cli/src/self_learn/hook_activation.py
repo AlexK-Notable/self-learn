@@ -1576,7 +1576,7 @@ def approved_script_bytes(data: bytes | None, approved: object) -> bool:
     if data is None or not isinstance(approved, str):
         return False
     want = approved.encode("utf-8")
-    return data == want
+    return data == want or (os.name == "nt" and data == want.replace(b"\n", b"\r\n"))
 
 
 def _script_bytes_match(script_abs: Path, approved: object) -> bool:

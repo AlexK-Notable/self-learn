@@ -1100,7 +1100,7 @@ def replay_examples_native(
 
     if hook is None or record_id is None:
         raise HookCompileError("a native replay needs the hook block and its record id")
-    header = re.compile(r"# (self-learn-[0-9a-f]{8}-([a-z0-9-]{1,32})\.sh) - ")
+    header = re.compile(r"# (self-learn-[0-9a-f]{8}-([a-z0-9-]{1,32})\.sh) — ")
     lines = script.splitlines()
     found = header.match(lines[1]) if len(lines) > 1 else None
     if found is None:
