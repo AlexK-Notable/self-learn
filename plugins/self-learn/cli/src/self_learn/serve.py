@@ -2687,7 +2687,7 @@ class _WindowsHost:
                 print(f"serve: the launcher's stop event could not be opened ({_short_cause(exc)}); "
                       "this host runs as if started by hand.", file=sys.stderr)
         try:
-            self._prev_break = signal.signal(getattr(signal, "SIGBREAKX"), handler)
+            self._prev_break = signal.signal(getattr(signal, "SIGBREAK"), handler)
         except (AttributeError, OSError, ValueError):
             self._prev_break = None  # not the main thread, or no such signal
         try:
@@ -2721,6 +2721,7 @@ class _WindowsHost:
             if rc == win32event.WAIT_OBJECT_0:
                 print("serve: the launcher asked this host to stop; stopping between jobs.",
                       file=sys.stderr)
+                self.stop.set()
         except Exception as exc:  # noqa: BLE001 -- the loop and the other stop paths go on
             print(f"serve: stopped waiting for the launcher's stop event ({_short_cause(exc)}).",
                   file=sys.stderr)
@@ -2789,7 +2790,7 @@ def _windows_exit_code() -> int:
     if _windows_host is not None and _windows_host.relaunch:
         print(f"serve: exiting with code {supervisor.RESTART_REQUESTED_EXIT} so the launcher "
               "starts the host again.", file=sys.stderr)
-        return 0
+        return supervisor.RESTART_REQUESTED_EXIT
     return 0
 
 
