@@ -270,6 +270,10 @@ NOT_REPO_TRUTH = {
     "serve._consider_restart": "XDG cache: atomically renames serve.restart to serve.restart.claimed",
     "serve.request_poke": "XDG cache: cache_dir()/serve.poke (Sec 5.3's verb-to-daemon poke request)",
     "serve._consume_poke": "XDG cache: cache_dir()/serve.poke, unlinked once the tick has read it",
+    # S-NEXT-w7-serve: Windows only (`serve --stop`), the cache request a
+    # running host takes between jobs, and its removal by the host.
+    "serve.request_stop": "XDG cache: serve.stop, atomic stop request written only while a host's heartbeat is fresh; never ledger truth",
+    "serve._take_stop_request": "XDG cache: serve.stop, unlinked once a host has read it (or found it stale at start)",
     "serve._today_mine_target": "XDG cache: cache_dir()/serve.schedule (the day's jittered mine-pass target, Sec 5.2/5.8.1 Persistent=true parity)",
     "serve._log_job_crash": "XDG cache: cache_dir()/serve.journal.jsonl, one row per crashed job with no journal of its own (2026-09-27, fail-state audit finding 6)",
     "serve._write_holds": "XDG cache: cache_dir()/serve.holds.json (U1/A13 -- which job a failing due check is currently holding, and its cause, so the heartbeat and `doctor`'s serve row can name it and the notification fires once per cause; no ledger path, no commit)",

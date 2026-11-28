@@ -1229,6 +1229,13 @@ def _spawn_window(home: Path, *, no_push: bool = False) -> int:
     if no_push:
         env[NO_PUSH_ENV] = "1"
     env[FOLLOWON_DEPTH_ENV] = str(depth + 1)
+    if os.name == "nt":
+        # The same command, cwd, environment and log, detached the Windows
+        # way (breaking away from a job when allowed).
+        return procs.spawn_detached(
+            [sys.executable, "-m", "self_learn.cli", "worker", "run", "--coalesce"],
+            cwd=str(home), env=env, log_path=log_path,
+        ).pid
     with open(log_path, "a", encoding="utf-8") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "self_learn.cli", "worker", "run", "--coalesce"],
@@ -1489,7 +1496,10 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
     ``no_push`` binds the spawned worker to the caller's ``--no-push``
     (BLOCKER 3) — see :func:`no_push_requested` for the exact semantics."""
     if os.name == "nt":
-        return "disabled"
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["background"]:
+            return "disabled"
     if _autokick_disabled(home):
         return "disabled"
     home = Path(home)
