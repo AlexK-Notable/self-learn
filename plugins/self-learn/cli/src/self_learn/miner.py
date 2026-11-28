@@ -2692,7 +2692,8 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
     if os.name == "nt":
         from .primitives import capabilities
 
-        return "disabled"
+        if not capabilities.AVAILABLE["background"]:
+            return "disabled"
     # U-settings Phase 1: both switches resolve through the registry
     # (`miner.enabled` / `miner.autokick`, config.yaml > env > `True` --
     # U-flip 2026-09-01, S-58: config wins).
