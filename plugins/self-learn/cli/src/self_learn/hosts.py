@@ -686,7 +686,7 @@ def _windows_host_link_problem(target: Path, label: str) -> str | None:
     follows a link swapped in at the entry itself. Only the entry is
     inspected, never a folder above it."""
     try:
-        linked = fsops.is_link(target) or fsops.is_link(target.parent)  # BREAK Y11
+        linked = fsops.is_link(target)
     except OSError as exc:
         return f"{label} cannot be checked for a link ({exc})"
     if not linked:
@@ -1099,7 +1099,7 @@ def _host_set_mode(
     )
     project_hit = is_project_host(hosts, target)
     if os.name == "nt":
-        linked = None  # BREAK Y2
+        linked = _windows_registered_link_problem(hosts, target)
         if linked is not None:
             raise HostsError(linked)
     if not root_hit and not project_hit:
@@ -2251,7 +2251,7 @@ def _removed_worktree_host_windows(hosts: Hosts, target: Path) -> Path | None:
             try:
                 registered = Path(project).expanduser().resolve()
                 if names.registration_key(registered) == key:
-                    return Path(*parts[:i]).resolve()  # BREAK Y9
+                    return registered
             except (OSError, ValueError):
                 continue
     return None

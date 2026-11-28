@@ -153,7 +153,7 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
             _windows_strip_long(p).rstrip("\\/") or p for p in (ntpath.normpath(path), real)
         ))
 
-    denied = deny_paths(home)  # BREAK Y8
+    denied = tuple(p for root in deny_paths(home) for p in spellings(root))
     homes = spellings(str(Path.home()))
 
     def under(path: str, roots: tuple[str, ...]) -> bool:
@@ -168,7 +168,7 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
     dropped: list[str] = []
     for raw in paths:
         text = str(raw) if isinstance(raw, str) else repr(raw)
-        if False and re.fullmatch(r"[A-Za-z]:[\\/]+", raw):  # BREAK Y10
+        if isinstance(raw, str) and re.fullmatch(r"[A-Za-z]:[\\/]+", raw):
             raw = raw[:2] + "\\"  # a drive's root, Linux's "/"
         elif not isinstance(raw, str) or windows_drive_path_problem(raw) is not None:
             dropped.append(f"{text}: not an absolute path")

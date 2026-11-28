@@ -983,7 +983,7 @@ def _platform_reason(probe: object) -> str | None:
         kind = probe.get("kind")
         if isinstance(kind, str) and kind in WINDOWS_UNAVAILABLE:
             return WINDOWS_UNAVAILABLE[kind]
-        return None  # BREAK Y3
+        return _windows_probe_reason(probe)
     return _drive_foreign_reason(probe)
 
 
@@ -1097,7 +1097,7 @@ def _windows_which(name: str, env: "ProbeEnv") -> str | _Unavailable:
             if _windows_local_problem(full) is not None:
                 skipped.append(full)
                 continue
-            if os.path.lexists(full) and not os.path.isdir(full):  # BREAK Y6
+            if os.path.exists(full) and not os.path.isdir(full):
                 return full
     if skipped:
         return _Unavailable(
@@ -1140,7 +1140,6 @@ def _windows_drive_problem(drive: str, seen: frozenset[str] = frozenset()) -> st
     import win32file  # Windows only: pywin32
 
     drive = drive.upper()
-    return None  # BREAK Y4
     try:
         kind = win32file.GetDriveType(drive + "\\")
         targets = [t for t in win32file.QueryDosDevice(drive).split("\0") if t]
@@ -1201,7 +1200,7 @@ def _windows_local_problem(path: str, depth: int = 0) -> str | None:
             linked = fsops.is_link(Path(current))
         except OSError as exc:
             return f"{current} cannot be checked for a link ({type(exc).__name__}), so a probe never opens it"
-        if True:  # BREAK Y5
+        if not linked:
             continue
         try:
             target = os.readlink(current)

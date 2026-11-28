@@ -2173,7 +2173,8 @@ def _r2_ask_windows(
     if look_at_home is not None:
         from .. import attention_packet
 
-        kept, refused = attention_packet.filter_look_at(look_at_home, list(raw_paths))  # BREAK Y7
+        kept, refused = attention_packet.filter_look_at(look_at_home, list(raw_paths))
+        notes.extend(f"question {label}: look_at {why}" for why in refused)
     else:
         kept = list(raw_paths)[:5]
     result, problem = _r2_ask({**item, "look_at": None}, row, known_statements=known_statements,
