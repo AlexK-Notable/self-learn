@@ -53,6 +53,61 @@ jobs:
         working-directory: plugins/self-learn/ui
         run: uv run --no-sync python -m pytest --noconftest -p conftest tests/test_home_floor.py -p no:cacheprovider -q -rs
 
+      - name: Windows attention terminal, session job and host repair
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "attention-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_windows_attention.py -p no:cacheprovider -q -rsP --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $linux = @('test_linux_never_loads_the_windows_module', 'test_linux_packet_words_are_unchanged')
+          $wt = 'test_windows_run_in_windows_terminal_claim_from_inside_and_stop'
+          $expected = @(
+            'test_wt_command_line_escapes_subcommand_separators_and_refuses_what_it_would_change'
+            'test_broken_host_follows_the_task_state[stopped-True]'
+            'test_broken_host_follows_the_task_state[failed-True]'
+            'test_broken_host_follows_the_task_state[running-False]'
+            'test_broken_host_follows_the_task_state[missing-False]'
+            'test_broken_host_follows_the_task_state[unknown-False]'
+            'test_a_fresh_heartbeat_never_asks_task_scheduler'
+            'test_host_status_never_raises'
+            'test_fix_restarts_the_task_and_refuses_a_missing_one_saying_how_to_register'
+            'test_a_record_is_judged_by_its_job_and_identities[open-open]'
+            'test_a_record_is_judged_by_its_job_and_identities[no-job-closed]'
+            'test_a_record_is_judged_by_its_job_and_identities[empty-closed]'
+            'test_a_record_is_judged_by_its_job_and_identities[rebooted-closed]'
+            'test_a_record_is_judged_by_its_job_and_identities[foreign-foreign]'
+            'test_a_record_is_judged_by_its_job_and_identities[no-identities-closed]'
+            'test_a_record_is_judged_by_its_job_and_identities[other-items-job-closed]'
+            'test_stop_terminates_only_an_open_job_and_waits_until_it_is_empty'
+            'test_caller_unit_is_the_items_unit_only_from_inside_its_job'
+            'test_launch_prefers_windows_terminal_and_records_the_session'
+            'test_launch_falls_back_to_a_console_when_windows_terminal_shows_nothing'
+            'test_launch_skips_windows_terminal_when_the_command_line_would_change'
+            'test_launch_reports_a_holder_that_could_not_start_the_session'
+            'test_windows_run_in_a_new_console_claim_from_inside_and_stop'
+            'test_windows_a_session_that_exited_is_a_closed_terminal'
+            'test_windows_stale_and_foreign_records_never_end_a_job'
+            'test_windows_terminal_search_takes_path_files_and_the_users_store_alias_only'
+            'test_windows_list_view_with_each_supervisor_status[stopped-True]'
+            'test_windows_list_view_with_each_supervisor_status[failed-True]'
+            'test_windows_list_view_with_each_supervisor_status[running-False]'
+            'test_windows_list_view_with_each_supervisor_status[missing-False]'
+            'test_windows_list_view_with_each_supervisor_status[unknown-False]'
+            'test_windows_list_view_and_model_free_forms_against_the_real_scheduler'
+            'test_windows_fix_restarts_a_real_host_task'
+          )
+          $wtSkip = @($skips | Where-Object { $_.name -ceq $wt -and $_.skipped.message -clike '*no wt.exe on this machine*' })
+          if ($wtSkip.Count -eq 0) { $expected += $wt }
+          $badSkips = @($skips | Where-Object { !($linux -ccontains $_.name -and $_.skipped.message -ceq 'Linux attention contract') -and !($_.name -ceq $wt -and $wtSkip.Count) })
+          $delta = Compare-Object -CaseSensitive $expected $ran
+          if ($delta -or $badSkips.Count -or ($skips.Count - $wtSkip.Count) -ne $linux.Count) {
+            throw "Windows attention test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected skips $($badSkips.Count) $($delta | Out-String)"
+          }
+          if ($wtSkip.Count) { Write-Host "wt.exe is not on this runner's PATH: the Windows Terminal launch was not run" }
+
       - name: Windows canon destinations
         working-directory: plugins/self-learn/cli
         run: |

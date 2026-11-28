@@ -140,6 +140,15 @@ def _forwards_the_flags(call, fn):
         for k in call.keywords)
 
 
+#: (module, top-level function) pairs whose own Popen forwards the
+#: function's ``flags`` parameter as ``creationflags=`` (Windows has no
+#: ``start_new_session``; the flags carry the process group or console).
+WINDOWS_FLAG_FORWARDERS = frozenset({
+    ("primitives/_procs_windows.py", "_popen"),
+    ("attention_windows.py", "_start"),
+})
+
+
 def _scan_module(path: Path, rel: str) -> list[Violation]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     aliases = _launch_imports(tree)
@@ -163,11 +172,18 @@ def _scan_module(path: Path, rel: str) -> list[Violation]:
     # `flags` parameter, unchanged, as `creationflags=`. That the detached launch
     # passes a new process group is checked at its call site
     # (`test_windows_detached_launch_passes_a_new_process_group`).
+    # S-NEXT-w7-attention: the same shape, one more owner. The inbox's
+    # Windows terminal launch (`attention_windows._start`) starts the
+    # session holder in a console of its own, and the holder starts Claude
+    # Code in that console inside the session's job; neither may redirect a
+    # standard handle or take a detached flag set, so it cannot go through
+    # `_popen`'s callers. It is exempt by module and function exactly as
+    # `_popen` is (`test_windows_attention_exemption_covers_only_its_start`).
     windows_group_calls = {
         id(call)
         for fn in tree.body
-        if Path(rel).as_posix() == "primitives/_procs_windows.py" and isinstance(fn, ast.FunctionDef)
-        and fn.name == "_popen"
+        if (Path(rel).as_posix(), getattr(fn, "name", None)) in WINDOWS_FLAG_FORWARDERS
+        and isinstance(fn, ast.FunctionDef)
         for call in _own_calls(fn)
         if _forwards_the_flags(call, fn)
     }
@@ -347,6 +363,7 @@ MEASURED_CENSUS_MODULES = frozenset(
         "ask.py",  # S-124: `ask._run_probe`, `ask._git_log`
         "attention.py",  # S-121: `attention._systemctl_active`
         "attention_answers.py",  # S-123: `_launch` (systemd-run), `fix` (systemctl)
+        "attention_windows.py",  # S-NEXT-w7-attention: `_start` (the session holder's console)
         "miner.py",
         "notices.py",  # S-106: `git status` of a notice's file
         "overseer/notify.py",
@@ -382,7 +399,9 @@ MEASURED_CENSUS_MODULES = frozenset(
 # worker/miner shape with a log, the notifier's shape without) and
 # `_procs_windows._popen`. When the worker, miner and notifier switch to
 # `procs.spawn_detached`, their three sites leave and the count returns to 18.
-MEASURED_CENSUS_SITE_COUNT = 21
+# S-NEXT-w7-attention (22): `attention_windows._start`, the one Popen of the
+# inbox's Windows terminal launch and its session holder.
+MEASURED_CENSUS_SITE_COUNT = 22
 
 
 def test_p3_gate_census_matches_the_measured_count():
@@ -1005,6 +1024,30 @@ def test_windows_group_exemption_covers_only_the_backend_popen_with_creationflag
     for body, line in ((bare, 3), (constant, 3), (local, 4), (inner, 4), (wrong, 3), (masked, 3)):
         module.write_text("import subprocess\n" + body, encoding="utf-8")
         assert scan(tmp_path) == [elsewhere, Violation(rel, line, "popen-no-new-session")], body
+
+
+def test_windows_attention_exemption_covers_only_its_start(tmp_path):
+    """S-NEXT-w7-attention: the second owner of the flags exemption is
+    `attention_windows._start` and nothing else: not another function of that
+    module, not a `_start` in another module, not a `_start` that passes a
+    constant, not one nested elsewhere; and `_popen` named in that module is
+    not exempt there (the pairs are exact). Red control first: the real module
+    carries exactly one Popen, in `_start`, and it is not flagged."""
+    real = [v for v in scan(SRC) if v.path.replace("\\", "/") == "attention_windows.py"]
+    assert real == []
+    sites = [s for s in census(SRC) if s.path.replace("\\", "/") == "attention_windows.py"]
+    assert [s.kind for s in sites] == ["Popen"]
+    flagged = "def _start(argv, *, flags, cwd):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    constant = "def _start(argv, *, flags, cwd):\n    return subprocess.Popen(argv, creationflags=16)\n"
+    other = "def launch(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    popen = "def _popen(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    (tmp_path / "attention_windows.py").write_text("import subprocess\n" + flagged, encoding="utf-8")
+    (tmp_path / "attention.py").write_text("import subprocess\n" + flagged, encoding="utf-8")
+    assert scan(tmp_path) == [Violation("attention.py", 3, "popen-no-new-session")]
+    for body in (constant, other, popen):
+        (tmp_path / "attention_windows.py").write_text("import subprocess\n" + body, encoding="utf-8")
+        assert scan(tmp_path) == [Violation("attention.py", 3, "popen-no-new-session"),
+                                  Violation("attention_windows.py", 3, "popen-no-new-session")], body
 
 
 def test_windows_detached_launch_passes_a_new_process_group():

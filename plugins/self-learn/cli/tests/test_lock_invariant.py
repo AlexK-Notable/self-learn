@@ -352,6 +352,14 @@ NOT_REPO_TRUTH = {
     "attention_answers._mark_run_stopped": "XDG cache: rewrites <cache>/attention/runs/<id>.json with stopped_at after `attention stop` closed the launched unit; never ledger truth",
     "attention_answers._write_held_approval": "XDG cache: <cache>/attention/held-approvals/<id>.json, a broken.stopped approval clicked while the ledger is STOPPED; `done` commits it under the lock once the intent is cleared",
     "attention_answers._clear_held_approval": "XDG cache: removes a held approval once `done` committed it; never ledger truth",
+    # S-NEXT-w7-attention: the inbox's Windows terminal launch. Every file is
+    # under <cache>/attention/, rewritten or ignored when lost, never ledger
+    # truth -- the Windows forms of the run record and the claim above, the
+    # holder's launch description and its report beside it.
+    "attention_windows.write_run_record": "XDG cache: <cache>/attention/runs/<id>.json {unit, at, job, holder, session, terminal}, which job a Windows launch made and who is in it; never ledger truth",
+    "attention_windows.write_claim": "XDG cache: <cache>/attention/claims/<id>.json {session, at, unit}, the Windows claim; never ledger truth",
+    "attention_windows._write_spec": "XDG cache: <cache>/attention/runs/<id>/launch-<nonce>.json, what the session holder starts; never ledger truth",
+    "attention_windows._write_ready": "XDG cache: <cache>/attention/runs/<id>/ready-<nonce>.json, the session holder's report of the job and identities; never ledger truth",
     # S-66 / 13 §7.4 (O-2a): `hook_activation._write_claude_runtime` had
     # an entry here through the build and fold r1 (its raw writes sat
     # OUTSIDE `verbs.hook_activate`/`hook_deactivate`'s ledger lock).
