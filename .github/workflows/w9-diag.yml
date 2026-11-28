@@ -28,6 +28,9 @@ jobs:
       - name: Containment loop
         working-directory: plugins/self-learn/cli
         run: uv run --no-sync python tests/w9_diag_contain.py 1500 (Join-Path $env:RUNNER_TEMP "contain")
+      - name: Publish race loop
+        working-directory: plugins/self-learn/cli
+        run: uv run --no-sync python tests/w9_diag_publish.py 6000 (Join-Path $env:RUNNER_TEMP "publish")
 
   ssh-diag:
     runs-on: windows-latest
@@ -44,4 +47,10 @@ jobs:
       - run: uv sync --locked --project plugins/self-learn/cli
       - name: ssh loop
         working-directory: plugins/self-learn/cli
-        run: uv run --no-sync python tests/w9_diag_ssh.py 150 (Join-Path $env:RUNNER_TEMP "ssh")
+        run: |
+          $failed = 0
+          for ($i = 0; $i -lt 100; $i++) {
+            uv run --no-sync python -m pytest "tests/test_windows_git_history.py::test_windows_ssh_override[default]" -p no:cacheprovider -q -rA --durations=1 2>&1 | Select-String -Pattern "passed|failed|OVERRAN|TRACE2|CONNECT|SSH -vvv|^  +[0-9.]+ |s call"
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          "SSH TEST LOOP: 100 runs, $failed failed"
