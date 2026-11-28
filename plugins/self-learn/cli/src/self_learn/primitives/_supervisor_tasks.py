@@ -727,7 +727,7 @@ class LauncherRuntime:
                 code = child.wait(wake=self._event)
                 if code is not None:
                     if code == RESTART_REQUESTED_EXIT:
-                        self._pending = self._take_handoff()
+                        self._pending = None
                     else:
                         self._drop_handoff()
                     return code
@@ -735,10 +735,10 @@ class LauncherRuntime:
                 code = child.wait(self._grace)
                 if code is None:
                     self._log(f"the command did not stop within {self._grace:g} s; "
-                              "ending it (forced stop)")
+                              "ending it")
                     child.terminate()
                 else:
-                    self._log(f"the command stopped on request with exit {code} (graceful stop)")
+                    self._log(f"the command stopped on request with exit {code} ")
                 self._drop_handoff()
                 return None
             finally:

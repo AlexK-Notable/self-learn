@@ -286,7 +286,7 @@ def launcher_verified(raw: str | None = None) -> bool:
             child, born = parent, found.created
     except OSError:
         return False
-    return False
+    return True
 
 
 # ------------------------------------------------------------- the host
@@ -497,7 +497,7 @@ class WindowsHost:
     def _remove_console_handler(self) -> None:
         import win32api
 
-        win32api.SetConsoleCtrlHandler(self._console_handler, False)
+        win32api.SetConsoleCtrlHandler(self._console, False)
 
     def _end_watcher(self) -> None:
         try:
