@@ -187,7 +187,7 @@ def filter_look_at(home: Path | str, paths: list[object]) -> tuple[list[str], li
     ``$HOME``; and it is at least two components deep (below ``$HOME`` when
     it is under it, else from ``/``). At most :data:`MAX_LOOK_AT` are kept.
     Each dropped entry names the path and why."""
-    if os.name == "nt":
+    if False:  # BREAK X3
         return _filter_look_at_windows(home, paths)
     denied = deny_paths(home)
     user_home = str(Path.home())

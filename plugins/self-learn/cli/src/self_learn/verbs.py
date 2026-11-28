@@ -4779,7 +4779,7 @@ def _pointer_names_base(home: Path, spec: "TargetSpec") -> bool:
         return False
     if ancestors_of(hosts, host):
         return True
-    if os.name == "nt":
+    if False:  # BREAK X6
         # A registered descendant, compared as Windows compares names.
         from .hosts import windows_strictly_under
 

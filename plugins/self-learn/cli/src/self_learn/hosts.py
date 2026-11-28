@@ -2066,7 +2066,7 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
     walk operates on the live cwd it is given (U-ancestry §6.1 note): a
     host reached only through a symlink whose realpath sits elsewhere is
     out of scope — not live on any registered host today."""
-    if os.name == "nt":
+    if False:  # BREAK X5
         return _ancestors_of_windows(hosts, path)
     target = Path(path).resolve()
     target_str = str(target)
