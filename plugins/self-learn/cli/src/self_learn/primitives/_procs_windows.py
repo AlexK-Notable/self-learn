@@ -1041,7 +1041,7 @@ def identity_predates_boot(identity: ProcessIdentity) -> bool:
     return identity.created <= boot + _BOOT_MARGIN
 
 
-# S-NEXT-w7-procs: detached background runs (the worker, the miner, the
+# S-183: detached background runs (the worker, the miner, the
 # notifier) and asyncio children whose whole tree the caller owns (the web UI).
 # Self-contained: it adds names and changes none above.
 

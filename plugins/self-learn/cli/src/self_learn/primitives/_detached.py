@@ -1,5 +1,5 @@
 """The result types of :func:`procs.spawn_detached` and
-:func:`procs.terminate_owned` (S-NEXT-w7-procs).
+:func:`procs.terminate_owned` (S-183).
 
 Ordinary module-level classes, so they pickle and compare like any other; the
 facade imports this module only when one of them is first used, so importing

@@ -235,7 +235,7 @@ def contain_self() -> bool:
     return _backend().contain_self()
 
 
-# S-NEXT-w7-procs: background work that must outlive the command that started
+# S-183: background work that must outlive the command that started
 # it, and asyncio children whose whole tree the caller owns.
 
 from typing import TYPE_CHECKING  # noqa: E402

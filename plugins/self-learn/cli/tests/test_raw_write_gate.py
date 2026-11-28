@@ -162,7 +162,7 @@ def _scan_module(path: Path, tree_name: str, relpath: str) -> list[Violation]:
 
 def _relpath(path: PurePath, root: PurePath) -> str:
     """*path* under *root* with forward slashes on every platform, the form
-    the allowlist keys use (S-NEXT-w7-procs: ``str()`` gave backslashes on
+    the allowlist keys use (S-183: ``str()`` gave backslashes on
     Windows, so no nested row matched there)."""
     return path.relative_to(root).as_posix()
 
@@ -336,7 +336,7 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
         "this code",
         "keep",
     ),
-    # S-NEXT-w7-procs: the facade's POSIX copy of the two sites above; when
+    # S-183: the facade's POSIX copy of the two sites above; when
     # they switch to `procs.spawn_detached` their own entries rot and go.
     ("cli", "primitives/_procs_posix.py", "spawn_detached"): (
         "subprocess.Popen stdout redirect (worker.log, miner.log), copied from "
@@ -507,7 +507,7 @@ def test_windows_lock_opens_are_visible_outside_their_named_cli_exemption():
 
 
 def test_relpaths_use_forward_slashes_whatever_the_platform():
-    """S-NEXT-w7-procs: a Windows path under its root reads as the
+    """S-183: a Windows path under its root reads as the
     allowlist's key."""
     root = PureWindowsPath("C:\\src\\self_learn")
     assert _relpath(root / "primitives" / "_procs_posix.py", root) == "primitives/_procs_posix.py"
@@ -515,7 +515,7 @@ def test_relpaths_use_forward_slashes_whatever_the_platform():
 
 
 def test_detached_copy_row_excuses_exactly_its_one_append_open():
-    """S-NEXT-w7-procs: the POSIX ``spawn_detached`` makes one raw write, the
+    """S-183: the POSIX ``spawn_detached`` makes one raw write, the
     log opened for appending, and its row is what excuses it: without the row
     the same site is reported."""
     key = ("cli", "primitives/_procs_posix.py", "spawn_detached")

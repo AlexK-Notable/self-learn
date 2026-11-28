@@ -194,7 +194,7 @@ def identity_predates_boot(identity: ProcessIdentity) -> bool:
     return False
 
 
-# S-NEXT-w7-procs: detached background runs and the web UI's owned asyncio
+# S-183: detached background runs and the web UI's owned asyncio
 # children. Each body is a copy of the call it replaces; the original
 # statements are quoted beside it, so a later lane can switch the callers with
 # no change in behaviour.

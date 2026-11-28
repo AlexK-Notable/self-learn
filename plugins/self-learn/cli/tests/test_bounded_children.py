@@ -155,7 +155,7 @@ def _scan_module(path: Path, rel: str) -> list[Violation]:
         for call in ast.walk(fn)
         if isinstance(call, ast.Call) and ast.unparse(call.func) == "os.execve"
     }
-    # S-NEXT-w7-procs: the Windows backend's one Popen, `_popen`, starts its
+    # S-183: the Windows backend's one Popen, `_popen`, starts its
     # child with the creation flags its caller passes (`start_new_session`
     # means nothing on Windows). The exemption names the module and its
     # top-level function, and covers only a Popen in that function's own body
@@ -351,7 +351,7 @@ MEASURED_CENSUS_MODULES = frozenset(
         "notices.py",  # S-106: `git status` of a notice's file
         "overseer/notify.py",
         "primitives/_procs_posix.py",
-        "primitives/_procs_windows.py",  # S-NEXT-w7-procs: `_popen`
+        "primitives/_procs_windows.py",  # S-183: `_popen`
         "provider.py",
         "skill_writer.py",  # S-107: `git show HEAD:<file>`
         "worker.py",
@@ -378,7 +378,7 @@ MEASURED_CENSUS_MODULES = frozenset(
 # (`systemctl --user stop` of that unit), the inbox's "Stop it"
 # (S-129). No new module.
 # S-165: six Git runs now share one backend run.
-# S-NEXT-w7-procs (21): `_procs_posix.spawn_detached`'s two Popen copies (the
+# S-183 (21): `_procs_posix.spawn_detached`'s two Popen copies (the
 # worker/miner shape with a log, the notifier's shape without) and
 # `_procs_windows._popen`. When the worker, miner and notifier switch to
 # `procs.spawn_detached`, their three sites leave and the count returns to 18.
@@ -977,7 +977,7 @@ def test_lock_invariant_walker_flags_a_planted_unlocked_git_mv(tmp_path):
 
 
 def test_windows_group_exemption_covers_only_the_backend_popen_with_creationflags(tmp_path):
-    """S-NEXT-w7-procs: the exemption follows `_popen` in the Windows backend
+    """S-183: the exemption follows `_popen` in the Windows backend
     and nothing else: not a Popen there without `creationflags=`, not one
     whose flags are a constant instead of `_popen`'s parameter, not one in a
     helper nested inside `_popen`, not another function of that module, not a
@@ -1008,7 +1008,7 @@ def test_windows_group_exemption_covers_only_the_backend_popen_with_creationflag
 
 
 def test_windows_detached_launch_passes_a_new_process_group():
-    """S-NEXT-w7-procs: `_popen` forwards whatever flags it is given, so the
+    """S-183: `_popen` forwards whatever flags it is given, so the
     group is checked where the detached launch chooses them: `_DETACHED_FLAGS`
     includes `CREATE_NEW_PROCESS_GROUP`, and every flags argument
     `spawn_detached` hands its launch is built from `_DETACHED_FLAGS`. (The

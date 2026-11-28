@@ -1,4 +1,4 @@
-"""S-NEXT-w7-procs. Detached background runs and asyncio children the caller owns.
+"""S-183. Detached background runs and asyncio children the caller owns.
 
 Two more ways self-learn starts programs, behind the procs facade:
 ``spawn_detached`` (the worker, the miner and the overseer's notifier start a
