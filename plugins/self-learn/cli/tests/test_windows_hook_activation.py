@@ -599,6 +599,37 @@ def test_a_change_between_planning_and_placement_is_left_on_every_later_run(
 
 
 @linux
+def test_a_change_made_as_the_host_lock_is_taken_is_left(route_env, monkeypatch):
+    """B1, fix round 2: the placement entry is read again under the host
+    lock, just before the write. An edit made after recompile's own pending
+    check (here: as the host lock is taken) is found there, left, and the
+    refusal recorded."""
+    from contextlib import contextmanager
+
+    from self_learn import gitops, hook_pending
+
+    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    edited = script.read_bytes() + b"# edited at the last moment\n"
+    real = gitops.host_lock
+    hits: list[int] = []
+
+    @contextmanager
+    def lock_then_edit(repo, mode):
+        with real(repo, mode):
+            if not hits:
+                hits.append(1)
+                script.write_bytes(edited)
+                _commit(route_env.host, "a person's edit at the last moment", script)
+            yield
+
+    monkeypatch.setattr(gitops, "host_lock", lock_then_edit)
+    result = verbs.recompile(route_env.home, no_push=True)
+    assert hits and script.read_bytes() == edited
+    assert rid in result.hooks_pending
+    assert hook_pending.read(route_env.home)[rid]["state"] == "refused"
+
+
+@linux
 def test_an_interrupted_placement_is_placed_from_its_intent(route_env, monkeypatch):
     """M1, fix round 2: the regeneration records its placement intent before
     its ledger commit, so a stop before the host write (here: the ledger
@@ -1445,6 +1476,14 @@ def test_windows_a_missing_rule_under_a_live_registration_is_a_failure(win):
     win.rule(RID).unlink()
     problem = hook_activation.refresh_rule_file(win.ledger, record, win.claude)
     assert problem is not None and "which is missing" in problem, problem
+    win.run("hook", "activate", RID, "--no-push")
+    assert hook_activation.refresh_rule_file(win.ledger, record, win.claude) is None  # control
+    _older_rule(win, WARN)
+    data = _settings(win)
+    data["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"] = 30  # a person's edit of the entry
+    _write_settings(win, data)
+    problem = hook_activation.refresh_rule_file(win.ledger, record, win.claude)
+    assert problem is not None and "self-learn did not write" in problem, problem
 
 
 @windows
