@@ -94,7 +94,12 @@ def launcher_event(monkeypatch):
 
     def watch(self, name):
         opened.append(name)
-        self.launcher_event = "fake-launcher-event"
+        if sys.platform == "win32":  # a real (unnamed) handle, so the host can close it
+            import win32event
+
+            self.launcher_event = win32event.CreateEvent(None, True, False, None)
+        else:
+            self.launcher_event = "fake-launcher-event"
 
     monkeypatch.setenv(supervisor.STOP_EVENT_ENV, "Local\\fake-stop")
     monkeypatch.setattr(serve._WindowsHost, "_watch_launcher", watch)
@@ -431,8 +436,15 @@ _STAND_IN_CLI = textwrap.dedent(r"""
 _KICKER = textwrap.dedent(r"""
     import os, sys
     from self_learn import cli
-    from self_learn.primitives import capabilities
+    from self_learn.primitives import capabilities, procs
 
+    # Whatever this kicker started without breaking away dies with it (a
+    # kill-on-close job, as a launcher or a Claude Code session may hold).
+    procs.contain_self()
+    import subprocess
+    control = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(sys.argv[2], "w", encoding="utf-8") as fh:
+        fh.write(str(control.pid))
     capabilities.AVAILABLE.update(ledger=True, sdk=True, background=True)
     os.environ["PYTHONPATH"] = sys.argv[1]  # what the kicked children import
     sys.exit(cli.main(["worker", "kick"]))
@@ -689,9 +701,13 @@ def test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kick
                SELF_LEARN_MINER_AUTOKICK="1")
     for name in ("SELF_LEARN_OVERRIDE_MINER_AUTOKICK", "SELF_LEARN_OVERRIDE_WORKER_AUTOKICK"):
         env.pop(name)
-    done = subprocess.run([sys.executable, str(kicker), str(shadow.parent)], env=env,
+    control_pid = tmp_path / "control-pid"
+    done = subprocess.run([sys.executable, str(kicker), str(shadow.parent), str(control_pid)], env=env,
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
+    # Control: a child the kicker started the ordinary way died with it.
+    _wait_for(lambda: not procs.pid_alive(int(control_pid.read_text())), timeout=15,
+              what="the kicker's ordinary child to end with it")
     assert "worker kick: spawned" in done.stdout
     assert "miner: catch-up run spawned" in done.stderr
     children = _wait_for(lambda: len(found := sorted(out.glob("child-*.json"))) == 2 and found,
