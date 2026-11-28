@@ -533,8 +533,6 @@ def deployed_files(home: Path | str, name: str) -> dict[str, str] | None:
 
 
 def _authored_sha(files: Mapping[str, str]) -> str:
-    if os.name == "nt":  # line endings are not authored: a CRLF checkout of an LF blob is the same skill
-        files = {key: value.replace("\r\n", "\n") for key, value in files.items()}
     from .skill_scripts import view_block
     text, block = view_block(files[SKILL_ENTRY_FILE])
     active_paths = set(re.findall(r"^- `(scripts/[a-z0-9-]+)`:", block, re.MULTILINE))
