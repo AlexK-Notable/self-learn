@@ -244,10 +244,9 @@ def _discard(path: Path) -> None:
 # ----------------------------------------------------------- the launcher
 
 
-def _launcher_claimed() -> tuple[int, int] | None:
-    """``(pid, creation time)`` the launcher put in the environment."""
-    raw = os.environ.get(tasks.LAUNCHER_ENV, "")
-    match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,20})", raw)
+def _launcher_claimed(raw: str | None) -> tuple[int, int] | None:
+    """``(pid, creation time)`` from the launcher's ``<pid>:<created>``."""
+    match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,20})", raw or "")
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
@@ -258,12 +257,14 @@ def _parent_map() -> dict[int, int]:
     return dict(getattr(_procs_windows, "_process_parents")())
 
 
-def launcher_verified() -> bool:
-    """Whether the launcher named in the environment is one of this
-    process's nearest :data:`LAUNCHER_HOPS` ancestors under the creation
-    time it recorded. Each link is checked by creation time (a parent is
-    never younger than its child), so a reused process id cannot pass."""
-    claimed = _launcher_claimed()
+def launcher_verified(raw: str | None = None) -> bool:
+    """Whether the launcher named by *raw*, its ``<pid>:<created>`` (default:
+    the environment's ``tasks.LAUNCHER_ENV``, which :meth:`WindowsHost.start`
+    removes), is one of this process's nearest :data:`LAUNCHER_HOPS`
+    ancestors under the creation time it recorded. Each link is checked by
+    creation time (a parent is never younger than its child), so a reused
+    process id cannot pass."""
+    claimed = _launcher_claimed(os.environ.get(tasks.LAUNCHER_ENV) if raw is None else raw)
     if claimed is None:
         return False
     launcher_pid, launcher_created = claimed
@@ -312,6 +313,9 @@ class WindowsHost:
         self._thread: threading.Thread | None = None
         self._previous: dict[int, Any] = {}
         self._console_installed = False
+        # One bound method: pywin32 removes a console handler only when
+        # given the very object it registered.
+        self._console_handler = self._console
 
     # -- external stops
 
@@ -398,10 +402,10 @@ class WindowsHost:
         except Exception as exc:  # noqa: BLE001 -- the loop and the other stop paths go on
             log(f"stopped waiting for the launcher's stop event ({serve._short_cause(exc)}).")
 
-    def _attach_launcher(self, name: str | None, handoff: str | None) -> None:
+    def _attach_launcher(self, name: str | None, identity: str | None, handoff: str | None) -> None:
         if not name:
             return
-        if not launcher_verified():
+        if not launcher_verified(identity or ""):
             log("the launcher named in this host's environment is not its parent; "
                 "it runs as if started by hand (no restart, no launcher stop).")
             return
@@ -426,7 +430,8 @@ class WindowsHost:
         values = {key: os.environ.pop(key, None) for key in LAUNCHER_VARIABLES}
         self.requests.drop_stale_claims()
         self.take_request()
-        self._attach_launcher(values[supervisor.STOP_EVENT_ENV], values[tasks.HANDOFF_ENV])
+        self._attach_launcher(values[supervisor.STOP_EVENT_ENV], values[tasks.LAUNCHER_ENV],
+                              values[tasks.HANDOFF_ENV])
         # Ctrl+C and Ctrl+Break count as stops from outside (a restart then
         # exits 0, not 75). run_forever's own finally puts SIGINT back;
         # close() puts SIGBREAK back.
@@ -443,7 +448,7 @@ class WindowsHost:
         try:
             import win32api
 
-            win32api.SetConsoleCtrlHandler(self._console, True)
+            win32api.SetConsoleCtrlHandler(self._console_handler, True)
             self._console_installed = True
         except Exception as exc:  # noqa: BLE001 -- a missing console handler only loses close events
             log(f"no console close handler ({serve._short_cause(exc)}).")
@@ -473,24 +478,34 @@ class WindowsHost:
             except (OSError, ValueError):
                 pass
         self._previous.clear()
-        try:
-            if self._console_installed:
-                import win32api
+        steps: list[tuple[str, Callable[[], None]]] = []
+        if self._console_installed:
+            steps.append(("the console handler", self._remove_console_handler))
+        if self._quit is not None:
+            steps.append(("the stop event's watcher", self._end_watcher))
+        if self.event is not None:
+            steps.append(("the launcher's stop event", lambda: self._close_handle(self.event)))
+        for what, step in steps:  # each one tried: one failure never leaves the others
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 -- the process is ending
+                log(f"could not release {what} ({serve._short_cause(exc)}).")
+        self._console_installed = False
+        self._quit = None
+        self.event = None
 
-                win32api.SetConsoleCtrlHandler(self._console, False)
-                self._console_installed = False
-            if self._quit is not None:
-                self._set_quit()
-                if self._thread is not None:
-                    self._thread.join(5)
-                self._close_handle(self._quit)
-                self._quit = None
-            if self.event is not None:
-                self._close_handle(self.event)
-        except Exception as exc:  # noqa: BLE001 -- the process is ending
-            log(f"cleanup of the stop handlers failed ({serve._short_cause(exc)}).")
+    def _remove_console_handler(self) -> None:
+        import win32api
+
+        win32api.SetConsoleCtrlHandler(self._console_handler, False)
+
+    def _end_watcher(self) -> None:
+        try:
+            self._set_quit()
+            if self._thread is not None:
+                self._thread.join(5)
         finally:
-            self.event = None
+            self._close_handle(self._quit)
 
     # -- restart
 
@@ -599,7 +614,7 @@ def recover_restart(cache_dir: Path) -> None:
     environment counts only from a verified launcher (which passes it only
     after it saw the previous image exit 75); a claimed request whose result
     still says ``restarting`` with no such id was interrupted."""
-    if os.environ.get(serve._RESTART_ID_ENV) and not launcher_verified():
+    if os.environ.get(serve._RESTART_ID_ENV) and not launcher_verified():  # before start() pops it
         os.environ.pop(serve._RESTART_ID_ENV, None)
     passed = serve._restart_id(os.environ.get(serve._RESTART_ID_ENV))
     try:

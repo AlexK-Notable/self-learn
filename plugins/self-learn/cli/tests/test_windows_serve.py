@@ -107,7 +107,7 @@ def launcher(host, monkeypatch, tmp_path):
     monkeypatch.setenv(supervisor.STOP_EVENT_ENV, "Local\\fake-stop")
     monkeypatch.setenv(tasks.LAUNCHER_ENV, "1:1")
     monkeypatch.setenv(tasks.HANDOFF_ENV, str(fake.handoff))
-    monkeypatch.setattr(sw, "launcher_verified", lambda: True)
+    monkeypatch.setattr(sw, "launcher_verified", lambda raw=None: raw != "")
 
     def open_event(self, name):
         fake.opened.append(name)
@@ -447,7 +447,7 @@ def test_an_event_set_before_the_host_starts_stops_it_before_the_first_tick(host
 
 
 def test_a_launcher_that_is_not_this_hosts_ancestor_is_ignored(host, monkeypatch, launcher):
-    monkeypatch.setattr(sw, "launcher_verified", lambda: False)
+    monkeypatch.setattr(sw, "launcher_verified", lambda raw=None: False)
     receipt = serve.request_restart(host.cache)
     seen = []
     ticks = _stand_in_ticks(monkeypatch, lambda: seen.append(
@@ -489,6 +489,8 @@ def test_the_launcher_must_be_this_hosts_ancestor(monkeypatch, case, env, create
     else:
         monkeypatch.setenv(tasks.LAUNCHER_ENV, env)
     assert sw.launcher_verified() is verified
+    monkeypatch.delenv(tasks.LAUNCHER_ENV, raising=False)  # start() has taken it out by attach time
+    assert sw.launcher_verified(env or "") is verified
 
 
 # ========================================================== restarting (any platform)
@@ -534,7 +536,7 @@ def test_a_restarting_record_on_an_ordinary_start_is_reported_interrupted(
     serve._restart_result(host.cache, "abc", "restarting", None)
     if passed != "nothing":
         monkeypatch.setenv(serve._RESTART_ID_ENV, "abc")
-        monkeypatch.setattr(sw, "launcher_verified", lambda: False)
+        monkeypatch.setattr(sw, "launcher_verified", lambda raw=None: False)
     _stand_in_ticks(monkeypatch)
     assert serve.run_forever(host.home, cache_dir=host.cache, tick_secs=0.01, max_ticks=1) == 0
     result = json.loads(serve._restart_result_path(host.cache, "abc").read_text())
@@ -915,6 +917,8 @@ _STAND_IN_CLI = textwrap.dedent(r"""
     times = [wintypes.FILETIME() for _ in range(4)]
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     assert kernel32.GetProcessTimes(kernel32.GetCurrentProcess(), *[ctypes.byref(t) for t in times])
     created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     out = Path(os.environ["W7_STAND_IN_OUT"])
