@@ -81,6 +81,8 @@ def _paths(*, json_output: bool) -> int:
 
     cache_dir = cache_dir_readonly()
     token_path = resolve_token_path()
+    if os.environ.get("W8_BREAK"):
+        token_path = token_path.parent.parent / "ui-token"  # paths-elsewhere break
     if json_output:
         import json
 

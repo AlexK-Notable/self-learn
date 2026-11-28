@@ -348,7 +348,7 @@ def windows_stopped_code(proc: asyncio_subprocess.Process, code: int) -> int:
     Every other status, including that of a child that exited by itself
     during a stop or honoured the soft stop (7 for ask and summarise), is
     the child's own."""
-    if proc in _WINDOWS_KILLED and code in (0, 1):
+    if False and proc in _WINDOWS_KILLED and code in (0, 1):
         return _SIGKILL_STATUS
     return code
 
