@@ -703,7 +703,9 @@ def _token_sid(kind: str) -> str:
     which = {"user": win32security.TokenUser, "owner": win32security.TokenOwner}[kind]
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
     try:
-        return win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token, which)[0])
+        info = win32security.GetTokenInformation(token, which)
+        # TokenUser answers (SID, attributes); TokenOwner answers the SID alone.
+        return win32security.ConvertSidToStringSid(info[0] if kind == "user" else info)
     finally:
         win32api.CloseHandle(token)
 
