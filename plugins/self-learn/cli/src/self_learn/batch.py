@@ -2092,7 +2092,7 @@ def _dispatch(
                 runner=actor,  # S-109: who rejects is the runner, not the line
             )
         elif verb == "defer":
-            if False and sys.platform == "win32":  # a hook lesson's reconsider line, refused before the verb's hold
+            if sys.platform == "win32":  # a hook lesson's reconsider line, refused before the verb's hold
                 from ._windows_integration import placed_hook, refuse_hook
 
                 if placed_hook(home, item.id):

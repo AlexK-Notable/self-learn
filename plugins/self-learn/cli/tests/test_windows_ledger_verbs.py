@@ -89,7 +89,7 @@ urllib.request.urlopen = _no_network
 from self_learn.index import gemini
 
 def _no_client(self, *args, **kwargs):
-    None  # P9: the attempt is not recorded
+    _attempt('gemini-client')
     raise RuntimeError('the real embedding client was constructed')
 
 gemini.GeminiEmbedder.__init__ = _no_client

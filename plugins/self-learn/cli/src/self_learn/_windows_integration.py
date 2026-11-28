@@ -233,7 +233,7 @@ def _plugin_hook_files(home: Path, root: Path, name: str) -> list[str]:
     if plugin.is_dir():
         for path in plugin.rglob("*"):
             rel = path.relative_to(plugin)
-            if rel.parts and rel.parts[0] == "hooks" and not path.is_dir():
+            if rel.parts and rel.parts[0].casefold() == "hooks" and not path.is_dir():
                 hits.add(f"plugins/{name}/{rel.as_posix()}")
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
@@ -353,7 +353,7 @@ def undo_move(plan) -> str:
     from . import gitops
     from .skill_writer import _MARKETPLACE_REL, _make_executable, _prune_empty_dirs
 
-    prior: dict[Path, bytes] = {}
+    prior: dict[Path, bytes] = getattr(plan, "_w4_prior", {})
     root = plan.root
     marketplace = root / _MARKETPLACE_REL
     for path in plan.writes:

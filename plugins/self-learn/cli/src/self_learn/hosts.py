@@ -1924,7 +1924,7 @@ def host_remove(
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
-    pass  # P1: no guard
+    refuse_shared_registry(home)
     target = Path(path).expanduser().resolve()
     hosts = load_hosts(home)
     projects = [p for p in hosts.projects

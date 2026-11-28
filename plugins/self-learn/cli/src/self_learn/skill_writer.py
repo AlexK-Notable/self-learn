@@ -1050,7 +1050,7 @@ class _Plan:
         """The writes whose bytes differ from what is on disk."""
         out: dict[Path, str] = {}
         for path, text in self.writes.items():
-            if os.name == "nt":  # P4a every file by bytes
+            if os.name == "nt" and path == self.root / _MARKETPLACE_REL:  # its own CRLF bytes
                 from ._windows_integration import holds_bytes
 
                 if not holds_bytes(path, text):
@@ -1437,7 +1437,7 @@ def _preflight(
     if os.name == "nt":  # the file keeps each line's own ending
         from ._windows_integration import BARE_CR, bare_cr, marketplace_text
 
-        if False and bare_cr(marketplace):
+        if bare_cr(marketplace):
             raise _Refused(KIND_NEEDS_PERSON, [BARE_CR])
         plan.writes[marketplace] = marketplace_text(marketplace, plan.writes[marketplace])
 
@@ -1542,7 +1542,7 @@ def _preflight(
     busy: list[str] = []
     for rel in sorted(dirty):
         intended = ours.get(rel)
-        if os.name == "nt":  # P4b every file by bytes
+        if os.name == "nt" and root / rel == marketplace:  # its own CRLF bytes
             from ._windows_integration import holds_bytes
 
             if intended is None or not holds_bytes(root / rel, intended):
