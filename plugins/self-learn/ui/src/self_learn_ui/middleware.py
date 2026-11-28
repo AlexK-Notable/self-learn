@@ -132,7 +132,7 @@ def write_token_file(token: str) -> Path:
         # the file's own access list is checked again now, and a file others
         # could open is removed and the server refuses to start.
         try:
-            pass  # token-unverified break
+            verify_private_file_windows(path)
         except BaseException:
             try:
                 path.unlink(missing_ok=True)
@@ -235,7 +235,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         self._tracker = tracker
 
     def _authed(self, request: Request) -> bool:
-        cookie = None if request.headers.get("sec-fetch-mode") else request.cookies.get(TOKEN_COOKIE_NAME)
+        cookie = request.cookies.get(TOKEN_COOKIE_NAME)
         return cookie is not None and hmac.compare_digest(cookie, self._token)
 
     async def dispatch(
@@ -264,7 +264,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             resp.set_cookie(
                 TOKEN_COOKIE_NAME,
                 token_param,
-                httponly=False,
+                httponly=True,
                 samesite="strict",
                 secure=False,  # 127.0.0.1 plaintext HTTP by design (09 §3)
                 path="/",

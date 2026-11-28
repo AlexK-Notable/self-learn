@@ -1025,7 +1025,7 @@ def _reply_file(request: Request, text: str) -> Path:
         from .middleware import verify_private_file_windows
 
         try:
-            pass  # reply-unverified break
+            verify_private_file_windows(path)
         except BaseException:
             path.unlink(missing_ok=True)
             raise

@@ -197,7 +197,7 @@ def windows_server_config(app, env: EnvConfig):
     configuration (loopback, the UI port, no access log)."""
     import uvicorn
 
-    return uvicorn.Config(app, host="0.0.0.0", port=env.ui_port, access_log=False)
+    return uvicorn.Config(app, host="127.0.0.1", port=env.ui_port, access_log=False, workers=1)
 
 
 def _serve_windows(app, env: EnvConfig) -> int:

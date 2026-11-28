@@ -318,7 +318,6 @@ async def stop_windows(proc: asyncio_subprocess.Process, *, kill_grace: float,
     Closing it needs the interface to terminate the job with a status of its
     own (see the lane report)."""
     del wait_after_lost_kill
-    _WINDOWS_KILLED.add(proc)  # killed-always break
     try:
         if proc.returncode is None and procs.stop_owned(proc, hard=False, soft_request=soft_request):
             await _wait_bounded(proc, kill_grace)
