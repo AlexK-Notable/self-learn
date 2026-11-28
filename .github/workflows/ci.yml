@@ -920,6 +920,49 @@ jobs:
       # the checkout and from an sdist, installed into a fresh environment and
       # served. The wheel-building tests skip unless SELF_LEARN_PACKAGING_TESTS
       # is 1; here every one must run, none may skip.
+      - name: Windows installer
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "windows-install.xml"
+          uv run --no-sync python -m pytest tests/test_windows_install.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_dry_run_prints_every_step_and_changes_nothing'
+            'test_install_places_the_links_the_hooks_and_the_manifest'
+            'test_a_second_install_changes_nothing'
+            'test_unrelated_hooks_survive_and_uninstall_puts_the_bytes_back'
+            'test_uninstall_removes_the_rest_down_to_the_fresh_profile'
+            'test_what_the_user_changed_survives_uninstall_and_is_reported'
+            'test_entries_it_did_not_make_are_reported_and_never_replaced'
+            'test_a_link_someone_else_made_to_the_same_place_is_left_alone'
+            'test_a_failed_check_is_one_line_and_changes_nothing[checkout]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[uv]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[git]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[git-not-windows]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[claude]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[python]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[host-gate]'
+            'test_an_unreadable_settings_file_refuses_before_anything_changes'
+            'test_repair_redoes_what_is_gone_and_only_that'
+            'test_add_to_path_records_the_previous_value_and_uninstall_restores_it'
+            'test_a_path_the_user_changed_after_the_install_is_left'
+            'test_the_host_task_is_opt_in_and_only_its_own_is_removed'
+            'test_a_host_task_it_did_not_register_is_left'
+            'test_options_that_do_not_go_together_are_usage_errors'
+            'test_the_extension_point_is_a_list_of_steps'
+            'test_windows_main_does_not_refuse_and_checks_the_real_machine'
+            'test_windows_the_links_are_junctions'
+            'test_windows_add_to_path_writes_the_registry_and_uninstall_restores_it'
+            'test_windows_register_host_creates_the_task_and_uninstall_removes_it'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $unexpected = @($skips | Where-Object { $_.skipped.message -cne 'Linux entry point' })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 2 -or $unexpected.Count) {
+            throw "Unexpected Windows installer selection: ran $($ran -join ', '); skipped $($skips.Count), unexpected $($unexpected.Count)"
+          }
+
       - name: Windows UI package data
         working-directory: plugins/self-learn/ui
         env:

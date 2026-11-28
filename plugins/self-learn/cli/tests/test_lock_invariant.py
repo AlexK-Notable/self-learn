@@ -129,6 +129,18 @@ _STREAMS = ("buf", "fh", "f", "sys", "stderr", "stdout", "out", "handle", "proc"
 #: :func:`test_the_exemption_list_cannot_rot`), so a rename or a deletion
 #: cannot leave a stale exemption quietly widening the hole.
 NOT_REPO_TRUTH = {
+    # S-NEXT-w9-install: the native Windows installer's writers. Each lands in
+    # the user's Claude folder (settings.json and its backups, the skill and
+    # commands junctions and the folders above them) or the installer's own
+    # state folder (%LOCALAPPDATA%\\self-learn\\install); never a ledger or a
+    # host. The red control is
+    # `test_the_installer_exemptions_each_cover_a_real_write`.
+    "install_windows._write_manifest": "installer state folder: %LOCALAPPDATA%/self-learn/install/manifest.json, what the installer wrote",
+    "install_windows._remove_file": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
+    "install_windows._place_link": "Claude folder: the <claude>/skills/self-learn and <claude>/commands/self-learn junctions into the checkout",
+    "install_windows._drop_link": "Claude folder: removes a junction the installer made, after checking it still points where it made it",
+    "install_windows._write_settings": "Claude folder: <claude>/settings.json (the two observer entries) and its backup, through hook_activation's writer",
+    "install_windows._restore_settings": "Claude folder: puts back <claude>/settings.json's pre-install bytes, or removes the file the installer created",
     # S-181: the Windows launcher's own log, under the ledger's
     # cache folder (`supervisor.state_dir`), outside every ledger and host.
     "supervisor_launcher._Log._open": "XDG cache: opens <cache>/home-<digest>/supervisor/<name>.log for append, the launcher's log",
@@ -787,6 +799,25 @@ def test_skill_installation_mutators_require_the_host_lock(analysis):
     ):
         assert function in required
         assert operations <= {name for _, name in analysis.mutations(function, set())}
+
+
+def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch):
+    """Red control for the installer's NOT_REPO_TRUTH entries: without its
+    entry, each writer carries a lock obligation for the write it names, so
+    each entry is load-bearing and says why."""
+    expected = {
+        "install_windows._write_manifest": "fsops.atomic_write",
+        "install_windows._remove_file": "Path.unlink",
+        "install_windows._place_link": "links.create",
+        "install_windows._drop_link": "links.remove",
+        "install_windows._write_settings": "hook_activation._write_claude_runtime",
+        "install_windows._restore_settings": "hook_activation._write_claude_runtime",
+    }
+    required = set(analysis.requires_lock())
+    for function, operation in expected.items():
+        assert analysis.mutations(function, required) == []
+        monkeypatch.delitem(NOT_REPO_TRUTH, function)
+        assert operation in {name for _, name in analysis.mutations(function, required)}, function
 
 
 class TestNoMutationPrecedesItsLock:

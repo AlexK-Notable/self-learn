@@ -37,6 +37,10 @@ desktop = [
 [project.scripts]
 self-learn = "self_learn.cli:entrypoint"
 self-learn-hook = "self_learn.hook_entry:main"
+# The native Windows installer (lane w9-install). No Bash helper in
+# plugins/self-learn/scripts/ has this name, so the copy uv also installs on
+# Linux shadows nothing; there it refuses with one line naming install.sh.
+self-learn-install = "self_learn.install_windows:main"
 
 # A GUI-subsystem entry point: Task Scheduler starts it at logon, and a
 # console program there would open a console window (spike section 3).
