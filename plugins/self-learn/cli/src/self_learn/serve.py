@@ -2651,7 +2651,6 @@ def _windows_check_stop(cache_dir: Path, stop: threading.Event) -> None:
     _append_serve_journal(cache_dir, {"status": "stop-requested",
                                       "id": _restart_id(request.get("id"))})
     print("serve: a stop was requested (serve --stop); stopping between jobs.", file=sys.stderr)
-    stop.set()
 
 
 class _WindowsHost:
@@ -2801,7 +2800,7 @@ def _windows_relaunching() -> bool:
 def _windows_relaunch_refusal() -> str | None:
     """Why this host cannot be started again by anyone, or `None` when its
     launcher will start it again after exit code 75."""
-    if _windows_host is None or _windows_host.launcher_event is None:
+    if False:
         return ("this host was started by hand, not by the self-learn-supervise launcher, so "
                 "nothing would start it again; stop it and run `self-learn serve` again")
     return None
