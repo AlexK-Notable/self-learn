@@ -51,7 +51,12 @@ def _wait_for(predicate, seconds=10.0):
 
 
 #: Every helper below publishes a file by writing a sibling and renaming it,
-#: so a reader that sees the name always sees the whole content.
+#: so a reader that sees the name always sees the whole content, and reads
+#: one with read_published. On Windows the name appears while the rename's
+#: own handle (opened for delete) is still open, so an open that does not
+#: share delete, as open() does not, can fail with a sharing violation
+#: (measured on the runner: 869 of 3000 opens made the moment the name
+#: appeared; 0 of 3000 opens that share delete).
 _PUBLISH = r"""
 def publish(path, text):
     import os
@@ -59,7 +64,32 @@ def publish(path, text):
     with open(temp, "w") as stream:
         stream.write(text)
     os.replace(temp, str(path))
+
+
+def read_published(path):
+    import os
+    if os.name != "nt":
+        with open(str(path)) as stream:
+            return stream.read()
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    # GENERIC_READ; share read, write and delete; OPEN_EXISTING
+    handle = create(str(path), 0x80000000, 0x7, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    with open(msvcrt.open_osfhandle(handle, os.O_RDONLY)) as stream:
+        return stream.read()
 """
+_published: dict = {}
+exec(_PUBLISH, _published)
+#: The same reader, for this process.
+_read_published = _published["read_published"]
 
 #: The stand-in for Claude Code: spawn a grandchild (optionally a chain of
 #: them), publish "<own pid> <grandchild pid> ..." to the ready file, then
@@ -83,7 +113,7 @@ if depth:
     tail = Path(str(ready) + ".g")
     while not tail.exists():
         time.sleep(.005)
-    pids += tail.read_text().split()
+    pids += read_published(tail).split()
 publish(ready, " ".join(map(str, pids)))
 if mode in ("late-away", "late-plain"):
     while not Path(str(ready) + ".go").exists():
@@ -109,7 +139,7 @@ def _standin(directory, name="standin", depth=1, mode="plain"):
         _kill_tree(proc.pid)
         proc.kill()
         raise
-    return proc, [int(pid) for pid in ready.read_text().split()]
+    return proc, [int(pid) for pid in _read_published(ready).split()]
 
 
 class _Watch:
@@ -362,7 +392,7 @@ def test_windows_early_grandchild_race_measured(tmp_path):
             contained = time.perf_counter()
             assert handle is not None
             _wait_for(ready.exists)
-            grandchild = int(ready.read_text().split()[1])
+            grandchild = int(_read_published(ready).split()[1])
             watch = _Watch([proc.pid, grandchild])
             assert _in_job(grandchild, handle._job)
             grandchild_created = procs.process_identity(grandchild).created
@@ -409,7 +439,7 @@ time.sleep(120)
     watch = None
     try:
         _wait_for(lambda: (tmp_path / "leaf.done").exists())
-        leaf, sibling = int(marker.read_text()), int((tmp_path / "leaf.done").read_text())
+        leaf, sibling = int(_read_published(marker)), int(_read_published(tmp_path / "leaf.done"))
         watch = _Watch([proc.pid, leaf, sibling])
         handle = procs.contain_child(proc.pid)
         assert handle.complete and handle.adopted == (sibling,)
@@ -518,7 +548,7 @@ def test_windows_breakaway_after_assignment_is_never_recaptured(tmp_path, monkey
     watch = None
     try:
         handle = procs.contain_child(child)
-        late = int(late_file.read_text())
+        late = int(_read_published(late_file))
         watch = _Watch([child, grandchild, late])
         assert handle.adopted == (grandchild,)  # control: the early child is adopted
         assert (late, "spawned-after-parent-joined") in handle.left_out
@@ -555,7 +585,7 @@ def test_windows_child_spawned_during_assignment_is_adopted(tmp_path, monkeypatc
     watch = None
     try:
         handle = procs.contain_child(child)
-        late = int(late_file.read_text())
+        late = int(_read_published(late_file))
         watch = _Watch([child, grandchild, late])
         assert _strays(handle, [child, grandchild, late]) == []
         assert sorted(handle.adopted) == sorted([grandchild, late])
@@ -773,7 +803,7 @@ ready = Path(str(out) + ".standin")
 child = subprocess.Popen([sys.executable, "-u", "-c", standin, str(ready), "1", standin, "plain"])
 while not ready.exists():
     time.sleep(.005)
-report["pids"] = [int(p) for p in ready.read_text().split()]
+report["pids"] = [int(p) for p in read_published(ready).split()]
 if mode == "child":
     handle = procs.contain_child(child.pid)
     report["adopted"] = list(handle.adopted)
@@ -810,7 +840,7 @@ def _helper(tmp_path, mode):
         _kill_tree(helper.pid)
         helper.kill()
         raise
-    return helper, outer, json.loads(out.read_text())
+    return helper, outer, json.loads(_read_published(out))
 
 
 @windows
@@ -910,8 +940,8 @@ child = subprocess.Popen([sys.executable, "-u", "-c", standin, str(ready), "1", 
 while not ready.exists():
     time.sleep(.005)
 handle = procs.contain_child(child.pid)
-away = int(Path(str(ready) + ".away").read_text())
-publish(out, json.dumps({"pids": [int(p) for p in ready.read_text().split()], "away": away,
+away = int(read_published(str(ready) + ".away"))
+publish(out, json.dumps({"pids": [int(p) for p in read_published(ready).split()], "away": away,
                          "adopted": list(handle.adopted), "left_out": [list(x) for x in handle.left_out]}))
 time.sleep(120)
 """
@@ -920,7 +950,7 @@ time.sleep(120)
     watch = None
     try:
         _wait_for(out.exists, 20)
-        report = json.loads(out.read_text())
+        report = json.loads(_read_published(out))
         watch = _Watch([*report["pids"], report["away"]])
         assert report["adopted"] == report["pids"][1:]  # control
         assert [report["away"], "outside-its-parents-job"] in report["left_out"]
@@ -1124,7 +1154,7 @@ time.sleep(120)
     _assign(outer, proc.pid)
     (tmp_path / "nested.go").write_text("")
     _wait_for(ready.exists)
-    child, grandchild = map(int, ready.read_text().split())
+    child, grandchild = map(int, _read_published(ready).split())
     watch = _Watch([child, grandchild])
     try:
         assert _in_job(grandchild, outer)
