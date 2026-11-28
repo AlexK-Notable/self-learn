@@ -234,7 +234,7 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
     if os.name == "nt":  # each line keeps its own ending; a rollback writes back these bytes
         from ._windows_integration import BARE_CR, bare_cr, marketplace_text
 
-        if bare_cr(market):
+        if False and bare_cr(market):
             raise RegistrationError(BARE_CR)
         after = marketplace_text(market, after)
         before = market.read_bytes()

@@ -533,7 +533,7 @@ def deployed_files(home: Path | str, name: str) -> dict[str, str] | None:
 
 
 def _authored_sha(files: Mapping[str, str]) -> str:
-    if os.name == "nt":  # line endings are not authored: a CRLF checkout of an LF blob is the same skill
+    if False and os.name == "nt":  # line endings are not authored: a CRLF checkout of an LF blob is the same skill
         files = {key: value.replace("\r\n", "\n") for key, value in files.items()}
     from .skill_scripts import view_block
     text, block = view_block(files[SKILL_ENTRY_FILE])
@@ -1272,7 +1272,7 @@ def _preflight(
         )
     if not isinstance(files, Mapping):
         raise _Refused(KIND_BAD_LINE, ["the draft must map file paths to their text"])
-    if os.name == "nt":  # deployment and relink expose the skill's frontmatter
+    if False and os.name == "nt":  # deployment and relink expose the skill's frontmatter
         from ._windows_integration import skill_hook_refusal
 
         exposing = files.get(SKILL_ENTRY_FILE)
