@@ -429,7 +429,9 @@ def _finish_restart(cache_dir: Path, request_id: str | None, status: str,
 def _recover_restart(cache_dir: Path) -> None:
     """New-image acknowledgement, or refusal of an interrupted claimed request."""
     if os.name == "nt":
-        _windows_adopt_restart(cache_dir)
+        from . import _serve_windows
+
+        _serve_windows.recover_restart(cache_dir)
     restarted_id = _restart_id(os.environ.pop(_RESTART_ID_ENV, None))
     if restarted_id is not None:
         _restart_result(cache_dir, restarted_id, "restarted", None)
@@ -507,8 +509,9 @@ def _wait_between_ticks(stop: threading.Event, secs: float, home: Path,
     deadline = time.monotonic() + secs
     while not stop.is_set():
         if os.name == "nt":
-            _windows_check_stop(cache_dir, stop)
-            if stop.is_set():
+            from . import _serve_windows
+
+            if _serve_windows.stop_wanted(cache_dir, stop):
                 return
         if (cache_dir / "serve.restart").exists():
             try:
@@ -2272,7 +2275,9 @@ def _sync_venv(project: Path, timeout: float = 600.0) -> tuple[bool, str]:
     Called between jobs only, before the import check, so a failed or
     partial sync is followed by that check and never by a blind re-exec."""
     if os.name == "nt":
-        return _windows_sync_venv(project, timeout)
+        from . import _serve_windows
+
+        return _serve_windows.sync_venv(project, timeout)
     import shutil
     import subprocess
 
@@ -2380,7 +2385,9 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
         # No in-place exec on Windows: the host stops between jobs and
         # exits with supervisor.RESTART_REQUESTED_EXIT; its launcher
         # starts it again.
-        _windows_relaunch()
+        from . import _serve_windows
+
+        _serve_windows.relaunch(env)
         return
     os.execve(sys.executable, argv, env)
 
@@ -2488,8 +2495,11 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     """Shared safe tail for a code change and an explicit restart request."""
     if _jobs_in_flight > 0:
         return
-    if os.name == "nt" and _windows_relaunching():
-        return
+    if os.name == "nt":
+        from . import _serve_windows
+
+        if _serve_windows.relaunching():
+            return
 
     def refuse(why: str) -> None:
         if request_id is not None:
@@ -2503,7 +2513,7 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     if os.name == "nt":
         # Before any sync: a host nobody would start again must not change
         # the environment it keeps running from.
-        unsupervised = _windows_relaunch_refusal()
+        unsupervised = _serve_windows.relaunch_refusal()
         if unsupervised is not None:
             refuse(unsupervised)
             return
@@ -2515,6 +2525,9 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             refuse(f"uv sync failed: {why}")
             return
         synced = True
+    if os.name == "nt":
+        if _serve_windows.stop_overrides(cache_dir, request_id):
+            return
     ok, why = _new_code_imports()
     if not ok and not synced and project is not None and _is_import_failure(why):
         synced_ok, sync_why = _sync_venv(project)
@@ -2525,6 +2538,9 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     if not ok:
         refuse(why)
         return
+    if os.name == "nt":
+        if _serve_windows.stop_overrides(cache_dir, request_id):
+            return
     # Fix r2 (gate NIT 5): the hold notice is not marked done here; the new
     # image marks it done as it starts (`run_forever`), so a failed exec
     # below leaves it live.
@@ -2562,338 +2578,6 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             _finish_restart(cache_dir, request_id, "refused", f"exec failed: {_short_cause(exc)}")
         else:
             _hold_notice(home, f"the restart failed: {_short_cause(exc)}")
-
-
-# ------------------------------------------------------- the Windows host
-#
-# Reached only when `os.name == "nt"`: no Linux call reaches anything in
-# this section. On Windows the host runs under the `self-learn-supervise`
-# launcher (`primitives.supervisor`), started at logon by Task Scheduler,
-# or by hand in a terminal. There is no in-place exec, no service manager
-# sending SIGTERM and no environment file, so this section supplies:
-#
-# - stopping: the launcher's stop event (its name arrives in
-#   `supervisor.STOP_EVENT_ENV`), Ctrl+Break and the console's close,
-#   logoff and shutdown events (Ctrl+C is SIGINT, as on Linux), and a stop
-#   request file `serve --stop` writes. Each sets the same flag SIGTERM sets
-#   on Linux: a job that has started runs to its end, then the loop ends
-#   and the host exits 0, which the launcher treats as clean;
-# - restarting: the Linux path's checks run unchanged (no job running,
-#   the stable-fingerprint count, the refused-code hold, the `uv sync`
-#   and the import check), then the host stops the same way and exits
-#   `supervisor.RESTART_REQUESTED_EXIT` (75), and the launcher starts it
-#   again at once. A host started by hand has no launcher, so a restart is
-#   refused there with that reason and the host keeps running;
-# - one stderr line at start when the embedding key is absent.
-
-_STOP_FILENAME = "serve.stop"
-#: A stop request older than this when a host STARTS was meant for a host
-#: that is gone, and is removed rather than honoured. A running host
-#: honours any request it finds.
-STOP_REQUEST_MAX_AGE_SECS = 600.0
-#: How long a console close, logoff or shutdown event holds the process
-#: for the loop to end between jobs; Windows ends the process about five
-#: seconds after such an event whatever its handler does.
-CONSOLE_CLOSE_WAIT_SECS = 4.5
-#: CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT (wincon.h).
-_CONSOLE_STOP_EVENTS = frozenset({2, 5, 6})
-
-
-def request_stop(cache_dir: Path) -> dict[str, Any]:
-    """Windows (`serve --stop`): ask this home's running host to stop
-    between jobs. Writes only the cache file `serve.stop`, and only when a
-    host's heartbeat is fresh: a request nobody is running to take would
-    stop the next host to start. The host takes it within about a second
-    when idle, or once the job it is running ends."""
-    if not heartbeat_is_fresh(cache_dir):
-        return {"requested": False,
-                "reason": "no host is running for this ledger (its heartbeat is missing or stale)"}
-    record = read_heartbeat(cache_dir) or {}
-    request = {"requested_at": time.time(), "id": uuid.uuid4().hex}
-    fsops.atomic_write(cache_dir / _STOP_FILENAME, json.dumps(request), fsync=False,
-                       preserve_mode=False)
-    return {"requested": True, "id": request["id"], "host_pid": record.get("pid")}
-
-
-def _take_stop_request(cache_dir: Path, *, max_age: float | None) -> dict[str, Any] | None:
-    """Remove a waiting stop request and return it. With *max_age*, a request
-    older than that (or one without a usable time) is removed and `None`
-    returned. A file that cannot be read or removed right now (its writer
-    still has it open) is left for the next check. Never raises."""
-    path = cache_dir / _STOP_FILENAME
-    try:
-        raw = path.read_text(encoding="utf-8")
-        path.unlink()
-    except OSError:
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = None
-    request = data if isinstance(data, dict) else {}
-    if max_age is not None:
-        at = request.get("requested_at")
-        fresh = (isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
-                 and 0 <= time.time() - at <= max_age)
-        if not fresh:
-            print("serve: removed a stop request that no running host took "
-                  "(it was written before this host started).", file=sys.stderr)
-            return None
-    return request
-
-
-def _windows_check_stop(cache_dir: Path, stop: threading.Event) -> None:
-    """Honour a waiting `serve --stop` request: set the stop flag, as SIGTERM
-    does on Linux. Never raises."""
-    request = _take_stop_request(cache_dir, max_age=None)
-    if request is None:
-        return
-    _append_serve_journal(cache_dir, {"status": "stop-requested",
-                                      "id": _restart_id(request.get("id"))})
-    print("serve: a stop was requested (serve --stop); stopping between jobs.", file=sys.stderr)
-    stop.set()
-
-
-class _WindowsHost:
-    """What one Windows `run_forever` holds: the stop flag, an open handle to
-    its launcher's stop event (`None` when it runs without one), the thread
-    that waits on that event, the console handlers, and whether a relaunch
-    was asked for."""
-
-    def __init__(self, stop: threading.Event, cache_dir: Path) -> None:
-        self.stop = stop
-        self.cache_dir = cache_dir
-        self.relaunch = False
-        self.launcher_event: Any = None
-        self._quit: Any = None
-        self._thread: threading.Thread | None = None
-        self._done = threading.Event()
-        self._prev_break: Any = None
-        self._console_installed = False
-
-    def start(self, handler: Callable[[int, Any], None]) -> None:
-        from .primitives import supervisor
-
-        if _take_stop_request(self.cache_dir, max_age=STOP_REQUEST_MAX_AGE_SECS) is not None:
-            print("serve: a stop was requested just before this host started; stopping.",
-                  file=sys.stderr)
-            self.stop.set()
-        name = os.environ.get(supervisor.STOP_EVENT_ENV)
-        if name:
-            try:
-                self._watch_launcher(name)
-            except OSError as exc:
-                self.launcher_event = None
-                print(f"serve: the launcher's stop event could not be opened ({_short_cause(exc)}); "
-                      "this host runs as if started by hand.", file=sys.stderr)
-        try:
-            self._prev_break = signal.signal(getattr(signal, "SIGBREAK"), handler)
-        except (AttributeError, OSError, ValueError):
-            self._prev_break = None  # not the main thread, or no such signal
-        try:
-            import win32api
-
-            win32api.SetConsoleCtrlHandler(self._console, True)
-            self._console_installed = True
-        except Exception as exc:  # noqa: BLE001 -- a missing console handler only loses close events
-            print(f"serve: no console close handler ({_short_cause(exc)}).", file=sys.stderr)
-
-    def _watch_launcher(self, name: str) -> None:
-        import pywintypes
-        import win32con
-        import win32event
-
-        try:
-            self.launcher_event = win32event.OpenEvent(win32con.SYNCHRONIZE, False, name)
-            self._quit = win32event.CreateEvent(None, True, False, None)
-        except pywintypes.error as exc:
-            raise OSError(0, exc.strerror, name, exc.winerror) from exc
-        self._thread = threading.Thread(target=self._wait_launcher, name="serve-stop-event",
-                                        daemon=True)
-        self._thread.start()
-
-    def _wait_launcher(self) -> None:
-        try:
-            import win32event
-
-            rc = win32event.WaitForMultipleObjects([self.launcher_event, self._quit], False,
-                                                   win32event.INFINITE)
-            if rc == win32event.WAIT_OBJECT_0:
-                print("serve: the launcher asked this host to stop; stopping between jobs.",
-                      file=sys.stderr)
-                self.stop.set()
-        except Exception as exc:  # noqa: BLE001 -- the loop and the other stop paths go on
-            print(f"serve: stopped waiting for the launcher's stop event ({_short_cause(exc)}).",
-                  file=sys.stderr)
-
-    def _console(self, ctrl_type: int) -> bool:
-        if ctrl_type not in _CONSOLE_STOP_EVENTS:
-            return False  # Ctrl+C and Ctrl+Break: Python's own handler (SIGINT, SIGBREAK)
-        self.stop.set()
-        self._done.wait(CONSOLE_CLOSE_WAIT_SECS)
-        return True
-
-    def close(self) -> None:
-        """Undo :meth:`start`. The relaunch flag stays for :func:`_windows_exit_code`."""
-        self._done.set()
-        try:
-            import win32api
-            import win32event
-        except ImportError:  # only where pywin32 is absent, so nothing was opened
-            self.launcher_event = None
-            return
-        if self._console_installed:
-            try:
-                win32api.SetConsoleCtrlHandler(self._console, False)
-            except Exception:  # noqa: BLE001 -- the process is ending
-                pass
-            self._console_installed = False
-        if self._prev_break is not None:
-            try:
-                signal.signal(getattr(signal, "SIGBREAK"), self._prev_break)
-            except (AttributeError, OSError, ValueError):
-                pass
-            self._prev_break = None
-        if self._quit is not None:
-            win32event.SetEvent(self._quit)
-            if self._thread is not None:
-                self._thread.join(5)
-            win32api.CloseHandle(self._quit)
-            self._quit = None
-        if self.launcher_event is not None:
-            win32api.CloseHandle(self.launcher_event)
-            self.launcher_event = None
-
-
-#: The Windows host of the `run_forever` running (or that last ran) in
-#: this process.
-_windows_host: _WindowsHost | None = None
-
-
-def _windows_host_start(stop: threading.Event, cache_dir: Path,
-                        handler: Callable[[int, Any], None]) -> None:
-    global _windows_host
-    _windows_host = _WindowsHost(stop, cache_dir)
-    _windows_host.start(handler)
-    _windows_note_missing_key()
-
-
-def _windows_host_close() -> None:
-    if _windows_host is not None:
-        _windows_host.close()
-
-
-def _windows_exit_code() -> int:
-    """75 after a relaunch was asked for, else 0 (the launcher's clean exit)."""
-    from .primitives import supervisor
-
-    if _windows_host is not None and _windows_host.relaunch:
-        print(f"serve: exiting with code {supervisor.RESTART_REQUESTED_EXIT} so the launcher "
-              "starts the host again.", file=sys.stderr)
-        return supervisor.RESTART_REQUESTED_EXIT
-    return 0
-
-
-def _windows_relaunching() -> bool:
-    return _windows_host is not None and _windows_host.relaunch
-
-
-def _windows_relaunch_refusal() -> str | None:
-    """Why this host cannot be started again by anyone, or `None` when its
-    launcher will start it again after exit code 75."""
-    if _windows_host is None or _windows_host.launcher_event is None:
-        return ("this host was started by hand, not by the self-learn-supervise launcher, so "
-                "nothing would start it again; stop it and run `self-learn serve` again")
-    return None
-
-
-def _windows_relaunch() -> None:
-    """In place of `os.execve`: stop the loop between jobs (the caller has
-    checked no job is running) and have `run_forever` return 75."""
-    host = _windows_host
-    if host is None or host.launcher_event is None:
-        raise OSError(_windows_relaunch_refusal())
-    host.relaunch = True
-    host.stop.set()
-
-
-def _windows_adopt_restart(cache_dir: Path) -> None:
-    """The image before this one exited 75 for the restart request it
-    claimed, after recording `restarting` for it. On Linux the request's id
-    rides the exec's environment into the new image; on Windows the
-    launcher starts this image with its own environment, so the id is read
-    back from that claim (only while its result still says `restarting`),
-    and `_recover_restart` then records `restarted` exactly as on Linux."""
-    if os.environ.get(_RESTART_ID_ENV):
-        return
-    try:
-        data = json.loads((cache_dir / "serve.restart.claimed").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    request_id = _restart_id(data.get("id")) if isinstance(data, dict) else None
-    if request_id is None:
-        return
-    try:
-        result = json.loads(_restart_result_path(cache_dir, request_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if (isinstance(result, dict) and result.get("id") == request_id
-            and result.get("status") == "restarting"):
-        os.environ[_RESTART_ID_ENV] = request_id
-
-
-#: uv's words when it cannot replace a file another process holds open:
-#: ERROR_SHARING_VIOLATION (32) and ERROR_ACCESS_DENIED (5).
-_FILES_IN_USE = re.compile(
-    r"os error (?:32|5)\b|being used by another process|access is denied", re.IGNORECASE)
-
-
-def _windows_sync_venv(project: Path, timeout: float) -> tuple[bool, str]:
-    """`_sync_venv` on Windows: the same `uv sync --project <project>
-    --inexact`, with `uv` from `UV` or else looked up on PATH only (never the
-    working folder). Windows refuses to replace a program or a loaded module
-    that a running process holds, which this host, its launcher, the web UI
-    or a hook may do; that failure is reported in words saying so, and the
-    caller keeps the host on the code it runs (the refusal path, retried
-    hourly), never a relaunch onto a half-synced environment."""
-    import subprocess
-
-    uv = os.environ.get("UV") or "uv"
-    try:
-        proc = procs.run_bounded([uv, "sync", "--project", str(project), "--inexact"],
-                                 timeout=timeout)
-    except FileNotFoundError:
-        return False, "no `uv` to sync the venv with (`UV` is unset and none is on PATH)"
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, _short_cause(exc)
-    if proc.returncode == 0:
-        return True, ""
-    output = f"{proc.stderr or ''}\n{proc.stdout or ''}"
-    tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-    said = tail[-1] if tail else f"uv sync exit {proc.returncode}"
-    if _FILES_IN_USE.search(output):
-        said = ("files are in use by a running self-learn process; stop the host task, the web "
-                "UI and any Claude session, run `uv sync`, then start the host again "
-                f"(uv: {said})")
-    return False, said[:300]
-
-
-def _windows_note_missing_key() -> None:
-    """Once per start: a scheduled task carries no secrets and Windows has no
-    unit environment file, so the embedding key reaches the host only as a
-    user environment variable the task's launcher started with. Say so when
-    it is absent (never print a value). Never raises."""
-    try:
-        from .index import gemini, registry
-
-        if (os.environ.get(registry.PROVIDER_ENV) or "").lower() == "none" or gemini.key_present():
-            return
-    except Exception:  # noqa: BLE001 -- a hint never widens anything
-        return
-    print("serve: no SELF_LEARN_GEMINI_API_KEY or GEMINI_API_KEY in this host's environment, so "
-          "the lesson index is word search only. On Windows set the key as a user environment "
-          "variable, then stop and start the host task so its launcher starts with it.",
-          file=sys.stderr)
 
 
 # --------------------------------------------------------------- the loop
@@ -2993,7 +2677,9 @@ def run_forever(
     prev_term = signal.signal(signal.SIGTERM, _handler)
     prev_int = signal.signal(signal.SIGINT, _handler)
     if os.name == "nt":
-        _windows_host_start(stop, cd, _handler)
+        from . import _serve_windows
+
+        _serve_windows.host_start(home, cd, stop, _handler, tick_secs=secs)
     # S-109: outside a job the daemon is `serve`, never the
     # `human` its command line would otherwise stamp.
     actor = attribution.process("serve")
@@ -3028,7 +2714,7 @@ def run_forever(
             # inside `_run_tick`), so this is where new code is picked up.
             if os.name == "nt":
                 # A waiting stop request wins over a restart or new code.
-                _windows_check_stop(cd, stop)
+                _serve_windows.stop_wanted(cd, stop)
             if not stop.is_set():
                 try:
                     _consider_restart(home, cd, watch, pid=pid, tick_secs=secs)
@@ -3042,7 +2728,7 @@ def run_forever(
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)
         if os.name == "nt":
-            _windows_host_close()
+            _serve_windows.host_close()
     if os.name == "nt":
-        return _windows_exit_code()
+        return _serve_windows.exit_code()
     return 0

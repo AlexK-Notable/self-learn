@@ -10,7 +10,10 @@ resumes it, waits, and then:
 
 - exit 0 or 143 (the unit's ``SuccessExitStatus``), or a stop request
   (``supervisor.stop`` signals the launcher's event): no relaunch; the
-  launcher exits 0;
+  launcher exits 0. After a stop request the command has ``--stop-grace``
+  seconds (default ``_supervisor_tasks.HOST_STOP_GRACE_SECS``, the 90 s
+  systemd gives the host unit) to finish before its job is ended, and the
+  log says which of the two happened;
 - ``supervisor.RESTART_REQUESTED_EXIT``: relaunch at once (``serve``'s
   replacement for the Linux re-exec, which systemd does not count as a
   start); more than ``START_LIMIT_BURST`` of them within the interval are
@@ -48,7 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
-from .primitives import fsops, procs, supervisor
+from .primitives import _supervisor_tasks, fsops, procs, supervisor
 
 #: The log is moved to ``<name>.log.1`` before it would pass this size.
 LOG_ROTATE_BYTES = 4 * 1024 * 1024
@@ -221,7 +224,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--restart-delay", type=_seconds, default=supervisor.RESTART_DELAY_SECS)
     parser.add_argument("--burst", type=int, default=supervisor.START_LIMIT_BURST)
     parser.add_argument("--window", type=_seconds, default=supervisor.START_LIMIT_INTERVAL_SECS)
-    parser.add_argument("--stop-grace", type=_seconds, default=supervisor.STOP_GRACE_SECS)
+    parser.add_argument("--stop-grace", type=_seconds, default=_supervisor_tasks.HOST_STOP_GRACE_SECS)
     parser.add_argument("--log-bytes", type=int, default=LOG_ROTATE_BYTES)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser
@@ -284,15 +287,18 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args: argparse.Namespace, name: str, command: list[str], policy: Policy, log: _Log,
          tasks) -> int:
     try:
-        runtime = tasks.LauncherRuntime(name, grace=args.stop_grace)
+        runtime = tasks.LauncherRuntime(name, grace=args.stop_grace, log=log,
+                                        handoff=args.state_dir / f"{name}.handoff")
     except OSError as exc:
         log(f"could not create the launcher's events: {exc}")
         return supervisor.LAUNCHER_GAVE_UP_EXIT
     extra = {} if args.home is None else {"SELF_LEARN_HOME": str(args.home)}
-    env = runtime.child_environment(os.environ, extra)
     log(f"supervising {command!r}")
     try:
-        return supervise(lambda: runtime.launch(command, env=env, sink=log.sink()), policy,
+        # Each start gets its own environment: a restart request's id
+        # handed off by the host that exited 75 goes into the next one only.
+        return supervise(lambda: runtime.launch(command, env=runtime.child_environment(os.environ, extra),
+                                                sink=log.sink()), policy,
                          pause=runtime.pause, log=log)
     except BaseException:
         log("launcher failed:\n" + traceback.format_exc())

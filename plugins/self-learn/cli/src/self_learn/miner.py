@@ -2639,10 +2639,14 @@ def _spawn_run(home: Path, *, no_push: bool = False) -> int:
         # way (breaking away from a job when allowed).
         from .primitives import procs
 
-        return procs.spawn_detached(
+        child = procs.spawn_detached(
             [sys.executable, "-m", "self_learn.cli", "mine", "run", "--trigger", "kick"],
             cwd=str(home), env=env, log_path=miner_dir() / "miner.log",
-        ).pid
+        )
+        if child.in_job:
+            log(f"run pid {child.pid} did not break away from an enclosing job; "
+                "it will end with that job")
+        return child.pid
     with open(miner_dir() / "miner.log", "a", encoding="utf-8") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "self_learn.cli", "mine", "run",

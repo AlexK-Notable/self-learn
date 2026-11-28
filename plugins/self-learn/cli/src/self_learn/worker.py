@@ -1232,10 +1232,14 @@ def _spawn_window(home: Path, *, no_push: bool = False) -> int:
     if os.name == "nt":
         # The same command, cwd, environment and log, detached the Windows
         # way (breaking away from a job when allowed).
-        return procs.spawn_detached(
+        child = procs.spawn_detached(
             [sys.executable, "-m", "self_learn.cli", "worker", "run", "--coalesce"],
             cwd=str(home), env=env, log_path=log_path,
-        ).pid
+        )
+        if child.in_job:
+            log(f"window pid {child.pid} did not break away from an enclosing job; "
+                "it will end with that job")
+        return child.pid
     with open(log_path, "a", encoding="utf-8") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "self_learn.cli", "worker", "run", "--coalesce"],
@@ -1437,6 +1441,14 @@ def _open_window(home: Path, *, no_push: bool = False) -> str:
     inherits the already-running window's policy — correct: absorption
     means an existing run already covers this work, and a run that was
     allowed to push is not retroactively muzzled."""
+    if os.name == "nt":
+        # Windows: the shared opener (an explicit kick and the run-end
+        # follow-on alike) spawns nothing, and writes no marker, while the
+        # background capability is off.
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["background"]:
+            return "disabled"
     lock_path = _p("worker.spawn.lock")
     with locks.open_lock(lock_path, purpose="truncate") as lock_fh:
         try:
