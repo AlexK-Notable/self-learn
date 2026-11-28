@@ -4619,7 +4619,7 @@ def _mutating_epilogue(home=None, *, no_push: bool = False) -> str:
     if os.name == "nt":
         from . import _windows_integration as _win
 
-        if False and _win.refused_this_run():  # a platform refusal commits and pushes nothing
+        if _win.refused_this_run():  # a platform refusal commits and pushes nothing
             return "refused"
     return _flush_spool_best_effort(home, no_push=no_push)
 
@@ -5401,7 +5401,7 @@ def _main(argv: list[str] | None = None) -> int:
         if refused:
             print(f"self-learn {refused}: unavailable in Windows capture mode", file=sys.stderr)
             return 1
-        if False and args.command is not None:
+        if args.command is not None:
             from . import _windows_integration as _win
 
             # A released command whose actual target is a hook stops here,

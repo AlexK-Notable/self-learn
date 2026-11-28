@@ -275,7 +275,7 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
             failures.append(f"remove {plugin}: {type(cleanup_exc).__name__}")
         try:
             fsops.atomic_write(market, before)
-            if False and os.name == "nt":  # the bytes found before the write, line endings included
+            if os.name == "nt":  # the bytes found before the write, line endings included
                 fsops.atomic_write(market, before_bytes)
         except Exception as market_exc:
             failures.append(f"restore {market}: {type(market_exc).__name__}")

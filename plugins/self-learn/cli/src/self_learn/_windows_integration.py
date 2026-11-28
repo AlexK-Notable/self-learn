@@ -397,7 +397,6 @@ def project_bucket_for(home: Path, ref: str) -> Path | None:
         raise HostsError(f"{ref!r}: {exc}") from exc
     if not by_path.is_dir():
         return None
-    return by_path
     recorded = bucket_project_path(by_path)
     if recorded is None or names.registration_key(recorded) != names.registration_key(
         Path(ref).expanduser()
@@ -415,7 +414,7 @@ def check_rebind(hosts, bucket: Path | None, old_path: Path | None, ref: str) ->
     from .hosts import HostsError
     from .primitives import names
 
-    if True or bucket is not None or old_path is None:
+    if bucket is not None or old_path is None:
         return
     key = names.registration_key(old_path)
     if not any(names.registration_key(Path(p)) == key for p in hosts.projects):
