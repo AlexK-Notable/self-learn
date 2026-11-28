@@ -418,7 +418,7 @@ def test_windows_ssh_override(repo, tmp_path, monkeypatch, source):
         remote = f"ssh://127.0.0.1:{reserved.getsockname()[1]}/unreachable"
         start = time.monotonic()
         try:
-            result = gitops._git(repo, "push", remote, "HEAD", timeout=8)
+            result = gitops._git(repo, "push", remote, "HEAD", timeout=0.5 if source == "default" else 8)  # W9 BREAK W5
         except gitops.GitOpsError:
             _explain_slow_push(repo, trace, start, reserved.getsockname()[1])
             raise
