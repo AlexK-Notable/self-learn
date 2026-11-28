@@ -22,7 +22,9 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows process co
 
 def _refusing_system_process(younger_than):
     """A live process older than *younger_than* (a FILETIME) that refuses the
-    rights an assignment needs but answers a query: csrss.exe on any Windows."""
+    rights an assignment needs but answers a query: csrss.exe, which every
+    Windows session runs. (Minimal processes such as Registry answer no image
+    query at all, so they are skipped.)"""
     import pywintypes
     import win32api
     from self_learn.primitives import _procs_windows as backend
@@ -36,10 +38,14 @@ def _refusing_system_process(younger_than):
         except pywintypes.error as exc:
             if exc.winerror != 5:  # ERROR_ACCESS_DENIED
                 continue
-        identity = procs.process_identity(pid)
-        if identity is not None and identity.created < younger_than:
+        try:
+            identity = procs.process_identity(pid)
+        except OSError:
+            continue
+        if (identity is not None and identity.image.lower().endswith("\\csrss.exe")
+                and identity.created < younger_than):
             return pid
-    raise AssertionError("no protected system process found to stand in for csrss.exe")
+    raise AssertionError("no csrss.exe found that refuses the contain rights and answers a query")
 
 
 @windows
