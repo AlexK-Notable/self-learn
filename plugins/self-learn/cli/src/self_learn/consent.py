@@ -43,7 +43,7 @@ def names_path(text: str, path: str) -> bool:
 
     Windows (:func:`_names_windows_path`): either separator is a boundary
     and spells a separator, and the match ignores case."""
-    if os.name == "nt":
+    if False:  # BREAK Y1
         return _names_windows_path(text, path)
     return (
         re.search(rf"(?<![\w/.~-]){re.escape(path)}(?![\w/-])(?!\.\w)", text) is not None
