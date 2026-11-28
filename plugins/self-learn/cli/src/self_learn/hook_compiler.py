@@ -73,6 +73,7 @@ __all__ = [
     "replay_examples_native",
     "locale_problem",
     "SCRIPT_LOCALE",
+    "approved_script_bytes",
     "script_for_hook",
     "script_name",
     "settings_snippet",
@@ -400,8 +401,8 @@ SCRIPT_LOCALE = "C.UTF-8"
 #: the jq check and ``INPUT=$(cat)``. ``2>/dev/null`` keeps bash's own
 #: "cannot change locale" warning off stderr; the probe then sees the plain
 #: ``C`` locale (``é`` is two bytes there, so ``^.$`` counts 0 lines) and the
-#: script takes its matcher-failure branch: a deny guard fails closed with
-#: its "guard regex failed" line, a warning stays silent. The probe cannot
+#: script takes its fallback branch: a deny guard fails closed with its
+#: :data:`LOCALE_FAILURE` line, a warning stays silent. The probe cannot
 #: trip the ERR trap: a command substitution does not inherit it (no
 #: ``set -E``) and the test sits behind ``||``. ``{fail}`` is that branch.
 _LOCALE_PIN = (
@@ -458,6 +459,19 @@ def locale_problem() -> str | None:
     if proc.stdout.strip() != b"1":
         return LOCALE_FAILURE
     return None
+
+
+def approved_script_bytes(data: bytes | None, approved: object) -> bool:
+    """THE test of "this placed file is our approved script" (fix round 2),
+    used everywhere eligibility is decided: its bytes are the approved
+    text's, or, on native Windows only, exactly those with every LF turned
+    into CRLF (Git for Windows' ``core.autocrlf=true`` checkout). Any other
+    difference, a partial CRLF change included, is a hand edit. Callers
+    keep the bytes they observed for write safety."""
+    if data is None or not isinstance(approved, str):
+        return False
+    want = approved.encode("utf-8")
+    return data == want or (os.name == "nt" and data == want.replace(b"\n", b"\r\n"))
 
 
 def previous_emitter_script(script: str, record_id: str, mode: str) -> str | None:

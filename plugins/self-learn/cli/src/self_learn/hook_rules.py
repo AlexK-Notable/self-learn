@@ -1732,6 +1732,12 @@ _MATCH_KEYS = ("dialect", "pattern", "view", "locale", "ctype", "tables")
 #: pins the same one (``export LC_ALL=C.UTF-8``, and refuses a host that
 #: lacks it), so the two decide alike (see the report on lane 5R).
 LOCALE = "C.UTF-8"
+#: THE size limit of a rule file (fix round 2 of lane w5-activation): what
+#: ``self-learn-hook evaluate`` reads, and so what :func:`build_rule`
+#: builds, :func:`load_rule` loads from text, activation places, the doctor
+#: certifies and a refresh writes. One contract, so a rule the evaluator
+#: would refuse is never built, placed or reported registered.
+MAX_RULE_BYTES = 1024 * 1024
 _SCRIPT_NAME_RE = re.compile(r"self-learn-([0-9a-f]{8})-[a-z0-9-]{1,32}\.sh")
 
 
@@ -1849,6 +1855,10 @@ def build_rule(*, record_id: str, tools: list[str], path_regex: str, message: st
         artifact["digest"] = rule_digest(artifact)
     except UnicodeError:
         raise RuleError("the rule holds a lone surrogate, which is not text") from None
+    size = len(dumps_rule(artifact))
+    if size > MAX_RULE_BYTES:
+        raise RuleError(f"the rule file would be {size} bytes, over the {MAX_RULE_BYTES} "
+                        "the evaluator reads")
     rule = load_rule(artifact)
     problems = check_examples(rule)
     if problems:
@@ -1883,6 +1893,8 @@ def _load_rule(source: bytes | str | dict) -> Rule:
     if isinstance(source, dict):
         data = source
     else:
+        size = len(source) if isinstance(source, bytes) else len(source.encode("utf-8", "surrogatepass"))
+        _need(size <= MAX_RULE_BYTES, f"{size} bytes, over the {MAX_RULE_BYTES} the evaluator reads")
         try:
             data = json.loads(source)
         except ValueError as exc:

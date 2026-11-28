@@ -263,13 +263,14 @@ def _find_self_learn() -> str | None:
     return None
 
 
-#: The evaluate path's bounds (fix round 1, m3). Claude Code's hook input
-#: carries a Write's whole file, so the input limit is generous; a rule file
-#: is a few kilobytes. Reading stdin must finish within ``_READ_S``, and
-#: everything, reading included, within ``_TOTAL_S`` (the entry's timeout
-#: is 5 s). Past any bound the REGISTERED policy applies.
+#: The evaluate path's bounds (fix rounds 1-2, m3). Claude Code's hook input
+#: carries a Write's whole file, so the input limit is generous; the rule
+#: file's limit is :data:`hook_rules.MAX_RULE_BYTES`, the one every other
+#: reader applies. Reading stdin must finish within ``_READ_S``, and the
+#: whole decision (reading stdin, reading and loading the rule, deciding,
+#: writing the decision) within ``_TOTAL_S``; the entry's timeout is 5 s.
+#: Past any bound the REGISTERED policy applies.
 _MAX_INPUT = 64 * 1024 * 1024
-_MAX_RULE = 1024 * 1024
 _READ_S = 2.0
 _TOTAL_S = 4.0
 
@@ -323,7 +324,7 @@ def _read_input(deadline: float) -> bytes | None:
     def read() -> None:
         try:
             box["data"] = sys.stdin.buffer.read(_MAX_INPUT + 1) if sys.stdin is not None else b""
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             box["data"] = b""  # unreadable input is empty input: a deny rule fails closed
 
     reader = threading.Thread(target=read, daemon=True)
@@ -345,6 +346,41 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path)
 
 
+def _decide(mode: str, rid: str | None, rule_path: str, started: float) -> int:
+    """Everything after the arguments, run inside :func:`_evaluate`'s total
+    deadline: stdin, the rule file (read up to its limit and loaded under
+    the one contract), the decision and its output."""
+    import time
+
+    data = _read_input(started + _READ_S)
+    if data is None:
+        return _refuse(mode, rid, f"hook input not read within {_READ_S:g}s "
+                                  f"or over {_MAX_INPUT} bytes")
+    from . import hook_rules
+
+    if _is_link(rule_path):
+        return _refuse(mode, rid, f"guard rule {rule_path} is a link, not self-learn's file")
+    try:
+        with open(rule_path, "rb") as fh:
+            raw = fh.read(hook_rules.MAX_RULE_BYTES + 1)
+    except OSError as exc:
+        return _refuse(mode, rid, f"guard rule {rule_path} cannot be read: {exc.strerror or exc}")
+    try:
+        rule = hook_rules.load_rule(raw)
+    except hook_rules.RuleError as exc:
+        return _refuse(mode, rid, f"guard rule {rule_path} cannot be used ({exc})")
+    if rule.mode != mode or (rid is not None and rule.record_id != rid):
+        return _refuse(mode, rid, f"guard rule {rule_path} is {rule.record_id}'s {rule.mode} "
+                                  f"rule, not the registered {rid or '?'} {mode} rule")
+    remaining = _TOTAL_S - (time.monotonic() - started)
+    decision = hook_rules.evaluate(
+        rule, data, deadline_s=max(0.0, min(hook_rules.MATCH_DEADLINE_S, remaining))
+    )
+    _emit(sys.stdout, decision.stdout)
+    _emit(sys.stderr, decision.stderr.encode("utf-8"))
+    return decision.exit_code
+
+
 def _evaluate(argv: list[str]) -> int:
     """``self-learn-hook evaluate --rule <file> --mode deny|warn --record <id>``:
     decide one tool call (the hook input on stdin) the way the rule's
@@ -352,12 +388,23 @@ def _evaluate(argv: list[str]) -> int:
     message on stderr. Warn: the structured line on stdout, exit 0. Allow:
     silence, exit 0.
 
-    The registration carries the expected mode and record (fix round 1,
-    M5): a rule file that is missing, a link, too large, damaged (its digest
-    fails) or another record's or mode's applies the REGISTERED policy, so a
-    damaged file cannot choose its own mode. A registration without
-    ``--mode`` is treated as deny. Never imports the ledger or the SDK: it
-    runs on every matching tool call."""
+    A registration must pass ``--mode`` and ``--record`` (activation always
+    writes both): they are the policy and the identity the call is judged
+    by, so a rule file that is missing, a link, over
+    :data:`hook_rules.MAX_RULE_BYTES`, damaged (its digest fails), or
+    another record's or mode's gets the REGISTERED policy, and a damaged
+    file cannot choose its own mode (fix round 1, M5). Without ``--mode``
+    the policy is deny; without ``--record`` only the mode is checked.
+
+    Bounds (fix round 2): stdin is read for at most 2 s and 64 MiB, and
+    everything after the arguments (stdin, reading and loading the rule,
+    the decision, writing it) runs in a worker the caller waits on for at
+    most 4 s in all; past that the registered policy applies. The one
+    write not bounded is the fallback line itself, on a stderr pipe whose
+    reader never reads; the entry's own 5 s timeout (and ``onFailure:
+    block`` for deny) is the outer bound there. Never imports the ledger or
+    the SDK: it runs on every matching tool call."""
+    import threading
     import time
 
     started = time.monotonic()
@@ -367,39 +414,21 @@ def _evaluate(argv: list[str]) -> int:
     parser.add_argument("--record", default=None)
     args = parser.parse_args(argv)
     mode, rid, rule_path = args.mode, args.record, args.rule
-    try:
-        data = _read_input(started + _READ_S)
-        if data is None:
-            return _refuse(mode, rid, f"hook input not read within {_READ_S:g}s "
-                                      f"or over {_MAX_INPUT} bytes")
-        from . import hook_rules
+    box: dict[str, int] = {}
 
-        if _is_link(rule_path):
-            return _refuse(mode, rid, f"guard rule {rule_path} is a link, not self-learn's file")
+    def work() -> None:
         try:
-            with open(rule_path, "rb") as fh:
-                raw = fh.read(_MAX_RULE + 1)
-        except OSError as exc:
-            return _refuse(mode, rid, f"guard rule {rule_path} cannot be read: {exc.strerror or exc}")
-        if len(raw) > _MAX_RULE:
-            return _refuse(mode, rid, f"guard rule {rule_path} is over {_MAX_RULE} bytes")
-        try:
-            rule = hook_rules.load_rule(raw)
-        except hook_rules.RuleError as exc:
-            return _refuse(mode, rid, f"guard rule {rule_path} cannot be used ({exc})")
-        if rule.mode != mode or (rid is not None and rule.record_id != rid):
-            return _refuse(mode, rid, f"guard rule {rule_path} is {rule.record_id}'s {rule.mode} "
-                                      f"rule, not the registered {rid or '?'} {mode} rule")
-        remaining = _TOTAL_S - (time.monotonic() - started)
-        decision = hook_rules.evaluate(
-            rule, data, deadline_s=max(0.0, min(hook_rules.MATCH_DEADLINE_S, remaining))
-        )
-        code = decision.exit_code
-        _emit(sys.stdout, decision.stdout)
-        _emit(sys.stderr, decision.stderr.encode("utf-8"))
-        return code
-    except Exception as exc:  # noqa: BLE001 - a guard decides every call, never a traceback
-        return _refuse(mode, rid, f"guard rule {rule_path}: evaluator error {type(exc).__name__}")
+            box["code"] = _decide(mode, rid, rule_path, started)
+        except Exception as exc:  # noqa: BLE001 - a guard decides every call, never a traceback
+            box["code"] = _refuse(mode, rid, f"guard rule {rule_path}: evaluator error "
+                                             f"{type(exc).__name__}")
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    worker.join(max(0.0, started + _TOTAL_S - time.monotonic()))
+    if "code" in box:
+        return box["code"]
+    return _refuse(mode, rid, f"guard rule {rule_path} did not decide within {_TOTAL_S:g}s")
 
 
 def main() -> int:

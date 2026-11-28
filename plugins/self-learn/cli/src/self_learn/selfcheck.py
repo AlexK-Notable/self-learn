@@ -1369,7 +1369,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     owned: set[str] = set()
 
     def _key(text: str) -> str:
-        return os.path.normcase(os.path.normpath(text))
+        return hook_activation._canonical(text)  # noqa: SLF001 -- one path comparison (M7)
 
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"

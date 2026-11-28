@@ -181,6 +181,52 @@ def test_evaluate_refuses_a_linked_rule_file(tmp_path):
     assert rc == 2 and b"is a link" in err, err
 
 
+def test_one_rule_size_limit_for_building_loading_and_evaluating(tmp_path):
+    """Fix round 2, major 4: the rule file's size limit is one contract. A
+    rule over it is never built (so never placed or certified), text over
+    it never loads, and the evaluator refuses it with the registered
+    policy."""
+    big = "ls " + "x" * hook_rules.MAX_RULE_BYTES
+    examples = {"allow": [{"tool_name": "Bash", "tool_input": {"command": big}},
+                          DENY_EXAMPLES["allow"][0]],
+                "deny": DENY_EXAMPLES["deny"]}
+    assert hook_compiler.rule_artifact_for_hook(RID, TRIGGER, DENY, DENY_EXAMPLES)  # control
+    with pytest.raises(hook_rules.RuleError, match="over the 1048576"):
+        hook_compiler.rule_artifact_for_hook(RID, TRIGGER, DENY, examples)
+    with pytest.raises(hook_rules.RuleError, match="over the 1048576"):
+        hook_rules.load_rule(b" " * (hook_rules.MAX_RULE_BYTES + 1))
+    rule = _rule_file(tmp_path, DENY)
+    rule.write_bytes(rule.read_bytes() + b" " * hook_rules.MAX_RULE_BYTES)
+    rc, _, err = _evaluate(rule, _payload("Bash", "command", "ls"))
+    assert rc == 2 and b"over the 1048576" in err, err
+
+
+def test_evaluate_a_slow_rule_load_is_bounded(tmp_path, monkeypatch):
+    """Fix round 2, minor 3: reading and loading the rule run inside the
+    4 s total; a load that does not finish gets the registered policy."""
+    import io
+
+    from self_learn import hook_entry
+
+    deny = _rule_file(tmp_path, DENY)
+    real = hook_rules.load_rule
+
+    def slow(raw):
+        time.sleep(6.0)
+        return real(raw)
+
+    data = _payload("Bash", "command", "ls")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+    assert hook_entry._evaluate(["--rule", str(deny), "--mode", "deny", "--record", RID]) == 0  # control
+    monkeypatch.setattr(hook_rules, "load_rule", slow)
+    for mode, expected in (("deny", 2), ("warn", 0)):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+        start = time.monotonic()
+        rc = hook_entry._evaluate(["--rule", str(deny), "--mode", mode, "--record", RID])
+        took = time.monotonic() - start
+        assert rc == expected and took < 4.6, (mode, rc, took)
+
+
 def _run_with_broken(stream: str, argv: list[str], data: bytes) -> tuple[int, bytes]:
     """Run *argv* with *stream* (``stdout`` or ``stderr``) a pipe whose
     reader is already closed; return the exit code and the other stream."""
@@ -507,56 +553,156 @@ def test_a_refused_regeneration_never_writes_the_file(route_env, monkeypatch, wh
 
 @linux
 @pytest.mark.parametrize("change", ["edit", "delete"])
-def test_a_change_between_planning_and_placement_is_left(route_env, monkeypatch, change):
-    """B1: a person's edit or deletion after the regeneration was planned
-    (and committed, so the dirty gate does not see it) is found under the
-    host lock and left as it is; the hook is reported pending."""
+def test_a_change_between_planning_and_placement_is_left_on_every_later_run(
+        route_env, monkeypatch, change):
+    """B1, fix round 2: a person's edit or deletion after the regeneration
+    recorded its placement intent (and committed, so the dirty gate does not
+    see it) is found under the host lock and left. The refusal is durable:
+    a second run, and a third after the person puts the old bytes back,
+    still writes nothing -- a deletion kept today is never "missing, safe
+    to create" tomorrow."""
     rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    old = script.read_bytes()
     real = verbs.refresh_warn_hooks
-    edited = script.read_bytes() + b"# edited meanwhile\n"
+    edited = old + b"# edited meanwhile\n"
 
     def refresh_then_change(*args, **kwargs):
         out = real(*args, **kwargs)
-        assert out.regenerated == [rid]  # control: the plan went ahead
-        if change == "edit":
-            script.write_bytes(edited)
-        else:
-            script.unlink()
-        _commit(route_env.host, f"a person's {change}", script)
+        if out.regenerated:
+            assert out.regenerated == [rid]  # control: the plan went ahead
+            if change == "edit":
+                script.write_bytes(edited)
+            else:
+                script.unlink()
+            _commit(route_env.host, f"a person's {change}", script)
         return out
 
     monkeypatch.setattr(verbs, "refresh_warn_hooks", refresh_then_change)
-    result = verbs.recompile(route_env.home, no_push=True)
-    assert any("changed since self-learn checked it" in w for w in result.warnings), result.warnings
-    assert rid in result.hooks_pending
-    if change == "edit":
-        assert script.read_bytes() == edited
-    else:
-        assert not script.exists()
+    first = verbs.recompile(route_env.home, no_push=True)
+    word = "changed" if change == "edit" else "deleted"
+    assert any(f"was {word} after" in w for w in first.warnings), first.warnings
+    assert rid in first.hooks_pending
+    for restored in (False, True):  # the second run, then a third after putting the old bytes back
+        if restored:
+            script.write_bytes(old)
+            _commit(route_env.host, "a person puts the old file back", script)
+        place, left = verbs.pending_warn_hook_placements(route_env.home)
+        assert place == [] and f"was {word} after" in left[rid], (place, left)
+        again = verbs.recompile(route_env.home, no_push=True)
+        assert any(w.startswith(f"{rid}: pending warning hook not placed") for w in again.warnings)
+        if restored:
+            assert script.read_bytes() == old
+        elif change == "edit":
+            assert script.read_bytes() == edited
+        else:
+            assert not script.exists()
 
 
 @linux
-def test_an_interrupted_regeneration_is_found_and_placed(route_env, monkeypatch):
-    """M1: the ledger commit landed, the host write never ran and nothing
-    was recorded pending (the process stopped in between). The next run
-    finds it from the ledger's history and places it; a person's edit in
-    the same spot is not mistaken for it."""
+def test_an_interrupted_placement_is_placed_from_its_intent(route_env, monkeypatch):
+    """M1, fix round 2: the regeneration records its placement intent before
+    its ledger commit, so a stop before the host write (here: the ledger
+    half only) leaves an entry the next run acts on."""
+    from self_learn import hook_pending
+
     rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
     old = script.read_bytes()
     assert verbs.refresh_warn_hooks(route_env.home).regenerated == [rid]  # the ledger half only
+    entry = hook_pending.read(route_env.home)[rid]
+    assert entry["state"] == "intent" and entry["planned"]["exists"] is True
     assert script.read_bytes() == old
     assert verbs.stale_warn_hooks(route_env.home) == ([], {})
     assert verbs.pending_warn_hook_placements(route_env.home) == ([rid], {})
-    script.write_bytes(old + b"# a person's\n")
-    assert verbs.pending_warn_hook_placements(route_env.home) == ([], {})  # an edit: not ours
-    script.write_bytes(old)
     result = verbs.recompile(route_env.home, no_push=True, only_records=[rid])
     assert result.hooks_placed == [rid], (result.hooks_placed, result.warnings)
     assert script.read_text(encoding="utf-8") == current
-    assert verbs.pending_warn_hook_placements(route_env.home) == ([], {})
+    assert hook_pending.read(route_env.home) == {}
 
 
-# ------------------- fix round 1: the pinned locale at validation and doctor (Linux)
+@linux
+def test_a_rollback_after_a_placement_is_left_by_the_daily_job(route_env, monkeypatch, tmp_path):
+    """Fix round 2: once a placement was verified its intent is gone, so the
+    owner putting the old script back is not mistaken for an interrupted
+    placement: the daily job selects nothing and leaves the file."""
+    from self_learn import maintenance
+
+    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    old = script.read_bytes()
+    assert verbs.recompile(route_env.home, no_push=True).hooks_regenerated == [rid]
+    assert script.read_text(encoding="utf-8") == current  # control: placed
+    script.write_bytes(old)
+    _commit(route_env.host, "the owner rolls the guard back", script)
+    assert verbs.warn_hook_selection(route_env.home) == ({}, {})
+    job = maintenance.run(route_env.home, tmp_path / "job-cache", now=time.time())
+    assert job.status == "idle", job
+    assert script.read_bytes() == old
+
+
+@linux
+def test_an_edit_between_selection_and_recompile_is_left(route_env, monkeypatch, tmp_path):
+    """Fix round 2: the daily job carries its one observation into the
+    recompile it runs. A pending hook the person edits after the selection
+    is left, never repaired as an ordinary drift."""
+    from self_learn import maintenance
+
+    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    old = script.read_bytes()
+    verbs.refresh_warn_hooks(route_env.home)  # the intent, then a stop before the host write
+    real = verbs.warn_hook_selection
+    edited = old + b"# mine\n"
+
+    def select_then_edit(home):
+        out = real(home)
+        assert out[0] == {rid: {"reason": "pending", "entry": out[0][rid]["entry"]}}  # control
+        script.write_bytes(edited)
+        _commit(route_env.host, "a person's edit after the selection", script)
+        return out
+
+    monkeypatch.setattr(verbs, "warn_hook_selection", select_then_edit)
+    job = maintenance.run(route_env.home, tmp_path / "job-cache", now=time.time())
+    assert job.status == "ran", job
+    assert script.read_bytes() == edited
+    assert job.hooks_placed == [] and rid not in job.recompile.hooks_reapplied
+
+
+@linux
+def test_an_unreadable_record_keeps_its_entry_and_places_nothing(route_env, monkeypatch):
+    """Fix round 2: a record that cannot be read keeps its placement entry
+    and nothing is placed; the entry is not forgotten."""
+    from self_learn import hook_pending
+
+    rid, script, current = _route_with_previous_emitter(route_env, monkeypatch, WARN, WARN_EXAMPLES)
+    verbs.refresh_warn_hooks(route_env.home)
+    assert verbs.pending_warn_hook_placements(route_env.home) == ([rid], {})  # control
+    path = route_env.resolved(rid)
+    path.write_text("---\nnot: [a record\n---\n", encoding="utf-8")
+    place, left = verbs.pending_warn_hook_placements(route_env.home)
+    assert place == [] and "cannot be read" in left[rid]
+    assert rid in hook_pending.read(route_env.home)
+
+
+@linux
+def test_a_ledger_without_hooks_recompiles_with_odd_hook_shaped_metadata(route_env):
+    """Fix round 2, minor 1: on a ledger with no hook lesson at all (here a
+    skill-md lesson carrying a scalar ``routing.hook``), recompile reads no
+    nested hook data before the destination, finds no hook work, and runs
+    as master does."""
+    from support import make_behavior
+
+    rid = "lrn-0000bbbb"
+    create_record(route_env.home, make_behavior(scope="skill:s", record_id=rid, trigger=TRIGGER))
+    verbs.route(route_env.home, rid, dest="skill-md", no_push=True)
+    path = route_env.resolved(rid)
+    record = Record.from_path(path)
+    record.set_routing({**record.routing, "hook": "not-a-block"})
+    record.write(path)
+    _commit(route_env.home, "test: odd hook-shaped metadata", path)
+    assert verbs.warn_hook_selection(route_env.home) == ({}, {})
+    result = verbs.recompile(route_env.home, no_push=True)
+    assert result.hooks_regenerated == [] and result.hooks_pending == {} and result.hooks_placed == []
+
+
+# ------------------- fix round 1: the pinned locale at validation and doctor (Linux)# ------------------- fix round 1: the pinned locale at validation and doctor (Linux)
 
 
 @linux
@@ -1078,18 +1224,28 @@ def test_windows_deactivation_undo_puts_the_rule_back_first(win, monkeypatch, re
 
 
 @windows
-@pytest.mark.parametrize("shape", ["handlers-int", "item-int", "hooks-list"])
+@pytest.mark.parametrize("shape", ["handlers-int", "item-int", "hooks-list", "hooks-null",
+                                   "handlers-null", "unreadable"])
 def test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation(win, shape):
     """m4: a misshapen settings.json is a FAIL naming where, never a crash,
     and activation writes nothing."""
     win.seed(RID, DENY, DENY_EXAMPLES)
     data = {"handlers-int": {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": 5}]}},
             "item-int": {"hooks": {"PreToolUse": [5]}},
-            "hooks-list": {"hooks": []}}[shape]
+            "hooks-list": {"hooks": []},
+            "hooks-null": {"hooks": None},
+            "handlers-null": {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": None}]}},
+            "unreadable": None}[shape]
     expect = {"handlers-int": '"hooks"."PreToolUse"[0]."hooks" is not a list',
               "item-int": '"hooks"."PreToolUse"[0] is not an object',
-              "hooks-list": '"hooks" is not a JSON object'}[shape]
-    _write_settings(win, data)
+              "hooks-list": '"hooks" is not a JSON object',
+              "hooks-null": '"hooks" is not a JSON object',
+              "handlers-null": '"hooks"."PreToolUse"[0]."hooks" is not a list',
+              "unreadable": "cannot read"}[shape]
+    if data is None:
+        win.settings.mkdir()  # exists, cannot be read as a file
+    else:
+        _write_settings(win, data)
     verdict, message = win.doctor()
     assert verdict is selfcheck.Verdict.FAIL and expect in message, message
     before = win.snapshot()
@@ -1190,19 +1346,105 @@ def test_windows_a_regenerated_warning_refreshes_its_rule_file(win):
 
 
 @windows
-def test_windows_a_rule_left_behind_is_found_and_refreshed(win):
-    """M1/M3 on Windows: a current script whose activated rule is
-    self-learn's older one is found by the next run and refreshed; a rule
-    that is not activated is never created."""
-    win.seed(RID, WARN, WARN_EXAMPLES)
-    assert verbs.pending_warn_hook_placements(win.ledger) == ([], {})  # nothing activated
+def test_windows_a_failed_rule_refresh_is_kept_and_retried(win, monkeypatch):
+    """Fix round 2 (major 5): a rule refresh that fails after the script
+    was placed is kept as a ``rule`` entry and retried by the next run."""
+    from self_learn import hook_pending
+
+    win.seed(RID, WARN, WARN_EXAMPLES, previous=True)
     win.run("hook", "activate", RID, "--no-push")
-    assert verbs.pending_warn_hook_placements(win.ledger) == ([], {})  # control: current
     _older_rule(win, WARN)
+    real = hook_activation.refresh_rule_file
+    monkeypatch.setattr(hook_activation, "refresh_rule_file",
+                        lambda home, record, claude_dir: f"{record.id}: injected refresh failure")
+    first = verbs.recompile(win.ledger, no_push=True)
+    assert RID in first.hooks_pending and first.hooks_regenerated == [], first.warnings
+    assert hook_pending.read(win.ledger)[RID]["state"] == "rule"
     assert verbs.pending_warn_hook_placements(win.ledger) == ([RID], {})
-    result = verbs.recompile(win.ledger, no_push=True, only_records=[RID])
-    assert result.hooks_placed == [RID], (result.hooks_placed, result.warnings)
+    monkeypatch.setattr(hook_activation, "refresh_rule_file", real)
+    second = verbs.recompile(win.ledger, no_push=True)
+    assert second.hooks_placed == [RID], (second.hooks_placed, second.warnings)
     assert win.rule(RID).read_bytes() == _current_rule(win)
+    assert hook_pending.read(win.ledger) == {}
+
+
+@windows
+def test_windows_a_crlf_checkout_regenerates_and_its_rule_follows(win):
+    """Fix round 2 (major 5): an approved script Git checked out with CRLF
+    is the approved script for regeneration as for activation, and the
+    activated rule follows."""
+    script = win.seed(RID, WARN, WARN_EXAMPLES, previous=True)
+    git(win.skills, "config", "core.autocrlf", "true")  # a clean CRLF checkout, as on Windows
+    script.unlink()
+    git(win.skills, "checkout", "--", script.relative_to(win.skills).as_posix())
+    assert b"\r\n" in script.read_bytes() and not git(win.skills, "status", "--porcelain")
+    win.run("hook", "activate", RID, "--no-push")
+    _older_rule(win, WARN)
+    result = verbs.recompile(win.ledger, no_push=True)
+    assert result.hooks_regenerated == [RID], (result.hooks_refused, result.warnings)
+    assert win.rule(RID).read_bytes() == _current_rule(win)
+
+
+@windows
+def test_windows_a_missing_rule_under_a_live_registration_is_a_failure(win):
+    """Fix round 2 (major 5): refreshing finds a rule file missing while
+    settings.json still runs it, and says so; with no registration, a
+    missing rule is simply a guard not activated here."""
+    win.seed(RID, WARN, WARN_EXAMPLES)
+    record = Record.from_path(next(win.ledger.rglob(f"resolved/{RID}.md")))
+    assert hook_activation.refresh_rule_file(win.ledger, record, win.claude) is None  # control
+    win.run("hook", "activate", RID, "--no-push")
+    win.rule(RID).unlink()
+    problem = hook_activation.refresh_rule_file(win.ledger, record, win.claude)
+    assert problem is not None and "which is missing" in problem, problem
+
+
+@windows
+@pytest.mark.parametrize("form", ["long", "long-shell"])
+def test_windows_an_extended_length_spelling_is_the_same_rule(win, form):
+    """M7 residue: ``\\\\?\\`` names the same file as the plain path, in an
+    argument or in a shell command."""
+    win.seed(RID, DENY, DENY_EXAMPLES)
+    win.run("hook", "activate", RID, "--no-push")
+    data = _settings(win)
+    handler = data["hooks"]["PreToolUse"][0]["hooks"][0]
+    long = "\\\\?\\" + str(win.rule(RID))
+    if form == "long":
+        handler["args"] = ["evaluate", "--rule", long, "--mode", "deny", "--record", RID]
+    else:
+        del handler["args"]
+        handler["command"] = f'"C:\\old\\self-learn-hook.exe" evaluate --rule "{long}"'
+    _write_settings(win, data)
+    before = win.snapshot()
+    for verb in ("activate", "deactivate"):
+        rc, out, err = win.code("hook", verb, RID, "--no-push")
+        assert rc == 1 and "self-learn did not write" in err, (verb, out, err)
+        assert win.snapshot() == before
+
+
+@windows
+def test_windows_a_sibling_file_is_not_a_reference_and_a_garbled_command_is(win):
+    """M7 residue: parsed operands, not substrings. A shell command naming
+    ``<rule>.bak`` is someone else's; deactivation removes only our entry
+    and keeps it. A command that cannot be parsed but names the rule is
+    refused, saying why."""
+    win.seed(RID, DENY, DENY_EXAMPLES)
+    win.run("hook", "activate", RID, "--no-push")
+    data = _settings(win)
+    sibling = {"type": "command", "command": f'type "{win.rule(RID)}.bak"'}
+    data["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [sibling]})
+    _write_settings(win, data)
+    win.run("hook", "deactivate", RID, "--no-push")
+    assert _handlers(win, "PreToolUse") == [sibling] and not win.rule(RID).exists()
+    win.run("hook", "activate", RID, "--no-push")
+    data = _settings(win)
+    assert data["hooks"]["PreToolUse"][0]["hooks"] == [sibling]
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = f'type "{win.rule(RID)}'  # unbalanced
+    _write_settings(win, data)
+    before = win.snapshot()
+    rc, _, err = win.code("hook", "deactivate", RID, "--no-push")
+    assert rc == 1 and "cannot parse" in err, err
+    assert win.snapshot() == before
 
 
 @windows

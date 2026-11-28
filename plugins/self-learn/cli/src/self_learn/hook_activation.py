@@ -1344,12 +1344,17 @@ def _read_settings_style(
     """:func:`_read_settings`, plus the file's form: whether it starts with a
     UTF-8 byte-order mark and whether it uses CRLF line endings, which a
     rewrite keeps (Windows editors write both). Every level a hook lives at
-    is checked once, here (m4): ``hooks`` an object, each event a list, each
-    item an object whose ``hooks`` (when present) is a list of objects. Any
-    other shape is a problem naming where it is, never guessed at."""
-    if not settings_path.is_file():
+    is checked once, here (m4, fix round 2): a ``hooks`` key, when present,
+    is an object (an explicit ``null`` is not an absent key), each event a
+    list, each item an object whose ``hooks``, when present, is a list of
+    objects. Any other shape, and a file that exists but cannot be read, is
+    a problem naming where it is, never guessed at."""
+    if not settings_path.exists() and not settings_path.is_symlink():
         return None, {}, None, False, False
-    raw = settings_path.read_bytes()
+    try:
+        raw = settings_path.read_bytes()
+    except OSError as exc:
+        return None, {}, f"cannot read {settings_path}: {exc.strerror or exc}", False, False
     bom = raw.startswith(_UTF8_BOM)
     crlf = b"\r\n" in raw
     try:
@@ -1358,19 +1363,18 @@ def _read_settings_style(
         return raw, {}, f"unparseable {settings_path}: {exc}", bom, crlf
     if not isinstance(data, dict):
         return raw, {}, f"{settings_path} top level must be a JSON object", bom, crlf
-    hooks_cfg = data.get("hooks")
-    if hooks_cfg is not None and not isinstance(hooks_cfg, dict):
+    if "hooks" in data and not isinstance(data["hooks"], dict):
         return raw, {}, f'{settings_path}: "hooks" is not a JSON object', bom, crlf
-    for event, items in (hooks_cfg or {}).items():
+    for event, items in (data.get("hooks") or {}).items():
         where = f'{settings_path}: "hooks"."{event}"'
         if not isinstance(items, list):
             return raw, {}, f"{where} is not a list", bom, crlf
         for n, item in enumerate(items):
             if not isinstance(item, dict):
                 return raw, {}, f"{where}[{n}] is not an object", bom, crlf
-            handlers = item.get("hooks")
-            if handlers is None:
+            if "hooks" not in item:
                 continue
+            handlers = item["hooks"]
             if not isinstance(handlers, list):
                 return raw, {}, f'{where}[{n}]."hooks" is not a list', bom, crlf
             for k, handler in enumerate(handlers):
@@ -1389,29 +1393,73 @@ def _render_settings(data: dict, bom: bool, crlf: bool) -> bytes:
     return (_UTF8_BOM if bom else b"") + text.encode("utf-8")
 
 
+#: Windows path prefixes that name the same file as the plain spelling
+#: (fix round 2, M7): the extended-length and device namespaces.
+_LONG_UNC = ("\\\\?\\UNC\\", "//?/UNC/")
+_LONG = ("\\\\?\\", "//?/", "\\\\.\\", "//./")
+
+
+def _canonical(text: str) -> str:
+    """*text* as one comparable path: an extended-length or device-namespace
+    spelling (``\\\\?\\C:\\…``, ``\\\\?\\UNC\\server\\…``,
+    ``\\\\.\\C:\\…``) as its plain form, then normalised and case-folded the
+    way this system compares paths."""
+    for prefix in _LONG_UNC:
+        if text[:len(prefix)].upper() == prefix.upper():
+            text = "\\\\" + text[len(prefix):]
+            break
+    else:
+        for prefix in _LONG:
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+                break
+    return os.path.normcase(os.path.normpath(text))
+
+
 def _same_path(text: str, rule_path: Path) -> bool:
-    return os.path.normcase(os.path.normpath(text)) == os.path.normcase(os.path.normpath(str(rule_path)))
+    return bool(text) and _canonical(text) == _canonical(str(rule_path))
+
+
+def _operands(values: list) -> list[str]:
+    """Each string operand, and the value of each ``--option=<value>``."""
+    out: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        out.append(value.strip("\"'"))
+        if value.startswith("--") and "=" in value:
+            out.append(value.split("=", 1)[1].strip("\"'"))
+    return out
+
+
+def _reference(handler: dict, rule_path: Path) -> str | None:
+    """How *handler* refers to this rule file, in any spelling (M7), or
+    ``None``: an argument or ``--option=`` value that is the same path, or a
+    shell command one of whose parsed words is. A shell command that cannot
+    be parsed but names the rule file is counted as a reference, and said
+    to be one, rather than guessed safe. Detection only; ownership is
+    :func:`_kind`'s."""
+    import shlex
+
+    args = handler.get("args")
+    if isinstance(args, list) and any(_same_path(v, rule_path) for v in _operands(args)):
+        return "names it as an argument"
+    command = handler.get("command")
+    if not isinstance(command, str):
+        return None
+    try:
+        words = shlex.split(command, posix=os.name != "nt")
+    except ValueError:
+        if rule_path.name.lower() in command.lower():
+            return "a shell command self-learn cannot parse names the rule file"
+        return None
+    if any(_same_path(v, rule_path) for v in _operands(words)):
+        return "runs it from a shell command"
+    return None
 
 
 def _refers_to_rule(handler: dict, rule_path: Path) -> bool:
-    """Whether *handler* refers to this rule file in ANY spelling (M7): an
-    argument that is the path, an ``--option=<path>`` argument, or a shell
-    command that contains the path. Detection only; ownership is
-    :func:`_kind`'s."""
-    args = handler.get("args")
-    if isinstance(args, list):
-        for arg in args:
-            if not isinstance(arg, str):
-                continue
-            value = arg.split("=", 1)[1] if arg.startswith("--") and "=" in arg else arg
-            if _same_path(value, rule_path):
-                return True
-    command = handler.get("command")
-    if isinstance(command, str):
-        target = os.path.normcase(os.path.normpath(str(rule_path)))
-        if target in os.path.normcase(command.replace("/", os.sep)):
-            return True
-    return False
+    return _reference(handler, rule_path) is not None
 
 
 def _mentions(data: dict, rule_path: Path) -> list[tuple[str, dict, dict]]:
@@ -1444,7 +1492,10 @@ def _describe(mention: tuple[str, dict, dict], event: str, matcher: str, entry: 
         return f"registered under matcher {shown}, expected {matcher!r}"
     keys = sorted(set(handler) | set(entry))
     differ = [k for k in keys if handler.get(k) != entry.get(k)]
-    return "its " + ", ".join(differ) + " differ from what self-learn writes"
+    text = "its " + ", ".join(differ) + " differ from what self-learn writes"
+    rule_args = entry.get("args") or []
+    how = _reference(handler, Path(rule_args[2])) if len(rule_args) > 2 else None
+    return f"{text}; {how}" if how and "cannot parse" in how else text
 
 
 def _remove_handlers(data: dict, event: str, targets: list[dict]) -> tuple[dict, bool]:
@@ -1520,14 +1571,13 @@ def _script_bytes_match(script_abs: Path, approved: object) -> bool:
     form Git for Windows' ``core.autocrlf=true`` checks a shared repository
     out in). Anything else, a CRLF-only edit of another shape included, is a
     hand edit."""
-    if not isinstance(approved, str):
-        return False
+    from .hook_compiler import approved_script_bytes
+
     try:
         data = script_abs.read_bytes()
     except OSError:
         return False
-    want = approved.encode("utf-8")
-    return data == want or data == want.replace(b"\n", b"\r\n")
+    return approved_script_bytes(data, approved)
 
 
 def _write_rule_runtime(rule_path: Path, *, rule_bytes: bytes | None = None,
@@ -1693,49 +1743,63 @@ def record_registration(
 
 
 def refresh_rule_file(home: Path, record: Record, claude_dir: Path) -> str | None:
-    """After a warning hook was regenerated on Windows (S-133, fix round 1
-    M3): an activated guard runs its RULE FILE, not the host script, so the
-    rule file is what must follow. When this record's rule file is placed
-    and self-learn's (``ours``), it is rewritten from the record's current
-    approved block and verified (read back, replayed through the
-    evaluator). A record not activated here stays unactivated. Returns a
-    warning when the rule could not be refreshed, naming the reactivation
-    owed, else ``None``. Callers hold the ledger lock."""
+    """After a warning hook was regenerated or placed on Windows (S-133,
+    fix rounds 1-2, M3): an activated guard runs its RULE FILE, not the host
+    script, so the rule file is what must follow. When this record's rule
+    file is self-learn's older rule (``ours``) it is rewritten from the
+    record's current approved block; then the rule and its registration
+    are verified as the doctor verifies them (:func:`record_registration`:
+    placed, or registered exactly, and replaying clean). A guard not
+    activated here stays unactivated. Returns why the rule is not right,
+    naming the reactivation owed (the caller keeps it as a ``rule`` entry),
+    else ``None``. A rule file missing while settings.json still runs it,
+    and a settings.json that cannot be read, are failures. Never raises on
+    a read or write. Callers hold the ledger lock."""
     from . import hook_rules
     from . import verbs
 
+    rid = record.id
     meta = (record.routing or {}).get("hook") or {}
     try:
         location = verbs._hook_script_location(home, record, [])  # noqa: SLF001
     except verbs.VerbError as exc:
-        return f"{record.id}: its rule file could not be located ({exc})"
+        return f"{rid}: its rule file could not be located ({exc})"
     if location is None:
         return None
     name = location[1].name
     rule_path = claude_dir / "hooks" / rule_file_name(name)
+    _raw, data, problem, _bom, _crlf = _read_settings_style(claude_dir / "settings.json")
+    runs = bool(_mentions(data, rule_path)) if problem is None else False
+    owed = f"run `self-learn hook activate {rid}`"
     try:
         artifact, _note = rule_for_record(record, meta, name, meta.get("examples"))
     except RuleUnavailable as exc:
-        return (f"{record.id}: its rule file was not refreshed — {exc.reason}; "
-                "the old rule still runs until `self-learn hook deactivate` or a re-route")
-    want = hook_rules.dumps_rule(artifact)
-    state, prior = _classify_rule(rule_path, want, record.id)
-    if state in ("absent", "matches"):
+        if runs or rule_path.exists() or fsops.is_link(rule_path):
+            return (f"{rid}: its rule file was not refreshed — {exc.reason}; the old rule "
+                    f"still runs: `self-learn hook deactivate {rid}`")
         return None
-    if state == "conflict":
-        return (f"{record.id}: its rule file {rule_path} is not self-learn's — not refreshed; "
-                f"remove it, then `self-learn hook activate {record.id}`")
     try:
-        _write_rule_runtime(rule_path, rule_bytes=want)
-        placed = hook_rules.load_rule(rule_path.read_bytes())
-        problems = hook_rules.check_examples(placed)
+        want = hook_rules.dumps_rule(artifact)
+        state, _prior = _classify_rule(rule_path, want, rid)
+        if state == "absent":
+            if problem is not None:
+                return f"{rid}: {problem} — cannot tell whether its rule file is owed"
+            if runs:
+                return f"{rid}: settings.json runs {rule_path}, which is missing — {owed}"
+            return None
+        if state == "conflict":
+            return (f"{rid}: its rule file {rule_path} is not self-learn's — not refreshed; "
+                    f"remove it, then `self-learn hook activate {rid}`")
+        if state == "ours":
+            _write_rule_runtime(rule_path, rule_bytes=want)
+        if problem is not None:
+            return f"{rid}: {problem} — its registration could not be verified"
+        own, detail = record_registration(record, meta, name, claude_dir, data, artifact=artifact)
     except (OSError, hook_rules.RuleError) as exc:
-        problems = [str(exc)]
-    if rule_path.exists() and rule_path.read_bytes() == want and not problems:
+        return f"{rid}: its rule file {rule_path} could not be refreshed ({exc}) — {owed}"
+    if own in ("registered", "placed"):
         return None
-    return (f"{record.id}: its rule file {rule_path} could not be refreshed "
-            f"({'; '.join(problems) or 'it did not read back'}) — run "
-            f"`self-learn hook activate {record.id}`")
+    return f"{rid}: {detail} — {owed}"
 
 
 def _activate_rule(
