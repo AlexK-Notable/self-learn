@@ -168,7 +168,7 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
     dropped: list[str] = []
     for raw in paths:
         text = str(raw) if isinstance(raw, str) else repr(raw)
-        if False and re.fullmatch(  # BREAK Y10r"[A-Za-z]:[\\/]+", raw):
+        if False and re.fullmatch(r"[A-Za-z]:[\\/]+", raw):  # BREAK Y10
             raw = raw[:2] + "\\"  # a drive's root, Linux's "/"
         elif not isinstance(raw, str) or windows_drive_path_problem(raw) is not None:
             dropped.append(f"{text}: not an absolute path")
