@@ -246,6 +246,13 @@ class _Progress:
     settings_written: bool = False
     backup_path: Path | None = None
     backup_written: bool = False
+    #: Native Windows only (the rule file stands where Linux places the
+    #: symlink): the file, the bytes it held before this call (``None`` =
+    #: it did not exist), and whether this call wrote or removed it.
+    rule_path: Path | None = None
+    rule_prior: bytes | None = None
+    rule_written: bool = False
+    rule_removed: bool = False
 
 
 def _restore_landed(settings_path: Path, expected_bytes: bytes | None) -> bool:
@@ -289,6 +296,8 @@ def _undo(progress: _Progress) -> list[str]:
     backup file) and never the ledger record itself; the next call's
     recover-or-refuse path (§7.2a.5) is what reconciles that dirty
     record, not this function."""
+    if os.name == "nt" and progress.rule_path is not None:
+        return _undo_windows(progress)
     residual: list[str] = []
     if progress.settings_written:
         write_exc: Exception | None = None
@@ -820,6 +829,10 @@ def activate(
     link = claude_dir / "hooks" / name
     settings_path = claude_dir / "settings.json"
     steps: list[StepReceipt] = []
+    if os.name == "nt":
+        return _activate_rule(
+            home, record, path, meta, list(tools), script_abs, claude_dir, register
+        )
 
     # ------------------------------------------------- Phase 1: prepare
     # Fold r2, item A: everything decidable WITHOUT touching disk lives
@@ -1106,6 +1119,8 @@ def deactivate(
     link = claude_dir / "hooks" / name
     settings_path = claude_dir / "settings.json"
     steps: list[StepReceipt] = []
+    if os.name == "nt":
+        return _deactivate_rule(record, meta, list(tools), script_abs, claude_dir)
 
     # ------------------------------------------------- Phase 1: prepare
     classification = _classify_symlink(link, script_abs)
@@ -1190,6 +1205,937 @@ def deactivate(
                 )
             )
 
+        return ActivationResult(
+            steps=tuple(steps), backup_path=None, backup_note=backup_note, progress=progress
+        )
+    except BaseException as exc:
+        residual = _undo(progress)
+        for line in residual:
+            exc.add_note(line)
+        raise
+
+
+# ============================================================ native Windows
+#
+# Lane w5-activation (parity plan 1.4, row 5A of 3.3, choice 6.1). Windows has
+# no Bash to run a generated guard, so activation there writes the guard's
+# RULE FILE (:mod:`hook_rules`, built by :func:`hook_compiler.rule_artifact_for_hook`)
+# where Linux places the symlink, and registers it in exec form: Claude Code
+# spawns ``self-learn-hook.exe evaluate --rule <file> --mode <mode> --record <id>``
+# directly, no shell (plan 2.2). The registration itself carries the mode and
+# the record, so a damaged rule file cannot choose its own policy (fix round
+# 1, M5). An entry is self-learn's only when its event, matcher and whole
+# handler are exactly what self-learn writes now; any other handler that
+# refers to the rule file, in any spelling, is a reference self-learn does
+# not own, and both activation and deactivation refuse while one exists
+# (M7). The guarantees are the Linux path's: everything decidable is decided
+# before the first write, the writes land in the same order (backup,
+# placement, replay, settings, doctor; the reverse for deactivation), each is
+# marked before it is attempted, and any failure undoes exactly what this
+# call did, in an order that never leaves a registration without its rule
+# (:func:`_undo_windows`, M8). Nothing here runs on Linux: :func:`activate`,
+# :func:`deactivate` and :func:`_undo` branch to it only when
+# ``os.name == "nt"``.
+
+#: The exec-form entry's ``timeout`` (Claude Code reads it in seconds). The
+#: evaluator bounds its own reading and deciding to 4 s (``hook_entry``).
+RULE_HOOK_TIMEOUT_S = 5
+
+#: The console script Claude Code runs for a rule (``[project.scripts]``).
+HOOK_PROGRAM = "self-learn-hook.exe"
+
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+class RuleUnavailable(HookActivationError):
+    """This guard cannot run on this machine; ``reason`` says why (shown as
+    "inactive on this machine" by the doctor's hooks row)."""
+
+    def __init__(self, reason: str):
+        super().__init__(f"this guard cannot run on Windows: {reason} — nothing was written")
+        self.reason = reason
+
+
+def hook_program() -> Path:
+    """Where this self-learn's ``self-learn-hook.exe`` is: the console-script
+    folder of the environment running now (a venv's ``Scripts``), never a
+    PATH search, so the registration names the program installed with the
+    code that wrote it."""
+    import sysconfig
+
+    return Path(sysconfig.get_path("scripts")) / HOOK_PROGRAM
+
+
+def rule_file_name(script_name: str) -> str:
+    """``self-learn-<id8>-<slug>.rule.json`` beside the script's name
+    (:func:`hook_compiler.rule_artifact_name`, from the placed name)."""
+    return script_name.removesuffix(".sh") + ".rule.json"
+
+
+def rule_for_record(
+    record: Record, meta: dict, script_name: str, examples: dict | None = None
+) -> tuple[dict, str | None]:
+    """The rule artifact for a hook-routed record, and a note when its
+    approved script came from the emitter before decision 180's locale pin.
+
+    Raises :class:`RuleUnavailable` when the evaluator refuses the pattern
+    (or disagrees with an approved example), when the Trigger no longer
+    names the placed file, or when the approved script is neither what the
+    current compiler makes from the stored hook block nor exactly that
+    without the locale pin (the previous emitter): only then can the rule
+    vouch for deciding what the approved script decides."""
+    from . import hook_rules
+    from .hook_compiler import (
+        HookCompileError,
+        hook_mode,
+        previous_emitter_script,
+        rule_artifact_for_hook,
+        script_for_hook,
+    )
+    from .ledger_ops import record_title
+
+    try:
+        trigger = record_title(record)
+        artifact = rule_artifact_for_hook(record.id, trigger, meta, examples or None)
+        current = script_for_hook(record.id, trigger, meta)
+    except (HookCompileError, hook_rules.RuleError) as exc:
+        raise RuleUnavailable(" ".join(str(exc).split())) from exc
+    if artifact["script_name"] != script_name:
+        raise RuleUnavailable(
+            f"its Trigger now names the file {artifact['script_name']}, not "
+            f"{script_name}; route the lesson again"
+        )
+    stored = meta.get("script")
+    if stored == current:
+        return artifact, None
+    if previous_emitter_script(current, record.id, hook_mode(meta)) == stored:
+        return artifact, (
+            "its approved script is the previous emitter's (before the locale "
+            "pin, decision 180); the rule decides as the current script does"
+        )
+    raise RuleUnavailable(
+        "its approved script is not what the current compiler makes from its "
+        "hook block, so the rule cannot vouch for it — run `self-learn "
+        "recompile` (a warning hook is regenerated) or route the lesson again"
+    )
+
+
+def rule_hook_entry(program: Path, rule_path: Path, mode: str, record_id: str) -> dict:
+    """The exec-form handler (plan 2.2, 2.3). ``--mode`` and ``--record``
+    tell the evaluator which policy applies when the rule file cannot
+    decide (M5). ``onFailure: block`` for a deny rule, so a program that
+    cannot start or times out blocks the call as the guard would (Claude
+    Code 2.1.295 or later; an older one runs the call); a warning keeps the
+    default, which lets the call through."""
+    entry: dict = {
+        "type": "command",
+        "command": str(program),
+        "args": ["evaluate", "--rule", str(rule_path), "--mode", mode, "--record", record_id],
+        "timeout": RULE_HOOK_TIMEOUT_S,
+    }
+    if mode == "deny":
+        entry["onFailure"] = "block"
+    return entry
+
+
+def _read_settings_style(
+    settings_path: Path,
+) -> tuple[bytes | None, dict, str | None, bool, bool]:
+    """:func:`_read_settings`, plus the file's form: whether it starts with a
+    UTF-8 byte-order mark and whether it uses CRLF line endings, which a
+    rewrite keeps (Windows editors write both). Every level a hook lives at
+    is checked once, here (m4, fix round 2): a ``hooks`` key, when present,
+    is an object (an explicit ``null`` is not an absent key), each event a
+    list, each item an object whose ``hooks``, when present, is a list of
+    objects. Any other shape, and a file that exists but cannot be read, is
+    a problem naming where it is, never guessed at."""
+    if not settings_path.exists() and not settings_path.is_symlink():
+        return None, {}, None, False, False
+    try:
+        raw = settings_path.read_bytes()
+    except OSError as exc:
+        return None, {}, f"cannot read {settings_path}: {exc.strerror or exc}", False, False
+    bom = raw.startswith(_UTF8_BOM)
+    crlf = b"\r\n" in raw
+    try:
+        data = json.loads(raw[len(_UTF8_BOM):].decode("utf-8") if bom else raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        return raw, {}, f"unparseable {settings_path}: {exc}", bom, crlf
+    if not isinstance(data, dict):
+        return raw, {}, f"{settings_path} top level must be a JSON object", bom, crlf
+    if "hooks" in data and not isinstance(data["hooks"], dict):
+        return raw, {}, f'{settings_path}: "hooks" is not a JSON object', bom, crlf
+    for event, items in (data.get("hooks") or {}).items():
+        where = f'{settings_path}: "hooks"."{event}"'
+        if not isinstance(items, list):
+            return raw, {}, f"{where} is not a list", bom, crlf
+        for n, item in enumerate(items):
+            if not isinstance(item, dict):
+                return raw, {}, f"{where}[{n}] is not an object", bom, crlf
+            if "hooks" not in item:
+                continue
+            handlers = item["hooks"]
+            if not isinstance(handlers, list):
+                return raw, {}, f'{where}[{n}]."hooks" is not a list', bom, crlf
+            for k, handler in enumerate(handlers):
+                if not isinstance(handler, dict):
+                    return raw, {}, f'{where}[{n}]."hooks"[{k}] is not an object', bom, crlf
+    return raw, data, None, bom, crlf
+
+
+def _render_settings(data: dict, bom: bool, crlf: bool) -> bytes:
+    """The Linux rendering (``json.dumps(indent=2)`` and one newline), in the
+    file's own form. JSON escapes every newline inside a string, so turning
+    each ``\\n`` into ``\\r\\n`` touches only the layout."""
+    text = json.dumps(data, indent=2) + "\n"
+    if crlf:
+        text = text.replace("\n", "\r\n")
+    return (_UTF8_BOM if bom else b"") + text.encode("utf-8")
+
+
+#: Windows path prefixes that name the same file as the plain spelling
+#: (fix round 2, M7): the extended-length and device namespaces.
+_LONG_UNC = ("\\\\?\\UNC\\", "//?/UNC/")
+_LONG = ("\\\\?\\", "//?/", "\\\\.\\", "//./")
+
+
+def _canonical(text: str) -> str:
+    """*text* as one comparable path: an extended-length or device-namespace
+    spelling (``\\\\?\\C:\\…``, ``\\\\?\\UNC\\server\\…``,
+    ``\\\\.\\C:\\…``) as its plain form, then normalised and case-folded the
+    way this system compares paths."""
+    for prefix in _LONG_UNC:
+        if text[:len(prefix)].upper() == prefix.upper():
+            text = "\\\\" + text[len(prefix):]
+            break
+    else:
+        for prefix in _LONG:
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+                break
+    return os.path.normcase(os.path.normpath(text))
+
+
+def _same_path(text: str, rule_path: Path) -> bool:
+    return bool(text) and _canonical(text) == _canonical(str(rule_path))
+
+
+def _operands(values: list) -> list[str]:
+    """Each string operand, and the value of each ``--option=<value>``."""
+    out: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        out.append(value.strip("\"'"))
+        if value.startswith("--") and "=" in value:
+            out.append(value.split("=", 1)[1].strip("\"'"))
+    return out
+
+
+def _reference(handler: dict, rule_path: Path) -> str | None:
+    """How *handler* refers to this rule file, in any spelling (M7), or
+    ``None``: an argument or ``--option=`` value that is the same path, or a
+    shell command one of whose parsed words is. A shell command that cannot
+    be parsed but names the rule file is counted as a reference, and said
+    to be one, rather than guessed safe. Detection only; ownership is
+    :func:`_kind`'s."""
+    import shlex
+
+    args = handler.get("args")
+    if isinstance(args, list) and any(_same_path(v, rule_path) for v in _operands(args)):
+        return "names it as an argument"
+    command = handler.get("command")
+    if not isinstance(command, str):
+        return None
+    try:
+        words = shlex.split(command, posix=os.name != "nt")
+    except ValueError:
+        if rule_path.name.lower() in command.lower():
+            return "a shell command self-learn cannot parse names the rule file"
+        return None
+    if any(_same_path(v, rule_path) for v in _operands(words)):
+        return "runs it from a shell command"
+    return None
+
+
+def _refers_to_rule(handler: dict, rule_path: Path) -> bool:
+    return _reference(handler, rule_path) is not None
+
+
+def _mentions(data: dict, rule_path: Path) -> list[tuple[str, dict, dict]]:
+    """Every ``(event, item, handler)`` in settings.json whose handler refers
+    to this rule file, under ANY event and matcher, in ANY spelling."""
+    found: list[tuple[str, dict, dict]] = []
+    for event, items in (data.get("hooks") or {}).items():
+        for item in items:
+            for handler in item.get("hooks") or []:
+                if _refers_to_rule(handler, rule_path):
+                    found.append((str(event), item, handler))
+    return found
+
+
+def _kind(handler: dict, entry: dict) -> str:
+    """``exact``: the handler self-learn writes now. ``edited``: anything
+    else, including the same handler run by another ``self-learn-hook.exe``
+    (an install that moved): nothing proves that program was self-learn's,
+    so it is never removed automatically (M7)."""
+    return "exact" if handler == entry else "edited"
+
+
+def _describe(mention: tuple[str, dict, dict], event: str, matcher: str, entry: dict) -> str:
+    other_event, item, handler = mention
+    if other_event != event:
+        return f"registered under {other_event}, expected {event}"
+    found = item.get("matcher")
+    if found != matcher:
+        shown = repr(found) if isinstance(found, str) else "no matcher"
+        return f"registered under matcher {shown}, expected {matcher!r}"
+    keys = sorted(set(handler) | set(entry))
+    differ = [k for k in keys if handler.get(k) != entry.get(k)]
+    text = "its " + ", ".join(differ) + " differ from what self-learn writes"
+    rule_args = entry.get("args") or []
+    how = _reference(handler, Path(rule_args[2])) if len(rule_args) > 2 else None
+    return f"{text}; {how}" if how and "cannot parse" in how else text
+
+
+def _remove_handlers(data: dict, event: str, targets: list[dict]) -> tuple[dict, bool]:
+    """:func:`_remove_command` for exec-form handlers: removes exactly the
+    given handler objects from ``event``'s array, dropping an item, the
+    event and ``hooks`` only when they empty."""
+    hooks_cfg = data.get("hooks") or {}
+    event_list = hooks_cfg.get(event) or []
+    new_event_list = []
+    changed = False
+    for item in event_list:
+        if not isinstance(item.get("hooks"), list):
+            new_event_list.append(item)
+            continue
+        survivors = [h for h in item["hooks"] if not any(h is t for t in targets)]
+        if len(survivors) == len(item["hooks"]):
+            new_event_list.append(item)
+            continue
+        changed = True
+        if survivors:
+            new_item = dict(item)
+            new_item["hooks"] = survivors
+            new_event_list.append(new_item)
+    if not changed:
+        return data, False
+    new_hooks_cfg = dict(hooks_cfg)
+    if new_event_list:
+        new_hooks_cfg[event] = new_event_list
+    else:
+        del new_hooks_cfg[event]
+    merged = dict(data)
+    if new_hooks_cfg:
+        merged["hooks"] = new_hooks_cfg
+    else:
+        del merged["hooks"]
+    return merged, True
+
+
+def _classify_rule(rule_path: Path, want: bytes | None, record_id: str) -> tuple[str, bytes | None]:
+    """Non-mutating, the rule file's twin of :func:`_classify_symlink`:
+    ``absent``; ``matches`` (already *want*, byte for byte); ``ours`` (a rule
+    self-learn wrote for this record, byte for byte as self-learn writes a
+    rule, but an older one); ``conflict`` (a link, a folder, a file whose
+    digest fails, a valid rule whose bytes are not self-learn's layout, i.e.
+    a hand reformat, or another record's rule). Byte identity, not only the
+    digest, is what protects a hand edit (m5). Returns the bytes found."""
+    from . import hook_rules
+
+    if fsops.is_link(rule_path):
+        return "conflict", None
+    if not rule_path.exists():
+        return "absent", None
+    if not rule_path.is_file():
+        return "conflict", None
+    try:
+        prior = rule_path.read_bytes()
+    except OSError:
+        return "conflict", None
+    if want is not None and prior == want:
+        return "matches", prior
+    try:
+        loaded = hook_rules.load_rule(prior)
+    except hook_rules.RuleError:
+        return "conflict", prior
+    if loaded.record_id != record_id or hook_rules.dumps_rule(loaded.data) != prior:
+        return "conflict", prior
+    return "ours", prior
+
+
+def approved_script_bytes(data: bytes | None, approved: object) -> bool:
+    """Native Windows (lane w5-activation): THE test of "this placed file
+    is our approved script", used wherever Windows decides eligibility
+    (activation, the doctor, regeneration): its bytes are the approved
+    text's, or, on native Windows only, exactly those with every LF turned
+    into CRLF (Git for Windows' ``core.autocrlf=true`` checkout). Any other
+    difference, a partial CRLF change included, is a hand edit. Callers
+    keep the bytes they observed for write safety."""
+    if data is None or not isinstance(approved, str):
+        return False
+    want = approved.encode("utf-8")
+    return data == want or (os.name == "nt" and data == want.replace(b"\n", b"\r\n"))
+
+
+def _script_bytes_match(script_abs: Path, approved: object) -> bool:
+    """The Windows hand-edit check on the host script (m5): its bytes are the
+    approved bytes, or exactly those with every LF turned into CRLF (the
+    form Git for Windows' ``core.autocrlf=true`` checks a shared repository
+    out in). Anything else, a CRLF-only edit of another shape included, is a
+    hand edit."""
+    try:
+        data = script_abs.read_bytes()
+    except OSError:
+        return False
+    return approved_script_bytes(data, approved)
+
+
+def _write_rule_runtime(rule_path: Path, *, rule_bytes: bytes | None = None,
+                        unlink: bool = False) -> None:
+    """The rule file's raw writer (native Windows), the twin of
+    :func:`_write_claude_runtime`'s symlink branch: an atomic write through
+    ``fsops`` (a link at the name is refused), or a removal that tolerates
+    a file that is not there."""
+    rule_path.parent.mkdir(parents=True, exist_ok=True)
+    if unlink:
+        rule_path.unlink(missing_ok=True)
+    else:
+        assert rule_bytes is not None
+        fsops.atomic_write(rule_path, rule_bytes)
+
+
+def _restore_rule(progress: _Progress, residual: list[str]) -> bool:
+    """Put the rule file back as it was before this call (its prior bytes,
+    or absent), decided by reading back. Returns whether it landed."""
+    assert progress.rule_path is not None
+    write_exc: Exception | None = None
+    try:
+        if progress.rule_prior is None:
+            _write_rule_runtime(progress.rule_path, unlink=True)
+        else:
+            _write_rule_runtime(progress.rule_path, rule_bytes=progress.rule_prior)
+    except Exception as exc:  # noqa: BLE001 - reported, never raised
+        write_exc = exc
+    if _restore_landed(progress.rule_path, progress.rule_prior):
+        return True
+    detail = write_exc if write_exc is not None else "the file on disk is not as it was"
+    residual.append(f"rule file {progress.rule_path} restore failed: {detail}")
+    return False
+
+
+def _restore_settings(progress: _Progress, residual: list[str]) -> bool:
+    """:func:`_undo`'s settings restore, read back; whether it landed."""
+    write_exc: Exception | None = None
+    try:
+        if progress.start_bytes is not None:
+            _write_claude_runtime(settings_path=progress.settings_path, settings_bytes=progress.start_bytes)
+        else:
+            _write_claude_runtime(settings_path=progress.settings_path, unlink_settings=True)
+    except Exception as exc:  # noqa: BLE001 - reported, never raised
+        write_exc = exc
+    if _restore_landed(progress.settings_path, progress.start_bytes):
+        return True
+    detail = write_exc if write_exc is not None else "the file on disk does not match the expected restored bytes"
+    residual.append(f"settings.json restore failed: {detail}")
+    return False
+
+
+def _undo_windows(progress: _Progress) -> list[str]:
+    """:func:`_undo` on native Windows, ordered so a registration is never
+    left without its rule (M8):
+
+    - after an ACTIVATION, the settings are restored first, and only once
+      they read back as before is the new rule removed and the backup
+      deleted; if the settings restore fails, the rule and the backup stay
+      (the registration this call wrote still runs a working rule, and the
+      backup's path is named);
+    - after a DEACTIVATION, the rule file is put back first, and only once it
+      reads back is the removed registration restored; if the rule cannot be
+      put back, the registration stays removed."""
+    residual: list[str] = []
+    if progress.rule_removed:
+        rule_back = _restore_rule(progress, residual)
+        if progress.settings_written:
+            if rule_back:
+                _restore_settings(progress, residual)
+            else:
+                residual.append(
+                    "settings.json left without the registration this call "
+                    "removed: its rule file could not be put back, and a "
+                    "registration without its rule would fail every call it matches"
+                )
+        return residual
+    settings_back = True
+    if progress.settings_written:
+        settings_back = _restore_settings(progress, residual)
+    if not settings_back:
+        kept = [f"the rule file {progress.rule_path}"]
+        if progress.backup_written and progress.backup_path is not None:
+            kept.append(f"the settings backup {progress.backup_path}")
+        residual.append(
+            "kept " + " and ".join(kept) + ": the registration this call "
+            "wrote may still be live, and it must keep a rule to run"
+        )
+        return residual
+    if progress.rule_written:
+        _restore_rule(progress, residual)
+    if progress.backup_written and progress.backup_path is not None:
+        try:
+            _write_claude_runtime(remove_backup=progress.backup_path)
+        except Exception as exc:  # noqa: BLE001
+            residual.append(
+                f"backup {progress.backup_path} removal failed: {exc} — "
+                "a stray backup file may remain"
+            )
+    return residual
+
+
+def record_registration(
+    record: Record, meta: dict, script_name: str, claude_dir: Path, data: dict,
+    *, artifact: dict | None = None,
+) -> tuple[str, str]:
+    """One record's registration state on this machine, read-only (M4):
+    ``(state, detail)`` with state one of
+
+    - ``registered``: the rule file is this guard's current rule, byte for
+      byte as self-learn writes it, a regular file, replays clean, and
+      settings.json holds exactly self-learn's entry for it (event, matcher,
+      program, every argument, timeout, failure policy) and nothing else
+      refers to it;
+    - ``placed``: the rule file is placed and current, nothing refers to it;
+    - ``absent``: neither the rule file nor any reference;
+    - ``broken``: anything else: a reference self-learn did not write, an
+      entry whose rule is missing, a link, a stale or hand-edited rule, a
+      program that is missing, or a failed replay.
+
+    *data* is settings.json as read by :func:`_read_settings_style`."""
+    from . import hook_rules
+    from .hook_compiler import hook_event, hook_mode
+
+    rule_path = claude_dir / "hooks" / rule_file_name(script_name)
+    mentions = _mentions(data, rule_path)
+    if artifact is None:
+        artifact, _note = rule_for_record(record, meta, script_name, meta.get("examples"))
+    entry = rule_hook_entry(hook_program(), rule_path, hook_mode(meta), record.id)
+    event, matcher = hook_event(meta), "|".join(meta.get("tools") or [])
+    foreign = [m for m in mentions
+               if not (m[0] == event and m[1].get("matcher") == matcher and m[2] == entry)]
+    if foreign:
+        return "broken", (f"settings.json refers to {rule_path} in a form self-learn did "
+                          f"not write ({_describe(foreign[0], event, matcher, entry)})")
+    if fsops.is_link(rule_path):
+        return "broken", f"{rule_path} is a link, not self-learn's rule file"
+    if not rule_path.exists():
+        if mentions:
+            return "broken", f"settings.json runs {rule_path}, which is missing"
+        return "absent", "not activated on this machine"
+    try:
+        placed = rule_path.read_bytes()
+        loaded = hook_rules.load_rule(placed)
+    except (OSError, hook_rules.RuleError) as exc:
+        return "broken", (f"rule file {rule_path} does not load ({exc}) — a hand edit; "
+                          f"remove it, then `self-learn hook activate {record.id}`")
+    if hook_rules.dumps_rule(loaded.data) != placed:
+        return "broken", (f"rule file {rule_path} is not laid out as self-learn writes it "
+                          f"(a hand edit) — remove it, then `self-learn hook activate {record.id}`")
+    keep = lambda art: {k: v for k, v in art.items() if k not in ("examples", "digest")}  # noqa: E731
+    if keep(loaded.data) != keep(artifact):
+        return "broken", (f"rule file {rule_path} is not this guard's current rule — run "
+                          f"`self-learn hook activate {record.id}`, which replaces it")
+    mismatches = hook_rules.check_examples(loaded)
+    if mismatches:
+        return "broken", f"rule file {rule_path} failed its replay — " + "; ".join(mismatches)
+    if not mentions:
+        return "placed", f"{rule_path} placed but not registered"
+    if not Path(entry["command"]).is_file():
+        return "broken", f"settings.json runs {entry['command']}, which is missing — reinstall self-learn (`uv sync`)"
+    return "registered", f"{rule_path} registered under {event} (matcher {matcher!r})"
+
+
+def refresh_rule_file(home: Path, record: Record, claude_dir: Path) -> str | None:
+    """One guard's rule file on Windows, checked by every recompile there
+    (:func:`verbs._refresh_rule_files`; S-133, M3, made stateless in fix
+    round 3): an activated guard runs its RULE FILE, not the host script,
+    so the rule file is what must follow. When this record's rule
+    file is self-learn's older rule (``ours``) it is rewritten from the
+    record's current approved block; then the rule and its registration
+    are verified as the doctor verifies them (:func:`record_registration`:
+    placed, or registered exactly, and replaying clean). A guard not
+    activated here stays unactivated. Returns why the rule is not right,
+    naming the reactivation owed (the caller reports it; nothing is kept:
+    the next recompile checks again), else ``None``. A rule file missing while settings.json still runs it,
+    and a settings.json that cannot be read, are failures. Never raises on
+    a read or write. Callers hold the ledger lock."""
+    from . import hook_rules
+    from . import verbs
+
+    rid = record.id
+    meta = (record.routing or {}).get("hook") or {}
+    try:
+        location = verbs._hook_script_location(home, record, [])  # noqa: SLF001
+    except verbs.VerbError as exc:
+        return f"{rid}: its rule file could not be located ({exc})"
+    if location is None:
+        return None
+    name = location[1].name
+    rule_path = claude_dir / "hooks" / rule_file_name(name)
+    _raw, data, problem, _bom, _crlf = _read_settings_style(claude_dir / "settings.json")
+    runs = bool(_mentions(data, rule_path)) if problem is None else False
+    owed = f"run `self-learn hook activate {rid}`"
+    try:
+        artifact, _note = rule_for_record(record, meta, name, meta.get("examples"))
+    except RuleUnavailable as exc:
+        if runs or rule_path.exists() or fsops.is_link(rule_path):
+            return (f"{rid}: its rule file was not refreshed — {exc.reason}; the old rule "
+                    f"still runs: `self-learn hook deactivate {rid}`")
+        return None
+    try:
+        want = hook_rules.dumps_rule(artifact)
+        state, _prior = _classify_rule(rule_path, want, rid)
+        if state == "absent":
+            if problem is not None:
+                return f"{rid}: {problem} — cannot tell whether its rule file is owed"
+            if runs:
+                return f"{rid}: settings.json runs {rule_path}, which is missing — {owed}"
+            return None
+        if state == "conflict":
+            return (f"{rid}: its rule file {rule_path} is not self-learn's — not refreshed; "
+                    f"remove it, then `self-learn hook activate {rid}`")
+        if state == "ours":
+            _write_rule_runtime(rule_path, rule_bytes=want)
+        if problem is not None:
+            return f"{rid}: {problem} — its registration could not be verified"
+        own, detail = record_registration(record, meta, name, claude_dir, data, artifact=artifact)
+    except (OSError, hook_rules.RuleError) as exc:
+        return f"{rid}: its rule file {rule_path} could not be refreshed ({exc}) — {owed}"
+    if own in ("registered", "placed"):
+        return None
+    return f"{rid}: {detail} — {owed}"
+
+
+def _activate_rule(
+    home: Path,
+    record: Record,
+    path: Path,
+    meta: dict,
+    tools: list[str],
+    script_abs: Path,
+    claude_dir: Path,
+    register: bool,
+) -> ActivationResult:
+    """:func:`activate` on native Windows: the rule file instead of the
+    symlink, the exec-form entry instead of the shell command."""
+    from . import hook_rules, selfcheck, verbs
+    from .hook_compiler import hook_mode
+
+    record_id = record.id
+    name = script_abs.name
+    rule_path = claude_dir / "hooks" / rule_file_name(name)
+    settings_path = claude_dir / "settings.json"
+    steps: list[StepReceipt] = []
+
+    # ------------------------------------------------- Phase 1: prepare
+    try:
+        current_script = script_abs.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HookActivationError(f"cannot read {script_abs}: {exc}") from exc
+    if not _script_bytes_match(script_abs, meta.get("script")):
+        raise HookActivationError(
+            f"hook script {script_abs} no longer matches its approved "
+            "bytes (drifted since routing) — never hand-edit a "
+            "generated guard; run `self-learn recompile` before "
+            "activating (13 §7.4 byte check)"
+        )
+    bucket_dir = path.parent.parent
+    artifact, emitter_note = rule_for_record(record, meta, name, _examples_for(record, bucket_dir))
+    want = hook_rules.dumps_rule(artifact)
+    program = hook_program()
+    if not program.is_file():
+        raise HookActivationError(
+            f"cannot find {HOOK_PROGRAM} at {program}, where this self-learn's "
+            "console scripts are installed — reinstall self-learn (`uv sync`); "
+            "nothing was written"
+        )
+    state, prior = _classify_rule(rule_path, want, record_id)
+    if state == "conflict":
+        raise HookActivationError(
+            f"{rule_path} already exists and is not a rule self-learn wrote for "
+            f"{record_id} — refusing to overwrite (a hand-edit or another record owns it)"
+        )
+    mode = hook_mode(meta)
+    event = hook_event(meta)
+    matcher = "|".join(tools)
+    entry = rule_hook_entry(program, rule_path, mode, record_id)
+    item = {"matcher": matcher, "hooks": [entry]}
+    entry_json = json.dumps(item, sort_keys=True)
+    script_sha256 = hashlib.sha256(current_script.encode("utf-8")).hexdigest()
+
+    start_bytes: bytes | None = None
+    changed = False
+    new_settings_bytes: bytes | None = None
+    backup_path: Path | None = None
+    if register:
+        start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
+        if problem is not None:
+            raise HookActivationError(f"{problem} — settings.json left untouched")
+        mentions = _mentions(data, rule_path)
+        foreign = [
+            m for m in mentions
+            if not (m[0] == event and m[1].get("matcher") == matcher
+                    and _kind(m[2], entry) == "exact")
+        ]
+        if foreign:
+            desc = _describe(foreign[0], event, matcher, entry)
+            raise HookActivationError(
+                f"{rule_path} is already registered in settings.json in a form "
+                f"self-learn did not write ({desc}) — refusing to change a "
+                "registration this call does not own (fix settings.json by hand: "
+                "remove that entry, then activate again)"
+            )
+        if mentions:
+            entry_json = json.dumps(mentions[0][1], sort_keys=True)
+        else:
+            hooks_cfg = dict(data.get("hooks") or {})
+            hooks_cfg[event] = list(hooks_cfg.get(event) or []) + [item]
+            merged = dict(data)
+            merged["hooks"] = hooks_cfg
+            changed = True
+            new_settings_bytes = _render_settings(merged, bom, crlf)
+            if start_bytes is not None:
+                backup_path = claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
+
+    # -------------------------------------------------- Phase 2: writes
+    progress = _Progress(
+        link=claude_dir / "hooks" / name, settings_path=settings_path,
+        start_bytes=start_bytes, rule_path=rule_path,
+    )
+    try:
+        # (1) backup file
+        if changed and backup_path is not None:
+            progress.backup_path = backup_path
+            progress.backup_written = True
+            assert start_bytes is not None
+            _write_claude_runtime(backup_path=backup_path, backup_bytes=start_bytes)
+
+        # (2) rule placement
+        tail = f"; {emitter_note}" if emitter_note else ""
+        if state in ("absent", "ours"):
+            progress.rule_prior = prior
+            progress.rule_written = True
+            _write_rule_runtime(rule_path, rule_bytes=want)
+            if not _restore_landed(rule_path, want):
+                raise HookActivationError(
+                    f"placed rule file {rule_path} did not read back as the rule "
+                    "immediately after placement"
+                )
+            what = "replaced this record's older rule file" if state == "ours" else "wrote the rule file"
+            steps.append(StepReceipt("placed", f"{what} {rule_path} ({artifact['digest']}){tail}"))
+        else:
+            steps.append(
+                StepReceipt("placed", f"{rule_path} already holds this rule "
+                            f"({artifact['digest']}, idempotent){tail}")
+            )
+
+        if not register:
+            snippet = f"{json.dumps(event)}: [{json.dumps(item)}]"
+            manual_steps = verbs._hook_manual_steps(snippet, name, placed=True)  # noqa: SLF001
+            delegated_note = (
+                "activation is delegated but switched off "
+                "(overseer.hook_activation is false) — placed only; "
+                "registration is the one manual step left, and anyone may "
+                f"take it, an agent included: run `self-learn hook activate {record_id}` "
+                "(from an agent's shell add --note \"<why>\"), which registers and "
+                "verifies it. For reference, it does: "
+                + " ".join(manual_steps[1:])
+            )
+            steps.append(StepReceipt("delegated", delegated_note))
+            return ActivationResult(
+                steps=tuple(steps), progress=progress, backup_note=delegated_note,
+            )
+
+        # [CHECK] replay through the evaluator against the PLACED rule file,
+        # BEFORE registering (the Linux replay runs the placed symlink).
+        try:
+            placed = hook_rules.load_rule(rule_path.read_bytes())
+        except (OSError, hook_rules.RuleError) as exc:
+            raise HookActivationError(
+                f"the placed rule file {rule_path} does not load: {exc} — aborting "
+                "before registering"
+            ) from exc
+        mismatches = hook_rules.check_examples(placed)
+        if mismatches:
+            raise HookActivationError(
+                "guard replay failed against the placed rule file — aborting "
+                "before registering (13 §7.4):\n  " + "\n  ".join(mismatches)
+            )
+        n_examples = len(placed.examples)
+
+        # (3) settings replace
+        if changed:
+            assert new_settings_bytes is not None
+            progress.settings_written = True
+            _write_claude_runtime(settings_path=settings_path, settings_bytes=new_settings_bytes)
+            backup_note = str(backup_path) if backup_path is not None else (
+                "settings.json created — no prior file to back up"
+            )
+            steps.append(
+                StepReceipt(
+                    "registered",
+                    f"inserted the {event} entry for {rule_path.name}: {entry_json} "
+                    f"(script {script_abs}, sha256 {script_sha256})",
+                )
+            )
+        else:
+            backup_note = "no settings.json change (already registered)"
+            steps.append(
+                StepReceipt(
+                    "registered",
+                    f"{rule_path} already registered (idempotent): {entry_json} "
+                    f"(script {script_abs}, sha256 {script_sha256})",
+                )
+            )
+
+        # (4) doctor verdict: this record's own registration, exactly, and
+        # the hooks row as a whole (M4).
+        _raw, after, problem, _bom, _crlf = _read_settings_style(settings_path)
+        if problem is not None:
+            raise HookActivationError(f"registration did not verify as live: {problem}")
+        own, own_detail = record_registration(record, meta, name, claude_dir, after, artifact=artifact)
+        if own != "registered":
+            raise HookActivationError(f"registration did not verify as live: {own_detail}")
+        verdict, message = selfcheck._check_hooks(home, claude_dir)  # noqa: SLF001
+        if verdict is not selfcheck.Verdict.PASS:
+            raise HookActivationError(f"registration did not verify as live: {message}")
+
+        reload_caveat = "Claude Code's own reload of settings.json was NOT observed (FW-154)"
+        if n_examples:
+            step_label = "activation-checked"
+            replay_status: Literal["ran", "skipped-no-examples"] = "ran"
+            replay_note = (
+                f"{n_examples} example(s) replayed clean through the rule evaluator "
+                "against the placed rule file"
+            )
+        else:
+            step_label = "doctor-checked"
+            replay_status = "skipped-no-examples"
+            replay_note = (
+                "no examples recorded on this record — replay skipped; "
+                "doctor verdict governs"
+            )
+        steps.append(
+            StepReceipt(
+                step_label,
+                f"{replay_note}; the doctor confirms the approved bytes at the "
+                "host path, the rule file, the exact entry and the program it "
+                "runs; " + reload_caveat,
+            )
+        )
+        return ActivationResult(
+            steps=tuple(steps),
+            backup_path=backup_path,
+            backup_note=backup_note,
+            hook_registered_entry=entry_json,
+            hook_script_path=str(script_abs),
+            hook_script_sha256=script_sha256,
+            replay=replay_status,
+            reload_caveat=reload_caveat,
+            progress=progress,
+        )
+    except BaseException as exc:
+        residual = _undo(progress)
+        for line in residual:
+            exc.add_note(line)
+        raise
+
+
+def _deactivate_rule(
+    record: Record, meta: dict, tools: list[str], script_abs: Path, claude_dir: Path
+) -> ActivationResult:
+    """:func:`deactivate` on native Windows: remove only this rule's own
+    exec-form entries, THEN the rule file (the Linux order). Refused, with
+    nothing changed, when settings.json is unparseable or misshapen (a deny
+    entry left naming a removed rule file would block every call it
+    matches), when any handler refers to the rule file in a form self-learn
+    did not write (M7: removing the rule would leave that handler failing,
+    and removing the handler is not provably self-learn's to do), and when
+    the rule file is not self-learn's (m5)."""
+    from .hook_compiler import hook_mode
+
+    record_id = record.id
+    name = script_abs.name
+    rule_path = claude_dir / "hooks" / rule_file_name(name)
+    settings_path = claude_dir / "settings.json"
+    steps: list[StepReceipt] = []
+    mode = hook_mode(meta)
+    event = hook_event(meta)
+    matcher = "|".join(tools)
+    entry = rule_hook_entry(hook_program(), rule_path, mode, record_id)
+
+    # ------------------------------------------------- Phase 1: prepare
+    state, prior = _classify_rule(rule_path, None, record_id)
+    start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
+    if problem is not None:
+        raise HookActivationError(
+            f"{problem} — cannot tell whether settings.json still runs {rule_path}; "
+            "nothing was changed (fix settings.json, then deactivate again)"
+        )
+    mentions = _mentions(data, rule_path)
+    foreign = [
+        m for m in mentions
+        if not (m[0] == event and m[1].get("matcher") == matcher and _kind(m[2], entry) == "exact")
+    ]
+    if foreign:
+        desc = _describe(foreign[0], event, matcher, entry)
+        raise HookActivationError(
+            f"{rule_path} is referred to in settings.json in a form self-learn did "
+            f"not write ({desc}) — refusing to remove a registration this call "
+            "cannot prove is its own, or the rule it still runs; nothing was "
+            "changed (fix settings.json by hand)"
+        )
+    if state == "conflict":
+        raise HookActivationError(
+            f"{rule_path} is not a rule self-learn wrote for {record_id} (a hand edit "
+            "or another record's file) — nothing was changed; remove or restore it by "
+            "hand, then deactivate again"
+        )
+    settings_changed = False
+    new_settings_bytes: bytes | None = None
+    if mentions:
+        merged, settings_changed = _remove_handlers(data, event, [m[2] for m in mentions])
+        if settings_changed:
+            new_settings_bytes = _render_settings(merged, bom, crlf)
+
+    # -------------------------------------------------- Phase 2: writes
+    progress = _Progress(
+        link=claude_dir / "hooks" / name, settings_path=settings_path,
+        start_bytes=start_bytes, rule_path=rule_path,
+    )
+    try:
+        if settings_changed:
+            assert new_settings_bytes is not None
+            progress.settings_written = True
+            _write_claude_runtime(settings_path=settings_path, settings_bytes=new_settings_bytes)
+            steps.append(
+                StepReceipt(
+                    "unregistered",
+                    f"removed the {event} entry for {rule_path.name} (surgical — "
+                    "every other registration untouched)",
+                )
+            )
+            backup_note = f"removed the {matcher!r} registration for {rule_path}; rule file {rule_path}"
+        else:
+            steps.append(StepReceipt("unregistered", f"{rule_path} already absent (idempotent)"))
+            backup_note = "no settings.json change (already absent)"
+
+        if state == "ours":
+            progress.rule_prior = prior
+            progress.rule_removed = True
+            _write_rule_runtime(rule_path, unlink=True)
+            steps.append(StepReceipt("unplaced", f"removed {rule_path}"))
+        else:
+            steps.append(StepReceipt("unplaced", f"{rule_path} already absent (idempotent)"))
         return ActivationResult(
             steps=tuple(steps), backup_path=None, backup_note=backup_note, progress=progress
         )

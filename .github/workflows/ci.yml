@@ -691,6 +691,81 @@ jobs:
             throw "Expected 323 executed hook-rule tests and 208 Linux-only skips. Executed $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count)."
           }
 
+      - name: Windows hook activation
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "hook-activation.xml"
+          uv run --no-sync python -m pytest tests/test_windows_hook_activation.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $native = @(
+            'test_evaluate_program_deny_warn_allow'
+            'test_evaluate_program_fails_closed_on_an_unusable_rule'
+            'test_evaluate_the_registration_not_the_file_chooses_the_policy'
+            'test_one_rule_size_limit_for_building_loading_and_evaluating'
+            'test_evaluate_a_slow_rule_load_is_bounded'
+            'test_evaluate_exit_status_survives_a_broken_output_pipe[deny-stderr]'
+            'test_evaluate_exit_status_survives_a_broken_output_pipe[warn-stdout]'
+            'test_evaluate_exit_status_survives_a_broken_output_pipe[deny-stdout]'
+            'test_evaluate_exit_status_survives_a_broken_output_pipe[warn-stderr]'
+            'test_evaluate_a_caller_that_holds_stdin_open_is_bounded'
+            'test_evaluate_program_is_fast_and_loads_no_ledger_or_sdk'
+            'test_windows_activate_writes_the_rule_and_an_exec_form_entry'
+            'test_windows_reactivate_changes_nothing'
+            'test_windows_deactivate_removes_exactly_our_entry_and_rule'
+            'test_windows_foreign_entries_are_left_alone'
+            'test_windows_a_hand_edited_entry_is_refused[timeout]'
+            'test_windows_a_hand_edited_entry_is_refused[matcher]'
+            'test_windows_a_hand_edited_entry_is_refused[event]'
+            'test_windows_a_hand_edited_rule_file_is_refused'
+            'test_windows_a_refused_pattern_is_reported_and_nothing_written'
+            'test_windows_settings_keep_their_line_endings_and_bom[crlf]'
+            'test_windows_settings_keep_their_line_endings_and_bom[bom]'
+            'test_windows_settings_keep_their_line_endings_and_bom[crlf-bom]'
+            'test_windows_a_failed_write_rolls_back_everything[settings.json]'
+            'test_windows_a_failed_write_rolls_back_everything[rule]'
+            'test_windows_a_missing_hook_program_refuses_and_writes_nothing'
+            'test_windows_a_guard_from_the_previous_emitter_activates'
+            'test_windows_doctor_judges_each_guards_own_registration[placed-only]'
+            'test_windows_doctor_judges_each_guards_own_registration[event]'
+            'test_windows_doctor_judges_each_guards_own_registration[args]'
+            'test_windows_doctor_judges_each_guards_own_registration[unsupported]'
+            'test_windows_doctor_judges_each_guards_own_registration[retired]'
+            'test_windows_a_reference_self_learn_did_not_write_blocks_both_verbs[rule=]'
+            'test_windows_a_reference_self_learn_did_not_write_blocks_both_verbs[moved]'
+            'test_windows_a_reference_self_learn_did_not_write_blocks_both_verbs[shell]'
+            'test_windows_activation_undo_never_leaves_an_entry_without_its_rule[works]'
+            'test_windows_activation_undo_never_leaves_an_entry_without_its_rule[fails]'
+            'test_windows_deactivation_undo_puts_the_rule_back_first[works]'
+            'test_windows_deactivation_undo_puts_the_rule_back_first[fails]'
+            'test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation[handlers-int]'
+            'test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation[item-int]'
+            'test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation[hooks-list]'
+            'test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation[hooks-null]'
+            'test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation[handlers-null]'
+            'test_windows_misshapen_settings_fail_the_doctor_and_refuse_activation[unreadable]'
+            'test_windows_a_crlf_checkout_is_the_approved_script_and_other_edits_are_not'
+            'test_windows_a_reformatted_rule_is_a_hand_edit_for_both_verbs'
+            'test_windows_validation_and_replay_spawn_no_program'
+            'test_windows_a_regenerated_warning_refreshes_its_rule_file'
+            'test_windows_a_stale_rule_is_rewritten_by_the_next_recompile'
+            'test_windows_a_crlf_checkout_regenerates_and_its_rule_follows'
+            'test_windows_a_missing_rule_under_a_live_registration_is_a_failure'
+            'test_windows_an_extended_length_spelling_is_the_same_rule[long]'
+            'test_windows_an_extended_length_spelling_is_the_same_rule[long-shell]'
+            'test_windows_a_sibling_file_is_not_a_reference_and_a_garbled_command_is'
+            'test_windows_route_instructions_name_the_rule_and_the_program'
+            'test_windows_activation_requires_its_own_exact_registration'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $missing = @($native | Where-Object { $ran -cnotcontains $_ })
+          $allowed = @('Linux differential: runs the generated Bash script', 'a symlink needs a privilege on Windows')
+          $unexpected = @($skips | Where-Object { $allowed -cnotcontains $_.skipped.message })
+          if ($missing.Count -or $ran.Count -ne 57 -or $skips.Count -ne 12 -or $unexpected.Count) {
+            throw "Unexpected hook activation selection: ran $($ran -join ', '); missing $($missing -join ', '); skipped $($skips.Count), unexpected $($unexpected.Count)"
+          }
+
       - name: Windows cancel and probe contracts
         working-directory: plugins/self-learn/cli
         run: |
@@ -766,6 +841,56 @@ jobs:
               @($skips | Where-Object { $_.skipped.message -cne 'Linux skill script surface' }).Count) {
             throw "Windows skill script test selection changed: $ran"
           }
+
+      - name: Windows desktop notification contracts, without and with the desktop extra
+        working-directory: plugins/self-learn/cli
+        run: |
+          $native = @(
+            'test_windows_extra_matches_the_step'
+            'test_windows_sender_passes_the_helper_its_arguments_as_a_list'
+            'test_windows_sender_never_raises_into_its_caller[launcher]'
+            'test_windows_sender_never_raises_into_its_caller[spawn-oserror]'
+            'test_windows_sender_never_raises_into_its_caller[spawn-other]'
+            'test_windows_sender_never_raises_into_its_caller[watch]'
+            'test_windows_helper_failing_before_its_code_is_logged_by_the_sender'
+            'test_windows_sender_returns_before_the_helper_ends'
+            'test_windows_launcher_is_a_gui_program'
+            'test_windows_helper_exits_quietly_within_the_bound[pythonw.exe]'
+            'test_windows_helper_exits_quietly_within_the_bound[python.exe]'
+            'test_windows_hostile_text_crosses_the_command_line_verbatim'
+            'test_windows_real_helper_takes_hostile_text_as_data'
+            'test_windows_refused_open_exits_2_and_logs'
+          )
+          $failures = @()
+          foreach ($mode in 'absent', 'present') {
+            $env:SELF_LEARN_NOTIFY_TEST_EXTRA = $mode
+            if ($mode -eq 'present') {
+              $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:RUNNER_TEMP "notify-desktop-env"
+              uv sync --locked --extra desktop
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+            $report = Join-Path $env:RUNNER_TEMP "notify-contracts-$mode.xml"
+            # Both environments always run, so a failure without the extra cannot hide one with it.
+            uv run --no-sync python -m pytest tests/test_windows_notify.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+            if ($LASTEXITCODE) { $failures += "pytest failed ($mode)" }
+            $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+            $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+            $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+            $linux = @($skips | Where-Object { $_.name -ceq 'test_linux_send_keeps_the_companion_script' -and $_.skipped.message -ceq 'Linux notification contract' })
+            $extraOnly = '^test_windows_(toast_document_loads_in_winrt\[.+\]|shown_toast_stays_in_action_center)$'
+            $winrt = @($ran | Where-Object { $_ -cmatch $extraOnly })
+            $noextra = @($skips | Where-Object { $_.name -cmatch $extraOnly -and $_.skipped.message -ceq 'desktop extra not installed' })
+            $missing = @($native | Where-Object { $ran -cnotcontains $_ })
+            $expectRan = if ($mode -eq 'present') { 94 } else { 86 }
+            $expectSkips = if ($mode -eq 'present') { 1 } else { 9 }
+            $expectWinrt = if ($mode -eq 'present') { 8 } else { 0 }
+            $expectNoextra = if ($mode -eq 'present') { 0 } else { 8 }
+            if ($missing.Count -or $ran.Count -ne $expectRan -or $skips.Count -ne $expectSkips -or
+                $linux.Count -ne 1 -or $winrt.Count -ne $expectWinrt -or $noextra.Count -ne $expectNoextra) {
+              $failures += "Unexpected notification test selection ($mode): ran $($ran.Count), skipped $($skips.Count), missing $($missing -join ', ')"
+            }
+          }
+          if ($failures.Count) { throw ($failures -join '; ') }
 
       - name: Windows SDK child lifecycle contracts
         working-directory: plugins/self-learn/cli
