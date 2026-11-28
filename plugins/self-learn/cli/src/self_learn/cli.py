@@ -3567,7 +3567,7 @@ def _run_verb(args: argparse.Namespace) -> int:
         print(f"self-learn {args.command}: {exc}", file=sys.stderr)
         return exc.exit_code
     except LedgerOpsError as exc:  # unknown/malformed id, proposal trouble
-        if False and os.name == "nt":  # the command's own result: a platform refusal flushes nothing
+        if os.name == "nt":  # the command's own result: a platform refusal flushes nothing
             from . import _windows_integration as _win
 
             _win.mark_refused(exc)
