@@ -1272,6 +1272,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     serve_p.add_argument("--restart", action="store_true",
                          help="ask the running host to restart between jobs; print a JSON receipt")
+    if os.name == "nt":
+        # Windows has no service manager signal to send: the running host
+        # takes this request between jobs (_serve_windows.request_stop).
+        serve_p.add_argument("--stop", action="store_true",
+                             help="ask the running host to stop between jobs; print a JSON receipt")
     serve_p.add_argument(
         "--max-ticks",
         type=int,
@@ -2395,9 +2400,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     lock in the first place). Never home-gated: the daemon is meant to
     be always-on, even against a pristine/uninitialized home."""
     home = resolve_home()
+    if os.name == "nt" and args.restart and args.stop:
+        print("self-learn serve: --restart and --stop cannot be used together", file=sys.stderr)
+        return EXIT_USAGE
     if args.restart:
         print(json.dumps(serve.request_restart(worker.cache_dir(home))))
         return 0
+    if os.name == "nt" and args.stop:
+        from . import _serve_windows
+
+        receipt = _serve_windows.request_stop(home, worker.cache_dir(home))
+        print(json.dumps(receipt))
+        return 0 if receipt["requested"] else 1
     return serve.run_forever(home, max_ticks=args.max_ticks)
 
 

@@ -55,8 +55,8 @@ from xml.sax.saxutils import escape
 
 from . import fsops, locks, names, procs
 from .supervisor import (
+    RESTART_REQUESTED_EXIT,
     STOP_EVENT_ENV,
-    STOP_WAIT_SECS,
     ServiceStatus,
     State,
     SupervisorRefused,
@@ -84,6 +84,28 @@ RUNNING_STATES = frozenset({2, 4})
 QUERY_SECS = 5.0
 #: Time ``stop`` keeps for ``/End`` and the check after it.
 END_RESERVE_SECS = 5.0
+#: How long the launcher lets the host finish its job after a stop request
+#: before it ends the host's job: the Linux host unit sets no
+#: ``TimeoutStopSec``, so systemd's default of 90 s applies there
+#: (``tests/test_windows_serve.py`` reads the unit file and fails if it
+#: starts setting one). The launcher's ``--stop-grace`` default.
+HOST_STOP_GRACE_SECS = 90.0
+#: How long :func:`stop` waits for the launcher to finish on its own, when
+#: the caller's deadline allows, before it ends the task.
+HOST_STOP_WAIT_SECS = HOST_STOP_GRACE_SECS + 10.0
+#: A deadline long enough for :func:`stop` never to cut the host's grace.
+HOST_STOP_TIMEOUT_SECS = HOST_STOP_WAIT_SECS + END_RESERVE_SECS + 10.0
+#: ``<pid>:<creation time>`` of the launcher that started this host, so the
+#: host can check that its launcher is its own parent.
+LAUNCHER_ENV = "SELF_LEARN_SUPERVISOR_LAUNCHER"
+#: The file a host writes a restart request's id to before it exits
+#: ``RESTART_REQUESTED_EXIT``; only the launcher that saw that exit reads it.
+HANDOFF_ENV = "SELF_LEARN_SUPERVISOR_HANDOFF"
+#: ``serve``'s restart id variable (``serve._RESTART_ID_ENV``): the launcher
+#: puts a handed-off id in the next start's environment, once.
+RESTART_ID_ENV = "SELF_LEARN_SERVE_RESTART_ID"
+_HANDOFF_MAX_BYTES = 256
+_RESTART_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _POLL_SECS = 0.2
 _LEAF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NOT_FOUND = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
@@ -449,7 +471,7 @@ def _stop(name: str, deadline: float) -> None:
         raise _missing("/End", name)
     if found[0] not in RUNNING_STATES:
         return
-    graceful = min(time.monotonic() + STOP_WAIT_SECS, deadline - END_RESERVE_SECS)
+    graceful = min(time.monotonic() + HOST_STOP_WAIT_SECS, deadline - END_RESERVE_SECS)
     if request_stop(leaf(name)) and _wait_stopped(name, graceful):
         return
     _end(name, _remaining(deadline))
@@ -611,19 +633,67 @@ class LauncherRuntime:
     """One launcher's events (both manual reset): *stop* stays set once a
     stop was requested; *ready* is set while a host it started is alive.
     Each host runs in its own kill-on-close job, its output drained into
-    *sink* by a thread, so a host never blocks on a full log."""
+    *sink* by a thread, so a host never blocks on a full log.
 
-    def __init__(self, leaf_name: str, *, grace: float) -> None:
+    Each start's environment (:meth:`child_environment`) names the stop
+    event, this launcher's process id and creation time (the host accepts
+    a restart or a stop from its launcher only when that process is its
+    parent) and the *handoff* file. After a host exits
+    ``RESTART_REQUESTED_EXIT``, the request id it wrote there goes into the
+    next start's environment, once; after any other exit it is removed."""
+
+    def __init__(self, leaf_name: str, *, grace: float, log: Callable[[str], None] | None = None,
+                 handoff: Path | None = None) -> None:
         import win32event
 
         self.event_name = stop_event_name(leaf_name)
         self._grace = grace
+        self._log = log or (lambda message: None)
+        self._handoff = handoff
+        self._pending: str | None = None
+        me = procs.process_identity(os.getpid())
+        self._identity = (f"{os.getpid()}:{me.created}"
+                          if me is not None and isinstance(me.created, int) else None)
         with _os_errors(leaf_name):
             self._event: Any = win32event.CreateEvent(None, True, False, self.event_name)
             self._ready: Any = win32event.CreateEvent(None, True, False, ready_event_name(leaf_name))
 
     def child_environment(self, base: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
-        return {**base, **extra, STOP_EVENT_ENV: self.event_name}
+        """The next start's environment; takes the pending restart id."""
+        env = {key: value for key, value in {**base, **extra}.items()
+               if key not in (RESTART_ID_ENV, LAUNCHER_ENV, HANDOFF_ENV)}
+        env[STOP_EVENT_ENV] = self.event_name
+        if self._identity is not None:
+            env[LAUNCHER_ENV] = self._identity
+        if self._handoff is not None:
+            env[HANDOFF_ENV] = str(self._handoff)
+        pending, self._pending = self._pending, None
+        if pending is not None:
+            env[RESTART_ID_ENV] = pending
+        return env
+
+    def _drop_handoff(self) -> None:
+        if self._handoff is not None:
+            try:
+                self._handoff.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _take_handoff(self) -> str | None:
+        if self._handoff is None:
+            return None
+        try:
+            with open(self._handoff, "rb") as fh:
+                data = fh.read(_HANDOFF_MAX_BYTES + 1)
+        except OSError:
+            return None
+        finally:
+            self._drop_handoff()
+        try:
+            text = data.decode("ascii").strip()
+        except UnicodeDecodeError:
+            return None
+        return text if len(data) <= _HANDOFF_MAX_BYTES and _RESTART_ID.fullmatch(text) else None
 
     def launch(self, argv: Sequence[str], *, env: Mapping[str, str],
                sink: Callable[[bytes], None]) -> Callable[[], int | None]:
@@ -636,6 +706,7 @@ class LauncherRuntime:
 
         from . import _procs_windows
 
+        self._drop_handoff()  # only the host started now may write it
         child = _procs_windows.start_supervised(argv, env=env)
 
         def drain() -> None:
@@ -655,9 +726,20 @@ class LauncherRuntime:
             try:
                 code = child.wait(wake=self._event)
                 if code is not None:
+                    if code == RESTART_REQUESTED_EXIT:
+                        self._pending = self._take_handoff()
+                    else:
+                        self._drop_handoff()
                     return code
-                if child.wait(self._grace) is None:
+                self._log(f"stop requested; letting the command finish for up to {self._grace:g} s")
+                code = child.wait(self._grace)
+                if code is None:
+                    self._log(f"the command did not stop within {self._grace:g} s; "
+                              "ending it (forced stop)")
                     child.terminate()
+                else:
+                    self._log(f"the command stopped on request with exit {code} (graceful stop)")
+                self._drop_handoff()
                 return None
             finally:
                 with _os_errors():

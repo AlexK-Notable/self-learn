@@ -53,6 +53,139 @@ jobs:
         working-directory: plugins/self-learn/ui
         run: uv run --no-sync python -m pytest --noconftest -p conftest tests/test_home_floor.py -p no:cacheprovider -q -rs
 
+      - name: Windows background host contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "serve-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_windows_serve.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_stop_request_needs_a_live_host_and_goes_to_the_private_control_folder'
+            'test_cli_stop_prints_a_receipt_and_never_starts_the_loop'
+            'test_cli_restart_and_stop_together_are_refused'
+            'test_a_stop_during_a_job_lets_it_finish_then_exits_0[stop-request]'
+            'test_a_stop_during_a_job_lets_it_finish_then_exits_0[sigterm]'
+            'test_an_idle_host_takes_a_stop_request_within_about_a_second'
+            'test_a_stop_request_waiting_at_start_is_honoured_only_while_young[old]'
+            'test_a_stop_request_waiting_at_start_is_honoured_only_while_young[young]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[empty-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[empty-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[utf16-bom-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[utf16-bom-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[not-utf8-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[not-utf8-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[not-json-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[not-json-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[a-list-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[a-list-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[no-fields-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[no-fields-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[oversized-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[oversized-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[deeply-nested-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[deeply-nested-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[extra-key-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[extra-key-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[version-2-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[version-2-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[version-true-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[version-true-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[version-float-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[version-float-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-huge-int-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-huge-int-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-text-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-text-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-bool-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-bool-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-negative-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-negative-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-nan-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-nan-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-future-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[time-future-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[id-path-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[id-path-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[id-number-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[id-number-while-running]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[other-ledger-at-start]'
+            'test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host[other-ledger-while-running]'
+            'test_a_control_folder_that_fails_its_check_never_crashes_the_host'
+            'test_the_same_request_written_well_does_stop_the_host'
+            'test_an_old_request_stays_old_when_it_is_read_later'
+            'test_freshness_counts_from_the_hosts_own_start[during-a-long-job]'
+            'test_freshness_counts_from_the_hosts_own_start[young-before-start]'
+            'test_freshness_counts_from_the_hosts_own_start[old-before-start]'
+            'test_a_request_is_claimed_by_rename_so_a_newer_one_is_never_lost'
+            'test_a_left_claim_is_removed_at_start'
+            'test_the_real_watcher_stops_the_host_on_the_launchers_event'
+            'test_an_event_set_before_the_host_starts_stops_it_before_the_first_tick'
+            'test_a_launcher_that_is_not_this_hosts_ancestor_is_ignored'
+            'test_the_launcher_must_be_this_hosts_ancestor[parent-10:100-created0-chain0-True]'
+            'test_the_launcher_must_be_this_hosts_ancestor[through-trampolines-10:100-created1-chain1-True]'
+            'test_the_launcher_must_be_this_hosts_ancestor[creation-time-differs-10:101-created2-chain2-False]'
+            'test_the_launcher_must_be_this_hosts_ancestor[too-far-up-10:100-created3-chain3-False]'
+            'test_the_launcher_must_be_this_hosts_ancestor[reused-pid-younger-than-child-10:100-created4-chain4-False]'
+            'test_the_launcher_must_be_this_hosts_ancestor[not-an-ancestor-10:100-created5-chain5-False]'
+            'test_the_launcher_must_be_this_hosts_ancestor[malformed-ten-created6-chain6-False]'
+            'test_the_launcher_must_be_this_hosts_ancestor[absent-None-created7-chain7-False]'
+            'test_a_restart_under_the_launcher_exits_75_and_the_launcher_hands_its_id_on'
+            'test_a_restarting_record_on_an_ordinary_start_is_reported_interrupted[nothing]'
+            'test_a_restarting_record_on_an_ordinary_start_is_reported_interrupted[from-a-host-not-under-its-launcher]'
+            'test_a_new_image_does_not_claim_a_refused_request'
+            'test_a_stop_during_a_restart_wins[sync-file]'
+            'test_a_stop_during_a_restart_wins[sync-event]'
+            'test_a_stop_during_a_restart_wins[sync-ctrl-c]'
+            'test_a_stop_during_a_restart_wins[import-file]'
+            'test_a_stop_during_a_restart_wins[import-event]'
+            'test_a_stop_during_a_restart_wins[import-ctrl-c]'
+            'test_a_stop_during_a_restart_wins[exit-file]'
+            'test_a_stop_during_a_restart_wins[exit-event]'
+            'test_a_stop_during_a_restart_wins[exit-ctrl-c]'
+            'test_a_restart_by_hand_is_refused_before_any_sync_and_the_host_keeps_running'
+            'test_new_code_by_hand_is_held_on_the_old_code'
+            'test_a_sync_that_finds_files_in_use_holds_the_host_on_its_code'
+            'test_sync_diagnostics_say_only_what_the_failure_shows[no-uv-on-path]'
+            'test_sync_diagnostics_say_only_what_the_failure_shows[uv-named-but-missing]'
+            'test_sync_diagnostics_say_only_what_the_failure_shows[access-denied]'
+            'test_the_heartbeat_stays_fresh_during_a_sync_so_stop_still_works'
+            'test_a_console_close_holds_the_process_until_the_windows_deadline'
+            'test_an_absent_embedding_key_is_said_once_per_start[env0-True]'
+            'test_an_absent_embedding_key_is_said_once_per_start[env1-False]'
+            'test_an_absent_embedding_key_is_said_once_per_start[env2-False]'
+            'test_the_launchers_stop_grace_is_the_host_units_stop_timeout'
+            'test_the_launchers_restart_variable_is_serves'
+            'test_each_start_gets_the_launchers_variables_and_no_stale_ones'
+            'test_a_bad_handoff_hands_nothing_on[path]'
+            'test_a_bad_handoff_hands_nothing_on[long]'
+            'test_a_bad_handoff_hands_nothing_on[binary]'
+            'test_a_bad_handoff_hands_nothing_on[empty]'
+            'test_a_bad_handoff_hands_nothing_on[spaces]'
+            'test_windows_kicks_refuse_while_background_is_off'
+            'test_windows_follow_on_window_spawns_nothing_while_background_is_off'
+            'test_windows_worker_kick_detaches_the_linux_command'
+            'test_a_kick_that_stays_in_an_enclosing_job_says_so[worker]'
+            'test_a_kick_that_stays_in_an_enclosing_job_says_so[miner]'
+            'test_windows_miner_watchdog_detaches_the_linux_command_with_no_live_host[False]'
+            'test_windows_miner_watchdog_detaches_the_linux_command_with_no_live_host[True]'
+            'test_windows_miner_watchdog_pokes_a_live_host_instead'
+            'test_windows_host_is_poked_then_stops_cleanly_on_the_launchers_event'
+            'test_windows_a_busy_host_is_ended_after_the_grace_and_the_log_says_so'
+            'test_windows_serve_stop_ends_the_host_with_a_clean_exit'
+            'test_windows_restart_request_relaunches_exactly_once'
+            'test_windows_crash_is_relaunched_and_a_duplicate_launcher_is_refused'
+            'test_windows_by_hand_restart_is_refused_and_the_host_keeps_running'
+            'test_windows_a_host_with_a_launchers_variables_but_not_its_child_ignores_it'
+            'test_windows_ctrl_break_stops_a_host_run_by_hand_cleanly'
+            'test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kicker'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Windows background host test selection changed: ran $($ran.Count), skipped $($skips.Count)"
+          }
+
       - name: Windows canon destinations
         working-directory: plugins/self-learn/cli
         run: |
@@ -502,6 +635,23 @@ jobs:
           $delta = Compare-Object $expected @($ran | ForEach-Object { $_.name })
           if ($delta -or $unexpected.Count -or $skips.Count -ne 20) {
             throw "Windows containment test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
+          }
+
+      - name: Windows containment refusal contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "containment-refusals.xml"
+          uv run --no-sync python -m pytest tests/test_windows_contain_refusals.py -p no:cacheprovider -q -rs --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $expected = @(
+            'test_windows_a_refused_candidate_is_uncovered_only_if_it_may_be_ours[protected-and-older]'
+            'test_windows_a_refused_candidate_is_uncovered_only_if_it_may_be_ours[ours-and-refused]'
+          )
+          if ($skips.Count -or (Compare-Object $expected $ran)) {
+            throw "Windows containment refusal test selection changed: ran $($ran -join ', '), skipped $($skips.Count)"
           }
 
       - name: Windows detached and owned child contracts

@@ -753,12 +753,51 @@ def _job_states(process):
     return in_any, in_self
 
 
+def _not_ours_on_a_query_handle(tree, pid, owner) -> bool:
+    """For a candidate that refused the rights an assignment needs: True when
+    a query handle shows it is not ours (gone, a stale row, or not younger
+    than its pinned parent, which is left out as for any other candidate).
+
+    A protected system process (csrss.exe, wininit.exe) refuses those rights
+    but not a query. Its row names one of our members whenever its long-dead
+    parent's number has passed to that member: measured on the runner, 4 of
+    1500 stand-in containments drew the number of the dead parent of
+    csrss.exe and winlogon.exe."""
+    try:
+        process = _open_process(pid, _PROCESS_QUERY)
+    except pywintypes.error:
+        return False
+    if process is None:
+        return True
+    with _Handles() as handles:
+        handles.callback(win32api.CloseHandle, process)
+        if _exited(process):
+            return True
+        try:
+            created = _created_of(process)
+            parent = tree.get(_parent_of(process))
+        except OSError:
+            return False
+        if parent is None:
+            return True
+        if created <= parent.created:
+            owner.left_out += ((pid, "not-younger-than-parent"),)
+            return True
+        return False
+
+
 def _judge(job, tree, pid, owner):
     """Open *pid*, decide on that handle whether it is ours, and adopt it.
     Every member and result is published into *owner* as soon as it exists,
     so an interrupted sweep leaves the owner complete up to that point.
     Returns True when the tree grew."""
-    process = _open_process(pid, _PROCESS_CONTAIN)
+    try:
+        process = _open_process(pid, _PROCESS_CONTAIN)
+    except pywintypes.error as exc:
+        # Uncovered only if it may be ours: see _not_ours_on_a_query_handle.
+        if exc.winerror == winerror.ERROR_ACCESS_DENIED and _not_ours_on_a_query_handle(tree, pid, owner):
+            return False
+        raise
     if process is None:  # already gone
         return False
     with _Handles() as handles:
