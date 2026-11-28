@@ -1175,7 +1175,7 @@ def classify(
         if sys.platform == "win32" and want_dest == REFUSED_HOOK_DESTINATION:
             from ._windows_integration import hooks_off
 
-            if False and hooks_off():  # never "already applied": dispatch refuses it for the platform
+            if hooks_off():  # never "already applied": dispatch refuses it for the platform
                 return False
         if want_dest == REFUSED_HOOK_DESTINATION and actor in HOOK_ROUTING_ACTORS:
             # Fold r1 (F4): the route leg landed (status/destination
