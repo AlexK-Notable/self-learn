@@ -202,7 +202,7 @@ class _FakeJob:
     def __init__(self, active):
         self.active = active
         self.closed = False
-        self.terminated = False
+        self.terminated: int | None = None  # the exit status it was ended with
 
     def Close(self):
         self.closed = True
@@ -217,13 +217,13 @@ def _fake_jobs(monkeypatch, job, members, *, predates=False, stuck=False):
     monkeypatch.setattr(aw, "_member_in", lambda j, pid, identity: pid in members)
     monkeypatch.setattr(procs, "identity_predates_boot", lambda identity: predates)
 
-    def terminate(j):
-        j.terminated = True
+    def terminate(j, code=1):
+        j.terminated = code
         if not stuck:
             j.active = 0
 
     monkeypatch.setattr(aw, "_terminate", terminate)
-    monkeypatch.setattr(aw, "_gone", lambda pid, identity: job is None or job.terminated and not stuck)
+    monkeypatch.setattr(aw, "_gone", lambda pid, identity: job is None or job.terminated is not None and not stuck)
     return opened
 
 
@@ -265,17 +265,17 @@ def test_stop_terminates_only_an_open_job_and_waits_until_it_is_empty(monkeypatc
     unit = "self-learn-run-0123456789ab"
     job = _FakeJob(active=2)
     _fake_jobs(monkeypatch, job, {10})
-    assert aw.stop(_record(unit), unit) is True and job.terminated and job.closed
+    assert aw.stop(_record(unit), unit) is True and job.terminated == aw.STOPPED_EXIT == 0 and job.closed
 
     closed = _FakeJob(active=0)
     _fake_jobs(monkeypatch, closed, {10})
-    assert aw.stop(_record(unit), unit) is False and not closed.terminated
+    assert aw.stop(_record(unit), unit) is False and closed.terminated is None
 
     foreign = _FakeJob(active=2)
     _fake_jobs(monkeypatch, foreign, set())
     with pytest.raises(aw.SessionError) as refused:
         aw.stop(_record(unit), unit)
-    assert "not the session" in str(refused.value) and not foreign.terminated
+    assert "not the session" in str(refused.value) and foreign.terminated is None
 
     stuck = _FakeJob(active=2)
     _fake_jobs(monkeypatch, stuck, {10}, stuck=True)
@@ -720,6 +720,17 @@ def _run_claim_stop(ledger, tmp_path, monkeypatch, pins, *, wt: bool):
     assert record["unit"] == attention.run_unit(item_id) and record["job"].startswith(f"Local\\{record['unit']}-")
     assert os.path.samefile(record["session"]["image"], exe) and holder.alive() and session.alive()
     print("session chain:", " <- ".join(_chain(session.pid)))
+    # The terminal's own program: the holder, or the venv's python.exe
+    # launcher that started it there. It must end with the stop, so the
+    # console window closes, or the tab does.
+    from self_learn.primitives import _procs_windows
+
+    tab = holder
+    parent = dict(_procs_windows._process_parents()).get(holder.pid)
+    found = procs.process_identity(parent) if parent else None
+    if found is not None and os.path.samefile(found.image, sys.executable) and \
+            not os.path.samefile(record["holder"]["image"], sys.executable):
+        tab = pins.pin(parent)
 
     # Claude Code got exactly the brief's message, with every awkward character.
     seen = _session_pids(out)
@@ -747,6 +758,7 @@ def _run_claim_stop(ledger, tmp_path, monkeypatch, pins, *, wt: bool):
     assert said == answers.STOPPED_MESSAGE
     for pinned in (holder, session, *tool_pins):
         assert not pinned.alive(), f"{pinned.pid} outlived the session's stop"
+    _wait_for(lambda: not tab.alive(), 15, "the terminal's own program to end")
     assert aw._open_job(record["job"], aw.JOB_OBJECT_QUERY) is None  # the job is gone with its holder
     listed = next(i for i in attention.read(home)["items"] if i["id"] == item_id)
     assert listed["state"] == "approved" and listed["run"] is None

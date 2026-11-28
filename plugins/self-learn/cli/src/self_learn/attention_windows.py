@@ -69,6 +69,8 @@ READY_SECS = 15.0
 POLL_SECS = 0.05
 #: The bound of `attention stop` on the job (the Linux STOP_TIMEOUT_SECS).
 STOP_SECS = 10.0
+#: The exit status `attention stop` gives every process in the job.
+STOPPED_EXIT = 0
 #: The list view's bound on one Task Scheduler status read. Linux gives
 #: `systemctl is-active` one second; a Task Scheduler query is a COM call
 #: that can take longer on a cold machine, and a late answer is `unknown`.
@@ -344,11 +346,11 @@ def _inspect(record: dict, unit: str, access: int) -> tuple[str, Any]:
     return "foreign", None
 
 
-def _terminate(job: Any) -> None:
+def _terminate(job: Any, code: int = 1) -> None:
     import win32job
 
     with _os_errors():
-        win32job.TerminateJobObject(job, 1)
+        win32job.TerminateJobObject(job, code)
 
 
 def _self_in(job: Any) -> bool:
@@ -393,7 +395,11 @@ def stop(record: dict, unit: str) -> bool:
         )
     members = _members(record)
     try:
-        _terminate(job)
+        # Exit status 0: the tab's program then ends "gracefully", which is
+        # when Windows Terminal closes a tab by default (it keeps a tab whose
+        # program failed open, showing the code), so the person's terminal
+        # closes as a stopped unit's does on Linux.
+        _terminate(job, STOPPED_EXIT)
         deadline = time.monotonic() + STOP_SECS
         while True:
             left = _active(job)
