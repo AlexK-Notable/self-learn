@@ -1,0 +1,47 @@
+name: w9-diag (temporary)
+
+on:
+  push:
+    branches: [w9-flakes]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w9-diag-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contain-diag:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --project plugins/self-learn/cli
+      - name: Containment loop
+        working-directory: plugins/self-learn/cli
+        run: uv run --no-sync python tests/w9_diag_contain.py 1500 (Join-Path $env:RUNNER_TEMP "contain")
+
+  ssh-diag:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --project plugins/self-learn/cli
+      - name: ssh loop
+        working-directory: plugins/self-learn/cli
+        run: uv run --no-sync python tests/w9_diag_ssh.py 150 (Join-Path $env:RUNNER_TEMP "ssh")
