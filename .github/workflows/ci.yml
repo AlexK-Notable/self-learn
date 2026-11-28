@@ -1016,8 +1016,6 @@ jobs:
       - name: Windows UI server
         working-directory: plugins/self-learn/ui
         timeout-minutes: 8
-        env:
-          W8_BREAK: "1"
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP "ms-playwright"
           uv run --no-sync python -m playwright install --only-shell chromium

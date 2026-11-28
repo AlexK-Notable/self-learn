@@ -126,10 +126,7 @@ def write_token_file(token: str) -> Path:
     if os.name == "nt":
         # A folder that is a link, belongs to someone else or is readable by
         # others is refused here, before the token is written.
-        if os.environ.get("W8_BREAK"):
-            path.parent.mkdir(parents=True, exist_ok=True)  # token-plain break
-        else:
-            fsops.ensure_private_parent(path.parent)
+        fsops.ensure_private_parent(path.parent)
         fsops.private_write(path, token)
         # The folder was checked by name before the file was made in it;
         # the file's own access list is checked again now, and a file others
