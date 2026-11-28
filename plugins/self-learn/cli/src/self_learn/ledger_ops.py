@@ -2509,6 +2509,10 @@ def validate_proposal(
         raise ProposalError(
             f"destination must be one of {list(PROPOSAL_DESTINATIONS)}, got {dest!r}"
         )
+    if os.name == "nt" and dest == "hook":  # its pattern check runs Unix grep
+        from ._windows_integration import refuse_hook_proposal
+
+        refuse_hook_proposal()
     _validate_hook_extension(data)
     for key in ("rationale", "model"):
         value = data.get(key)

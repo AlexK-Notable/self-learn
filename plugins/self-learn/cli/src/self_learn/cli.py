@@ -4616,6 +4616,11 @@ def _mutating_epilogue(home=None, *, no_push: bool = False) -> str:
     the push, always with `no_push=True` — the batch owns the single
     push, so the flush's own commit rides it rather than publishing
     itself)."""
+    if os.name == "nt":
+        from . import _windows_integration as _win
+
+        if _win.refused_this_run():  # a platform refusal commits and pushes nothing
+            return "refused"
     return _flush_spool_best_effort(home, no_push=no_push)
 
 
@@ -5392,10 +5397,19 @@ def _main(argv: list[str] | None = None) -> int:
         if _extra:
             print(f"self-learn {args.command}: unrecognized arguments: {' '.join(_extra)}", file=sys.stderr)
             return 2
-        refused = capabilities.refused(args)
+        refused = capabilities.refused(args, parser)
         if refused:
             print(f"self-learn {refused}: unavailable in Windows capture mode", file=sys.stderr)
             return 1
+        if args.command is not None:
+            from . import _windows_integration as _win
+
+            # A released command whose actual target is a hook stops here,
+            # before the watchdog, the sentinel, the spool and teach's
+            # pending fallback.
+            if (refusal := _win.runtime_refusal(args, resolve_home())) is not None:
+                print(f"self-learn {args.command}: {refusal}", file=sys.stderr)
+                return 1
 
     # Provider keys are usage input, checked before watchdog/epilogue writes.
     if args.command in {"note", "confirm-held"}:

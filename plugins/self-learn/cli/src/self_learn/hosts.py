@@ -371,6 +371,10 @@ def save_hosts(home: Path | str, hosts: Hosts) -> Path:
     U-hostmode MODE2: ``mode`` is emitted ONLY when it is not the default
     ("git") — so a registry with every host in git mode round-trips
     byte-identically to what this function produced before this unit."""
+    if os.name == "nt":  # another machine's entries are kept byte for byte
+        from ._windows_integration import save_hosts_preserving
+
+        return save_hosts_preserving(Path(home), hosts)
     path = hosts_path(home)
     if hosts.skills_root is None:
         root_value = None
@@ -826,7 +830,14 @@ def _host_add(
 
         try:
             checked_path(home, hosts_path(home))
-            load_hosts(home, for_write=True)
+            load_hosts(home)
+            from ._windows_integration import foreign_skills_root
+
+            if kind == "skills-root" and foreign_skills_root(home):
+                raise HostsError(
+                    f"{hosts_path(home)} names another machine's skills root; this "
+                    "machine's skills root cannot be recorded beside it"
+                )
             if kind == "project":
                 verify_project(home, Path(path).expanduser())
             host = Path(path).expanduser()
@@ -1557,12 +1568,10 @@ def _project_bucket_for(home: Path, ref: str) -> Path | None:
     """Locate a project bucket by slug OR by (old) project path — the two
     things a human can still name once the repo itself has moved."""
     projects = home / "projects"
-    if os.name == "nt":
-        try:
-            names.component_path(projects, ref)
-        except ValueError:  # a path, which Windows refuses as one name: no slug
-            by_path = names.component_path(projects, slug_for(ref))
-            return by_path if by_path.is_dir() else None
+    if os.name == "nt":  # a slug or a path, told apart; a path's bucket must record it
+        from ._windows_integration import project_bucket_for
+
+        return project_bucket_for(home, ref)
     by_slug = names.component_path(projects, ref)
     if by_slug.is_dir() and by_slug.parent == projects:
         return by_slug
@@ -1619,6 +1628,10 @@ def host_rebind(
         old_path = bucket_project_path(bucket)
     if old_path is None and not str(ref).startswith("-"):
         old_path = Path(ref).expanduser()
+    if os.name == "nt":  # no bucket: the old path must be a registered project
+        from ._windows_integration import check_rebind
+
+        check_rebind(hosts, bucket, old_path, ref)
     if bucket is None and old_path is None:
         raise HostsError(
             f"no project bucket for {ref!r} — name its slug (see "

@@ -108,6 +108,8 @@ jobs:
             'test_repair_hints_follow_capabilities_and_statement_captures'
             'test_capability_table_matches_parser'
             'test_released_forms_are_exactly_the_switched_on_rows'
+            'test_a_new_subcommand_at_any_depth_stays_refused'
+            'test_option_inventory_is_pinned'
             'test_refusal_profile_precedes_dispatch'
             'test_background_kicks_refuse_before_settings'
             'test_two_powershell_processes_share_committed_capture[default]'
@@ -432,8 +434,15 @@ jobs:
           $expected = @(
             'test_b1_read_only_commands'
             'test_b2_a_lessons_life_without_a_model'
+            'test_index_and_select_without_a_provider_key'
             'test_b3_canon_writes_in_a_crlf_profile'
             'test_windows_hook_destinations_refuse_before_writing'
+            'test_windows_registry_keeps_other_machines_entries'
+            'test_windows_skill_operations_keep_hook_files'
+            'test_marketplace_text_keeps_each_lines_own_ending'
+            'test_windows_identical_marketplace_bytes_are_not_a_change'
+            'test_windows_rollbacks_restore_the_marketplace_bytes'
+            'test_windows_script_audit_enforces_only_where_the_lifecycle_runs'
             'test_windows_ledger_writers_take_brackets_literally'
           )
           $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
@@ -564,7 +573,7 @@ jobs:
             'test_windows_show_reads_exact_bytes_from_a_checked_path'
             'test_windows_list_survives_an_unavailable_host'
             'test_windows_device_names_and_timeouts_are_refused'
-            'test_windows_production_defaults_refuse_run'
+            'test_windows_production_defaults_refuse_review'
             'test_windows_git_bash_discovery'
           )
           $posix = @('test_linux_surface_has_no_windows_launcher', 'test_linux_checkout_mode_decides_the_mode_check')

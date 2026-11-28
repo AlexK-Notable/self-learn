@@ -96,11 +96,13 @@ def _hide_git_bash(tmp_path: Path, monkeypatch) -> None:
 
 
 def _open_gate(monkeypatch):
-    # ``skill`` is refused in the Windows capture profile until an integration
-    # stage switches ledger and canon on; these tests open the gate themselves
-    # (test_windows_production_defaults_refuse_run keeps them closed).
+    # The integration stage switched ledger and canon on. ``skill script
+    # review`` is a model call, refused while ``sdk`` is off; these tests fake
+    # the review, so they open that switch themselves
+    # (test_windows_production_defaults_refuse_review keeps it closed).
     monkeypatch.setitem(capabilities.AVAILABLE, "ledger", True)
     monkeypatch.setitem(capabilities.AVAILABLE, "canon", True)
+    monkeypatch.setitem(capabilities.AVAILABLE, "sdk", True)
 
 
 def _make_env(tmp_path, monkeypatch):
@@ -491,9 +493,15 @@ def test_windows_device_names_and_timeouts_are_refused(env, capsys, tmp_path):
 
 
 @windows
-def test_windows_production_defaults_refuse_run(tmp_path, monkeypatch, capsys):
+def test_windows_production_defaults_refuse_review(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SELF_LEARN_HOME", str(tmp_path / "home"))
-    assert all(not capabilities.AVAILABLE[c] for c in ("ledger", "canon"))
+    assert all(capabilities.AVAILABLE[c] for c in ("ledger", "canon")) and not capabilities.AVAILABLE["sdk"]
+    code, out, err = main(capsys, "review", "x", "--note", "n")
+    assert (code, out, err) == (1, "", "self-learn skill: unavailable in Windows capture mode\n")
+    # run is released with the integration stage; with ledger off it is refused.
+    assert capabilities.refused(cli._build_parser().parse_args(
+        ["skill", "script", "run", sk1.NAME + "/count-py"]), cli._build_parser()) is None
+    monkeypatch.setitem(capabilities.AVAILABLE, "ledger", False)
     code, out, err = main(capsys, "run", sk1.NAME + "/count-py")
     assert (code, out, err) == (1, "", "self-learn skill: unavailable in Windows capture mode\n")
 

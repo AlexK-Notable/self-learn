@@ -1046,6 +1046,12 @@ class _Plan:
         """The writes whose bytes differ from what is on disk."""
         out: dict[Path, str] = {}
         for path, text in self.writes.items():
+            if os.name == "nt":  # bytes: the text may carry the file's own CRLF
+                from ._windows_integration import holds_bytes
+
+                if not holds_bytes(path, text):
+                    out[path] = text
+                continue
             try:
                 same = path.is_file() and path.read_text(encoding="utf-8") == text
             except (OSError, UnicodeDecodeError):
@@ -1415,8 +1421,10 @@ def _preflight(
     if market_base is None:
         market_base = marketplace.read_text(encoding="utf-8")
     plan.writes[marketplace] = _marketplace_with(market_base, name, description)
-    if os.name == "nt":  # the file keeps its own line endings
-        plan.writes[marketplace] = _windows_endings(marketplace, plan.writes[marketplace])
+    if os.name == "nt":  # the file keeps each line's own ending
+        from ._windows_integration import marketplace_text
+
+        plan.writes[marketplace] = marketplace_text(marketplace, plan.writes[marketplace])
 
     # The authored state after the write: SKILL.md and the draft's
     # references, plus every other deployed file, which the write leaves.
@@ -1519,6 +1527,12 @@ def _preflight(
     busy: list[str] = []
     for rel in sorted(dirty):
         intended = ours.get(rel)
+        if os.name == "nt":  # bytes: the text may carry the file's own CRLF
+            from ._windows_integration import holds_bytes
+
+            if intended is None or not holds_bytes(root / rel, intended):
+                busy.append(rel)
+            continue
         try:
             disk = (root / rel).read_text(encoding="utf-8") if (root / rel).is_file() else None
         except (OSError, UnicodeDecodeError):
@@ -1895,6 +1909,11 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
             [f"uncommitted changes in the skills root: {', '.join(sorted(dirty))}; retry once they are committed"],
         )
     removals = _tracked_under(root, plugin_dir) if plugin_dir.is_dir() else []
+    if os.name == "nt":
+        from ._windows_integration import hook_files_refusal
+
+        if (refusal := hook_files_refusal(home, root, removals, name)) is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     return _RetirePlan(
         name=name, root=root, row=row, removals=removals,
         marketplace_text=_marketplace_without(marketplace.read_text(encoding="utf-8"), name),
@@ -1920,8 +1939,10 @@ def _remove_plugin(plan: _RetirePlan, subject: str, body: str) -> str | None:
     marketplace = root / _MARKETPLACE_REL
     paths: list[Path] = []
     if marketplace.read_text(encoding="utf-8") != plan.marketplace_text:
-        if os.name == "nt":  # the file keeps its own line endings
-            plan.marketplace_text = _windows_endings(marketplace, plan.marketplace_text)
+        if os.name == "nt":  # the file keeps each line's own ending
+            from ._windows_integration import marketplace_text
+
+            plan.marketplace_text = marketplace_text(marketplace, plan.marketplace_text)
         fsops.atomic_write(
             marketplace, plan.marketplace_text, preserve_mode=True, fsync=True, follow_symlinks=True
         )
@@ -2352,15 +2373,6 @@ def _head_file_text(root: Path, rel: str) -> str | None:
         ) from exc
 
 
-def _windows_endings(path: Path, text: str) -> str:
-    """Windows only: *text* spelled with *path*'s own line endings, so a
-    ``marketplace.json`` a Windows editor saved with CRLF keeps them (the
-    ``new-skill`` route already does, through the same helper)."""
-    from .compilers import keep_line_endings
-
-    return keep_line_endings(path, text.replace("\r\n", "\n"))
-
-
 def _holds(path: Path, text: str) -> bool:
     """Whether *path* is a plain file holding exactly *text*'s bytes."""
     try:
@@ -2648,8 +2660,11 @@ def _rename_host_plan(plan: _RenamePlan) -> None:
     if os.name == "nt":  # the layout check reads LF text; the write restores CRLF below
         market = market.replace("\r\n", "\n")
     plan.marketplace_text = _marketplace_renamed(market, old, new)
-    if os.name == "nt":  # the file keeps its own line endings
-        plan.marketplace_text = _windows_endings(root / _MARKETPLACE_REL, plan.marketplace_text)
+    if os.name == "nt":  # the file keeps each line's own ending; a rollback restores its bytes
+        from . import _windows_integration as _win
+
+        plan.marketplace_text = _win.marketplace_text(root / _MARKETPLACE_REL, plan.marketplace_text)
+        _win.remember_bytes([root / _MARKETPLACE_REL, *plan.removals])
     try:
         plan.current_sha = _authored_sha(old_skill)
         plan.new_sha = _authored_sha(new_skill)
@@ -2766,6 +2781,11 @@ def _rename_preflight(
     if stage == _STAGE_FRESH:
         _rename_name_check(home, plan, vetoed)
     _rename_host_plan(plan)
+    if os.name == "nt":
+        from ._windows_integration import hook_files_refusal
+
+        if (refusal := hook_files_refusal(home, plan.root, list(plan.removals), plan.old)) is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     if not plan.host_moved:
         _rename_dirty_check(plan)
     if stage == _STAGE_FRESH:
@@ -2937,6 +2957,10 @@ def _undo_move(plan: _RenamePlan) -> str:
         fsops.atomic_write(
             marketplace, plan.marketplace_head, preserve_mode=True, fsync=True, follow_symlinks=True
         )
+    if os.name == "nt":  # the worktree bytes found before the first write, not HEAD's text
+        from ._windows_integration import restore_bytes
+
+        restore_bytes([marketplace, *plan.removals])
     touched = [*plan.writes, *plan.removals, marketplace]
     try:
         gitops.unstage(root, [p for p in touched if p.exists() or gitops.known_paths(root, [p])])

@@ -5,11 +5,12 @@ Windows only when every capability it needs is switched on in AVAILABLE.
 
 - A plain verb (``status``) has one row.
 - A verb with subcommands has a row for every subcommand path
-  (``doctor settings``, ``skill script list``). The most specific path
+  (``doctor settings``, ``skill script list``). The path is read from the
+  parser itself (:func:`command_path`), so the most specific path always
   decides: a subcommand's own row replaces the verb's row, and a
-  subcommand with no row of its own is refused (a subcommand added later
-  stays off on Windows until someone lists it). The verb's own row is
-  what the bare verb (``doctor`` with no subcommand) needs.
+  subcommand with no row of its own is refused (a subcommand added later,
+  at any depth, stays off on Windows until someone lists it). The verb's
+  own row is what the bare verb (``doctor`` with no subcommand) needs.
 - Options that change what a verb needs (the ``teach`` route options)
   have additive rows: the verb's row and every option row must all be
   available.
@@ -18,6 +19,7 @@ Windows only when every capability it needs is switched on in AVAILABLE.
   run-time check the verbs make before their first write.
 """
 
+import argparse
 from argparse import Namespace
 
 AVAILABLE = {
@@ -69,10 +71,12 @@ REQUIRES = {
     "skill list": _L,
     **dict.fromkeys(("skill request build", "skill request change", "skill request withdraw"), _L),
     **dict.fromkeys(("skill reference show", "skill reference check", "skill reference status"), _L),
-    **dict.fromkeys(("skill script list", "skill script show"), _L),
-    **dict.fromkeys(("skill script draft", "skill script activate", "skill script deactivate"),
-                    frozenset({"ledger", "hooks"})),
-    "skill script review": frozenset({"ledger", "sdk", "hooks"}),
+    # S-179: scripts are held, installed and run from a verified copy on
+    # Windows; a review is a model call.
+    **dict.fromkeys(("skill script list", "skill script show", "skill script draft",
+                     "skill script run"), _L),
+    **dict.fromkeys(("skill script activate", "skill script deactivate"), _LC),
+    "skill script review": frozenset({"ledger", "canon", "sdk"}),
     **dict.fromkeys(("attention seen", "attention packet", "attention feedback",
                      "attention answer", "attention undo"), frozenset({"desktop"})),
     **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
@@ -95,25 +99,11 @@ REQUIRES = {
     # Option rows, additive to the verb's row.
     **dict.fromkeys(("teach --dest", "teach --note", "teach --allow-empty-glob",
                      "teach --rules-path", "teach --allow-unpathed", "teach --follow-up",
-                     "teach --unblocks-on", "teach --follow-up-note"), frozenset({"canon"})),
-    "teach --route": frozenset({"canon", "sdk"}),
-    "teach --hook-input": frozenset({"canon", "hooks"}),
+                     "teach --unblocks-on", "teach --follow-up-note"), _LC),
+    # A direct route writes its resolved record and may retire a predecessor.
+    "teach --route": frozenset({"ledger", "canon", "sdk"}),
+    "teach --hook-input": frozenset({"ledger", "canon", "hooks"}),
     "--selftest": frozenset({"ledger", "hooks", "sdk", "supervisor"}),
-}
-
-# Where argparse stores each subcommand choice, by the form above it.
-SUBCOMMANDS = {
-    "link": "link_command", "hook": "hook_command", "followup": "followup_command",
-    "premises": "premises_command", "notice": "notice_command",
-    "telemetry": "telemetry_command", "worker": "worker_command",
-    "overseer": "overseer_command", "index": "index_command", "skill": "skill_command",
-    "skill request": "request_kind", "skill reference": "reference_command",
-    "skill script": "script_command", "attention": "attention_command",
-    "steward": "steward_command", "mine": "mine_command", "canary": "canary_command",
-    "case": "case_command", "statement": "statement_command", "grant": "grant_command",
-    "user-model": "user_model_command", "doctor": "doctor_command",
-    "config": "config_command", "host": "host_command", "bucket": "bucket_command",
-    "proposal": "proposal_command",
 }
 
 # argparse's destinations are authoritative, including abbreviated options
@@ -139,22 +129,36 @@ def hint(*forms: str) -> str:
     return f"{' and '.join(unavailable)} {noun} not available on Windows yet.\n"
 
 
-def command_form(args: Namespace, verb: str) -> str:
-    """The most specific subcommand path the parsed arguments name."""
-    form = verb
-    while form in SUBCOMMANDS:
-        sub = getattr(args, SUBCOMMANDS[form], None)
-        if sub is None:
+def command_path(args: Namespace, parser: argparse.ArgumentParser) -> str:
+    """The full command path the parsed arguments select, read from the
+    parser itself: each level's subparsers action, the choice argparse
+    stored for it, and that choice's own parser, down to the leaf. A level
+    whose choice cannot be read back gives ``?``, a form no row names."""
+    path: list[str] = []
+    node = parser
+    while True:
+        action = next(
+            (a for a in node._actions if isinstance(a, argparse._SubParsersAction)), None
+        )
+        if action is None:
             break
-        form = f"{form} {sub}"
-    return form
+        value = getattr(args, action.dest, None) if action.dest != argparse.SUPPRESS else "?"
+        if value is None:
+            break
+        child = action.choices.get(value) if isinstance(value, str) else None
+        if child is None:
+            path.append("?")
+            break
+        path.append(next(name for name, p in action.choices.items() if p is child))
+        node = child
+    return " ".join(path)
 
 
-def refused(args: Namespace) -> str | None:
+def refused(args: Namespace, parser: argparse.ArgumentParser) -> str | None:
     verb = "--selftest" if args.selftest else args.command
     if verb is None:
         return None
-    forms = [command_form(args, verb) if verb != "--selftest" else verb]
+    forms = [command_path(args, parser) if verb != "--selftest" else verb]
     if verb == "teach":
         for dest, option in TEACH_OPTIONS.items():
             if dest == "route" and args.dest is not None:

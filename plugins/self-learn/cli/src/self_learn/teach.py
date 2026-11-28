@@ -1062,6 +1062,12 @@ def _route_now(
         LedgerOpsError,
         CompileError,
     ) as exc:
+        if os.name == "nt":
+            from . import _windows_integration as _win
+
+            if isinstance(exc, _win.PlatformRefusal):  # refused, never captured as pending
+                print(f"self-learn teach: {exc}", file=sys.stderr)
+                return exc.exit_code
         return _capture_to_pending(
             home,
             snapshot,

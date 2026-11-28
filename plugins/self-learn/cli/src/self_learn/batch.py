@@ -31,7 +31,6 @@ caller (the CLI, or O-3's own runner) can call after ``run`` returns.
 from __future__ import annotations
 
 import hashlib
-import os
 import sys
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -497,10 +496,10 @@ def _hook_refused_detail(record_id: str) -> str:
     any non-overseer actor — a single definition so the two copies can
     never drift (gate-o2b-r1.md F8 measured them byte-identical today
     but only one of the two carried a test pinning its text)."""
-    if os.name == "nt":
-        from .primitives.capabilities import hook_destination_refusal
+    if sys.platform == "win32":
+        from ._windows_integration import hook_refusal
 
-        refusal = hook_destination_refusal(record_id)
+        refusal = hook_refusal(record_id)
         if refusal is not None:
             return refusal
     return (
@@ -1173,6 +1172,11 @@ def classify(
         routing = record.routing or {}
         if routing.get("destination") != want_dest:
             return False
+        if sys.platform == "win32" and want_dest == REFUSED_HOOK_DESTINATION:
+            from ._windows_integration import hooks_off
+
+            if hooks_off():  # never "already applied": dispatch refuses it for the platform
+                return False
         if want_dest == REFUSED_HOOK_DESTINATION and actor in HOOK_ROUTING_ACTORS:
             # Fold r1 (F4): the route leg landed (status/destination
             # already matched above), but for the OVERSEER's own path
@@ -1917,6 +1921,11 @@ def _dispatch_route(
     # SK2: likewise, before the reconsider branch.
     _refuse_agent_new_skill(home, item.id, resolved, actor)
     is_hook_dest = resolved == (REFUSED_HOOK_DESTINATION, None)
+    if sys.platform == "win32":
+        from ._windows_integration import refuse_hook, wanted_hook
+
+        if is_hook_dest or (resolved is None and wanted_hook(home, item.id, f.get("dest"))):
+            refuse_hook(item.id)
     if is_hook_dest and actor not in HOOK_ROUTING_ACTORS:
         raise verbs.VerbError(_hook_refused_detail(item.id))
     if is_hook_dest and actor in HOOK_ROUTING_ACTORS:

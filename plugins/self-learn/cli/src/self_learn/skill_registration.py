@@ -73,6 +73,11 @@ def _inspect(root: Path, path: Path) -> tuple[str, str, list[str]]:
     front = _read_frontmatter(text)
     if front.mapping is None or front.finding:
         raise RegistrationError("SKILL.md: " + (front.finding.rule if front.finding else "frontmatter-unparseable"))
+    if os.name == "nt":
+        from ._windows_integration import skill_hooks_refusal
+
+        if (refusal := skill_hooks_refusal(front.mapping)) is not None:
+            raise RegistrationError(refusal)
     if front.mapping.get("name") != name:
         raise RegistrationError(f"name-dir-mismatch: frontmatter name must match {name}")
     description = front.mapping.get("description")
@@ -226,8 +231,12 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
     if skill_writer._entries_named(data, name):
         raise RegistrationError(f"marketplace already names {name}")
     after = skill_writer._marketplace_with(before, name, description)
-    if os.name == "nt":  # the file keeps its own line endings
-        after = skill_writer._windows_endings(market, after)
+    before_bytes = b""
+    if os.name == "nt":  # each line keeps its own ending; a rollback restores the bytes
+        from ._windows_integration import marketplace_text
+
+        after = marketplace_text(market, after)
+        before_bytes = market.read_bytes()
     manifest, _ = skill_writer._manifest_text(None, name, description)
     # Cache backups are scoped to this ledger and retained after adoption.
     from .worker import cache_dir
@@ -266,6 +275,8 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
             failures.append(f"remove {plugin}: {type(cleanup_exc).__name__}")
         try:
             fsops.atomic_write(market, before)
+            if os.name == "nt":  # the bytes found before the write, line endings included
+                fsops.atomic_write(market, before_bytes)
         except Exception as market_exc:
             failures.append(f"restore {market}: {type(market_exc).__name__}")
         try:
