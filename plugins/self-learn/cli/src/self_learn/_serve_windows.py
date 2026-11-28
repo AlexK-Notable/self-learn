@@ -259,10 +259,10 @@ def _parent_map() -> dict[int, int]:
 
 
 def launcher_verified() -> bool:
-    """Whether the launcher named in the environment is alive under its
-    recorded creation time and is one of this process's nearest
-    :data:`LAUNCHER_HOPS` ancestors, each link checked by creation time (a parent is never younger than its
-    child, so a reused process id cannot pass)."""
+    """Whether the launcher named in the environment is one of this
+    process's nearest :data:`LAUNCHER_HOPS` ancestors under the creation
+    time it recorded. Each link is checked by creation time (a parent is
+    never younger than its child), so a reused process id cannot pass."""
     claimed = _launcher_claimed()
     if claimed is None:
         return False
@@ -306,7 +306,6 @@ class WindowsHost:
         self.relaunch = False
         self.external = False
         self.handoff: Path | None = None
-        self.handed_off: str | None = None
         self.restart_request: str | None = None
         self.event: Any = None
         self._quit: Any = None
@@ -514,7 +513,6 @@ class WindowsHost:
         if request_id is not None and self.handoff is not None:
             try:
                 fsops.atomic_write(self.handoff, request_id, fsync=False, preserve_mode=False)
-                self.handed_off = request_id
             except OSError as exc:
                 log(f"could not hand the restart request to the launcher ({serve._short_cause(exc)}); "
                     "the next image will report it interrupted.")
