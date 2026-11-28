@@ -131,14 +131,15 @@ def refused_this_run() -> bool:
 
 def refuse_hook_proposal() -> None:
     """A hook proposal is not validated here: its pattern check runs Unix
-    grep. Reads report the proposal as not validated; writes refuse."""
+    grep. Reads report the proposal as not validated; writes refuse, and
+    as for any platform refusal the epilogue then flushes nothing."""
     if hooks_off():
         from .ledger_ops import ProposalError
 
-        raise ProposalError(
-            "a hook proposal is not validated on this platform: the hook "
-            "destination is unavailable in Windows capture mode"
-        )
+        text = ("a hook proposal is not validated on this platform: the hook "
+                "destination is unavailable in Windows capture mode")
+        REFUSED.append(text)
+        raise ProposalError(text)
 
 
 # ------------------------------------------------ skill files and hooks
