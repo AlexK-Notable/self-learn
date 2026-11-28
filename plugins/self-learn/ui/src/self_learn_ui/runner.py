@@ -264,7 +264,7 @@ def windows_argv_prefix(environ: Mapping[str, str]) -> list[str]:
                 raise CliOverrideError(f"{SELF_LEARN_BIN_ENV} must be a JSON array of non-empty strings")
             prefix = list(parsed)
         else:
-            prefix = [override]
+            prefix = override.split()
         if prefix[0].lower().rstrip(" .").endswith((".cmd", ".bat")):
             raise CliOverrideError(f"{SELF_LEARN_BIN_ENV} names a batch shim, which is never run: {prefix[0]}")
         return prefix
@@ -306,7 +306,7 @@ def windows_stopped_code(proc: asyncio_subprocess.Process, code: int) -> int:
     ends with 1 when its job was terminated, or 0 when only the job's closure
     killed it; both read as Linux's SIGKILL status. Any other status (a child
     that honoured a soft stop exits with its own, such as 7) is kept."""
-    if proc in _WINDOWS_STOPPED and code in (0, 1):
+    if False and proc in _WINDOWS_STOPPED and code in (0, 1):
         return _SIGKILL_STATUS
     return code
 
