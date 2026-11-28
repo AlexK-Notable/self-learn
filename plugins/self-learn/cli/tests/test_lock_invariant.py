@@ -132,7 +132,7 @@ NOT_REPO_TRUTH = {
     # S-NEXT-w9-install: the native Windows installer's writers. Each lands in
     # the user's Claude folder (settings.json and its backups, the skill and
     # commands junctions and the folders above them) or the installer's own
-    # state folder (%LOCALAPPDATA%\\self-learn\\install); never a ledger or a
+    # state folder (%LOCALAPPDATA%\self-learn\install); never a ledger or a
     # host. The red control is
     # `test_the_installer_exemptions_each_cover_a_real_write`.
     "install_windows._write_manifest": "installer state folder: %LOCALAPPDATA%/self-learn/install/manifest.json, what the installer wrote",
