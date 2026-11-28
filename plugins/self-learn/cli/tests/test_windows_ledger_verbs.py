@@ -988,8 +988,8 @@ def _skill_env(tmp_path, monkeypatch, autocrlf: str, marketplace: bytes | None =
     seed = env.marketplace.read_bytes().replace(b"\r\n", b"\n")
     data = seed.replace(b"\n", b"\r\n") if marketplace is None else marketplace
     env.marketplace.write_bytes(data)
-    git(env.root, "add", "--", ".claude-plugin/marketplace.json")
-    git(env.root, "commit", "-q", "-m", "marketplace as a Windows editor saved it")
+    git(env.root, "add", "--renormalize", "--", ".claude-plugin/marketplace.json")
+    git(env.root, "commit", "-q", "--allow-empty", "-m", "marketplace as a Windows editor saved it")
     return sk1, env
 
 
