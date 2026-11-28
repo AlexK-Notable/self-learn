@@ -179,13 +179,37 @@ def _serve() -> int:
     # the systemd unit that lands in the journal, persisting every minted
     # token. This localhost single-user service has no operational need for
     # per-request access logs; the app keeps its own ui.log.
+    if os.name == "nt":
+        return _serve_windows(app, env)
     config = uvicorn.Config(app, host="127.0.0.1", port=env.ui_port, access_log=False)
     server = uvicorn.Server(config)
     app.state.idle_exit_holder["server"] = server
-    if os.name == "nt":
-        from .idle import register_server
+    server.run()
+    return 0
 
-        register_server(server)
+
+def windows_server_config(app, env: EnvConfig):
+    """Windows: the uvicorn configuration ``serve`` runs. ``workers=1`` is
+    explicit because uvicorn otherwise reads ``WEB_CONCURRENCY``: more than
+    one worker makes it pick the selector event loop on Windows, which cannot
+    run subprocesses, so every owned child would be refused. ``reload`` is
+    off by default and read from no variable. Everything else is the Linux
+    configuration (loopback, the UI port, no access log)."""
+    import uvicorn
+
+    return uvicorn.Config(app, host="127.0.0.1", port=env.ui_port, access_log=False, workers=1)
+
+
+def _serve_windows(app, env: EnvConfig) -> int:
+    """Windows: the end of :func:`_serve`, with the server registered for
+    :func:`self_learn_ui.idle.default_exit`'s Windows fallback."""
+    import uvicorn
+
+    from .idle import register_server
+
+    server = uvicorn.Server(windows_server_config(app, env))
+    app.state.idle_exit_holder["server"] = server
+    register_server(server)
     server.run()
     return 0
 

@@ -173,14 +173,16 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
     """Windows: one read through ``procs.run_bounded`` (the child and every
     process it starts run in a job that is killed whole on the timeout; stdin
     is the null device), resolved by the same rules as the verb runner
-    (:func:`self_learn_ui.runner.resolve_self_learn_argv_prefix`). ``(None,
-    "", reason)`` when it could not start or timed out."""
+    (:func:`self_learn_ui.runner.resolve_self_learn_argv_prefix`), applied
+    to the environment the child gets, so a read and a verb given the same
+    environment run the same program. ``(None, "", reason)`` when it could
+    not start or timed out."""
     from self_learn.primitives import procs
 
     from .runner import resolve_self_learn_argv_prefix
 
     try:
-        proc = procs.run_bounded([*resolve_self_learn_argv_prefix(), *args], timeout=timeout,
+        proc = procs.run_bounded([*resolve_self_learn_argv_prefix(full_env), *args], timeout=timeout,
                                  env=full_env, binary=True)
     except subprocess.TimeoutExpired:
         return None, "", timed_out

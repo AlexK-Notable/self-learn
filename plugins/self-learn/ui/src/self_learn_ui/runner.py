@@ -274,27 +274,67 @@ def windows_argv_prefix(environ: Mapping[str, str]) -> list[str]:
     return ["self-learn"]
 
 
-#: Windows: the owned children this UI asked to stop (``stop_windows``), so
-#: their exit status can be read as the stop it was (``windows_stopped_code``).
-_WINDOWS_STOPPED: "weakref.WeakSet[asyncio_subprocess.Process]" = weakref.WeakSet()
+#: Windows: the owned children this UI ended with a hard stop
+#: (``stop_windows``), so their exit status can be read as the kill it was
+#: (``windows_stopped_code``). A child that exited by itself, before or
+#: during the grace, is never in it.
+_WINDOWS_KILLED: "weakref.WeakSet[asyncio_subprocess.Process]" = weakref.WeakSet()
 
 #: What Linux reports for a child ended by SIGKILL; a Windows child the UI
-#: stopped is reported the same way, so every page reads the outcome alike.
+#: killed is reported the same way, so every page reads the outcome alike.
 _SIGKILL_STATUS = -9
+
+
+async def _wait_bounded(proc: asyncio_subprocess.Process, grace: float) -> None:
+    try:
+        await wait_for(proc.wait(), timeout=grace)
+    except TimeoutError:
+        pass
 
 
 async def stop_windows(proc: asyncio_subprocess.Process, *, kill_grace: float,
                        wait_after_lost_kill: bool, soft_request=None) -> None:
-    """Windows only: ``procs.terminate_owned`` for a child this UI started,
-    remembered as stopped. A teardown that reports processes outliving the
-    grace or pipes closed by force (``TimeoutError``) is logged, never raised:
-    the job was terminated either way, and the caller's outcome (a failed
-    verb, a cancelled request) stands."""
-    _WINDOWS_STOPPED.add(proc)
+    """Windows only: stop a child this UI started, and remember whether the
+    hard stop is what ended it.
+
+    The steps are ``procs.terminate_owned``'s, taken here so the call site
+    knows which one ended the child: the soft stop (*soft_request*, on a
+    thread of its own), up to *kill_grace* for the child to exit, then, only
+    if the child is still running, the hard stop (its job terminated, status
+    1), recorded in ``_WINDOWS_KILLED`` before it is sent, and up to
+    *kill_grace* again. A child that exits by itself or honours the soft
+    stop keeps its own status. ``procs.terminate_owned`` then finishes the
+    tree whatever happened (the job terminated, the pipes settled; with the
+    child gone it sends no stop of its own), also when this is cancelled or a
+    stop raises: then the job is terminated at once, before anything is
+    awaited. *wait_after_lost_kill* is accepted for the POSIX call's shape;
+    the second wait here is always bounded. A teardown report (processes
+    outliving the grace, pipes closed by force: ``TimeoutError``) is logged,
+    never raised: the caller's outcome (a failed verb, a cancelled request)
+    stands.
+
+    Accepted race: a child that exits by itself in the instant between the
+    check that it still runs and the job's termination is reported as killed.
+    Closing it needs the interface to terminate the job with a status of its
+    own (see the lane report)."""
+    del wait_after_lost_kill
     try:
-        await procs.terminate_owned(proc, kill_grace=kill_grace,
-                                    wait_after_lost_kill=wait_after_lost_kill,
-                                    soft_request=soft_request)
+        if proc.returncode is None and procs.stop_owned(proc, hard=False, soft_request=soft_request):
+            await _wait_bounded(proc, kill_grace)
+            if proc.returncode is None:
+                _WINDOWS_KILLED.add(proc)
+                if procs.stop_owned(proc, hard=True):
+                    await _wait_bounded(proc, kill_grace)
+    except BaseException:
+        if proc.returncode is None:
+            _WINDOWS_KILLED.add(proc)
+        try:
+            procs.release_owned(proc)  # terminates the job now, nothing awaited first
+        except Exception:  # noqa: BLE001 - the exception already leaving wins
+            pass
+        raise
+    try:
+        await procs.terminate_owned(proc, kill_grace=kill_grace)
     except TimeoutError as exc:
         from . import uilog
 
@@ -302,13 +342,28 @@ async def stop_windows(proc: asyncio_subprocess.Process, *, kill_grace: float,
 
 
 def windows_stopped_code(proc: asyncio_subprocess.Process, code: int) -> int:
-    """Windows only: the exit status the page reads. A child the UI stopped
-    ends with 1 when its job was terminated, or 0 when only the job's closure
-    killed it; both read as Linux's SIGKILL status. Any other status (a child
-    that honoured a soft stop exits with its own, such as 7) is kept."""
-    if proc in _WINDOWS_STOPPED and code in (0, 1):
+    """Windows only: the exit status the page reads. A child this UI ended
+    with the hard stop exits with 1 when its job was terminated, or 0 when
+    only the job's closure killed it; both read as Linux's SIGKILL status.
+    Every other status, including that of a child that exited by itself
+    during a stop or honoured the soft stop (7 for ask and summarise), is
+    the child's own."""
+    if proc in _WINDOWS_KILLED and code in (0, 1):
         return _SIGKILL_STATUS
     return code
+
+
+def release_after(proc: asyncio_subprocess.Process, leaving: BaseException | None) -> None:
+    """Windows only: release *proc*'s job (``procs.release_owned``) as a
+    call site ends. With *leaving* (the exception already on its way), an
+    error of the release is added to it as a note and never replaces it."""
+    if leaving is None:
+        procs.release_owned(proc)
+        return
+    try:
+        procs.release_owned(proc)
+    except Exception as cleanup:  # noqa: BLE001 - reported on the exception that leaves
+        leaving.add_note(f"releasing the job of PID {proc.pid}: {cleanup!r}")
 
 
 #: The pane track's (U6) session-interrupt hook: given the record id a
@@ -636,14 +691,31 @@ class RealRunner(VerbRunner):
         # Per-verb bound (fold m-4): `mine run` gets a much longer
         # ceiling than every other pinned verb — see
         # `_verb_timeout_for`'s own docstring.
+        if os.name == "nt":
+            return await self._finish_windows(proc, argv)
         timeout = _verb_timeout_for(argv, default=self._verb_timeout, env=self._env)
         stdout_b, stderr_b, exit_code = await communicate_bounded(
             proc, timeout=timeout, kill_grace=self._kill_grace
         )
-        if os.name == "nt":
-            # The verb is done; whatever it left in its job (a child that
-            # did not break away) ends now, not when the object is dropped.
-            procs.release_owned(proc)
+        return RunResult(
+            exit_code=exit_code,
+            stdout=stdout_b.decode("utf-8", errors="replace"),
+            stderr=stderr_b.decode("utf-8", errors="replace"),
+        )
+
+    async def _finish_windows(self, proc: asyncio_subprocess.Process, argv: list[str]) -> RunResult:
+        """Windows: the rest of :meth:`_spawn`, with the verb's job released
+        on every way out (whatever it left in its job, a child that did not
+        break away, ends now, not when the object is dropped)."""
+        timeout = _verb_timeout_for(argv, default=self._verb_timeout, env=self._env)
+        try:
+            stdout_b, stderr_b, exit_code = await communicate_bounded(
+                proc, timeout=timeout, kill_grace=self._kill_grace
+            )
+        except BaseException as leaving:
+            release_after(proc, leaving)
+            raise
+        release_after(proc, None)
         return RunResult(
             exit_code=exit_code,
             stdout=stdout_b.decode("utf-8", errors="replace"),

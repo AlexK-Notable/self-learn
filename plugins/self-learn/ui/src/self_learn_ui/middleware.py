@@ -128,10 +128,65 @@ def write_token_file(token: str) -> Path:
         # others is refused here, before the token is written.
         fsops.ensure_private_parent(path.parent)
         fsops.private_write(path, token)
+        # The folder was checked by name before the file was made in it;
+        # the file's own access list is checked again now, and a file others
+        # could open is removed and the server refuses to start.
+        try:
+            verify_private_file_windows(path)
+        except BaseException:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     fsops.private_write(path, token)
     return path
+
+
+#: Windows: the principals a private file may grant anything to, besides
+#: this user: SYSTEM and the built-in Administrators (the folder
+#: ``fsops.ensure_private_parent`` makes grants exactly these three).
+_WINDOWS_PRIVATE_SIDS = ("S-1-5-18", "S-1-5-32-544")
+
+
+def verify_private_file_windows(path: Path) -> None:
+    """Windows only: raise :class:`PermissionError` unless *path*'s access
+    list grants nothing to anyone but this user, SYSTEM and the
+    administrators (a missing list, which grants everyone everything, and an
+    entry of a kind this does not read are refused too). A Windows error is
+    an :class:`OSError` with ``winerror`` set and the original chained."""
+    import pywintypes
+    import win32api
+    import win32con
+    import win32security
+
+    try:
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        try:
+            user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        finally:
+            win32api.CloseHandle(token)
+        allowed = {win32security.ConvertSidToStringSid(user), *_WINDOWS_PRIVATE_SIDS}
+        sd = win32security.GetNamedSecurityInfo(str(path), win32security.SE_FILE_OBJECT,
+                                                win32security.DACL_SECURITY_INFORMATION)
+        dacl = sd.GetSecurityDescriptorDacl()
+        if dacl is None:
+            raise PermissionError(13, "a file with no access list is open to everyone", str(path))
+        for index in range(dacl.GetAceCount()):
+            ace = dacl.GetAce(index)
+            if len(ace) != 3:
+                raise PermissionError(13, "an access entry of an unexpected kind", str(path))
+            (kind, _flags), _mask, sid = ace
+            if kind == win32security.ACCESS_DENIED_ACE_TYPE:
+                continue
+            if kind != win32security.ACCESS_ALLOWED_ACE_TYPE:
+                raise PermissionError(13, "an access entry of an unexpected kind", str(path))
+            if win32security.ConvertSidToStringSid(sid) not in allowed:
+                raise PermissionError(13, "the file can be opened by someone else", str(path))
+    except pywintypes.error as exc:
+        raise OSError(0, exc.strerror, str(path), exc.winerror) from exc
 
 
 # --------------------------------------------------------------- 403 page

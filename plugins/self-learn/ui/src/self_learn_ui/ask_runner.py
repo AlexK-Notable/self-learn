@@ -45,7 +45,7 @@ from typing import Any
 from self_learn.primitives import procs
 
 from . import uilog
-from .runner import resolve_self_learn_argv_prefix, stop_windows, windows_stopped_code
+from .runner import release_after, resolve_self_learn_argv_prefix, stop_windows, windows_stopped_code
 
 __all__ = [
     "SUMMARY_PREFIX",
@@ -302,6 +302,8 @@ class RealAskRunner(AskRunner):
             self._end(turn, None)
             return None
         self._procs[item_id] = proc
+        if os.name == "nt":
+            return await self._feed_windows(turn, proc, message)
         assert proc.stdin is not None
         proc.stdin.write(message.encode("utf-8"))
         try:
@@ -332,6 +334,28 @@ class RealAskRunner(AskRunner):
             return None
         self._procs[key] = proc
         self._tasks[key] = asyncio.ensure_future(self._drive(turn, proc))
+        return None
+
+    async def _feed_windows(self, turn: AskTurn, proc: asyncio_subprocess.Process,
+                            message: str) -> str | None:
+        """Windows: :meth:`start`'s rest. The message goes in as UTF-8 (the
+        CLI reads its standard input as UTF-8 there); if writing it is
+        interrupted, the turn ends and the child's job is released before
+        the exception leaves, so no child runs without a driver."""
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(message.encode("utf-8"))
+            try:
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            proc.stdin.close()
+        except BaseException as leaving:
+            self._procs.pop(turn.item, None)
+            self._end(turn, None)
+            release_after(proc, leaving)
+            raise
+        self._tasks[turn.item] = asyncio.ensure_future(self._drive(turn, proc))
         return None
 
     async def _drive(self, turn: AskTurn, proc: asyncio_subprocess.Process) -> None:
@@ -370,7 +394,10 @@ class RealAskRunner(AskRunner):
             self._procs.pop(turn.item, None)
             self._tasks.pop(turn.item, None)
             if os.name == "nt":
-                procs.release_owned(proc)
+                try:
+                    procs.release_owned(proc)
+                except Exception as exc:  # noqa: BLE001 - never replaces how the turn ended
+                    uilog.log(f"ask {turn.item}: releasing the job of PID {proc.pid}: {exc!r}")
 
     async def _pump(self, turn: AskTurn, proc: asyncio_subprocess.Process, *,
                     drain_only: bool = False) -> bool:
@@ -445,16 +472,36 @@ class RealAskRunner(AskRunner):
                 )
             except OSError as exc:
                 return LoginCheck(1, f"the login check could not be started: {exc}")
+            if os.name == "nt":
+                return await self._login_windows(proc)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=CHECK_LOGIN_TIMEOUT_SECS)
             except TimeoutError:
                 await self._terminate(proc)
                 return LoginCheck(1, f"the login check took longer than {CHECK_LOGIN_TIMEOUT_SECS:.0f}s")
             code = proc.returncode if proc.returncode is not None else 1
-            if os.name == "nt":
-                procs.release_owned(proc)
             words = (out if code == 0 else err or out).decode("utf-8", "replace").strip()
             return LoginCheck(code, words)
+
+    async def _login_windows(self, proc: asyncio_subprocess.Process) -> LoginCheck:
+        """Windows: :meth:`check_login`'s rest, with the child's job released
+        on every way out; a cancelled check ends its child at once (the
+        release terminates the job)."""
+        try:
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=CHECK_LOGIN_TIMEOUT_SECS)
+            except TimeoutError:
+                await self._terminate(proc)
+                result = LoginCheck(1, f"the login check took longer than {CHECK_LOGIN_TIMEOUT_SECS:.0f}s")
+            else:
+                code = proc.returncode if proc.returncode is not None else 1
+                words = (out if code == 0 else err or out).decode("utf-8", "replace").strip()
+                result = LoginCheck(code, words)
+        except BaseException as leaving:
+            release_after(proc, leaving)
+            raise
+        release_after(proc, None)
+        return result
 
     async def shutdown(self) -> None:
         for task in list(self._tasks.values()):
