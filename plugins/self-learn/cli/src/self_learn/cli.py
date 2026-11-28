@@ -4627,7 +4627,7 @@ def _mutating_epilogue(home=None, *, no_push: bool = False) -> str:
     if os.name == "nt":
         from . import _windows_integration as _win
 
-        if _win.PLATFORM_REFUSED.get() or getattr(_win, '_STICKY', False):  # this command's own platform refusal flushes nothing
+        if _win.PLATFORM_REFUSED.get():  # this command's own platform refusal flushes nothing
             return "refused"
     return _flush_spool_best_effort(home, no_push=no_push)
 

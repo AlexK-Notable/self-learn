@@ -53,7 +53,6 @@ def mark_refused(exc: BaseException) -> None:
     ended it: a platform refusal keeps the epilogue from flushing."""
     if isinstance(exc, (PlatformRefusal, PlatformProposalError)):
         PLATFORM_REFUSED.set(True)
-        globals()['_STICKY'] = True
 
 
 def hooks_off() -> bool:
@@ -147,7 +146,7 @@ def runtime_refusal(args, home: Path) -> str | None:
     elif command == "supersede":
         checks.append((args.old_id, placed_hook(home, args.old_id)))
     elif command == "replace":
-        for record_id in (args.id,):
+        for record_id in (args.id, *(args.also or ())):
             checks.append((record_id, placed_hook(home, record_id)))
         if args.dest is not None:
             checks.append((args.id, args.dest.partition(":")[0] == "hook"))
