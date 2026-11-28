@@ -413,8 +413,12 @@ def test_foreign_registry_is_readable_and_preserved(home, tmp_path, capsys):
     assert hosts.load_hosts(home).projects == []
     host = tmp_path / "local"
     host.mkdir()
-    assert cli.main(["host", "add", str(host), "--mode", "plain"]) != 0
-    assert registry.read_bytes() == before and list(host.iterdir()) == []
+    # Fix round 1 (gate BLOCKER 3): a write keeps the foreign entry byte for
+    # byte instead of refusing the whole registry.
+    assert cli.main(["host", "add", str(host), "--mode", "plain"]) == 0
+    after = registry.read_bytes()
+    assert after != before and b"- path: /foreign/source\n  mode: plain\n" in after
+    assert [Path(p).resolve() for p in hosts.load_hosts(home).projects] == [host.resolve()]
 
 
 @windows

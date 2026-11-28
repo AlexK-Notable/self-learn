@@ -691,7 +691,7 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     hooked_bytes = as_hook(s, hooked, "hooks/self-learn/guard.sh", warn=True)
     sibling = record_path(s, proposed).parent.parent / "proposals" / f"{proposed}.yaml"
     sibling.parent.mkdir(exist_ok=True)
-    sibling.write_text(HOOK_PROPOSAL, encoding="utf-8")
+    sibling.write_bytes(HOOK_PROPOSAL.encode("utf-8"))
     s.git(s.ledger, "add", "--", sibling.relative_to(s.ledger).as_posix())
     s.git(s.ledger, "commit", "-q", "-m", "a hook proposal written on Linux")
     # A recorded pending placement of the warning hook (this machine's cache).
@@ -774,7 +774,7 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
             problems.append("a read of the hook proposal: " + json.dumps(result, ensure_ascii=True))
     if r[4]["rc"] == 0 or "not validated on this platform" not in r[4]["err"]:
         problems.append("proposal validate: " + json.dumps(r[4], ensure_ascii=True))
-    if sibling.read_text(encoding="utf-8") != HOOK_PROPOSAL:
+    if sibling.read_bytes() != HOOK_PROPOSAL.encode("utf-8"):
         problems.append("the hook proposal was stamped or changed")
     if REFUSED not in r[5]["out"] + r[5]["err"]:
         problems.append("route --dry-run: " + json.dumps(r[5], ensure_ascii=True))
@@ -830,17 +830,17 @@ def test_windows_registry_keeps_other_machines_entries(session):
     registered old path."""
     s = session
     s.setup_lessons(1)
+    # Seed the foreign entries in the shape the shared writer gives them (the
+    # shape a Linux machine's self-learn wrote), around this machine's entry.
     text = registry_text(s).decode("utf-8")
-    lines = text.splitlines(keepends=True)
-    (entry,) = [i for i, line in enumerate(lines) if "path:" in line]
-    indent = lines[entry][: lines[entry].index("- ")]
+    assert text.startswith("skills_root:") and "\nprojects:\n" in text, text
+    local_block = text.split("\nprojects:\n", 1)[1]
+    indent = local_block[: local_block.index("- ")]
     alpha = f"{indent}- path: /srv/linux/alpha\n".encode()
     beta = f"{indent}- path: /srv/linux/beta\n{indent}  mode: plain\n".encode()
     root_line = b"skills_root: /srv/linux/skills\n"
-    (root,) = [i for i, line in enumerate(lines) if line.startswith("skills_root:")]
-    lines[root] = root_line.decode()
-    lines[entry:entry + 1] = [alpha.decode(), lines[entry], beta.decode()]
-    (s.ledger / "hosts.yaml").write_bytes("".join(lines).encode("utf-8"))
+    seeded = root_line + b"projects:\n" + alpha + local_block.encode("utf-8") + beta
+    (s.ledger / "hosts.yaml").write_bytes(seeded)
     s.git(s.ledger, "add", "--", "hosts.yaml")
     s.git(s.ledger, "commit", "-q", "-m", "a registry shared with a Linux machine")
     hosts = {name: s.root / name for name in ("second", "third", "fourth", "third moved", "fourth moved", "spare")}
@@ -984,7 +984,9 @@ def _skill_env(tmp_path, monkeypatch, autocrlf: str, marketplace: bytes | None =
     tmp_path.mkdir(parents=True, exist_ok=True)
     env = sk1.Env(tmp_path, monkeypatch)
     git(env.root, "config", "core.autocrlf", autocrlf)
-    data = env.marketplace.read_bytes().replace(b"\n", b"\r\n") if marketplace is None else marketplace
+    # (write_text already wrote the seed with CRLF on Windows: normalize first)
+    seed = env.marketplace.read_bytes().replace(b"\r\n", b"\n")
+    data = seed.replace(b"\n", b"\r\n") if marketplace is None else marketplace
     env.marketplace.write_bytes(data)
     git(env.root, "add", "--", ".claude-plugin/marketplace.json")
     git(env.root, "commit", "-q", "-m", "marketplace as a Windows editor saved it")
@@ -1049,7 +1051,7 @@ def test_windows_rollbacks_restore_the_marketplace_bytes(tmp_path, monkeypatch):
     loose.mkdir(parents=True)
     for rel, body in sk1.draft("w4-loose").items():
         (loose / rel).parent.mkdir(parents=True, exist_ok=True)
-        (loose / rel).write_text(body, encoding="utf-8")
+        (loose / rel).write_bytes(body.encode("utf-8"))
     head = env.head(env.root)
 
     def refused(*args, **kwargs):
