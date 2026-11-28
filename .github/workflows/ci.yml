@@ -729,13 +729,17 @@ jobs:
           $native = @(
             'test_windows_extra_matches_the_step'
             'test_windows_sender_passes_the_helper_its_arguments_as_a_list'
-            'test_windows_sender_never_raises_into_its_caller[oserror]'
-            'test_windows_sender_never_raises_into_its_caller[timeout]'
-            'test_windows_sender_never_raises_into_its_caller[other]'
+            'test_windows_sender_never_raises_into_its_caller[launcher]'
+            'test_windows_sender_never_raises_into_its_caller[spawn-oserror]'
+            'test_windows_sender_never_raises_into_its_caller[spawn-other]'
+            'test_windows_sender_never_raises_into_its_caller[watch]'
+            'test_windows_helper_failing_before_its_code_is_logged_by_the_sender'
+            'test_windows_sender_returns_before_the_helper_ends'
             'test_windows_launcher_is_a_gui_program'
             'test_windows_helper_exits_quietly_within_the_bound[pythonw.exe]'
             'test_windows_helper_exits_quietly_within_the_bound[python.exe]'
             'test_windows_hostile_text_crosses_the_command_line_verbatim'
+            'test_windows_real_helper_takes_hostile_text_as_data'
             'test_windows_refused_open_exits_2_and_logs'
           )
           $failures = @()
@@ -754,14 +758,14 @@ jobs:
             $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
             $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
             $linux = @($skips | Where-Object { $_.name -ceq 'test_linux_send_keeps_the_companion_script' -and $_.skipped.message -ceq 'Linux notification contract' })
-            $extraOnly = '^test_windows_(toast_document_loads_in_winrt\[.+\]|shown_toast_stays_in_action_center|switched_off_notifications_are_logged\[.+\])$'
+            $extraOnly = '^test_windows_(toast_document_loads_in_winrt\[.+\]|shown_toast_stays_in_action_center)$'
             $winrt = @($ran | Where-Object { $_ -cmatch $extraOnly })
             $noextra = @($skips | Where-Object { $_.name -cmatch $extraOnly -and $_.skipped.message -ceq 'desktop extra not installed' })
             $missing = @($native | Where-Object { $ran -cnotcontains $_ })
-            $expectRan = if ($mode -eq 'present') { 67 } else { 56 }
-            $expectSkips = if ($mode -eq 'present') { 1 } else { 12 }
-            $expectWinrt = if ($mode -eq 'present') { 11 } else { 0 }
-            $expectNoextra = if ($mode -eq 'present') { 0 } else { 11 }
+            $expectRan = if ($mode -eq 'present') { 94 } else { 86 }
+            $expectSkips = if ($mode -eq 'present') { 1 } else { 9 }
+            $expectWinrt = if ($mode -eq 'present') { 8 } else { 0 }
+            $expectNoextra = if ($mode -eq 'present') { 0 } else { 8 }
             if ($missing.Count -or $ran.Count -ne $expectRan -or $skips.Count -ne $expectSkips -or
                 $linux.Count -ne 1 -or $winrt.Count -ne $expectWinrt -or $noextra.Count -ne $expectNoextra) {
               $failures += "Unexpected notification test selection ($mode): ran $($ran.Count), skipped $($skips.Count), missing $($missing -join ', ')"

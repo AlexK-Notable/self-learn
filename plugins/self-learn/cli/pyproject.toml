@@ -30,8 +30,8 @@ sdk = []
 # carries the Windows marker, so this extra installs nothing on Linux.
 desktop = [
     "winrt-runtime>=4,<5 ; sys_platform == 'win32'",
-    "winrt-Windows.UI.Notifications>=4!10.0 ; sys_platform == 'win32'",
-    "winrt-Windows.Data.Xml.Dom>=4!10.0 ; sys_platform == 'win32'",
+    "winrt-Windows.UI.Notifications>=4!10.0,<5!0 ; sys_platform == 'win32'",
+    "winrt-Windows.Data.Xml.Dom>=4!10.0,<5!0 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]

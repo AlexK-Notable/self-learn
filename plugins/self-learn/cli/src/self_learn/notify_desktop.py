@@ -8,9 +8,11 @@ on Windows ``overseer.notify.send`` runs this module instead, through
 
     pythonw.exe -I -m self_learn.notify_desktop --title T --body B [--open URL]
 
-It shows one Windows toast and exits. It never prints, never raises out of
-:func:`main`, and logs exactly one line per run to ``notify.log`` in the
-per-home cache folder (``names.home_cache()``). When the optional
+The sender starts it with ``procs.spawn_detached`` and returns at once; the
+helper outlives its caller. It shows one Windows toast and exits. It never
+prints, never raises out of :func:`entry` or :func:`main`, and logs exactly
+one line per run to ``notify.log`` in the cache folder of the ledger home the
+sender passes in ``SELF_LEARN_HOME`` (``names.home_cache()``). When the optional
 ``desktop`` extra (the PyWinRT packages) is not installed, or Windows has no
 notification service for this session (a server, a CI runner, a session
 without a desktop), it logs that one line and exits 0.
@@ -25,9 +27,11 @@ required to respond to user interactions with a notification". The extra
 therefore installs the PyWinRT packages desktop-notifier itself builds on
 and this module writes the toast XML directly.
 
-Bound: a watchdog ends the process with exit 0 after
-:data:`DEADLINE_SECONDS` whatever WinRT is doing, and the sender waits at
-most :data:`CALLER_TIMEOUT_SECONDS` before the process facade kills it.
+Bound: a watchdog, armed until the process ends, ends it with exit 0 after
+:data:`DEADLINE_SECONDS` whatever WinRT is doing, and a backstop ends it
+:data:`EXPIRE_GRACE_SECONDS` later even when its log line cannot be written.
+The sender's watcher thread reads the exit status for at most
+:data:`CALLER_TIMEOUT_SECONDS` and logs a status other than 0.
 
 Arguments: each of ``--title``, ``--body`` and ``--open`` is given at most
 once, as its own argument, and the argument after it is its value verbatim,
@@ -39,11 +43,13 @@ URL on the UI's own loopback address ``127.0.0.1``.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 import threading
 from pathlib import Path
-from typing import Callable, Sequence
+from types import SimpleNamespace
+from typing import Any, Callable, NoReturn, Sequence
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element, SubElement, tostring
 
@@ -56,8 +62,16 @@ AUMID_KEY = "Software\\Classes\\AppUserModelId\\" + AUMID
 
 #: The helper ends itself after this many seconds, shown or not.
 DEADLINE_SECONDS = 6.0
-#: The sender's bound on the helper (``procs.run_bounded`` kills it after).
+#: How long the sender waits to read the helper's exit status (it does not
+#: hold the helper up: the helper is detached and ends by itself).
 CALLER_TIMEOUT_SECONDS = 10.0
+#: After the watchdog fires, the most its log line may take.
+EXPIRE_GRACE_SECONDS = 1.0
+#: The toasts' group in the notification history.
+GROUP = "self-learn"
+#: OpenProcess rights for waiting on the helper and reading its exit status.
+_SYNCHRONIZE = 0x00100000
+_QUERY_LIMITED = 0x1000
 
 TITLE_LIMIT = 120
 BODY_LIMIT = 1000
@@ -183,11 +197,21 @@ def toast_xml(title: str, body: str, url: str | None) -> str:
 
 def pythonw_beside(executable: str | None = None) -> Path | None:
     """``pythonw.exe`` in the folder of *executable* (default: this
-    interpreter), or ``None`` when there is none. It is named by absolute
-    path, so neither PATH nor the current folder decides which program runs."""
-    base = Path(executable or sys.executable)
+    interpreter), or ``None`` when there is none or it cannot be told: an
+    interpreter path that is missing, empty or relative, or a file check that
+    fails. It is named by absolute path, so neither PATH nor the current
+    folder decides which program runs."""
+    raw = sys.executable if executable is None else executable
+    if not raw:
+        return None
+    base = Path(raw)
+    if not base.is_absolute() or not base.name:
+        return None
     candidate = base if base.name.lower() == "pythonw.exe" else base.with_name("pythonw.exe")
-    return candidate if candidate.is_file() else None
+    try:
+        return candidate if candidate.is_file() else None
+    except OSError:
+        return None
 
 
 def helper_argv(launcher: Path | str, *, title: str, body: str, url: str | None) -> list[str]:
@@ -200,6 +224,23 @@ def helper_argv(launcher: Path | str, *, title: str, body: str, url: str | None)
     if url is not None:
         argv += ["--open", url]
     return argv
+
+
+def helper_env(home: Path | str | None, env: dict[str, str] | None = None) -> dict[str, str]:
+    """The helper's environment: this one, with ``SELF_LEARN_HOME`` set to
+    the ledger the sender was given, so ``notify.log`` lands in that home's
+    cache folder."""
+    result = dict(os.environ) if env is None else dict(env)
+    if home is not None:
+        result["SELF_LEARN_HOME"] = str(Path(home).expanduser())
+    return result
+
+
+def toast_tag(title: str, body: str) -> str:
+    """The toast's tag in :data:`GROUP`: the same text replaces its earlier
+    toast instead of stacking, and one toast can be removed by itself."""
+    digest = hashlib.sha256(f"{title}\n{body}".encode("utf-8", "surrogatepass"))
+    return digest.hexdigest()[:16]
 
 
 def log_path() -> Path:
@@ -230,10 +271,11 @@ def _register_identity() -> None:
         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, DISPLAY_NAME)
 
 
-def _show(document: str) -> str:
-    """Show *document* as a toast; returns the outcome for the log line."""
+def _winrt() -> Any:
+    """The four WinRT types the helper uses, or ``None`` without the
+    ``desktop`` extra (or off Windows)."""
     if sys.platform != "win32":
-        return "skipped: not Windows"
+        return None
     try:
         from winrt.windows.data.xml.dom import XmlDocument
         from winrt.windows.ui.notifications import (
@@ -242,37 +284,65 @@ def _show(document: str) -> str:
             ToastNotificationManager,
         )
     except ImportError:
-        return "skipped: the desktop extra is not installed"
+        return None
+    return SimpleNamespace(XmlDocument=XmlDocument, NotificationSetting=NotificationSetting,
+                           ToastNotification=ToastNotification,
+                           ToastNotificationManager=ToastNotificationManager)
+
+
+def _show(document: str, tag: str, *, api: Any = None,
+          register: Callable[[], None] | None = None) -> str:
+    """Show *document* as a toast tagged *tag* in :data:`GROUP`; returns the
+    outcome for the log line. *api* and *register* default to WinRT and the
+    per-user registration; tests pass stand-ins."""
+    if api is None:
+        if sys.platform != "win32":
+            return "skipped: not Windows"
+        api = _winrt()
+        if api is None:
+            return "skipped: the desktop extra is not installed"
     try:
-        _register_identity()
-        notifier = ToastNotificationManager.create_toast_notifier(AUMID)
+        (register or _register_identity)()
+        notifier = api.ToastNotificationManager.create_toast_notifier(AUMID)
         try:
             setting = notifier.setting
         except OSError:
-            # desktop-notifier issue #95: some sessions cannot read the
-            # setting yet show toasts; it treats this as allowed, so do we.
-            setting = NotificationSetting.ENABLED
-        if setting != NotificationSetting.ENABLED:
+            # desktop-notifier issue #95, and measured on GitHub's runner
+            # (WinError -2147023728): the setting cannot be read, yet toasts
+            # show. desktop-notifier treats this as allowed, so do we.
+            setting = api.NotificationSetting.ENABLED
+        if setting != api.NotificationSetting.ENABLED:
             return f"skipped: notifications are off for this session ({setting.name})"
-        xml = XmlDocument()
+        xml = api.XmlDocument()
         xml.load_xml(document)
-        notifier.show(ToastNotification(xml))
+        toast = api.ToastNotification(xml)
+        toast.tag = tag
+        toast.group = GROUP
+        notifier.show(toast)
     except Exception as exc:
         return f"skipped: no notification service ({type(exc).__name__}: {exc})"
     return "shown"
 
 
 def _expire() -> None:
+    """The watchdog's end of the process. The backstop ends it even when the
+    log line cannot be written (a stalled cache folder, a held import lock)."""
+    backstop = threading.Timer(EXPIRE_GRACE_SECONDS, os._exit, (EXIT_OK,))
+    backstop.daemon = True
+    backstop.start()
     _log(f"timed out after {DEADLINE_SECONDS:g} s")
     os._exit(EXIT_OK)
 
 
-def main(argv: Sequence[str] | None = None, *,
-         expire: Callable[[], None] | None = None) -> int:
-    """Show one toast and return an exit status; never raises, never prints."""
-    watchdog = threading.Timer(DEADLINE_SECONDS, expire or _expire)
+def _arm(expire: Callable[[], None]) -> threading.Timer:
+    watchdog = threading.Timer(DEADLINE_SECONDS, expire)
     watchdog.daemon = True
     watchdog.start()
+    return watchdog
+
+
+def _run(argv: Sequence[str] | None) -> int:
+    """One request: an exit status; never raises, never prints."""
     try:
         try:
             request = parse_args(list(sys.argv[1:] if argv is None else argv))
@@ -282,14 +352,73 @@ def main(argv: Sequence[str] | None = None, *,
             return EXIT_REFUSED
         title = clean_text(request["title"], TITLE_LIMIT)
         body = clean_text(request["body"], BODY_LIMIT)
-        _log(_show(toast_xml(title, body, url)))
+        _log(_show(toast_xml(title, body, url), toast_tag(title, body)))
         return EXIT_OK
     except BaseException as exc:  # never into the caller, never a traceback
         _log(f"failed: {type(exc).__name__}")
         return EXIT_OK
+
+
+def main(argv: Sequence[str] | None = None, *,
+         expire: Callable[[], None] | None = None) -> int:
+    """In-process form of :func:`entry`: the watchdog is cancelled when the
+    request is done, so the calling process lives on."""
+    watchdog = _arm(expire or _expire)
+    try:
+        return _run(argv)
     finally:
         watchdog.cancel()
 
 
+def entry(argv: Sequence[str] | None = None) -> NoReturn:
+    """The helper process: the watchdog stays armed until the process ends,
+    and the process ends with ``os._exit`` straight after the request, so
+    interpreter and WinRT teardown cannot outlive the bound either."""
+    _arm(_expire)
+    os._exit(_run(argv))
+
+
+def open_for_watch(pid: int) -> Any:
+    """A handle that can wait for process *pid* and read its exit status
+    (Windows), taken right after the launch; ``None`` when it cannot be had.
+    The helper takes at least its interpreter's start-up time, so its PID
+    cannot have been reused yet."""
+    if sys.platform != "win32":
+        return None
+    import win32api
+
+    try:
+        return win32api.OpenProcess(_SYNCHRONIZE | _QUERY_LIMITED, False, pid)
+    except Exception:
+        return None
+
+
+def watch_exit(handle: Any, log: Callable[[str], None]) -> None:
+    """Wait at most :data:`CALLER_TIMEOUT_SECONDS` for the helper behind
+    *handle*; *log* one line when it exited with a status other than 0 (for
+    example before its own code ran) or is still running. Never raises."""
+    if sys.platform != "win32":
+        return
+    import win32api
+    import win32event
+    import win32process
+
+    try:
+        waited = win32event.WaitForSingleObject(handle, int(CALLER_TIMEOUT_SECONDS * 1000))
+        if waited != win32event.WAIT_OBJECT_0:
+            log(f"notify: the Windows notification helper still runs after {CALLER_TIMEOUT_SECONDS:g} s")
+            return
+        status = win32process.GetExitCodeProcess(handle)
+        if status != EXIT_OK:
+            log(f"notify: the Windows notification helper exited {status}")
+    except Exception as exc:
+        log(f"notify: could not read the Windows notification helper's exit ({type(exc).__name__})")
+    finally:
+        try:
+            win32api.CloseHandle(handle)
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    entry()
