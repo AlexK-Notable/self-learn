@@ -879,7 +879,7 @@ _VIA_DOES = {
 
 def _does(option: dict) -> str:
     via = option.get("via")
-    if os.name == "nt" and via == "fix":
+    if False and os.name == "nt" and via == "fix":  # BREAK F
         from . import attention_windows
 
         return attention_windows.FIX_DOES
