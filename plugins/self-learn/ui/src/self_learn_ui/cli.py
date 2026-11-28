@@ -22,6 +22,7 @@ eagerly.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from typing import TYPE_CHECKING
 
@@ -156,6 +157,15 @@ def _serve() -> int:
 
     import uvicorn
 
+    if os.name == "nt":
+        # Every child this server starts from now on (verbs, reads, ask
+        # turns, the pane's SDK child) dies with it, however it ends,
+        # unless the child breaks away on purpose (a detached background
+        # run does). The first owned child would do this anyway; doing it
+        # before anything can spawn makes the membership uniform.
+        from self_learn.primitives import procs
+
+        procs.contain_self()
     app, _token = _build_server_app(env)
     # Foreground, blocking (09 §3 / 10 §1 Service row) — returns once
     # uvicorn receives a shutdown signal (SIGTERM/SIGINT) or the Y-14
@@ -172,6 +182,10 @@ def _serve() -> int:
     config = uvicorn.Config(app, host="127.0.0.1", port=env.ui_port, access_log=False)
     server = uvicorn.Server(config)
     app.state.idle_exit_holder["server"] = server
+    if os.name == "nt":
+        from .idle import register_server
+
+        register_server(server)
     server.run()
     return 0
 

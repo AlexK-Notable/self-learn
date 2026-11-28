@@ -29,6 +29,7 @@ Pinned, verbatim from 10 §1:
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
 from pathlib import Path
 
@@ -59,6 +60,11 @@ CSP_HEADER_VALUE = (
 
 TOKEN_COOKIE_NAME = "slu_token"
 TOKEN_FILE_NAME = "ui-token"
+#: Windows: the token sits in this folder under the runtime root, created
+#: with a protected access list that only this user (plus SYSTEM and the
+#: administrators) can open (``fsops.ensure_private_parent``); a file there
+#: inherits it. The runtime root itself is an ordinary cache folder there.
+WINDOWS_PRIVATE_DIR = "ui"
 
 #: 09 §3 / 09 §5: the 403 page names this script as the fix — it
 #: ensures the service is up and re-mints a tokened URL.
@@ -103,6 +109,8 @@ def resolve_token_path() -> Path:
 
     from self_learn.serve import cache_dir_readonly
 
+    if os.name == "nt":
+        return names.runtime_root(fallback=cache_dir_readonly) / WINDOWS_PRIVATE_DIR / TOKEN_FILE_NAME
     return names.runtime_root(fallback=cache_dir_readonly) / TOKEN_FILE_NAME
 
 
@@ -115,6 +123,12 @@ def write_token_file(token: str) -> Path:
     symlinks refused, fsync'd), not the general :func:`fsops.
     atomic_write` every ledger content write below uses."""
     path = resolve_token_path()
+    if os.name == "nt":
+        # A folder that is a link, belongs to someone else or is readable by
+        # others is refused here, before the token is written.
+        fsops.ensure_private_parent(path.parent)
+        fsops.private_write(path, token)
+        return path
     path.parent.mkdir(parents=True, exist_ok=True)
     fsops.private_write(path, token)
     return path

@@ -32,23 +32,23 @@ import json
 import os
 import shlex
 import shutil
-import signal
 import sys
+import weakref
 from abc import ABC, abstractmethod
 from asyncio import (
     CancelledError,
     Lock,
-    create_subprocess_exec,
     subprocess as asyncio_subprocess,
     timeout as asyncio_timeout,
     wait_for,
 )
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from re import compile as re_compile
 
 from self_learn.cli import EXIT_HELD
+from self_learn.primitives import procs
 
 __all__ = [
     "DEFAULT_MINE_RUN_TIMEOUT_SECS",
@@ -221,6 +221,8 @@ def resolve_self_learn_argv_prefix(environ: dict[str, str] | None = None) -> lis
     reasoning: both packages install into the same uv-managed venv)."""
     env = environ if environ is not None else os.environ
     override = env.get(SELF_LEARN_BIN_ENV)
+    if os.name == "nt":
+        return windows_argv_prefix(env)
     if override:
         return shlex.split(override)
     exe = shutil.which("self-learn", path=env.get("PATH"))
@@ -230,6 +232,83 @@ def resolve_self_learn_argv_prefix(environ: dict[str, str] | None = None) -> lis
     if candidate.exists():
         return [str(candidate)]
     return ["self-learn"]  # let subprocess raise a clear FileNotFoundError
+
+
+class CliOverrideError(ValueError):
+    """``SELF_LEARN_UI_CLI_BIN`` names something the Windows UI will not run."""
+
+
+def windows_argv_prefix(environ: Mapping[str, str]) -> list[str]:
+    """The CLI argv prefix on Windows (``resolve_self_learn_argv_prefix``
+    calls it there only; it is pure, so it is tested everywhere).
+
+    The override is never split by POSIX shell rules (a Windows path's
+    backslashes and spaces are not shell syntax): either a JSON array of
+    strings, the program first (``["C:/venv/Scripts/python.exe", "C:/t/fake.py"]``),
+    or one program path taken whole. A ``.cmd`` or ``.bat`` program is refused
+    (Windows would hand it to ``cmd.exe``, which parses its arguments again).
+
+    Without an override: the ``self-learn.exe`` beside this interpreter (the
+    copy installed with this UI: an installed tool's environment and a
+    checkout's virtual environment both put it there), else the bare name,
+    which the process interface looks up on ``PATH`` only, never in the
+    current folder, refusing shims."""
+    override = environ.get(SELF_LEARN_BIN_ENV)
+    if override:
+        if override.lstrip().startswith("["):
+            try:
+                parsed = json.loads(override)
+            except json.JSONDecodeError as exc:
+                raise CliOverrideError(f"{SELF_LEARN_BIN_ENV} is not a JSON array: {exc}") from exc
+            if not (isinstance(parsed, list) and parsed and all(isinstance(a, str) and a for a in parsed)):
+                raise CliOverrideError(f"{SELF_LEARN_BIN_ENV} must be a JSON array of non-empty strings")
+            prefix = list(parsed)
+        else:
+            prefix = [override]
+        if prefix[0].lower().rstrip(" .").endswith((".cmd", ".bat")):
+            raise CliOverrideError(f"{SELF_LEARN_BIN_ENV} names a batch shim, which is never run: {prefix[0]}")
+        return prefix
+    beside = Path(sys.executable).parent / "self-learn.exe"
+    if beside.is_file():
+        return [str(beside)]
+    return ["self-learn"]
+
+
+#: Windows: the owned children this UI asked to stop (``stop_windows``), so
+#: their exit status can be read as the stop it was (``windows_stopped_code``).
+_WINDOWS_STOPPED: "weakref.WeakSet[asyncio_subprocess.Process]" = weakref.WeakSet()
+
+#: What Linux reports for a child ended by SIGKILL; a Windows child the UI
+#: stopped is reported the same way, so every page reads the outcome alike.
+_SIGKILL_STATUS = -9
+
+
+async def stop_windows(proc: asyncio_subprocess.Process, *, kill_grace: float,
+                       wait_after_lost_kill: bool, soft_request=None) -> None:
+    """Windows only: ``procs.terminate_owned`` for a child this UI started,
+    remembered as stopped. A teardown that reports processes outliving the
+    grace or pipes closed by force (``TimeoutError``) is logged, never raised:
+    the job was terminated either way, and the caller's outcome (a failed
+    verb, a cancelled request) stands."""
+    _WINDOWS_STOPPED.add(proc)
+    try:
+        await procs.terminate_owned(proc, kill_grace=kill_grace,
+                                    wait_after_lost_kill=wait_after_lost_kill,
+                                    soft_request=soft_request)
+    except TimeoutError as exc:
+        from . import uilog
+
+        uilog.log(f"stopping PID {proc.pid}: {exc}")
+
+
+def windows_stopped_code(proc: asyncio_subprocess.Process, code: int) -> int:
+    """Windows only: the exit status the page reads. A child the UI stopped
+    ends with 1 when its job was terminated, or 0 when only the job's closure
+    killed it; both read as Linux's SIGKILL status. Any other status (a child
+    that honoured a soft stop exits with its own, such as 7) is kept."""
+    if proc in _WINDOWS_STOPPED and code in (0, 1):
+        return _SIGKILL_STATUS
+    return code
 
 
 #: The pane track's (U6) session-interrupt hook: given the record id a
@@ -330,72 +409,33 @@ def _verb_timeout_for(
     return default
 
 
-def _signal_group(proc: asyncio_subprocess.Process, sig: int) -> bool:
-    """Send ``sig`` to the whole process GROUP ``proc`` leads — not just
-    ``proc.pid`` (fold m-3: a per-pid kill left a verb's grandchildren —
-    ``git``, an editor hook — running when the direct child forked rather
-    than exec'd them). Group-kill is only correct when ``proc.pid`` LEADS
-    its own group — true for everything :func:`RealRunner._spawn` starts
-    (``start_new_session=True`` makes ``proc.pid`` its own session AND
-    process group leader, so ``os.getpgid(proc.pid) == proc.pid``). But
-    this function is public (:data:`__all__`) and ``communicate_bounded``
-    with it, so fold m-1 (gate-flagged MINOR): a caller handed a
-    ``Process`` spawned WITHOUT ``start_new_session=True`` shares the
-    CALLER's own process group — signalling that group would hit the
-    caller too (the UI server, or the test runner), not just the child.
-    Checked here instead of trusted: only ``os.killpg`` when ``proc.pid``
-    actually leads the group; otherwise fall back to a per-pid
-    ``os.kill``, which only ever reaches the one process asked for.
-    Returns ``False`` when the target is already gone
-    (``ProcessLookupError`` — the same exited-before-we-signaled race as
-    a per-pid kill, now checked at whichever granularity applies)."""
-    try:
-        pgid = os.getpgid(proc.pid)
-        if pgid == proc.pid:
-            os.killpg(pgid, sig)
-        else:
-            os.kill(proc.pid, sig)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 async def _terminate_then_kill(
     proc: asyncio_subprocess.Process, *, kill_grace: float
 ) -> None:
     """terminate -> grace -> kill -> reap, at PROCESS-GROUP granularity
-    (fold m-3). Never raises: a group that's already gone between our own
-    check and the signal is not an error — :func:`_signal_group`'s
-    ``False`` return is exactly that race, and is treated as "already
+    (fold m-3: a per-pid kill left a verb's grandchildren — ``git``, an
+    editor hook — running when the direct child forked rather than exec'd
+    them). Never raises: a group that's already gone between our own
+    check and the signal is not an error, and is treated as "already
     handled", never retried. Every wait here is itself bounded by
-    ``kill_grace``, so a child that ignores BOTH signals (not a real
-    scenario — SIGKILL cannot be blocked or ignored — but kept bounded
-    defensively) still returns control to the caller rather than hanging
-    this function forever."""
-    if proc.returncode is not None:
-        return  # already exited — nothing to escalate
-    if not _signal_group(proc, signal.SIGTERM):
+    ``kill_grace``, so a child that ignores BOTH signals still returns
+    control to the caller rather than hanging this function forever.
+
+    S-NEXT-w8-ui: the body moved into the process interface
+    (:func:`self_learn.primitives.procs.terminate_owned`), whose POSIX side
+    is this function's former body copied exactly: SIGTERM to the group
+    ``proc.pid`` leads (``os.killpg`` only when ``os.getpgid(proc.pid) ==
+    proc.pid``, else ``os.kill`` of that one PID — fold m-1: a ``Process``
+    spawned WITHOUT a new session shares the CALLER's group, which must
+    never be signalled), ``kill_grace`` to exit, then SIGKILL the same way
+    and ``kill_grace`` again; ``ProcessLookupError`` ends it quietly.
+    Windows: the job the child runs in is terminated after the grace (no
+    soft channel to a verb), and a teardown report is logged, never
+    raised."""
+    if os.name == "nt":
+        await stop_windows(proc, kill_grace=kill_grace, wait_after_lost_kill=False)
         return
-    try:
-        await wait_for(proc.wait(), timeout=kill_grace)
-        return
-    except TimeoutError:
-        pass
-    # `wait_for` above only raises `TimeoutError` when `proc.wait()` had
-    # NOT yet resolved by the deadline — asyncio sets `proc.returncode`
-    # via the exact same child-watcher callback that resolves `wait()`,
-    # so reaching here already guarantees `proc.returncode is None`; a
-    # second `if proc.returncode is None:` guard here would be an
-    # equivalent mutant (n-3 fold — no real execution path makes it
-    # false, so no test can observe removing it).
-    if not _signal_group(proc, signal.SIGKILL):
-        return
-    try:
-        await wait_for(proc.wait(), timeout=kill_grace)
-    except TimeoutError:
-        pass  # best-effort reap; SIGKILL cannot be ignored, so the
-        # process is dying regardless — a later ``proc.wait()`` still
-        # reaps it cleanly (asyncio's child watcher owns that).
+    await procs.terminate_owned(proc, kill_grace=kill_grace)
 
 
 async def communicate_bounded(
@@ -419,6 +459,8 @@ async def communicate_bounded(
     except TimeoutError:
         await _terminate_then_kill(proc, kill_grace=kill_grace)
         message = f"self-learn-ui: verb exceeded {timeout}s and was terminated\n"
+        if os.name == "nt":
+            return b"", message.encode("utf-8"), windows_stopped_code(proc, _exit_code_of(proc))
         return b"", message.encode("utf-8"), _exit_code_of(proc)
     except CancelledError:
         await _terminate_then_kill(proc, kill_grace=kill_grace)
@@ -569,19 +611,22 @@ class RealRunner(VerbRunner):
         cmd = [*self._argv_prefix, *argv]
         label = "self-learn " + " ".join(argv)
         try:
-            proc = await create_subprocess_exec(
+            # fold m-3, S-NEXT-w8-ui: the process interface starts the verb
+            # as the owner of its whole tree. POSIX: exactly the
+            # `create_subprocess_exec(*cmd, env=full_env, stdout=PIPE,
+            # stderr=PIPE, start_new_session=True)` this site made itself —
+            # a new session (and therefore a new process GROUP, `setsid()`
+            # under the hood) makes `proc.pid` its own group leader, so
+            # `_terminate_then_kill`'s `os.killpg` signals exactly this
+            # verb's subtree (including any grandchildren it forks, e.g.
+            # `git`, an editor hook) and NEVER a group this server process
+            # happens to share with anything else. Windows: a job of its
+            # own holds the verb and everything it starts.
+            proc = await procs.async_owned_child(
                 *cmd,
                 env=full_env,
                 stdout=asyncio_subprocess.PIPE,
                 stderr=asyncio_subprocess.PIPE,
-                # fold m-3: a new session (and therefore a new process
-                # GROUP, `setsid()` under the hood) makes `proc.pid` its
-                # own group leader — required for `_terminate_then_kill`'s
-                # `os.killpg` to signal exactly this verb's subtree
-                # (including any grandchildren it forks, e.g. `git`, an
-                # editor hook) and NEVER a group this server process
-                # happens to share with anything else.
-                start_new_session=True,
             )
         except OSError as exc:
             return RunResult(1, stderr=f"{label} failed to start: {exc}")
@@ -595,6 +640,10 @@ class RealRunner(VerbRunner):
         stdout_b, stderr_b, exit_code = await communicate_bounded(
             proc, timeout=timeout, kill_grace=self._kill_grace
         )
+        if os.name == "nt":
+            # The verb is done; whatever it left in its job (a child that
+            # did not break away) ends now, not when the object is dropped.
+            procs.release_owned(proc)
         return RunResult(
             exit_code=exit_code,
             stdout=stdout_b.decode("utf-8", errors="replace"),

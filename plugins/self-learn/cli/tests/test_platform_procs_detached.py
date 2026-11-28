@@ -35,7 +35,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import self_learn
 from self_learn.primitives import procs
 
 
@@ -46,7 +45,10 @@ linux = pytest.mark.skipif(sys.platform != "linux", reason="Linux process contra
 #: python.exe is a launcher whose PID differs from the Python it starts).
 _BASE = getattr(sys, "_base_executable", sys.executable)
 _PURELIB = sysconfig.get_paths()["purelib"]
-_UI_SRC = Path(self_learn.__file__).resolve().parents[3] / "ui" / "src" / "self_learn_ui"
+#: The web UI's spawn and stop code as it stood before it moved onto this
+#: interface (S-NEXT-w8-ui): frozen excerpts, compared with the POSIX side.
+#: The UI's own tests check that its code now calls the interface.
+_UI_BEFORE = Path(__file__).resolve().parent / "fixtures" / "ui-before-owned-children"
 #: What a Python process exits with when a console control event ends it.
 _STATUS_CONTROL_C_EXIT = 0xC000013A
 _DETACHED_PROCESS = 0x00000008
@@ -187,7 +189,7 @@ def test_detached_copy_matches_overseer_notify(monkeypatch, tmp_path):
 
 
 def _ui_tree(name):
-    path = _UI_SRC / name
+    path = _UI_BEFORE / f"{name}.txt"
     assert path.is_file(), path
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 

@@ -1,0 +1,109 @@
+# Frozen excerpt of plugins/self-learn/ui/src/self_learn_ui/runner.py at commit
+# 90dd67f8, the last commit before the web UI moved its child processes onto
+# primitives/procs.py (S-NEXT-w8-ui). test_platform_procs_detached.py compares
+# the process interface's POSIX side with this code. Never edit it.
+
+
+def _signal_group(proc: asyncio_subprocess.Process, sig: int) -> bool:
+    """Send ``sig`` to the whole process GROUP ``proc`` leads — not just
+    ``proc.pid`` (fold m-3: a per-pid kill left a verb's grandchildren —
+    ``git``, an editor hook — running when the direct child forked rather
+    than exec'd them). Group-kill is only correct when ``proc.pid`` LEADS
+    its own group — true for everything :func:`RealRunner._spawn` starts
+    (``start_new_session=True`` makes ``proc.pid`` its own session AND
+    process group leader, so ``os.getpgid(proc.pid) == proc.pid``). But
+    this function is public (:data:`__all__`) and ``communicate_bounded``
+    with it, so fold m-1 (gate-flagged MINOR): a caller handed a
+    ``Process`` spawned WITHOUT ``start_new_session=True`` shares the
+    CALLER's own process group — signalling that group would hit the
+    caller too (the UI server, or the test runner), not just the child.
+    Checked here instead of trusted: only ``os.killpg`` when ``proc.pid``
+    actually leads the group; otherwise fall back to a per-pid
+    ``os.kill``, which only ever reaches the one process asked for.
+    Returns ``False`` when the target is already gone
+    (``ProcessLookupError`` — the same exited-before-we-signaled race as
+    a per-pid kill, now checked at whichever granularity applies)."""
+    try:
+        pgid = os.getpgid(proc.pid)
+        if pgid == proc.pid:
+            os.killpg(pgid, sig)
+        else:
+            os.kill(proc.pid, sig)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def _terminate_then_kill(
+    proc: asyncio_subprocess.Process, *, kill_grace: float
+) -> None:
+    """terminate -> grace -> kill -> reap, at PROCESS-GROUP granularity
+    (fold m-3). Never raises: a group that's already gone between our own
+    check and the signal is not an error — :func:`_signal_group`'s
+    ``False`` return is exactly that race, and is treated as "already
+    handled", never retried. Every wait here is itself bounded by
+    ``kill_grace``, so a child that ignores BOTH signals (not a real
+    scenario — SIGKILL cannot be blocked or ignored — but kept bounded
+    defensively) still returns control to the caller rather than hanging
+    this function forever."""
+    if proc.returncode is not None:
+        return  # already exited — nothing to escalate
+    if not _signal_group(proc, signal.SIGTERM):
+        return
+    try:
+        await wait_for(proc.wait(), timeout=kill_grace)
+        return
+    except TimeoutError:
+        pass
+    # `wait_for` above only raises `TimeoutError` when `proc.wait()` had
+    # NOT yet resolved by the deadline — asyncio sets `proc.returncode`
+    # via the exact same child-watcher callback that resolves `wait()`,
+    # so reaching here already guarantees `proc.returncode is None`; a
+    # second `if proc.returncode is None:` guard here would be an
+    # equivalent mutant (n-3 fold — no real execution path makes it
+    # false, so no test can observe removing it).
+    if not _signal_group(proc, signal.SIGKILL):
+        return
+    try:
+        await wait_for(proc.wait(), timeout=kill_grace)
+    except TimeoutError:
+        pass
+
+
+async def _spawn(self, argv: list[str]) -> RunResult:
+    full_env = dict(self._env if self._env is not None else os.environ)
+    full_env["SELF_LEARN_HOME"] = str(self._home)
+    cmd = [*self._argv_prefix, *argv]
+    label = "self-learn " + " ".join(argv)
+    try:
+        proc = await create_subprocess_exec(
+            *cmd,
+            env=full_env,
+            stdout=asyncio_subprocess.PIPE,
+            stderr=asyncio_subprocess.PIPE,
+            # fold m-3: a new session (and therefore a new process
+            # GROUP, `setsid()` under the hood) makes `proc.pid` its
+            # own group leader — required for `_terminate_then_kill`'s
+            # `os.killpg` to signal exactly this verb's subtree
+            # (including any grandchildren it forks, e.g. `git`, an
+            # editor hook) and NEVER a group this server process
+            # happens to share with anything else.
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return RunResult(1, stderr=f"{label} failed to start: {exc}")
+    # BOUNDED (M-H / C05): never a bare `await proc.communicate()` —
+    # see `communicate_bounded` for the terminate -> grace -> kill ->
+    # reap contract on timeout AND on this task being cancelled.
+    # Per-verb bound (fold m-4): `mine run` gets a much longer
+    # ceiling than every other pinned verb — see
+    # `_verb_timeout_for`'s own docstring.
+    timeout = _verb_timeout_for(argv, default=self._verb_timeout, env=self._env)
+    stdout_b, stderr_b, exit_code = await communicate_bounded(
+        proc, timeout=timeout, kill_grace=self._kill_grace
+    )
+    return RunResult(
+        exit_code=exit_code,
+        stdout=stdout_b.decode("utf-8", errors="replace"),
+        stderr=stderr_b.decode("utf-8", errors="replace"),
+    )

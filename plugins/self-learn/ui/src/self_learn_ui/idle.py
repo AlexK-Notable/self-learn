@@ -38,6 +38,7 @@ import asyncio
 import os
 import signal
 import time
+import weakref
 from collections.abc import Callable
 
 from . import uilog
@@ -47,6 +48,7 @@ __all__ = [
     "ActivityTracker",
     "IdleMonitor",
     "default_exit",
+    "register_server",
     "resolve_idle_window",
 ]
 
@@ -125,8 +127,38 @@ def default_exit() -> None:
     143) and ``Restart=on-failure`` restarts the service — the exact
     opposite of stay-down. This SIGTERM fallback exists only so a
     caller that armed the monitor without wiring a callback still
-    shuts down rather than silently never exiting."""
+    shuts down rather than silently never exiting.
+
+    Windows: a signal sent to oneself there ends the process at once, with
+    no graceful shutdown and a non-zero status, so the fallback sets
+    ``should_exit`` on the uvicorn servers :func:`register_server` recorded
+    instead (the same flag the production callback sets: a clean exit 0)."""
+    if os.name == "nt":
+        _windows_exit()
+        return
     os.kill(os.getpid(), signal.SIGTERM)
+
+
+#: Windows: the uvicorn servers this process runs (``cli._serve`` registers
+#: its own), held weakly; the idle fallback asks them to exit.
+_SERVERS: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def register_server(server) -> None:
+    """Record a uvicorn ``Server`` for :func:`default_exit`'s Windows path."""
+    _SERVERS.add(server)
+
+
+def _windows_exit() -> None:
+    """Set ``should_exit`` on every registered server; log when there is none
+    (an embedder that armed the monitor without running a server): nothing
+    graceful can be stopped then, and a self-signal is never sent."""
+    servers = list(_SERVERS)
+    if not servers:
+        uilog.log("idle monitor: exit requested but no uvicorn server is registered -- nothing to stop")
+        return
+    for server in servers:
+        server.should_exit = True
 
 
 class IdleMonitor:

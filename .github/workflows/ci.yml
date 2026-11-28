@@ -819,6 +819,48 @@ jobs:
             throw "Windows UI package data test selection changed: ran $ran, skipped $($skips.Count)"
           }
 
+      - name: Windows UI server
+        working-directory: plugins/self-learn/ui
+        timeout-minutes: 8
+        run: |
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP "ms-playwright"
+          uv run --no-sync python -m playwright install --only-shell chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path $env:RUNNER_TEMP "ui-windows-server.xml"
+          uv run --no-sync python -m pytest tests/test_windows_ui.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_windows_override_is_an_explicit_program_never_shell_split'
+            'test_windows_resolution_goes_through_the_windows_rules'
+            'test_every_spawn_moved_onto_owned_children_with_its_arguments[runner.py]'
+            'test_every_spawn_moved_onto_owned_children_with_its_arguments[ask_runner.py]'
+            'test_stops_moved_onto_terminate_owned_with_the_matching_wait_rule'
+            'test_idle_fallback_sets_should_exit_on_registered_servers'
+            'test_windows_default_exit_does_not_signal_this_process'
+            'test_idle_shutdown_ends_the_real_server_with_status_zero'
+            'test_windows_token_is_written_in_a_private_folder_under_the_runtime_root'
+            'test_windows_token_refuses_a_folder_others_can_read'
+            'test_windows_reply_file_is_private'
+            'test_windows_verb_watchdog_stops_the_tree_and_reports_a_kill'
+            'test_windows_cancelled_verb_takes_its_tree'
+            'test_windows_verb_result_reaches_the_runner'
+            'test_windows_ask_stop_is_soft_first'
+            'test_windows_ask_stop_turns_hard_after_the_grace'
+            'test_windows_read_helper_is_bounded_and_takes_its_tree'
+            'test_windows_server_token_cookie_and_a_page'
+            'test_windows_server_listens_on_ipv4_loopback_only_and_checks_host'
+            'test_windows_refresh_arrives_after_a_ledger_commit'
+            'test_windows_action_runs_a_stand_in_cli_and_shows_its_result'
+            'test_windows_page_in_headless_chromium'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $unexpected = @($skips | Where-Object { $_.skipped.message -cne "POSIX UI contract" })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $unexpected.Count -or $skips.Count -ne 1) {
+            throw "Windows UI server test selection changed: ran $ran, skipped $($skips.Count), unexpected $($unexpected.Count)"
+          }
+
       - name: Verify LF line endings on armor-pinned fixtures
         run: |
           $files = @(
