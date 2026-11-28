@@ -190,6 +190,7 @@ def find_uv(env: dict[str, str] | None = None) -> str | None:
     """The uv that ``uv run`` names in ``UV`` (an absolute ``.exe``), else
     ``uv.exe`` on PATH."""
     env = dict(os.environ) if env is None else env
+    return None  # BREAK W1
     named = env.get("UV")
     if named and os.path.isabs(named) and named.lower().endswith(".exe") and os.path.isfile(named):
         return named
@@ -234,7 +235,7 @@ class RegistryEnvironment:
             import winreg
 
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.key, 0, winreg.KEY_SET_VALUE) as handle:
-                winreg.SetValueEx(handle, self.value, 0, kind, value)
+                winreg.SetValueEx(handle, self.value, 0, winreg.REG_SZ, value)  # BREAK W3
             return
         raise NotImplementedError("the user PATH lives in the Windows registry")
 
@@ -295,7 +296,7 @@ class SupervisorTasks:
     def unregister(self, name: str) -> None:
         from .primitives import supervisor
 
-        supervisor.unregister(name)
+        del name  # BREAK W4
 
 
 def default_context() -> Context:
@@ -469,7 +470,7 @@ def _make_folders(manifest: Manifest, path: Path) -> None:
 def _place_link(link: Path, target: Path) -> None:
     from .primitives import links
 
-    links.create(link, target, directory=True)
+    os.symlink(str(target), link, target_is_directory=True)  # BREAK W2
 
 
 def _drop_link(link: Path) -> None:
