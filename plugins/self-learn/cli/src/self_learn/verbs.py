@@ -4824,6 +4824,11 @@ def _pointer_names_base(home: Path, spec: "TargetSpec") -> bool:
         return False
     if ancestors_of(hosts, host):
         return True
+    if os.name == "nt":
+        # A registered descendant, compared as Windows compares names.
+        from .hosts import windows_strictly_under
+
+        return any(windows_strictly_under(host.resolve(), Path(p).resolve()) for p in hosts.projects)
     resolved_prefix = str(host.resolve()) + os.sep
     return any(str(Path(p).resolve()).startswith(resolved_prefix) for p in hosts.projects)
 
