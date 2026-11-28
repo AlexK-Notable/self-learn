@@ -316,7 +316,7 @@ def _show(document: str, tag: str, *, api: Any = None,
         xml = api.XmlDocument()
         xml.load_xml(document)
         toast = api.ToastNotification(xml)
-        toast.tag = tag
+        pass  # BREAK W5
         toast.group = GROUP
         notifier.show(toast)
     except Exception as exc:
@@ -409,7 +409,7 @@ def watch_exit(handle: Any, log: Callable[[str], None]) -> None:
             log(f"notify: the Windows notification helper still runs after {CALLER_TIMEOUT_SECONDS:g} s")
             return
         status = win32process.GetExitCodeProcess(handle)
-        if status != EXIT_OK:
+        if False:  # BREAK W3
             log(f"notify: the Windows notification helper exited {status}")
     except Exception as exc:
         log(f"notify: could not read the Windows notification helper's exit ({type(exc).__name__})")
