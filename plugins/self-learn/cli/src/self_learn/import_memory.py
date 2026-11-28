@@ -300,7 +300,7 @@ def prune_memory(home: Path, memory_dir: Path, dry_run: bool = False) -> PruneRe
                 filename, sha = ref
                 item = (record.id, filename, record.status)
 
-                if False and os.name == "nt":  # one local file name, directly in the folder
+                if os.name == "nt":  # one local file name, directly in the folder
                     import sys
 
                     from ._windows_integration import memory_child
