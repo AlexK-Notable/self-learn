@@ -546,6 +546,10 @@ def _path_problem(
         rest = value[1:]
     elif value.startswith("~/"):
         rest = value[2:]
+    elif _WINDOWS_DRIVE_RE.match(value):
+        # A premise a Windows machine wrote (extension 1): judged by the
+        # string alone; its probe never runs here (`_drive_foreign_reason`).
+        return _drive_path_problem(value, what, reads_content=reads_content, policy=policy)
     else:
         return f"{what} must be absolute or start with ~/ (got {value!r})"
     segments = rest.split("/")
@@ -833,6 +837,83 @@ def _windows_probe_path_problem(
     if scan.scan(value):
         return f"{what} looks like it holds a secret (the secret scan matched it)"
     return None
+
+
+def windows_drive_path_problem(value: object, what: str = "the path") -> str | None:
+    """Why *value* is not a drive-rooted Windows path (``C:\\x`` or
+    ``C:/x``) whose every component Windows opens as typed, or ``None``.
+    Pure: a function of the string alone, the same on every platform. The
+    Windows-only checks of other modules (an overseer question's paths,
+    ``look_at``) use it for "an absolute path"."""
+    if not isinstance(value, str) or not value:
+        return f"{what} must be a non-empty path"
+    if not _WINDOWS_DRIVE_RE.match(value):
+        return f"{what} must start with a drive (C:\\...) (got {value!r})"
+    return _windows_native_problem(value, what)
+
+
+def _drive_path_problem(
+    value: str, what: str, *, reads_content: bool, policy: bool
+) -> str | None:
+    """A drive-rooted path on any platform, by the string alone (extension
+    1: a Linux machine loads a premise a Windows machine wrote, and both
+    agree on its verdict). The shape is structure; the component rules,
+    the Windows credential rules and the secret scan are policy -- exactly
+    what :func:`_windows_probe_path_problem` says of a drive path."""
+    shape = _windows_shape_problem(value, what)
+    if shape is not None:
+        return shape
+    if not policy:
+        return None
+    native = _windows_native_problem(value, what)
+    if native is not None:
+        return native
+    problem = _windows_credential_problem(value, reads_content=reads_content)
+    if problem is not None:
+        return f"{what} is refused: {problem}"
+    if scan.scan(value):
+        return f"{what} looks like it holds a secret (the secret scan matched it)"
+    return None
+
+
+#: The probe fields that name a file of this machine, by kind.
+_PATH_FIELDS = {
+    "path": ("path",), "file-match": ("path",), "json-key": ("path",),
+    "yaml-key": ("path",), "toml-key": ("path",), "git-file": ("repo",),
+}
+
+
+def _drive_foreign_reason(probe: object) -> str | None:
+    """Off Windows: the platform reason a probe naming a drive-rooted path
+    is never run (it names a file on Windows), or ``None``. Pure: no path
+    is opened, statted or expanded to decide."""
+    if not isinstance(probe, Mapping):
+        return None
+    for name in _PATH_FIELDS.get(str(probe.get("kind")), ()):
+        value = probe.get(name)
+        if isinstance(value, str) and _WINDOWS_DRIVE_RE.match(value):
+            return "unavailable on Linux: the path names a file on Windows (it starts with a drive letter)"
+    return None
+
+
+def platform_label(probe: object, *, windows: bool | None = None) -> str | None:
+    """A short label for why *probe* cannot run on this operating system
+    (``doctor premises``' platform row), or ``None`` when it can.
+    *windows* defaults to ``os.name == "nt"``; tests pass it. On Windows:
+    the kind, for :data:`WINDOWS_UNAVAILABLE`, or ``a path on Linux``;
+    elsewhere ``a path on Windows``."""
+    if windows is None:
+        windows = os.name == "nt"
+    if not isinstance(probe, Mapping):
+        return None
+    if windows:
+        if probe.get("kind") in WINDOWS_UNAVAILABLE:
+            return str(probe.get("kind"))
+        return "a path on Linux" if _windows_probe_reason(probe) is not None else None
+    return "a path on Windows" if _drive_foreign_reason(probe) is not None else None
+
+
+__all__ += ["platform_label", "windows_drive_path_problem"]
 
 
 def _windows_spelling(value: object) -> object:
@@ -2713,6 +2794,9 @@ def run_probe(probe: Mapping, env: ProbeEnv, *, premise: Mapping | None = None) 
         return unavailable_observation(WINDOWS_UNAVAILABLE[kind], observed_at=at, cause=CAUSE_PLATFORM)
     if os.name == "nt" and (foreign := _windows_probe_reason(probe)) is not None:
         # A path from another system (S-178's rule): never run, never broken.
+        return unavailable_observation(foreign, observed_at=at, cause=CAUSE_PLATFORM)
+    if os.name != "nt" and (foreign := _drive_foreign_reason(probe)) is not None:
+        # A path a Windows machine wrote (extension 1): never run, never broken.
         return unavailable_observation(foreign, observed_at=at, cause=CAUSE_PLATFORM)
     try:
         if kind in _IN_PROCESS_KINDS:

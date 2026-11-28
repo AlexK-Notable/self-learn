@@ -735,7 +735,7 @@ def test_linux_never_watches_for_a_stop_file(monkeypatch, home):
 
 
 @linux
-def test_linux_systemd_probe_still_runs_and_platform_rows_still_count():
+def test_linux_systemd_probe_still_runs_and_platform_rows_never_count():
     calls: list = []
 
     def runner(argv, env, timeout):
@@ -745,5 +745,10 @@ def test_linux_systemd_probe_still_runs_and_platform_rows_still_count():
     obs = premises.run_probe(_LINUX_ONLY_PROBES[0], premises.ProbeEnv(runner=runner))
     assert obs.state == premises.OBS_OK and len(calls) == 2
     premise = {"id": "p1", "claim": "x", "probe": _LINUX_ONLY_PROBES[0]}
-    assert premise_sweep.broken_tail(premise, _rows_of_platform(premise)) is not None
+    # Extension 1 (w6-paths): a platform row is never broken on either
+    # system (a premise from Windows answers with it on Linux); the same rows
+    # without the cause still are.
+    rows = _rows_of_platform(premise)
+    assert premise_sweep.broken_tail(premise, rows) is None
+    assert premise_sweep.broken_tail(premise, [{**r, "cause": ""} for r in rows]) is not None
     assert not premises.read_mount_table("/nonexistent/mountinfo").readable

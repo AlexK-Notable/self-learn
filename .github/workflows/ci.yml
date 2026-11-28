@@ -724,12 +724,36 @@ jobs:
             'test_windows_which_never_answers_from_the_current_folder'
             'test_windows_link_at_a_skills_root_is_refused_where_writes_resolve_it'
             'test_windows_removed_worktree_in_another_case_files_under_its_host'
+            'test_windows_doctor_counts_linux_paths_beside_the_platform_kinds'
+            'test_windows_overseer_takes_drive_paths_through_its_entry_points'
+            'test_windows_look_at_filter_reads_drive_paths'
+            'test_windows_skill_registration_reads_a_backslash_path'
+            'test_windows_ancestry_compares_names_case_insensitively'
+            'test_windows_descendant_check_compares_names_case_insensitively'
+            'test_round_trip_this_platform_writes_its_pinned_block'
+            'test_round_trip_this_platform_reads_the_other_platforms_record'
           )
-          $linux = @('test_linux_premise_paths_unchanged', 'test_linux_removed_worktree_match_stays_case_sensitive')
+          $linux = @(
+            'test_linux_premise_paths_unchanged'
+            'test_linux_removed_worktree_match_stays_case_sensitive'
+            'test_linux_every_path_keeps_its_verdict_and_message_except_the_drive_shape'
+            'test_linux_drive_paths_follow_the_policy_by_the_string_alone'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[path]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[file-match]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[json-key]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[yaml-key]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[toml-key]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[git-file]'
+            'test_linux_doctor_counts_windows_paths_and_never_calls_them_broken'
+            'test_linux_overseer_and_ancestry_paths_unchanged'
+            'test_linux_doctor_rows_count_a_windows_premise_and_break_only_the_other'
+            'test_linux_skill_argument_with_a_backslash_is_still_a_name'
+            'test_linux_descendant_check_stays_case_sensitive'
+          )
           $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
           $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
           $missing = @($native | Where-Object { $ran -cnotcontains $_ })
-          if ($missing.Count -or $ran.Count -ne 202 -or
+          if ($missing.Count -or $ran.Count -ne 252 -or
               (Compare-Object -CaseSensitive $linux @($skips | ForEach-Object { $_.name })) -or
               @($skips | Where-Object { $_.skipped.message -cne 'Linux path contract' }).Count) {
             throw "Windows path test selection changed: ran $($ran.Count), missing $missing, skipped $($skips.Count)"

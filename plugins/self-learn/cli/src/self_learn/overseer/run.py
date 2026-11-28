@@ -2038,6 +2038,22 @@ def _options_problem(
     return out, None
 
 
+def _plan_problem_windows(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """:func:`_plan_problem` on Windows for a plan with a ``cwd``: the cwd
+    is one drive-rooted path (``premises.windows_drive_path_problem``; a
+    path starting with ``/`` names nothing here), and every other rule is
+    the Linux one, applied to the plan without its cwd."""
+    from ..premises import windows_drive_path_problem
+
+    cwd = raw.get("cwd")
+    if not isinstance(cwd, str) or windows_drive_path_problem(cwd) is not None:
+        return None, "plan.cwd must be one absolute path, or null", None
+    plan, problem, refile = _plan_problem({**raw, "cwd": None})
+    if plan is not None:
+        plan["cwd"] = cwd
+    return plan, problem, refile
+
+
 def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """§3.8's plan: `{summary, cwd?, checks: [{say, command?}], steps:
     [{say, command?, sudo}], files: [{path, content}]}`. Answers `(plan,
@@ -2045,6 +2061,8 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     (the ask goes in the user's stead, named), never a plan an agent could
     reach a sudo step in. `plan.sudo` is derived from the steps; a `sudo`
     key the model wrote is ignored."""
+    if os.name == "nt" and isinstance(raw, dict) and raw.get("cwd") is not None:
+        return _plan_problem_windows(raw)
     if not isinstance(raw, dict):
         return None, "plan must be a mapping", None
     unknown = set(raw) - set(PLAN_MODEL_KEYS) - {"sudo"}
@@ -2113,6 +2131,44 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     return plan, None, None
 
 
+def _r2_ask_windows(
+    item: dict[str, Any], row: dict[str, Any], *,
+    known_statements: set[str] | None, look_at_home: Path | None, now: str,
+    notes: list[str], label: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """:func:`_r2_ask` on Windows for an ask with ``look_at``: each path is
+    one drive-rooted path (``premises.windows_drive_path_problem``) and is
+    filtered by ``attention_packet.filter_look_at``'s Windows rules; every
+    other rule is the Linux one, applied to the ask without its look_at.
+    The kept paths take look_at's place in the row (before statements)."""
+    from ..premises import windows_drive_path_problem
+
+    raw_paths = item["look_at"]
+    hits = [hit for text in _strings(raw_paths) for hit in scan.scan(text)]
+    if hits:
+        return None, f"look_at matched the secret scan ({hits[0].rule})"
+    if not isinstance(raw_paths, list) or not all(
+        isinstance(path, str) and windows_drive_path_problem(path) is None for path in raw_paths
+    ):
+        return None, "look_at must be a list of absolute paths"
+    if look_at_home is not None:
+        from .. import attention_packet
+
+        kept, refused = attention_packet.filter_look_at(look_at_home, list(raw_paths))
+        notes.extend(f"question {label}: look_at {why}" for why in refused)
+    else:
+        kept = list(raw_paths)[:5]
+    result, problem = _r2_ask({**item, "look_at": None}, row, known_statements=known_statements,
+                              look_at_home=look_at_home, now=now, notes=notes, label=label)
+    if result is None or not kept:
+        return result, problem
+    named = result.pop("statements", None)
+    result["look_at"] = kept
+    if named is not None:
+        result["statements"] = named
+    return result, problem
+
+
 def _r2_ask(
     item: dict[str, Any], row: dict[str, Any], *,
     known_statements: set[str] | None, look_at_home: Path | None, now: str,
@@ -2123,6 +2179,9 @@ def _r2_ask(
     None)`, or `(None, problem)` to drop it. A `needs: user` ask with no
     valid `because`, or whose plan puts a sudo step after a plain one, is
     filed in the user's stead with its own default, and named in *notes*."""
+    if os.name == "nt" and item.get("look_at") is not None:
+        return _r2_ask_windows(item, row, known_statements=known_statements,
+                               look_at_home=look_at_home, now=now, notes=notes, label=label)
     for key in ("options", "recommend", "plan", "look_at", "statements"):
         hits = [hit for text in _strings(item.get(key)) for hit in scan.scan(text)]
         if hits:

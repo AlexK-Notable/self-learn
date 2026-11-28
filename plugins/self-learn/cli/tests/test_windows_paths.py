@@ -274,8 +274,10 @@ def test_windows_worktree_segments_match_case_insensitively(parts, found):
 
 @linux
 def test_linux_premise_paths_unchanged():
-    refused = premises._path_problem("C:\\Users\\me\\x", "p", reads_content=True)  # noqa: SLF001
-    assert refused == "p must be absolute or start with ~/ (got 'C:\\\\Users\\\\me\\\\x')"
+    refused = premises._path_problem("Users\\me\\x", "p", reads_content=True)  # noqa: SLF001
+    assert refused == "p must be absolute or start with ~/ (got 'Users\\\\me\\\\x')"
+    # Extension 1: a drive path is a premise from Windows, judged by its string.
+    assert premises._path_problem("C:\\Users\\me\\x", "p", reads_content=True) is None  # noqa: SLF001
     assert premises._path_problem("/home/me/notes.md", "p", reads_content=True) is None  # noqa: SLF001
     assert premises._path_problem("~/notes.md", "p", reads_content=True) is None  # noqa: SLF001
     # Linux has no Windows credential names: a folder named "vault" stays probeable.
@@ -480,3 +482,566 @@ def test_windows_removed_worktree_in_another_case_files_under_its_host(base):
         assert hosts.capture_host_path(home, path) == repo.resolve(), path
     elsewhere = base / "other" / ".Claude" / "Worktrees" / "gone"
     assert hosts.capture_host_path(home, elsewhere) == elsewhere
+
+
+# ===================================================== extension 1 (both ways)
+#
+# A premise a Windows machine wrote (a drive path) loads on Linux and its
+# probe answers "unavailable on Linux" with cause `platform`; the doctor row
+# counts it; it is never broken. Every other path gets the verdict and the
+# message it got before.
+
+from pathlib import PurePosixPath as _PurePosixPath  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from self_learn import attention_packet, skill_registration  # noqa: E402
+from self_learn import verbs  # noqa: E402
+from self_learn.overseer import conversation  # noqa: E402
+from self_learn.overseer import run as overseer_run  # noqa: E402
+from self_learn.records import Record  # noqa: E402
+from support import make_behavior  # noqa: E402
+
+
+def _old_credential_path_problem(path, *, reads_content=True):
+    """`premises.credential_path_problem` as it was at `6ab17661` (Linux)."""
+    if not isinstance(path, str) or not path:
+        return "the path is empty"
+    if path.startswith("/"):
+        for root in premises._DENIED_ROOTS:  # noqa: SLF001
+            if path == root or path.startswith(root + "/"):
+                return f"paths under {root} are never probed"
+    for part in _PurePosixPath(path).parts:
+        low = part.lower()
+        if low in ("/", "~"):
+            continue
+        if low in premises._CREDENTIAL_COMPONENTS:  # noqa: SLF001
+            return f"{part!r} names a credential or key location"
+        if low.startswith(premises._CREDENTIAL_PREFIXES) or low.endswith(premises._CREDENTIAL_SUFFIXES):  # noqa: SLF001
+            return f"{part!r} looks like a credential or key file"
+        for word in premises._CREDENTIAL_WORDS:  # noqa: SLF001
+            if word in low:
+                return f"{part!r} contains {word!r}, which marks a credential"
+        if reads_content and low == ".git":
+            return "a file inside a .git directory may hold a credential (a remote URL)"
+    return None
+
+
+def _old_path_problem(value, what, *, reads_content, policy=True):
+    """`premises._path_problem` as it was at `6ab17661` (Linux), verbatim."""
+    if not isinstance(value, str) or not value:
+        return f"{what} must be a non-empty path"
+    if len(value) > premises._PATH_LIMIT:  # noqa: SLF001
+        return f"{what} is longer than {premises._PATH_LIMIT} characters"  # noqa: SLF001
+    if not value.isprintable():
+        return f"{what} must be printable, with no newline or control character"
+    if value.startswith("/"):
+        rest = value[1:]
+    elif value.startswith("~/"):
+        rest = value[2:]
+    else:
+        return f"{what} must be absolute or start with ~/ (got {value!r})"
+    segments = rest.split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        return f"{what} may not hold empty, '.' or '..' segments (got {value!r})"
+    if not policy:
+        return None
+    problem = _old_credential_path_problem(value, reads_content=reads_content)
+    if problem is not None:
+        return f"{what} is refused: {problem}"
+    if premises.scan.scan(value):
+        return f"{what} looks like it holds a secret (the secret scan matched it)"
+    return None
+
+
+def _path_corpus() -> list[object]:
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    prefixes = ["/", "~/", "", "~", "~user/", "./", "../", "C:\\", "c:/", "C:", "Z:/",
+                "\\\\srv\\share\\", "//srv/share/", "\\", "~\\", "/C:/", "1:\\"]
+    bodies = ["x", "a/b", "a//b", "a/./b", "a/../b", "a\\b", ".ssh/config", "notes/plan.md",
+              "repo/.git/config", "proc", "proc/self/environ", "token.env", "a b/c", "x/",
+              "Users/me/.SSH/config", "x/NUL", "x/a:b", "x/name.", "PROGRA~1/x", token,
+              "x\ny", "x\tz", "é/ü", "", "a" * 600, ".zsh_history", "AppData/Roaming/Microsoft/Protect/k"]
+    corpus: list[object] = [prefix + body for prefix in prefixes for body in bodies]
+    corpus += [None, 3, ["x"], "", "/", "~", "~/", "/proc", "/dev/null", "/root", "/run/user/1000"]
+    return corpus
+
+
+@linux
+def test_linux_every_path_keeps_its_verdict_and_message_except_the_drive_shape():
+    changed = 0
+    for value in _path_corpus():
+        for reads_content in (True, False):
+            for policy in (True, False):
+                old = _old_path_problem(value, "p", reads_content=reads_content, policy=policy)
+                new = premises._path_problem(value, "p", reads_content=reads_content, policy=policy)  # noqa: SLF001
+                drive = isinstance(value, str) and premises._WINDOWS_DRIVE_RE.match(value)  # noqa: SLF001
+                if drive and old is not None and old.startswith("p must be absolute"):
+                    changed += 1
+                    continue
+                assert new == old, (value, reads_content, policy)
+    assert changed > 0  # a control: the drive shape is in the corpus and is new
+
+
+@pytest.mark.parametrize("value", [
+    "C:\\Users\\me\\notes.md", "c:/Users/me/notes.md", "C:\\x\\NUL", "C:\\x\\a.txt:s",
+    "C:\\Users\\me\\.ssh\\config", "C:\\Windows\\System32\\config\\SAM", "C:\\x\\..\\y",
+    "C:\\", "C:\\PROGRA~1\\x", "C:\\repo\\.git\\config", "C:\\keys\\a.ppk",
+])
+def test_both_platforms_agree_on_a_drive_path(value):
+    for reads_content in (True, False):
+        for policy in (True, False):
+            linux_view = premises._drive_path_problem(  # noqa: SLF001
+                value, "p", reads_content=reads_content, policy=policy)
+            windows_view = premises._windows_probe_path_problem(  # noqa: SLF001
+                value, "p", reads_content=reads_content, policy=policy)
+            assert linux_view == windows_view, (value, reads_content, policy)
+
+
+@linux
+def test_linux_drive_paths_follow_the_policy_by_the_string_alone():
+    def premise(path):
+        return [{"id": "p1", "claim": "c", "probe": {"kind": "path", "path": path}}]
+
+    premises.validate_premises(premise("C:\\Users\\me\\notes.md"))
+    premises.validate_premises(premise("c:/Users/me/notes.md"))
+    for refused in ("C:\\Users\\me\\.ssh\\config", "C:\\x\\NUL", "C:\\x\\a.txt:s",
+                    "C:\\Users\\me\\AppData\\Local\\Microsoft\\Vault\\x"):
+        premises.validate_premises(premise(refused), policy=False)  # it loads
+        with pytest.raises(premises.PremiseError):
+            premises.validate_premises(premise(refused))
+    for malformed in ("\\\\srv\\share\\x", "C:foo", "C:\\x\\\\y"):
+        with pytest.raises(premises.PremiseError):
+            premises.validate_premises(premise(malformed), policy=False)
+
+
+_DRIVE_PROBES = [
+    {"kind": "path", "path": "C:\\Users\\me\\notes.md"},
+    {"kind": "file-match", "path": "C:\\Users\\me\\notes.md", "contains": "x"},
+    {"kind": "json-key", "path": "C:/Users/me/a.json", "key": "mode"},
+    {"kind": "yaml-key", "path": "C:\\a.yaml", "key": "mode"},
+    {"kind": "toml-key", "path": "C:\\a.toml", "key": "mode"},
+    {"kind": "git-file", "repo": "C:\\repo", "path": "README.md", "contains": "x"},
+]
+
+
+@linux
+@pytest.mark.parametrize("probe", _DRIVE_PROBES, ids=lambda p: p["kind"])
+def test_linux_drive_probe_is_platform_unavailable_and_touches_nothing(probe, tmp_path, monkeypatch):
+    def refuse(*_a, **_k):
+        raise AssertionError("a drive path reached the filesystem")
+
+    calls: list = []
+    env = premises.ProbeEnv(home=tmp_path, runner=lambda argv, e, t: calls.append(argv))
+    premise = {"id": "p1", "claim": "c", "probe": probe}
+    with monkeypatch.context() as patch:  # undone before any fixture's teardown
+        for owner, name in ((premises.os.path, "realpath"), (premises.os.path, "isdir"),
+                            (premises.os, "lstat"), (premises.os, "open"), (premises.os, "stat"),
+                            (premises.os.path, "expanduser"), (premises.fsops, "open_regular"),
+                            (premises.shutil, "which"), (premises, "_expand")):
+            patch.setattr(owner, name, refuse)
+        obs = premises.observe(premise, env)
+    assert obs is not None
+    assert (obs.state, obs.cause) == (premises.OBS_UNAVAILABLE, premises.CAUSE_PLATFORM)
+    assert obs.reason.startswith("unavailable on Linux: "), obs.reason
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "probe, windows, label",
+    [
+        ({"kind": "path", "path": "C:\\x"}, False, "a path on Windows"),
+        ({"kind": "git-file", "repo": "c:/repo", "path": "a", "contains": "x"}, False, "a path on Windows"),
+        ({"kind": "path", "path": "/home/me/x"}, False, None),
+        ({"kind": "systemd-show", "scope": "user", "unit": "x.service", "property": "A"}, False, None),
+        ({"kind": "path", "path": "/home/me/x"}, True, "a path on Linux"),
+        ({"kind": "systemd-show", "scope": "user", "unit": "x.service", "property": "A"}, True, "systemd-show"),
+        ({"kind": "git-file", "repo": "/repo", "path": "a", "contains": "x"}, True, "git-file"),
+        ({"kind": "path", "path": "C:\\x"}, True, None),
+        ({"kind": "path", "path": "~/x"}, True, None),
+        ({"kind": "path", "path": "~/x"}, False, None),
+        (None, True, None),
+        (None, False, None),
+    ],
+)
+def test_platform_label(probe, windows, label):
+    assert premises.platform_label(probe, windows=windows) == label
+
+
+def _platform_rows_for(paths: list[str]):
+    premises_list = [{"id": f"p{i}", "claim": "c", "probe": {"kind": "path", "path": path}}
+                     for i, path in enumerate(paths, start=1)]
+    record = SimpleNamespace(id="lrn-00000001", premises=premises_list)
+    return premise_sweep._platform_rows([(None, record)])  # noqa: SLF001
+
+
+@linux
+def test_linux_doctor_counts_windows_paths_and_never_calls_them_broken(tmp_path):
+    assert _platform_rows_for(["/home/me/a.md", "~/b.md"]) == []
+    shown = _platform_rows_for(["C:\\Users\\me\\a.md", "/home/me/b.md", "c:/x/y.md"])
+    assert [(r.verdict, r.name) for r in shown] == [("INFO", "platform-unavailable")]
+    assert shown[0].detail == ("2 probe(s) cannot run on Linux (a path on Windows); "
+                               "they are never counted as broken")
+    premise = {"id": "p1", "claim": "c", "probe": {"kind": "path", "path": "C:\\x\\a.md"}}
+    obs = premises.observe(premise, premises.ProbeEnv(home=tmp_path))
+    sig = premise_sweep._premise_sig(premise)  # noqa: SLF001
+    rows = [premise_sweep._row(f"2026-11-2{n}T00:00:00Z", "lrn-00000001", "p1", "probe",  # noqa: SLF001
+                               obs, sig=sig) for n in range(premise_sweep.BROKEN_PROBE_SWEEPS)]
+    assert premise_sweep.broken_tail(premise, rows) is None
+    # A control: the same rows without the platform cause are broken.
+    plain = [{**row, "cause": ""} for row in rows]
+    assert premise_sweep.broken_tail(premise, plain) is not None
+
+
+@windows
+def test_windows_doctor_counts_linux_paths_beside_the_platform_kinds():
+    shown = _platform_rows_for(["/home/me/a.md", "C:\\x\\b.md"])
+    assert shown[0].detail == ("1 probe(s) cannot run on Windows (a path on Linux); "
+                               "they are never counted as broken")
+
+
+# ---------------------------------------------------- the record round trip
+#
+# Each platform pins the premises block it writes; each reads the other's.
+
+_LINUX_BLOCK = """premises:
+  - id: p1
+    claim: the notes file is there
+    probe:
+      kind: path
+      path: /home/me/notes.md
+  - id: p2
+    claim: the settings name the plain mode
+    probe:
+      kind: file-match
+      path: ~/settings.txt
+      contains: plain
+    holds_if: equals
+    match: present
+"""
+_WINDOWS_BLOCK = _LINUX_BLOCK.replace("/home/me/notes.md", "C:\\Users\\me\\notes.md")
+
+
+def _typed_premises() -> list[dict]:
+    notes = "c:/Users/me/notes.md" if os.name == "nt" else "/home/me/notes.md"
+    settings = "~\\settings.txt" if os.name == "nt" else "~/settings.txt"
+    return [
+        {"id": "p1", "claim": "the notes file is there", "probe": {"kind": "path", "path": notes}},
+        {"id": "p2", "claim": "the settings name the plain mode",
+         "probe": {"kind": "file-match", "path": settings, "contains": "plain"},
+         "holds_if": "equals", "match": "present"},
+    ]
+
+
+def _block_of(text: str) -> str:
+    start = text.index("premises:\n")
+    return text[start:text.index("---", start)]
+
+
+def _written_text() -> str:
+    record = make_behavior(record_id="lrn-0000000a")
+    record.set_premises(_typed_premises())
+    return record.to_text()
+
+
+def test_round_trip_this_platform_writes_its_pinned_block():
+    expected = _WINDOWS_BLOCK if os.name == "nt" else _LINUX_BLOCK
+    assert _block_of(_written_text()) == expected
+
+
+def test_round_trip_this_platform_reads_the_other_platforms_record(tmp_path):
+    own, other = (_WINDOWS_BLOCK, _LINUX_BLOCK) if os.name == "nt" else (_LINUX_BLOCK, _WINDOWS_BLOCK)
+    text = _written_text()
+    assert _block_of(text) == own  # a control: the block being swapped is there
+    loaded = Record.from_text(text.replace(own, other))
+    assert loaded.premises is not None
+    (base := tmp_path.resolve()).joinpath("settings.txt").write_text("mode plain\n", encoding="utf-8")
+    env = premises.ProbeEnv(home=base)
+    foreign, portable = (premises.observe(p, env) for p in loaded.premises)
+    assert foreign is not None and portable is not None
+    assert (foreign.state, foreign.cause) == (premises.OBS_UNAVAILABLE, premises.CAUSE_PLATFORM)
+    system = "Windows" if os.name == "nt" else "Linux"
+    assert foreign.reason.startswith(f"unavailable on {system}: "), foreign.reason
+    # The home-relative premise is portable: it runs against this machine's home.
+    assert (portable.state, portable.shown, portable.claim) == (
+        premises.OBS_OK, premises.PRESENT, premises.CLAIM_HOLDS)
+    shown = premise_sweep._platform_rows([(None, loaded)])  # noqa: SLF001
+    assert [r.name for r in shown] == ["platform-unavailable"]
+    assert shown[0].detail.startswith(f"1 probe(s) cannot run on {system} (a path on ")
+
+
+# ================================= extension 2: other Windows-path hazards
+
+
+_REGISTER_TEXT = "Register {path} as a plain host? Yes registers it in plain mode."
+
+
+@pytest.mark.parametrize(
+    "path, ok",
+    [
+        ("C:\\Users\\me\\repo", True),
+        ("C:/Users/me/repo", True),
+        ("/home/me/repo", False),
+        ("\\\\srv\\share\\repo", False),
+        ("C:repo", False),
+        ("C:\\x\\NUL", False),
+        (" C:\\x", False),
+        ("~\\repo", False),
+        (3, False),
+    ],
+)
+def test_windows_register_path_rule(path, ok):
+    text = _REGISTER_TEXT.format(path=path)
+    register, problem = conversation._normalize_register_windows(  # noqa: SLF001
+        path, "plain", "project", "add", text)
+    if ok:
+        assert problem is None and register == {"kind": "project", "path": path, "mode": "plain"}
+    else:
+        assert (register, problem) == (None, "register.path must be one absolute path")
+
+
+def test_windows_register_keeps_the_other_rules():
+    path = "C:\\Users\\me\\repo"
+    text = _REGISTER_TEXT.format(path=path)
+    norm = conversation._normalize_register_windows  # noqa: SLF001
+    assert norm(path, "loud", "project", "add", text)[1].startswith("register.mode must be one of")
+    assert norm(path, "plain", "planet", "add", text)[1].startswith("register.kind must be one of")
+    assert norm(path, "plain", "project", "add", "Register it?")[1] == (
+        "the ask's text must name register.path exactly and its mode")
+    assert norm(path, "plain", "project", "set-mode", text)[0]["action"] == "set-mode"
+
+
+def _plan_with(cwd) -> dict:
+    return {
+        "summary": "Add a drop-in.",
+        "cwd": cwd,
+        "checks": [{"say": "check", "command": "true"}],
+        "steps": [{"say": "step", "command": "true", "sudo": False}],
+        "files": [],
+    }
+
+
+def test_windows_plan_cwd_rule():
+    plan, problem, refile = overseer_run._plan_problem_windows(_plan_with("C:\\work\\repo"))  # noqa: SLF001
+    assert (problem, refile) == (None, None) and plan is not None
+    assert plan["cwd"] == "C:\\work\\repo"
+    assert list(plan) == ["summary", "cwd", "checks", "steps", "files", "sudo"]
+    for bad in ("/home/me/repo", "\\\\srv\\s\\x", "C:x", 4):
+        assert overseer_run._plan_problem_windows(_plan_with(bad))[1] == (  # noqa: SLF001
+            "plan.cwd must be one absolute path, or null")
+    # The other rules still apply to a plan with a Windows cwd.
+    no_steps = {**_plan_with("C:\\work"), "steps": []}
+    assert overseer_run._plan_problem_windows(no_steps)[1] == "a plan needs at least one step"  # noqa: SLF001
+
+
+def _look_at_ask(look_at) -> tuple[dict, dict]:
+    item = {"id": "q1", "kind": "ask", "cases": ["case-12345678"], "text": "Look?",
+            "why": "w", "needs": "user", "because": "foreign-history",
+            "options": [{"id": "opt-a", "label": "A", "effect": "other"},
+                        {"id": "opt-b", "label": "B", "effect": "other"}],
+            "recommend": {"option": "opt-a", "reasoning": "r"},
+            "statements": ["stmt-00000001"], "look_at": look_at}
+    row = {k: item[k] for k in ("id", "kind", "cases", "text", "why")}
+    return item, row
+
+
+def _r2(item, row, fn):
+    return fn(item, row, known_statements={"stmt-00000001"}, look_at_home=None,
+              now="2026-11-28T00:00:00Z", notes=[], label="q1")
+
+
+def test_windows_look_at_rule():
+    item, row = _look_at_ask(["C:\\work\\repo\\notes.md", "c:/work/b.md"])
+    result, problem = _r2(item, row, overseer_run._r2_ask_windows)  # noqa: SLF001
+    assert problem is None and result is not None, problem
+    assert result["look_at"] == ["C:\\work\\repo\\notes.md", "c:/work/b.md"]
+    keys = list(result)
+    assert keys.index("look_at") == keys.index("statements") - 1
+    for bad in (["/home/me/x"], ["\\\\srv\\s\\x"], "C:\\x", [3], ["~\\x"]):
+        item, row = _look_at_ask(bad)
+        assert _r2(item, row, overseer_run._r2_ask_windows) == (  # noqa: SLF001
+            None, "look_at must be a list of absolute paths")
+    item, row = _look_at_ask(["C:\\work\\ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"])
+    result, problem = _r2(item, row, overseer_run._r2_ask_windows)  # noqa: SLF001
+    assert result is None and problem is not None and problem.startswith("look_at matched the secret scan")
+
+
+@pytest.mark.parametrize(
+    "root, path, under",
+    [
+        ("C:\\Repo", "c:\\repo\\a", True),
+        ("C:\\repo\\", "C:/REPO/a/b", True),
+        ("\\\\?\\C:\\repo", "C:\\repo\\a", True),
+        ("C:\\repo", "C:\\repo", False),
+        ("C:\\repo", "c:\\REPO\\", False),
+        ("C:\\repo", "C:\\repo2\\a", False),
+        ("C:\\repo\\a", "C:\\repo", False),
+    ],
+)
+def test_windows_strictly_under(root, path, under):
+    assert hosts.windows_strictly_under(root, path) is under
+
+
+@linux
+def test_linux_overseer_and_ancestry_paths_unchanged(tmp_path):
+    path = "C:\\Users\\me\\repo"
+    text = _REGISTER_TEXT.format(path=path)
+    assert conversation.normalize_register({"path": path, "mode": "plain"}, text) == (
+        None, "register.path must be one absolute path")
+    good = "/home/me/repo"
+    assert conversation.normalize_register({"path": good, "mode": "plain"},
+                                           _REGISTER_TEXT.format(path=good))[1] is None
+    assert overseer_run._plan_problem(_plan_with("C:\\work"))[1] == (  # noqa: SLF001
+        "plan.cwd must be one absolute path, or null")
+    item, row = _look_at_ask(["C:\\work\\a.md"])
+    assert _r2(item, row, overseer_run._r2_ask) == (None, "look_at must be a list of absolute paths")  # noqa: SLF001
+    kept, dropped = attention_packet.filter_look_at(tmp_path / "h", ["C:\\work\\a.md"])
+    assert (kept, dropped) == ([], ["C:\\work\\a.md: not an absolute path"])
+    parent = tmp_path / "Parent"
+    registry = hosts.Hosts(projects=[parent])
+    assert hosts.ancestors_of(registry, tmp_path / "parent" / "child") == []
+    assert hosts.ancestors_of(registry, parent / "child") == [parent.resolve()]
+
+
+@windows
+def test_windows_overseer_takes_drive_paths_through_its_entry_points(base):
+    path = "C:\\Users\\me\\repo"
+    register, problem = conversation.normalize_register(
+        {"path": path, "mode": "plain"}, _REGISTER_TEXT.format(path=path))
+    assert problem is None and register == {"kind": "project", "path": path, "mode": "plain"}
+    plan, problem, _refile = overseer_run._plan_problem(_plan_with("C:\\work"))  # noqa: SLF001
+    assert problem is None and plan is not None and plan["cwd"] == "C:\\work"
+    assert overseer_run._plan_problem(_plan_with("/home/me"))[1] == (  # noqa: SLF001
+        "plan.cwd must be one absolute path, or null")
+    item, row = _look_at_ask(["C:\\work\\a.md"])
+    result, problem = _r2(item, row, overseer_run._r2_ask)  # noqa: SLF001
+    assert problem is None and result is not None and result["look_at"] == ["C:\\work\\a.md"]
+
+
+@windows
+def test_windows_look_at_filter_reads_drive_paths(base, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(base / "cache"))
+    notes = base / "proj" / "notes"
+    notes.mkdir(parents=True)
+    (notes / "a.md").write_text("x", encoding="utf-8")
+    secret = base / "proj" / ".ssh"
+    secret.mkdir()
+    (secret / "config").write_text("x", encoding="utf-8")
+    good = str(notes / "a.md")
+    kept, dropped = attention_packet.filter_look_at(base / "ledger", [
+        good, good.replace("\\", "/"), "/etc/passwd", "C:\\", str(Path.home()),
+        str(secret / "config"), str(base / "gone.md"), "C:\\Windows",
+    ])
+    assert kept == [good, good], dropped
+    assert dropped == [
+        "/etc/passwd: not an absolute path",
+        "C:\\: not an absolute path",
+        f"{Path.home()}: the whole of / or $HOME",
+        f"{secret / 'config'}: under a secret path",
+        f"{base / 'gone.md'}: does not exist",
+        "C:\\Windows: too shallow (at least two components deep)",
+    ]
+
+
+@windows
+def test_windows_skill_registration_reads_a_backslash_path(base, monkeypatch):
+    home = base / "ledger"
+    home.mkdir()
+    root = base / "skills"
+    root.mkdir()
+    (root / hosts.MARKER_FILENAME).write_text("x\n", encoding="utf-8")
+    hosts.save_hosts(home, hosts.Hosts(skills_root=root, skills_root_mode="plain"))
+    loose = base / "loose" / "my-skill"
+    loose.mkdir(parents=True)
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(base / "claude"))
+    got_root, got = skill_registration._resolve(home, str(loose))  # noqa: SLF001
+    assert (got_root, got) == (root.resolve(), loose)
+    with pytest.raises(skill_registration.RegistrationError, match="does not exist"):
+        skill_registration._resolve(home, str(base / "loose" / "nope"))  # noqa: SLF001
+
+
+@windows
+def test_windows_ancestry_compares_names_case_insensitively(base):
+    # Below a folder that does not exist, resolve() keeps each name as typed.
+    parent = base / "Gone" / "Parent"
+    registry = hosts.Hosts(projects=[parent])
+    assert hosts.ancestors_of(registry, base / "gone" / "PARENT" / "child") == [parent.resolve()]
+    assert hosts.ancestors_of(registry, base / "gone" / "parent") == []
+
+
+@windows
+def test_windows_descendant_check_compares_names_case_insensitively(base):
+    registry = hosts.Hosts(projects=[base / "Gone" / "Parent"])
+    home = base / "ledger"
+    home.mkdir()
+    hosts.save_hosts(home, registry)
+    spec = SimpleNamespace(scope_kind="project", pointer_surface=base / "gone" / "CLAUDE.md")
+    assert verbs._pointer_names_base(home, spec) is True  # noqa: SLF001
+    elsewhere = SimpleNamespace(scope_kind="project", pointer_surface=base / "other" / "CLAUDE.md")
+    assert verbs._pointer_names_base(home, elsewhere) is False  # noqa: SLF001
+
+
+def _seed_routed(ledger: Path, rid: str, probe: dict) -> dict:
+    resolved = ledger / "skills" / "s" / "resolved"
+    resolved.mkdir(parents=True, exist_ok=True)
+    record = make_behavior(scope="skill:s", record_id=rid)
+    record.set_routing({"routed_at": "2026-09-22T06:24:50Z", "destination": "skill-md", "by": "human"})
+    record.set_status("routed")
+    record.set_premises([{"id": "p1", "claim": "the file is there", "probe": probe}])
+    record.write(resolved / f"{rid}.md")
+    return (Record.from_path(resolved / f"{rid}.md").premises or [])[0]
+
+
+@linux
+def test_linux_doctor_rows_count_a_windows_premise_and_break_only_the_other(tmp_path, monkeypatch):
+    from support import commit_all, make_env
+
+    env = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    windows_premise = _seed_routed(env.ledger, "lrn-0000d001", {"kind": "path", "path": "C:\\x\\a.md"})
+    linux_premise = _seed_routed(env.ledger, "lrn-0000d002", {"kind": "path", "path": "/x/a.md"})
+    commit_all(env.ledger, "seed two lessons")
+    obs = premises.observe(windows_premise, premises.ProbeEnv(home=tmp_path))
+    assert obs is not None and obs.cause == premises.CAUSE_PLATFORM
+    history = {}
+    for rid, premise, cause in (("lrn-0000d001", windows_premise, obs.cause),
+                                ("lrn-0000d002", linux_premise, "")):
+        sig = premise_sweep._premise_sig(premise)  # noqa: SLF001
+        history[(rid, "p1")] = [
+            {**premise_sweep._row(f"2026-11-2{n}T00:00:00Z", rid, "p1", "probe", obs, sig=sig),  # noqa: SLF001
+             "record": rid, "cause": cause}
+            for n in range(premise_sweep.BROKEN_PROBE_SWEEPS)
+        ]
+    cache = premise_sweep.default_cache_dir(env.ledger)
+    cache.mkdir(parents=True, exist_ok=True)
+    premise_sweep._store_history(cache, history)  # noqa: SLF001
+    found = {r.name: r for r in premise_sweep.doctor_rows(env.ledger)}
+    assert found["platform-unavailable"].detail.startswith("1 probe(s) cannot run on Linux (a path on Windows)")
+    assert "lrn-0000d002/p1" in found["broken-probes"].detail
+    assert "lrn-0000d001" not in found["broken-probes"].detail
+
+
+@linux
+def test_linux_skill_argument_with_a_backslash_is_still_a_name(tmp_path, monkeypatch):
+    home = tmp_path / "ledger"
+    home.mkdir()
+    root = tmp_path / "skills"
+    root.mkdir()
+    (root / hosts.MARKER_FILENAME).write_text("x\n", encoding="utf-8")
+    hosts.save_hosts(home, hosts.Hosts(skills_root=root, skills_root_mode="plain"))
+    (tmp_path / "lo\\ose").mkdir()  # a folder whose Linux name holds a backslash
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(tmp_path / "claude"))
+    with pytest.raises(skill_registration.RegistrationError, match="does not exist"):
+        skill_registration._resolve(home, "lo\\ose")  # noqa: SLF001
+    assert skill_registration._resolve(home, "./lo\\ose")[1] == (tmp_path / "lo\\ose")  # control  # noqa: SLF001
+
+
+@linux
+def test_linux_descendant_check_stays_case_sensitive(tmp_path):
+    home = tmp_path / "ledger"
+    home.mkdir()
+    hosts.save_hosts(home, hosts.Hosts(projects=[tmp_path / "Gone" / "Parent"]))
+    differently_cased = SimpleNamespace(scope_kind="project", pointer_surface=tmp_path / "gone" / "CLAUDE.md")
+    assert verbs._pointer_names_base(home, differently_cased) is False  # noqa: SLF001
+    same = SimpleNamespace(scope_kind="project", pointer_surface=tmp_path / "Gone" / "CLAUDE.md")
+    assert verbs._pointer_names_base(home, same) is True  # control  # noqa: SLF001

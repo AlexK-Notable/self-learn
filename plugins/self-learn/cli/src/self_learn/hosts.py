@@ -2066,6 +2066,8 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
     walk operates on the live cwd it is given (U-ancestry §6.1 note): a
     host reached only through a symlink whose realpath sits elsewhere is
     out of scope — not live on any registered host today."""
+    if os.name == "nt":
+        return _ancestors_of_windows(hosts, path)
     target = Path(path).resolve()
     target_str = str(target)
     candidates = []
@@ -2075,6 +2077,36 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
         if target_str.startswith(prefix):
             candidates.append(candidate)
     # Nearest-first: the longest matching prefix is the closest ancestor.
+    candidates.sort(key=lambda p: len(str(p)), reverse=True)
+    return candidates
+
+
+def windows_strictly_under(root: Path | str, path: Path | str) -> bool:
+    """Windows: is *path* strictly below *root*, compared as Windows
+    compares names (case-insensitively, either separator,
+    ``premises._windows_covers``)? Never *root* itself, never a sibling
+    (``C:\\xy`` is not under ``C:\\x``). Pure."""
+    import ntpath
+
+    from .premises import _windows_covers
+
+    def key(p: Path | str) -> str:
+        text = str(p)
+        if text.startswith("\\\\?\\") and text[5:6] == ":":
+            text = text[4:]
+        return ntpath.normcase(text).rstrip("\\")
+
+    return _windows_covers(str(root), str(path)) and key(root) != key(path)
+
+
+def _ancestors_of_windows(hosts: Hosts, path: Path | str) -> list[Path]:
+    """:func:`ancestors_of` on Windows: the same relation, with the prefix
+    test case-insensitive (:func:`windows_strictly_under`)."""
+    target = Path(path).resolve()
+    candidates = [
+        candidate for candidate in (Path(project).resolve() for project in hosts.projects)
+        if windows_strictly_under(candidate, target)
+    ]
     candidates.sort(key=lambda p: len(str(p)), reverse=True)
     return candidates
 

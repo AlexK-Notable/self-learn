@@ -119,6 +119,64 @@ def _under(path: str, roots: tuple[str, ...]) -> bool:
     return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
 
 
+def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list[str], list[str]]:
+    """:func:`filter_look_at` on Windows, rule for rule: an absolute path is
+    one drive-rooted path (``premises.windows_drive_path_problem``; network
+    and device paths never qualify), the drive's root or the profile is
+    "the whole of / or $HOME", paths compare case-insensitively with either
+    separator (``premises._windows_covers``), depth is counted on both
+    separators, and the Windows credential rules
+    (``premises._windows_credential_problem``) also mark a secret path."""
+    import ntpath
+
+    from .premises import _windows_covers, _windows_credential_problem, windows_drive_path_problem
+
+    denied = deny_paths(home)
+    user_home = str(Path.home())
+
+    def under(path: str, roots: tuple[str, ...]) -> bool:
+        return any(_windows_covers(root, path) for root in roots)
+
+    def whole(path: str) -> bool:
+        key = ntpath.normcase(path).rstrip("\\")
+        drive = ntpath.normcase(ntpath.splitdrive(path)[0])
+        return key in (drive, ntpath.normcase(user_home).rstrip("\\"))
+
+    kept: list[str] = []
+    dropped: list[str] = []
+    for raw in paths:
+        text = str(raw) if isinstance(raw, str) else repr(raw)
+        if not isinstance(raw, str) or windows_drive_path_problem(raw) is not None:
+            dropped.append(f"{text}: not an absolute path")
+            continue
+        path = ntpath.normpath(raw)
+        real = os.path.realpath(path)
+        if not os.path.exists(path):
+            dropped.append(f"{text}: does not exist")
+            continue
+        if whole(path) or whole(real):
+            dropped.append(f"{text}: the whole of / or $HOME")
+            continue
+        if (under(path, denied) or under(real, denied)
+                or _windows_credential_problem(path, reads_content=True) is not None
+                or _windows_credential_problem(real, reads_content=True) is not None):
+            dropped.append(f"{text}: under a secret path")
+            continue
+        if denied_name(ntpath.basename(path)) or denied_name(ntpath.basename(real)):
+            dropped.append(f"{text}: a secret file name")
+            continue
+        base = user_home if under(path, (user_home,)) else ntpath.splitdrive(path)[0]
+        depth_of = path[len(base):]
+        if len([part for part in re.split(r"[\\/]", depth_of) if part]) < 2:
+            dropped.append(f"{text}: too shallow (at least two components deep)")
+            continue
+        if len(kept) >= MAX_LOOK_AT:
+            dropped.append(f"{text}: over the limit of {MAX_LOOK_AT} paths")
+            continue
+        kept.append(path)
+    return kept, dropped
+
+
 def filter_look_at(home: Path | str, paths: list[object]) -> tuple[list[str], list[str]]:
     """``(kept, dropped)`` of an item's ``look_at`` paths (§3.2): a path is
     kept only when it is absolute and exists; neither it nor its resolved
@@ -126,6 +184,8 @@ def filter_look_at(home: Path | str, paths: list[object]) -> tuple[list[str], li
     ``$HOME``; and it is at least two components deep (below ``$HOME`` when
     it is under it, else from ``/``). At most :data:`MAX_LOOK_AT` are kept.
     Each dropped entry names the path and why."""
+    if os.name == "nt":
+        return _filter_look_at_windows(home, paths)
     denied = deny_paths(home)
     user_home = str(Path.home())
     kept: list[str] = []
