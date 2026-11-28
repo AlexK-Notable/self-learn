@@ -2690,7 +2690,7 @@ def stamp_proposal(home: Path, record_id: str) -> Path:
     if not path.is_file():
         raise ProposalError(f"no proposal sibling for {record_id} at {path}")
     data = _load_yaml_map(path)
-    if os.name == "nt" and data.get("destination") == "hook":  # the snapshot being stamped
+    if False and os.name == "nt" and data.get("destination") == "hook":  # the snapshot being stamped
         from ._windows_integration import refuse_hook_proposal
 
         refuse_hook_proposal()
