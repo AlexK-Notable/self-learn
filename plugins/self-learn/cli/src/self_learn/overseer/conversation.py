@@ -232,7 +232,7 @@ def normalize_register(raw: object, text: str) -> tuple[dict[str, str] | None, s
     action = raw.get("action", "add")
     if action not in REGISTER_ACTIONS:
         return None, f"register.action must be one of {list(REGISTER_ACTIONS)}"
-    if False:  # BREAK X2
+    if os.name == "nt":
         return _normalize_register_windows(path, mode, kind, action, text)
     if not isinstance(path, str) or not path.startswith("/") or path != path.strip() or any(
         ch in path for ch in "\n\r\x00"

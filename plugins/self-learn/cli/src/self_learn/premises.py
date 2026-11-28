@@ -909,7 +909,7 @@ def platform_label(probe: object, *, windows: bool | None = None) -> str | None:
     if windows:
         if probe.get("kind") in WINDOWS_UNAVAILABLE:
             return str(probe.get("kind"))
-        return None  # BREAK X1
+        return "a path on Linux" if _windows_probe_reason(probe) is not None else None
     return "a path on Windows" if _drive_foreign_reason(probe) is not None else None
 
 
@@ -926,7 +926,7 @@ def _windows_spelling(value: object) -> object:
     if value.startswith(("~\\", "~/")):
         return "~/" + "/".join(_WINDOWS_SEPARATORS_RE.split(value[2:]))
     if _WINDOWS_DRIVE_RE.match(value):
-        return value[0] + ":\\" + "\\".join(_WINDOWS_SEPARATORS_RE.split(value[3:]))  # BREAK X7
+        return value[0].upper() + ":\\" + "\\".join(_WINDOWS_SEPARATORS_RE.split(value[3:]))
     return value
 
 
@@ -2792,7 +2792,7 @@ def run_probe(probe: Mapping, env: ProbeEnv, *, premise: Mapping | None = None) 
     executor = _EXECUTORS[kind]
     if os.name == "nt" and kind in WINDOWS_UNAVAILABLE:
         return unavailable_observation(WINDOWS_UNAVAILABLE[kind], observed_at=at, cause=CAUSE_PLATFORM)
-    if False and (foreign := _windows_probe_reason(probe)) is not None:  # BREAK X8
+    if os.name == "nt" and (foreign := _windows_probe_reason(probe)) is not None:
         # A path from another system (S-178's rule): never run, never broken.
         return unavailable_observation(foreign, observed_at=at, cause=CAUSE_PLATFORM)
     if os.name != "nt" and (foreign := _drive_foreign_reason(probe)) is not None:

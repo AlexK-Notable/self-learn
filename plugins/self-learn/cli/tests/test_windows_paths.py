@@ -749,10 +749,14 @@ def test_round_trip_this_platform_writes_its_pinned_block():
 
 
 def test_round_trip_this_platform_reads_the_other_platforms_record(tmp_path):
-    own, other = (_WINDOWS_BLOCK, _LINUX_BLOCK) if os.name == "nt" else (_LINUX_BLOCK, _WINDOWS_BLOCK)
-    text = _written_text()
-    assert _block_of(text) == own  # a control: the block being swapped is there
-    loaded = Record.from_text(text.replace(own, other))
+    other = _LINUX_BLOCK if os.name == "nt" else _WINDOWS_BLOCK
+    # The other system's block, put into a record this system wrote with an
+    # empty list (independent of this system's own spelling rules).
+    record = make_behavior(record_id="lrn-0000000a")
+    record.set_premises([])
+    text = record.to_text()
+    assert "premises: []\n" in text  # a control: the line being swapped is there
+    loaded = Record.from_text(text.replace("premises: []\n", other))
     assert loaded.premises is not None
     (base := tmp_path.resolve()).joinpath("settings.txt").write_text("mode plain\n", encoding="utf-8")
     env = premises.ProbeEnv(home=base)
@@ -955,10 +959,14 @@ def test_windows_skill_registration_reads_a_backslash_path(base, monkeypatch):
     loose = base / "loose" / "my-skill"
     loose.mkdir(parents=True)
     monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(base / "claude"))
-    got_root, got = skill_registration._resolve(home, str(loose))  # noqa: SLF001
+    monkeypatch.chdir(base)
+    # A relative path with only backslashes: read as a name before, it was
+    # looked for under the Claude skills folder and not found.
+    got_root, got = skill_registration._resolve(home, "loose\\my-skill")  # noqa: SLF001
     assert (got_root, got) == (root.resolve(), loose)
+    assert skill_registration._resolve(home, str(loose))[1] == loose  # absolute: a control  # noqa: SLF001
     with pytest.raises(skill_registration.RegistrationError, match="does not exist"):
-        skill_registration._resolve(home, str(base / "loose" / "nope"))  # noqa: SLF001
+        skill_registration._resolve(home, "loose\\nope")  # noqa: SLF001
 
 
 @windows
