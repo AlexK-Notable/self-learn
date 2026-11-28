@@ -234,17 +234,11 @@ def veto(
                       f"{SKILL_NAME_MAX_CHARS} characters)",),
         )
     if skill_writer.os.name == "nt" and rename_to is not None:  # (no new import on Linux)
-        # A rename that would move hook files is refused before the veto's commit.
-        from ._windows_integration import hooks_off
+        # The shared hook preflight, before the veto's commit.
+        from ._windows_integration import skill_hook_refusal
 
-        try:
-            check = skill_writer.rename_check(home, name, rename_to)
-        except Exception:  # noqa: BLE001 -- the rename itself reports it, as before
-            check = None
-        if check is not None and hooks_off() and check.kind == skill_writer.KIND_DESTINATION_UNAVAILABLE and any(
-            "the hook destination is unavailable in Windows capture mode" in p for p in check.problems
-        ):
-            return VetoResult(name=name, ok=False, problems=check.problems)
+        if (refusal := skill_hook_refusal(home, name)) is not None:
+            return VetoResult(name=name, ok=False, problems=(refusal,))
     try:
         registry = skill_registry.load(home)
         what = describe_name(home, registry, name)

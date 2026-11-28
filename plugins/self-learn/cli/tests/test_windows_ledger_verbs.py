@@ -67,17 +67,28 @@ def audit(event, args):
 
 sys.addaudithook(audit)
 
-# No test may reach a real embedding provider: the real client and any
-# HTTP request fail the command, with or without the fake below.
+# In these CLI children no command may reach a real embedding provider:
+# the real client and any urllib request are refused, and each attempt is
+# written to the observed file first, so a command that catches the error
+# still fails the test (check_ledger and the hook test accept only git
+# there). This is local to this file's children; under pytest the product's
+# own guard (index/gemini.py, the PYTEST_MARKER check) protects the real
+# transport everywhere else.
 import urllib.request
 
+def _attempt(what):
+    with open(os.environ['W4_OBSERVED'], 'a', encoding='utf-8') as stream:
+        print('attempt:' + what, file=stream)
+
 def _no_network(*args, **kwargs):
+    _attempt('urlopen')
     raise RuntimeError('a network request was made')
 
 urllib.request.urlopen = _no_network
 from self_learn.index import gemini
 
 def _no_client(self, *args, **kwargs):
+    _attempt('gemini-client')
     raise RuntimeError('the real embedding client was constructed')
 
 gemini.GeminiEmbedder.__init__ = _no_client
@@ -102,6 +113,16 @@ if os.environ.get('W4_TRACE'):
     for module, name in ((sentinel, 'hold'), (sentinel, 'heartbeat'), (cli, '_flush_spool_best_effort'),
                          (teach, '_capture_to_pending')):
         _traced(module, name)
+
+# W4_POISON_AUDIT: the global skill-script audit (which can write) fails
+# the command if it is reached at all.
+if os.environ.get('W4_POISON_AUDIT'):
+    from self_learn import skill_scripts
+
+    def _audit(*args, **kwargs):
+        raise RuntimeError('the global script audit ran')
+
+    skill_scripts.audit = _audit
 
 # W4_POISON_HOOKS: the warning-hook pipeline (refresh, replay, pending
 # placements) fails the command if it is reached at all.
@@ -448,6 +469,14 @@ def test_index_and_select_without_a_provider_key(tmp_path):
     the command if it is, or if any HTTP request is made)."""
     s = Session(tmp_path.resolve(), W4_FAKE_EMBED="")
     assert "W4_FAKE_EMBED" not in s.env and not any(k.endswith("API_KEY") for k in s.env)
+    # Positive control: an attempt that the caller swallows is still recorded.
+    control = s.root / "control.txt"
+    swallow = ("import urllib.request\nfrom self_learn.index import gemini\n"
+               "for attempt in (lambda: gemini.GeminiEmbedder(), lambda: urllib.request.urlopen('https://example.invalid')):\n"
+               "    try:\n        attempt()\n    except Exception:\n        pass\n")
+    subprocess.run([sys.executable, "-c", swallow], env={**s.env, "W4_OBSERVED": str(control)},
+                   check=True, timeout=120)
+    assert control.read_text(encoding="utf-8").split() == ["attempt:gemini-client", "attempt:urlopen"]
     ids = s.setup_lessons(2)
     s.script(["route", ids[0], "--dest", "claude-md", "--no-push"])
     r = s.script(["index", "build", "--json"], ["index", "build"], ["index", "status", "--json"],
@@ -546,10 +575,21 @@ def test_b3_canon_writes_in_a_crlf_profile(session):
     files = [user_md, *(p / n for n in ("CLAUDE.md", "CLAUDE.local.md", ".claude/rules/windows.md",
                                          "references/notes.md"))]
     before = {f: f.read_bytes() for f in files}
-    head = s.git(s.ledger, "rev-parse", "HEAD")
-    s.script(["recompile", "--no-push"], ["recompile", "--no-push"])
+    # A hand edit takes the shelf's entry out (committed): recompile repairs it.
+    notes = p / "references" / "notes.md"
+    assert shelf.encode() in notes.read_bytes()
+    notes.write_bytes(NOTES_SEED)
+    s.git(p, "add", "--", "references/notes.md")
+    s.git(p, "commit", "-q", "-m", "a hand edit dropped the entry")
+    s.script(["recompile", "--no-push"])
     assert {f: f.read_bytes() for f in files} == before
-    assert s.git(s.ledger, "rev-parse", "HEAD") == head
+    assert s.git(p, "show", "HEAD:references/notes.md") == before[notes]
+    assert s.git(p, "status", "--porcelain", "-z") == b""
+    # A second run has nothing to do.
+    head, host_head = s.git(s.ledger, "rev-parse", "HEAD"), s.git(p, "rev-parse", "HEAD")
+    s.script(["recompile", "--no-push"])
+    assert {f: f.read_bytes() for f in files} == before
+    assert s.git(s.ledger, "rev-parse", "HEAD") == head and s.git(p, "rev-parse", "HEAD") == host_head
 
     draft = write_draft(s.root / "draft", SKILL)
     loose = write_draft(s.claude / "skills" / "w4-loose", "w4-loose")
@@ -681,14 +721,16 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     (skills_root / "hooks" / "self-learn" / "guard.sh").write_bytes(GUARD)
     s.git(skills_root, "add", "--", ".")
     s.git(skills_root, "commit", "-q", "-m", "a placed guard")
-    fresh, hooked, plain, proposed, extra = s.setup_lessons(5)
+    fresh, hooked, plain, proposed, extra, held = s.setup_lessons(6)
     s.script(["host", "add", str(skills_root), "--skills-root"],
              ["route", hooked, "--dest", "claude-md", "--no-push"],
+             ["route", held, "--dest", "claude-md", "--no-push"],
              ["route", plain, "--dest", "claude-md:local", "--no-push"],
              ["route", extra, "--dest", "claude-md:local", "--no-push"])
     # `plain` and `extra` go to another file than `hooked` did, so recompile has
     # no claude-md block of `hooked`'s old target to rebuild once it is a hook.
     hooked_bytes = as_hook(s, hooked, "hooks/self-learn/guard.sh", warn=True)
+    held_bytes = as_hook(s, held, "hooks/self-learn/held.sh")
     sibling = record_path(s, proposed).parent.parent / "proposals" / f"{proposed}.yaml"
     sibling.parent.mkdir(exist_ok=True)
     sibling.write_bytes(HOOK_PROPOSAL.encode("utf-8"))
@@ -705,12 +747,18 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     pending_bytes = pending_file.read_bytes()
     s.script(["telemetry", "note", "offer-made"])  # a nonempty spool a refusal must not flush
     s.check_ledger()
+    # A live sentinel, which a heartbeat would touch.
+    held_out = s.script(["sentinel", "hold"])[0]["out"]
+    assert held_out.startswith("sentinel held: "), held_out
+    sentinel = Path(held_out.split(": ", 1)[1].strip())
+    sentinel_state = (sentinel.stat().st_mtime_ns, sentinel.read_bytes())
     trace.unlink(missing_ok=True)
     head = s.git(s.ledger, "rev-parse", "HEAD")
     host_head, root_head = s.git(s.proj, "rev-parse", "HEAD"), s.git(skills_root, "rev-parse", "HEAD")
     lessons_before = {row["id"] for row in s.json(s.script(["list", "--json"])[0])}
     trace.unlink(missing_ok=True)
     # Every guard is checked on its own (no early stop), so one run shows each.
+    replacing = ["--fact", "A replacement fact", "--because", "clearer wording", "--no-push"]
     refusals = [
         ("route to a hook", fresh, ["route", fresh, "--dest", "hook", "--no-push"]),
         ("route inferred from a hook proposal", proposed, ["route", proposed, "--no-push"]),
@@ -721,13 +769,19 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
         ("teach superseding a hook lesson", hooked,
          ["teach", "--project", "--route", "--dest", "claude-md", "--supersedes", hooked, "--no-push",
           "--fact", "Replacement of the hook lesson"]),
+        ("replace a hook lesson", hooked, ["replace", hooked, *replacing]),
+        ("replace merging a hook lesson", held, ["replace", plain, "--also", extra, "--also", held, *replacing]),
+        ("replace into a hook", plain, ["replace", plain, "--dest", "hook", *replacing]),
+        ("validate a hook proposal", proposed, ["proposal", "validate", proposed]),
     ]
     r = s.script(*[(argv, None) for _, _, argv in refusals],
                  (["teach", "--project", "--dest", "hook", "--fact", "Hook by teach"], None),
                  (["hook", "activate", hooked], None))
     problems = []
-    for (label, rid, _), result in zip(refusals, r):
-        if result["rc"] != 1 or f"{rid}: {REFUSED}" not in result["err"]:
+    for (label, rid, argv), result in zip(refusals, r):
+        why = f"{rid}: a hook proposal is not validated on this platform: {REFUSED}" if argv[0] == "proposal" \
+            else f"{rid}: {REFUSED}"
+        if result["rc"] != 1 or why not in result["err"]:
             problems.append(f"{label}: " + json.dumps(result, ensure_ascii=True))
     for result, verb in ((r[-2], "teach"), (r[-1], "hook")):
         if (result["rc"], result["err"]) != (1, f"self-learn {verb}: unavailable in Windows capture mode\n"):
@@ -737,12 +791,16 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     traced = trace.read_text(encoding="utf-8").split() if trace.exists() else []
     if traced:
         problems.append(f"a refusal reached {sorted(set(traced))}")
+    if (sentinel.stat().st_mtime_ns, sentinel.read_bytes()) != sentinel_state:
+        problems.append("a refusal touched the live sentinel")
+    if sibling.read_bytes() != HOOK_PROPOSAL.encode("utf-8"):
+        problems.append("proposal validate stamped the hook proposal")
     if s.git(s.ledger, "rev-parse", "HEAD") != head:
         problems.append("a refusal moved the ledger's HEAD")
     if {row["id"] for row in s.json(s.script(["list", "--json"])[0])} != lessons_before:
         problems.append("a refusal captured a lesson")
     # Positive control: the spool was not empty, so the flush commits.
-    s.script(["telemetry", "flush"])
+    s.script(["telemetry", "flush"], ["sentinel", "release"])
     if s.git(s.ledger, "rev-parse", "HEAD") == head:
         problems.append("control: the telemetry flush committed nothing")
     head = s.git(s.ledger, "rev-parse", "HEAD")
@@ -759,47 +817,52 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
         f"      - id: p1\n        claim: the agent unit is not bound to the bus\n"
         f"        probe: {{kind: systemd-show, scope: user, unit: example-agent.service, property: BindsTo}}\n"
         f"        holds_if: absent\n        match: example-bus.service\n"
-        f"  - id: {hooked}\n    verb: route\n    dest: hook\n", encoding="utf-8")
+        f"  - id: {hooked}\n    verb: route\n    dest: hook\n"
+        f"  - id: {held}\n    verb: defer\n", encoding="utf-8")  # a hook lesson's correction line
     plain_before = record_path(s, plain).read_bytes()
     r = s.script(
         (["show", proposed, "--json"], None), (["list", "--json"], None), (["status", "--json"], None),
-        (["status", "--fast"], None), (["proposal", "validate", proposed], None),
+        (["status", "--fast"], None),
         (["route", proposed, "--dry-run"], None),
         (["batch", str(sheet), "--dry-run", "--json"], None),
-        (["batch", str(sheet), "--no-push", "--json"], None),
-        (["recompile", "--no-push"], None),
+        ["telemetry", "note", "offer-made"],  # the batch's own flush commits this
     )
+    batch_head = s.git(s.ledger, "rev-parse", "HEAD")
+    r = [*r, *s.script((["batch", str(sheet), "--no-push", "--json"], None))]
+    flushed = s.git(s.ledger, "diff", "--name-only", "-z", batch_head.decode().strip(), "HEAD").split(b"\0")
+    if not any(path.startswith(b"telemetry/") for path in flushed):
+        problems.append(f"the batch with a refused line did not flush the spool: {flushed}")
+    r = [*r, *s.script((["recompile", "--no-push"], None))]
+    del r[6]  # the telemetry note
     for result in r[:4]:
         if result["rc"] != 0:
             problems.append("a read of the hook proposal: " + json.dumps(result, ensure_ascii=True))
-    if r[4]["rc"] == 0 or "not validated on this platform" not in r[4]["err"]:
-        problems.append("proposal validate: " + json.dumps(r[4], ensure_ascii=True))
     if sibling.read_bytes() != HOOK_PROPOSAL.encode("utf-8"):
         problems.append("the hook proposal was stamped or changed")
-    if REFUSED not in r[5]["out"] + r[5]["err"]:
-        problems.append("route --dry-run: " + json.dumps(r[5], ensure_ascii=True))
-    for label, result, done in (("batch --dry-run", r[6], "would-apply"), ("batch", r[7], "applied")):
+    if REFUSED not in r[4]["out"] + r[4]["err"]:
+        problems.append("route --dry-run: " + json.dumps(r[4], ensure_ascii=True))
+    for label, result, done in (("batch --dry-run", r[5], "would-apply"), ("batch", r[6], "applied")):
         try:
             states = {(i["id"], i["state"]): i for i in s.json(result)["items"]}
         except (ValueError, KeyError):
             problems.append(f"{label}: " + json.dumps(result, ensure_ascii=True))
             continue
-        wanted = {(extra, done), (plain, "would-refuse" if done == "would-apply" else "refused"),
-                  (hooked, "would-refuse" if done == "would-apply" else "refused")}
+        refused_state = "would-refuse" if done == "would-apply" else "refused"
+        wanted = {(extra, done), (plain, refused_state), (hooked, refused_state), (held, refused_state)}
         if set(states) != wanted:
             problems.append(f"{label}: states {sorted(states)}")
         for (rid, state), item in states.items():
             if rid == plain and "unavailable on Windows: systemd-show" not in str(item.get("detail")):
                 problems.append(f"{label}: the systemd premise line: {item}")
-            if rid == hooked and REFUSED not in str(item.get("detail")):
+            if rid in (hooked, held) and f"{rid}: {REFUSED}" not in str(item.get("detail")):
                 problems.append(f"{label}: the hook line: {item}")
     if record_path(s, plain).read_bytes() != plain_before:
         problems.append("the refused premise line changed its lesson")
-    recompiled = r[8]
+    recompiled = r[7]
     if recompiled["rc"] != 0 or f"{hooked}: {REFUSED}" not in recompiled["out"] + recompiled["err"]:
         problems.append("recompile: " + json.dumps(recompiled, ensure_ascii=True))
-    if record_path(s, hooked).read_bytes() != hooked_bytes:
-        problems.append("the warning hook's stored bytes changed")
+    if record_path(s, hooked).read_bytes() != hooked_bytes or record_path(s, held).read_bytes() != held_bytes:
+        problems.append("a hook lesson's stored bytes changed")
     if pending_file.read_bytes() != pending_bytes:
         problems.append("the pending placement changed")
     if (skills_root / "hooks" / "self-learn" / "guard.sh").read_bytes() != GUARD:
@@ -815,6 +878,65 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     assert {path for path in changed if path and not path.startswith(b"telemetry/")} == {
         record_path(s, extra).relative_to(s.ledger).as_posix().encode()}, changed
     assert show(s, fresh)["status"] == "pending" and show(s, hooked)["status"] == "routed"
+    assert show(s, held)["status"] == "routed"
+    s.check_ledger()
+
+
+IN_PROCESS = """import json, subprocess, sys
+from self_learn import cli
+from self_learn import _windows_integration as win
+
+fresh, other, home = sys.argv[1:4]
+
+def head():
+    return subprocess.run(["git", "-C", home, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+def changed(a, b):
+    out = subprocess.run(["git", "-C", home, "diff", "--name-only", a, b], capture_output=True, text=True,
+                         check=True).stdout
+    return out.split()
+
+early = win.runtime_refusal
+win.runtime_refusal = lambda args, home: None  # the verb's own refusal decides
+h0 = head()
+refused = cli.main(["route", fresh, "--dest", "hook", "--no-push"])
+h1 = head()
+win.runtime_refusal = early
+shown = cli.main(["show", other, "--json"])  # reads the hook proposal: not validated here
+routed = cli.main(["route", other, "--dest", "claude-md:rules:w4", "--no-push"])
+h2 = head()
+print(json.dumps({"refused": refused, "refused_flushed": h1 != h0, "shown": shown, "routed": routed,
+                  "routed_changed": changed(h1, h2)}))
+"""
+
+
+@windows
+def test_windows_refusal_state_belongs_to_one_command(tmp_path):
+    """Round 2's MAJOR: a platform refusal keeps its own command's epilogue
+    from flushing; a later command in the same interpreter, including one
+    whose proposal read met a hook proposal, flushes as usual."""
+    s = Session(tmp_path.resolve())
+    (s.proj / ".claude" / "rules").mkdir(parents=True)
+    (s.proj / ".claude" / "rules" / "w4.md").write_bytes(b"# W4 rules\n")
+    s.git(s.proj, "add", "--", ".claude/rules/w4.md")
+    s.git(s.proj, "commit", "-q", "-m", "rules")
+    fresh, other = s.setup_lessons(2)
+    sibling = record_path(s, other).parent.parent / "proposals" / f"{other}.yaml"
+    sibling.parent.mkdir(exist_ok=True)
+    sibling.write_bytes(HOOK_PROPOSAL.encode("utf-8"))
+    s.git(s.ledger, "add", "--", sibling.relative_to(s.ledger).as_posix())
+    s.git(s.ledger, "commit", "-q", "-m", "a hook proposal written on Linux")
+    s.script(["telemetry", "note", "offer-made"])  # a nonempty spool
+    proc = subprocess.run([sys.executable, "-c", IN_PROCESS, fresh, other, str(s.ledger)], cwd=s.proj,
+                          env=s.env, capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert (result["refused"], result["refused_flushed"]) == (1, False), (result, proc.stderr)
+    assert f"{fresh}: {REFUSED}" in proc.stderr
+    assert (result["shown"], result["routed"]) == (0, 0), (result, proc.stderr)
+    assert any(path.startswith("telemetry/") for path in result["routed_changed"]), result
+    assert show(s, other)["status"] == "routed" and show(s, fresh)["status"] == "pending"
     s.check_ledger()
 
 
@@ -822,38 +944,90 @@ def registry_text(s: Session) -> bytes:
     return (s.ledger / "hosts.yaml").read_bytes()
 
 
+SHARED = "a registry shared between platforms is not supported for host changes yet"
+REGISTER = """import sys
+from pathlib import Path
+from self_learn import hosts
+hosts.names.user_home = lambda: Path(sys.argv[1])
+try:
+    hosts.register_plain_project(sys.argv[2], sys.argv[3], note="self-learn registers a plain project")
+except hosts.HostsError as exc:
+    print(exc, file=sys.stderr)
+    sys.exit(1)
+"""
+
+
 @windows
-def test_windows_registry_keeps_other_machines_entries(session):
-    """Gate BLOCKER 3 and MAJOR 7: every host verb writes back the entries
-    this machine cannot validate (Linux projects and a Linux skills root)
-    byte for byte, and a rebind needs a bucket recording the old path or a
-    registered old path."""
+def test_windows_registry_refuses_a_registry_shared_with_linux(session):
+    """Fix round 2 (gate BLOCKER and the registry MAJORs, as re-ruled): every
+    command that rewrites the registry refuses, before any write, while it
+    holds a path spelled for Linux; reads keep the local view. On a registry
+    with no such path, a rebind still needs a bucket recording the old path
+    or a registered old path (round 1's MAJOR 7)."""
     s = session
     s.setup_lessons(1)
-    # Seed the foreign entries in the shape the shared writer gives them (the
-    # shape a Linux machine's self-learn wrote), around this machine's entry.
-    text = registry_text(s).decode("utf-8")
+    local = registry_text(s)
+    text = local.decode("utf-8")
     assert text.startswith("skills_root:") and "\nprojects:\n" in text, text
     local_block = text.split("\nprojects:\n", 1)[1]
     indent = local_block[: local_block.index("- ")]
-    alpha = f"{indent}- path: /srv/linux/alpha\n".encode()
-    beta = f"{indent}- path: /srv/linux/beta\n{indent}  mode: plain\n".encode()
-    root_line = b"skills_root: /srv/linux/skills\n"
-    seeded = root_line + b"projects:\n" + alpha + local_block.encode("utf-8") + beta
+    seeded = (b"skills_root: /srv/linux/skills\nprojects:\n" + local_block.encode("utf-8")
+              + f"{indent}- path: /srv/linux/beta\n{indent}  mode: plain\n".encode())
     (s.ledger / "hosts.yaml").write_bytes(seeded)
     s.git(s.ledger, "add", "--", "hosts.yaml")
     s.git(s.ledger, "commit", "-q", "-m", "a registry shared with a Linux machine")
-    hosts = {name: s.root / name for name in ("second", "third", "fourth", "third moved", "fourth moved", "spare")}
-    for name in ("second", "third", "fourth", "spare"):
+    folders = {name: s.root / name for name in ("plain", "unborn", "skills root", "moved", "spare")}
+    for name, folder in folders.items():
+        folder.mkdir()
+        if name in ("skills root", "moved"):
+            s.git(folder, "init", "-q")
+    head = s.git(s.ledger, "rev-parse", "HEAD")
+    problems = []  # each writer is checked on its own, so one run shows each
+    writers = [
+        ("host add, plain project", ["host", "add", str(folders["plain"]), "--mode", "plain"]),
+        ("host add --init", ["host", "add", str(folders["unborn"]), "--init"]),
+        ("host add, skills root", ["host", "add", str(folders["skills root"]), "--skills-root"]),
+        ("host set-mode", ["host", "set-mode", str(s.proj), "plain", "--note", "plain host"]),
+        ("host rebind", ["host", "rebind", str(s.proj), str(folders["moved"]), "--note", "moved"]),
+        ("host remove", ["host", "remove", str(s.proj), "--note", "not a project any more"]),
+    ]
+    results = s.script(*[(argv, None) for _, argv in writers])
+    for (label, _), result in zip(writers, results):
+        if result["rc"] == 0 or SHARED not in result["err"] or "/srv/linux/skills" not in result["err"]:
+            problems.append(f"{label}: " + json.dumps(result, ensure_ascii=True))
+    registered = subprocess.run([sys.executable, "-c", REGISTER, str(s.root), str(s.ledger), str(folders["plain"])],
+                                env=s.env, capture_output=True, text=True, timeout=120)
+    if registered.returncode == 0 or SHARED not in registered.stderr:
+        problems.append(f"plain registration: {registered.returncode} {registered.stderr!r}")
+    if registry_text(s) != seeded or s.git(s.ledger, "rev-parse", "HEAD") != head:
+        problems.append("a refused writer changed the registry or the ledger")
+    for folder in (*folders.values(), s.proj):
+        if (folder / ".self-learn-host").exists():
+            problems.append(f"a marker was written in {folder.name}")
+    if (folders["unborn"] / ".git").exists():
+        problems.append("--init initialized a repository")
+    # Reads keep the local view.
+    listed = s.script(["host", "list"])[0]["out"]
+    if str(s.proj) not in listed:
+        problems.append("host list: " + listed)
+    assert problems == []
+
+    # Round 1's MAJOR 7, on a registry with no Linux path.
+    (s.ledger / "hosts.yaml").write_bytes(local)
+    s.git(s.ledger, "add", "--", "hosts.yaml")
+    s.git(s.ledger, "commit", "-q", "-m", "this machine's registry only")
+    hosts = {name: s.root / name for name in ("third", "fourth", "third moved", "fourth moved")}
+    for name in ("third", "fourth"):
         hosts[name].mkdir()
         s.git(hosts[name], "init", "-q")
-
-    def kept(label):
-        data = registry_text(s)
-        assert root_line in data and alpha in data and beta in data, (label, data)
-        assert data.index(alpha) < data.index(beta), label
-
-    problems = []  # each refusal is checked on its own, so one run shows each
+    s.script(["host", "add", str(folders["plain"]), "--mode", "plain"],  # control: writers work again
+             ["host", "add", str(hosts["third"])], ["host", "add", str(hosts["fourth"])])
+    for name in ("third", "fourth"):
+        s.script(["teach", "--project", "--no-push", "--fact", f"Fact in {name}"], cwd=hosts[name])
+    hosts["third"].rename(hosts["third moved"])
+    s.script(["host", "rebind", str(hosts["third"]), str(hosts["third moved"]), "--note", "moved"])
+    listed = s.script(["host", "list"])[0]["out"]
+    assert str(hosts["third moved"]) in listed and str(hosts["third"]) + "\n" not in listed + "\n"
 
     def refused(label, step, why):
         before, head = registry_text(s), s.git(s.ledger, "rev-parse", "HEAD")
@@ -863,31 +1037,11 @@ def test_windows_registry_keeps_other_machines_entries(session):
         if registry_text(s) != before or s.git(s.ledger, "rev-parse", "HEAD") != head:
             problems.append(f"{label}: the registry or the ledger changed")
 
-    kept("seeded")
-    s.script(["host", "add", str(hosts["second"])])
-    kept("host add")
-    s.script(["host", "set-mode", str(hosts["second"]), "plain", "--note", "plain host"])
-    kept("host set-mode")
-    s.script(["host", "add", str(hosts["third"])], ["host", "add", str(hosts["fourth"])])
-    for name in ("third", "fourth"):
-        s.script(["teach", "--project", "--no-push", "--fact", f"Fact in {name}"], cwd=hosts[name])
-    hosts["third"].rename(hosts["third moved"])
-    s.script(["host", "rebind", str(hosts["third"]), str(hosts["third moved"]), "--note", "moved"])
-    kept("host rebind")
-    listed = s.script(["host", "list"])[0]["out"]
-    assert str(hosts["third moved"]) in listed and str(hosts["third"]) + "\n" not in listed + "\n"
-    s.script(["host", "remove", str(hosts["second"]), "--note", "not a project any more"])
-    kept("host remove")
-    skills_root = s.root / "skills root"
-    skills_root.mkdir()
-    s.git(skills_root, "init", "-q")
-    refused("a local skills root beside a foreign one",
-            ["host", "add", str(skills_root), "--skills-root"], "another machine's skills root")
-    # MAJOR 7: an old path with no bucket that was never registered.
+    # An old path with no bucket that was never registered.
     refused("rebind of an unknown path",
-            ["host", "rebind", str(s.root / "never here"), str(hosts["spare"]), "--note", "x"],
+            ["host", "rebind", str(s.root / "never here"), str(folders["spare"]), "--note", "x"],
             "no registered project at that path")
-    # MAJOR 7: a bucket whose metadata records another project than its path.
+    # A bucket whose metadata records another project than its path.
     metas = [m for m in (s.ledger / "projects").glob("*/meta.yaml")
              if hosts["fourth"].name.encode() in m.read_bytes()]
     assert len(metas) == 1, metas
@@ -903,15 +1057,17 @@ def test_windows_registry_keeps_other_machines_entries(session):
             ["host", "rebind", str(hosts["fourth"]), str(hosts["fourth moved"]), "--note", "x"],
             "records another project path")
     assert problems == []
-    kept("end")
     s.check_ledger()
 
 
 @windows
 def test_windows_skill_operations_keep_hook_files(session):
-    """Gate BLOCKER 2: retire, rename and veto --rename-to refuse before
-    their first write when the plugin holds hook files or a hook lesson's
-    recorded script; a loose skill that registers hooks is not adopted."""
+    """Gate BLOCKER 2 and round 2's MAJOR: retire, rename and veto
+    --rename-to refuse before the global script audit and their first write
+    when the plugin holds hook files (in any letter case) or a hook lesson's
+    recorded script; a loose skill that registers hooks is not adopted; a
+    write never redeploys or relinks a skill whose SKILL.md now declares
+    hooks."""
     s = session
     skills_root = s.root / "skills root"
     skills_root.mkdir()
@@ -923,11 +1079,20 @@ def test_windows_skill_operations_keep_hook_files(session):
     (s.claude / "skills").mkdir()
     (lesson,) = s.setup_lessons(1)
     s.script(["host", "add", str(skills_root), "--skills-root"])
-    for name in ("w4-hooked", "w4-recorded"):
+    for name in ("w4-hooked", "w4-recorded", "w4-cased", "w4-declared"):
         draft = write_draft(s.root / f"draft {name}", name)
         s.script(["skill", "write", name, "--from", str(draft), "--no-push", "--json"])
     (skills_root / "plugins" / "w4-hooked" / "hooks").mkdir()
     (skills_root / "plugins" / "w4-hooked" / "hooks" / "guard.sh").write_bytes(GUARD)
+    (skills_root / "plugins" / "w4-cased" / "Hooks").mkdir()
+    (skills_root / "plugins" / "w4-cased" / "Hooks" / "guard.sh").write_bytes(GUARD)
+    # The maintainer declares hooks in a deployed skill, and its link is gone.
+    declared = skills_root / "plugins" / "w4-declared" / "skills" / "w4-declared" / "SKILL.md"
+    declared.write_bytes(declared.read_bytes().replace(b"\n---\n", b"\nhooks:\n  PreToolUse: []\n---\n", 1))
+    assert b"hooks:" in declared.read_bytes()
+    link = s.claude / "skills" / "w4-declared"
+    assert is_link(link)
+    os.rmdir(link) if os.name == "nt" else link.unlink()
     (skills_root / "plugins" / "w4-recorded" / "bin").mkdir()
     (skills_root / "plugins" / "w4-recorded" / "bin" / "guard.sh").write_bytes(GUARD)
     s.git(skills_root, "add", "--", ".")
@@ -941,20 +1106,28 @@ def test_windows_skill_operations_keep_hook_files(session):
     loose_before = {p.relative_to(loose): p.read_bytes() for p in loose.rglob("*") if p.is_file()}
     s.check_ledger()
     head, root_head = s.git(s.ledger, "rev-parse", "HEAD"), s.git(skills_root, "rev-parse", "HEAD")
+    s.env["W4_POISON_AUDIT"] = "1"  # the refusal comes before the global script audit
     r = s.script(
         (["skill", "retire", "w4-hooked", "--no-push"], None),
         (["skill", "rename", "w4-hooked", "w4-other", "--no-push"], None),
         (["skill", "veto", "w4-hooked", "--rename-to", "w4-other", "--note", "a better name", "--no-push"], None),
         (["skill", "retire", "w4-recorded", "--no-push"], None),
+        (["skill", "retire", "w4-cased", "--no-push"], None),
+        (["skill", "rename", "w4-cased", "w4-cased-two", "--no-push"], None),
+        (["skill", "retire", "w4-declared", "--no-push"], None),
+        (["skill", "write", "w4-declared", "--from", str(s.root / "draft w4-declared"), "--no-push"], None),
         (["skill", "register", "w4-hooky", "--note", "keep it current"], None),
     )
+    del s.env["W4_POISON_AUDIT"]
     problems = [json.dumps(result, ensure_ascii=True) for result in r
                 if result["rc"] == 0 or REFUSED not in result["out"] + result["err"]]
     assert problems == []
+    assert not os.path.lexists(link)  # the write did not relink it
     assert s.git(s.ledger, "rev-parse", "HEAD") == head
     assert s.git(skills_root, "rev-parse", "HEAD") == root_head
     assert s.git(skills_root, "status", "--porcelain", "-z") == b""
-    for rel in ("plugins/w4-hooked/hooks/guard.sh", "plugins/w4-recorded/bin/guard.sh"):
+    for rel in ("plugins/w4-hooked/hooks/guard.sh", "plugins/w4-recorded/bin/guard.sh",
+                "plugins/w4-cased/Hooks/guard.sh"):
         assert (skills_root / rel).read_bytes() == GUARD
     assert {p.relative_to(loose): p.read_bytes() for p in loose.rglob("*") if p.is_file()} == loose_before
     assert not is_link(loose)
@@ -1021,6 +1194,56 @@ def test_windows_identical_marketplace_bytes_are_not_a_change(tmp_path, monkeypa
     assert retry.ok, retry
     assert env.marketplace.read_bytes() == market
     assert git(env.root, "show", "HEAD:.claude-plugin/marketplace.json") == market
+    assert git(env.root, "status", "--porcelain") == b""
+
+
+@windows
+def test_windows_other_skill_files_compare_as_text(tmp_path, monkeypatch):
+    """Round 2's MAJOR: only marketplace.json compares as raw bytes. A clean
+    CRLF checkout of an LF blob is the same file, so a repeated write is a
+    no-op that leaves the checkout's bytes alone."""
+    from self_learn import skill_writer
+
+    sk1, env = _skill_env(tmp_path, monkeypatch, "true")
+    assert skill_writer.write(env.home, sk1.NAME, sk1.draft(), case=None, by="human", no_push=True).ok
+    plugin = env.root / "plugins" / sk1.NAME
+    files = sorted(p for p in plugin.rglob("*") if p.is_file())
+    assert files
+    for path in files:  # check them out again under core.autocrlf=true
+        path.unlink()
+    git(env.root, "checkout", "--", f"plugins/{sk1.NAME}")
+    checkout = {path: path.read_bytes() for path in files}
+    rel = files[0].relative_to(env.root).as_posix()
+    assert b"\r\n" in checkout[files[0]] and b"\r\n" not in git(env.root, "show", f"HEAD:{rel}")
+    count = env.count(env.root)
+    again = skill_writer.write(env.home, sk1.NAME, sk1.draft(), case=None, by="human", no_push=True)
+    assert again.ok, again
+    assert env.count(env.root) == count
+    assert {path: path.read_bytes() for path in files} == checkout
+    assert git(env.root, "status", "--porcelain") == b""
+
+
+@windows
+def test_windows_a_bare_carriage_return_marketplace_is_refused(tmp_path, monkeypatch):
+    """Round 2's MINOR: a marketplace.json with a lone CR line ending is
+    refused before any write, by a skill write and by an adoption."""
+    from self_learn import skill_registration, skill_writer
+
+    legacy = b'{\r  "name": "w4",\n  "plugins": []\r\n}\n'
+    sk1, env = _skill_env(tmp_path, monkeypatch, "false", marketplace=legacy)
+    head = env.head(env.root)
+    result = skill_writer.write(env.home, sk1.NAME, sk1.draft(), case=None, by="human", no_push=True)
+    assert not result.ok and "lone carriage return" in " ".join(result.problems), result
+    assert env.marketplace.read_bytes() == legacy and env.head(env.root) == head
+    assert not (env.root / "plugins" / sk1.NAME).exists()
+    loose = env.claude / "skills" / "w4-loose"
+    loose.mkdir(parents=True)
+    for rel, body in sk1.draft("w4-loose").items():
+        (loose / rel).parent.mkdir(parents=True, exist_ok=True)
+        (loose / rel).write_bytes(body.encode("utf-8"))
+    with pytest.raises(skill_registration.RegistrationError, match="lone carriage return"):
+        skill_registration.register(env.home, "w4-loose", note="keep it current", by="human")
+    assert env.marketplace.read_bytes() == legacy and env.head(env.root) == head
     assert git(env.root, "status", "--porcelain") == b""
 
 

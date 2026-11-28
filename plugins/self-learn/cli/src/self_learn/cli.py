@@ -3560,9 +3560,17 @@ def _run_verb(args: argparse.Namespace) -> int:
             )
             return _finish_verb(result, "revised")
     except verbs.VerbError as exc:  # incl. SecretRefusal
+        if os.name == "nt":  # the command's own result: a platform refusal flushes nothing
+            from . import _windows_integration as _win
+
+            _win.mark_refused(exc)
         print(f"self-learn {args.command}: {exc}", file=sys.stderr)
         return exc.exit_code
     except LedgerOpsError as exc:  # unknown/malformed id, proposal trouble
+        if os.name == "nt":  # the command's own result: a platform refusal flushes nothing
+            from . import _windows_integration as _win
+
+            _win.mark_refused(exc)
         print(f"self-learn {args.command}: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except CompileError as exc:
@@ -4619,7 +4627,7 @@ def _mutating_epilogue(home=None, *, no_push: bool = False) -> str:
     if os.name == "nt":
         from . import _windows_integration as _win
 
-        if _win.refused_this_run():  # a platform refusal commits and pushes nothing
+        if _win.PLATFORM_REFUSED.get():  # this command's own platform refusal flushes nothing
             return "refused"
     return _flush_spool_best_effort(home, no_push=no_push)
 
@@ -5098,6 +5106,10 @@ def _cmd_proposal(args: argparse.Namespace) -> int:
     try:
         return selfcheck.proposal_validate(resolve_home(), args.id)
     except LedgerOpsError as exc:  # unknown/malformed record id: usage, not P2-8
+        if os.name == "nt":  # a hook proposal reached at the stamp: a platform refusal
+            from . import _windows_integration as _win
+
+            _win.mark_refused(exc)
         print(f"self-learn proposal validate: {exc}", file=sys.stderr)
         return EXIT_USAGE
 

@@ -2079,6 +2079,11 @@ def _dispatch(
                 return routed
             result = routed
         elif verb == "reject":
+            if sys.platform == "win32":  # a hook lesson's reconsider line, refused before the verb's hold
+                from ._windows_integration import placed_hook, refuse_hook
+
+                if placed_hook(home, item.id):
+                    refuse_hook(item.id)
             result = verbs.reject(
                 home, item.id, note=f.get("note"), by=(f.get("by") or actor),
                 no_push=True,
@@ -2087,6 +2092,11 @@ def _dispatch(
                 runner=actor,  # S-109: who rejects is the runner, not the line
             )
         elif verb == "defer":
+            if sys.platform == "win32":  # a hook lesson's reconsider line, refused before the verb's hold
+                from ._windows_integration import placed_hook, refuse_hook
+
+                if placed_hook(home, item.id):
+                    refuse_hook(item.id)
             until = f.get("until")
             result = verbs.defer(
                 home, item.id, until=until, note=f.get("note"),
@@ -2428,6 +2438,11 @@ def decision_code(results: list[ItemResult]) -> int:
 def _preview_reject(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
+    if sys.platform == "win32":  # as the apply path refuses it
+        from ._windows_integration import placed_hook, refuse_hook
+
+        if placed_hook(home, item.id):
+            refuse_hook(item.id)
     path, _body, extra_allowed = verbs._preflight_reject_or_defer(
         home, item.id, verb="reject", note=item.fields.get("note"), by=by,
         reconsider_case=rc,
@@ -2439,6 +2454,11 @@ def _preview_reject(
 def _preview_defer(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
+    if sys.platform == "win32":  # as the apply path refuses it
+        from ._windows_integration import placed_hook, refuse_hook
+
+        if placed_hook(home, item.id):
+            refuse_hook(item.id)
     path, _body, extra_allowed = verbs._preflight_reject_or_defer(
         home, item.id, verb="defer", note=item.fields.get("note"), by=by,
         reconsider_case=rc,

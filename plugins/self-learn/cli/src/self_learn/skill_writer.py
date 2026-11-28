@@ -1046,7 +1046,7 @@ class _Plan:
         """The writes whose bytes differ from what is on disk."""
         out: dict[Path, str] = {}
         for path, text in self.writes.items():
-            if os.name == "nt":  # bytes: the text may carry the file's own CRLF
+            if os.name == "nt" and path == self.root / _MARKETPLACE_REL:  # its own CRLF bytes
                 from ._windows_integration import holds_bytes
 
                 if not holds_bytes(path, text):
@@ -1268,6 +1268,15 @@ def _preflight(
         )
     if not isinstance(files, Mapping):
         raise _Refused(KIND_BAD_LINE, ["the draft must map file paths to their text"])
+    if os.name == "nt":  # deployment and relink expose the skill's frontmatter
+        from ._windows_integration import skill_hook_refusal
+
+        exposing = files.get(SKILL_ENTRY_FILE)
+        refusal = skill_hook_refusal(
+            home, name, exposing=exposing if isinstance(exposing, str) else None, moving=False
+        )
+        if refusal is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     registry = _load_registry(home)
     root = _skills_root(home)
     owned = registry.is_owned(name)
@@ -1422,8 +1431,10 @@ def _preflight(
         market_base = marketplace.read_text(encoding="utf-8")
     plan.writes[marketplace] = _marketplace_with(market_base, name, description)
     if os.name == "nt":  # the file keeps each line's own ending
-        from ._windows_integration import marketplace_text
+        from ._windows_integration import BARE_CR, bare_cr, marketplace_text
 
+        if bare_cr(marketplace):
+            raise _Refused(KIND_NEEDS_PERSON, [BARE_CR])
         plan.writes[marketplace] = marketplace_text(marketplace, plan.writes[marketplace])
 
     # The authored state after the write: SKILL.md and the draft's
@@ -1527,7 +1538,7 @@ def _preflight(
     busy: list[str] = []
     for rel in sorted(dirty):
         intended = ours.get(rel)
-        if os.name == "nt":  # bytes: the text may carry the file's own CRLF
+        if os.name == "nt" and root / rel == marketplace:  # its own CRLF bytes
             from ._windows_integration import holds_bytes
 
             if intended is None or not holds_bytes(root / rel, intended):
@@ -1878,6 +1889,11 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
     """``None`` when the skill is already retired (nothing to do)."""
     if not _valid_name(name):
         raise _Refused(KIND_BAD_LINE, [f"{name!r} is not a skill name"])
+    if os.name == "nt":  # before the global script audit and any write
+        from ._windows_integration import skill_hook_refusal
+
+        if (refusal := skill_hook_refusal(home, name)) is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     _scripts_inactive(home, name)
     registry = _load_registry(home)
     row = registry.row(name)
@@ -1910,10 +1926,10 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
         )
     removals = _tracked_under(root, plugin_dir) if plugin_dir.is_dir() else []
     if os.name == "nt":
-        from ._windows_integration import hook_files_refusal
+        from ._windows_integration import BARE_CR, bare_cr
 
-        if (refusal := hook_files_refusal(home, root, removals, name)) is not None:
-            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
+        if bare_cr(marketplace):
+            raise _Refused(KIND_NEEDS_PERSON, [BARE_CR])
     return _RetirePlan(
         name=name, root=root, row=row, removals=removals,
         marketplace_text=_marketplace_without(marketplace.read_text(encoding="utf-8"), name),
@@ -2660,11 +2676,13 @@ def _rename_host_plan(plan: _RenamePlan) -> None:
     if os.name == "nt":  # the layout check reads LF text; the write restores CRLF below
         market = market.replace("\r\n", "\n")
     plan.marketplace_text = _marketplace_renamed(market, old, new)
-    if os.name == "nt":  # the file keeps each line's own ending; a rollback restores its bytes
+    if os.name == "nt":  # each line keeps its own ending; the plan keeps its rollback bytes
         from . import _windows_integration as _win
 
+        if _win.bare_cr(root / _MARKETPLACE_REL):
+            raise _Refused(KIND_NEEDS_PERSON, [_win.BARE_CR])
         plan.marketplace_text = _win.marketplace_text(root / _MARKETPLACE_REL, plan.marketplace_text)
-        _win.remember_bytes([root / _MARKETPLACE_REL, *plan.removals])
+        _win.snapshot(plan, [root / _MARKETPLACE_REL, *plan.removals])
     try:
         plan.current_sha = _authored_sha(old_skill)
         plan.new_sha = _authored_sha(new_skill)
@@ -2722,6 +2740,11 @@ def _rename_preflight(
     no live old row is a FINISHED rename. A live old row with another
     ``created`` stamp is a skill made under the old name since, and is
     renamed only as a first run would be (refused: the new name is taken)."""
+    if os.name == "nt":  # before the global script audit and any write
+        from ._windows_integration import skill_hook_refusal
+
+        if (refusal := skill_hook_refusal(home, old)) is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     _scripts_inactive(home, old)
     for value in (old, new):
         if not _valid_name(value):
@@ -2781,11 +2804,6 @@ def _rename_preflight(
     if stage == _STAGE_FRESH:
         _rename_name_check(home, plan, vetoed)
     _rename_host_plan(plan)
-    if os.name == "nt":
-        from ._windows_integration import hook_files_refusal
-
-        if (refusal := hook_files_refusal(home, plan.root, list(plan.removals), plan.old)) is not None:
-            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     if not plan.host_moved:
         _rename_dirty_check(plan)
     if stage == _STAGE_FRESH:
@@ -2942,6 +2960,10 @@ def _undo_move(plan: _RenamePlan) -> str:
     """Put the skills root back as HEAD has it after a failed step 2: the
     new files gone, the old ones back, the marketplace as committed, all
     of it unstaged. Returns a sentence for the report."""
+    if os.name == "nt":  # each file once, to the bytes the plan found
+        from ._windows_integration import undo_move
+
+        return undo_move(plan)
     root = plan.root
     marketplace = root / _MARKETPLACE_REL
     for path in plan.writes:
@@ -2957,10 +2979,6 @@ def _undo_move(plan: _RenamePlan) -> str:
         fsops.atomic_write(
             marketplace, plan.marketplace_head, preserve_mode=True, fsync=True, follow_symlinks=True
         )
-    if os.name == "nt":  # the worktree bytes found before the first write, not HEAD's text
-        from ._windows_integration import restore_bytes
-
-        restore_bytes([marketplace, *plan.removals])
     touched = [*plan.writes, *plan.removals, marketplace]
     try:
         gitops.unstage(root, [p for p in touched if p.exists() or gitops.known_paths(root, [p])])

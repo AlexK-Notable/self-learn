@@ -231,12 +231,13 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
     if skill_writer._entries_named(data, name):
         raise RegistrationError(f"marketplace already names {name}")
     after = skill_writer._marketplace_with(before, name, description)
-    before_bytes = b""
-    if os.name == "nt":  # each line keeps its own ending; a rollback restores the bytes
-        from ._windows_integration import marketplace_text
+    if os.name == "nt":  # each line keeps its own ending; a rollback writes back these bytes
+        from ._windows_integration import BARE_CR, bare_cr, marketplace_text
 
+        if bare_cr(market):
+            raise RegistrationError(BARE_CR)
         after = marketplace_text(market, after)
-        before_bytes = market.read_bytes()
+        before = market.read_bytes()
     manifest, _ = skill_writer._manifest_text(None, name, description)
     # Cache backups are scoped to this ledger and retained after adoption.
     from .worker import cache_dir
@@ -275,8 +276,6 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
             failures.append(f"remove {plugin}: {type(cleanup_exc).__name__}")
         try:
             fsops.atomic_write(market, before)
-            if os.name == "nt":  # the bytes found before the write, line endings included
-                fsops.atomic_write(market, before_bytes)
         except Exception as market_exc:
             failures.append(f"restore {market}: {type(market_exc).__name__}")
         try:

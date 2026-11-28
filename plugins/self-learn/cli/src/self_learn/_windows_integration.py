@@ -1,41 +1,58 @@
 """Windows only: what the released ledger and canon commands need on native
-Windows that Linux does not (S-NEXT-w4-integ, fix round 1).
+Windows that Linux does not (S-NEXT-w4-integ, fix rounds 1 and 2).
 
 Every caller imports this module inside an ``os.name == "nt"`` branch, so a
 Linux process never loads it and binds none of its names. It holds:
 
 - the hook refusal while the ``hooks`` capability is off: a distinct
-  :class:`PlatformRefusal`, decided before the first write, and
-  :func:`runtime_refusal`, which the CLI asks before the watchdog, the
-  sentinel, the telemetry spool and teach's pending fallback;
-- the byte-exact ``marketplace.json`` helpers (line endings per line,
-  byte comparison, the prior worktree bytes for a rollback);
-- the registry writer that keeps another machine's entries byte for byte;
+  :class:`PlatformRefusal`, and :func:`runtime_refusal`, which the CLI asks
+  before the watchdog, the sentinel, the telemetry spool and teach's
+  pending fallback. Whether the top-level command ended in a platform
+  refusal is :data:`PLATFORM_REFUSED`, a context variable: each
+  ``cli.main`` call runs in its own context copy, so the state never
+  outlives one invocation, and only the command's own top-level handler
+  sets it (a proposal read or a refused sheet line stays local);
+- one side-effect-free hook preflight shared by skill retire, rename,
+  veto ``--rename-to`` and skill write (deployment and relink);
+- the ``marketplace.json`` helpers (line endings per line, a bare-CR
+  refusal, byte comparison, the rename rollback with its own snapshot);
 - the rebind identity and memory-file checks.
 """
 
 from __future__ import annotations
 
+import contextvars
 import difflib
 import re
 from pathlib import Path, PureWindowsPath
 
+from .ledger_ops import ProposalError
 from .verbs import DestinationUnavailable
 
-#: Set when a platform refusal was raised in this process: the CLI's
-#: mutating epilogue then flushes nothing (a refusal never commits or
-#: pushes the telemetry spool).
-REFUSED: list[str] = []
+#: True once this invocation's top-level command ended in a platform
+#: refusal: its mutating epilogue then flushes (commits, pushes) nothing.
+PLATFORM_REFUSED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "w4_platform_refused", default=False
+)
+
+HOOKS_UNAVAILABLE = "the hook destination is unavailable in Windows capture mode"
 
 
 class PlatformRefusal(DestinationUnavailable):
     """A command refused because the platform cannot run part of it (a
-    hook while ``hooks`` is off). Raised before the first write; teach
-    never captures a pending lesson after one."""
+    hook while ``hooks`` is off). Teach never captures a pending lesson
+    after one."""
 
-    def __init__(self, text: str) -> None:
-        super().__init__(text)
-        REFUSED.append(text)
+
+class PlatformProposalError(ProposalError):
+    """A hook proposal, not validated here (its check runs Unix grep)."""
+
+
+def mark_refused(exc: BaseException) -> None:
+    """Called by a command's top-level handler with the exception that
+    ended it: a platform refusal keeps the epilogue from flushing."""
+    if isinstance(exc, (PlatformRefusal, PlatformProposalError)):
+        PLATFORM_REFUSED.set(True)
 
 
 def hooks_off() -> bool:
@@ -67,11 +84,15 @@ def _record(home: Path, record_id: str):
     return path, Record.from_path(path)
 
 
-def _placed_hook(home: Path, record_id: str | None) -> bool:
-    """Whether *record_id* is a routed lesson whose placement is a hook."""
+def placed_hook(home: Path, record_id: str | None) -> bool:
+    """Whether *record_id* is a routed lesson whose placement is a hook
+    (``False`` when it cannot be read: the verb reports that itself)."""
     if not record_id:
         return False
-    _path, record = _record(home, record_id)
+    try:
+        _path, record = _record(home, record_id)
+    except Exception:  # noqa: BLE001
+        return False
     return record.status == "routed" and (record.routing or {}).get("destination") == "hook"
 
 
@@ -81,6 +102,11 @@ def wanted_hook(home: Path, record_id: str, dest: str | None) -> bool:
     (read as plain YAML: the hook validator runs Unix grep)."""
     if dest is not None:
         return dest.partition(":")[0] == "hook"
+    return hook_proposal(home, record_id)
+
+
+def hook_proposal(home: Path, record_id: str) -> bool:
+    """Whether *record_id*'s proposal sibling names the hook destination."""
     from .ledger_ops import find_record_path, read_proposal
 
     try:
@@ -93,67 +119,122 @@ def wanted_hook(home: Path, record_id: str, dest: str | None) -> bool:
 
 def runtime_refusal(args, home: Path) -> str | None:
     """The refusal for a released command whose actual target places,
-    moves or retires a hook while ``hooks`` is off, decided from the
-    ledger before anything is written; ``None`` otherwise. A record that
-    cannot be read is left to the verb, which reports it as it always has."""
+    moves, retires or stamps a hook while ``hooks`` is off, decided from
+    the ledger before anything is written; ``None`` otherwise. A record
+    that cannot be read is left to the verb, which reports it as it always
+    has."""
     if not hooks_off():
         return None
     command = args.command
     checks: list[tuple[str, bool]] = []
-    try:
-        if command == "route" and not getattr(args, "dry_run", False):
-            _path, record = _record(home, args.id)
-            checks.append((args.id, wanted_hook(home, args.id, args.dest)))
-            checks.append((record.supersedes or "", _placed_hook(home, record.supersedes)))
-        elif command == "reroute":
-            checks.append((args.id, _placed_hook(home, args.id)))
-            checks.append((args.id, wanted_hook(home, args.id, args.dest)))
-        elif command == "retire":
-            checks.append((args.id, _placed_hook(home, args.id)))
-        elif command == "supersede":
-            checks.append((args.old_id, _placed_hook(home, args.old_id)))
-        elif command == "teach" and args.route and args.supersedes:
-            checks.append((args.supersedes, _placed_hook(home, args.supersedes)))
-    except Exception:  # noqa: BLE001 -- the verb reports its own errors
-        return None
+
+    def record_supersedes(record_id: str) -> str | None:
+        try:
+            return _record(home, record_id)[1].supersedes
+        except Exception:  # noqa: BLE001
+            return None
+
+    if command == "route" and not getattr(args, "dry_run", False):
+        checks.append((args.id, wanted_hook(home, args.id, args.dest)))
+        old = record_supersedes(args.id)
+        checks.append((old or "", placed_hook(home, old)))
+    elif command == "reroute":
+        checks.append((args.id, placed_hook(home, args.id)))
+        checks.append((args.id, wanted_hook(home, args.id, args.dest)))
+    elif command == "retire":
+        checks.append((args.id, placed_hook(home, args.id)))
+    elif command == "supersede":
+        checks.append((args.old_id, placed_hook(home, args.old_id)))
+    elif command == "replace":
+        for record_id in (args.id, *(args.also or ())):
+            checks.append((record_id, placed_hook(home, record_id)))
+        if args.dest is not None:
+            checks.append((args.id, args.dest.partition(":")[0] == "hook"))
+    elif command == "teach" and args.route and args.supersedes:
+        checks.append((args.supersedes, placed_hook(home, args.supersedes)))
+    elif command == "proposal" and getattr(args, "proposal_command", None) == "validate":
+        if hook_proposal(home, args.id):
+            return f"{args.id}: {PROPOSAL_UNVALIDATED}"
     for record_id, hook in checks:
         if hook:
             refusal = hook_refusal(record_id)
             if refusal is not None:
-                REFUSED.append(refusal)
                 return refusal
     return None
 
 
-def refused_this_run() -> bool:
-    return bool(REFUSED)
+PROPOSAL_UNVALIDATED = f"a hook proposal is not validated on this platform: {HOOKS_UNAVAILABLE}"
 
 
 def refuse_hook_proposal() -> None:
     """A hook proposal is not validated here: its pattern check runs Unix
-    grep. Reads report the proposal as not validated; writes refuse, and
-    as for any platform refusal the epilogue then flushes nothing."""
+    grep. Reads report the proposal as not validated; a command that ends
+    on it is a platform refusal (:func:`mark_refused`)."""
     if hooks_off():
-        from .ledger_ops import ProposalError
-
-        text = ("a hook proposal is not validated on this platform: the hook "
-                "destination is unavailable in Windows capture mode")
-        REFUSED.append(text)
-        raise ProposalError(text)
+        raise PlatformProposalError(PROPOSAL_UNVALIDATED)
 
 
 # ------------------------------------------------ skill files and hooks
 
 
-def plugin_hook_files(home: Path, root: Path, paths) -> list[str]:
-    """Of *paths* (files a skill retire or rename would remove or move),
-    those that are hook files: anything under a plugin's ``hooks`` folder,
-    and any routed hook lesson's recorded ``script_path``."""
+def _declares_hooks(text: str | None) -> bool:
+    from .skill_scaffold import _read_frontmatter
+
+    if not text:
+        return False
+    front = _read_frontmatter(text)
+    return isinstance(front.mapping, dict) and "hooks" in front.mapping
+
+
+def skill_hook_refusal(home: Path, name: str, *, exposing: str | None = None,
+                       moving: bool = True) -> str | None:
+    """The one hook preflight for skill retire, rename, veto ``--rename-to``
+    and skill write, while ``hooks`` is off; side-effect free (it reads the
+    skills root's files and the ledger's records, nothing else), so it runs
+    before the global script audit, a veto commit and any registry or host
+    write. Refused when the skill's SKILL.md frontmatter, or *exposing*
+    (the SKILL.md text a write is about to deploy), declares ``hooks``;
+    and, when *moving* (retire, rename), when the plugin folder holds a
+    ``hooks`` folder or a routed hook lesson's recorded ``script_path``.
+    Path components compare case-insensitively, as Windows resolves them."""
+    if not hooks_off():
+        return None
+    from . import skill_writer
+
+    root = skill_writer._skills_root_or_none(home)
+    reasons: list[str] = []
+    if root is not None and skill_writer._valid_name(name):
+        md = skill_writer.skill_dir(root, name) / skill_writer.SKILL_ENTRY_FILE
+        try:
+            current = md.read_text(encoding="utf-8") if md.is_file() else None
+        except (OSError, UnicodeError):
+            current = None
+        if _declares_hooks(current):
+            reasons.append(f"its {skill_writer.SKILL_ENTRY_FILE} declares hooks")
+        if moving:
+            hits = _plugin_hook_files(home, root, name)
+            if hits:
+                reasons.append(f"its plugin holds hook files ({', '.join(hits)})")
+    if _declares_hooks(exposing):
+        reasons.append(f"the {skill_writer.SKILL_ENTRY_FILE} to deploy declares hooks")
+    if not reasons:
+        return None
+    return f"{name}: {'; '.join(reasons)}; {HOOKS_UNAVAILABLE}"
+
+
+def _plugin_hook_files(home: Path, root: Path, name: str) -> list[str]:
     from . import ledger_ops
     from .ledger import discover_buckets
     from .records import Record
 
-    recorded: set[Path] = set()
+    prefix = f"plugins/{name}/".casefold()
+    hits: set[str] = set()
+    plugin = root / "plugins" / name
+    if plugin.is_dir():
+        for path in plugin.rglob("*"):
+            rel = path.relative_to(plugin)
+            if rel.parts and rel.parts[0].casefold() == "hooks" and not path.is_dir():
+                hits.add(f"plugins/{name}/{rel.as_posix()}")
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
         if not resolved.is_dir():
@@ -167,41 +248,17 @@ def plugin_hook_files(home: Path, root: Path, paths) -> list[str]:
             meta = routing.get("hook") if isinstance(routing.get("hook"), dict) else {}
             rel = meta.get("script_path") if isinstance(meta, dict) else None
             if routing.get("destination") == "hook" and isinstance(rel, str) and rel:
-                recorded.add(Path(root / rel))
-    hits: list[str] = []
-    for path in paths:
-        path = Path(path)
-        try:
-            parts = path.relative_to(root).parts
-        except ValueError:
-            continue
-        if (len(parts) > 2 and parts[0] == "plugins" and parts[2] == "hooks") or path in recorded:
-            hits.append("/".join(parts))
+                spelled = PureWindowsPath(rel).as_posix()
+                if spelled.casefold().startswith(prefix):
+                    hits.add(spelled)
     return sorted(hits)
-
-
-def hook_files_refusal(home: Path, root: Path, paths, name: str) -> str | None:
-    """The refusal for a skill operation that would remove or move a hook
-    file while ``hooks`` is off; ``None`` otherwise."""
-    if not hooks_off():
-        return None
-    hits = plugin_hook_files(home, root, paths)
-    if not hits:
-        return None
-    return (
-        f"{name}: the skill's plugin holds hook files ({', '.join(hits)}); "
-        "the hook destination is unavailable in Windows capture mode"
-    )
 
 
 def skill_hooks_refusal(mapping) -> str | None:
     """A loose skill whose frontmatter registers hooks is not adopted while
     ``hooks`` is off: adoption exposes it through the runtime link."""
     if hooks_off() and isinstance(mapping, dict) and "hooks" in mapping:
-        return (
-            "SKILL.md declares hooks, which register commands; the hook "
-            "destination is unavailable in Windows capture mode"
-        )
+        return f"SKILL.md declares hooks, which register commands; {HOOKS_UNAVAILABLE}"
     return None
 
 
@@ -250,125 +307,68 @@ def holds_bytes(path: Path, text: str) -> bool:
         return False
 
 
-#: The worktree bytes a rename found before its first write, by path, so
-#: its rollback restores them exactly (HEAD's text can differ from them).
-PRIOR_BYTES: dict[Path, bytes] = {}
+def bare_cr(path: Path) -> bool:
+    """Whether *path* ends a line with a lone carriage return, which the
+    per-line ending helper does not keep: such a file is refused, unwritten."""
+    try:
+        return b"\r" in path.read_bytes().replace(b"\r\n", b"")
+    except OSError:
+        return False
 
 
-def remember_bytes(paths) -> None:
+BARE_CR = ("marketplace.json ends a line with a lone carriage return; self-learn "
+           "cannot keep its line endings, so a person must normalize it first")
+
+
+def snapshot(plan, paths) -> None:
+    """Keep *paths*' worktree bytes on the rename *plan* itself (its own
+    rollback snapshot, taken under the lock by the run that applies it)."""
+    saved = {}
     for path in paths:
         path = Path(path)
         try:
-            PRIOR_BYTES[path] = path.read_bytes()
+            saved[path] = path.read_bytes()
         except OSError:
-            PRIOR_BYTES.pop(path, None)
+            pass
+    setattr(plan, "_w4_prior", saved)
 
 
-def restore_bytes(paths) -> None:
+def undo_move(plan) -> str:
+    """:func:`skill_writer._undo_move` on Windows: the same steps, each
+    file restored once to the bytes the plan's snapshot holds (HEAD's text
+    when the snapshot has none)."""
+    from . import gitops
     from .primitives import fsops
+    from .skill_writer import _MARKETPLACE_REL, _make_executable, _prune_empty_dirs
 
-    for path in paths:
-        path = Path(path)
-        data = PRIOR_BYTES.get(path)
-        if data is None:
-            continue
+    prior: dict[Path, bytes] = getattr(plan, "_w4_prior", {})
+    root = plan.root
+    marketplace = root / _MARKETPLACE_REL
+
+    def put(path: Path, data: bytes) -> None:
         try:
-            current = path.read_bytes()
+            if path.is_file() and path.read_bytes() == data:
+                return
         except OSError:
-            current = None
-        if current != data:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fsops.atomic_write(path, data, preserve_mode=True, fsync=True, follow_symlinks=True)
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.atomic_write(path, data, preserve_mode=True, fsync=True, follow_symlinks=True)
 
-
-# ------------------------------------------------------- the registry
-
-
-def _foreign(entry) -> bool:
-    """A registry path without a local Windows drive or share: another
-    machine's entry (a Linux project or skills root)."""
-    value = entry.get("path") if isinstance(entry, dict) else entry
-    return isinstance(value, str) and bool(value) and not Path(value).is_absolute()
-
-
-def _raw_registry(home: Path):
-    from . import hosts as hosts_mod
-
-    path = hosts_mod.hosts_path(home)
-    if not path.is_file():
-        return None
-    data = hosts_mod._yaml().load(path.read_text(encoding="utf-8"))
-    return data if isinstance(data, dict) else None
-
-
-def foreign_skills_root(home: Path) -> bool:
-    raw = _raw_registry(home)
-    return raw is not None and _foreign(raw.get("skills_root"))
-
-
-def save_hosts_preserving(home: Path, hosts) -> Path:
-    """:func:`hosts.save_hosts` on Windows. With no foreign entry the bytes
-    are the shared writer's own. Otherwise every entry this machine cannot
-    validate (a project or skills root without a local drive) is written
-    back as it was read, in its place among the projects; this machine's
-    entries take the shared writer's canonical shape. A local skills root
-    cannot be recorded while the registry names another machine's: refused
-    before anything is written."""
-    import io
-
-    from . import hosts as hosts_mod
-    from .primitives import fsops, names
-
-    path = hosts_mod.hosts_path(home)
-    if hosts.skills_root is None:
-        root_value = None
-    elif hosts.skills_root_mode != "git":
-        root_value = {"path": str(hosts.skills_root), "mode": hosts.skills_root_mode}
-    else:
-        root_value = str(hosts.skills_root)
-    local_entries = []
-    for p in hosts.projects:
-        mode = hosts.project_modes.get(names.registration_key(Path(p).resolve()), "git")
-        entry = {"path": str(p)}
-        if mode != "git":
-            entry["mode"] = mode
-        local_entries.append(entry)
-    raw = _raw_registry(home)
-    raw_projects = raw.get("projects") if raw is not None else None
-    raw_projects = raw_projects if isinstance(raw_projects, list) else []
-    foreign_root = raw is not None and _foreign(raw.get("skills_root"))
-    data: object
-    if raw is None or not (foreign_root or any(_foreign(e) for e in raw_projects)):
-        data = {"skills_root": root_value, "projects": local_entries}
-    else:
-        if foreign_root and root_value is not None:
-            raise hosts_mod.HostsError(
-                f"{path} names another machine's skills root; this machine's skills root "
-                "cannot be recorded beside it"
-            )
-        merged: list[object] = []
-        rest = iter(local_entries)
-        for entry in raw_projects:
-            if _foreign(entry):
-                merged.append(entry)
-            else:
-                replacement = next(rest, None)
-                if replacement is not None:
-                    merged.append(replacement)
-        merged.extend(rest)
-        if not foreign_root:
-            raw["skills_root"] = root_value
-        projects = raw.get("projects")
-        if isinstance(projects, list):
-            del projects[:]
-            projects.extend(merged)
-        else:
-            raw["projects"] = merged
-        data = raw
-    buf = io.StringIO()
-    hosts_mod._yaml().dump(data, buf)
-    fsops.atomic_write(path, buf.getvalue(), preserve_mode=True, fsync=True, follow_symlinks=True)
-    return path
+    for path in plan.writes:
+        if path.is_file() or path.is_symlink():
+            path.unlink()
+    for path, text in plan.removals.items():
+        put(path, prior[path] if path in prior else text.encode("utf-8"))
+        if path in plan.executable:
+            _make_executable(path)
+    put(marketplace, prior[marketplace] if marketplace in prior else plan.marketplace_head.encode("utf-8"))
+    touched = [*plan.writes, *plan.removals, marketplace]
+    try:
+        gitops.unstage(root, [p for p in touched if p.exists() or gitops.known_paths(root, [p])])
+    except gitops.GitOpsError as exc:
+        return f"the files were put back but could not be unstaged ({exc})"
+    _prune_empty_dirs(root / "plugins" / plan.new)
+    return "the skills root was put back as it was"
 
 
 def _is_path(ref: str) -> bool:
