@@ -23,10 +23,25 @@ dependencies = [
 # rather than becoming an error.
 [project.optional-dependencies]
 sdk = []
+# Windows toasts (parity plan 1.11, row 7N): the PyWinRT packages the
+# helper `self_learn.notify_desktop` writes toast XML with. desktop-notifier
+# (the plan's choice 6.7) builds on these same packages but cannot open a URL
+# after its process has exited, which a click on the toast needs. Every entry
+# carries the Windows marker, so this extra installs nothing on Linux.
+desktop = [
+    "winrt-runtime>=4,<5 ; sys_platform == 'win32'",
+    "winrt-Windows.UI.Notifications>=4!10.0,<5!0 ; sys_platform == 'win32'",
+    "winrt-Windows.Data.Xml.Dom>=4!10.0,<5!0 ; sys_platform == 'win32'",
+]
 
 [project.scripts]
 self-learn = "self_learn.cli:entrypoint"
 self-learn-hook = "self_learn.hook_entry:main"
+
+# A GUI-subsystem entry point: Task Scheduler starts it at logon, and a
+# console program there would open a console window (spike section 3).
+[project.gui-scripts]
+self-learn-supervise = "self_learn.supervisor_launcher:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -34,6 +49,17 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/self_learn"]
+
+# Package data (Windows port, 8K): the skill's references (doctrine, rubric,
+# methods, the card-sections registry, the lesson-writing passage) ride inside
+# the wheel under self_learn/_data/references, included from where they live.
+# hatch_build.py adds them to the wheel from the checkout, or, for a wheel
+# built from an sdist, finds them where the sdist staged them; it adds nothing
+# to an editable install, which reads the checkout itself.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../skills/self-learn/references" = "src/self_learn/_data/references"
 
 [dependency-groups]
 dev = [

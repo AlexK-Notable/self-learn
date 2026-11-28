@@ -362,6 +362,90 @@ jobs:
           $delta = Compare-Object $expected @($ran | ForEach-Object { ($_.classname.Split('.')[-1]) + '::' + $_.name })
           if ($delta -or $unexpected.Count) { throw "Windows process test selection changed: $($delta | Out-String)$unexpected" }
 
+      - name: Windows supervisor contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "supervisor-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_platform_supervisor.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $expected = @(
+            'test_policy_matches_the_host_unit'
+            'test_crash_relaunches_after_the_delay_and_gives_up_at_the_start_limit'
+            'test_the_limit_counts_starts_inside_the_window_like_systemd'
+            'test_failures_spread_beyond_the_window_never_give_up'
+            'test_clean_exit_and_stop_request_are_not_relaunched[codes0]'
+            'test_clean_exit_and_stop_request_are_not_relaunched[codes1]'
+            'test_clean_exit_and_stop_request_are_not_relaunched[codes2]'
+            'test_stop_before_a_start_and_during_the_delay'
+            'test_restart_request_relaunches_at_once_and_is_not_a_start'
+            'test_restart_requests_beyond_the_limit_count_as_failures'
+            'test_a_command_that_cannot_start_counts_as_a_failure'
+            'test_unusable_launcher_options_are_refused[argv0]'
+            'test_unusable_launcher_options_are_refused[argv1]'
+            'test_unusable_launcher_options_are_refused[argv2]'
+            'test_unusable_launcher_options_are_refused[argv3]'
+            'test_unusable_launcher_options_are_refused[argv4]'
+            'test_unusable_launcher_options_are_refused[argv5]'
+            'test_unusable_launcher_options_are_refused[argv6]'
+            'test_unusable_launcher_options_are_refused[argv7]'
+            'test_unusable_launcher_options_are_refused[argv8]'
+            'test_unusable_launcher_options_are_refused[argv9]'
+            'test_usable_launcher_options_parse'
+            'test_log_rotates_while_it_grows_and_survives_a_failed_rotation'
+            'test_task_names_are_per_user_and_per_ledger'
+            'test_start_returns_once_a_host_is_confirmed'
+            'test_start_reports_a_launcher_that_ends_before_its_host'
+            'test_start_without_a_confirmed_host_fails_within_its_bound'
+            'test_stop_asks_the_launcher_first_and_ends_the_task_otherwise'
+            'test_stop_with_no_answer_fails_within_its_bound'
+            'test_restart_of_a_running_task_stops_then_confirms_a_new_host'
+            'test_status_never_raises_and_never_guesses'
+            'test_unregister_removes_only_its_own_task'
+            'test_lifecycle_changes_to_one_task_are_serialized'
+            'test_query_is_bounded_and_failures_are_values'
+            'test_programs_must_be_fully_qualified[drive]'
+            'test_programs_must_be_fully_qualified[unc]'
+            'test_programs_must_be_fully_qualified[rooted]'
+            'test_programs_must_be_fully_qualified[drive-relative]'
+            'test_programs_must_be_fully_qualified[bare]'
+            'test_percent_is_refused_in_the_action[program]'
+            'test_percent_is_refused_in_the_action[argument]'
+            'test_percent_is_refused_in_the_action[home]'
+            'test_task_xml_has_one_restart_policy_and_the_trial_settings'
+            'test_windows_crash_is_relaunched_until_the_limit'
+            'test_windows_clean_exit_is_not_relaunched[clean]'
+            'test_windows_clean_exit_is_not_relaunched[exit143]'
+            'test_windows_restart_code_relaunches_at_once'
+            'test_windows_second_launcher_exits_and_a_stop_is_acknowledged'
+            'test_windows_stubborn_host_is_ended_after_the_grace'
+            'test_windows_killing_the_launcher_leaves_no_host[trampoline]'
+            'test_windows_killing_the_launcher_leaves_no_host[python]'
+            'test_windows_log_is_bounded_while_the_host_runs'
+            'test_windows_task_lifecycle'
+            'test_windows_two_ledgers_have_their_own_tasks'
+            'test_windows_end_spares_only_detached_work'
+            'test_windows_failed_and_missing_status'
+            'test_windows_restart_into_a_missing_program_reports_failure'
+            'test_status_mapping[4-267009-running]'
+            'test_status_mapping[4--2147020576-running]'
+            'test_status_mapping[2-0-running]'
+            'test_status_mapping[3-0-stopped]'
+            'test_status_mapping[3-267011-stopped]'
+            'test_status_mapping[3-267014-stopped]'
+            'test_status_mapping[3-3-failed]'
+            'test_status_mapping[3-70-failed]'
+            'test_status_mapping[3--2147024894-failed]'
+            'test_status_mapping[1-0-stopped]'
+            'test_status_mapping[0-0-unknown]'
+          )
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 14 -or
+              @($skips | Where-Object { $_.skipped.message -cne "Linux supervisor contract" }).Count) {
+            throw "Windows supervisor test selection changed: ran $($ran.Count); skipped $($skips.Count)"
+          }
+
       - name: Windows child containment contracts
         working-directory: plugins/self-learn/cli
         run: |
@@ -449,6 +533,92 @@ jobs:
           $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
           if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
             throw "Unexpected ledger-verb test selection: ran $($ran -join ', '); skipped $($skips.Count)"
+          }
+
+      - name: Windows detached and owned child contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "detached-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_platform_procs_detached.py -p no:cacheprovider -q -rsP --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $unexpected = @($skips | Where-Object { $_.skipped.message -cne "Linux process contract" })
+          $expected = @(
+            'test_a_watchdog_rescue_fails_the_test'
+            'test_windows_detached_child_and_its_launchers_abrupt_death[allow]'
+            'test_windows_detached_child_and_its_launchers_abrupt_death[allow-inside-forbid]'
+            'test_windows_detached_child_and_its_launchers_abrupt_death[forbid]'
+            'test_windows_detached_child_and_its_launchers_abrupt_death[forbid-without-kill-on-close]'
+            'test_windows_detached_without_a_log_writes_to_nul'
+            'test_windows_detached_membership_unreadable_still_returns_the_child'
+            'test_windows_breakaway_allowed_from_here'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[both-denied]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[free]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[held]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[other-error]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[plain-free]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[refused]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[refused-then-other]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[transient]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[transient-held]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[unconfirmed]'
+            'test_windows_breakaway_allowed_is_inconclusive_unless_proved[unreadable]'
+            'test_windows_a_trial_whose_end_is_unconfirmed_is_kept_in_its_job'
+            'test_windows_detached_second_failure_keeps_the_first'
+            'test_windows_detached_output_appends_and_only_standard_handles_are_inherited'
+            'test_windows_detached_console_flags_keep_grandchildren_windowless'
+            'test_windows_resolution_refuses_shims_and_the_current_folder[spawn_detached]'
+            'test_windows_resolution_refuses_shims_and_the_current_folder[async_owned_child]'
+            'test_windows_concurrent_launches_share_no_handles[owned-stderr]'
+            'test_windows_concurrent_launches_share_no_handles[detached-log]'
+            'test_windows_concurrent_launches_share_no_handles[bounded-pipes]'
+            'test_windows_owned_child_and_grandchild_are_in_its_job'
+            'test_windows_owned_child_is_assigned_before_it_runs'
+            'test_windows_owned_child_launch_failure_never_runs_the_payload[assign]'
+            'test_windows_owned_child_launch_failure_never_runs_the_payload[resume]'
+            'test_windows_owned_child_launch_failure_never_runs_the_payload[suspend-count]'
+            'test_windows_owned_child_launch_failure_never_runs_the_payload[tie]'
+            'test_windows_owned_child_launch_failure_never_runs_the_payload[unreadable]'
+            'test_windows_launcher_death_in_the_handoff_takes_the_suspended_child'
+            'test_windows_a_cancelled_launch_never_strands_a_suspended_child[inside]'
+            'test_windows_a_cancelled_launch_never_strands_a_suspended_child[after]'
+            'test_windows_selector_refusal_leaves_the_caller_uncontained'
+            'test_windows_owned_child_refused_when_this_process_is_not_in_its_self_job'
+            'test_windows_detached_run_started_by_an_owned_child_escapes_its_job'
+            'test_windows_cancel_of_the_reader_then_terminate_stops_the_tree'
+            'test_windows_teardown_ends_the_tree_however_it_is_interrupted[cancel]'
+            'test_windows_teardown_ends_the_tree_however_it_is_interrupted[cancel-twice]'
+            'test_windows_teardown_ends_the_tree_however_it_is_interrupted[stop-raises]'
+            'test_windows_teardown_error_never_replaces_the_exception_leaving'
+            'test_windows_soft_stop_then_hard_stop_leaves_no_survivor'
+            'test_windows_soft_request_gets_the_pid_and_cannot_block_the_hard_stop'
+            'test_windows_a_soft_request_that_blocks_delays_nothing'
+            'test_windows_hard_stop_alone_kills_the_whole_job'
+            'test_windows_watchdog_timeout_then_terminate'
+            'test_windows_grandchild_holding_stderr_does_not_hang_the_reader'
+            'test_windows_teardown_closes_pipes_a_writer_outside_the_job_holds'
+            'test_windows_teardown_keeps_the_output_of_a_child_nobody_was_reading'
+            'test_windows_teardown_reports_members_that_outlive_the_grace'
+            'test_windows_teardown_reports_a_child_whose_handle_never_signals'
+            'test_windows_release_during_teardown_kills_at_once'
+            'test_windows_dropping_the_process_object_kills_the_tree'
+            'test_windows_a_process_started_elsewhere_is_stopped_alone[False]'
+            'test_windows_a_process_started_elsewhere_is_stopped_alone[True]'
+            'test_windows_selector_loop_refuses_before_anything_starts'
+            'test_windows_what_the_soft_stop_reaches[console-break]'
+            'test_windows_what_the_soft_stop_reaches[console-default]'
+            'test_windows_what_the_soft_stop_reaches[console-hooked]'
+            'test_windows_what_the_soft_stop_reaches[console-stubborn]'
+            'test_windows_what_the_soft_stop_reaches[no-console-break]'
+            'test_windows_what_the_soft_stop_reaches[no-console-default]'
+            'test_windows_what_the_soft_stop_reaches[no-console-hooked]'
+            'test_windows_what_the_soft_stop_reaches[no-console-stubborn]'
+          )
+          $delta = Compare-Object $expected @($ran | ForEach-Object { $_.name })
+          if ($delta -or $unexpected.Count -or $skips.Count -ne 32) {
+            throw "Windows detached test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
           }
 
       - name: Windows transcript discovery contracts
@@ -584,6 +754,56 @@ jobs:
             throw "Windows skill script test selection changed: $ran"
           }
 
+      - name: Windows desktop notification contracts, without and with the desktop extra
+        working-directory: plugins/self-learn/cli
+        run: |
+          $native = @(
+            'test_windows_extra_matches_the_step'
+            'test_windows_sender_passes_the_helper_its_arguments_as_a_list'
+            'test_windows_sender_never_raises_into_its_caller[launcher]'
+            'test_windows_sender_never_raises_into_its_caller[spawn-oserror]'
+            'test_windows_sender_never_raises_into_its_caller[spawn-other]'
+            'test_windows_sender_never_raises_into_its_caller[watch]'
+            'test_windows_helper_failing_before_its_code_is_logged_by_the_sender'
+            'test_windows_sender_returns_before_the_helper_ends'
+            'test_windows_launcher_is_a_gui_program'
+            'test_windows_helper_exits_quietly_within_the_bound[pythonw.exe]'
+            'test_windows_helper_exits_quietly_within_the_bound[python.exe]'
+            'test_windows_hostile_text_crosses_the_command_line_verbatim'
+            'test_windows_real_helper_takes_hostile_text_as_data'
+            'test_windows_refused_open_exits_2_and_logs'
+          )
+          $failures = @()
+          foreach ($mode in 'absent', 'present') {
+            $env:SELF_LEARN_NOTIFY_TEST_EXTRA = $mode
+            if ($mode -eq 'present') {
+              $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:RUNNER_TEMP "notify-desktop-env"
+              uv sync --locked --extra desktop
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+            $report = Join-Path $env:RUNNER_TEMP "notify-contracts-$mode.xml"
+            # Both environments always run, so a failure without the extra cannot hide one with it.
+            uv run --no-sync python -m pytest tests/test_windows_notify.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+            if ($LASTEXITCODE) { $failures += "pytest failed ($mode)" }
+            $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+            $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+            $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+            $linux = @($skips | Where-Object { $_.name -ceq 'test_linux_send_keeps_the_companion_script' -and $_.skipped.message -ceq 'Linux notification contract' })
+            $extraOnly = '^test_windows_(toast_document_loads_in_winrt\[.+\]|shown_toast_stays_in_action_center)$'
+            $winrt = @($ran | Where-Object { $_ -cmatch $extraOnly })
+            $noextra = @($skips | Where-Object { $_.name -cmatch $extraOnly -and $_.skipped.message -ceq 'desktop extra not installed' })
+            $missing = @($native | Where-Object { $ran -cnotcontains $_ })
+            $expectRan = if ($mode -eq 'present') { 94 } else { 86 }
+            $expectSkips = if ($mode -eq 'present') { 1 } else { 9 }
+            $expectWinrt = if ($mode -eq 'present') { 8 } else { 0 }
+            $expectNoextra = if ($mode -eq 'present') { 0 } else { 8 }
+            if ($missing.Count -or $ran.Count -ne $expectRan -or $skips.Count -ne $expectSkips -or
+                $linux.Count -ne 1 -or $winrt.Count -ne $expectWinrt -or $noextra.Count -ne $expectNoextra) {
+              $failures += "Unexpected notification test selection ($mode): ran $($ran.Count), skipped $($skips.Count), missing $($missing -join ', ')"
+            }
+          }
+          if ($failures.Count) { throw ($failures -join '; ') }
+
       - name: Windows SDK child lifecycle contracts
         working-directory: plugins/self-learn/cli
         run: |
@@ -650,6 +870,34 @@ jobs:
           $delta = Compare-Object $expected @($ran | ForEach-Object { $_.name })
           if ($delta -or $unexpected.Count -or $skips.Count -ne 2) {
             throw "Windows SDK lifecycle test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
+          }
+
+      # The UI and CLI as installed wheels (lane 8K): both wheels built from
+      # the checkout and from an sdist, installed into a fresh environment and
+      # served. The wheel-building tests skip unless SELF_LEARN_PACKAGING_TESTS
+      # is 1; here every one must run, none may skip.
+      - name: Windows UI package data
+        working-directory: plugins/self-learn/ui
+        env:
+          SELF_LEARN_UI_NO_BROWSER: "1"
+          SELF_LEARN_PACKAGING_TESTS: "1"
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "ui-package-data.xml"
+          uv run --no-sync python -m pytest tests/test_packaging.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_live_checkout_resolves_to_its_own_folders'
+            'test_checkout_detection_needs_the_full_marker[cli-self-learn-cli]'
+            'test_checkout_detection_needs_the_full_marker[ui-self-learn-ui]'
+            'test_wheel_install_serves_pages_and_files_from_package_data'
+            'test_checkout_folders_win_over_package_data'
+            'test_sdist_then_wheel_carries_the_same_package_data'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Windows UI package data test selection changed: ran $ran, skipped $($skips.Count)"
           }
 
       - name: Verify LF line endings on armor-pinned fixtures
@@ -744,6 +992,34 @@ jobs:
           print(f"{len(cases)} hook-rule tests, {len(skipped)} skipped")
           if len(cases) != 531 or skipped:
               sys.exit(f"expected 531 hook-rule tests and no skips; skipped: {skipped[:20]}")
+          ' "$report"
+
+      # The UI and CLI as installed wheels (lane 8K), as on Windows: every
+      # packaging test must run here, none may skip.
+      - name: UI package data
+        working-directory: plugins/self-learn/ui
+        env:
+          SELF_LEARN_UI_NO_BROWSER: "1"
+          SELF_LEARN_PACKAGING_TESTS: "1"
+        run: |
+          report="${RUNNER_TEMP}/ui-package-data.xml"
+          uv run --no-sync pytest tests/test_packaging.py -p no:cacheprovider -q -rA --junitxml="$report"
+          uv run --no-sync python -c '
+          import sys, xml.etree.ElementTree as ET
+          expected = [
+              "test_live_checkout_resolves_to_its_own_folders",
+              "test_checkout_detection_needs_the_full_marker[cli-self-learn-cli]",
+              "test_checkout_detection_needs_the_full_marker[ui-self-learn-ui]",
+              "test_wheel_install_serves_pages_and_files_from_package_data",
+              "test_checkout_folders_win_over_package_data",
+              "test_sdist_then_wheel_carries_the_same_package_data",
+          ]
+          cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          ran = [c.get("name") for c in cases if c.find("skipped") is None]
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          print(f"{len(ran)} packaging tests ran, {len(skipped)} skipped")
+          if sorted(ran) != sorted(expected) or skipped:
+              sys.exit(f"packaging test selection changed: ran {ran}, skipped {skipped}")
           ' "$report"
 
   linux-suite:
