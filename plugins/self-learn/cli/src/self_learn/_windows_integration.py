@@ -152,7 +152,7 @@ def runtime_refusal(args, home: Path) -> str | None:
             checks.append((args.id, args.dest.partition(":")[0] == "hook"))
     elif command == "teach" and args.route and args.supersedes:
         checks.append((args.supersedes, placed_hook(home, args.supersedes)))
-    elif False and command == "proposal":
+    elif command == "proposal" and getattr(args, "proposal_command", None) == "validate":
         if hook_proposal(home, args.id):
             return f"{args.id}: {PROPOSAL_UNVALIDATED}"
     for record_id, hook in checks:

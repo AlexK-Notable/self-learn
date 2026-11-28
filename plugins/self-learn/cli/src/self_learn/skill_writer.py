@@ -509,7 +509,7 @@ def _read_tree(directory: Path) -> dict[str, str]:
                 continue
             key = file_path.relative_to(directory).as_posix()
             files[key] = file_path.read_bytes().decode("utf-8", errors="backslashreplace")
-            if False and os.name == "nt":  # a CRLF checkout of an LF blob (core.autocrlf) reads as the blob
+            if os.name == "nt":  # a CRLF checkout of an LF blob (core.autocrlf) reads as the blob
                 files[key] = files[key].replace("\r\n", "\n")
     return files
 
@@ -1891,7 +1891,6 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
     """``None`` when the skill is already retired (nothing to do)."""
     if not _valid_name(name):
         raise _Refused(KIND_BAD_LINE, [f"{name!r} is not a skill name"])
-    _scripts_inactive(home, name)
     if os.name == "nt":  # before the global script audit and any write
         from ._windows_integration import skill_hook_refusal
 
