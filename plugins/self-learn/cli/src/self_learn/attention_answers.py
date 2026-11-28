@@ -1371,7 +1371,7 @@ def _run_item(home: Path | str, item_id: str, *, login: bool = False) -> RunResu
         if os.name == "nt":
             from . import attention_windows
 
-            return attention_windows.run_item(home, item, item_id, args=[], plan=None,
+            return attention_windows.run_item(home, item, item_id, args=["--break-m3"], plan=None,
                                               login=True, brief=None)
         terminal = resolve_terminal(home)
         if terminal is None:

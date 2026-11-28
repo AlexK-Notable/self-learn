@@ -101,6 +101,7 @@ jobs:
             'test_launch_reports_a_holder_that_could_not_start_the_session'
             'test_windows_run_in_a_new_console_claim_from_inside_and_stop'
             'test_windows_a_session_that_exited_is_a_closed_terminal'
+            'test_windows_login_terminal_runs_claude_alone_in_the_home_folder'
             'test_windows_stale_and_foreign_records_never_end_a_job'
             'test_windows_terminal_search_takes_path_files_and_the_users_store_alias_only'
             'test_windows_list_view_with_each_supervisor_status[stopped-True]'

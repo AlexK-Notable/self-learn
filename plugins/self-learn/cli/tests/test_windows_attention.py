@@ -833,6 +833,39 @@ def test_windows_a_session_that_exited_is_a_closed_terminal(ledger, tmp_path, mo
     pins.job(second["job"])
     pins.pin(second["holder"]["pid"])
     assert second["job"] != record["job"]
+    # `claim` and `done` from a process outside the session (this one):
+    # the claim names no unit, and the session that holds it closes the work.
+    answers.claim(home, item_id, "sess-done")
+    claim = json.loads((claims / f"{item_id}.json").read_text(encoding="utf-8"))
+    assert claim["session"] == "sess-done" and claim["unit"] is None
+    assert answers.done(home, item_id, session="sess-done", note="checked it by hand").startswith("out-")
+    assert [i["kind"] for i in attention.collect(home, all_items=True)
+            if i["subject"] == approved["subject"]] == ["decided.approved-done"]
+
+
+@windows
+def test_windows_login_terminal_runs_claude_alone_in_the_home_folder(ledger, tmp_path, monkeypatch, pins):
+    """"Open a login terminal": the installed `claude.exe` with no
+    arguments, in the home folder, held like any session. Mutation: pass
+    the login launch an argument -> red."""
+    from self_learn import attention_answers as answers
+
+    home, _approved = ledger
+    login = {"id": "att-0000000000aa", "kind": "hold.credentials", "class": "needs-you",
+             "subject": "credentials@2026-11-28T10:00:00Z", "title": "Log in to Claude", "options": []}
+    monkeypatch.setattr(answers, "_items", lambda _home: [login])
+    out = tmp_path / "standin-out"
+    _use_standin(monkeypatch, _claude_exe(tmp_path / AWKWARD / "bin", out, mode="exit"), wt=False)
+    result = answers.run(home, login["id"], login=True)
+    assert result.exit == answers.EXIT_OK, result.message
+    assert result.message == "A terminal is open running claude: type /login there."
+    record = attention._run_record(home, login["id"])
+    pins.job(record["job"])
+    pins.pin(record["holder"]["pid"])
+    assert record["unit"] == attention.run_unit(login["id"])
+    seen = _session_pids(out)
+    assert seen["argv"][1:] == []
+    assert os.path.samefile(seen["cwd"], os.path.expanduser("~"))
 
 
 @windows
