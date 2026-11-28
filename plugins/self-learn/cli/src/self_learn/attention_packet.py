@@ -133,6 +133,9 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
 
     denied = deny_paths(home)
     user_home = str(Path.home())
+    # The profile by every spelling a path can arrive in: as configured
+    # (possibly an 8.3 alias such as RUNNER~1) and resolved (its long name).
+    homes = tuple(dict.fromkeys((user_home, os.path.realpath(user_home))))
 
     def under(path: str, roots: tuple[str, ...]) -> bool:
         return any(_windows_covers(root, path) for root in roots)
@@ -140,7 +143,7 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
     def whole(path: str) -> bool:
         key = ntpath.normcase(path).rstrip("\\")
         drive = ntpath.normcase(ntpath.splitdrive(path)[0])
-        return key in (drive, ntpath.normcase(user_home).rstrip("\\"))
+        return key == drive or key in {ntpath.normcase(h).rstrip("\\") for h in homes}
 
     kept: list[str] = []
     dropped: list[str] = []
@@ -165,7 +168,7 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
         if denied_name(ntpath.basename(path)) or denied_name(ntpath.basename(real)):
             dropped.append(f"{text}: a secret file name")
             continue
-        base = user_home if under(path, (user_home,)) else ntpath.splitdrive(path)[0]
+        base = next((h for h in homes if under(path, (h,))), ntpath.splitdrive(path)[0])
         depth_of = path[len(base):]
         if len([part for part in re.split(r"[\\/]", depth_of) if part]) < 2:
             dropped.append(f"{text}: too shallow (at least two components deep)")

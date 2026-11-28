@@ -927,15 +927,17 @@ def test_windows_look_at_filter_reads_drive_paths(base, monkeypatch):
     secret.mkdir()
     (secret / "config").write_text("x", encoding="utf-8")
     good = str(notes / "a.md")
+    # The profile by its long name: the runner's is configured as an 8.3 alias.
+    profile = os.path.realpath(Path.home())
     kept, dropped = attention_packet.filter_look_at(base / "ledger", [
-        good, good.replace("\\", "/"), "/etc/passwd", "C:\\", str(Path.home()),
+        good, good.replace("\\", "/"), "/etc/passwd", "C:\\", profile,
         str(secret / "config"), str(base / "gone.md"), "C:\\Windows",
     ])
     assert kept == [good, good], dropped
     assert dropped == [
         "/etc/passwd: not an absolute path",
         "C:\\: not an absolute path",
-        f"{Path.home()}: the whole of / or $HOME",
+        f"{profile}: the whole of / or $HOME",
         f"{secret / 'config'}: under a secret path",
         f"{base / 'gone.md'}: does not exist",
         "C:\\Windows: too shallow (at least two components deep)",
