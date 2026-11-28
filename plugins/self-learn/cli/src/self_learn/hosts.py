@@ -699,6 +699,32 @@ def _windows_host_link_problem(target: Path, label: str) -> str | None:
     )
 
 
+def _windows_registered_link_problem(hosts: Hosts, target: Path) -> str | None:
+    """Windows, ``host set-mode``: the registered entries that name
+    *target* (the skills root and the project entries, compared as
+    :func:`is_project_host` compares them) are checked for a link at their
+    own stored, unresolved path before anything is written. A user who
+    names the real folder behind a registered junction would otherwise
+    match that entry through the junction and get a marker written for a
+    registration that every gate refuses."""
+    key = names.registration_key(target)
+    entries = [Path(p) for p in hosts.projects]
+    if hosts.skills_root is not None:
+        entries.append(Path(hosts.skills_root))
+    for entry in entries:
+        stored = entry.expanduser()
+        problem = _windows_host_link_problem(stored, f"registered host {stored}")
+        if problem is None:
+            continue
+        try:
+            same = names.registration_key(stored.resolve()) == key
+        except (OSError, ValueError):
+            same = False
+        if same:
+            return problem
+    return None
+
+
 def validate_host_path(
     home: Path | str, path: Path | str, kind: str, *, mode: str | None = None
 ) -> Path:
@@ -1054,6 +1080,10 @@ def _host_set_mode(
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
     target = Path(path).expanduser()
+    if os.name == "nt":
+        linked = _windows_host_link_problem(target, f"host {target}")
+        if linked is not None:
+            raise HostsError(linked)
     if not target.is_dir():
         raise HostsError(
             f"host {target} does not exist on disk — the repo moved or was "
@@ -1068,6 +1098,10 @@ def _host_set_mode(
         and names.registration_key(Path(hosts.skills_root).expanduser().resolve()) == names.registration_key(target)
     )
     project_hit = is_project_host(hosts, target)
+    if os.name == "nt":
+        linked = _windows_registered_link_problem(hosts, target)
+        if linked is not None:
+            raise HostsError(linked)
     if not root_hit and not project_hit:
         raise HostsError(
             f"{target} is not a registered host — `self-learn host add {target} "
@@ -2200,14 +2234,37 @@ def _removed_worktree_host_windows(hosts: Hosts, target: Path) -> Path | None:
     working directory can differ in case (``c:\\users\\…\\.Claude\\…``) or
     separator from the registered host: ``target`` is a ``WindowsPath``, so
     either separator is already one, and the segments match
-    case-insensitively here; :func:`is_project_host` compares the host part
-    through ``names.registration_key``, Windows' case-folded key."""
+    case-insensitively here, and the host part is compared with each
+    registered project through ``names.registration_key``, Windows'
+    case-folded key. The answer is the registered host's own path (its
+    on-disk spelling when it exists, else as registered), never the
+    transcript's casing. A prefix the key refuses (``C:\\repo.``,
+    ``C:\\NUL``, a rooted path without a drive) or a registered entry that
+    cannot be keyed matches nothing: the caller keeps the path unchanged."""
     parts = target.parts
     for i in _worktree_segments_at(parts):
-        candidate = Path(*parts[:i])
-        if is_project_host(hosts, candidate):
-            return candidate.resolve()
+        try:
+            key = names.registration_key(Path(*parts[:i]).resolve())
+        except (OSError, ValueError):
+            continue
+        for project in hosts.projects:
+            try:
+                registered = Path(project).expanduser().resolve()
+                if names.registration_key(registered) == key:
+                    return registered
+            except (OSError, ValueError):
+                continue
     return None
+
+
+def _windows_unkeyable(path: Path) -> bool:
+    """Windows: ``names.registration_key`` refuses *path* (not an ordinary
+    drive path), so it can match no registered host."""
+    try:
+        names.registration_key(path.resolve())
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def capture_host_path(home: Path | str, path: Path | str) -> Path:
@@ -2281,6 +2338,8 @@ def capture_host_path(home: Path | str, path: Path | str) -> Path:
         common_dir = (target / lines[1]).resolve()
         if git_dir == common_dir:
             return original  # a main working tree, not a linked worktree
+        if os.name == "nt" and _windows_unkeyable(Path(lines[2])):
+            return original
         if is_project_host(hosts, Path(lines[2])):
             return original  # the worktree itself is a registered host
         if os.name == "nt":
@@ -2294,7 +2353,7 @@ def capture_host_path(home: Path | str, path: Path | str) -> Path:
                 return original
             if first.startswith("worktree "):
                 main = Path(first.removeprefix("worktree "))
-                if is_project_host(hosts, main):
+                if not _windows_unkeyable(main) and is_project_host(hosts, main):
                     return main.resolve()
             return original
         listing = _git_stdout(target, "worktree", "list", "--porcelain")

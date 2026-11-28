@@ -126,47 +126,76 @@ def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list
     "the whole of / or $HOME", paths compare case-insensitively with either
     separator (``premises._windows_covers``), depth is counted on both
     separators, and the Windows credential rules
-    (``premises._windows_credential_problem``) also mark a secret path."""
+    (``premises._windows_credential_problem``) also mark a secret path.
+    Every path is judged by ``premises._windows_local_problem`` (a local
+    drive, no link off this machine) before anything resolves it. The deny
+    paths and the profile count by every spelling a path can arrive in: as
+    configured (possibly an 8.3 alias such as ``RUNNER~1``) and resolved
+    (the long name), without the ``\\\\?\\`` prefix ``realpath`` can add.
+    ``test_windows_paths.py`` runs this and :func:`filter_look_at` over one
+    table and requires the same verdicts."""
     import ntpath
 
-    from .premises import _windows_covers, _windows_credential_problem, windows_drive_path_problem
+    from .premises import (
+        _windows_covers,
+        _windows_credential_problem,
+        _windows_local_problem,
+        _windows_strip_long,
+        windows_drive_path_problem,
+    )
 
-    denied = deny_paths(home)
-    user_home = str(Path.home())
-    # The profile by every spelling a path can arrive in: as configured
-    # (possibly an 8.3 alias such as RUNNER~1) and resolved (its long name).
-    homes = tuple(dict.fromkeys((user_home, os.path.realpath(user_home))))
+    def spellings(path: str) -> tuple[str, ...]:
+        try:
+            real = os.path.realpath(path)
+        except (OSError, ValueError):
+            real = path
+        return tuple(dict.fromkeys(
+            _windows_strip_long(p).rstrip("\\/") or p for p in (ntpath.normpath(path), real)
+        ))
+
+    denied = tuple(p for root in deny_paths(home) for p in spellings(root))
+    homes = spellings(str(Path.home()))
 
     def under(path: str, roots: tuple[str, ...]) -> bool:
         return any(_windows_covers(root, path) for root in roots)
 
     def whole(path: str) -> bool:
-        key = ntpath.normcase(path).rstrip("\\")
-        drive = ntpath.normcase(ntpath.splitdrive(path)[0])
+        key = ntpath.normcase(_windows_strip_long(path)).rstrip("\\")
+        drive = ntpath.normcase(ntpath.splitdrive(_windows_strip_long(path))[0])
         return key == drive or key in {ntpath.normcase(h).rstrip("\\") for h in homes}
 
     kept: list[str] = []
     dropped: list[str] = []
     for raw in paths:
         text = str(raw) if isinstance(raw, str) else repr(raw)
-        if not isinstance(raw, str) or windows_drive_path_problem(raw) is not None:
+        if isinstance(raw, str) and re.fullmatch(r"[A-Za-z]:[\\/]+", raw):
+            raw = raw[:2] + "\\"  # a drive's root, Linux's "/"
+        elif not isinstance(raw, str) or windows_drive_path_problem(raw) is not None:
             dropped.append(f"{text}: not an absolute path")
             continue
         path = ntpath.normpath(raw)
-        real = os.path.realpath(path)
+        remote = _windows_local_problem(path)
+        if remote is not None:
+            dropped.append(f"{text}: not on this machine's own disks ({remote})")
+            continue
+        real = _windows_strip_long(os.path.realpath(path))
         if not os.path.exists(path):
             dropped.append(f"{text}: does not exist")
             continue
         if whole(path) or whole(real):
             dropped.append(f"{text}: the whole of / or $HOME")
             continue
-        if (under(path, denied) or under(real, denied)
-                or _windows_credential_problem(path, reads_content=True) is not None
-                or _windows_credential_problem(real, reads_content=True) is not None):
+        if under(path, denied) or under(real, denied):
             dropped.append(f"{text}: under a secret path")
             continue
         if denied_name(ntpath.basename(path)) or denied_name(ntpath.basename(real)):
             dropped.append(f"{text}: a secret file name")
+            continue
+        # Windows' own stores, after the Linux rules so a path both mark
+        # gets the Linux reason.
+        if (_windows_credential_problem(path, reads_content=True) is not None
+                or _windows_credential_problem(real, reads_content=True) is not None):
+            dropped.append(f"{text}: under a secret path")
             continue
         base = next((h for h in homes if under(path, (h,))), ntpath.splitdrive(path)[0])
         depth_of = path[len(base):]

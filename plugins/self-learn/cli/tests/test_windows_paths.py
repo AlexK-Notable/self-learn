@@ -109,6 +109,15 @@ _REFUSED_CREDENTIALS = [
     "C:\\keys\\server.ppk",
     "C:\\x\\.ssh.\\config",
     "C:\\x\\.ssh \\config",
+    # Fix round 1 (MAJOR 4): a stream suffix opens the file it is on, and
+    # the system trees are compared on canonical names too.
+    "C:\\Users\\me\\server.key::$DATA",
+    "C:\\Users\\me\\.env::$DATA",
+    "C:\\Users\\me\\.ssh::$INDEX_ALLOCATION\\config",
+    "C:\\Users\\me\\.ssh:alt\\config",
+    "C:\\Windows\\System32\\config.\\SAM",
+    "C:\\Windows\\ServiceProfiles \\LocalService\\x",
+    "C:\\Windows.\\System32\\config\\SAM",
     "\\\\server\\share\\x",
     "\\\\?\\UNC\\server\\share\\x",
     "\\\\.\\pipe\\x",
@@ -165,6 +174,8 @@ def test_windows_refuses_every_linux_credential_name(name):
         ("C:\\x\\y", None),
         ("C:/x/NUL", None),  # written on Windows: refused by the policy, not foreign
         ("~\\x\\a:b", None),  # a backslash: written on Windows, refused
+        # Fix round 1 (MINOR 3): Windows writes ~/a/b, so ~/a\b came from Linux.
+        ("~/a\\b", "a backslash after ~/ is part of a Linux name"),
         ("\\\\server\\share\\x", None),
         (None, None),
     ],
@@ -184,9 +195,21 @@ def test_windows_foreign_paths(value, foreign):
         ("C:\\Users\\me\\notes.md", True, True),
         ("~\\notes.md", True, True),
         ("~/notes.md", True, True),
-        # A record written on Linux loads, and its probe is never refused.
+        # A record written on Linux loads; a / path is judged by Linux's
+        # rules at write (fix round 1, MAJOR 3): a "vault" folder is fine there.
         ("/home/me/notes.md", True, True),
-        ("~/notes/a:b", True, True),
+        ("/home/me/vault/notes.md", True, True),
+        ("/home/me/src/crypto/hash.py", True, True),
+        # Every native spelling, ~/ included, goes through the component
+        # rules at write (fix round 1, MAJOR 4); it still loads.
+        ("~/notes/a:b", True, False),
+        ("~/x/NUL", True, False),
+        ("~/x/name.", True, False),
+        ("~/PROGRA~1/x", True, False),
+        ("~/x/a*b", True, False),
+        ("~/server.key::$DATA", True, False),
+        ("~/.ssh::$INDEX_ALLOCATION/config", True, False),
+        ("~/a\\b", True, False),
         # Shape is structure; the component rules are policy.
         ("C:\\x\\NUL", True, False),
         ("~\\a:b", True, False),
@@ -464,6 +487,11 @@ def test_windows_link_at_a_skills_root_is_refused_where_writes_resolve_it(base):
     assert problem is not None and "junction or symbolic link" in problem
     with pytest.raises(hosts.HostsError, match="junction or symbolic link"):
         hosts.validate_host_path(home, link, "skills-root", mode="git")
+    # Only the entry itself is inspected: a host inside a linked folder is
+    # its own real folder (fix round 1, NIT 1).
+    (real / "child").mkdir()
+    assert hosts.host_path_problem(home, link / "child", "skills-root", mode="plain",
+                                   check_marker=False) is None
     hosts.save_hosts(home, hosts.Hosts(skills_root=link))
     with pytest.raises(skill_writer._Refused, match="junction or symbolic link"):  # noqa: SLF001
         skill_writer._skills_root(home)  # noqa: SLF001
@@ -556,7 +584,8 @@ def _old_path_problem(value, what, *, reads_content, policy=True):
 def _path_corpus() -> list[object]:
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     prefixes = ["/", "~/", "", "~", "~user/", "./", "../", "C:\\", "c:/", "C:", "Z:/",
-                "\\\\srv\\share\\", "//srv/share/", "\\", "~\\", "/C:/", "1:\\"]
+                "\\\\srv\\share\\", "//srv/share/", "\\", "~\\", "/C:/", "1:\\", "Ä:/",
+                "\\\\?\\C:\\"]
     bodies = ["x", "a/b", "a//b", "a/./b", "a/../b", "a\\b", ".ssh/config", "notes/plan.md",
               "repo/.git/config", "proc", "proc/self/environ", "token.env", "a b/c", "x/",
               "Users/me/.SSH/config", "x/NUL", "x/a:b", "x/name.", "PROGRA~1/x", token,
@@ -576,7 +605,9 @@ def test_linux_every_path_keeps_its_verdict_and_message_except_the_drive_shape()
                 new = premises._path_problem(value, "p", reads_content=reads_content, policy=policy)  # noqa: SLF001
                 drive = isinstance(value, str) and premises._WINDOWS_DRIVE_RE.match(value)  # noqa: SLF001
                 if drive and old is not None and old.startswith("p must be absolute"):
-                    changed += 1
+                    assert new is None or not new.startswith("p must be absolute"), value
+                    if new != old:
+                        changed += 1
                     continue
                 assert new == old, (value, reads_content, policy)
     assert changed > 0  # a control: the drive shape is in the corpus and is new
@@ -940,7 +971,7 @@ def test_windows_look_at_filter_reads_drive_paths(base, monkeypatch):
     assert kept == [good, good], dropped
     assert dropped == [
         "/etc/passwd: not an absolute path",
-        "C:\\: not an absolute path",
+        "C:\\: the whole of / or $HOME",
         f"{profile}: the whole of / or $HOME",
         f"{secret / 'config'}: under a secret path",
         f"{base / 'gone.md'}: does not exist",
@@ -1055,3 +1086,549 @@ def test_linux_descendant_check_stays_case_sensitive(tmp_path):
     assert verbs._pointer_names_base(home, differently_cased) is False  # noqa: SLF001
     same = SimpleNamespace(scope_kind="project", pointer_surface=tmp_path / "Gone" / "CLAUDE.md")
     assert verbs._pointer_names_base(home, same) is True  # control  # noqa: SLF001
+
+
+# ============================================================= fix round 1
+#
+# The gate's findings on 059e53f4: a host verb that resolved a link before
+# the link check, a typed yes that matched a parent of the path shown, a
+# premise of the other system judged by this system's policy, spellings
+# that skipped the Windows name rules, network drives reached before any
+# check, and copies of Linux functions with nothing holding them to it.
+
+import sys  # noqa: E402
+import types  # noqa: E402
+
+from self_learn import consent  # noqa: E402
+
+_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+@pytest.mark.parametrize(
+    "text, named",
+    [
+        ("Register C:\\Users\\me as a plain host?", True),
+        ("Register c:/users/ME as a plain host?", True),
+        ("Register C:\\USERS/me, as a plain host?", True),
+        ('Register "C:\\Users\\me".', True),
+        ("Register C:\\Users\\me\\sandbox as a plain host?", False),
+        ("Register C:\\Users\\me/sandbox as a plain host?", False),
+        ("Register C:\\Users\\me-old as a plain host?", False),
+        ("Register C:\\Users\\me.old as a plain host?", False),
+        ("Register D:\\x\\C:\\Users\\me as a plain host?", False),
+        ("Register XC:\\Users\\me as a plain host?", False),
+        ("Register C:\\Users as a plain host?", False),
+    ],
+)
+def test_windows_typed_yes_names_a_whole_path_with_either_separator(text, named):
+    assert consent._names_windows_path(text, "C:\\Users\\me") is named  # noqa: SLF001
+
+
+@windows
+def test_windows_typed_yes_never_registers_a_parent_of_the_path_shown():
+    text = "Register C:\\Users\\me\\sandbox as a plain host?"
+    assert conversation.normalize_register({"path": "C:\\Users\\me", "mode": "plain"}, text) == (
+        None, "the ask's text must name register.path exactly and its mode")
+    assert consent.names_path(text, "c:/users/ME/Sandbox") is True  # a control: the whole path
+
+
+@windows
+def test_windows_set_mode_never_follows_a_link_at_the_host(base):
+    home = base / "ledger"
+    home.mkdir()
+    victim = base / "victim"
+    victim.mkdir()
+    repo = base / "repo"
+    repo.mkdir()
+    hosts.save_hosts(home, hosts.Hosts(projects=[repo]))
+    repo.rmdir()  # registered as a folder, then swapped for a junction
+    _junction(repo, victim)
+    # A control: the folder behind the link is itself an acceptable host path.
+    assert hosts.host_path_problem(home, victim, "project", mode="plain", check_marker=False) is None
+    for named in (repo, victim, str(repo).replace("\\", "/")):
+        with pytest.raises(hosts.HostsError, match="junction or symbolic link"):
+            hosts._host_set_mode(home, named, "plain", note="w6 fix round 1")  # noqa: SLF001
+    assert not (victim / hosts.MARKER_FILENAME).exists()
+    assert not (victim / ".git").exists()
+
+
+# ---------------------------------------- MAJOR 3: the platform is decided first
+
+
+@linux
+def test_linux_rules_copy_for_windows_matches_the_linux_function():
+    for value in _path_corpus():
+        for reads_content in (True, False):
+            assert premises._posix_credential_problem(value, reads_content=reads_content) == (  # noqa: SLF001
+                premises.credential_path_problem(value, reads_content=reads_content)), value  # type: ignore[arg-type]
+
+
+@linux
+def test_linux_drive_probe_is_decided_before_any_policy(tmp_path):
+    env = premises.ProbeEnv(home=tmp_path)
+    stored = {"kind": "path", "path": "C:\\Users\\x\\AppData\\Local\\Microsoft\\Vault\\n"}
+    with pytest.raises(premises.PremiseError):
+        premises.validate_probe(stored)  # a control: today's policy refuses it
+    obs = premises.observe({"id": "p1", "claim": "c", "probe": stored}, env)
+    assert obs is not None and (obs.state, obs.cause) == (premises.OBS_UNAVAILABLE, premises.CAUSE_PLATFORM)
+    assert obs.reason.startswith("unavailable on Linux: "), obs.reason
+    with pytest.raises(premises.PremiseError, match="does not take"):
+        premises.run_probe({**stored, "extra": 1}, env)  # structure is still checked
+    with pytest.raises(premises.PremiseError, match="credential"):
+        premises.run_probe({"kind": "path", "path": "/home/me/.ssh/config"}, env)  # Linux's own, as before
+
+
+@linux
+def test_linux_write_carries_a_windows_premise_its_own_policy_accepted():
+    path = "C:\\Users\\x\\.ssh-notes\\readme"
+    assert premises._windows_probe_path_problem(path, "p", reads_content=False, policy=True) is None  # noqa: SLF001
+    premise = [{"id": "p1", "claim": "c", "probe": {"kind": "path", "path": path}}]
+    first = make_behavior(record_id="lrn-0000000b")
+    first.set_premises(premise)
+    again = make_behavior(record_id="lrn-0000000c")
+    again.set_premises(Record.from_text(first.to_text()).premises)  # what `replace` does
+    assert again.premises == premise
+
+
+_LINUX_ONLY_PREMISES = [
+    {"id": "p1", "claim": "c", "probe": {"kind": "path", "path": "/home/me/vault/notes.md"}},
+    {"id": "p2", "claim": "c", "probe": {"kind": "git-file", "repo": "/home/me/repo",
+                                         "path": "src/crypto/hash.py", "contains": "sha256"}},
+]
+
+
+@windows
+def test_windows_linux_premises_are_decided_by_platform_and_survive_a_write(base):
+    env = premises.ProbeEnv(home=base)
+    for premise in _LINUX_ONLY_PREMISES:
+        obs = premises.observe(premise, env)
+        assert obs is not None and (obs.state, obs.cause) == (
+            premises.OBS_UNAVAILABLE, premises.CAUSE_PLATFORM), (premise, obs)
+        sig = premise_sweep._premise_sig(premise)  # noqa: SLF001
+        rows = [premise_sweep._row(f"2026-11-2{n}T00:00:00Z", "lrn-00000001", premise["id"],  # noqa: SLF001
+                                   "probe", obs, sig=sig) for n in range(premise_sweep.BROKEN_PROBE_SWEEPS)]
+        assert premise_sweep.broken_tail(premise, rows) is None
+    record = make_behavior(record_id="lrn-0000000d")
+    record.set_premises(_LINUX_ONLY_PREMISES)  # `replace` on Windows carries them
+    assert record.premises == _LINUX_ONLY_PREMISES
+    for refused in ("/home/me/.ssh/config", "~/x/NUL", "~/server.key::$DATA", "~/a\\b"):
+        with pytest.raises(premises.PremiseError):
+            premises.validate_premises([{"id": "p1", "claim": "c", "probe": _probe("path", refused)}])
+    # A native probe today's policy refuses is still invalid, as before.
+    with pytest.raises(premises.PremiseError):
+        premises.run_probe(_probe("path", "C:\\x\\Vault\\n"), env)
+
+
+def test_windows_respelling_leaves_a_git_repository_path_alone():
+    premise = {"id": "p1", "claim": "c",
+               "probe": {"kind": "git-file", "repo": "c:/repo", "path": "c:/foo", "contains": "x"}}
+    out = premises._windows_respelled(premise)  # noqa: SLF001
+    assert out["probe"] == {"kind": "git-file", "repo": "C:\\repo", "path": "c:/foo", "contains": "x"}
+
+
+# ------------------------------------------- MAJOR 5: only local drives are read
+
+
+class _Drives:
+    """A stand-in for pywin32's ``win32file``: drive types and DOS-device
+    targets by letter. A letter it does not know raises, as an unreadable
+    one does."""
+
+    def __init__(self, table: dict[str, tuple[int, list[str]]]):
+        self.table = table
+
+    def GetDriveType(self, root: str) -> int:  # noqa: N802 -- pywin32's spelling
+        return self.table[root[:2].upper()][0]
+
+    def QueryDosDevice(self, name: str) -> str:  # noqa: N802
+        return "\0".join(self.table[name.upper()][1]) + "\0\0"
+
+
+_DRIVE_TABLE = {
+    "C:": (3, ["\\Device\\HarddiskVolume3"]),
+    "D:": (2, ["\\Device\\HarddiskVolume7"]),
+    "E:": (3, ["\\Device\\HarddiskVolume9"]),  # a Dev Drive is a fixed volume
+    "V:": (3, ["\\Device\\VeraCryptVolumeV"]),  # another local volume
+    "S:": (3, ["\\??\\C:\\work"]),  # subst onto a local folder
+    "Z:": (4, ["\\Device\\LanmanRedirector\\;Z:0000000000012345\\srv\\share"]),
+    "Y:": (3, ["\\??\\UNC\\srv\\share"]),  # subst onto a share
+    "W:": (3, ["\\Device\\Mup\\srv\\share"]),
+    "T:": (3, ["\\??\\Z:\\x"]),  # subst onto a network drive
+    "L:": (3, ["\\??\\L:\\x"]),
+    "R:": (5, ["\\Device\\CdRom0"]),
+    "Q:": (1, []),
+    "N:": (3, []),
+}
+
+
+@pytest.fixture
+def drives(monkeypatch):
+    fake = types.ModuleType("win32file")
+    table = _Drives(_DRIVE_TABLE)
+    fake.GetDriveType = table.GetDriveType  # type: ignore[attr-defined]
+    fake.QueryDosDevice = table.QueryDosDevice  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "win32file", fake)
+    return fake
+
+
+@pytest.mark.parametrize(
+    "drive, refused",
+    [
+        ("C:", None), ("d:", None), ("E:", None), ("V:", None), ("S:", None),
+        ("Z:", "is a network drive"),
+        ("Y:", "mapped onto a network folder"),
+        ("W:", "mapped onto a network folder"),
+        ("T:", "Z: is a network drive"),
+        ("L:", "mapped in a loop"),
+        ("R:", "an optical drive"),
+        ("Q:", "not there"),
+        ("N:", "maps to no device"),
+        ("U:", "cannot be classified"),
+    ],
+)
+def test_windows_drive_rule(drives, drive, refused):
+    problem = premises._windows_drive_problem(drive)  # noqa: SLF001
+    if refused is None:
+        assert problem is None
+    else:
+        assert problem is not None and refused in problem, problem
+
+
+def test_windows_local_rule_refuses_links_off_the_machine(drives, monkeypatch):
+    links = {"C:\\a\\share": "\\\\srv\\share", "C:\\a\\long": "\\\\?\\UNC\\srv\\share",
+             "C:\\a\\mapped": "Z:\\x", "C:\\a\\local": "\\\\?\\C:\\real",
+             "C:\\a\\rel": "..\\real", "C:\\a\\self": "C:\\a\\self", "C:\\a\\alias": None}
+
+    def is_link(path):
+        return str(path).replace("/", "\\") in links
+
+    def readlink(path):
+        target = links[str(path).replace("/", "\\")]
+        if target is None:
+            raise OSError("not a link it can read")
+        return target
+
+    local = premises._windows_local_problem  # noqa: SLF001
+    with monkeypatch.context() as patch:
+        patch.setattr(premises.fsops, "is_link", is_link)
+        patch.setattr(premises.os, "readlink", readlink)
+        assert local("C:\\a\\b\\c.md") is None
+        assert local("\\\\?\\C:\\a\\b") is None
+        assert local("C:\\a\\local\\x") is None
+        assert local("C:\\a\\rel\\x") is None
+        assert "network share" in (local("C:\\a\\share\\x") or "")
+        assert "network share" in (local("C:\\a\\long\\x") or "")
+        assert "network drive" in (local("C:\\a\\mapped\\x") or "")
+        assert "more than" in (local("C:\\a\\self\\x") or "")
+        assert "cannot be read" in (local("C:\\a\\alias\\x") or "")
+    assert "network drive" in (local("Z:\\x\\y") or "")
+    assert "network share" in (local("\\\\srv\\share\\x") or "")
+    assert "not on a drive letter" in (local("x\\y") or "")
+
+
+@windows
+def test_windows_probe_refuses_a_drive_mapped_onto_a_share(base, monkeypatch):
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    taken = kernel32.GetLogicalDrives()
+    letter = next(c for c in "QRSTUVWXYZ"[::-1] if not taken & (1 << (ord(c) - ord("A"))))
+    drive = letter + ":"
+    raw = 1  # DDD_RAW_TARGET_PATH
+    remove = raw | 2 | 4  # | DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE
+
+    def refuse(*_a, **_k):
+        raise AssertionError("a path on a mapped share reached the filesystem")
+
+    env = premises.ProbeEnv(home=base)
+    share = "\\??\\UNC\\self-learn-test.invalid\\share"
+    assert kernel32.DefineDosDeviceW(raw, drive, share)
+    try:
+        with monkeypatch.context() as patch:
+            for owner, name in ((premises.os.path, "realpath"), (premises.os, "lstat"),
+                                (premises.os.path, "isdir"), (premises.fsops, "open_regular")):
+                patch.setattr(owner, name, refuse)
+            for probe in (_probe("path", drive + "\\x\\a.md"),
+                          _probe("file-match", drive + "\\x\\a.md", contains="x")):
+                obs = premises.run_probe(probe, env)
+                assert obs.state == premises.OBS_UNAVAILABLE and "sign-in" in obs.reason, obs
+    finally:
+        assert kernel32.DefineDosDeviceW(remove, drive, share)
+    # A letter mapped onto a local folder is a local drive by another name.
+    (base / "a.md").write_text("x", encoding="utf-8")
+    local = "\\??\\" + str(base)
+    assert kernel32.DefineDosDeviceW(raw, drive, local)
+    try:
+        obs = premises.run_probe(_probe("path", drive + "\\a.md"), env)
+        assert (obs.state, obs.shown) == (premises.OBS_OK, "file"), obs
+    finally:
+        assert kernel32.DefineDosDeviceW(remove, drive, local)
+
+
+@windows
+def test_windows_probe_never_follows_a_link_off_the_machine(base, monkeypatch):
+    link = base / "share-link"
+    os.symlink("\\\\self-learn-test.invalid\\share", link, target_is_directory=True)
+    env = premises.ProbeEnv(home=base)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("a link off the machine was resolved")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(premises.os.path, "realpath", refuse)
+        for probe in (_probe("path", str(link / "a.md")),
+                      _probe("file-match", str(link / "a.md"), contains="x")):
+            obs = premises.run_probe(probe, env)
+            assert obs.state == premises.OBS_UNAVAILABLE and "network share" in obs.reason, obs
+    # The link itself is still reported, without being followed.
+    obs = premises.run_probe(_probe("path", str(link)), env)
+    assert obs.state == premises.OBS_OK and obs.shown.startswith("symlink:"), obs
+
+
+@windows
+def test_windows_which_reports_entries_it_cannot_look_in_and_skips_dangling_links(base):
+    bin_dir = base / "bin"
+    bin_dir.mkdir()
+    probe = {"kind": "which", "name": "tool"}
+    unc = premises.run_probe(probe, premises.ProbeEnv(
+        home=base, path_env=f"{bin_dir};\\\\self-learn-test.invalid\\bin"))
+    assert unc.state == premises.OBS_UNAVAILABLE and "network" in unc.reason, unc
+    os.symlink(str(base / "gone.exe"), bin_dir / "tool.exe")  # a dangling link
+    dangling = premises.run_probe(probe, premises.ProbeEnv(home=base, path_env=str(bin_dir)))
+    assert dangling.shown == premises.NOT_FOUND, dangling
+
+
+# ------------------------------------------------ MINOR 2 and 4: the copies
+
+
+def _ntpath_spelling(parts: tuple[str, ...]) -> str:
+    return "C:\\" + "\\".join(parts)
+
+
+def _posix_spelling(parts: tuple[str, ...]) -> str:
+    return "/" + "/".join(parts)
+
+
+#: One table, spelled per system: each entry is the components below the
+#: root, or a non-path value given as it is.
+_LOOK_AT_TABLE: list[object] = [
+    (), ("home", "me"), ("home", "me", "notes", "a.md"), ("home", "me", "notes"),
+    ("home", "me", "a", "b", "c"), ("home", "me", ".ssh", "config"), ("home", "me", "proj", ".env"),
+    ("home", "me", "proj", "link"), ("home", "me", "missing", "x"), ("opt", "tool", "x"), ("opt",),
+    "relative", 5, ("home", "me", "a", "b", "c"), ("home", "me", "a", "b", "c"),
+    ("home", "me", "a", "b", "c"), ("home", "me", "a", "b", "c"),
+]
+_LOOK_AT_EXISTING = [
+    (), ("home", "me"), ("home", "me", "notes", "a.md"), ("home", "me", "notes"),
+    ("home", "me", "a", "b", "c"), ("home", "me", ".ssh", "config"), ("home", "me", ".ssh", "id"),
+    ("home", "me", "proj", ".env"), ("home", "me", "proj", "link"), ("opt", "tool", "x"), ("opt",),
+]
+
+
+def _look_at_verdicts(spell, sep: str, monkeypatch) -> list[str]:
+    existing = {spell(p) for p in _LOOK_AT_EXISTING}
+    real = {spell(("home", "me", "proj", "link")): spell(("home", "me", ".ssh", "id"))}
+    raw = [spell(e) if isinstance(e, tuple) else (f"rel{sep}x" if e == "relative" else e)
+           for e in _LOOK_AT_TABLE]
+    with monkeypatch.context() as patch:
+        patch.setattr(attention_packet.os.path, "exists", lambda p: p in existing)
+        patch.setattr(attention_packet.os.path, "realpath", lambda p: real.get(p, p))
+        patch.setattr(attention_packet.Path, "home", classmethod(lambda cls: spell(("home", "me"))))
+        patch.setattr(attention_packet, "deny_paths", lambda home: (spell(("home", "me", ".ssh")),))
+        patch.setattr(premises, "_windows_local_problem", lambda path: None)
+        run = attention_packet._filter_look_at_windows if sep == "\\" else attention_packet.filter_look_at  # noqa: SLF001
+        kept, dropped = run(Path("ledger"), raw)
+    texts = [str(v) if isinstance(v, str) else repr(v) for v in raw]
+    out = []
+    for text, value in zip(texts, raw):
+        hit = next((d for d in dropped if d.startswith(text + ": ")), None)
+        if hit is not None:
+            dropped.remove(hit)
+            out.append(hit[len(text) + 2:])
+        else:
+            out.append("kept")
+    assert not dropped
+    assert len(kept) == out.count("kept")
+    return out
+
+
+@linux
+def test_linux_and_windows_look_at_filters_give_the_same_verdicts(monkeypatch):
+    linux_view = _look_at_verdicts(_posix_spelling, "/", monkeypatch)
+    windows_view = _look_at_verdicts(_ntpath_spelling, "\\", monkeypatch)
+    assert linux_view == windows_view
+    # A control: the table reaches every rule.
+    assert {v.split(" (")[0] for v in linux_view} == {
+        "kept", "the whole of / or $HOME", "too shallow", "under a secret path",
+        "a secret file name", "does not exist", "not an absolute path", "over the limit of 5 paths"}
+
+
+_REGISTER_ROWS = [
+    ({"mode": "plain"}, "Register {P} as a plain host?"),
+    ({"mode": "plain"}, 'Register "{P}" in plain mode.'),
+    ({"mode": "plain"}, "Register {P}{S}sub as a plain host?"),
+    ({"mode": "plain"}, "Register {P}-old as a plain host?"),
+    ({"mode": "plain"}, "Register {P} in git mode?"),
+    ({"mode": "plain"}, "Register {P} as a plain host, not in git mode?"),
+    ({"mode": "loud"}, "Register {P} as a loud host?"),
+    ({"mode": "plain", "kind": "planet"}, "Register {P} as a plain host?"),
+    ({"mode": "git", "kind": "skills-root"}, "Make {P} the git skills root?"),
+    ({"mode": "plain", "action": "set-mode"}, "Switch {P} to plain mode?"),
+    ({"mode": "plain", "path": " {P}"}, "Register {P} as a plain host?"),
+    ({"mode": "plain", "path": "{P} "}, "Register {P} as a plain host?"),
+    ({"mode": "plain", "path": "{P}\n"}, "Register {P} as a plain host?"),
+    ({"mode": "plain", "path": "repo"}, "Register repo as a plain host?"),
+    ({"mode": "plain", "path": 3}, "Register 3 as a plain host?"),
+]
+
+
+@linux
+def test_linux_and_windows_register_checks_give_the_same_verdicts(monkeypatch):
+    linux_path, windows_path = "/srv/app/repo", "C:\\srv\\app\\repo"
+    seen = set()
+    for fields, template in _REGISTER_ROWS:
+        def spelled(path, sep):
+            raw = {"path": "{P}", **fields}
+            raw = {k: (v.replace("{P}", path) if isinstance(v, str) else v) for k, v in raw.items()}
+            return raw, template.replace("{P}", path).replace("{S}", sep)
+
+        raw, text = spelled(linux_path, "/")
+        linux_view = conversation.normalize_register(raw, text)
+        raw, text = spelled(windows_path, "\\")
+        with monkeypatch.context() as patch:
+            patch.setattr(conversation, "_names_path", consent._names_windows_path)  # noqa: SLF001
+            windows_view = conversation._normalize_register_windows(  # noqa: SLF001
+                raw.get("path"), raw.get("mode"), raw.get("kind", "project"), raw.get("action", "add"), text)
+        neutral = (None if windows_view[0] is None
+                   else {**windows_view[0], "path": linux_path})
+        assert (neutral, windows_view[1]) == linux_view, (fields, template)
+        seen.add(linux_view[1])
+    assert None in seen and len(seen) >= 5  # a control: the table reaches every rule
+
+
+def _r2_rows() -> list[tuple[str, object]]:
+    return [
+        ("good", lambda item: item),
+        ("options secret", lambda item: {**item, "options": [
+            {"id": "opt-a", "label": _TOKEN, "effect": "other"}, *item["options"][1:]]}),
+        ("look_at secret too", lambda item: {**item, "options": [
+            {"id": "opt-a", "label": _TOKEN, "effect": "other"}, *item["options"][1:]],
+            "look_at": [*item["look_at"], "{R}work{S}" + _TOKEN]}),
+        ("look_at secret", lambda item: {**item, "look_at": [*item["look_at"], "{R}work{S}" + _TOKEN]}),
+        ("bad recommend", lambda item: {**item, "recommend": {"option": "opt-z", "reasoning": "r"}}),
+        ("bad recommend and look_at", lambda item: {**item, "look_at": "x",
+                                                    "recommend": {"option": "opt-z", "reasoning": "r"}}),
+        ("one option", lambda item: {**item, "options": item["options"][:1], "recommend": None}),
+        ("bad look_at", lambda item: {**item, "look_at": ["rel{S}x"]}),
+        ("unknown statement", lambda item: {**item, "statements": ["stmt-0000dead"]}),
+        ("all gone", lambda item: {**item, "look_at": ["{R}work{S}gone.md"]}),
+        ("no reasoning", lambda item: {**item, "recommend": {"option": "opt-a", "reasoning": ""}}),
+        ("conflict", lambda item: {**item, "because": "conflict"}),
+    ]
+
+
+def _r2_view(root: str, sep: str, monkeypatch, change, fn):
+    def spell(value):
+        if isinstance(value, str):
+            return value.replace("{R}", root).replace("{S}", sep)
+        if isinstance(value, list):
+            return [spell(v) for v in value]
+        return value
+
+    base_look = [f"{root}work{sep}repo{sep}notes.md", f"{root}work{sep}gone.md"]
+    item, row = _look_at_ask(base_look)
+    item = change(item)
+    item = {k: spell(v) for k, v in item.items() if v is not None}
+
+    def fake_filter(home, paths):
+        kept = [p for p in paths if "gone" not in p]
+        return kept, [f"{p}: does not exist" for p in paths if "gone" in p]
+
+    notes: list[str] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(attention_packet, "filter_look_at", fake_filter)
+        result, problem = fn(item, dict(row), known_statements={"stmt-00000001"},
+                             look_at_home=Path("ledger"), now="2026-11-28T00:00:00Z",
+                             notes=notes, label="q1")
+
+    def neutral(value):
+        if isinstance(value, str):
+            return value.replace(root, "/").replace(sep, "/")
+        if isinstance(value, list):
+            return [neutral(v) for v in value]
+        if isinstance(value, dict):
+            return {k: neutral(v) for k, v in value.items()}
+        return value
+
+    shown = None if result is None else (list(result), neutral(result))
+    return shown, problem, neutral(notes)
+
+
+@linux
+def test_linux_and_windows_overseer_asks_give_the_same_verdicts_and_notes(monkeypatch):
+    problems = set()
+    for name, change in _r2_rows():
+        linux_view = _r2_view("/", "/", monkeypatch, change, overseer_run._r2_ask)  # noqa: SLF001
+        windows_view = _r2_view("C:\\", "\\", monkeypatch, change, overseer_run._r2_ask_windows)  # noqa: SLF001
+        assert windows_view == linux_view, name
+        problems.add(linux_view[1])
+    assert None in problems and len(problems) >= 8  # a control: the rows reach distinct rules
+
+
+@windows
+def test_windows_overseer_filters_look_at_against_the_home(base, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(base / "cache"))
+    notes_dir = base / "proj" / "notes"
+    notes_dir.mkdir(parents=True)
+    (notes_dir / "a.md").write_text("x", encoding="utf-8")
+    good, gone = str(notes_dir / "a.md"), str(base / "gone.md")
+    item, row = _look_at_ask([good, gone])
+    notes: list[str] = []
+    result, problem = overseer_run._r2_ask(  # noqa: SLF001
+        item, row, known_statements={"stmt-00000001"}, look_at_home=base / "ledger",
+        now="2026-11-28T00:00:00Z", notes=notes, label="q1")
+    assert problem is None and result is not None and result["look_at"] == [good], problem
+    assert notes == [f"question q1: look_at {gone}: does not exist"]
+    # An ask dropped before its look_at is read leaves no note, as on Linux.
+    item, row = _look_at_ask([good, gone])
+    item["recommend"] = {"option": "opt-z", "reasoning": "r"}
+    notes = []
+    result, problem = overseer_run._r2_ask(  # noqa: SLF001
+        item, row, known_statements={"stmt-00000001"}, look_at_home=base / "ledger",
+        now="2026-11-28T00:00:00Z", notes=notes, label="q1")
+    assert result is None and problem is not None and problem.startswith("recommend must be")
+    assert notes == []
+
+
+@windows
+def test_windows_look_at_deny_path_counts_by_its_long_name(base, monkeypatch):
+    import ctypes
+
+    runtime = base / "rt"
+    (runtime / "self-learn").mkdir(parents=True)
+    (runtime / "self-learn" / "state.json").write_text("{}", encoding="utf-8")
+    buffer = ctypes.create_unicode_buffer(1024)
+    assert ctypes.windll.kernel32.GetShortPathNameW(str(runtime), buffer, 1024)  # type: ignore[attr-defined]
+    short = buffer.value
+    assert short != str(runtime) and "~" in short  # a control: the 8.3 spelling is in use
+    monkeypatch.setenv("XDG_CACHE_HOME", str(base / "cache"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", short)
+    long_name = str(runtime / "self-learn" / "state.json")
+    kept, dropped = attention_packet.filter_look_at(base / "ledger", [long_name])
+    assert (kept, dropped) == ([], [f"{long_name}: under a secret path"])
+
+
+@windows
+def test_windows_vanished_worktree_with_an_unkeyable_prefix_keeps_its_path(base):
+    home = base / "ledger"
+    home.mkdir()
+    repo = base / "Repo"
+    repo.mkdir()
+    hosts.save_hosts(home, hosts.Hosts(projects=[repo]))
+    odd = str(base / "NUL" / ".Claude" / "Worktrees" / "w1")
+    assert hosts.capture_host_path(home, odd) == Path(odd)
+    # A registered host that is gone from disk answers with its registered spelling.
+    gone = base / "Gone" / "Host"
+    hosts.save_hosts(home, hosts.Hosts(projects=[gone]))
+    vanished = base / "gone" / "host" / ".claude" / "worktrees" / "w2"
+    assert str(hosts.capture_host_path(home, vanished)) == str(gone.resolve())

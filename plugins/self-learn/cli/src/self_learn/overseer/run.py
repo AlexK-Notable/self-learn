@@ -2136,17 +2136,36 @@ def _r2_ask_windows(
     known_statements: set[str] | None, look_at_home: Path | None, now: str,
     notes: list[str], label: str,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """:func:`_r2_ask` on Windows for an ask with ``look_at``: each path is
-    one drive-rooted path (``premises.windows_drive_path_problem``) and is
-    filtered by ``attention_packet.filter_look_at``'s Windows rules; every
-    other rule is the Linux one, applied to the ask without its look_at.
-    The kept paths take look_at's place in the row (before statements)."""
+    """:func:`_r2_ask` on Windows for an ask with ``look_at``, step for step
+    in the Linux order: the secret scan over every field in the same key
+    order, then ``options`` and ``recommend``, then the look_at paths (each
+    one drive-rooted path, ``premises.windows_drive_path_problem``, filtered
+    by ``attention_packet.filter_look_at``'s Windows rules, its refusals put
+    in *notes* at the point Linux puts them), then every later rule, the
+    Linux code's, applied to the ask without its look_at. The kept paths
+    take look_at's place in the row (before statements).
+    ``test_windows_paths.py`` holds the two to the same verdicts and notes."""
     from ..premises import windows_drive_path_problem
 
+    for key in ("options", "recommend", "plan", "look_at", "statements"):
+        hits = [hit for text in _strings(item.get(key)) for hit in scan.scan(text)]
+        if hits:
+            return None, f"{key} matched the secret scan ({hits[0].rule})"
+    options: list[dict[str, Any]] | None = None
+    if item.get("options") is not None:
+        options, problem = _options_problem(item["options"], register=bool(row.get("register")))
+        if problem is not None:
+            return None, problem
+    recommend = item.get("recommend")
+    if recommend is not None:
+        if (
+            not isinstance(recommend, dict) or set(recommend) - {"option", "reasoning"}
+            or not options or recommend.get("option") not in {o["id"] for o in options}
+        ):
+            return None, "recommend must be {option, reasoning} naming one of the ask's options"
+        if _text(recommend.get("reasoning")) is None:
+            return None, "recommend needs its reasoning"
     raw_paths = item["look_at"]
-    hits = [hit for text in _strings(raw_paths) for hit in scan.scan(text)]
-    if hits:
-        return None, f"look_at matched the secret scan ({hits[0].rule})"
     if not isinstance(raw_paths, list) or not all(
         isinstance(path, str) and windows_drive_path_problem(path) is None for path in raw_paths
     ):

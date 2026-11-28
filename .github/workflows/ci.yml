@@ -816,6 +816,15 @@ jobs:
             'test_windows_skill_registration_reads_a_backslash_path'
             'test_windows_ancestry_compares_names_case_insensitively'
             'test_windows_descendant_check_compares_names_case_insensitively'
+            'test_windows_typed_yes_never_registers_a_parent_of_the_path_shown'
+            'test_windows_set_mode_never_follows_a_link_at_the_host'
+            'test_windows_linux_premises_are_decided_by_platform_and_survive_a_write'
+            'test_windows_probe_refuses_a_drive_mapped_onto_a_share'
+            'test_windows_probe_never_follows_a_link_off_the_machine'
+            'test_windows_which_reports_entries_it_cannot_look_in_and_skips_dangling_links'
+            'test_windows_overseer_filters_look_at_against_the_home'
+            'test_windows_look_at_deny_path_counts_by_its_long_name'
+            'test_windows_vanished_worktree_with_an_unkeyable_prefix_keeps_its_path'
             'test_round_trip_this_platform_writes_its_pinned_block'
             'test_round_trip_this_platform_reads_the_other_platforms_record'
           )
@@ -835,11 +844,17 @@ jobs:
             'test_linux_doctor_rows_count_a_windows_premise_and_break_only_the_other'
             'test_linux_skill_argument_with_a_backslash_is_still_a_name'
             'test_linux_descendant_check_stays_case_sensitive'
+            'test_linux_rules_copy_for_windows_matches_the_linux_function'
+            'test_linux_drive_probe_is_decided_before_any_policy'
+            'test_linux_write_carries_a_windows_premise_its_own_policy_accepted'
+            'test_linux_and_windows_look_at_filters_give_the_same_verdicts'
+            'test_linux_and_windows_register_checks_give_the_same_verdicts'
+            'test_linux_and_windows_overseer_asks_give_the_same_verdicts_and_notes'
           )
           $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
           $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
           $missing = @($native | Where-Object { $ran -cnotcontains $_ })
-          if ($missing.Count -or $ran.Count -ne 252 -or
+          if ($missing.Count -or $ran.Count -ne 305 -or
               (Compare-Object -CaseSensitive $linux @($skips | ForEach-Object { $_.name })) -or
               @($skips | Where-Object { $_.skipped.message -cne 'Linux path contract' }).Count) {
             throw "Windows path test selection changed: ran $($ran.Count), missing $missing, skipped $($skips.Count)"

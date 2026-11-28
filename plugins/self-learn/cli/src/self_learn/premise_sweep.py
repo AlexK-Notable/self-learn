@@ -463,9 +463,14 @@ def broken_tail(premise: Mapping, rows: Iterable[Mapping]) -> list[dict] | None:
     tail = _question_tail(premise, rows)
     if len(tail) < BROKEN_PROBE_SWEEPS:
         return None
-    if any(r.get("cause") == premises.CAUSE_PLATFORM for r in tail):
+    if premises.platform_label(premise.get("probe")) is not None and any(
+        r.get("cause") == premises.CAUSE_PLATFORM for r in tail
+    ):
         # A kind this operating system cannot run, or a path that names a
         # file on another one, is not a broken probe (S-178; extension 1).
+        # Only such a probe: a ``platform`` row cached for one of this
+        # system's own probes (a copied cache, a corrupted line) is judged
+        # like any other row.
         return None
     ref = _epoch(tail[-1].get("observed_at") or tail[-1].get("sweep"))
     if all(r.get("state") == premises.OBS_UNAVAILABLE and not _waiting(r, ref) for r in tail):

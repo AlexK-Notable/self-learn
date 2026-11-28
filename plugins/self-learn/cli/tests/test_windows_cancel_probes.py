@@ -735,7 +735,7 @@ def test_linux_never_watches_for_a_stop_file(monkeypatch, home):
 
 
 @linux
-def test_linux_systemd_probe_still_runs_and_platform_rows_never_count():
+def test_linux_systemd_probe_still_runs_and_platform_rows_still_count():
     calls: list = []
 
     def runner(argv, env, timeout):
@@ -745,10 +745,9 @@ def test_linux_systemd_probe_still_runs_and_platform_rows_never_count():
     obs = premises.run_probe(_LINUX_ONLY_PROBES[0], premises.ProbeEnv(runner=runner))
     assert obs.state == premises.OBS_OK and len(calls) == 2
     premise = {"id": "p1", "claim": "x", "probe": _LINUX_ONLY_PROBES[0]}
-    # Extension 1 (w6-paths): a platform row is never broken on either
-    # system (a premise from Windows answers with it on Linux); the same rows
-    # without the cause still are.
-    rows = _rows_of_platform(premise)
-    assert premise_sweep.broken_tail(premise, rows) is None
-    assert premise_sweep.broken_tail(premise, [{**r, "cause": ""} for r in rows]) is not None
+    assert premise_sweep.broken_tail(premise, _rows_of_platform(premise)) is not None
+    # w6-paths: a probe of the other system (a drive path on Linux) is the
+    # one whose platform rows never count; a native probe's rows still do.
+    drive = {"id": "p1", "claim": "x", "probe": {"kind": "path", "path": "C:\\x\\a.md"}}
+    assert premise_sweep.broken_tail(drive, _rows_of_platform(drive)) is None
     assert not premises.read_mount_table("/nonexistent/mountinfo").readable
