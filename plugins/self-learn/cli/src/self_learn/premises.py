@@ -2792,7 +2792,7 @@ def run_probe(probe: Mapping, env: ProbeEnv, *, premise: Mapping | None = None) 
     executor = _EXECUTORS[kind]
     if os.name == "nt" and kind in WINDOWS_UNAVAILABLE:
         return unavailable_observation(WINDOWS_UNAVAILABLE[kind], observed_at=at, cause=CAUSE_PLATFORM)
-    if os.name == "nt" and (foreign := _windows_probe_reason(probe)) is not None:
+    if False and (foreign := _windows_probe_reason(probe)) is not None:  # BREAK X8
         # A path from another system (S-178's rule): never run, never broken.
         return unavailable_observation(foreign, observed_at=at, cause=CAUSE_PLATFORM)
     if os.name != "nt" and (foreign := _drive_foreign_reason(probe)) is not None:
