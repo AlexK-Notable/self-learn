@@ -15,7 +15,7 @@ concurrency:
 jobs:
   windows-canary:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -914,6 +914,75 @@ jobs:
           $delta = Compare-Object $expected @($ran | ForEach-Object { $_.name })
           if ($delta -or $unexpected.Count -or $skips.Count -ne 2) {
             throw "Windows SDK lifecycle test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
+          }
+
+      - name: Windows premise and host path contracts
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "windows-path-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_windows_paths.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $native = @(
+            'test_windows_device_rule_agrees_with_the_names_facade'
+            'test_windows_premises_validate_and_store_native_spellings'
+            'test_windows_native_paths_are_probed'
+            'test_windows_home_path_with_the_home_gone_is_unavailable'
+            'test_windows_foreign_paths_are_platform_unavailable_and_never_broken'
+            'test_windows_ssh_folder_reached_through_a_junction_is_refused'
+            'test_windows_junction_is_reported_as_a_link'
+            'test_windows_read_fence_covers_children_in_any_case'
+            'test_windows_which_never_answers_from_the_current_folder'
+            'test_windows_link_at_a_skills_root_is_refused_where_writes_resolve_it'
+            'test_windows_removed_worktree_in_another_case_files_under_its_host'
+            'test_windows_doctor_counts_linux_paths_beside_the_platform_kinds'
+            'test_windows_overseer_takes_drive_paths_through_its_entry_points'
+            'test_windows_look_at_filter_reads_drive_paths'
+            'test_windows_skill_registration_reads_a_backslash_path'
+            'test_windows_ancestry_compares_names_case_insensitively'
+            'test_windows_descendant_check_compares_names_case_insensitively'
+            'test_windows_typed_yes_never_registers_a_parent_of_the_path_shown'
+            'test_windows_set_mode_never_follows_a_link_at_the_host'
+            'test_windows_linux_premises_are_decided_by_platform_and_survive_a_write'
+            'test_windows_probe_refuses_a_drive_mapped_onto_a_share'
+            'test_windows_probe_never_follows_a_link_off_the_machine'
+            'test_windows_which_reports_entries_it_cannot_look_in_and_skips_dangling_links'
+            'test_windows_overseer_filters_look_at_against_the_home'
+            'test_windows_look_at_deny_path_counts_by_its_long_name'
+            'test_windows_vanished_worktree_with_an_unkeyable_prefix_keeps_its_path'
+            'test_round_trip_this_platform_writes_its_pinned_block'
+            'test_round_trip_this_platform_reads_the_other_platforms_record'
+          )
+          $linux = @(
+            'test_linux_premise_paths_unchanged'
+            'test_linux_removed_worktree_match_stays_case_sensitive'
+            'test_linux_every_path_keeps_its_verdict_and_message_except_the_drive_shape'
+            'test_linux_drive_paths_follow_the_policy_by_the_string_alone'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[path]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[file-match]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[json-key]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[yaml-key]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[toml-key]'
+            'test_linux_drive_probe_is_platform_unavailable_and_touches_nothing[git-file]'
+            'test_linux_doctor_counts_windows_paths_and_never_calls_them_broken'
+            'test_linux_overseer_and_ancestry_paths_unchanged'
+            'test_linux_doctor_rows_count_a_windows_premise_and_break_only_the_other'
+            'test_linux_skill_argument_with_a_backslash_is_still_a_name'
+            'test_linux_descendant_check_stays_case_sensitive'
+            'test_linux_rules_copy_for_windows_matches_the_linux_function'
+            'test_linux_drive_probe_is_decided_before_any_policy'
+            'test_linux_write_carries_a_windows_premise_its_own_policy_accepted'
+            'test_linux_and_windows_look_at_filters_give_the_same_verdicts'
+            'test_linux_and_windows_register_checks_give_the_same_verdicts'
+            'test_linux_and_windows_overseer_asks_give_the_same_verdicts_and_notes'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $missing = @($native | Where-Object { $ran -cnotcontains $_ })
+          if ($missing.Count -or $ran.Count -ne 305 -or
+              (Compare-Object -CaseSensitive $linux @($skips | ForEach-Object { $_.name })) -or
+              @($skips | Where-Object { $_.skipped.message -cne 'Linux path contract' }).Count) {
+            throw "Windows path test selection changed: ran $($ran.Count), missing $missing, skipped $($skips.Count)"
           }
 
       # The UI and CLI as installed wheels (lane 8K): both wheels built from
