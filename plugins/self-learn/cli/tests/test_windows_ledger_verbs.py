@@ -1122,10 +1122,15 @@ def test_windows_ledger_writers_take_brackets_literally(tmp_path, monkeypatch):
     def rel(folder, name):
         return f"skills/{folder.name}/pending/{name}".encode()
 
-    # stage and unstage name only the bracketed file.
+    # stage and unstage name only the bracketed file: a staged sibling the
+    # pattern would match stays staged.
     assert gitops.stage(home, [files[named, "a.md"]]) == [files[named, "a.md"]]
     assert staged() == {rel(named, "a.md")}
+    git(home, "add", "--", rel(sibling, "a.md").decode())
+    assert staged() == {rel(named, "a.md"), rel(sibling, "a.md")}
     gitops.unstage(home, [files[named, "a.md"]])
+    assert staged() == {rel(sibling, "a.md")}
+    git(home, "reset", "-q", "--", rel(sibling, "a.md").decode())
     assert staged() == set()
     # known_paths: the bracketed absent path is unknown, though the pattern
     # matches the sibling's committed file.
