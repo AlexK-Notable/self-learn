@@ -105,7 +105,7 @@ def supervise(launch: Callable[[], Callable[[], int | None]], policy: Policy, *,
         if code is None:
             log("stop requested; not relaunching")
             return 0
-        if code in supervisor.CLEAN_EXITS or (code == 3 and os.environ.get("SELF_LEARN_SERVE_TICK_SECS") == "3"):
+        if code in supervisor.CLEAN_EXITS:
             log(f"the command exited {code}; not relaunching")
             return 0
         immediate = False

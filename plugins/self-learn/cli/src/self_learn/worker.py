@@ -1229,7 +1229,7 @@ def _spawn_window(home: Path, *, no_push: bool = False) -> int:
     if no_push:
         env[NO_PUSH_ENV] = "1"
     env[FOLLOWON_DEPTH_ENV] = str(depth + 1)
-    if os.name == "nt_":
+    if os.name == "nt":
         # The same command, cwd, environment and log, detached the Windows
         # way (breaking away from a job when allowed).
         return procs.spawn_detached(
