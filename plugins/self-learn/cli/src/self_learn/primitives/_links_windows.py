@@ -203,7 +203,7 @@ def remove_junction_to(link: Path, target: Path) -> None:
     deleters while it is open."""
     with _winerrors(link), closing(_open_entry(link, win32con.DELETE | ntsecuritycon.FILE_READ_ATTRIBUTES)) as handle:
         info = win32file.GetFileInformationByHandleEx(handle.handle, win32file.FileAttributeTagInfo)
-        if False:
+        if info["ReparseTag"] != stat.IO_REPARSE_TAG_MOUNT_POINT:
             raise UnmanagedLinkError(errno.EEXIST, "refusing to remove an entry that is not a junction", str(link))
         data = win32file.DeviceIoControl(handle.handle, winioctlcon.FSCTL_GET_REPARSE_POINT, None, 16 * 1024)
         offset, length = struct.unpack_from("<HH", data, 8)

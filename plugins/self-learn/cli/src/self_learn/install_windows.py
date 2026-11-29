@@ -1540,7 +1540,7 @@ def _settings_place_problem(ctx: Context) -> str | None:
     """Why settings.json cannot be written where it is, before anything is
     read or written: the Claude folder or the file is a link (self-learn's
     own writers, ``fsops.atomic_write(follow_symlinks=False)``, refuse both,
-    and a link is never replaced by a regular file), the name is a folder,
+    and a link never turns into a regular file), the name is a folder,
     or the file is read-only."""
     from .primitives import fsops
 
@@ -2630,7 +2630,7 @@ class _Lock:
         Best effort: what cannot be removed stays, and so do its folders."""
         from .primitives import fsops
 
-        sidecar = None
+        sidecar = self.path.with_name(self.path.name + ".lck") if sys.platform == "win32" else None
         for path in (sidecar, self.path):
             if path is None or not os.path.lexists(path) or fsops.is_link(path) or not path.is_file():
                 continue
