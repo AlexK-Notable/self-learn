@@ -660,6 +660,8 @@ jobs:
             'test_marketplace_text_keeps_each_lines_own_ending'
             'test_windows_identical_marketplace_bytes_are_not_a_change'
             'test_windows_other_skill_files_compare_as_text'
+            'test_windows_a_crlf_draft_is_the_same_skill_as_its_lf_text'
+            'test_windows_a_crlf_draft_renames_under_autocrlf'
             'test_windows_a_bare_carriage_return_marketplace_is_refused'
             'test_windows_rollbacks_restore_the_marketplace_bytes'
             'test_windows_script_audit_enforces_only_where_the_lifecycle_runs'
