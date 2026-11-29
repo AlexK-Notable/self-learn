@@ -1089,7 +1089,8 @@ def test_windows_main_runs_the_installer_and_checks_the_real_machine(profile, mo
     Git for Windows (``git --version`` through the process facade), its uv
     (found outside the checkout), and uv's check mode answering for a
     project."""
-    monkeypatch.setattr(install_windows, "default_context", lambda: profile.ctx())
+    scratch = profile.ctx()  # built before the patch: Profile.ctx starts from default_context itself
+    monkeypatch.setattr(install_windows, "default_context", lambda: scratch)
     recorder: list = []
     _RECORDERS.append(recorder)
     try:
