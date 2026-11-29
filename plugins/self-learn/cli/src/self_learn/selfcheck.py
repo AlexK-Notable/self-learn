@@ -1519,7 +1519,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                     # ~/.claude/hooks); install.sh does not exist here.
                     failures.append(
                         f"settings.json registers {cmd} but {link} is missing — a "
-                        "shell-form entry; on Windows self-learn "
+                        "shell-form entry in Linux's form; on Windows self-learn "
                         "registers self-learn-hook.exe instead: remove this entry "
                         "(`self-learn hook activate <id>` registers a guard here)"
                     )

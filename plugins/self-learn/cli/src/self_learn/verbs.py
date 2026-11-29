@@ -3708,7 +3708,7 @@ def _remove_hook_script(
         rule = name.removesuffix(".sh") + ".rule.json"
         post_notes[-1] = (
             "hook retired — finish by hand: remove the settings.json hook entry "
-            f"that runs the symlink evaluate --rule <claude dir>\\hooks\\{rule} "
+            f"that runs self-learn-hook.exe evaluate --rule <claude dir>\\hooks\\{rule} "
             "(PreToolUse, or PostToolUse for a warning hook) and that rule file"
         )
     if not script.is_file():
