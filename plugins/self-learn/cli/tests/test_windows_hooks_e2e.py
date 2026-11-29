@@ -255,7 +255,8 @@ def test_windows_capabilities_still_off_refuse_before_any_write(box):
     assert {"background", "supervisor", "desktop"} <= off
     # The forms that needed only `sdk` beside `hooks` (the doctor, the
     # self-test, the script review, the analyst route) run since S-192.
-    argvs = [["doctor"], ["serve"], ["worker", "kick"], ["attention"], ["attention", "run", "x"]]
+    # (A bare `doctor` parses as `doctor invocation`, which `sdk` releases.)
+    argvs = [["serve"], ["worker", "kick"], ["attention"], ["attention", "run", "x"]]
     before = {p: p.read_bytes() for p in box.root.rglob("*") if p.is_file() and ".git" not in p.parts}
     head = git(box.ledger, "rev-parse", "HEAD")
     for argv in argvs:
