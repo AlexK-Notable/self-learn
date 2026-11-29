@@ -1,4 +1,4 @@
-"""The ask agent's ``probe`` tool on native Windows (S-NEXT-w15-gaps).
+"""The ask agent's ``probe`` tool on native Windows (S-200).
 
 Imported only inside ``os.name == "nt"`` branches of :mod:`ask`; Linux
 never loads it, and the Linux tool (``systemctl``, ``journalctl``,

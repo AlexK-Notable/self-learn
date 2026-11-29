@@ -9,7 +9,7 @@ probes, on Windows.
 - On Windows `systemd-show` and `package` probes, and a `git-file` probe
   of a Linux repository (`/x`), are `unavailable` (cause `platform`) before
   any command runs, never counted as broken, and the mount table is never
-  read. (`git-file` itself runs on Windows since S-NEXT-w15-gaps:
+  read. (`git-file` itself runs on Windows since S-200:
   `test_windows_gaps.py`.)
 - On Windows `ask` offers the model its Windows `probe` (self-learn's own
   scheduled tasks and their logs, `test_windows_gaps.py`), never the Linux
@@ -693,7 +693,7 @@ def test_windows_ask_schema_omits_probe_and_keeps_every_other_tool(tmp_path):
     """The Linux `probe` row (systemctl, journalctl, pacman) is never
     offered on Windows; every other tool is offered exactly as on Linux, and
     `probe` is there in its Windows form, in the same place, with the same
-    arguments (S-NEXT-w15-gaps)."""
+    arguments (S-200)."""
     tools, toolset = _toolset(tmp_path)
     rows = [(t.name, t.description, t.input_schema) for t in toolset.tools]
     linux = [(name, description, schema) for name, description, schema, _attr in ask.AskTools._TOOLS]  # noqa: SLF001

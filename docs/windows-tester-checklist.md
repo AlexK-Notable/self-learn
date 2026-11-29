@@ -628,3 +628,27 @@ Windows Terminal's settings, stop an inbox session (8.4). Expected: the
 stopped tab stays open showing its exit; that is Windows Terminal honouring
 the setting.
 Evidence: your note.
+
+10.13 **A premise that reads a committed file.** In a lesson's premises, write
+`{kind: git-file, repo: C:\path\to\repo, path: README.md, contains: <a word in it>}`
+on a real repository and run `self-learn premises check <lesson>`. Expected:
+an observation that is not "unavailable", with `present`. Delete `README.md`
+in the work tree without committing and run it again: the same answer,
+because the probe reads the last commit. Restore the file.
+Evidence: the two observation lines.
+
+10.14 **The same premise through a junction and a network drive.** Make a
+junction to the repository
+(`New-Item -ItemType Junction -Path C:\tmp\jr -Target C:\path\to\repo`) and
+probe `repo: C:\tmp\jr`. Expected: "unavailable", naming "the repository
+folder is a junction or symbolic link". If a network drive is mapped, probe a
+repository on it: "unavailable", and nothing should reach the share.
+Evidence: the observation lines.
+
+10.15 **Asking an agent about the host.** With the host registered (6.1),
+open an inbox item, choose "Ask about this" **[spends usage]** and ask "is
+the background host running?", then "what did the host last log?", then ask
+it to run `systemctl status`. Expected: an answer quoting `task status host`
+with its state; the last lines of the host's launcher log with no token
+visible; and a one-sentence refusal that names `task status` and `task log`.
+Evidence: your note of the three answers.

@@ -392,7 +392,7 @@ def test_every_probe_kind_is_marked_exactly_as_the_prober_judges_it_on_windows(
     pass): the composed Windows steward contract and premise-tool
     description mark exactly the kinds it cannot run, no more and no fewer,
     and the git-file advice, which holds here since git-file runs on
-    Windows (S-NEXT-w15-gaps), is kept."""
+    Windows (S-200), is kept."""
     from self_learn import premises
 
     kinds = sorted(premises.PROBE_KINDS)

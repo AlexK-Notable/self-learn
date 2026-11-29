@@ -1386,7 +1386,7 @@ jobs:
             throw "Windows path test selection changed: ran $($ran.Count), missing $missing, skipped $($skips.Count)"
           }
 
-      # S-NEXT-w15-gaps: git-file premise probes against real scratch
+      # S-200: git-file premise probes against real scratch
       # repositories, and the ask agent's Windows probe against a scratch
       # Task Scheduler task and a stand-in launcher log.
       - name: Windows git-file probes and the ask agent's probe

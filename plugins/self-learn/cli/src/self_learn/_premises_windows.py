@@ -1,4 +1,4 @@
-"""The ``git-file`` premise probe on native Windows (S-NEXT-w15-gaps).
+"""The ``git-file`` premise probe on native Windows (S-200).
 
 Imported only inside ``os.name == "nt"`` branches of :mod:`premises`
 (``_probe_git_file`` and ``_check_argv``); Linux never loads it.

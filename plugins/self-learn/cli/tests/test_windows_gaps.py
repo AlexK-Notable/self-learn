@@ -1,4 +1,4 @@
-"""S-NEXT-w15-gaps: the last two things the code refused on Windows.
+"""S-200: the last two things the code refused on Windows.
 
 - A ``git-file`` premise probe runs on Windows. Its repository is a drive or
   ``~\\`` path judged by the rules every file-reading probe obeys there

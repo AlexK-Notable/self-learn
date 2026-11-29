@@ -562,7 +562,7 @@ class AskTools:
         if os.name == "nt":
             # Windows has no systemctl, journalctl or pacman: `probe` keeps
             # its name and arguments and answers about self-learn's own
-            # scheduled tasks instead (S-NEXT-w15-gaps).
+            # scheduled tasks instead (S-200).
             from . import _ask_probe_windows
 
             row = _ask_probe_windows.tool_row(_schema)

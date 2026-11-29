@@ -354,7 +354,7 @@ CAUSE_PLATFORM = "platform"
 #: answer on Windows. They are ``unavailable`` there (cause
 #: :data:`CAUSE_PLATFORM`) before any command runs: a ``pacman.exe`` that
 #: an MSYS2 install puts on PATH must not answer for this machine.
-#: ``git-file`` runs on Windows (S-NEXT-w15-gaps, ``_premises_windows``):
+#: ``git-file`` runs on Windows (S-200, ``_premises_windows``):
 #: only a repository path of Linux (``/x``) is platform-unavailable there.
 WINDOWS_UNAVAILABLE = {
     "systemd-show": "unavailable on Windows: systemd-show reads systemd, which Windows does not have",
