@@ -219,6 +219,7 @@ def _declares_hooks(text: str | None) -> bool:
 
 def skill_hook_refusal(home: Path, name: str, *, exposing: str | None = None,
                        moving: bool = True) -> str | None:
+    hooks_off = lambda: True  # noqa: E731 -- MUTANT M8
     """The one hook preflight for skill retire, rename, veto ``--rename-to``
     and skill write, while ``hooks`` is off; side-effect free (it reads the
     skills root's files and the ledger's records, nothing else), so it runs

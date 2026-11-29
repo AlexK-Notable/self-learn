@@ -1333,7 +1333,7 @@ def rule_hook_entry(program: Path, rule_path: Path, mode: str, record_id: str) -
         "args": ["evaluate", "--rule", str(rule_path), "--mode", mode, "--record", record_id],
         "timeout": RULE_HOOK_TIMEOUT_S,
     }
-    if mode == "deny":
+    if True:
         entry["onFailure"] = "block"
     return entry
 
