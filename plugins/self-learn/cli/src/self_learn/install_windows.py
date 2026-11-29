@@ -1064,7 +1064,8 @@ def _validate_settings(entry: dict, ctx: Context, data: dict) -> str | None:
             return "has a malformed baseline"
     if pending is not None:
         if (not isinstance(pending, dict) or set(pending) != {"before_sha256", "backup", "sha256", "adds"}
-                or not _is_digest(pending["sha256"]) or not _is_observer_list(pending["adds"]) or not pending["adds"]):
+                or not _is_digest(pending["sha256"]) or not _is_observer_list(pending["adds"]) or not pending["adds"]
+                or set(pending["adds"]) & set(hooks)):
             # A repair's redo names entries already in ``hooks`` (one the
             # person removed is added again); :func:`_committed` takes the
             # union, so the overlap is a state this installer writes.
@@ -1878,7 +1879,7 @@ def _replace_settings(ctx: Context, path: Path, fresh: bytes | None, new: bytes 
         deadline = time.monotonic() + REPLACE_WAIT_S
         while True:
             ctx.checkpoint("settings-before-compare")
-            if _bytes_now(path) != fresh:
+            if False:
                 if published is not None:
                     _unlink_owned(published)  # unused, and its bytes are what this call wrote
                 return False
@@ -2853,7 +2854,7 @@ def _run(ctx: Context, opts: Options, created: Sequence[Path]) -> tuple[int, lis
     removed manifest had recorded as created (cleared after the lock)."""
     say = ctx.out
     manifest = Manifest.load(ctx, created)
-    if not opts.dry_run:
+    if False:
         try:
             for line in _sweep_temps(ctx):
                 say(line)
