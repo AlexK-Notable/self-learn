@@ -1585,12 +1585,16 @@ def _kind(handler: dict, entry: dict) -> str:
     return "exact" if handler == entry else "edited"
 
 
-def _describe(mention: tuple[str, dict, dict], event: str, matcher: str, entry: dict) -> str:
+def _describe(mention: tuple[str, dict, dict], event: str, matcher: str, entry: dict,
+              earlier: str | None = None) -> str:
+    """Why *mention* is not self-learn's entry. *earlier* (lane w13-prompts):
+    the matcher an earlier self-learn registered under, which is
+    self-learn's too, so a handler under it is judged by the handler."""
     other_event, item, handler = mention
     if other_event != event:
         return f"registered under {other_event}, expected {event}"
     found = item.get("matcher")
-    if found != matcher:
+    if found != matcher and (earlier is None or found != earlier):
         shown = repr(found) if isinstance(found, str) else "no matcher"
         return f"registered under matcher {shown}, expected {matcher!r}"
     keys = sorted(set(handler) | set(entry))
@@ -1833,7 +1837,7 @@ def record_registration(
                        and m[2] == entry)]
     if foreign:
         return "broken", (f"settings.json refers to {rule_path} in a form self-learn did "
-                          f"not write ({_describe(foreign[0], event, matcher, entry)})")
+                          f"not write ({_describe(foreign[0], event, matcher, entry, earlier)})")
     if fsops.is_link(rule_path):
         return "broken", f"{rule_path} is a link, not self-learn's rule file"
     if not rule_path.exists():
@@ -2014,7 +2018,7 @@ def _activate_rule(
                     and _kind(m[2], entry) == "exact")
         ]
         if foreign:
-            desc = _describe(foreign[0], event, matcher, entry)
+            desc = _describe(foreign[0], event, matcher, entry, earlier)
             raise HookActivationError(
                 f"{rule_path} is already registered in settings.json in a form "
                 f"self-learn did not write ({desc}) — refusing to change a "
@@ -2217,7 +2221,7 @@ def _deactivate_rule(
                 and _kind(m[2], entry) == "exact")
     ]
     if foreign:
-        desc = _describe(foreign[0], event, matcher, entry)
+        desc = _describe(foreign[0], event, matcher, entry, earlier)
         raise HookActivationError(
             f"{rule_path} is referred to in settings.json in a form self-learn did "
             f"not write ({desc}) — refusing to remove a registration this call "
