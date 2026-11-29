@@ -1121,7 +1121,8 @@ def test_loop_runs_callbacks_timers_and_background_results_in_order():
     loop.call_soon(seen.append, "soon")
     loop_thread: list = []
     loop.call_soon(lambda: loop_thread.append(threading.get_ident()))
-    loop.background(lambda: threading.get_ident(), lambda ident: seen.append(("bg", ident != loop_thread[0])))
+    loop.background(lambda: threading.current_thread().name,
+                    lambda worker: seen.append(("bg", worker == "tray-command" and threading.get_ident() == loop_thread[0])))
     ticks = iter(range(3))
     loop.every(0.05, lambda: seen.append("tick") or next(ticks) < 1)
     loop.call_later(0.4, loop.quit)
@@ -1463,6 +1464,9 @@ _ICON_SCRIPT = textwrap.dedent('''\
     out = {}
     stacks = open(out_path + ".stacks", "w")
     faulthandler.dump_traceback_later(80, exit=True, file=stacks)
+    import logging
+    sys.stderr = open(out_path + ".stderr", "w", buffering=1, encoding="utf-8")
+    logging.basicConfig(stream=sys.stderr, level=logging.DEBUG)
 
     def save():
         with open(out_path, "w", encoding="utf-8") as fh:
@@ -1512,7 +1516,9 @@ _ICON_SCRIPT = textwrap.dedent('''\
                 out["clicked"] = waited(lambda: os.path.exists(log) and "--page" in open(log).read())
                 save()
             except BaseException as exc:
-                out["setup_error"] = repr(exc)
+                import traceback
+                out["setup_error"] = traceback.format_exc()
+                save()
             finally:
                 loop.call_later(0.2, icon.tray.click, "quit")
 
@@ -1567,8 +1573,9 @@ def test_windows_real_tray_icon_is_made_clicked_and_removed_without_console_wind
         run = subprocess.run([str(pythonw), str(script), str(result)], env=env, timeout=120)
     finally:
         print("icon script so far:", result.read_text(encoding="utf-8") if result.exists() else "(nothing)")
-        stacks = Path(f"{result}.stacks")
-        print("icon script stacks:", stacks.read_text(encoding="utf-8") if stacks.exists() else "(none)")
+        for suffix in ("stacks", "stderr"):
+            extra = Path(f"{result}.{suffix}")
+            print(f"icon script {suffix}:", extra.read_text(encoding="utf-8") if extra.exists() else "(none)")
     out = json.loads(result.read_text(encoding="utf-8"))
     print(json.dumps({"control_child_console": control_seen, "icon": out}))
     assert "error" not in out and "setup_error" not in out, out

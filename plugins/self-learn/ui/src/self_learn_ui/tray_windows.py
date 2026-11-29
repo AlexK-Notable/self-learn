@@ -506,7 +506,7 @@ class Loop:
 
 class Tray:
     """State, polling and folder watching; the Linux tray's ``Tray``, with the
-    GLib calls replaced by :class:`Loop`. Every method runs on the loop's
+    GLib calls swapped for :class:`Loop`. Every method runs on the loop's
     thread. The drawing is :class:`TrayIcon`."""
 
     def __init__(self, loop: Loop, on_change: Callable[[], None] | None = None,
