@@ -195,6 +195,18 @@ def host_name(home: Path) -> str:
     return f"{FOLDER}host-{digest}"
 
 
+def ui_name(home: Path) -> str:
+    """The web UI's task for the ledger at *home*, named like
+    :func:`host_name` (same folder, same per-user, per-ledger digest) with
+    ``ui-`` in place of ``host-``. Nothing registers it yet; the opener
+    (``self_learn_ui.open_windows``) and the tray start or restart it
+    through the facade when it exists, and start the UI another way when it
+    does not."""
+    key = names.registration_key(Path(os.path.abspath(home)))
+    digest = hashlib.sha256(f"{current_sid()}\0{key}".encode("utf-8")).hexdigest()[:16]
+    return f"{FOLDER}ui-{digest}"
+
+
 def stop_event_name(leaf_name: str) -> str:
     return f"Local\\self-learn-supervise-{check_leaf(leaf_name)}-stop"
 

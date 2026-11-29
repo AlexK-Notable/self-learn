@@ -20,8 +20,26 @@ dependencies = [
     "self-learn-cli",
 ]
 
+[project.optional-dependencies]
+# The Windows tray icon (`self-learn-trayicon`, self_learn_ui.tray_windows):
+# pystray draws it in the notification area and Pillow loads its icons.
+# Every entry carries the Windows marker, so this extra installs nothing on
+# Linux, where the tray is scripts/self-learn-tray.
+desktop = [
+    "pystray>=0.19.5,<0.20 ; sys_platform == 'win32'",
+    "Pillow>=11 ; sys_platform == 'win32'",
+]
+
 [project.scripts]
 self-learn-ui = "self_learn_ui.cli:entrypoint"
+
+# Windows desktop programs (S-195). GUI scripts, so Windows opens
+# no console window for them. Their names differ from every Bash helper in
+# scripts/ (self-learn-ui-open, self-learn-tray, ...), which an entry point of
+# the same name would shadow on Linux. On Linux both refuse to run (exit 64).
+[project.gui-scripts]
+self-learn-open = "self_learn_ui.open_windows:main"
+self-learn-trayicon = "self_learn_ui.tray_windows:main"
 
 [build-system]
 requires = ["hatchling"]
