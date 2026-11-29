@@ -84,5 +84,5 @@ def test_probe_inventory(tmp_path, monkeypatch, capsys):
     with capsys.disabled():
         print("\n===PROBE===")
         for row in report:
-            print(json.dumps(row, ensure_ascii=False))
+            print(json.dumps(row))
         print("===END===")
