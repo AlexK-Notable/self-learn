@@ -1083,6 +1083,30 @@ jobs:
             throw "Windows skill script test selection changed: $ran"
           }
 
+      - name: Windows guards and skill scripts end to end
+        if: ${{ !cancelled() }}
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "hooks-e2e.xml"
+          uv run --no-sync python -m pytest tests/test_windows_hooks_e2e.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_hooks_are_on_and_every_hook_form_is_released'
+            'test_windows_capabilities_still_off_refuse_before_any_write'
+            'test_deny_guard_end_to_end'
+            'test_warn_hook_one_motion_end_to_end'
+            'test_batch_hook_lines_as_on_linux'
+            'test_windows_a_guard_activated_on_linux'
+            'test_hook_carrying_skills_rename_retire_and_write'
+            'test_windows_skill_script_end_to_end'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Unexpected guards end-to-end selection: ran $($ran -join ', '); skipped $($skips.Count)"
+          }
+
       - name: Windows desktop notification contracts, without and with the desktop extra
         working-directory: plugins/self-learn/cli
         run: |

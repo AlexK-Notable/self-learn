@@ -125,6 +125,14 @@ if os.environ.get('W4_POISON_AUDIT'):
 
     skill_scripts.audit = _audit
 
+# W4_HOOKS_OFF: the profile as it shipped before the hooks capability was
+# switched on (S-NEXT-w10-hooks): the refusals these tests pin stay in the
+# product for a profile that switches hooks off, so they are still proved.
+if os.environ.get('W4_HOOKS_OFF'):
+    from self_learn.primitives import capabilities
+
+    capabilities.AVAILABLE['hooks'] = False
+
 # W4_POISON_HOOKS: the warning-hook pipeline (refresh, replay, pending
 # placements) fails the command if it is reached at all.
 if os.environ.get('W4_POISON_HOOKS'):
@@ -712,7 +720,7 @@ def as_hook(s: Session, rid: str, script_path: str, *, warn: bool = False) -> by
 @windows
 def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     trace = tmp_path / "trace.txt"
-    s = Session(tmp_path.resolve(), W4_TRACE=str(trace), W4_POISON_HOOKS="1")
+    s = Session(tmp_path.resolve(), W4_TRACE=str(trace), W4_POISON_HOOKS="1", W4_HOOKS_OFF="1")
     skills_root = s.root / "skills root"
     skills_root.mkdir()
     s.git(skills_root, "init", "-q")
@@ -969,7 +977,7 @@ def test_windows_refusal_state_belongs_to_one_command(tmp_path):
     including one whose proposal read met a hook proposal, flushes as usual;
     a proposal that becomes a hook between validation and stamping is
     refused at the stamp, unstamped and unflushed."""
-    s = Session(tmp_path.resolve())
+    s = Session(tmp_path.resolve(), W4_HOOKS_OFF="1")
     (s.proj / ".claude" / "rules").mkdir(parents=True)
     (s.proj / ".claude" / "rules" / "w4.md").write_bytes(b"# W4 rules\n")
     s.git(s.proj, "add", "--", ".claude/rules/w4.md")
@@ -1128,6 +1136,7 @@ def test_windows_skill_operations_keep_hook_files(session):
     write never redeploys or relinks a skill whose SKILL.md now declares
     hooks."""
     s = session
+    s.env["W4_HOOKS_OFF"] = "1"
     skills_root = s.root / "skills root"
     skills_root.mkdir()
     s.git(skills_root, "init", "-q")
@@ -1449,6 +1458,7 @@ def test_windows_script_audit_enforces_only_where_the_lifecycle_runs(tmp_path, m
     monkeypatch.setattr(skill_scripts.skill_writer, "_skills_root", lambda home: tmp_path)
     assert skill_scripts.audit(tmp_path) == ["enforced"]  # control: released, so it enforces
     monkeypatch.setitem(capabilities.REQUIRES, "skill script activate", frozenset({"ledger", "hooks"}))
+    monkeypatch.setitem(capabilities.AVAILABLE, "hooks", False)  # switched on since S-NEXT-w10-hooks
     assert skill_scripts.audit(tmp_path) == ["inspected"]
 
 

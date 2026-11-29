@@ -69,12 +69,13 @@ SUBFORMS = {
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
     "bucket prune": {L}, "proposal validate": {L},
 }
-# What the switched-on capabilities (ledger, canon) release, spelled out:
+# What the switched-on capabilities (ledger, canon, hooks) release, spelled out:
 # every top-level verb, bare verb and subcommand path that runs on Windows.
 # (`index` and `skill` have no bare form: argparse requires their subcommand.)
 RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
     "host add", "host list", "host rebind", "host remove", "host set-mode", "host commit-drift",
-    "link contradicts", "followup done", "followup add", "notice list", "notice done",
+    "link contradicts", "hook", "hook activate", "hook deactivate",
+    "followup done", "followup add", "notice list", "notice done",
     "telemetry note", "telemetry flush", "telemetry read-observed",
     "overseer status", "overseer report", "overseer open", "overseer respond",
     "index status", "index build", "index related", "index groups",
@@ -106,7 +107,7 @@ def test_capability_table_matches_parser():
         "desktop": {"attention"},
     }
     assert set(cap.AVAILABLE) == set(expected)
-    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon"}
+    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon", "hooks"}
     for capability, needs_it in expected.items():
         assert {v for v in verbs if capability in cap.REQUIRES[v]} == needs_it
     assert {v for v in verbs if not cap.REQUIRES[v]} == BASIC
@@ -178,20 +179,23 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
         if outcome is None:
             released.add(form)
     assert released == RELEASED
-    # teach: an explicit non-hook destination releases the route options; the
-    # analyst (no destination), a hook destination and hook input stay off.
+    # teach: an explicit destination, a hook one included, releases the route
+    # options and hook input; the analyst (no destination) stays off.
     assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
-    for argv in (["teach", "--route"], ["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
-        assert cap.refused(parser.parse_args(argv), parser) == "teach", argv
+    for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
+        assert cap.refused(parser.parse_args(argv), parser) is None, argv
+    assert cap.refused(parser.parse_args(["teach", "--route"]), parser) == "teach"
     assert cap.refused(parser.parse_args(["--selftest"]), parser) == "--selftest"
     # Fail closed: an unlisted verb or subcommand is refused.
     assert cap.refused(argparse.Namespace(command="unlisted", selftest=False), parser) == "unlisted"
     monkeypatch.delitem(cap.REQUIRES, "doctor settings")
     assert cap.refused(parser.parse_args(["doctor", "settings"]), parser) == "doctor"
+    assert cap.hook_destination_refusal("lrn-00000000") is None
+    monkeypatch.setitem(cap.AVAILABLE, "hooks", False)  # a profile with hooks off
     assert cap.hook_destination_refusal("lrn-00000000") == (
         "lrn-00000000: the hook destination is unavailable in Windows capture mode")
-    monkeypatch.setitem(cap.AVAILABLE, "hooks", True)
-    assert cap.hook_destination_refusal("lrn-00000000") is None
+    for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
+        assert cap.refused(parser.parse_args(argv), parser) == "teach", argv
 
 
 
@@ -408,10 +412,9 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(module, attr, forbidden)
     parser = cli._build_parser()
     forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in RELEASED]
-    assert {verb for _, verb in forms} == {"hook", "premises", "worker", "overseer", "skill", "attention",
+    assert {verb for _, verb in forms} == {"premises", "worker", "overseer", "skill", "attention",
                                           "ask", "summarise", "steward", "mine", "serve", "doctor"}
-    forms += [(["teach", "--route"], "teach"), (["teach", "--hook-input="], "teach"),
-              (["teach", "--dest", "hook"], "teach"), (["--selftest"], "--selftest")]
+    forms += [(["teach", "--route"], "teach"), (["--selftest"], "--selftest")]
     sentinel = tmp_path / "visible"
     sentinel.write_bytes(b"baseline")
     baseline = set(tmp_path.rglob("*"))

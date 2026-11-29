@@ -25,7 +25,7 @@ from argparse import Namespace
 AVAILABLE = {
     "ledger": True,  # general ledger administration beyond basic capture
     "canon": True,
-    "hooks": False,
+    "hooks": True,
     "sdk": False,
     "background": False,
     "supervisor": False,
