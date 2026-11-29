@@ -382,8 +382,12 @@ class Profile:
 
 @pytest.fixture
 def profile(tmp_path, monkeypatch):
-    root = tmp_path / "Prof ilé"
-    root.mkdir()
+    return _new_profile(tmp_path / "Prof ilé", monkeypatch)
+
+
+def _new_profile(root: Path, monkeypatch) -> Profile:
+    """A scratch profile at *root*, with the environment pointing at it."""
+    root.mkdir(parents=True)
     p = Profile(root)
     for name, value in (("USERPROFILE", p.user), ("HOME", p.user), ("APPDATA", p.user / "AppData" / "Roaming"),
                         ("LOCALAPPDATA", p.local), ("SELF_LEARN_HOME", p.ledger),
@@ -1458,21 +1462,21 @@ def test_a_settings_file_another_program_holds_is_left_unchanged_and_the_next_ru
     and the profile as they were and a manifest the next run accepts."""
     profile.write_settings({"model": "opus"})
     original = profile.settings.read_bytes()
-    real = fsops.replace_staged
+    real = install_windows._replace_once
 
-    def held(src, dst, **kw):
+    def held(src, dst):
         if install_windows._same_path(dst, profile.settings):
             raise PermissionError(13, "The process cannot access the file because it is being used by another process")
-        return real(src, dst, **kw)
+        return real(src, dst)
 
-    monkeypatch.setattr(fsops, "replace_staged", held)
+    monkeypatch.setattr(install_windows, "_replace_once", held)
     assert profile.run() == install_windows.EXIT_REFUSED, profile.out
     assert "could not be written" in profile.out and "nothing was changed in it" in profile.out
     assert profile.settings.read_bytes() == original
     assert not list(profile.claude.glob("settings.json.self-learn-bak.*"))
     settings = next((e for e in profile.manifest_data()["entries"] if e["id"] == "settings"), None)
     assert settings is None or settings["pending"] is None
-    monkeypatch.setattr(fsops, "replace_staged", real)
+    monkeypatch.setattr(install_windows, "_replace_once", real)
     assert profile.run() == 0, profile.out
     assert len(_observers(profile.settings_data())) == 2
     assert profile.run("--uninstall") == 0, profile.out
@@ -1951,3 +1955,264 @@ def test_an_interrupted_write_the_person_partly_undid_is_still_undone(profile):
     _drop_session_start(profile)
     assert profile.run("--uninstall") == 0, profile.out
     assert profile.settings.read_bytes() == original
+
+
+# ------------------------------------------------------------ fix round 3
+
+
+class _Crash(BaseException):
+    """A power loss in the middle of a run: nothing after it runs, except the
+    unwinding Python itself does (the lock is released)."""
+
+
+def _setup_install_over_a_file(p: Profile):
+    p.write_settings({"model": "opus"})
+    return ()
+
+
+def _setup_install_new_file(p: Profile):
+    return ()
+
+
+def _setup_repair_redo(p: Profile):
+    p.write_settings({"model": "opus"})
+    assert p.run() == 0, p.out
+    _drop_session_start(p)  # removed by the person: the repair adds it again
+    return ("--repair",)
+
+
+def _setup_uninstall(p: Profile):
+    p.write_settings({"model": "opus"})
+    assert p.run() == 0, p.out
+    return ("--uninstall",)
+
+
+def _setup_uninstall_created_file(p: Profile):
+    assert p.run() == 0, p.out  # the installer creates settings.json
+    return ("--uninstall",)
+
+
+def _setup_install_after_a_changed_baseline(p: Profile):
+    """MINOR 1: the baseline backup re-saved by an editor, then uninstall,
+    then the install this scenario interrupts."""
+    p.write_settings({"model": "opus"})
+    assert p.run() == 0, p.out
+    backup = next(p.claude.glob("settings.json.self-learn-bak.*"))
+    backup.write_bytes(backup.read_bytes() + b"\n")
+    assert p.run("--uninstall") == install_windows.EXIT_LEFT, p.out
+    return ()
+
+
+_SCENARIOS = {
+    "install-over-a-file": _setup_install_over_a_file,
+    "install-new-file": _setup_install_new_file,
+    "repair-redo": _setup_repair_redo,
+    "uninstall": _setup_uninstall,
+    "uninstall-created-file": _setup_uninstall_created_file,
+    "install-after-a-changed-baseline": _setup_install_after_a_changed_baseline,
+}
+
+
+def _interrupted(p: Profile, monkeypatch, argv, crash_at: int) -> list[str]:
+    """Run *argv* with a crash right after its *crash_at*-th event (every
+    manifest save and every checkpoint is one; 0: no crash); the events seen."""
+    events: list[str] = []
+
+    def tick(name):
+        events.append(name)
+        if len(events) == crash_at:
+            raise _Crash(name)
+
+    real_write = install_windows._write_manifest
+
+    def write(path, data):
+        real_write(path, data)
+        tick("manifest saved")
+
+    real_checkpoint = Profile.checkpoint
+
+    def checkpoint(where):
+        tick(f"checkpoint {where}")
+        real_checkpoint(p, where)
+
+    monkeypatch.setattr(install_windows, "_write_manifest", write)
+    p.checkpoint = checkpoint  # type: ignore[method-assign]
+    try:
+        if crash_at:
+            with pytest.raises(_Crash):
+                p.run(*argv)
+        else:
+            p.run(*argv)
+    finally:
+        monkeypatch.setattr(install_windows, "_write_manifest", real_write)
+        del p.checkpoint
+    return events
+
+
+def _completes(p: Profile, *argv) -> None:
+    code = p.run(*argv)
+    assert "To recover by hand" not in p.out and "Traceback" not in p.out, (argv, p.out)
+    if argv == ("--repair",) and not os.path.lexists(p.manifest):
+        assert code == install_windows.EXIT_REFUSED and "nothing recorded to repair" in p.out
+        return
+    assert code in (0, install_windows.EXIT_LEFT), (argv, p.out)
+
+
+@pytest.mark.parametrize("scenario", sorted(_SCENARIOS))
+def test_every_manifest_the_installer_writes_is_one_it_accepts(tmp_path, monkeypatch, scenario):
+    """BLOCKER (round 3): a run of *scenario* is stopped after each manifest
+    save and at each checkpoint in turn; from every such state, install,
+    --repair and --uninstall each complete (the manifest loads), and a final
+    uninstall leaves no record, no temporary file, no observer entry and no
+    state folder."""
+    setup = _SCENARIOS[scenario]
+    probe = _new_profile(tmp_path / "probe", monkeypatch)
+    events = _interrupted(probe, monkeypatch, setup(probe), 0)
+    assert events, "the scenario writes nothing"
+    if scenario.startswith("install"):
+        assert "checkpoint settings-before-compare" in events  # the backup is published here
+    if scenario.startswith("uninstall"):
+        assert "checkpoint settings-after-replace" in events  # written, not yet recorded
+    for crash_at in range(1, len(events) + 1):
+        for then in ("install", "repair", "uninstall"):
+            p = _new_profile(tmp_path / f"{crash_at}-{then}", monkeypatch)
+            _interrupted(p, monkeypatch, setup(p), crash_at)
+            _completes(p, *{"install": (), "repair": ("--repair",), "uninstall": ("--uninstall",)}[then])
+            _completes(p, "--uninstall")
+            where = (scenario, crash_at, events[crash_at - 1], then)
+            assert not os.path.lexists(p.manifest), where
+            assert not list(p.claude.glob(".settings.json*.tmp")), where
+            assert not p.settings.exists() or _observers(p.settings_data()) == [], where
+            assert not (p.local / "self-learn").exists(), where
+
+
+def test_a_write_between_the_compare_and_the_replace_is_never_lost(profile, monkeypatch):
+    """MAJOR (round 3): another program saves settings.json just after the
+    compare, and holds it as it writes, so the replace meets a sharing
+    violation: the installer compares again, starts over and keeps the edit.
+    Held throughout: a refusal that changes nothing. (A write landing in the
+    instant between the last compare and the rename is the window that
+    remains; see _replace_settings.)"""
+    class Held(PermissionError):
+        winerror = 32
+
+    profile.write_settings({"model": "opus"})
+    real = install_windows._replace_once
+    holding = {"on": False}
+
+    def replace(src, dst):
+        if holding["on"]:
+            raise Held(13, "used by another process")
+        return real(src, dst)
+
+    def their_save():
+        if not holding.get("done"):
+            profile.write_settings({"model": "sonnet"})
+            holding["on"] = holding["done"] = True
+
+    def release():
+        holding["on"] = False
+
+    monkeypatch.setattr(install_windows, "_replace_once", replace)
+    profile.checkpoints["settings-before-replace"] = their_save
+    profile.checkpoints["settings-before-compare"] = lambda: holding.get("done") and release()
+    assert profile.run() == 0, profile.out
+    assert "changed while the installer worked" in profile.out
+    assert profile.settings_data()["model"] == "sonnet" and len(_observers(profile.settings_data())) == 2
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings_data() == {"model": "sonnet"}
+    # Held for good: refused after its tries, the file and the profile as they were.
+    profile.checkpoints.clear()
+    holding.update(on=True, done=True)
+    before = profile.settings.read_bytes()
+    assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    assert "could not be written" in profile.out and profile.settings.read_bytes() == before
+    assert not list(profile.claude.glob("settings.json.self-learn-bak.*"))
+    holding["on"] = False
+    assert profile.run() == 0, profile.out
+
+
+def test_uninstall_never_deletes_a_file_changed_just_before_the_delete(profile):
+    """MAJOR (round 3): the installer created settings.json; the person writes
+    to it just before uninstall would delete it: it is compared again right
+    before the delete, kept, and only this installer's entries leave."""
+    assert profile.run() == 0, profile.out
+    data = profile.settings_data()
+
+    def their_edit():
+        profile.write_settings({**data, "model": "sonnet"})
+        profile.checkpoints.clear()
+
+    profile.checkpoints["settings-before-compare"] = their_edit
+    assert profile.run("--uninstall") == 0, profile.out
+    assert "changed while the installer worked" in profile.out
+    assert profile.settings_data() == {"model": "sonnet"}
+
+
+def test_a_backup_entry_without_its_fields_is_a_refusal_not_a_traceback(profile):
+    """MINOR 2 (round 3): the settings record comes before a backup entry
+    that lacks its role and digest; the load refuses with the recovery text
+    and changes nothing."""
+    profile.write_settings({"model": "opus"})
+    assert profile.run() == 0, profile.out
+    data = profile.manifest_data()
+    entries = data["entries"]
+    settings = next(e for e in entries if e["id"] == "settings")
+    backup = next(e for e in entries if e["id"] == settings["baseline"]["backup"])
+    del backup["role"], backup["sha256"]
+    data["entries"] = [settings] + [e for e in entries if e is not settings]
+    profile.manifest.write_text(json.dumps(data), encoding="utf-8")
+    before = profile.snapshot()
+    for argv in ((), ("--repair",), ("--uninstall",)):
+        assert profile.run(*argv) == install_windows.EXIT_REFUSED, profile.out
+        assert "To recover by hand" in profile.out and "Traceback" not in profile.out
+        assert profile.snapshot() == before
+
+
+def test_a_crash_never_leaves_a_temporary_copy_of_the_settings(profile):
+    """MINOR 3 (round 3): every run, under the lock, removes this installer's
+    own leftover temporaries beside settings.json; a look-alike that is a
+    link or a folder is left alone."""
+    profile.write_settings({"model": "opus", "env": {"TOKEN": "scratch-not-a-secret"}})
+    leftovers = [profile.claude / ".settings.json.self-learn-123-456.tmp",
+                 profile.claude / ".settings.json.self-learn-bak.789.self-learn-123-456.tmp"]
+    for path in leftovers:
+        path.write_bytes(profile.settings.read_bytes())
+    target = profile.root / "not ours.txt"
+    target.write_text("keep\n", encoding="utf-8")
+    linked = profile.claude / ".settings.json.self-learn-1-2.tmp"
+    os.symlink(target, linked)
+    folder = profile.claude / ".settings.json.self-learn-3-4.tmp"
+    folder.mkdir()
+    other = profile.claude / ".settings.json.self-learn-x.tmp"  # not the installer's shape
+    other.write_bytes(b"x")
+    assert profile.run() == 0, profile.out
+    assert not any(os.path.lexists(p) for p in leftovers)
+    assert "a temporary file an interrupted run of the installer left" in profile.out
+    assert os.path.islink(linked) and target.read_text(encoding="utf-8") == "keep\n"
+    assert folder.is_dir() and other.exists()
+    leftovers[0].write_bytes(b"{}")
+    assert profile.run("--uninstall") == 0, profile.out
+    assert not os.path.lexists(leftovers[0]) and os.path.islink(linked) and folder.is_dir()
+
+
+def test_the_state_folder_goes_with_the_last_manifest_whoever_made_it(profile, monkeypatch):
+    """MINOR 4 (round 3): two checkouts installed, uninstalled in the order
+    they were installed; and a manifest deleted by hand (the recovery text's
+    last step): the state folder never outlives the last manifest."""
+    second = make_checkout(profile.root / "checkout two")
+    other = {"plugin": second, "running_prefix": second / "cli" / ".venv"}
+    assert profile.run() == 0, profile.out
+    # The first checkout's links and hooks are someone else's to the second.
+    assert profile.run(**other) == install_windows.EXIT_LEFT, profile.out
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.state.is_dir()  # the second checkout's manifest is still there
+    assert profile.run("--uninstall", **other) == 0, profile.out
+    assert not (profile.local / "self-learn").exists()  # the parent too: the first checkout made it
+    # The recovery text's last step: the manifest deleted by hand.
+    assert profile.run() == 0, profile.out
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.run() == 0, profile.out
+    profile.manifest.unlink()
+    assert profile.run("--uninstall") == 0, profile.out
+    assert "nothing to uninstall" in profile.out and not (profile.local / "self-learn").exists()

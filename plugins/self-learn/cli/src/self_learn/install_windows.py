@@ -122,6 +122,9 @@ TASK_QUERY_TIMEOUT_S = 15.0
 #: How many times a read-modify-write of settings.json or PATH starts over
 #: when the value changed between its read and its replace.
 WRITE_ATTEMPTS = 3
+#: How long a settings.json replace keeps trying while another program has
+#: the file open (each try after comparing the file again).
+REPLACE_WAIT_S = 0.25
 #: Settings backups kept besides the first one (the pre-install bytes).
 KEEP_ROLLBACK_BACKUPS = 2
 #: settings.json limits: larger or deeper files are refused, never parsed
@@ -666,14 +669,16 @@ def _copy_access(like: Path | None, path: Path) -> None:
     os.chmod(path, stat.S_IMODE(os.stat(like).st_mode))
 
 
-def _write_file_like(path: Path, data: bytes, like: Path | None, *, replace: bool) -> None:
-    """Write *data* to *path* through a new temporary in the same folder
-    that has *like*'s access from its creation (Windows: a protected DACL
-    is set by the create itself; POSIX: 0600 until its mode is copied),
-    then either replace *path* atomically (``replace``) or publish it under
-    the new name *path* without ever overwriting one."""
-    from .primitives import fsops
+#: The temporary files this installer makes beside settings.json (for the
+#: file and for its backups); a run sweeps leftovers of exactly this shape.
+_TEMP_NAME = re.compile(r"\.settings\.json(?:\.self-learn-bak\.\d+)?\.self-learn-\d+-\d+\.tmp")
 
+
+def _stage_like(path: Path, data: bytes, like: Path | None) -> Path:
+    """*data* in a new temporary beside *path* (named :data:`_TEMP_NAME`),
+    written, flushed to disk and with *like*'s access, from its creation
+    when that access is protected (Windows: the create sets the DACL; POSIX:
+    0600 until its mode is copied). The caller publishes or removes it."""
     tmp = path.parent / f".{path.name}.self-learn-{os.getpid()}-{time.time_ns()}.tmp"
     fd = _create_new(tmp, _creation_security(like))
     try:
@@ -682,16 +687,56 @@ def _write_file_like(path: Path, data: bytes, like: Path | None, *, replace: boo
             fh.flush()
             os.fsync(fh.fileno())
         _copy_access(like, tmp)
-        if replace:
-            fsops.replace_staged(tmp, path)
-        elif os.name == "nt":
+    except BaseException:
+        _unlink_owned(tmp)
+        raise
+    return tmp
+
+
+def _write_file_like(path: Path, data: bytes, like: Path | None) -> None:
+    """Write *data* under the new name *path* (a backup) with *like*'s
+    access, through a staged temporary, never overwriting an existing name."""
+    tmp = _stage_like(path, data, like)
+    try:
+        if os.name == "nt":
             os.rename(tmp, path)  # never replaces an existing name on Windows
         else:
             os.link(tmp, path)  # fails on an existing name
-            tmp.unlink()
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    finally:
+        _unlink_owned(tmp)
+
+
+def _sweep_temps(ctx: Context) -> list[str]:
+    """Under the lock: remove the temporaries an interrupted run of this
+    installer left beside settings.json (:data:`_TEMP_NAME`; they can hold a
+    full copy of it). Only regular files, never a link or a folder, and
+    nothing in a Claude folder that is itself a link."""
+    from .primitives import fsops
+
+    folder = ctx.claude_dir
+    if fsops.is_link(folder) or not folder.is_dir():
+        return []
+    lines = []
+    for entry in os.scandir(folder):
+        if not _TEMP_NAME.fullmatch(entry.name) or entry.is_symlink() or fsops.is_link(Path(entry.path)):
+            continue
+        if not entry.is_file(follow_symlinks=False):
+            continue
+        _unlink_owned(Path(entry.path))
+        lines.append(f"  remove {entry.path} (a temporary file an interrupted run of the installer left)")
+    return lines
+
+
+def _replace_once(tmp: Path, path: Path) -> None:
+    """One atomic replace of *path* by the staged *tmp*, with no retry: the
+    caller compares the file again before each try (:func:`_replace_settings`)."""
+    os.replace(tmp, path)
+
+
+def _sharing_violation(exc: OSError) -> bool:
+    """Windows: the file is open in another program (access denied or a
+    sharing violation); worth another try after comparing it again."""
+    return getattr(exc, "winerror", None) in (5, 32)
 
 
 def _place_link(link: Path, target: Path, staging: Path) -> None:
@@ -828,7 +873,10 @@ class Manifest:
         except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise InstallError(f"the install manifest {path} cannot be read ({exc}); nothing was changed. "
                                f"{_recovery(ctx, path)}") from exc
-        problem = cls.validate(data, ctx)
+        try:
+            problem = cls.validate(data, ctx)
+        except Exception as exc:  # noqa: BLE001 - any fault in checking it is a refusal, never a traceback
+            problem = f"cannot be checked ({type(exc).__name__}: {exc})"
         if problem is not None:
             raise InstallError(f"the install manifest {path} {problem}; nothing was changed. {_recovery(ctx, path)}")
         return cls(path, data, True)
@@ -876,7 +924,10 @@ class Manifest:
         seen: set[str] = set()
         links = link_paths(ctx)
         allowed_folders = {_canon(ctx.claude_dir), _canon(ctx.claude_dir / "skills"), _canon(ctx.claude_dir / "commands")}
-        for entry in entries:
+        # Each entry's own shape first; the settings record, which reads the
+        # backup entries it names, only after every entry passed.
+        settings_last = sorted(entries, key=lambda e: isinstance(e, dict) and e.get("kind") == "file-edit")
+        for entry in settings_last:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                 return "has an entry without an id"
             entry_id = entry["id"]
@@ -1013,8 +1064,10 @@ def _validate_settings(entry: dict, ctx: Context, data: dict) -> str | None:
             return "has a malformed baseline"
     if pending is not None:
         if (not isinstance(pending, dict) or set(pending) != {"before_sha256", "backup", "sha256", "adds"}
-                or not _is_digest(pending["sha256"]) or not _is_observer_list(pending["adds"]) or not pending["adds"]
-                or set(pending["adds"]) & set(hooks)):
+                or not _is_digest(pending["sha256"]) or not _is_observer_list(pending["adds"]) or not pending["adds"]):
+            # A repair's redo names entries already in ``hooks`` (one the
+            # person removed is added again); :func:`_committed` takes the
+            # union, so the overlap is a state this installer writes.
             return "has a malformed attempt in flight"
         before, backup_id = pending["before_sha256"], pending["backup"]
         if (before is None) != (backup_id is None) or not (before is None or _is_digest(before)):
@@ -1671,7 +1724,15 @@ def _committed(manifest: Manifest, record: dict, adds: Sequence[str] | None = No
 
 def _store_settings(manifest: Manifest, record: dict, puts: Sequence[dict] = (), drops: Sequence[str] = ()) -> None:
     """The settings record and its backups, in one save; an empty record
-    (nothing confirmed, nothing in flight) is dropped."""
+    (nothing confirmed, nothing in flight) is dropped. A baseline backup the
+    record no longer names (an uninstall cleared the baseline, and may stop
+    before it removes the backups) becomes an ordinary rollback copy in the
+    same save, so the next install's baseline is the only one."""
+    baseline = record["baseline"]
+    named = baseline.get("backup") if isinstance(baseline, dict) else None
+    written = {p["id"] for p in puts}
+    puts = [*puts, *({**e, "role": "rollback"} for e in manifest.ids("backup:")
+                     if e["role"] == "baseline" and e["id"] != named and e["id"] not in written)]
     if _is_empty_record(record):
         manifest.apply(puts, [*drops, "settings"])
     else:
@@ -1775,28 +1836,74 @@ def _backup_path(ctx: Context) -> Path:
     return ctx.claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
 
 
-def _replace_settings(ctx: Context, path: Path, fresh: bytes | None, new: bytes | None,
-                      backup: Path | None) -> None:
-    """Back up *fresh* (the bytes being replaced) and put *new* in place (or
-    remove the file when *new* is ``None``), each keeping the original's
-    access; if the replace fails, undo only what this call landed."""
-    if backup is not None and fresh is not None:
-        _write_file_like(backup, fresh, path, replace=False)
+_UNREADABLE = object()
+
+
+def _bytes_now(path: Path) -> object:
+    """The file's bytes, ``None`` when it is gone, :data:`_UNREADABLE` when
+    another program holds it so it cannot be read (never equal to any read)."""
     try:
-        if new is None:
-            _unlink_owned(path)
-        else:
-            _write_file_like(path, new, path if fresh is not None else None, replace=True)
-    except BaseException as exc:
-        try:
-            landed = path.read_bytes() if path.exists() else None
-        except OSError:
-            landed = b"?"
-        if landed == fresh and backup is not None:
-            _unlink_owned(backup)  # nothing changed: the backup is not needed
-        else:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _UNREADABLE
+
+
+def _replace_settings(ctx: Context, path: Path, fresh: bytes | None, new: bytes | None,
+                      backup: Path | None) -> bool:
+    """Put *new* in place of *fresh* (or remove the file when *new* is
+    ``None``), keeping the original's access, with a backup of *fresh*.
+
+    All slow work comes first: the backup written, flushed and published,
+    the replacement staged, flushed and given its access. Only then is the
+    file compared with *fresh*, and the replace (or the delete) follows at
+    once. A try that fails because another program has the file open is
+    never repeated blindly: the file is compared again first. ``False``:
+    the file changed, nothing of the person's was touched, and the unused
+    backup is gone; the caller starts the attempt over.
+
+    The window that remains is the instant between the last compare and
+    the rename (or the delete). Windows offers no lock that other programs
+    honour for settings.json, so a write landing exactly there is replaced;
+    it is narrowed to that instant, not closed."""
+    published: Path | None = None
+    tmp: Path | None = None
+    try:
+        if backup is not None and fresh is not None:
+            _write_file_like(backup, fresh, path)
+            published = backup
+        if new is not None:
+            tmp = _stage_like(path, new, path if fresh is not None else None)
+        deadline = time.monotonic() + REPLACE_WAIT_S
+        while True:
+            ctx.checkpoint("settings-before-compare")
+            if _bytes_now(path) != fresh:
+                if published is not None:
+                    _unlink_owned(published)  # unused, and its bytes are what this call wrote
+                return False
+            ctx.checkpoint("settings-before-replace")
+            try:
+                if tmp is None:
+                    _unlink_owned(path)
+                else:
+                    _replace_once(tmp, path)
+                    tmp = None
+                return True
+            except OSError as exc:
+                if not _sharing_violation(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.010)
+    except Exception as exc:
+        landed = _bytes_now(path)
+        if landed == fresh and published is not None:
+            _unlink_owned(published)  # nothing changed: the backup is not needed
+        elif landed != fresh:
             exc.add_note(f"{path} may hold the installer's change; the backup {backup} is kept")
         raise
+    finally:
+        if tmp is not None:
+            _unlink_owned(tmp)
 
 
 def _current_bytes(path: Path) -> bytes | None:
@@ -1865,15 +1972,10 @@ def _settings_apply(ctx: Context, manifest: Manifest, opts: Options, planned: fr
         puts = [{"id": backup_id, "kind": "file", "path": str(backup), "sha256": _sha256(fresh),
                  "role": "rollback"}] if backup is not None and fresh is not None else []
         _store_settings(manifest, {**record, "pending": pending}, puts)
-        ctx.checkpoint("settings-before-compare")
-        if _current_bytes(ctx.settings_path) != fresh:
-            outcome.lines.append(f"  again {ctx.settings_path} changed while the installer worked: reading it again")
-            _store_settings(manifest, record, drops=[backup_id] if backup_id else [])
-            continue
         try:
-            _replace_settings(ctx, ctx.settings_path, fresh, new, backup)
+            landed = _replace_settings(ctx, ctx.settings_path, fresh, new, backup)
         except OSError as exc:
-            current = _current_bytes(ctx.settings_path)
+            current = _bytes_now(ctx.settings_path)
             if current == fresh:
                 _store_settings(manifest, record, drops=[backup_id] if backup_id else [])
                 said = "nothing was changed in it"
@@ -1882,6 +1984,10 @@ def _settings_apply(ctx: Context, manifest: Manifest, opts: Options, planned: fr
             raise InstallError(f"{ctx.settings_path} could not be written ({exc.strerror or exc}): another "
                                f"program may have it open, or it is read-only; {said}. Close that program and "
                                "run the installer again") from exc
+        if not landed:
+            outcome.lines.append(f"  again {ctx.settings_path} changed while the installer worked: reading it again")
+            _store_settings(manifest, record, drops=[backup_id] if backup_id else [])
+            continue
         if _current_bytes(ctx.settings_path) != new:
             raise InstallError(f"{ctx.settings_path} does not read back as written; the next run settles it")
         ctx.checkpoint("settings-after-replace")
@@ -2011,12 +2117,13 @@ def _settings_uninstall(ctx: Context, manifest: Manifest) -> Outcome:
                 kept.append(entry_id)
         target = _uninstall_target(ctx, manifest, record, data, merged, not kept, bom, crlf)
         if target != "keep":
-            ctx.checkpoint("settings-before-compare")
-            if _current_bytes(ctx.settings_path) != fresh:
+            assert not isinstance(target, str)
+            # Compared just before the replace, or before the delete of a file
+            # this installer created (:func:`_replace_settings`).
+            if not _replace_settings(ctx, ctx.settings_path, fresh, target, None):
                 outcome.lines.append(f"  again {ctx.settings_path} changed while the installer worked: reading it again")
                 continue
-            assert not isinstance(target, str)
-            _replace_settings(ctx, ctx.settings_path, fresh, target, None)
+            ctx.checkpoint("settings-after-replace")
             baseline = record["baseline"]
             restored = (isinstance(target, bytes) and isinstance(baseline, dict)
                         and baseline.get("absent") is False and _sha256(target) == baseline["sha256"])
@@ -2046,7 +2153,11 @@ def _settings_uninstall(ctx: Context, manifest: Manifest) -> Outcome:
                 drops.append(entry["id"])
                 outcome.lines.append(f"  remove {path} (this installer's backup)")
             else:
-                outcome.lines.append(f"  left  {path} was changed since the install: left alone")
+                # Not this installer's bytes any more: the file stays, and the
+                # record goes, so a later install's backup is the only baseline.
+                drops.append(entry["id"])
+                outcome.lines.append(f"  left  {path} was changed since the install: left alone, "
+                                     "and no longer tracked by the installer")
                 outcome.left += 1
         manifest.apply([], drops)
     else:
@@ -2650,21 +2761,35 @@ def _no_manifest_left(ctx: Context) -> bool:
     return not any(ctx.state_dir.glob("checkout-*.json"))
 
 
+def _only_lock_files(ctx: Context) -> bool:
+    """The state folder holds nothing but the lock file and the Windows
+    lock primitive's sidecar (regular files)."""
+    names = {ctx.lock_path.name, ctx.lock_path.name + ".lck"}
+    try:
+        return all(e.name in names and e.is_file(follow_symlinks=False) for e in os.scandir(ctx.state_dir))
+    except OSError:
+        return False
+
+
 def _clear_state(ctx: Context, folders: Sequence[Path]) -> list[str]:
-    """After the lock is released (its files were removed while it was held,
-    :meth:`_Lock.discard`): when no manifest of any checkout remains, remove
-    *folders* (state folders this installer created), each only when it is a
-    real, empty folder."""
+    """After the lock is released, when no manifest of any checkout remains
+    and the lock files went while it was held (:meth:`_Lock.discard`):
+    remove the installer's own state folder and then its parent, whichever
+    checkout (or crashed run) created them, each only when it is a real,
+    empty folder (the product keeps its own data in subfolders of the
+    parent, so an empty one holds nothing; *folders* are the ones a run
+    recorded creating)."""
     from .primitives import fsops
 
-    if not folders or not _no_manifest_left(ctx):
+    if not _no_manifest_left(ctx):
         return []
     lines = []
-    for folder in sorted({Path(f) for f in folders}, key=lambda f: len(str(f)), reverse=True):
+    everything = {ctx.state_dir, ctx.state_dir.parent, *(Path(f) for f in folders)}
+    for folder in sorted(everything, key=lambda f: len(str(f)), reverse=True):
         if not os.path.lexists(folder) or fsops.is_link(folder):
             continue
-        if _rmdir_if_empty(folder) != "removed":
-            lines.append(f"  kept  {folder} (not empty)")
+        if _rmdir_if_empty(folder) != "removed" and folder == ctx.state_dir:
+            lines.append(f"  kept  {folder} (not empty)")  # the parent holds the product's data too
     return lines
 
 
@@ -2697,14 +2822,18 @@ def execute(argv: Sequence[str] | None, ctx: Context) -> int:
             return EXIT_REFUSED
     created = _missing_state_folders(ctx)
     to_clear: list[Path] = list(created)
+    cleared = False
     try:
         with _Lock(ctx.lock_path) as lock:
             try:
                 code, removed_folders = _run(ctx, opts, created)
                 to_clear += removed_folders
             finally:
-                if to_clear and _no_manifest_left(ctx):
+                # The last manifest gone: the lock files go too, whichever
+                # checkout's run made them, while the lock is still held.
+                if _no_manifest_left(ctx) and _only_lock_files(ctx):
                     lock.discard()
+                    cleared = True
     except InstallError as exc:
         say(f"{PROG}: {exc}")
         code = EXIT_REFUSED
@@ -2713,8 +2842,9 @@ def execute(argv: Sequence[str] | None, ctx: Context) -> int:
         # else was done (the manifest is written before every change).
         say(f"{PROG}: the installer's state could not be written ({exc}); run the installer again")
         code = EXIT_REFUSED
-    for line in _clear_state(ctx, to_clear):
-        say(line)
+    if cleared or (to_clear and _no_manifest_left(ctx)):
+        for line in _clear_state(ctx, to_clear):
+            say(line)
     return code
 
 
@@ -2723,6 +2853,12 @@ def _run(ctx: Context, opts: Options, created: Sequence[Path]) -> tuple[int, lis
     removed manifest had recorded as created (cleared after the lock)."""
     say = ctx.out
     manifest = Manifest.load(ctx, created)
+    if not opts.dry_run:
+        try:
+            for line in _sweep_temps(ctx):
+                say(line)
+        except OSError as exc:
+            say(f"  left  a temporary file of an earlier run could not be removed ({exc})")
     if opts.uninstall and not manifest.exists:
         say(f"{PROG}: nothing to uninstall for this checkout (no manifest at {manifest.path})")
         return EXIT_OK, []

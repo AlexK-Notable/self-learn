@@ -139,7 +139,8 @@ NOT_REPO_TRUTH = {
     "install_windows._unlink_owned": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
     "install_windows._place_link": "Claude folder: the <claude>/skills/self-learn and <claude>/commands/self-learn junctions into the checkout",
     "install_windows._drop_link": "Claude folder: removes a junction the installer made, checked on the deleting handle to be a junction to the checkout",
-    "install_windows._write_file_like": "Claude folder: <claude>/settings.json (the two observer entries, read-modify-write) and its settings.json.self-learn-bak.<n> backups, with the original's access",
+    "install_windows._write_file_like": "Claude folder: the settings.json.self-learn-bak.<n> backups, published under a new name with the original's access",
+    "install_windows._replace_once": "Claude folder: <claude>/settings.json (the two observer entries, read-modify-write), one atomic replace by its staged temporary, compared again just before",
     # S-181: the Windows launcher's own log, under the ledger's
     # cache folder (`supervisor.state_dir`), outside every ledger and host.
     "supervisor_launcher._Log._open": "XDG cache: opens <cache>/home-<digest>/supervisor/<name>.log for append, the launcher's log",
@@ -828,7 +829,8 @@ def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch)
         "install_windows._unlink_owned": ["Path.unlink"],
         "install_windows._place_link": ["links.create", "Path.rename", "Path.unlink"],
         "install_windows._drop_link": ["links.remove_junction_to"],
-        "install_windows._write_file_like": ["fsops.replace_staged", "Path.rename", "Path.unlink", "Path.unlink"],
+        "install_windows._write_file_like": ["Path.rename"],
+        "install_windows._replace_once": ["os.replace"],
     }
     assert sorted(k for k in NOT_REPO_TRUTH if k.startswith("install_windows.")) == sorted(expected)
     required = set(analysis.requires_lock())
