@@ -57,13 +57,33 @@ PLUGIN = Path(__file__).resolve().parents[2]
 
 
 # ======================================================= the write audit
+#
+# What the audit sees, each kind with a positive control in
+# test_the_write_audit_catches_each_kind_of_write: file-system writes made
+# through the standard library (open for writing, mkdir, rmdir, remove,
+# rename/replace, links, chmod), every child process (subprocess.Popen, so
+# a real schtasks or uv), registry keys opened or created for writing and
+# registry values set or deleted (winreg), and on Windows the two pywin32
+# calls that name a path to write: win32file.CreateFile with write, delete
+# or create access, and win32security.SetNamedSecurityInfo. Writes made
+# through a handle (DeviceIoControl, SetFileInformationByHandle) are seen
+# through the CreateFile that opened it. Nothing else is claimed.
 
 _RECORDERS: list[list] = []
 _FILE_EVENTS = {"os.mkdir": 0, "os.rmdir": 0, "os.remove": 0, "os.rename": (0, 1), "os.symlink": 1,
                 "os.link": (0, 1), "os.chmod": 0, "os.truncate": 0, "os.utime": 0, "shutil.rmtree": 0,
                 "shutil.move": (0, 1), "shutil.copyfile": 1}
-_REGISTRY_EVENTS = ("winreg.SetValue", "winreg.DeleteValue", "winreg.CreateKey", "winreg.DeleteKey")
+_KEY_EVENTS = ("winreg.OpenKey", "winreg.CreateKey", "winreg.DeleteKey")
+_VALUE_EVENTS = ("winreg.SetValue", "winreg.DeleteValue")
+#: KEY_SET_VALUE, KEY_CREATE_SUB_KEY, DELETE, WRITE_DAC, WRITE_OWNER
+_KEY_WRITE = 0x0002 | 0x0004 | 0x00010000 | 0x00040000 | 0x00080000
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_REGISTRY = ("registry-key", "registry-value")
+
+
+def _record(entry):
+    for recorder in _RECORDERS:
+        recorder.append(entry)
 
 
 def _audit(event, args):
@@ -80,16 +100,22 @@ def _audit(event, args):
         elif event in _FILE_EVENTS:
             index = _FILE_EVENTS[event]
             paths = [args[i] for i in (index if isinstance(index, tuple) else (index,))]
-        elif event in _REGISTRY_EVENTS:
-            for recorder in _RECORDERS:
-                recorder.append((event, repr(args[:2])))
+        elif event in _KEY_EVENTS:
+            access = args[2] if len(args) > 2 else 0
+            if event != "winreg.OpenKey" or (isinstance(access, int) and access & _KEY_WRITE):
+                _record(("registry-key", str(args[1])))
+            return
+        elif event in _VALUE_EVENTS:
+            _record(("registry-value", str(args[1])))
+            return
+        elif event == "subprocess.Popen":
+            _record(("process", repr(args[1])))
             return
         for path in paths:
             # Bytecode the interpreter caches beside a module it imports for
             # the first time is not the installer's write.
             if isinstance(path, (str, bytes, os.PathLike)) and "__pycache__" not in os.fsdecode(path):
-                for recorder in _RECORDERS:
-                    recorder.append((event, os.path.abspath(os.fsdecode(path))))
+                _record((event, os.path.abspath(os.fsdecode(path))))
     except Exception:  # noqa: BLE001 - an audit hook must never raise
         pass
 
@@ -101,6 +127,33 @@ def _inside(path: str, root: Path) -> bool:
     here = os.path.normcase(os.path.abspath(path))
     top = os.path.normcase(os.path.abspath(root))
     return here == top or here.startswith(top + os.sep)
+
+
+@pytest.fixture(autouse=True)
+def _win32_audit(monkeypatch):
+    """Windows: the pywin32 calls that name a path to write, recorded."""
+    if not WINDOWS:
+        return
+    import win32con
+    import win32file
+    import win32security
+
+    create, secure = win32file.CreateFile, win32security.SetNamedSecurityInfo
+    writes = win32con.GENERIC_WRITE | win32con.GENERIC_ALL | 0x00010000 | 0x00040000 | 0x00080000 | 0x0100 | 0x0002
+
+    def recording_create(name, access, *rest):
+        disposition = rest[2] if len(rest) > 2 else win32con.OPEN_EXISTING
+        if _RECORDERS and (access & writes or disposition != win32con.OPEN_EXISTING):
+            _record(("win32file.CreateFile", os.path.abspath(str(name))))
+        return create(name, access, *rest)
+
+    def recording_secure(name, *rest):
+        if _RECORDERS:
+            _record(("win32security.SetNamedSecurityInfo", os.path.abspath(str(name))))
+        return secure(name, *rest)
+
+    monkeypatch.setattr(win32file, "CreateFile", recording_create)
+    monkeypatch.setattr(win32security, "SetNamedSecurityInfo", recording_secure)
 
 
 # =========================================================== the profile
@@ -168,11 +221,14 @@ class FakeTasks:
     def __init__(self):
         self.definitions: dict[str, tuple[str, str]] = {}
         self.calls: list = []
+        self.unreadable = False
 
     def name(self, home):
         return "\\self-learn\\host-" + hashlib.sha256(str(home).encode()).hexdigest()[:16]
 
     def definition(self, name):
+        if self.unreadable:
+            raise install_windows.InstallError(f"Task Scheduler did not answer about {name} (stand-in)")
         return self.definitions.get(name)
 
     def expected(self, name, command, home):
@@ -229,6 +285,10 @@ class Profile:
         self.tasks = FakeTasks()
         self.writes: list = []
         self.checkpoints: dict = {}
+        #: A registry key the run may write (the CI registry test's scratch
+        #: key); child processes are allowed only where a test says so.
+        self.registry_ok: str | None = None
+        self.processes_ok = False
 
     def checkpoint(self, where):
         action = self.checkpoints.get(where)
@@ -249,15 +309,28 @@ class Profile:
     def run(self, *argv, **changes):
         """The installer, with every write it makes recorded."""
         self.lines.clear()
+        ctx = self.ctx(**changes)
+        # Guard: never run against anything outside the scratch profile (a
+        # test that restored the real environment fails here, before the
+        # installer looks at anything).
+        for where in (ctx.claude_dir, ctx.state_dir, ctx.lock_path, ctx.ledger_home):
+            assert _inside(str(where), self.root), f"the context escapes the scratch profile: {where}"
         recorder: list = []
         _RECORDERS.append(recorder)
         try:
-            code = install_windows.execute(list(argv), self.ctx(**changes))
+            code = install_windows.execute(list(argv), ctx)
         finally:
             _RECORDERS.remove(recorder)
         self.writes.extend(recorder)
-        outside = [w for w in recorder if w[0] not in _REGISTRY_EVENTS and not _inside(w[1], self.root)]
+        outside = [w for w in recorder if w[0] not in (*_REGISTRY, "process") and not _inside(w[1], self.root)]
         assert not outside, f"writes outside the scratch profile: {outside}"
+        keys = [w for w in recorder if w[0] == "registry-key"]
+        values = [w for w in recorder if w[0] == "registry-value"]
+        allowed = self.registry_ok
+        stray = [w for w in keys if allowed is None or not (w[1] == allowed or w[1].startswith(allowed + "\\"))]
+        assert not stray and (allowed is not None or not values), f"registry writes outside the scratch key: {keys + values}"
+        processes = [w for w in recorder if w[0] == "process"]
+        assert self.processes_ok or not processes, f"processes started by the run: {processes}"
         return code
 
     @property
@@ -274,17 +347,14 @@ class Profile:
         return json.loads(self.manifest.read_text(encoding="utf-8"))
 
     def snapshot(self):
-        """Every entry under the root but the per-user lock's cache folder:
-        links with their stored target, folders, and files with their
-        bytes' digest."""
+        """Every entry under the root: links with their stored target,
+        folders, and files with their bytes' digest."""
         found = {}
 
         def walk(folder: Path):
             for entry in sorted(os.scandir(folder), key=lambda e: e.name):
                 path = Path(entry.path)
                 rel = path.relative_to(self.root).as_posix()
-                if rel == "cache":
-                    continue
                 if fsops.is_link(path):
                     found[rel] = ("link", links.read_target(path) if links.is_managed(path) else "?")
                 elif entry.is_dir(follow_symlinks=False):
@@ -395,7 +465,7 @@ def test_dry_run_prints_every_step_and_changes_nothing(profile):
     assert not profile.writes, profile.writes
     assert profile.runner.uv_calls == [], "a dry run runs no uv sync of any kind"
     assert profile.env.writes == [] and profile.tasks.calls == []
-    assert not (profile.root / "cache").exists(), "a dry run takes no lock"
+    assert not (profile.local / "self-learn").exists(), "a dry run takes no lock and makes no state folder"
     out = profile.out
     for line in ("[dry] sync", "[dry] link  ", f"skills{os.sep}self-learn", f"commands{os.sep}self-learn",
                  "add   SessionStart session-start", "add   PostToolUse read-observed",
@@ -426,11 +496,17 @@ def test_install_places_the_links_the_hooks_and_the_manifest(profile):
     assert install_windows._same_path(data["claude_dir"], profile.claude)
     assert data["user"] == profile.ctx().user
     ids = {e["id"] for e in data["entries"]}
-    assert {"uv:ui", "skill", "commands", "settings", "hook:session-start", "hook:read-observed"} <= ids
+    assert {"uv:ui", "skill", "commands", "settings"} <= ids
     assert all(e.get("status", "done") == "done" for e in data["entries"])
     settings = next(e for e in data["entries"] if e["id"] == "settings")
-    assert settings["baseline_absent"] and settings["backup"] is None
-    assert settings["sha256"] == hashlib.sha256(profile.settings.read_bytes()).hexdigest()
+    assert settings["baseline"] == {"absent": True} and settings["pending"] is None
+    assert settings["hooks"] == ["hook:session-start", "hook:read-observed"]
+    assert settings["written_sha256"] == hashlib.sha256(profile.settings.read_bytes()).hexdigest()
+    assert data["version"] == install_windows.MANIFEST_VERSION
+    # Positive control for the write audit on a real run: the settings
+    # write and the junctions are recorded (inside the profile).
+    assert any(w[0] == "os.rename" and _inside(w[1], profile.claude) for w in profile.writes), profile.writes
+    assert (profile.state / install_windows.LOCK_NAME).is_file()
     assert "--add-to-path" in profile.out and "SetEnvironmentVariable" not in profile.out
     assert profile.env.writes == [] and profile.tasks.calls == []
 
@@ -443,7 +519,7 @@ def test_a_second_install_changes_nothing(profile):
     assert profile.snapshot() == after_first
     # The UI sync runs again (as install.sh's does) with its write-ahead
     # record; nothing outside the installer's own state and lock is written.
-    own = (profile.state, profile.root / "cache")
+    own = (profile.state,)
     assert not [w for w in profile.writes if not any(_inside(w[1], top) for top in own)], profile.writes
     assert "ok    " in profile.out and "write " not in profile.out
 
@@ -500,8 +576,9 @@ def test_what_the_user_changed_survives_uninstall_and_is_reported(profile):
     assert after["hooks"]["Stop"][0]["hooks"][0]["command"] == "C:\\tools\\bye.exe"
     assert (commands / "mine.md").read_text(encoding="utf-8") == "my own command\n"
     assert not (profile.claude / "skills" / "self-learn").exists()
-    left = {e["id"] for e in profile.manifest_data()["entries"]}
-    assert "hook:read-observed" in left and "commands" in left and "skill" not in left
+    left = {e["id"]: e for e in profile.manifest_data()["entries"]}
+    assert left["settings"]["hooks"] == ["hook:read-observed"]
+    assert "commands" in left and "skill" not in left
 
 
 def test_entries_it_did_not_make_are_reported_and_never_replaced(profile):
@@ -562,7 +639,8 @@ def test_a_failed_check_is_one_line_and_changes_nothing(profile, broken):
     elif broken == "uv":
         changes.update(uv=None, uv_problem="uv not found (no uv.exe on PATH)")
     elif broken == "uv-override":
-        changes.update(uv=None, uv_problem="UV=uv is not an absolute path to uv.exe; unset it or fix it")
+        found, why = install_windows.find_uv(env={"UV": "uv.exe", "PATH": ""}, checkout=profile.plugin)
+        changes.update(uv=found, uv_problem=why)
     elif broken == "git":
         changes.update(git=None, git_problem="Git for Windows not found (no git.exe on PATH)")
     elif broken == "git-not-windows":
@@ -587,12 +665,13 @@ def test_a_failed_check_is_one_line_and_changes_nothing(profile, broken):
         shutil.rmtree(profile.plugin / "commands")
         (profile.plugin / "commands").write_text("not a folder\n", encoding="utf-8")
     elif broken == "volume":
-        changes["check_volume"] = lambda path: f"{path}: junction requires a local NTFS volume"
+        changes["check_volume"] = lambda path: (f"{path}: junction requires a local NTFS volume"
+                                                if install_windows._same_path(path, profile.plugin) else None)
     before = profile.snapshot()
     code = profile.run(*argv, **changes)
     assert code == install_windows.EXIT_REFUSED
     problems = [line for line in profile.lines if line.startswith("self-learn-install: ")]
-    assert any(CHECKS[broken] in line for line in problems[:-1]), profile.lines
+    assert len(problems) == 2 and CHECKS[broken] in problems[0], profile.lines  # one line, then the verdict
     assert problems[-1].endswith("nothing was changed"), profile.lines
     assert profile.snapshot() == before and not profile.writes
     assert profile.runner.syncs == [] and profile.tasks.calls == []
@@ -731,10 +810,34 @@ def _forge(p: Profile, mutate):
 
 
 VICTIM_BACKUP = "settings.json.self-learn-bak.1"
+
+
+def _without_baseline(data):
+    """A record that names hooks but no state before them (and no baseline
+    backup left to give it away): wrong in that one way only."""
+    data["entries"] = [e for e in data["entries"] if e.get("role") != "baseline"]
+    next(e for e in data["entries"] if e["id"] == "settings").update(baseline=None, written_sha256=None)
+
+
 FORGERIES = {
     "other-checkout": lambda d, p: d.update(checkout=str(p.root / "another checkout")),
     "other-user": lambda d, p: d.update(user="S-1-5-21-0-0-0-9999"),
-    "newer-version": lambda d, p: d.update(version=2),
+    "newer-version": lambda d, p: d.update(version=install_windows.MANIFEST_VERSION + 1),
+    "older-version": lambda d, p: d.update(version=1),
+    "baseline-backup-elsewhere": lambda d, p: next(e for e in d["entries"] if e.get("role") == "baseline").update(
+        path=str(p.root / Path(next(e for e in d["entries"] if e.get("role") == "baseline")["path"]).name)),
+    "baseline-digest-mismatch": lambda d, p: next(e for e in d["entries"] if e["id"] == "settings")["baseline"].update(
+        sha256="0" * 64),
+    "attempt-without-its-backup": lambda d, p: next(e for e in d["entries"] if e["id"] == "settings").update(
+        hooks=["hook:read-observed"],
+        pending={"before_sha256": "a" * 64, "backup": None, "sha256": "b" * 64, "adds": ["hook:session-start"]}),
+    "hooks-without-baseline": lambda d, p: _without_baseline(d),
+    "path-written-is-not-before-plus-folder": lambda d, p: d["entries"].append(
+        {"id": "path", "kind": "user-env", "status": "done", "folder": str(p.scripts), "before": "C:\\A",
+         "before_kind": install_windows.REG_SZ, "written": "C:\\B", "written_kind": install_windows.REG_SZ}),
+    "path-type-without-value": lambda d, p: d["entries"].append(
+        {"id": "path", "kind": "user-env", "status": "done", "folder": str(p.scripts), "before": None,
+         "before_kind": install_windows.REG_SZ, "written": str(p.scripts), "written_kind": install_windows.REG_SZ}),
     "unknown-entry": lambda d, p: d["entries"].append({"id": "extra", "kind": "file"}),
     "junction-elsewhere": lambda d, p: next(e for e in d["entries"] if e["id"] == "skill").update(
         path=str(p.root / "victim")),
@@ -747,21 +850,28 @@ FORGERIES = {
 }
 
 
-@pytest.mark.parametrize("forgery", list(FORGERIES) + ["corrupt"])
+@pytest.mark.parametrize("forgery", list(FORGERIES) + ["corrupt", "truncated"])
 def test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes(profile, forgery):
+    profile.write_settings({"model": "opus"})  # so the settings record has a baseline backup
+    profile.env = FakeEnv("C:\\B", install_windows.REG_SZ)  # what a bad PATH record could delete
     assert profile.run() == 0
     (profile.root / "victim").mkdir()
     (profile.root / "victim.txt").write_text("keep me\n", encoding="utf-8")
     (profile.root / VICTIM_BACKUP).write_text("keep me\n", encoding="utf-8")
     if forgery == "corrupt":
         profile.manifest.write_bytes(b"{not json")
+    elif forgery == "truncated":
+        raw = profile.manifest.read_bytes()
+        profile.manifest.write_bytes(raw[: len(raw) // 2])
     else:
         _forge(profile, lambda d: FORGERIES[forgery](d, profile))
     before = profile.snapshot()
     for argv in (["--uninstall"], ["--repair"], []):
         assert profile.run(*argv) == install_windows.EXIT_REFUSED, (argv, profile.out)
         assert "nothing was changed" in profile.out
+        assert "To recover by hand:" in profile.out and str(profile.manifest) in profile.out
         assert profile.snapshot() == before, argv
+    assert profile.env.writes == []
     assert (profile.root / "victim.txt").read_text(encoding="utf-8") == "keep me\n"
     assert (profile.root / VICTIM_BACKUP).read_text(encoding="utf-8") == "keep me\n"
 
@@ -787,14 +897,19 @@ def test_a_changed_claude_folder_is_refused(profile, monkeypatch):
     assert profile.snapshot() == before
 
 
-def test_a_redirected_parent_is_never_written_through(profile, tmp_path):
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_redirected_parent_is_never_written_through(profile, tmp_path, dangling):
     elsewhere = tmp_path / "elsewhere skills"
     elsewhere.mkdir()
     profile.claude.mkdir()
     links.create(profile.claude / "skills", elsewhere, directory=True)
+    if dangling:
+        elsewhere.rmdir()
     assert profile.run() == install_windows.EXIT_LEFT, profile.out
     assert "is a link; a junction is never made through a redirected folder" in profile.out
-    assert list(elsewhere.iterdir()) == []
+    assert dangling or list(elsewhere.iterdir()) == []
+    skills = f"folder:{install_windows._canon(profile.claude / 'skills')}"
+    assert skills not in {e["id"] for e in profile.manifest_data()["entries"]}
 
 
 def test_a_staging_entry_an_interrupted_run_left_is_cleaned(profile):
@@ -906,12 +1021,22 @@ def test_program_lookup_is_path_only_outside_the_checkout_and_the_current_folder
     (here / "uv.exe").write_bytes(b"")
     to_here = profile.root / "to-here"
     links.create(to_here, here, directory=True)
+    shims = profile.root / "shims"
+    shims.mkdir()
+    for shim in ("uv.cmd", "uv.bat", "uv.ps1", "uv"):
+        (shims / shim).write_bytes(b"")
     monkeypatch.chdir(here)
-    path = os.pathsep.join([str(inside), str(here), str(to_here), "relative", str(good)])
+    path = os.pathsep.join([str(inside), str(here), str(to_here), "relative", str(shims), str(good)])
     assert install_windows.path_program("uv", env={"PATH": path}, checkout=profile.plugin) == str(good / "uv.exe")
+    (good / "other.exe").write_bytes(b"")
+    disguised = profile.root / "disguised"
+    disguised.mkdir()
+    os.symlink(good / "other.exe", disguised / "uv.exe")
     for override, why in ((str(inside / "uv.exe"), "inside the checkout"), ("uv.exe", "not an absolute path"),
                           (str(good / "uvx.exe"), "not an absolute path to uv.exe"),
-                          (str(profile.root / "gone" / "uv.exe"), "does not exist")):
+                          (str(profile.root / "gone" / "uv.exe"), "does not exist"),
+                          (str(here / "uv.exe"), "in the current folder"),
+                          (str(disguised / "uv.exe"), "does not lead to a regular uv.exe")):
         found, problem = install_windows.find_uv(env={"UV": override, "PATH": path}, checkout=profile.plugin)
         assert found is None and why in problem, (override, problem)
     assert install_windows.find_uv(env={"UV": str(good / "uv.exe")}, checkout=profile.plugin) == (str(good / "uv.exe"), None)
@@ -1035,19 +1160,6 @@ def test_the_extension_point_is_a_list_of_steps():
     assert all(isinstance(step, install_windows.Step) for step in install_windows.STEPS)
 
 
-def test_task_actions_are_read_from_the_scheduler_xml():
-    xml = ('<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" '
-           'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions Context="Author">'
-           '<Exec><Command>C:\\v\\self-learn-supervise.exe</Command><Arguments>--name a -- b</Arguments>'
-           '</Exec></Actions></Task>')
-    assert install_windows.task_action(xml) == ("C:\\v\\self-learn-supervise.exe", "--name a -- b")
-    data = b"\xff\xfe" + xml.encode("utf-16-le")
-    assert install_windows.task_action(install_windows._decode_task_xml(data)) == (
-        "C:\\v\\self-learn-supervise.exe", "--name a -- b")
-    two = xml.replace("</Exec>", "</Exec><Exec><Command>x</Command></Exec>")
-    assert install_windows.task_action(two) is None
-
-
 # ======================================================= Linux only
 
 
@@ -1068,7 +1180,6 @@ def test_linux_entry_point_refuses_with_one_line_and_changes_nothing(tmp_path):
     assert list(root.iterdir()) == []
 
 
-@linux
 def test_no_bash_helper_shares_the_entry_point_name():
     import tomllib
 
@@ -1163,15 +1274,25 @@ def test_windows_observer_programs_exit_zero_when_the_cli_refuses_or_is_missing(
     scripts = Path(sysconfig.get_path("scripts"))
     program = scripts / "self-learn-hook.exe"
     base = {k: v for k, v in os.environ.items() if k.upper() not in ("PATH",)}
-    base.update(SELF_LEARN_HOME=str(tmp_path / "h"), XDG_CACHE_HOME=str(tmp_path / "c"))
+    home = tmp_path / "user"
+    for name, value in (("SELF_LEARN_HOME", tmp_path / "h"), ("XDG_CACHE_HOME", tmp_path / "c"),
+                        ("USERPROFILE", home), ("HOME", home), ("APPDATA", home / "AppData" / "Roaming"),
+                        ("LOCALAPPDATA", home / "AppData" / "Local"), ("CLAUDE_CONFIG_DIR", home / ".claude"),
+                        ("SELF_LEARN_CLAUDE_DIR", home / ".claude"), ("TEMP", tmp_path / "t"), ("TMP", tmp_path / "t")):
+        Path(value).mkdir(parents=True, exist_ok=True)
+        base[name] = str(value)  # hermetic even under --noconftest
     read = json.dumps({"session_id": "s", "tool_input": {"file_path": "C:\\x\\references\\a.md"}}).encode()
     system = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")
-    for path, expect in ((f"{scripts};{system}", b""), (system, b"self-learn is not on PATH")):
+    for path, expect in ((f"{scripts};{system}", None), (system, b"self-learn is not on PATH")):
         env = {**base, "PATH": path}
         start = subprocess.run([str(program), "session-start"], env=env, capture_output=True, timeout=60,
                                cwd=tmp_path)
         assert start.returncode == 0, start
-        assert (expect in start.stdout) if expect else start.stdout == b"", start.stdout
+        assert b"Traceback" not in start.stderr, start.stderr
+        # With the ledger switch on, status answers (pending lines or
+        # nothing); a missing CLI is said once, never an error.
+        if expect is not None:
+            assert expect in start.stdout, start.stdout
         observed = subprocess.run([str(program), "read-observed"], env=env, input=read, capture_output=True,
                                   timeout=60, cwd=tmp_path)
         assert observed.returncode == 0 and observed.stdout == b"", observed
@@ -1188,15 +1309,16 @@ def test_windows_add_to_path_writes_the_registry_and_uninstall_restores_it(profi
             winreg.SetValueEx(handle, "Path", 0, winreg.REG_EXPAND_SZ, "C:\\Tools;%SystemRoot%")
         registry = install_windows.RegistryEnvironment(key=key)
         assert registry.machine_length() > 0
+        profile.registry_ok = key
         assert profile.run("--add-to-path", user_env=registry) == 0, profile.out
         assert registry.read() == (f"C:\\Tools;%SystemRoot%;{profile.scripts}", winreg.REG_EXPAND_SZ)
         assert profile.run("--uninstall", user_env=registry) == 0, profile.out
         assert registry.read() == ("C:\\Tools;%SystemRoot%", winreg.REG_EXPAND_SZ)
-        events = [w for w in profile.writes if w[0] in _REGISTRY_EVENTS]
-        leaf = key.split("\\")[-1]
-        opened = [w for w in events if w[0] == "winreg.CreateKey"]
-        assert opened and all(leaf in w[1] for w in opened), events
-        assert not any("Environment" in w[1] for w in events), events
+        # Positive control: the writes were seen, and every key opened for
+        # writing was the scratch one (Profile.run refuses any other).
+        keys = [w for w in profile.writes if w[0] == "registry-key"]
+        assert keys and all(w[1] == key for w in keys), keys
+        assert any(w[0] == "registry-value" and w[1] == "Path" for w in profile.writes), profile.writes
     finally:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
 
@@ -1213,6 +1335,7 @@ def test_windows_register_host_creates_the_task_and_uninstall_removes_only_its_o
                         lambda ctx: [str(real_cli / "self-learn.exe"), "serve"])
     real = install_windows.SupervisorTasks()
     name = supervisor.host_name(profile.ledger)
+    profile.processes_ok = True  # supervisor.register runs the system's schtasks
     assert tasks.query(name) is None, f"{name} exists before the test; refusing to touch it"
     created = False
     try:
@@ -1230,3 +1353,544 @@ def test_windows_register_host_creates_the_task_and_uninstall_removes_only_its_o
         if created and isinstance(tasks.query(name), tuple):
             tasks._schtasks("/Delete", name, ["/TN", name, "/F"], 30)
             assert tasks.query(name) is None, f"cleanup: {name} is still registered"
+
+
+# ============================================== fix round 2 (second review)
+
+
+SETTINGS_STATES = ["symlink", "claude-folder-link", "directory", "read-only", "empty", "not-json"]
+
+
+@pytest.mark.parametrize("state", SETTINGS_STATES)
+def test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries(profile, state):
+    """BLOCKER-1: a link (at settings.json or the Claude folder), a folder,
+    a read-only file, an empty or unparseable file are refused before
+    anything is written, with the two entries printed for adding by hand;
+    a link is never replaced by a regular file."""
+    dotfiles = profile.root / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "settings.json").write_text('{"model": "opus"}\n', encoding="utf-8")
+    profile.claude.mkdir()
+    if state == "symlink":
+        os.symlink(dotfiles / "settings.json", profile.settings)
+    elif state == "claude-folder-link":
+        profile.claude.rmdir()
+        os.symlink(dotfiles, profile.claude, target_is_directory=True)
+    elif state == "directory":
+        profile.settings.mkdir()
+    elif state == "read-only":
+        profile.settings.write_text('{"model": "opus"}\n', encoding="utf-8")
+        os.chmod(profile.settings, stat.S_IREAD)
+    elif state == "empty":
+        profile.settings.write_bytes(b"")
+    else:
+        profile.settings.write_bytes(b"{nope")
+    before = profile.snapshot()
+    try:
+        assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+        assert profile.snapshot() == before
+        assert "nothing was changed" in profile.out
+        if state == "claude-folder-link":
+            assert "is a link, which self-learn's own writers refuse" in profile.out
+        else:
+            assert '"session-start"' in profile.out and '"read-observed"' in profile.out, profile.out
+        if state == "symlink":
+            assert profile.settings.is_symlink()
+            assert "never replaces it with a file" in profile.out
+        assert (dotfiles / "settings.json").read_text(encoding="utf-8") == '{"model": "opus"}\n'
+        assert profile.runner.syncs == []
+    finally:
+        if state == "read-only":
+            os.chmod(profile.settings, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_a_settings_file_another_program_holds_is_left_unchanged_and_the_next_run_finishes(profile, monkeypatch):
+    """BLOCKER-1 (locked) and BLOCKER-2: a replace that fails leaves the file
+    and the profile as they were and a manifest the next run accepts."""
+    profile.write_settings({"model": "opus"})
+    original = profile.settings.read_bytes()
+    real = fsops.replace_staged
+
+    def held(src, dst, **kw):
+        if install_windows._same_path(dst, profile.settings):
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(fsops, "replace_staged", held)
+    assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    assert "could not be written" in profile.out and "nothing was changed in it" in profile.out
+    assert profile.settings.read_bytes() == original
+    assert not list(profile.claude.glob("settings.json.self-learn-bak.*"))
+    settings = next((e for e in profile.manifest_data()["entries"] if e["id"] == "settings"), None)
+    assert settings is None or settings["pending"] is None
+    monkeypatch.setattr(fsops, "replace_staged", real)
+    assert profile.run() == 0, profile.out
+    assert len(_observers(profile.settings_data())) == 2
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.read_bytes() == original
+
+
+def test_retries_exhausted_leave_a_manifest_the_next_install_and_uninstall_accept(profile):
+    """BLOCKER-2: three edits in a row exhaust the retries; the next install
+    succeeds and uninstall puts back what the person had."""
+    profile.write_settings({"model": "a"})
+    profile.checkpoints["settings-before-compare"] = lambda: profile.write_settings({"model": str(uuid4())})
+    assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    assert "kept changing" in profile.out
+    profile.checkpoints.clear()
+    theirs = profile.settings.read_bytes()
+    assert profile.run() == 0, profile.out
+    assert len(_observers(profile.settings_data())) == 2
+    assert profile.run("--repair") == 0, profile.out
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.read_bytes() == theirs
+    assert not list(profile.claude.glob("settings.json.self-learn-bak.*"))
+    assert not profile.manifest.exists()
+
+
+@pytest.mark.parametrize("where", ["settings-before-compare", "settings-after-replace"])
+@pytest.mark.parametrize("then", ["install", "repair", "uninstall"])
+def test_an_interrupted_settings_write_is_settled_by_the_next_run(profile, where, then):
+    """MAJOR-1/BLOCKER-2: a run stopped after recording its attempt (before
+    or after the replace) leaves it pending; the next install, repair or
+    uninstall settles it by comparing the file with what would have been
+    written, and uninstall then restores the original bytes."""
+    profile.write_settings({"model": "opus"})
+    original = profile.settings.read_bytes()
+
+    def killed():
+        raise RuntimeError("the run was stopped here")
+
+    profile.checkpoints[where] = killed
+    assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    settings = next(e for e in profile.manifest_data()["entries"] if e["id"] == "settings")
+    assert settings["pending"] is not None
+    profile.checkpoints.clear()
+    argv = {"install": [], "repair": ["--repair"], "uninstall": ["--uninstall"]}[then]
+    assert profile.run(*argv) == 0, profile.out
+    assert ("had landed" if where == "settings-after-replace" else "had not landed") in profile.out
+    if then != "uninstall":
+        assert len(_observers(profile.settings_data())) == 2
+        assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.read_bytes() == original
+    assert not list(profile.claude.glob("settings.json.self-learn-bak.*"))
+
+
+def test_a_settings_file_created_during_the_first_attempt_becomes_the_baseline(profile):
+    """MAJOR-1: Claude Code creates settings.json while the first attempt
+    runs; the retry records that file as the baseline, so uninstall never
+    deletes it, even when only the installer's entries remain."""
+    done = []
+
+    def claude_starts():
+        if not done:
+            profile.write_settings({"model": "sonnet"})
+            done.append(1)
+
+    profile.checkpoints["settings-before-compare"] = claude_starts
+    assert profile.run() == 0, profile.out
+    settings = next(e for e in profile.manifest_data()["entries"] if e["id"] == "settings")
+    assert settings["baseline"]["absent"] is False
+    data = profile.settings_data()
+    del data["model"]
+    profile.write_settings(data)
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.exists() and profile.settings_data() == {}
+
+
+def test_the_baseline_backup_survives_a_retried_first_write_and_repairs(profile):
+    """MAJOR-1: a retry of the first write keeps the pre-install backup as
+    the baseline (the bytes actually replaced); repairs never prune it."""
+    profile.write_settings({"model": "opus"})
+    done = []
+
+    def edit_once():
+        if not done:
+            profile.write_settings({"model": "sonnet"})
+            done.append(1)
+
+    profile.checkpoints["settings-before-compare"] = edit_once
+    assert profile.run() == 0, profile.out
+    profile.checkpoints.clear()
+    replaced = (json.dumps({"model": "sonnet"}, indent=2) + "\n").encode()
+    for _ in range(3):
+        _drop_session_start(profile)
+        assert profile.run("--repair") == 0, profile.out
+    entries = profile.manifest_data()["entries"]
+    baseline = [e for e in entries if e.get("role") == "baseline"]
+    assert len(baseline) == 1 and Path(baseline[0]["path"]).read_bytes() == replaced
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.read_bytes() == replaced
+
+
+def test_uninstall_restores_bytes_only_when_they_lose_nothing(profile):
+    """BLOCKER-3: the pre-install bytes go back only when they equal what
+    removing this installer's entries leaves; a later edit is kept, and a
+    file the installer created is removed only when it holds nothing else."""
+    profile.write_settings({"model": "opus"})
+    assert profile.run() == 0
+    data = profile.settings_data()
+    data["permissions"] = {"allow": ["Bash(ls)"]}
+    profile.write_settings(data)
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings_data() == {"model": "opus", "permissions": {"allow": ["Bash(ls)"]}}
+    profile.settings.unlink()
+    assert profile.run() == 0
+    data = profile.settings_data()
+    data["model"] = "haiku"
+    profile.write_settings(data)
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings_data() == {"model": "haiku"}
+
+
+def test_an_unreadable_task_never_wedges_uninstall(profile, monkeypatch):
+    """MAJOR-2: when Task Scheduler cannot be read, uninstall still undoes
+    every other step, keeps the task on record, and finishes on a later run."""
+    _open_host_gate(monkeypatch)
+    fresh = profile.snapshot()
+    assert profile.run("--register-host") == 0, profile.out
+    profile.tasks.unreadable = True
+    assert profile.run("--uninstall") == install_windows.EXIT_REFUSED, profile.out
+    assert "left  that step failed" in profile.out
+    assert not os.path.lexists(profile.claude / "skills" / "self-learn")
+    assert not profile.settings.exists()
+    assert [e["id"] for e in profile.manifest_data()["entries"]] == ["host"]
+    profile.tasks.unreadable = False
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.tasks.definitions == {}
+    assert profile.snapshot() == fresh
+
+
+@pytest.mark.parametrize("which", ["self-learn", "install"])
+def test_a_redirected_state_folder_is_refused_and_never_removed(profile, which):
+    """MAJOR-4: a state folder that is a link is refused at the start with
+    nothing changed (install, repair, uninstall), so it is never traversed
+    or removed."""
+    elsewhere = profile.root / "elsewhere state"
+    elsewhere.mkdir()
+    (elsewhere / "theirs.txt").write_text("keep\n", encoding="utf-8")
+    folder = profile.local / "self-learn"
+    if which == "install":
+        folder.mkdir()
+        folder = folder / "install"
+    os.symlink(elsewhere, folder, target_is_directory=True)
+    before = profile.snapshot()
+    for argv in ([], ["--repair"], ["--uninstall"], ["--dry-run"]):
+        assert profile.run(*argv) == install_windows.EXIT_REFUSED, (argv, profile.out)
+        assert "state folder" in profile.out and "is a link" in profile.out
+        assert profile.snapshot() == before
+    assert (elsewhere / "theirs.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_uninstall_never_removes_through_a_redirected_parent(profile):
+    """MAJOR-4: after the install the person points skills at a shared
+    folder holding its own self-learn link; uninstall leaves it."""
+    assert profile.run() == 0
+    shared = profile.root / "shared skills"
+    shared.mkdir()
+    links.create(shared / "self-learn", profile.plugin / "skills" / "self-learn", directory=True)
+    links.remove(profile.claude / "skills" / "self-learn")
+    (profile.claude / "skills").rmdir()
+    os.symlink(shared, profile.claude / "skills", target_is_directory=True)
+    assert profile.run("--uninstall") == install_windows.EXIT_LEFT, profile.out
+    assert "is now a link; nothing is removed through it" in profile.out
+    assert links.is_managed(shared / "self-learn")
+
+
+def test_a_lost_creation_race_drops_the_ownership_record(profile, monkeypatch):
+    """MAJOR-5: someone makes the link at the name first; the installer's
+    pending record goes, so uninstall never removes their link."""
+    def raced(link, target, staging):
+        links.create(link, target, directory=True)  # someone else's, first
+        raise FileExistsError(17, "File exists", str(link))
+
+    original = install_windows._place_link
+    monkeypatch.setattr(install_windows, "_place_link", raced)
+    assert profile.run() == install_windows.EXIT_LEFT, profile.out
+    assert "appeared while the installer ran" in profile.out
+    ids = {e["id"] for e in profile.manifest_data()["entries"]}
+    assert "skill" not in ids and "commands" not in ids
+    # Only the patch goes back, never the scratch environment.
+    monkeypatch.setattr(install_windows, "_place_link", original)
+    profile.run("--uninstall")
+    assert links.is_managed(profile.claude / "skills" / "self-learn")
+    assert links.is_managed(profile.claude / "commands" / "self-learn")
+
+
+def test_link_removal_is_checked_on_the_entry_it_deletes(profile, monkeypatch):
+    """MAJOR-5: the removal itself refuses an entry that is not a junction
+    (POSIX: a link) to the expected target, even when an earlier check said
+    it was; only the entry goes, never what it points to."""
+    a, b = profile.root / "target a", profile.root / "target b"
+    for t in (a, b):
+        t.mkdir()
+        (t / "f.txt").write_text("x\n", encoding="utf-8")
+    link = profile.root / "the link"
+    links.create(link, a, directory=True)
+    with pytest.raises(links.UnmanagedLinkError):
+        links.remove_junction_to(link, b)
+    assert links.is_managed(link)
+    plain = profile.root / "plain folder"
+    plain.mkdir()
+    with pytest.raises(links.UnmanagedLinkError):
+        links.remove_junction_to(plain, a)
+    assert plain.is_dir()
+    with pytest.raises(FileNotFoundError):
+        links.remove_junction_to(profile.root / "gone", a)
+    if WINDOWS:  # a directory symbolic link is not a junction, whatever its target
+        sym = profile.root / "a symlink"
+        os.symlink(a, sym, target_is_directory=True)
+        with pytest.raises(links.UnmanagedLinkError):
+            links.remove_junction_to(sym, a)
+        assert os.path.lexists(sym)
+    links.remove_junction_to(link, a)
+    assert not os.path.lexists(link) and (a / "f.txt").is_file()
+    # In the installer: a link swapped after its check is left, not removed.
+    assert profile.run() == 0
+    skill = profile.claude / "skills" / "self-learn"
+    links.remove(skill)
+    links.create(skill, b, directory=True)
+    monkeypatch.setattr(install_windows, "_link_state", lambda link, target: "ours")
+    assert profile.run("--uninstall") == install_windows.EXIT_LEFT, profile.out
+    assert "changed while the installer worked" in profile.out
+    assert links.is_managed(skill) and (b / "f.txt").is_file()
+
+
+def test_uninstall_finds_its_path_segment_however_it_was_respelt(profile):
+    """MAJOR-6: the folder is found with the same normalisation as the
+    install's check (quotes, surrounding spaces, a trailing separator, and
+    on Windows the case), and "gone" is said only on a value read again."""
+    spellings = [f'"{profile.scripts}"', f"  {profile.scripts}  ", f"{profile.scripts}{os.sep}"]
+    if WINDOWS:
+        spellings.append(str(profile.scripts).upper())
+    for spelling in spellings:
+        profile.env = FakeEnv("C:\\Tools", install_windows.REG_SZ)
+        assert profile.run("--add-to-path") == 0
+        profile.env.value = f"C:\\Tools;{spelling}"
+        assert profile.run("--uninstall") == 0, (spelling, profile.out)
+        assert profile.env.value == "C:\\Tools", spelling
+    profile.env = FakeEnv("C:\\Tools", install_windows.REG_SZ)
+    assert profile.run("--add-to-path") == 0
+    profile.env.value = "C:\\Tools;C:\\Other"
+    count = {"n": 0}
+
+    def put_back():
+        if count["n"] == 0:
+            profile.env.value = f"C:\\Tools;C:\\Other;{profile.scripts}"
+        count["n"] += 1
+
+    profile.checkpoints["path-before-compare"] = put_back
+    assert profile.run("--uninstall") == 0, profile.out
+    assert "is no longer on the user PATH" not in profile.out
+    assert profile.env.value == "C:\\Tools;C:\\Other"
+
+
+def test_a_plain_install_does_not_reapply_options_the_person_undid(profile, monkeypatch):
+    """MINOR-1: only --repair uses what was installed."""
+    _open_host_gate(monkeypatch)
+    profile.env = FakeEnv("C:\\Tools", install_windows.REG_SZ)
+    assert profile.run("--add-to-path", "--register-host") == 0
+    name = profile.tasks.name(profile.ledger)
+    profile.env.value = "C:\\Tools"  # taken off PATH by hand
+    del profile.tasks.definitions[name]  # task removed by hand
+    writes, calls = len(profile.env.writes), len(profile.tasks.calls)
+    assert profile.run() == 0, profile.out
+    assert len(profile.env.writes) == writes and len(profile.tasks.calls) == calls
+    assert "--add-to-path" in profile.out and "--register-host registers it again" in profile.out
+    assert profile.run("--repair") == 0, profile.out
+    assert profile.env.value == f"C:\\Tools;{profile.scripts}"
+    assert name in profile.tasks.definitions
+
+
+def test_a_conflicting_hook_added_during_the_sync_is_reported(profile):
+    """MINOR-2: the apply's own fresh plan is what gets counted and said."""
+    foreign = {"type": "command", "command": "C:\\x\\self-learn-hook.exe", "args": ["session-start"]}
+    profile.runner.on_sync = lambda: profile.write_settings(
+        {"hooks": {"SessionStart": [{"matcher": "", "hooks": [foreign]}]}})
+    assert profile.run() == install_windows.EXIT_LEFT, profile.out
+    assert "left  a session-start hook this installer did not write" in profile.out
+    assert "1 entry(ies) added" in profile.out
+    assert [o[2]["args"][0] for o in _observers(profile.settings_data())] == ["session-start", "read-observed"]
+
+
+def test_the_lock_lives_beside_the_manifests(profile, monkeypatch):
+    """MINOR-4: no environment variable but the state folder's moves it."""
+    first = profile.ctx().lock_path
+    monkeypatch.setenv("XDG_CACHE_HOME", str(profile.root / "another cache"))
+    assert profile.ctx().lock_path == first == profile.state / install_windows.LOCK_NAME
+
+
+def test_a_failed_first_manifest_write_leaves_no_state_folder(profile, monkeypatch):
+    """MINOR-5: the state folders this run created go again when no manifest
+    could be written."""
+    def fails(path, data):
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr(install_windows, "_write_manifest", fails)
+    before = profile.snapshot()
+    assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    assert not (profile.local / "self-learn").exists()
+    assert profile.snapshot() == before
+
+
+def test_the_write_audit_catches_each_kind_of_write(profile, tmp_path):
+    """MAJOR-7: a positive control for each kind of write the audit claims
+    to catch: made from inside a run, each must fail the run's checks."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a").write_text("x", encoding="utf-8")
+    (outside / "b").write_text("x", encoding="utf-8")
+    (outside / "c").write_text("x", encoding="utf-8")
+    kinds = {
+        "open": lambda: (outside / "new").write_text("x", encoding="utf-8"),
+        "mkdir": lambda: (outside / "folder").mkdir(),
+        "rename": lambda: os.replace(outside / "a", outside / "a2"),
+        "remove": lambda: os.remove(outside / "b"),
+        "chmod": lambda: os.chmod(outside / "c", 0o600),
+        "process": lambda: subprocess.run([sys.executable, "-c", "pass"], check=True, timeout=60),
+    }
+    for kind, write in kinds.items():
+        profile.checkpoints["settings-before-compare"] = write
+        with pytest.raises(AssertionError, match="outside the scratch profile|processes started"):
+            profile.run()
+        profile.checkpoints.clear()
+        profile.run("--uninstall")
+
+
+@windows
+def test_windows_the_write_audit_catches_pywin32_writes(profile, tmp_path):
+    """MAJOR-7 on Windows: the pywin32 calls that name a path."""
+    import win32con
+    import win32file
+    import win32security
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "d").write_text("x", encoding="utf-8")
+
+    def create():
+        win32file.CreateFile(str(outside / "w"), win32con.GENERIC_WRITE, 0, None, win32con.CREATE_NEW, 0, None).Close()
+
+    def dacl():
+        sd = win32security.GetFileSecurity(str(outside / "d"), win32security.DACL_SECURITY_INFORMATION)
+        win32security.SetNamedSecurityInfo(str(outside / "d"), win32security.SE_FILE_OBJECT,
+                                           win32security.DACL_SECURITY_INFORMATION, None, None,
+                                           sd.GetSecurityDescriptorDacl(), None)
+
+    for write in (create, dacl):
+        profile.checkpoints["settings-before-compare"] = write
+        with pytest.raises(AssertionError, match="outside the scratch profile"):
+            profile.run()
+        profile.checkpoints.clear()
+        profile.run("--uninstall")
+
+
+@windows
+@ci_only
+def test_windows_the_write_audit_catches_a_registry_write_outside_the_scratch_key(profile):
+    """MAJOR-7: a key opened for writing that is not the scratch key fails
+    the run (the CI runner only: it writes a throwaway key)."""
+    import winreg
+
+    key = f"Software\\self-learn-test-{uuid4().hex[:12]}"
+
+    def write():
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as handle:
+            winreg.SetValueEx(handle, "x", 0, winreg.REG_SZ, "y")
+
+    try:
+        profile.checkpoints["settings-before-compare"] = write
+        with pytest.raises(AssertionError, match="registry writes outside the scratch key"):
+            profile.run()
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+
+
+@windows
+def test_windows_the_environment_change_is_broadcast(monkeypatch):
+    """MAJOR-8: WM_SETTINGCHANGE "Environment" to every window, bounded;
+    a failure is a note, never fatal."""
+    import win32con
+    import win32gui
+
+    calls = []
+    monkeypatch.setattr(win32gui, "SendMessageTimeout", lambda *args: calls.append(args) or (1, 0))
+    assert install_windows.RegistryEnvironment().announce() is None
+    assert calls == [(win32con.HWND_BROADCAST, win32con.WM_SETTINGCHANGE, 0, "Environment",
+                      win32con.SMTO_ABORTIFHUNG, 5000)]
+
+    def fails(*args):
+        raise OSError("no desktop")
+
+    monkeypatch.setattr(win32gui, "SendMessageTimeout", fails)
+    note = install_windows.RegistryEnvironment().announce()
+    assert note is not None and "sign out and in" in note
+
+
+@windows
+def test_windows_a_protected_dacl_is_set_when_the_temporary_is_created(profile, monkeypatch):
+    """MINOR-3: with the later copy of the access switched off, the backup
+    and the rewrite still have the protected DACL: the create set it."""
+    import win32api
+    import win32security
+
+    profile.write_settings({"model": "opus"})
+    me = win32security.GetTokenInformation(
+        win32security.OpenProcessToken(win32api.GetCurrentProcess(), 0x0008), win32security.TokenUser)[0]
+    sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"D:P(A;;FA;;;{win32security.ConvertSidToStringSid(me)})", win32security.SDDL_REVISION_1)
+    win32security.SetNamedSecurityInfo(str(profile.settings), win32security.SE_FILE_OBJECT,
+                                       win32security.DACL_SECURITY_INFORMATION
+                                       | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+                                       None, None, sd.GetSecurityDescriptorDacl(), None)
+
+    def dacl(path):
+        found = win32security.GetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION)
+        return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+            found, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION)
+
+    want = dacl(profile.settings)
+    monkeypatch.setattr(install_windows, "_copy_access", lambda like, path: None)
+    assert profile.run() == 0, profile.out
+    backup = sorted(profile.claude.glob("settings.json.self-learn-bak.*"))[0]
+    assert dacl(backup) == want and dacl(profile.settings) == want
+
+
+@windows
+def test_windows_a_settings_file_open_without_sharing_is_left_unchanged(profile):
+    """BLOCKER-1 (locked, the real thing): another program holds the file
+    with no sharing; nothing changes, and the next run finishes."""
+    import win32con
+    import win32file
+
+    profile.write_settings({"model": "opus"})
+    original = profile.settings.read_bytes()
+    handle = win32file.CreateFile(str(profile.settings), win32con.GENERIC_READ, 0, None,
+                                  win32con.OPEN_EXISTING, 0, None)
+    try:
+        assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    finally:
+        handle.Close()
+    assert profile.settings.read_bytes() == original
+    assert not (profile.local / "self-learn").exists(), "a refused run leaves no state behind"
+    assert profile.run() == 0, profile.out
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.read_bytes() == original
+
+
+def test_an_interrupted_write_the_person_partly_undid_is_still_undone(profile):
+    """MAJOR-1: an earlier write landed, then the person removed one of its
+    two entries; the one left is still this installer's, so uninstall
+    removes it and the pre-install bytes come back."""
+    profile.write_settings({"model": "opus"})
+    original = profile.settings.read_bytes()
+
+    def killed():
+        raise RuntimeError("the run was stopped here")
+
+    profile.checkpoints["settings-after-replace"] = killed
+    assert profile.run() == install_windows.EXIT_REFUSED
+    profile.checkpoints.clear()
+    _drop_session_start(profile)
+    assert profile.run("--uninstall") == 0, profile.out
+    assert profile.settings.read_bytes() == original

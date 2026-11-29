@@ -135,10 +135,10 @@ NOT_REPO_TRUTH = {
     # state folder (%LOCALAPPDATA%\self-learn\install); never a ledger or a
     # host. The red control is
     # `test_the_installer_exemptions_each_cover_a_real_write`.
-    "install_windows._write_manifest": "installer state folder: %LOCALAPPDATA%/self-learn/install/manifest.json, what the installer wrote",
+    "install_windows._write_manifest": "installer state folder: %LOCALAPPDATA%/self-learn/install/checkout-<digest>.json, what the installer wrote for one checkout",
     "install_windows._unlink_owned": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
     "install_windows._place_link": "Claude folder: the <claude>/skills/self-learn and <claude>/commands/self-learn junctions into the checkout",
-    "install_windows._drop_link": "Claude folder: removes a junction the installer made, after checking it still points where it made it",
+    "install_windows._drop_link": "Claude folder: removes a junction the installer made, checked on the deleting handle to be a junction to the checkout",
     "install_windows._write_file_like": "Claude folder: <claude>/settings.json (the two observer entries, read-modify-write) and its settings.json.self-learn-bak.<n> backups, with the original's access",
     # S-181: the Windows launcher's own log, under the ledger's
     # cache folder (`supervisor.state_dir`), outside every ledger and host.
@@ -472,7 +472,7 @@ def _primitive(call: ast.Call) -> str | None:
     # migration needs.
     if func.attr in ("atomic_write", "private_write", "replace_staged", "open_for_mode", "finish_mode") and _dotted(func) == f"fsops.{func.attr}":
         return f"fsops.{func.attr}"
-    if func.attr in ("create", "replace_staged", "remove") and _dotted(func) == f"links.{func.attr}":
+    if func.attr in ("create", "replace_staged", "remove", "remove_junction_to") and _dotted(func) == f"links.{func.attr}":
         return f"links.{func.attr}"
     return None
 
@@ -827,7 +827,7 @@ def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch)
         "install_windows._write_manifest": ["fsops.atomic_write"],
         "install_windows._unlink_owned": ["Path.unlink"],
         "install_windows._place_link": ["links.create", "Path.rename", "Path.unlink"],
-        "install_windows._drop_link": ["links.remove"],
+        "install_windows._drop_link": ["links.remove_junction_to"],
         "install_windows._write_file_like": ["fsops.replace_staged", "Path.rename", "Path.unlink", "Path.unlink"],
     }
     assert sorted(k for k in NOT_REPO_TRUTH if k.startswith("install_windows.")) == sorted(expected)

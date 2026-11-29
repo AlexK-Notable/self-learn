@@ -38,10 +38,21 @@ How it stays safe on a person's profile:
   fields). Every path a recorded entry names must be one this installer can
   create for this user and this checkout (:meth:`Manifest.validate`); a file
   that says otherwise is refused and nothing changes.
-- **One installer at a time** for this user (a lock held for the whole run).
+  A damaged, truncated or older manifest, or one whose entries disagree
+  with each other, is refused the same way, with how to recover by hand.
+- **One installer at a time** for this user (a lock beside the manifests,
+  held for the whole run). The state folders a run creates are removed
+  again when no manifest remains.
 - **Write-ahead records**: each change is recorded as ``pending`` before it
-  is made and ``done`` after it is read back, so ``--repair`` knows what an
-  interrupted run left.
+  is made and ``done`` after it is read back. For ``settings.json`` the one
+  ``settings`` record keeps the state before the first confirmed write
+  apart from the attempt in flight, which the next run settles by comparing
+  the file with what would have been written; every way out of a run
+  leaves a manifest the next install, repair and uninstall accept.
+- **Links are never written through or replaced**: a ``settings.json``, a
+  Claude folder or a state folder that is a link is refused, and a junction
+  is removed only after the deleting handle shows it is a junction to this
+  checkout.
 - **Read-modify-write** for ``settings.json`` and PATH: the long step (the
   UI sync) runs first; each of the two is then read again, changed, compared
   once more just before the atomic replace, and started over (at most
@@ -95,7 +106,10 @@ EXIT_REFUSED = 1
 EXIT_LEFT = 3
 
 MANIFEST_KIND = "self-learn-install-manifest"
-MANIFEST_VERSION = 1
+#: Version 2 (fix round 2): one ``settings`` record holds the baseline,
+#: the installed hooks and the attempt in flight. Version 1 manifests are
+#: refused with how to recover by hand.
+MANIFEST_VERSION = 2
 
 #: The oldest Python this installer accepts on Windows: the oldest one the
 #: Windows CI jobs run (3.12 and 3.13).
@@ -103,7 +117,7 @@ MIN_PYTHON = (3, 12)
 UV_SYNC_TIMEOUT_S = 900.0
 UV_CHECK_TIMEOUT_S = 120.0
 GIT_TIMEOUT_S = 10.0
-SCHTASKS_TIMEOUT_S = 15.0
+TASK_QUERY_TIMEOUT_S = 15.0
 
 #: How many times a read-modify-write of settings.json or PATH starts over
 #: when the value changed between its read and its replace.
@@ -151,6 +165,9 @@ HOST_FORM = "serve"
 UV_REDIRECTS = ("UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "VIRTUAL_ENV")
 
 _BACKUP_NAME = re.compile(r"settings\.json\.self-learn-bak\.[0-9]{1,24}")
+#: The per-user installer lock, beside the manifests in the state folder
+#: (never under a cache root an environment variable can move).
+LOCK_NAME = "install.lock"
 
 
 class InstallError(Exception):
@@ -182,7 +199,8 @@ class UserEnvironment(Protocol):
 
 class HostTasks(Protocol):
     """The parts of ``primitives.supervisor`` the installer uses, plus the
-    live task's action (to tell this installer's task from a changed one)."""
+    live task's action (to tell this installer's task from a changed one).
+    :meth:`definition` raises :class:`InstallError` when it cannot tell."""
 
     def name(self, home: Path) -> str: ...
 
@@ -329,8 +347,13 @@ def find_uv(*, env: dict[str, str] | None = None,
         if not os.path.isfile(named):
             return None, f"UV={named} does not exist; unset it or fix it"
         resolved = os.path.realpath(named)
+        if os.path.basename(resolved).lower() != "uv.exe" or not os.path.isfile(resolved):
+            return None, f"UV={named} does not lead to a regular uv.exe; unset it or fix it"
         if checkout is not None and (_inside(named, checkout) or _inside(resolved, checkout)):
             return None, f"UV={named} is inside the checkout; it must name uv's own uv.exe"
+        current = os.path.abspath(os.curdir)
+        if _same_file(os.path.dirname(named), current) or _same_file(os.path.dirname(resolved), current):
+            return None, f"UV={named} is in the current folder; it must name uv's own uv.exe"
         return named, None
     found = path_program("uv", env=env, checkout=checkout)
     if found is None:
@@ -445,37 +468,10 @@ class RegistryEnvironment:
         raise NotImplementedError("the user PATH lives in the Windows registry")
 
 
-def _decode_task_xml(data: bytes) -> str:
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16")
-    if b"\x00" in data[:200]:
-        return data.decode("utf-16-le")
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return data.decode("mbcs" if sys.platform == "win32" else "latin-1")
-
-
-def task_action(xml_text: str) -> tuple[str, str] | None:
-    """The one ``Exec`` action of a Task Scheduler definition, as
-    ``(command, arguments)``; ``None`` for any other shape."""
-    from xml.etree import ElementTree
-
-    text = re.sub(r"^\s*<\?xml[^>]*\?>", "", xml_text.lstrip("\ufeff"))
-    try:
-        root = ElementTree.fromstring(text)
-    except ElementTree.ParseError:
-        return None
-    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-    actions = root.findall("t:Actions/*", ns)
-    if len(actions) != 1 or not actions[0].tag.endswith("}Exec"):
-        return None
-    return (actions[0].findtext("t:Command", "", ns) or "", actions[0].findtext("t:Arguments", "", ns) or "")
-
-
 class SupervisorTasks:
-    """``primitives.supervisor`` itself; the live action is read with
-    ``schtasks /Query /XML`` from the system folder."""
+    """``primitives.supervisor`` itself; the live action is read through
+    Task Scheduler's own interface (``_supervisor_tasks.task_action``, COM,
+    no console code page), never by parsing ``schtasks`` output."""
 
     def name(self, home: Path) -> str:
         from .primitives import supervisor
@@ -485,17 +481,10 @@ class SupervisorTasks:
     def definition(self, name: str) -> tuple[str, str] | None:
         from .primitives import _supervisor_tasks as tasks
 
-        found = tasks.query(name)
-        if found is None:
-            return None
+        found = tasks.task_action(name, timeout=TASK_QUERY_TIMEOUT_S)
         if isinstance(found, tasks.QueryFailed):
             raise InstallError(f"Task Scheduler did not answer about {name} ({found.detail}); nothing was changed for it")
-        result = _bounded([tasks.schtasks_exe(), "/Query", "/TN", name, "/XML"], SCHTASKS_TIMEOUT_S)
-        if result.returncode != 0:
-            raise InstallError(f"schtasks /Query {name} failed (exit {result.returncode}); nothing was changed for it")
-        raw = result.stdout if isinstance(result.stdout, bytes) else str(result.stdout).encode("utf-8")
-        action = task_action(_decode_task_xml(raw))
-        return action if action is not None else ("?", "?")
+        return found
 
     def expected(self, name: str, command: list[str], home: Path) -> tuple[str, str]:
         from .primitives import _supervisor_tasks as tasks
@@ -563,7 +552,7 @@ def default_context() -> Context:
         plugin=plugin,
         claude_dir=Path(os.path.abspath(names.claude_root(use="runtime"))),
         state_dir=state_dir(),
-        lock_path=names.cache_root() / "installer" / "install.lock",
+        lock_path=state_dir() / LOCK_NAME,
         ledger_home=Path(os.path.abspath(names.ledger_home())),
         user=_current_user(),
         running_prefix=Path(sys.prefix),
@@ -589,9 +578,11 @@ def default_context() -> Context:
 
 
 def _write_manifest(path: Path, data: bytes) -> None:
+    """The manifest, atomically. Its folder exists: the per-user lock lives
+    there and was taken first (:func:`execute` records and removes the state
+    folders a run created)."""
     from .primitives import fsops
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     fsops.atomic_write(path, data)
 
 
@@ -599,11 +590,59 @@ def _unlink_owned(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+def _creation_security(like: Path | None) -> Any:
+    """Windows: a ``SECURITY_ATTRIBUTES`` that gives a new file *like*'s
+    DACL from the moment it exists, when that DACL is protected (it does not
+    inherit, so it may be narrower than what the folder gives a new file).
+    ``None`` otherwise: an inheriting *like* has exactly the folder's
+    inherited access, which a new file gets anyway."""
+    if like is None or sys.platform != "win32":
+        return None
+    import pywintypes
+    import win32security
+
+    try:
+        sd = win32security.GetFileSecurity(str(like), win32security.DACL_SECURITY_INFORMATION)
+        control, _revision = sd.GetSecurityDescriptorControl()
+        if not control & win32security.SE_DACL_PROTECTED:
+            return None
+        new = win32security.SECURITY_DESCRIPTOR()
+        new.SetSecurityDescriptorDacl(1, sd.GetSecurityDescriptorDacl(), 0)
+        new.SetSecurityDescriptorControl(win32security.SE_DACL_PROTECTED, win32security.SE_DACL_PROTECTED)
+        attributes = win32security.SECURITY_ATTRIBUTES()
+        attributes.SECURITY_DESCRIPTOR = new
+        return attributes
+    except pywintypes.error as exc:
+        raise _os_error(exc) from exc
+
+
+def _create_new(path: Path, security: Any) -> int:
+    """A new file at *path* (never an existing one), open for writing: on
+    Windows with *security* applied at creation and shared with nobody while
+    it is open; elsewhere mode 0600."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        import pywintypes
+        import win32con
+        import win32file
+
+        try:
+            handle = win32file.CreateFile(str(path), win32con.GENERIC_WRITE, 0, security, win32con.CREATE_NEW,
+                                          win32con.FILE_ATTRIBUTE_NORMAL, None)
+        except pywintypes.error as exc:
+            raise _os_error(exc) from exc
+        fd = msvcrt.open_osfhandle(int(handle), os.O_WRONLY | os.O_BINARY)
+        handle.Detach()
+        return fd
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
 def _copy_access(like: Path | None, path: Path) -> None:
-    """Give *path* (still empty) the access *like* has: on Windows its DACL
-    with the same protection (an inherited DACL is inherited again in the
-    same folder), elsewhere its mode bits; a new file (no *like*) gets the
-    folder's default."""
+    """Give *path* the access *like* has: on Windows its DACL with the same
+    protection (an inherited DACL is inherited again in the same folder),
+    elsewhere its mode bits; a new file (no *like*) gets the folder's
+    default."""
     if like is None:
         if os.name != "nt":
             os.chmod(path, 0o644)
@@ -628,21 +667,21 @@ def _copy_access(like: Path | None, path: Path) -> None:
 
 
 def _write_file_like(path: Path, data: bytes, like: Path | None, *, replace: bool) -> None:
-    """Write *data* to *path* through a temporary in the same folder that
-    gets *like*'s access BEFORE its first byte, then either replace *path*
-    atomically (``replace``) or publish it under the new name *path* without
-    ever overwriting one."""
+    """Write *data* to *path* through a new temporary in the same folder
+    that has *like*'s access from its creation (Windows: a protected DACL
+    is set by the create itself; POSIX: 0600 until its mode is copied),
+    then either replace *path* atomically (``replace``) or publish it under
+    the new name *path* without ever overwriting one."""
     from .primitives import fsops
 
     tmp = path.parent / f".{path.name}.self-learn-{os.getpid()}-{time.time_ns()}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(tmp, flags, 0o600)
+    fd = _create_new(tmp, _creation_security(like))
     try:
         with os.fdopen(fd, "wb") as fh:
-            _copy_access(like, tmp)
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        _copy_access(like, tmp)
         if replace:
             fsops.replace_staged(tmp, path)
         elif os.name == "nt":
@@ -670,15 +709,17 @@ def _place_link(link: Path, target: Path, staging: Path) -> None:
             staging.unlink()
     except BaseException:
         if links.is_any_link(staging):
-            _drop_link(staging)
+            _drop_link(staging, target)
         raise
 
 
-def _drop_link(link: Path) -> None:
-    """Remove the link entry itself (never what it points to)."""
+def _drop_link(link: Path, target: Path) -> None:
+    """Remove the link entry itself (never what it points to), only when the
+    entry, checked on the handle that deletes it, is a junction to
+    *target* (``links.remove_junction_to``)."""
     from .primitives import links
 
-    links.remove(link)
+    links.remove_junction_to(link, target)
 
 
 # ---------------------------------------------------------- the manifest
@@ -699,8 +740,26 @@ def manifest_path(ctx: Context) -> Path:
 
 
 _FIXED_IDS = {"uv:ui": "command", "skill": "junction", "commands": "junction", "settings": "file-edit",
-              "path": "user-env", "host": "task", **{o[0]: "settings-hook" for o in OBSERVERS}}
+              "path": "user-env", "host": "task"}
 _STATUSES = ("pending", "done")
+_OBSERVER_IDS = tuple(o[0] for o in OBSERVERS)
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and bool(_HEX64.fullmatch(value))
+
+
+def _recovery(ctx: Context, path: Path) -> str:
+    """How a person undoes an install by hand when the manifest cannot be
+    trusted (printed with every manifest refusal)."""
+    assert ctx.plugin is not None
+    skill, commands = (link for link, _target in link_paths(ctx).values())
+    return (f"To recover by hand: remove {skill} and {commands} if each is a junction into {ctx.plugin}; "
+            f"remove the hook entries that run {ctx.hook_program} from {ctx.settings_path} (the installer's "
+            f"backups are the settings.json.self-learn-bak.* files beside it); remove {ctx.scripts_dir} from "
+            "your user PATH if it is there; unregister any \\self-learn\\host-* task you registered with "
+            f"--register-host; then delete {path} and run the installer again.")
 
 
 def link_paths(ctx: Context) -> dict[str, tuple[Path, Path]]:
@@ -740,36 +799,46 @@ class Manifest:
         self.exists = exists
 
     @classmethod
-    def fresh(cls, ctx: Context) -> "Manifest":
+    def fresh(cls, ctx: Context, created_folders: Sequence[Path] = ()) -> "Manifest":
+        """An empty manifest; *created_folders* are the state folders this
+        run created (recorded in its first save, removed when the last
+        manifest goes)."""
         assert ctx.plugin is not None
         return cls(manifest_path(ctx), {
             "kind": MANIFEST_KIND, "version": MANIFEST_VERSION, "checkout": str(ctx.plugin),
             "user": ctx.user, "claude_dir": str(ctx.claude_dir), "ledger_home": str(ctx.ledger_home),
-            "plan": {"add_to_path": False, "register_host": False}, "created_folders": [], "entries": [],
+            "plan": {"add_to_path": False, "register_host": False},
+            "created_folders": [str(f) for f in created_folders], "entries": [],
         }, False)
 
     @classmethod
-    def load(cls, ctx: Context) -> "Manifest":
+    def load(cls, ctx: Context, created_folders: Sequence[Path] = ()) -> "Manifest":
+        from .primitives import fsops
+
         path = manifest_path(ctx)
-        if not path.exists():
-            return cls.fresh(ctx)
+        if not os.path.lexists(path):
+            return cls.fresh(ctx, created_folders)
+        if fsops.is_link(path):
+            raise InstallError(f"the install manifest {path} is a link; nothing was changed. {_recovery(ctx, path)}")
         try:
             raw = path.read_bytes()
             if len(raw) > MAX_SETTINGS_BYTES:
                 raise ValueError("larger than any manifest this installer writes")
             data = json.loads(raw.decode("utf-8"))
         except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
-            raise InstallError(f"the install manifest {path} cannot be read ({exc}); nothing was changed") from exc
+            raise InstallError(f"the install manifest {path} cannot be read ({exc}); nothing was changed. "
+                               f"{_recovery(ctx, path)}") from exc
         problem = cls.validate(data, ctx)
         if problem is not None:
-            raise InstallError(f"the install manifest {path} {problem}; nothing was changed")
+            raise InstallError(f"the install manifest {path} {problem}; nothing was changed. {_recovery(ctx, path)}")
         return cls(path, data, True)
 
     @staticmethod
     def validate(data: object, ctx: Context) -> str | None:
         """Why *data* is not a manifest this installer may act on for *ctx*,
         or ``None``. Every recorded path must be one this installer can
-        create for this user and this checkout."""
+        create for this user and this checkout, and the entries must agree
+        with each other (a damaged, truncated or older file is refused)."""
         if not isinstance(data, dict) or data.get("kind") != MANIFEST_KIND:
             return "is not a self-learn install manifest"
         version = data.get("version")
@@ -778,7 +847,7 @@ class Manifest:
         if version > MANIFEST_VERSION:
             return f"was written by a newer installer (version {version}); use that installer"
         if version != MANIFEST_VERSION:
-            return f"has version {version}, which this installer does not read"
+            return f"was written by an older build of this installer (version {version}), which this one does not read"
         want = {"kind", "version", "checkout", "user", "claude_dir", "ledger_home", "plan",
                 "created_folders", "entries"}
         if set(data) != want:
@@ -806,7 +875,6 @@ class Manifest:
             return "has no entry list"
         seen: set[str] = set()
         links = link_paths(ctx)
-        observers = expected_observers(ctx)
         allowed_folders = {_canon(ctx.claude_dir), _canon(ctx.claude_dir / "skills"), _canon(ctx.claude_dir / "commands")}
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
@@ -826,10 +894,10 @@ class Manifest:
                 return f"has an entry this installer does not write ({entry_id})"
             if kind != expected_kind:
                 return f"has {entry_id} of kind {kind!r}"
-            problem = _validate_entry(entry, expected_kind, ctx, links, observers, allowed_folders, data)
+            problem = _validate_entry(entry, expected_kind, ctx, links, allowed_folders, data)
             if problem is not None:
                 return f"has {entry_id} that {problem}"
-        return None
+        return _validate_backups(entries)
 
     @property
     def entries(self) -> list[dict]:
@@ -863,36 +931,112 @@ class Manifest:
         if entry is not None and entry.get("status") != status:
             self.put({**entry, "status": status})
 
-    def drop(self, entry_id: str) -> None:
-        if self.get(entry_id) is None:
+    def drop(self, *entry_ids: str) -> None:
+        """Remove the entries named, in one save."""
+        if not any(self.get(i) is not None for i in entry_ids):
             return
-        self.data["entries"] = [e for e in self.entries if e["id"] != entry_id]
+        self.data["entries"] = [e for e in self.entries if e["id"] not in entry_ids]
+        self.save()
+
+    def apply(self, puts: Sequence[dict], drops: Sequence[str]) -> None:
+        """Put *puts* (by id, in place) and drop *drops* in ONE save, so
+        entries that refer to each other never reach the disk half-changed."""
+        entries = [e for e in self.entries if e["id"] not in drops or any(e["id"] == p["id"] for p in puts)]
+        for entry in puts:
+            for index, existing in enumerate(entries):
+                if existing["id"] == entry["id"]:
+                    entries[index] = entry
+                    break
+            else:
+                entries.append(entry)
+        if entries == self.entries:
+            return
+        self.data["entries"] = entries
         self.save()
 
     def save(self) -> None:
-        if not self.exists:
-            self.data["created_folders"] = [str(f) for f in (self.path.parent.parent, self.path.parent)
-                                            if not f.exists()]
         _write_manifest(self.path, (json.dumps(self.data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         self.exists = True
 
-    def remove(self) -> list[str]:
-        """Delete the manifest, then the state folders its first save
-        created when they are empty; the folders it kept."""
+    def remove(self) -> list[Path]:
+        """Delete the manifest; the state folders its first save recorded as
+        created (the caller removes them once the lock is released)."""
         _unlink_owned(self.path)
         self.exists = False
-        kept = []
-        for folder in reversed([Path(p) for p in self.data.get("created_folders") or []]):
-            if _rmdir_if_empty(folder) == "kept":
-                kept.append(str(folder))
-        return kept
+        return [Path(p) for p in self.data.get("created_folders") or []]
 
 
 def _is_str_or_none(value: object) -> bool:
     return value is None or isinstance(value, str)
 
 
-def _validate_entry(entry: dict, kind: str, ctx: Context, links: dict, observers: dict,
+def _is_observer_list(value: object) -> bool:
+    return (isinstance(value, list) and all(isinstance(v, str) and v in _OBSERVER_IDS for v in value)
+            and len(set(value)) == len(value))
+
+
+def _backup_entry(data: dict, backup_id: object) -> dict | None:
+    if not isinstance(backup_id, str) or not backup_id.startswith("backup:"):
+        return None
+    for entry in data["entries"]:
+        if isinstance(entry, dict) and entry.get("id") == backup_id and entry.get("kind") == "file":
+            return entry
+    return None
+
+
+def _validate_settings(entry: dict, ctx: Context, data: dict) -> str | None:
+    """The one ``settings`` record: the baseline (set once, when the first
+    write was confirmed), the last bytes written, the hooks this installer
+    added, and the attempt in flight. Each part must agree with the others
+    and with the backups it names."""
+    if set(entry) != {"id", "kind", "path", "baseline", "written_sha256", "hooks", "pending"}:
+        return "is malformed"
+    if not _same_path(entry["path"], ctx.settings_path):
+        return f"names a settings file other than {ctx.settings_path}"
+    baseline, written, hooks, pending = entry["baseline"], entry["written_sha256"], entry["hooks"], entry["pending"]
+    if not _is_observer_list(hooks) or not (written is None or _is_digest(written)):
+        return "is malformed"
+    if baseline is None:
+        if written is not None or hooks:
+            return "records written entries without the state before them"
+    else:
+        if not isinstance(baseline, dict) or written is None:
+            return "is malformed"
+        if baseline == {"absent": True}:
+            pass
+        elif set(baseline) == {"absent", "sha256", "backup"} and baseline["absent"] is False \
+                and _is_digest(baseline["sha256"]):
+            backup = _backup_entry(data, baseline["backup"])
+            if backup is None or backup["role"] != "baseline" or backup["sha256"] != baseline["sha256"]:
+                return "names a baseline backup the manifest does not record with that digest"
+        else:
+            return "has a malformed baseline"
+    if pending is not None:
+        if (not isinstance(pending, dict) or set(pending) != {"before_sha256", "backup", "sha256", "adds"}
+                or not _is_digest(pending["sha256"]) or not _is_observer_list(pending["adds"]) or not pending["adds"]
+                or set(pending["adds"]) & set(hooks)):
+            return "has a malformed attempt in flight"
+        before, backup_id = pending["before_sha256"], pending["backup"]
+        if (before is None) != (backup_id is None) or not (before is None or _is_digest(before)):
+            return "has an attempt in flight whose backup and previous digest disagree"
+        if backup_id is not None:
+            backup = _backup_entry(data, backup_id)
+            if backup is None or backup["role"] != "rollback" or backup["sha256"] != before:
+                return "names a backup for the attempt in flight that the manifest does not record with that digest"
+    return None
+
+
+def _validate_backups(entries: list) -> str | None:
+    """At most one baseline backup, and only the settings record's."""
+    baselines = [e for e in entries if e.get("kind") == "file" and e.get("role") == "baseline"]
+    settings = next((e for e in entries if e.get("id") == "settings"), None)
+    named = settings["baseline"].get("backup") if settings and isinstance(settings.get("baseline"), dict) else None
+    if len(baselines) > 1 or (baselines and baselines[0]["id"] != named and settings is not None):
+        return "records a baseline backup the settings record does not name"
+    return None
+
+
+def _validate_entry(entry: dict, kind: str, ctx: Context, links: dict,
                     allowed_folders: set[str], data: dict) -> str | None:
     """One entry's fields, and that its paths are this installer's own."""
     status_ok = entry.get("status") in _STATUSES
@@ -908,9 +1052,11 @@ def _validate_entry(entry: dict, kind: str, ctx: Context, links: dict, observers
         path = Path(entry["path"])
         if (not _same_path(path.parent, ctx.claude_dir) or not _BACKUP_NAME.fullmatch(path.name)
                 or entry["id"] != f"backup:{path.name}" or entry["role"] not in ("baseline", "rollback")
-                or not isinstance(entry["sha256"], str)):
+                or not _is_digest(entry["sha256"])):
             return "names a file that is not one of this installer's settings backups"
         return None
+    if kind == "file-edit":
+        return _validate_settings(entry, ctx, data)
     if not status_ok:
         return "has no status"
     if kind == "command":
@@ -929,36 +1075,21 @@ def _validate_entry(entry: dict, kind: str, ctx: Context, links: dict, observers
                 or not Path(staging).name.startswith(f".self-learn-{entry['id']}.staging-"))):
             return "names a staging entry this installer does not make"
         return None
-    if kind == "file-edit":
-        if set(entry) != {"id", "kind", "status", "path", "baseline_absent", "before_sha256", "sha256", "backup"}:
-            return "is malformed"
-        if not _same_path(entry["path"], ctx.settings_path):
-            return f"names a settings file other than {ctx.settings_path}"
-        if (not isinstance(entry["baseline_absent"], bool) or not _is_str_or_none(entry["before_sha256"])
-                or not isinstance(entry["sha256"], str) or not _is_str_or_none(entry["backup"])):
-            return "is malformed"
-        if entry["backup"] is not None and not any(e.get("id") == f"backup:{Path(entry['backup']).name}"
-                                                   for e in data["entries"] if isinstance(e, dict)):
-            return "names a backup the manifest does not record"
-        return None
-    if kind == "settings-hook":
-        event, matcher, handler = observers[entry["id"]]
-        if set(entry) != {"id", "kind", "status", "path", "event", "matcher", "handler", "sha256"}:
-            return "is malformed"
-        if (not _same_path(entry["path"], ctx.settings_path) or entry["event"] != event
-                or entry["matcher"] != matcher or entry["handler"] != handler
-                or entry["sha256"] != _handler_sha(handler)):
-            return "is not the entry this installer writes for this checkout"
-        return None
     if kind == "user-env":
         if set(entry) != {"id", "kind", "status", "folder", "before", "before_kind", "written", "written_kind"}:
             return "is malformed"
         if not _same_path(entry["folder"], ctx.scripts_dir):
             return f"names a folder other than {ctx.scripts_dir}"
-        if (not _is_str_or_none(entry["before"]) or not isinstance(entry["written"], str)
-                or entry["before_kind"] not in (None, REG_SZ, REG_EXPAND_SZ)
+        before, before_kind = entry["before"], entry["before_kind"]
+        if (not _is_str_or_none(before) or not isinstance(entry["written"], str)
+                or before_kind not in (None, REG_SZ, REG_EXPAND_SZ)
                 or entry["written_kind"] not in (REG_SZ, REG_EXPAND_SZ)):
             return "is malformed"
+        if (before is None) != (before_kind is None):
+            return "records a previous PATH value without its type, or a type without a value"
+        if (entry["written"] != _with(before, Path(entry["folder"]))
+                or entry["written_kind"] != (before_kind if before_kind is not None else REG_EXPAND_SZ)):
+            return "records a written PATH that is not the previous value with the folder appended"
         return None
     if kind == "task":
         if set(entry) != {"id", "kind", "status", "name", "command"}:
@@ -1164,9 +1295,13 @@ def _make_folders(ctx: Context, manifest: Manifest, folder: Path) -> None:
     from .primitives import fsops
 
     for path in (ctx.claude_dir, folder):
-        if path.exists():
-            if fsops.is_link(path) and path != ctx.claude_dir:
-                raise InstallError(f"{path} became a link; nothing was made through it")
+        # lexists and is_link look at the entry itself: a dangling link is
+        # an entry someone else made, never a folder to create and record.
+        if fsops.is_link(path):
+            raise InstallError(f"{path} is a link; nothing was made through it")
+        if os.path.lexists(path):
+            if not path.is_dir():
+                raise InstallError(f"{path} is not a folder; nothing was made there")
             continue
         manifest.put({"id": f"folder:{_canon(path)}", "kind": "folder", "path": str(path)})
         path.mkdir()
@@ -1197,6 +1332,9 @@ def _link_apply(ctx: Context, manifest: Manifest, entry_id: str, link: Path, tar
     try:
         _place_link(link, target, staging)
     except FileExistsError:
+        # Lost the race: what is at the name now is someone else's, so the
+        # pending ownership record goes with it.
+        manifest.drop(entry_id)
         return Outcome([f"  left  {link} appeared while the installer ran: left alone"], 1)
     if _link_state(link, target) != "ours":
         raise InstallError(f"{link} does not read back as a junction to {target} after it was made")
@@ -1212,11 +1350,13 @@ def _clean_staging(entry: dict | None, target: Path) -> list[str]:
     if entry is None or not entry.get("staging"):
         return []
     path = Path(entry["staging"])
-    if _link_state(path, target) == "ours":
-        _drop_link(path)
-        return [f"  unlink {path} (an interrupted run's staging entry)"]
     from .primitives import fsops
 
+    if fsops.is_link(path.parent):
+        return []
+    if _link_state(path, target) == "ours":
+        _drop_link(path, target)
+        return [f"  unlink {path} (an interrupted run's staging entry)"]
     if not fsops.is_link(path) and path.is_dir() and not any(path.iterdir()):
         if _rmdir_if_empty(path) == "removed":
             return [f"  rmdir {path} (an interrupted run's staging entry)"]
@@ -1224,16 +1364,27 @@ def _clean_staging(entry: dict | None, target: Path) -> list[str]:
 
 
 def _link_remove(ctx: Context, manifest: Manifest, entry_id: str, link: Path, target: Path) -> Outcome | None:
+    from .primitives import fsops
+    from .primitives.links import UnmanagedLinkError
+
+    # Never through a redirected folder: the name would be somewhere else.
+    for parent in (ctx.claude_dir, link.parent):
+        if fsops.is_link(parent):
+            return Outcome([f"  left  {parent} is now a link; nothing is removed through it"], 1)
     lines = _clean_staging(manifest.get(entry_id), target)
-    # Verified on the path itself immediately before removing it: a junction
-    # whose target is this checkout's folder. Only the link entry is removed.
     state = _link_state(link, target)
     if state == "absent":
         manifest.drop(entry_id)
         return Outcome(lines + [f"  gone  {link} (already removed)"])
     if state != "ours":
         return Outcome(lines + [f"  left  {link} is no longer this installer's junction to {target}: left alone"], 1)
-    _drop_link(link)
+    try:
+        # Checked again on the handle that deletes it: a junction to target.
+        _drop_link(link, target)
+    except FileNotFoundError:
+        pass
+    except UnmanagedLinkError:
+        return Outcome(lines + [f"  left  {link} changed while the installer worked: left alone"], 1)
     manifest.drop(entry_id)
     return Outcome(lines) if lines else None
 
@@ -1385,15 +1536,49 @@ def _mentions(data: dict, arg: str) -> list[tuple[str, dict, dict]]:
     return found
 
 
-def _read_settings(settings_path: Path) -> tuple[bytes | None, dict, bool, bool]:
+def _settings_place_problem(ctx: Context) -> str | None:
+    """Why settings.json cannot be written where it is, before anything is
+    read or written: the Claude folder or the file is a link (self-learn's
+    own writers, ``fsops.atomic_write(follow_symlinks=False)``, refuse both,
+    and a link is never replaced by a regular file), the name is a folder,
+    or the file is read-only."""
+    from .primitives import fsops
+
+    path = ctx.settings_path
+    if fsops.is_link(ctx.claude_dir):
+        return f"the Claude folder {ctx.claude_dir} is a link, which self-learn's own writers refuse"
+    if fsops.is_link(path):
+        return f"{path} is a link (a symbolic link or another redirect); the installer never replaces it with a file"
+    if not os.path.lexists(path):
+        return None
+    if path.is_dir():
+        return f"{path} is a folder, not a file"
+    try:
+        info = path.stat()
+    except OSError as exc:
+        return f"cannot read {path}: {exc.strerror or exc}"
+    if os.name == "nt":
+        read_only = bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)
+    else:
+        read_only = not info.st_mode & stat.S_IWUSR
+    if read_only:
+        return f"{path} is read-only"
+    return None
+
+
+def _read_settings(ctx: Context) -> tuple[bytes | None, dict, bool, bool]:
     """Read once: ``(bytes or None, data, bom, crlf)``; any reason it cannot
-    be changed safely raises :class:`InstallError`."""
+    be changed safely raises :class:`InstallError` with the two entries to
+    add by hand."""
     from . import hook_activation as ha
 
-    start, data, problem, bom, crlf = ha._read_settings_style(settings_path)  # noqa: SLF001
-    if problem is not None:
-        raise InstallError(f"{problem}; nothing was changed (fix settings.json, then run the installer again)")
-    return start, data, bom, crlf
+    problem = _settings_place_problem(ctx)
+    if problem is None:
+        start, data, problem, bom, crlf = ha._read_settings_style(ctx.settings_path)  # noqa: SLF001
+        if problem is None:
+            return start, data, bom, crlf
+    raise InstallError(f"{problem}; nothing was changed in it. Fix it and run the installer again, or add these "
+                       "two entries to it by hand:\n" + _by_hand(ctx))
 
 
 def _by_hand(ctx: Context) -> str:
@@ -1415,27 +1600,148 @@ def _check_fidelity(ctx: Context, start: bytes | None, bom: bool, crlf: bool) ->
     return layout
 
 
+# The one settings record (manifest version 2):
+#   baseline        None until the first write is confirmed; then
+#                   {"absent": True} or {"absent": False, "sha256", "backup"}
+#                   (the backup entry, role "baseline"). Set once, never
+#                   rewritten by a later attempt.
+#   written_sha256  the bytes this installer last wrote and read back.
+#   hooks           the observer ids this installer added (confirmed).
+#   pending         the attempt in flight: {"before_sha256", "backup",
+#                   "sha256", "adds"}; resolved on the next read by comparing
+#                   the file with what would have been written.
+
+
+def _empty_settings_record(ctx: Context) -> dict:
+    return {"id": "settings", "kind": "file-edit", "path": str(ctx.settings_path), "baseline": None,
+            "written_sha256": None, "hooks": [], "pending": None}
+
+
+def _settings_record(ctx: Context, manifest: Manifest) -> dict:
+    return manifest.get("settings") or _empty_settings_record(ctx)
+
+
+def _is_empty_record(record: dict) -> bool:
+    return record["baseline"] is None and not record["hooks"] and record["pending"] is None
+
+
+def _exact(data: dict, event: str, matcher: str, handler: dict) -> list[tuple[str, dict, dict]]:
+    arg = handler["args"][0]
+    return [m for m in _mentions(data, arg) if m[0] == event and m[1].get("matcher") == matcher and m[2] == handler]
+
+
+def _pending_landed(ctx: Context, record: dict, fresh: bytes | None, data: dict) -> list[str] | None:
+    """Which entries of the attempt in flight are in the file: ``None`` when
+    there is no attempt, ``[]`` when it did not land (the file is what it
+    read before, or holds none of its entries), else the ids of the entries
+    it added that are still there exactly (all of them when the file is
+    byte for byte what it wrote)."""
+    pending = record["pending"]
+    if pending is None:
+        return None
+    current = _sha256(fresh) if fresh is not None else None
+    if current == pending["sha256"]:
+        return list(pending["adds"])
+    if current == pending["before_sha256"]:
+        return []
+    observers = expected_observers(ctx)
+    return [entry_id for entry_id in pending["adds"] if _exact(data, *observers[entry_id])]
+
+
+def _committed(manifest: Manifest, record: dict, adds: Sequence[str] | None = None) -> tuple[dict, list[dict]]:
+    """The record with its attempt in flight confirmed (*adds*: the entries
+    found, default all), and the backup entry to rewrite (the first
+    confirmed write's backup becomes the baseline)."""
+    pending = record["pending"]
+    adds = list(pending["adds"] if adds is None else adds)
+    puts: list[dict] = []
+    baseline = record["baseline"]
+    if baseline is None:
+        if pending["before_sha256"] is None:
+            baseline = {"absent": True}
+        else:
+            baseline = {"absent": False, "sha256": pending["before_sha256"], "backup": pending["backup"]}
+            backup = manifest.get(pending["backup"])
+            if backup is not None:
+                puts.append({**backup, "role": "baseline"})
+    new = {**record, "baseline": baseline, "written_sha256": pending["sha256"],
+           "hooks": record["hooks"] + [i for i in adds if i not in record["hooks"]], "pending": None}
+    return new, puts
+
+
+def _store_settings(manifest: Manifest, record: dict, puts: Sequence[dict] = (), drops: Sequence[str] = ()) -> None:
+    """The settings record and its backups, in one save; an empty record
+    (nothing confirmed, nothing in flight) is dropped."""
+    if _is_empty_record(record):
+        manifest.apply(puts, [*drops, "settings"])
+    else:
+        manifest.apply([*puts, record], drops)
+
+
+def _abandon_backup(manifest: Manifest, backup_id: str | None) -> list[str]:
+    """The backup an attempt that did not land had made (or recorded):
+    removed when its bytes are still the ones recorded; ids to drop."""
+    if backup_id is None:
+        return []
+    entry = manifest.get(backup_id)
+    if entry is None:
+        return []
+    path = Path(entry["path"])
+    held = _current_bytes(path)
+    if held is not None and _sha256(held) != entry["sha256"]:
+        return []  # changed since: left on record (an orphan rollback copy)
+    _unlink_owned(path)
+    return [backup_id]
+
+
+def _resolve_pending(ctx: Context, manifest: Manifest, fresh: bytes | None, data: dict) -> list[str]:
+    """Settle an earlier attempt in flight against the file as it is now:
+    commit it when it landed, abandon it (and its unused backup) when it did
+    not. The manifest then holds only confirmed facts."""
+    record = manifest.get("settings")
+    if record is None:
+        return []
+    landed = _pending_landed(ctx, record, fresh, data)
+    if landed is None:
+        return []
+    if landed:
+        new, puts = _committed(manifest, record, landed)
+        _store_settings(manifest, new, puts)
+        return [f"  done  {ctx.settings_path}: an earlier run's write had landed; recorded"]
+    drops = _abandon_backup(manifest, record["pending"]["backup"])
+    _store_settings(manifest, {**record, "pending": None}, drops=drops)
+    return [f"  undo  {ctx.settings_path}: an earlier run's write had not landed; its record was cleared"]
+
+
+def _settings_view(ctx: Context, manifest: Manifest, fresh: bytes | None, data: dict) -> dict:
+    """The settings record as :func:`_resolve_pending` would leave it, without
+    writing (for planning)."""
+    record = _settings_record(ctx, manifest)
+    landed = _pending_landed(ctx, record, fresh, data)
+    if landed:
+        return _committed(manifest, record, landed)[0]
+    if landed is not None:
+        return {**record, "pending": None}
+    return record
+
+
 @dataclass
 class _HookPlan:
     lines: list[tuple[str, bool]]  # (line, left)
-    removals: list[tuple[str, dict]]
     additions: list[tuple[str, str, str, dict]]
-    adopt: list[str]  # entry ids whose exact handler is already there and recorded
 
 
-def _plan_hooks(ctx: Context, manifest: Manifest, data: dict, opts: Options) -> _HookPlan:
-    plan = _HookPlan([], [], [], [])
+def _plan_hooks(ctx: Context, record: dict, data: dict) -> _HookPlan:
+    plan = _HookPlan([], [])
     for entry_id, (event, matcher, want) in expected_observers(ctx).items():
         arg = want["args"][0]
-        record = manifest.get(entry_id)
+        ours = entry_id in record["hooks"]
         mentions = _mentions(data, arg)
         exact = [m for m in mentions if m[0] == event and m[1].get("matcher") == matcher and m[2] == want]
         others = [m for m in mentions if not any(m[2] is e[2] for e in exact)]
         if exact:
-            if record is not None:
+            if ours:
                 plan.lines.append((f"ok    {event} {arg} -> {ctx.hook_program}", False))
-                if record["status"] == "pending":
-                    plan.adopt.append(entry_id)
             else:
                 plan.lines.append((f"ok    {event} {arg} -> {ctx.hook_program} (written by someone else: "
                                    "left alone, and --uninstall will leave it too)", False))
@@ -1450,7 +1756,7 @@ def _plan_hooks(ctx: Context, manifest: Manifest, data: dict, opts: Options) -> 
                 f"({others[0][2].get('command')}): not adding a second one (remove it from settings.json "
                 f"and run the installer again to register {ctx.hook_program} {arg})", True))
             continue
-        plan.lines.append((f"{'redo ' if record is not None else 'add  '} {event} {arg} -> {ctx.hook_program}", False))
+        plan.lines.append((f"{'redo ' if ours else 'add  '} {event} {arg} -> {ctx.hook_program}", False))
         plan.additions.append((entry_id, event, matcher, want))
     return plan
 
@@ -1501,87 +1807,103 @@ def _current_bytes(path: Path) -> bytes | None:
 
 
 def _prune_backups(manifest: Manifest) -> list[str]:
-    """Keep the baseline and the newest :data:`KEEP_ROLLBACK_BACKUPS`
-    rollback copies; remove older ones whose bytes are still what was
-    written."""
+    """Keep the baseline, the attempt in flight's, and the newest
+    :data:`KEEP_ROLLBACK_BACKUPS` rollback copies; remove older ones whose
+    bytes are still what was written."""
     lines = []
-    rollback = sorted(manifest.ids("backup:"), key=lambda e: int(e["path"].rsplit(".", 1)[-1]))
-    rollback = [e for e in rollback if e["role"] == "rollback"]
-    current = manifest.get("settings")
-    keep = {current["backup"]} if current is not None and current["backup"] else set()
+    record = manifest.get("settings")
+    keep = set()
+    if record is not None:
+        if isinstance(record["baseline"], dict) and record["baseline"].get("backup"):
+            keep.add(record["baseline"]["backup"])
+        if record["pending"] is not None and record["pending"]["backup"]:
+            keep.add(record["pending"]["backup"])
+    rollback = sorted((e for e in manifest.ids("backup:") if e["role"] == "rollback" and e["id"] not in keep),
+                      key=lambda e: int(e["path"].rsplit(".", 1)[-1]))
+    drops = []
     for entry in rollback[:-KEEP_ROLLBACK_BACKUPS] if len(rollback) > KEEP_ROLLBACK_BACKUPS else []:
-        if entry["path"] in keep:
-            continue
         path = Path(entry["path"])
         held = _current_bytes(path)
         if held is not None and _sha256(held) != entry["sha256"]:
             continue
         _unlink_owned(path)
-        manifest.drop(entry["id"])
+        drops.append(entry["id"])
         lines.append(f"  prune {path}")
+    if drops:
+        manifest.apply([], drops)
     return lines
 
 
-def _settings_apply(ctx: Context, manifest: Manifest, opts: Options) -> Outcome:
-    """Read settings.json again, decide again, compare once more just
-    before the replace, and start over when it changed in between."""
+def _settings_apply(ctx: Context, manifest: Manifest, opts: Options, planned: frozenset[str]) -> Outcome:
+    """Read settings.json again, settle an earlier attempt, decide again,
+    compare once more just before the replace, and start over when it
+    changed in between. Every way out leaves a manifest the next run
+    accepts: an attempt that does not reach the replace is cleared."""
+    from . import hook_activation as ha
+
     outcome = Outcome()
     for _attempt in range(WRITE_ATTEMPTS):
-        fresh, data, bom, crlf = _read_settings(ctx.settings_path)
+        fresh, data, bom, crlf = _read_settings(ctx)
+        outcome.lines.extend(_resolve_pending(ctx, manifest, fresh, data))
         layout = _check_fidelity(ctx, fresh, bom, crlf)
-        plan = _plan_hooks(ctx, manifest, data, opts)
-        for entry_id in plan.adopt:
-            manifest.mark(entry_id, "done")
+        record = _settings_record(ctx, manifest)
+        plan = _plan_hooks(ctx, record, data)
+        news = [line for line, left in plan.lines if left and line not in planned]
         if not plan.additions:
+            outcome.lines.extend(f"  {line}" for line in news)
+            outcome.left += len(news)
             return outcome
-        from . import hook_activation as ha
-
         new = ha._render_settings(_merged(data, plan.additions), bom, crlf)  # noqa: SLF001
         if layout:
             outcome.lines.append(f"  note  {ctx.settings_path} is rewritten in the shared layout "
                                  "(two-space indentation, ASCII escapes, one final newline)")
         _make_folders(ctx, manifest, ctx.claude_dir)
         backup = _backup_path(ctx) if fresh is not None else None
-        prior = manifest.get("settings")
-        baseline_absent = prior["baseline_absent"] if prior is not None else fresh is None
-        role = "baseline" if prior is None else "rollback"
-        if backup is not None and fresh is not None:
-            manifest.put({"id": f"backup:{backup.name}", "kind": "file", "path": str(backup),
-                          "sha256": _sha256(fresh), "role": role})
-        manifest.put({"id": "settings", "kind": "file-edit", "status": "pending", "path": str(ctx.settings_path),
-                      "baseline_absent": baseline_absent,
-                      "before_sha256": _sha256(fresh) if fresh is not None else None,
-                      "sha256": _sha256(new), "backup": str(backup) if backup is not None else None})
-        for entry_id, event, matcher, handler in plan.additions:
-            manifest.put({"id": entry_id, "kind": "settings-hook", "status": "pending",
-                          "path": str(ctx.settings_path), "event": event, "matcher": matcher,
-                          "handler": handler, "sha256": _handler_sha(handler)})
+        backup_id = f"backup:{backup.name}" if backup is not None else None
+        pending = {"before_sha256": _sha256(fresh) if fresh is not None else None, "backup": backup_id,
+                   "sha256": _sha256(new), "adds": [entry_id for entry_id, *_rest in plan.additions]}
+        puts = [{"id": backup_id, "kind": "file", "path": str(backup), "sha256": _sha256(fresh),
+                 "role": "rollback"}] if backup is not None and fresh is not None else []
+        _store_settings(manifest, {**record, "pending": pending}, puts)
         ctx.checkpoint("settings-before-compare")
         if _current_bytes(ctx.settings_path) != fresh:
             outcome.lines.append(f"  again {ctx.settings_path} changed while the installer worked: reading it again")
-            if backup is not None:
-                manifest.drop(f"backup:{backup.name}")
+            _store_settings(manifest, record, drops=[backup_id] if backup_id else [])
             continue
-        _replace_settings(ctx, ctx.settings_path, fresh, new, backup)
+        try:
+            _replace_settings(ctx, ctx.settings_path, fresh, new, backup)
+        except OSError as exc:
+            current = _current_bytes(ctx.settings_path)
+            if current == fresh:
+                _store_settings(manifest, record, drops=[backup_id] if backup_id else [])
+                said = "nothing was changed in it"
+            else:
+                said = "it may hold part of the change; the next run settles it"
+            raise InstallError(f"{ctx.settings_path} could not be written ({exc.strerror or exc}): another "
+                               f"program may have it open, or it is read-only; {said}. Close that program and "
+                               "run the installer again") from exc
         if _current_bytes(ctx.settings_path) != new:
-            raise InstallError(f"{ctx.settings_path} does not read back as written")
-        manifest.mark("settings", "done")
-        for entry_id, *_rest in plan.additions:
-            manifest.mark(entry_id, "done")
+            raise InstallError(f"{ctx.settings_path} does not read back as written; the next run settles it")
+        ctx.checkpoint("settings-after-replace")
+        committed, backup_puts = _committed(manifest, manifest.get("settings") or {**record, "pending": pending})
+        _store_settings(manifest, committed, backup_puts)
         outcome.lines.extend(_prune_backups(manifest))
+        outcome.lines.extend(f"  {line}" for line in news)
+        outcome.left += len(news)
+        outcome.lines.append(f"  wrote {ctx.settings_path}: {len(plan.additions)} entry(ies) added")
         return outcome
     raise InstallError(f"{ctx.settings_path} kept changing while the installer worked ({WRITE_ATTEMPTS} "
-                       "attempts); nothing more was changed in it; run the installer again")
+                       "attempts); nothing was changed in it; run the installer again")
 
 
-def _owned_removal(data: dict, record: dict) -> tuple[list[tuple[str, dict, dict]], list[str]]:
-    """Exactly one occurrence of this record's handler to remove from the
-    current data, and lines for anything left: an identical extra copy, a
-    changed wrapper, or a changed handler."""
-    arg = record["handler"]["args"][0]
+def _owned_removal(data: dict, event: str, matcher: str, handler: dict) -> tuple[list[tuple[str, dict, dict]], list[str]]:
+    """Exactly one occurrence of this installer's handler to remove from
+    the current data, and lines for anything left: an identical extra copy,
+    a changed surrounding item, or a changed handler."""
+    arg = handler["args"][0]
     found = _mentions(data, arg)
-    exact = [m for m in found if m[0] == record["event"] and m[2] == record["handler"]]
-    plain = [m for m in exact if m[1].get("matcher") == record["matcher"] and set(m[1]) <= {"matcher", "hooks"}]
+    exact = [m for m in found if m[0] == event and m[2] == handler]
+    plain = [m for m in exact if m[1].get("matcher") == matcher and set(m[1]) <= {"matcher", "hooks"}]
     lines = []
     if plain:
         take = plain[:1]
@@ -1619,106 +1941,114 @@ def _remove_one(data: dict, event: str, item: dict, handler: dict) -> dict:
     return merged
 
 
-def _without_owned(data: dict, records: list[dict]) -> bool:
-    """Whether no owned handler is in *data*."""
-    return not any(m[2] == r["handler"] for r in records for m in _mentions(data, r["handler"]["args"][0]))
+def _parse_bytes(raw: bytes) -> object:
+    try:
+        text = raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw
+        return json.loads(text.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+
+
+def _uninstall_target(ctx: Context, manifest: Manifest, record: dict, data: dict, merged: dict,
+                      clean: bool, bom: bool, crlf: bool) -> bytes | None | str:
+    """What settings.json becomes: ``"keep"``, ``None`` (removed: it did
+    not exist before and holds nothing else), the baseline bytes (only when
+    they ARE the surgical result, so nothing of the person's goes), or the
+    surgical result rendered."""
+    from . import hook_activation as ha
+
+    if merged == data:
+        return "keep"
+    baseline = record["baseline"]
+    if clean and baseline == {"absent": True} and merged == {}:
+        return None
+    if clean and isinstance(baseline, dict) and baseline.get("absent") is False:
+        entry = manifest.get(baseline["backup"])
+        held = _current_bytes(Path(entry["path"])) if entry is not None else None
+        if held is not None and _sha256(held) == baseline["sha256"] and _parse_bytes(held) == merged:
+            return held
+    return ha._render_settings(merged, bom, crlf)  # noqa: SLF001
 
 
 def _settings_uninstall(ctx: Context, manifest: Manifest) -> Outcome:
-    from . import hook_activation as ha
-
     outcome = Outcome()
+    observers = expected_observers(ctx)
     for _attempt in range(WRITE_ATTEMPTS):
-        records = [r for r in (manifest.get(o[0]) for o in OBSERVERS) if r is not None]
-        settings = manifest.get("settings")
-        fresh, data, bom, crlf = _read_settings(ctx.settings_path)
-        if not records:
+        fresh, data, bom, crlf = _read_settings(ctx)
+        resolved = _resolve_pending(ctx, manifest, fresh, data)
+        record = manifest.get("settings")
+        if record is None or not record["hooks"]:
+            outcome.lines.extend(resolved)
+            if record is not None:
+                _store_settings(manifest, {**record, "baseline": None, "written_sha256": None})
             break
-        # The recorded bytes go back only when the file is exactly what this
-        # installer last wrote AND those bytes hold none of its entries.
-        restore: bytes | None | str = "surgical"
-        if settings is not None and fresh is not None and _sha256(fresh) == settings["sha256"]:
-            if settings["before_sha256"] is None:
-                restore = None if settings["baseline_absent"] else "surgical"
-            elif settings["backup"]:
-                held = _current_bytes(Path(settings["backup"]))
-                if held is not None and _sha256(held) == settings["before_sha256"]:
-                    try:
-                        _b, before_data, _p, _bm, _cr = ha._read_settings_style(Path(settings["backup"]))  # noqa: SLF001
-                    except Exception:  # noqa: BLE001
-                        before_data = None
-                    if before_data is not None and _without_owned(before_data, records):
-                        restore = held
-        dropped: list[str] = []
-        if restore == "surgical":
-            if fresh is None:
-                for record in records:
-                    outcome.lines.append(f"  gone  the {record['handler']['args'][0]} entry (settings.json is gone)")
-                    dropped.append(record["id"])
-                new: bytes | None | str = "keep"
+        lines = list(resolved)
+        if fresh is None:
+            lines.extend(f"  gone  the {observers[i][2]['args'][0]} entry (settings.json is gone)" for i in record["hooks"])
+            outcome.lines.extend(lines)
+            _store_settings(manifest, {**record, "hooks": [], "baseline": None, "written_sha256": None})
+            break
+        problem, _layout = settings_fidelity(fresh, bom, crlf)
+        if problem is not None:
+            outcome.lines.extend(lines + [
+                f"  left  {ctx.settings_path} cannot be rewritten without changing it ({problem}); "
+                "remove these entries from it by hand:\n" + _by_hand(ctx)])
+            outcome.left += 1
+            return outcome
+        merged, kept, removed = data, [], 0
+        for entry_id in record["hooks"]:
+            event, matcher, handler = observers[entry_id]
+            take, found_lines = _owned_removal(merged, event, matcher, handler)
+            lines.extend(found_lines)
+            if take:
+                _event, item, live = take[0]
+                merged = _remove_one(merged, event, item, live)
+                lines.append(f"  drop  {event} {handler['args'][0]} entry")
+                removed += 1
+            elif not found_lines:
+                lines.append(f"  gone  the {handler['args'][0]} entry (already removed)")
             else:
-                problem, _layout = settings_fidelity(fresh, bom, crlf)
-                if problem is not None:
-                    outcome.lines.append(
-                        f"  left  {ctx.settings_path} cannot be rewritten without changing it ({problem}); "
-                        "remove these entries from it by hand:\n" + _by_hand(ctx))
-                    outcome.left += 1
-                    return outcome
-                merged = data
-                for record in records:
-                    take, lines = _owned_removal(merged, record)
-                    outcome.lines.extend(lines)
-                    if take:
-                        event, item, handler = take[0]
-                        merged = _remove_one(merged, event, item, handler)
-                        outcome.lines.append(f"  drop  {record['event']} {record['handler']['args'][0]} entry")
-                        dropped.append(record["id"])
-                    elif not lines:
-                        outcome.lines.append(f"  gone  the {record['handler']['args'][0]} entry (already removed)")
-                        dropped.append(record["id"])
-                    else:
-                        outcome.left += 1
-                if merged == data:
-                    new = "keep"
-                elif merged == {} and settings is not None and settings["baseline_absent"]:
-                    new = None  # it was created by the installer and holds nothing else
-                else:
-                    new = ha._render_settings(merged, bom, crlf)  # noqa: SLF001
-        else:
-            new = restore
-            dropped = [r["id"] for r in records]
-            what = "removed (this installer created it)" if restore is None else \
-                "put back as it was before the install (unchanged since)"
-            outcome.lines.append(f"  write {ctx.settings_path}: {what}")
-        if new != "keep":
+                kept.append(entry_id)
+        target = _uninstall_target(ctx, manifest, record, data, merged, not kept, bom, crlf)
+        if target != "keep":
             ctx.checkpoint("settings-before-compare")
             if _current_bytes(ctx.settings_path) != fresh:
                 outcome.lines.append(f"  again {ctx.settings_path} changed while the installer worked: reading it again")
-                outcome.lines = [line for line in outcome.lines if "again" in line]
-                outcome.left = 0
                 continue
-            assert not isinstance(new, str)
-            _replace_settings(ctx, ctx.settings_path, fresh, new, None)
-        for entry_id in dropped:
-            manifest.drop(entry_id)
+            assert not isinstance(target, str)
+            _replace_settings(ctx, ctx.settings_path, fresh, target, None)
+            baseline = record["baseline"]
+            restored = (isinstance(target, bytes) and isinstance(baseline, dict)
+                        and baseline.get("absent") is False and _sha256(target) == baseline["sha256"])
+            what = ("removed (this installer created it and it holds nothing else)" if target is None
+                    else "put back byte for byte as it was before the install" if restored else "")
+            lines.append(f"  wrote {ctx.settings_path}: {removed} entry(ies) removed" + (f"; {what}" if what else ""))
+        outcome.lines.extend(lines)
+        outcome.left += len(kept)
+        written = record["written_sha256"] if target == "keep" else (_sha256(target) if isinstance(target, bytes) else None)
+        if kept:
+            _store_settings(manifest, {**record, "hooks": kept, "written_sha256": written or record["written_sha256"]})
+        else:
+            _store_settings(manifest, {**record, "hooks": [], "baseline": None, "written_sha256": None})
         break
     else:
         raise InstallError(f"{ctx.settings_path} kept changing while the installer worked ({WRITE_ATTEMPTS} "
                            "attempts); nothing more was changed in it; run --uninstall again")
-    if not any(manifest.get(o[0]) for o in OBSERVERS):
-        manifest.drop("settings")
+    if manifest.get("settings") is None:
+        drops = []
         for entry in manifest.ids("backup:"):
             path = Path(entry["path"])
             held = _current_bytes(path)
             if held is None:
-                manifest.drop(entry["id"])
+                drops.append(entry["id"])
             elif _sha256(held) == entry["sha256"]:
                 _unlink_owned(path)
-                manifest.drop(entry["id"])
+                drops.append(entry["id"])
                 outcome.lines.append(f"  remove {path} (this installer's backup)")
             else:
                 outcome.lines.append(f"  left  {path} was changed since the install: left alone")
                 outcome.left += 1
+        manifest.apply([], drops)
     else:
         outcome.lines.append("  kept  the settings backups, while an observer entry is left")
     return outcome
@@ -1733,26 +2063,30 @@ class ObserverHooks(Step):
     title = "observer hooks (settings.json)"
 
     def install(self, ctx, manifest, opts):
-        start, data, bom, crlf = _read_settings(ctx.settings_path)
+        start, data, bom, crlf = _read_settings(ctx)
         layout = _check_fidelity(ctx, start, bom, crlf)
-        plan = _plan_hooks(ctx, manifest, data, opts)
+        record = _settings_view(ctx, manifest, start, data)
+        plan = _plan_hooks(ctx, record, data)
         actions = [Action(line, left=left) for line, left in plan.lines]
-        if plan.additions or plan.adopt:
+        stored = manifest.get("settings")
+        pending = stored is not None and stored["pending"] is not None
+        if plan.additions or pending:
             what = "a backup beside it first" if start is not None else "a new file"
             note = "; its layout is normalised (two-space indentation, ASCII escapes)" if layout else ""
-            actions.append(Action(f"write {ctx.settings_path} ({what}; read again just before writing){note}",
-                                  functools.partial(_settings_apply, ctx, manifest, opts)))
+            verb = f"write {ctx.settings_path} ({what}; read again just before writing){note}" if plan.additions \
+                else f"done  {ctx.settings_path}: settle an earlier run's write"
+            planned = frozenset(line for line, left in plan.lines if left)
+            actions.append(Action(verb, functools.partial(_settings_apply, ctx, manifest, opts, planned)))
         return actions
 
     def uninstall(self, ctx, manifest, opts):
-        if not any(manifest.get(o[0]) for o in OBSERVERS) and manifest.get("settings") is None \
-                and not manifest.ids("backup:"):
+        if manifest.get("settings") is None and not manifest.ids("backup:"):
             return []
         try:
-            _read_settings(ctx.settings_path)
+            _read_settings(ctx)
         except InstallError as exc:
             return [Action(f"left  {exc} -- the observer entries stay", left=True)]
-        return [Action(f"write {ctx.settings_path}: remove this installer's two entries (read again just "
+        return [Action(f"write {ctx.settings_path}: remove this installer's entries (read again just "
                        "before writing)", functools.partial(_settings_uninstall, ctx, manifest))]
 
 
@@ -1780,16 +2114,20 @@ def _read_path(ctx: Context) -> tuple[str | None, int | None]:
     return value, kind
 
 
+def _is_folder(segment: str, kind: int | None, folder: Path | str) -> bool:
+    """Whether one PATH segment names *folder*: surrounding whitespace and
+    quotes ignored, variables expanded for ``REG_EXPAND_SZ``, then compared
+    as paths (case and slashes, and a trailing separator, normalised)."""
+    segment = segment.strip().strip('"').strip()
+    if not segment:
+        return False
+    if kind == REG_EXPAND_SZ:
+        segment = os.path.expandvars(segment)
+    return _same_path(segment, folder)
+
+
 def _on_path(value: str | None, kind: int | None, folder: Path) -> bool:
-    for segment in (value or "").split(";"):
-        segment = segment.strip().strip('"')
-        if not segment:
-            continue
-        if kind == REG_EXPAND_SZ:
-            segment = os.path.expandvars(segment)
-        if _same_path(segment, folder):
-            return True
-    return False
+    return any(_is_folder(segment, kind, folder) for segment in (value or "").split(";"))
 
 
 def _with(value: str | None, folder: Path) -> str:
@@ -1861,8 +2199,13 @@ def _path_uninstall(ctx: Context, manifest: Manifest) -> Outcome:
             return outcome
         else:
             segments = (value or "").split(";")
-            mine = [i for i, s in enumerate(segments) if s == folder]
+            mine = [i for i, segment in enumerate(segments) if _is_folder(segment, kind, folder)]
             if not mine:
+                # Said only on a value read again just now.
+                ctx.checkpoint("path-before-compare")
+                if _read_path(ctx) != (value, kind):
+                    outcome.lines.append("  again the user PATH changed while the installer worked: reading it again")
+                    continue
                 manifest.drop("path")
                 outcome.lines.append(f"  gone  {folder} is no longer on the user PATH")
                 return outcome
@@ -1933,7 +2276,9 @@ class UserPath(Step):
     def install(self, ctx, manifest, opts):
         folder = ctx.scripts_dir
         record = manifest.get("path")
-        wanted = opts.add_to_path or manifest.data["plan"]["add_to_path"]
+        # Only --repair uses what was installed; a plain run does what its
+        # own options say (a folder the person took off PATH stays off).
+        wanted = opts.add_to_path or (opts.repair and manifest.data["plan"]["add_to_path"])
         value, kind = _read_path(ctx)
         others = _other_cli_notes(ctx, value, kind)
         if _on_path(value, kind, folder):
@@ -2036,7 +2381,7 @@ class HostTask(Step):
 
     def install(self, ctx, manifest, opts):
         record = manifest.get("host")
-        wanted = opts.register_host or manifest.data["plan"]["register_host"]
+        wanted = opts.register_host or (opts.repair and manifest.data["plan"]["register_host"])
         if not wanted and record is None:
             return [Action("skip  no task registered (opt-in: --register-host)")]
         if not _host_allowed():
@@ -2044,8 +2389,11 @@ class HostTask(Step):
         name = ctx.tasks.name(ctx.ledger_home)
         command = host_command(ctx)
         live = ctx.tasks.definition(name)
+        if live is None and not wanted:
+            return [Action(f"note  {name} is not registered (it was removed since the install); "
+                           "--register-host registers it again")]
         if live is None:
-            then = " and start it" if opts.start else " (not started: --start starts it)"
+            then =" and start it" if opts.start else " (not started: --start starts it)"
             verb = "redo " if record is not None else "task "
             return [Action(f"{verb} register {name}: {subprocess.list2cmdline(command)}{then}",
                            functools.partial(_host_register, ctx, manifest, name, opts.start))]
@@ -2173,6 +2521,15 @@ def preflight(ctx: Context, opts: Options) -> list[str]:
     if not ctx.claude_dir.parent.is_dir():
         problems.append(f"{ctx.claude_dir.parent} does not exist; this installer creates no folder above the "
                         "Claude folder")
+    from .primitives import fsops
+
+    if fsops.is_link(ctx.claude_dir):
+        problems.append(f"the Claude folder {ctx.claude_dir} is a link, which self-learn's own writers refuse; "
+                        "point CLAUDE_CONFIG_DIR at the real folder, or make it a real folder")
+    for folder in (ctx.state_dir.parent, ctx.state_dir):
+        if fsops.is_link(folder):
+            problems.append(f"the installer's state folder {folder} is a link; it keeps its manifest and lock "
+                            "only in a real folder (move the folder back, or set LOCALAPPDATA)")
     for path in (ctx.claude_dir, ctx.plugin):
         why_not = ctx.check_volume(path)
         if why_not is not None:
@@ -2225,7 +2582,8 @@ def _options(argv: Sequence[str] | None) -> Options:
 
 
 class _Lock:
-    """The one installer at a time for this user: held for the whole run."""
+    """The one installer at a time for this user: held for the whole run.
+    The lock file lives beside the manifests (:data:`LOCK_NAME`)."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -2235,7 +2593,9 @@ class _Lock:
     def __enter__(self) -> "_Lock":
         from .primitives import locks
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for folder in (self.path.parent.parent, self.path.parent):
+            if not os.path.lexists(folder):
+                folder.mkdir()
         self._holder = locks.open_lock(self.path, purpose="private")
         try:
             self._lease = locks.acquire(self._holder.fileno(), path=self.path, wait=0.0)
@@ -2249,6 +2609,35 @@ class _Lock:
             self._lease.release()
         if self._holder is not None:
             self._holder.close()
+
+
+def _missing_state_folders(ctx: Context) -> list[Path]:
+    """The state folders that do not exist yet (outermost first): the ones
+    this run will create, recorded before they are."""
+    return [f for f in (ctx.state_dir.parent, ctx.state_dir) if not os.path.lexists(f)]
+
+
+def _clear_state(ctx: Context, folders: Sequence[Path]) -> list[str]:
+    """After the lock is released: when no manifest of any checkout remains,
+    remove the lock file and then *folders* (state folders this installer
+    created), each only when it is a real, empty folder."""
+    from .primitives import fsops
+
+    if not folders or any(ctx.state_dir.glob("checkout-*.json")):
+        return []
+    lines = []
+    lock = ctx.lock_path
+    try:
+        if os.path.lexists(lock) and not fsops.is_link(lock):
+            _unlink_owned(lock)
+    except OSError:
+        pass  # another installer holds it now: the folders stay
+    for folder in sorted({Path(f) for f in folders}, key=lambda f: len(str(f)), reverse=True):
+        if not os.path.lexists(folder) or fsops.is_link(folder):
+            continue
+        if _rmdir_if_empty(folder) != "removed":
+            lines.append(f"  kept  {folder} (not empty)")
+    return lines
 
 
 def execute(argv: Sequence[str] | None, ctx: Context) -> int:
@@ -2265,25 +2654,49 @@ def execute(argv: Sequence[str] | None, ctx: Context) -> int:
                 say(f"{PROG}: {problem}")
             say(f"{PROG}: nothing was changed")
             return EXIT_REFUSED
+    else:
+        from .primitives import fsops
+
+        for folder in (ctx.state_dir.parent, ctx.state_dir):
+            if fsops.is_link(folder):
+                say(f"{PROG}: the installer's state folder {folder} is a link; nothing was changed")
+                return EXIT_REFUSED
+    if opts.dry_run:
+        try:
+            return _run(ctx, opts, [])[0]
+        except InstallError as exc:
+            say(f"{PROG}: {exc}")
+            return EXIT_REFUSED
+    created = _missing_state_folders(ctx)
+    to_clear: list[Path] = list(created)
     try:
-        if opts.dry_run:
-            return _run(ctx, opts)
         with _Lock(ctx.lock_path):
-            return _run(ctx, opts)
+            code, removed_folders = _run(ctx, opts, created)
+            to_clear += removed_folders
     except InstallError as exc:
         say(f"{PROG}: {exc}")
-        return EXIT_REFUSED
+        code = EXIT_REFUSED
+    except OSError as exc:
+        # The state folder or the manifest could not be written: nothing
+        # else was done (the manifest is written before every change).
+        say(f"{PROG}: the installer's state could not be written ({exc}); run the installer again")
+        code = EXIT_REFUSED
+    for line in _clear_state(ctx, to_clear):
+        say(line)
+    return code
 
 
-def _run(ctx: Context, opts: Options) -> int:
+def _run(ctx: Context, opts: Options, created: Sequence[Path]) -> tuple[int, list[Path]]:
+    """One run under the lock; the exit code, and the state folders a
+    removed manifest had recorded as created (cleared after the lock)."""
     say = ctx.out
-    manifest = Manifest.load(ctx)
+    manifest = Manifest.load(ctx, created)
     if opts.uninstall and not manifest.exists:
         say(f"{PROG}: nothing to uninstall for this checkout (no manifest at {manifest.path})")
-        return EXIT_OK
+        return EXIT_OK, []
     if opts.repair and not manifest.exists:
         say(f"{PROG}: nothing recorded to repair (no manifest at {manifest.path}); run it without --repair")
-        return EXIT_REFUSED
+        return EXIT_REFUSED, []
 
     steps = [*reversed(STEPS), Folders()] if opts.uninstall else list(STEPS)
     try:
@@ -2291,9 +2704,9 @@ def _run(ctx: Context, opts: Options) -> int:
                   else step.install(ctx, manifest, opts)) for step in steps]
     except OSError as exc:
         say(f"{PROG}: {exc}; nothing was changed")
-        return EXIT_REFUSED
+        return EXIT_REFUSED, []
 
-    if not opts.dry_run and not opts.uninstall and not opts.repair:
+    if not opts.dry_run and not opts.uninstall:
         plan = manifest.data["plan"]
         wanted = {"add_to_path": plan["add_to_path"] or opts.add_to_path,
                   "register_host": plan["register_host"] or opts.register_host}
@@ -2302,6 +2715,7 @@ def _run(ctx: Context, opts: Options) -> int:
             manifest.save()
 
     left = 0
+    failed = 0
     for step, actions in plans:
         if not actions:
             continue
@@ -2314,36 +2728,46 @@ def _run(ctx: Context, opts: Options) -> int:
             say(f"  {action.line}")
             try:
                 outcome = action.apply()
-            except InstallError as exc:
-                say(f"{PROG}: {exc}")
-                say(f"{PROG}: stopped; what was done so far is recorded in {manifest.path} (--repair finishes it)")
-                return EXIT_REFUSED
-            except Exception as exc:  # noqa: BLE001 - one line, then stop
-                notes = "; ".join(getattr(exc, "__notes__", []) or [])
-                say(f"{PROG}: {step.title}: {type(exc).__name__}: {exc}{' (' + notes + ')' if notes else ''}")
-                say(f"{PROG}: stopped; what was done so far is recorded in {manifest.path} (--repair finishes it)")
-                return EXIT_REFUSED
+            except Exception as exc:  # noqa: BLE001 - one line, then stop (install) or go on (uninstall)
+                if isinstance(exc, InstallError):
+                    say(f"{PROG}: {exc}")
+                else:
+                    notes = "; ".join(getattr(exc, "__notes__", []) or [])
+                    say(f"{PROG}: {step.title}: {type(exc).__name__}: {exc}{' (' + notes + ')' if notes else ''}")
+                if not opts.uninstall:
+                    say(f"{PROG}: stopped; what was done so far is recorded in {manifest.path}; run the "
+                        "installer again (or --repair) to finish it")
+                    return EXIT_REFUSED, []
+                # Uninstall goes on with the other steps: each is undone on
+                # its own, and what failed stays on record for another run.
+                say(f"  left  that step failed; it stays on record and --uninstall tries it again")
+                failed += 1
+                break
             if outcome is not None:
                 for line in outcome.lines:
                     say(line)
                 left += outcome.left
 
+    removed: list[Path] = []
     if opts.uninstall and not opts.dry_run:
         try:
             if manifest.entries:
                 manifest.save()
                 say(f"kept {manifest.path}: it still names what was left")
             else:
-                for folder in manifest.remove():
-                    say(f"  kept  {folder} (not empty)")
+                removed = manifest.remove()
         except OSError as exc:
             say(f"{PROG}: the manifest {manifest.path} could not be updated ({exc}); run --uninstall again")
-            return EXIT_REFUSED
+            return EXIT_REFUSED, []
     if opts.dry_run:
         say("dry run: nothing was changed")
+    elif failed:
+        say(f"done with {failed} step(s) failed and {left} item(s) left (see the lines above)")
     else:
         say("done." if not left else f"done; {left} item(s) left as they were (see the 'left' lines)")
-    return EXIT_LEFT if left else EXIT_OK
+    if failed:
+        return EXIT_REFUSED, removed
+    return (EXIT_LEFT if left else EXIT_OK), removed
 
 
 def main(argv: Sequence[str] | None = None) -> int:
