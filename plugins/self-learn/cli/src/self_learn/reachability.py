@@ -42,6 +42,7 @@ off it goes through ``getattr(..., <default>)``.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,6 +178,10 @@ def read_instrument(claude_dir: Path) -> Instrument:
                             cmd = hook.get("command") if isinstance(hook, dict) else None
                             if isinstance(cmd, str):
                                 hook_registrations.append((event, matcher_str, cmd))
+                                if os.name == "nt":
+                                    rule = _windows_rule_argument(hook)
+                                    if rule is not None:
+                                        hook_registrations.append((event, matcher_str, rule))
 
     # known_marketplaces.json (§5.1A) — the CLAUDE-DIR facet, not settings:
     # a read failure here leaves `marketplaces` empty and never sets
@@ -540,6 +545,25 @@ def _matcher_covers(matcher: str, tool: str) -> bool | None:
         return None
 
 
+def _windows_rule_argument(hook: dict) -> str | None:
+    """Windows only (S-201): a guard is registered there as a program with
+    arguments (``self-learn-hook.exe evaluate --rule <file> ...``), so the
+    entry's ``command`` names the shared program, not the guard. The rule
+    file its arguments name identifies the guard instead; ``None`` when the
+    entry names none."""
+    args = hook.get("args")
+    if not isinstance(args, list):
+        return None
+    for n, arg in enumerate(args):
+        if not isinstance(arg, str):
+            continue
+        if arg == "--rule" and n + 1 < len(args) and isinstance(args[n + 1], str):
+            return args[n + 1]
+        if arg.startswith("--rule="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 def _rp_hook(
     claude_dir: Path,
     record: Record,
@@ -572,10 +596,15 @@ def _rp_hook(
         ), script
 
     script_name = script.name
+    names = {script_name}
+    if os.name == "nt":
+        # The registration on Windows names the guard's rule file, which
+        # sits under the script's name with ``.rule.json`` (S-201).
+        names.add(script_name.removesuffix(".sh") + ".rule.json")
     matching_any = [
         (event, matcher)
         for (event, matcher, command) in instrument.hook_registrations
-        if Path(command).name == script_name
+        if Path(command).name in names
     ]
     if not matching_any:
         return "unreachable", "not-registered", (
