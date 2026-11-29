@@ -23,7 +23,9 @@ not do" (with why).
   restore. The install writes to `%USERPROFILE%\.claude` and the user PATH.
 - Have installed: 64-bit Python 3.12 or 3.13 (with none installed, run
   `uv python install 3.13` before the first `uv sync`), uv, Git for Windows
-  with a name and email set (`git config --global user.name`, `user.email`),
+  with a name and email set (`git config --global user.name`, `user.email`;
+  without them `self-learn init` stops and names the two commands, and
+  self-learn never sets them for you),
   Claude Code 2.1.295 or later (`claude --version`), signed in. Windows
   Terminal helps for step 8 but is optional.
 - Work in a terminal on the desktop itself, not over SSH: the installer's
@@ -116,8 +118,11 @@ Evidence: `(Get-Content -Raw $SETTINGS | ConvertFrom-Json).hooks.SessionStart.ho
 2.3 **Read hook never blocks a read.** Ask Claude to read
 `$CO\plugins\self-learn\skills\self-learn\references\routing-doctrine.md`.
 Expected: the read succeeds with no hook message.
-Evidence: run `(Get-ChildItem $CACHE -Recurse -Filter *.jsonl | Get-Content | Measure-Object -Line).Lines`
-before and after the read: the count grows (a line count, not the lines).
+Evidence: Claude's reply quotes the file's first heading, and the session
+shows no hook error or "blocked" message for the read. (The read observer
+records only reads of the reference files self-learn manages in a registered
+host, on Linux too, so a read of this plugin file adds nothing under
+`$CACHE`; a cache count that does not grow here is expected.)
 
 ## 3. A first capture
 

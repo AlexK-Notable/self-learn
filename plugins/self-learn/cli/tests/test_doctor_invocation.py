@@ -752,7 +752,19 @@ def test_dc10_no_network_no_extra_spawn(monkeypatch, capsys, _home, tmp_path):
     recorded = []
     real_run = subprocess.run
 
+    identity_reads = []
+
     def _recording_run(argv, *a, **kw):
+        # S-NEXT-w17-osfit: the one sanctioned addition to `Doc-a`'s single
+        # subprocess: the `git-identity` row asks git, locally and
+        # read-only, whether a ledger commit would have a name and email --
+        # exactly `git -C <home> var GIT_AUTHOR_IDENT` and `...
+        # GIT_COMMITTER_IDENT`. Answered here (an identity exists); nothing
+        # else may run.
+        if (len(argv) == 5 and argv[0] == "git" and argv[1] == "-C" and argv[3] == "var"
+                and argv[4] in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")):
+            identity_reads.append(argv[4])
+            return subprocess.CompletedProcess(argv, 0, "T <t@example.invalid> 0 +0000\n", "")
         recorded.append(list(argv))
         if argv != [argv[0], "--version"] or len(argv) != 2:
             pytest.fail(f"unexpected subprocess argv: {argv}")
@@ -785,6 +797,7 @@ def test_dc10_no_network_no_extra_spawn(monkeypatch, capsys, _home, tmp_path):
     monkeypatch.setitem(_sys.modules, "claude_agent_sdk", None)
     rc, out = _run(["doctor", "invocation"], capsys)
     assert recorded == []
+    assert identity_reads == ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]  # control: the row asked
     monkeypatch.delitem(_sys.modules, "claude_agent_sdk", raising=False)
 
     # fake importer present: recorder fires exactly once

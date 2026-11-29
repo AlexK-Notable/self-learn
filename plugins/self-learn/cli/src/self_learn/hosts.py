@@ -565,6 +565,18 @@ def is_repo_root(path: Path | str) -> bool:
     return bool(toplevel) and Path(toplevel).resolve() == target
 
 
+def _identity_missing_message(target: Path) -> str:
+    """``host add --init``'s refusal when Git has no name or email
+    (S-NEXT-w17-osfit): nothing was registered, and a retry skips the
+    ``git init`` it already did."""
+    return (
+        f"Git has no name or email set, so {target} was initialized but its "
+        "first commit could not be made; nothing was registered.\nself-learn "
+        "leaves that choice to you. Set them once, then run the same "
+        "self-learn host add again:\n" + gitops.identity_commands_text()
+    )
+
+
 def _init_for_registration(path: Path | str) -> None:
     """The ``--init`` leg (09 §11 Y-17 semantics matrix; 13 §3 mirror):
     make the exact path a committable repo BEFORE the standard
@@ -616,6 +628,10 @@ def _init_for_registration(path: Path | str) -> None:
         raise HostsError(f"git init {target} did not finish: {exc}") from exc
     if init.returncode != 0:
         raise HostsError(f"git init {target} failed: {init.stderr.strip()}")
+    # S-NEXT-w17-osfit: asked after `git init` (the new repository's own
+    # config is what the commit reads) and again after a failed commit.
+    if gitops.identity_missing(target):
+        raise HostsError(_identity_missing_message(target))
     try:
         commit = procs.run_bounded(
             ["git", "-C", str(target), "commit", "--allow-empty", "-m", INIT_COMMIT_SUBJECT],
@@ -629,6 +645,8 @@ def _init_for_registration(path: Path | str) -> None:
             "step (inspect the repo by hand, then re-run)"
         ) from exc
     if commit.returncode != 0:
+        if gitops.identity_missing(target):
+            raise HostsError(_identity_missing_message(target))
         raise HostsError(
             f"{target} was initialized (git init) but the empty root "
             f"commit failed: {commit.stderr.strip()} — nothing was "

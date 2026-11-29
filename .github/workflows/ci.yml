@@ -362,6 +362,7 @@ jobs:
             'test_init_reports_failed_config_rollback'
             'test_statement_failure_preserves_committed_receipt[symlink]'
             'test_statement_failure_preserves_committed_receipt[malformed]'
+            'test_windows_init_and_capture_name_a_missing_git_identity'
           )
           foreach ($version in '3.12', '3.13') {
             if ($version -eq '3.13') {
@@ -1099,6 +1100,7 @@ jobs:
             'test_warn_hook_one_motion_end_to_end'
             'test_batch_hook_lines_as_on_linux'
             'test_windows_a_guard_activated_on_linux'
+            'test_windows_a_guard_the_ledger_says_linux_activated_is_inactive_here'
             'test_windows_the_doctor_names_guards_that_watch_only_bash'
             'test_hook_carrying_skills_rename_retire_and_write'
             'test_windows_skill_script_end_to_end'

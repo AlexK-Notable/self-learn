@@ -126,6 +126,7 @@ from . import compiled
 from . import domain
 from . import gitops
 from . import intents
+from . import os_fit
 from . import provider
 from . import scan as scan_mod
 from . import sentinel
@@ -471,6 +472,7 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
     if not hosts_path(home).is_file():
         return Verdict.UNMEASURED, "hosts.yaml absent — reachability not checked"
     failures: list[str] = []
+    inactive: list[str] = []  # S-NEXT-w17-osfit
     checked = 0
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
@@ -488,6 +490,9 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
             checked += 1
             target = _reference_target_for(home, bucket, record)
             if target is None:
+                if (elsewhere := os_fit.lesson_host_reason(home, bucket, record)) is not None:
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-NEXT-w17-osfit
+                    continue
                 failures.append(
                     f"{record.id}: reference target unresolvable via "
                     "hosts.yaml — register the host, then "
@@ -523,17 +528,29 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
                 f"{record.id}: not named by its loaded surface "
                 f"({named}) — write a resolving pointer to {target}"
             )
+    note = _inactive_note(inactive)
+    checked -= len(inactive)
     if failures:
         return Verdict.FAIL, (
             f"{len(failures)} of {checked} reference-routed record(s) "
-            "unreachable: " + "; ".join(failures)
+            "unreachable: " + "; ".join(failures) + note
         )
     if not checked:
+        if inactive:
+            return Verdict.PASS, "no other reference-routed records" + note
         return Verdict.PASS, "no reference-routed records — nothing to reach"
     return Verdict.PASS, (
         f"{checked} reference-routed record(s) reachable from their "
-        "scope's loaded surface"
+        "scope's loaded surface" + note
     )
+
+
+def _inactive_note(inactive: list[str]) -> str:
+    """S-NEXT-w17-osfit: lessons a row did not check because they belong to
+    the other operating system, named in the one wording."""
+    if not inactive:
+        return ""
+    return f"; {len(inactive)} inactive on this machine ({'; '.join(inactive)})"
 
 
 def _section_targets(
@@ -787,6 +804,7 @@ def _check_drift(
     if not hosts_path(home).is_file():
         return Verdict.UNMEASURED, "hosts.yaml absent — drift not checked"
     failures: list[str] = []
+    inactive: list[str] = []  # S-NEXT-w17-osfit
     checked = 0
     # U-hostmode PLAIN8: non-failing region-verdict notes (unknown/stale/
     # clean) for PLAIN-mode managed targets — never gate the boolean, but
@@ -820,6 +838,11 @@ def _check_drift(
 
             if destination == "reference":
                 ref_target = _reference_target_for(home, bucket, record)
+                if ref_target is None and (
+                    elsewhere := os_fit.lesson_host_reason(home, bucket, record)
+                ) is not None:
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-NEXT-w17-osfit
+                    continue
                 if ref_target is None:
                     failures.append(
                         f"{record.id}: references target unresolvable via "
@@ -854,6 +877,9 @@ def _check_drift(
 
             target = _target_for(home, bucket, record)
             if target is None:
+                if (elsewhere := os_fit.lesson_host_reason(home, bucket, record)) is not None:
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-NEXT-w17-osfit
+                    continue
                 failures.append(
                     f"{record.id}: target unresolvable via hosts.yaml — "
                     "register the host, then `self-learn recompile`"
@@ -968,11 +994,15 @@ def _check_drift(
                                 "automated repair, the human retargets the "
                                 "pattern"
                             )
+    note = _inactive_note(inactive)
+    checked -= len(inactive)
     if failures:
-        return Verdict.FAIL, "; ".join(failures)
+        return Verdict.FAIL, "; ".join(failures) + note
     if not checked:
+        if inactive:
+            return Verdict.PASS, "no other routed managed-destination records" + note
         return Verdict.PASS, "no routed managed-destination records — no drift possible"
-    ok_message = f"{checked} routed record(s) present in their compiled targets"
+    ok_message = f"{checked} routed record(s) present in their compiled targets" + note
     if unknown_targets:
         # S-102 (M2.3): `recompile --adopt` takes a TARGET (the
         # option is `--adopt TARGET`), so the old bare "run `self-learn
@@ -1005,7 +1035,25 @@ def _check_capture(home: Path) -> tuple[Verdict, str]:
         return Verdict.FAIL, f"cannot write under {home}: {exc}"
     except RecordError as exc:
         return Verdict.FAIL, f"scratch record failed round-trip: {exc}"
+    if gitops.identity_missing(home):
+        # S-NEXT-w17-osfit: the cause, named before any lesson is stranded;
+        # a WARN, never a FAIL (nothing is wrong with the ledger yet).
+        return Verdict.WARN, (
+            f"scratch record round-tripped under {home}, but "
+            + identity_clause()
+        )
     return Verdict.PASS, f"scratch record round-tripped under {home}"
+
+
+def identity_clause() -> str:
+    """One clause naming a missing Git identity as the cause, with the two
+    commands (S-NEXT-w17-osfit): for one-line rows."""
+    first, second = gitops.IDENTITY_COMMANDS
+    return (
+        "Git has no name or email set, so no lesson can be committed to the "
+        "ledger; self-learn leaves that choice to you: "
+        f"`{first}` and `{second}`, then `self-learn reconcile`"
+    )
 
 
 def _check_compiler(targets: dict[Path, list[Record]]) -> tuple[Verdict, str]:
@@ -1141,6 +1189,7 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     checked = 0
     stale = 0
     pinned: list[str] = []
+    inactive: list[str] = []  # S-NEXT-w17-osfit
 
     hosts_known = hosts_path(home).is_file()
     root = None
@@ -1149,6 +1198,7 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             root = load_hosts(home).skills_root
         except HostsError as exc:
             failures.append(f"hosts.yaml unreadable: {exc}")
+    root_elsewhere = os_fit.skills_root_other_system(home) if hosts_known else None
 
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
@@ -1174,6 +1224,13 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                         "unresolvable (no routing.hook.script_path or no "
                         "skills root) — supersede + re-route"
                     )
+                continue
+            if live and root_elsewhere is not None:
+                # S-NEXT-w17-osfit: a registry written on the other system;
+                # nothing here can find, let alone fix, its script.
+                inactive.append(
+                    f"{record.id}: {os_fit.inactive_text(os_fit.skills_root_reason(root_elsewhere))}"
+                )
                 continue
             script = root / rel
             if live:
@@ -1263,8 +1320,11 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                 "dangling — run ./install.sh (or retire the entry)"
             )
 
+    inactive_note = ""
+    if inactive:
+        inactive_note = f"; {len(inactive)} inactive on this machine ({'; '.join(inactive)})"
     if failures:
-        return Verdict.FAIL, "; ".join(failures)
+        return Verdict.FAIL, "; ".join(failures) + inactive_note
     if not hosts_known:
         # fold r3 (2026-09-04), corrected pin — gate r1's ruling on the
         # fold r2 edge: an absent hosts.yaml means the LEDGER WALK NEVER
@@ -1295,6 +1355,8 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             f"{registrations} registration(s) resolvable"
         )
     if checked == 0 and registrations == 0:
+        if inactive:
+            return Verdict.PASS, "0 live hook script(s) checked; 0 registration(s)" + inactive_note
         return Verdict.PASS, "no hook-routed records and no self-learn registrations"
     if checked == 0:
         # fold r2 (2026-09-04), corrected pin — gate r1 Blocker 1: a
@@ -1317,11 +1379,11 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
         # collide.)
         return Verdict.PASS, (
             f"0 hook-routed records; {registrations} registration(s) "
-            "resolvable"
+            "resolvable" + inactive_note
         )
     return Verdict.PASS, (
         f"{checked} live hook script(s) intact; {registrations} "
-        "registration(s) resolvable"
+        "registration(s) resolvable" + inactive_note
     )
 
 
@@ -1380,6 +1442,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             root = load_hosts(home).skills_root
         except HostsError as exc:
             failures.append(f"hosts.yaml unreadable: {exc}")
+    root_elsewhere = os_fit.skills_root_other_system(home) if hosts_known else None
 
     # Rule files a live guard's exact registration owns; every other
     # `evaluate` entry is judged below.
@@ -1431,6 +1494,12 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                         + " — remove the settings.json entry, then the file"
                     )
                 continue
+            if root_elsewhere is not None and not (still_there or runs):
+                # S-NEXT-w17-osfit: a registry written on Linux.
+                inactive.append(
+                    f"{record.id}: {os_fit.inactive_text(os_fit.skills_root_reason(root_elsewhere))}"
+                )
+                continue
             checked += 1
             if not script.is_file():
                 failures.append(
@@ -1458,7 +1527,9 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                         + f" — `self-learn hook deactivate {record.id}`"
                     )
                 else:
-                    inactive.append(f"{record.id}: inactive on this machine — {exc.reason}")
+                    inactive.append(
+                        f"{record.id}: {os_fit.inactive_text(os_fit.rule_unavailable_reason(exc.reason))}"
+                    )
                 continue
             state, detail = hook_activation.record_registration(
                 record, meta, script.name, claude_dir, data, artifact=artifact
@@ -1474,7 +1545,13 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             elif state == "placed":
                 placed_only.append(record.id)
             elif state == "absent":
-                not_active.append(record.id)
+                other = os_fit.guard_other_system(record)
+                if other is not None:  # S-NEXT-w17-osfit: the ledger says whose it is
+                    inactive.append(
+                        f"{record.id}: {os_fit.inactive_text(os_fit.other_system_reason(other))}"
+                    )
+                else:
+                    not_active.append(record.id)
             elif state == "broken":
                 failures.append(f"{record.id}: {detail}")
                 owned.add(_key(str(rule_path)))  # reported once, here
@@ -1628,7 +1705,17 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
 
     rows = reachability_rows(home, claude_dir)
     total = len(rows)
+    # S-NEXT-w17-osfit: guards inactive on this machine because of the
+    # operating system are never counted, only named.
+    inactive: tuple = tuple(getattr(rows, "inactive", None) or ())
+    inactive_note = ""
+    if inactive:
+        inactive_note = f"; {len(inactive)} inactive on this machine (" + "; ".join(
+            f"{v.record_id}: {v.detail}" for v in inactive
+        ) + ")"
     if not total:
+        if inactive:
+            return Verdict.PASS, "no other records in the reachability domain" + inactive_note
         return Verdict.PASS, "no records in the reachability domain"
 
     reachable = [r for r in rows if r.state == "reachable"]
@@ -1659,6 +1746,7 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     # `unmeasurable` (total > 0, reachable == 0, unreachable == 0) is a
     # row that never certified anything, so it is UNMEASURED, never a
     # free PASS by virtue of "nothing failed".
+    msg += inactive_note
     if unreachable or fails_on_settings:
         return Verdict.FAIL, msg
     if not reachable:
@@ -2060,8 +2148,12 @@ def _check_steward_queue(home: Path) -> tuple[Verdict, str]:
         )
     if rows:
         listed = "; ".join(f"{row.record} [{row.bucket}]: {row.reason}" for row in rows)
+        cause = ""
+        if any("is not committed" in row.reason for row in rows) and gitops.identity_missing(home):
+            # S-NEXT-w17-osfit: the cause, not only the consequence.
+            cause = f" -- the cause: {identity_clause()}"
         return Verdict.FAIL, (
-            f"{len(rows)} queued lesson(s) the steward never selects -- {listed}"
+            f"{len(rows)} queued lesson(s) the steward never selects -- {listed}{cause}"
         )
     return Verdict.PASS, "every queued lesson is selectable or held"
 

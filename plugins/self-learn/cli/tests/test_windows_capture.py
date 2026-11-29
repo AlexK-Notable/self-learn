@@ -649,3 +649,48 @@ $blob = git -C $h show "HEAD:$env:CAPTURE_REL"
     assert not list(guard.parent.rglob("worker.dirty")) and not list(guard.parent.rglob("miner.spawn.lock"))
     assert git(host, "config", "--local", "core.longpaths", env=env).strip() == b"false"
     assert git(host, "config", "--global", "core.autocrlf", env=env).strip() == b"true"
+
+
+@windows
+def test_windows_init_and_capture_name_a_missing_git_identity(tmp_path):
+    """S-NEXT-w17-osfit (VM finding 2): on a fresh Git for Windows with no
+    name or email, `init` and a capture say so in self-learn's words, with
+    the two commands, never Git's own block, keep their exit codes, and never
+    set an identity; the remedies they name work."""
+    env = scratch_env(tmp_path)
+    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL",
+                "GIT_COMMITTER_EMAIL", "GIT_CONFIG_NOSYSTEM", "EMAIL"):
+        env.pop(key, None)
+    system = tmp_path / "system-config"
+    system.write_text("[user]\n\tuseConfigOnly = true\n", encoding="utf-8")
+    env["GIT_CONFIG_SYSTEM"] = str(system)
+    global_config = Path(env["GIT_CONFIG_GLOBAL"])
+    global_config.write_text("", encoding="utf-8")
+    entry = "import sys\nfrom self_learn.cli import main\nsys.exit(main(sys.argv[1:]))\n"
+
+    def run(*argv):
+        return subprocess.run([sys.executable, "-c", entry, *argv], cwd=tmp_path, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    commands = ('git config --global user.name "Your Name"',
+                'git config --global user.email "you@example.com"')
+    init = run("init")
+    assert init.returncode == 64, (init.stdout, init.stderr)
+    assert "Git has no name or email set" in init.stderr and all(c in init.stderr for c in commands)
+    assert "Please tell me who you are" not in init.stderr
+    ledger = Path(env["SELF_LEARN_HOME"])
+    assert subprocess.run(["git", "-C", str(ledger), "config", "--local", "--get-regexp", "^user[.]"],
+                          env=env, capture_output=True).stdout == b""  # never set by self-learn
+    global_config.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n", encoding="utf-8")
+    assert run("init").returncode == 0
+    global_config.write_text("", encoding="utf-8")
+    teach = run("teach", "--user", "--no-push", "--fact", "synthetic capture without an identity")
+    assert teach.returncode == 7, (teach.stdout, teach.stderr)
+    assert "lesson NOT COMMITTED — Git has no name or email set" in teach.stderr
+    assert all(c in teach.stderr for c in commands) and "self-learn reconcile" in teach.stderr
+    assert "Please tell me who you are" not in teach.stderr
+    global_config.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n", encoding="utf-8")
+    assert run("reconcile").returncode == 0
+    status = subprocess.run(["git", "-C", str(ledger), "status", "--porcelain", "--", "user"],
+                            env=env, capture_output=True, text=True)
+    assert status.stdout == "", status.stdout

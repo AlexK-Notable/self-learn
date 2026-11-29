@@ -251,17 +251,34 @@ def _has_head(target: Path) -> bool:
     return gitops._git(target, "rev-parse", "--verify", "-q", "HEAD").returncode == 0
 
 
+def identity_missing_message() -> str:
+    """``self-learn init``'s refusal when Git has no name or email; the
+    CLI prefixes ``self-learn init: ``."""
+    return (
+        "Git has no name or email set, so nothing can be committed to the "
+        "ledger.\nself-learn leaves that choice to you. Set them once, then "
+        "run self-learn init again:\n" + gitops.identity_commands_text()
+    )
+
+
 def _commit_allow_empty(target: Path) -> None:
     # Via gitops._git — this is THE call the lock invariant cares about
     # (step 6 commits a pre-existing repo). Raw subprocess made it
     # invisible to the structural analysis (delta code gate).
     # S-109: the ledger's first commit says who made it too.
+    # S-NEXT-w17-osfit: with no Git name or email, say so in our own words
+    # (asked first, and again after a failed commit: config can change in
+    # between); never set one, and never pass Git's own block through.
+    if gitops.identity_missing(target):
+        raise InitError(identity_missing_message())
     by = attribution.stamp(None)
     proc = gitops._git(
         target, "commit", "--allow-empty", "-m", INIT_COMMIT_SUBJECT,
         *(("-m", by) if by else ()),
     )
     if proc.returncode != 0:
+        if gitops.identity_missing(target):
+            raise InitError(identity_missing_message())
         raise InitError(
             f"{target} was initialized but the empty root commit failed: "
             f"{proc.stderr.strip()} — fix your git identity (or commit in "

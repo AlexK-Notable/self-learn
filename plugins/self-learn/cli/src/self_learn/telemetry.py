@@ -617,6 +617,16 @@ def flush(home: Path | str, *, push: bool = True) -> FlushReport:
                 # `_commit_flush`'s stage/commit is what failed. Genuinely
                 # benign (unchanged from pre-fold): the events are on disk
                 # and the NEXT flush's commit sweeps them in.
+                if gitops.identity_missing(home):
+                    # S-NEXT-w17-osfit: name the cause without Git's block;
+                    # the commands are printed once, by the verb itself.
+                    print(
+                        "self-learn: telemetry events are flushed but not "
+                        "committed — Git has no name or email set; the next "
+                        "flush after you set them commits them",
+                        file=sys.stderr,
+                    )
+                    return report
                 print(
                     f"self-learn: telemetry flush commit failed ({exc}) — "
                     "the events are flushed but uncommitted; the next "

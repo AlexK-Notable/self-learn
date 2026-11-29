@@ -35,6 +35,7 @@ from .primitives import names
 from . import attribution
 from . import domain
 from . import gitops
+from . import os_fit
 from . import scan
 from .compilers import _iso, compile_managed_text
 from .hosts import HostsError, load_hosts
@@ -1964,7 +1965,7 @@ def _elide_surface_target(target: str | None, *, home: Path, skills_root) -> str
     return text
 
 
-def _surface_reach(home: Path, claude_dir: Path) -> dict:
+def _surface_reach(home: Path, claude_dir: Path, rows=None) -> dict:
     """U-pointer §6: the `surface_reach` facts block — the SAME verdict
     list :func:`selfcheck._check_surface` renders as a PASS/FAIL row,
     rendered here a second way. Per §4.3 this function may not re-derive,
@@ -1975,7 +1976,8 @@ def _surface_reach(home: Path, claude_dir: Path) -> dict:
     for why those live there instead of a second read of `settings.json`
     or a second `Record.from_path` walk here)."""
     user_claude_md = claude_dir / "CLAUDE.md"
-    rows = reachability_rows(home, claude_dir, user_claude_md=user_claude_md)
+    if rows is None:
+        rows = reachability_rows(home, claude_dir, user_claude_md=user_claude_md)
 
     claude_dir_usable = getattr(rows, "claude_dir_usable", True)
     settings_usable = getattr(rows, "settings_usable", True)
@@ -2123,6 +2125,8 @@ def gather(
         from .selfcheck import claude_runtime_dir  # deferred: same-family reuse
 
         claude_dir = claude_runtime_dir()
+    # One reachability walk serves `surface_reach` and `inactive_here`.
+    reach_rows = reachability_rows(home, claude_dir, user_claude_md=claude_dir / "CLAUDE.md")
 
     buckets: list[dict] = []
     destinations: Counter = Counter()
@@ -2302,7 +2306,13 @@ def gather(
         },
         "reference_shelf": _reference_shelf(home, today, flush_state=flush_state),
         "context_budget": context_budget(home, today, flush_state=flush_state),
-        "surface_reach": _surface_reach(home, claude_dir),
+        "surface_reach": _surface_reach(home, claude_dir, reach_rows),
+        # S-NEXT-w17-osfit: lessons and guards inactive on this machine
+        # because of the operating system (the web UI's Health page lists
+        # them; `doctor` counts them). Never counted in `surface_reach`.
+        "inactive_here": [
+            item.as_dict() for item in os_fit.inactive_here(home, reach_rows=reach_rows)
+        ],
         # S-135 (w33-humane lane 0): per-day counts for the UI's
         # charts, counted from the ledger (never modelled).
         "series": series_mod.day_series(home, today=series_today, events=events),

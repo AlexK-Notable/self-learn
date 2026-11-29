@@ -758,3 +758,39 @@ class TestHealthModelUnits:
         assert health.STATE_WORDS.get("weird", "weird") == "weird"
         note = health.build_health({"reference_shelf": {"instrumented": False, "instrument_state": "new-state", "targets_total": 2}}, {}, {}, [])["reference_note"]
         assert note.endswith("not being counted yet: new-state.")
+
+
+class TestInactiveOnThisMachine:
+    """S-NEXT-w17-osfit: `report --json`'s `inactive_here` (lessons and
+    guards inactive on this machine because of the operating system) as one
+    read-only section, shown only when the list is not empty."""
+
+    ITEMS = [
+        {"id": "lrn-aaaa0001", "kind": "guard",
+         "reason": "activated on Windows only; nothing of it is activated on this machine (Linux)"},
+        {"id": "lrn-aaaa0002/p1", "kind": "premise probe",
+         "reason": "its probe cannot run on Linux (a path on Windows)"},
+        {"id": "s/fmt", "kind": "skill script",
+         "reason": "a Bash script, and this machine has no Git for Windows bash.exe"},
+    ]
+
+    def test_absent_when_the_list_is_empty(self, client) -> None:
+        text = client.get("/report/body").text
+        assert 'aria-label="put off for later"' in text  # positive control: the body rendered
+        assert 'aria-label="inactive on this machine"' not in text
+        assert "Inactive on this machine" not in text
+
+    def test_lists_each_item_with_its_kind_and_reason(self, client, monkeypatch) -> None:
+        from self_learn_ui import ledger
+
+        data = dict(REPORT, inactive_here=self.ITEMS)
+        monkeypatch.setattr(ledger, "report", lambda home: CliRead(data=data))
+        text = client.get("/report/body").text
+        sec = text.split('aria-label="inactive on this machine"', 1)[1].split("</section>", 1)[0]
+        assert "Inactive on this machine (3)" in sec
+        assert "They are not broken and need nothing done here." in sec
+        assert 'href="/record/lrn-aaaa0001"' in sec and 'href="/record/lrn-aaaa0002"' in sec
+        assert ">Warning hook<" in sec and ">Premise check<" in sec and ">Skill script<" in sec
+        assert "activated on Windows only" in sec and "a path on Windows" in sec
+        assert ">s/fmt<" in sec and 'href="/record/s' not in sec  # a script is not a lesson page
+        assert "<form" not in sec and "<button" not in sec  # read-only

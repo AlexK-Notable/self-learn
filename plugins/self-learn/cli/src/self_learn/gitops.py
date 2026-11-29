@@ -345,6 +345,42 @@ def _git_ok(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return proc
 
 
+#: S-NEXT-w17-osfit: the two commands a person runs to give Git a name and
+#: email. self-learn prints them and never runs them (or any other way of
+#: setting an identity): the choice of name and email is the person's.
+IDENTITY_COMMANDS = (
+    'git config --global user.name "Your Name"',
+    'git config --global user.email "you@example.com"',
+)
+
+
+def identity_missing(repo: Path | str) -> bool:
+    """True when Git has no author or committer identity for a commit in
+    *repo*, asked without committing: ``git var GIT_AUTHOR_IDENT`` and
+    ``GIT_COMMITTER_IDENT`` read the environment variables and the local,
+    global and system configuration exactly as ``git commit`` does, and fail
+    exactly when it would refuse for want of a name or email (git 2.56,
+    probed 2026-11-29). Through the same bounded runner as every other git
+    call here. Anything that stops the question being asked (no such
+    folder, a timeout) answers False: only a known missing identity is ever
+    named as the cause of a failure."""
+    repo = Path(repo)
+    if not repo.is_dir():
+        return False
+    try:
+        return any(
+            _git(repo, "var", name).returncode != 0
+            for name in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")
+        )
+    except (GitOpsError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def identity_commands_text(indent: str = "  ") -> str:
+    """The two commands of :data:`IDENTITY_COMMANDS`, one per line."""
+    return "\n".join(indent + cmd for cmd in IDENTITY_COMMANDS)
+
+
 def stage(repo: Path, paths: Iterable[Path | str]) -> list[Path]:
     """``git add -- <existing touched paths>`` — targeted staging, never
     ``-A``. Vanished paths (deletions pre-staged by git mv/rm, or
