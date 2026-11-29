@@ -91,9 +91,12 @@ def _wait_for(predicate, timeout=_SECS, what="condition"):
 # ==========================================================================
 
 
-def test_the_table_releases_background_work_and_keeps_the_desktop_off():
+def test_the_table_releases_background_work_and_keeps_the_desktop_off(monkeypatch):
+    """The background forms are released; in a profile with the desktop
+    switched off (its rollback switch, on since S-197) every
+    `attention` form is refused and the background forms still run."""
     assert capabilities.AVAILABLE["background"] is True and capabilities.AVAILABLE["supervisor"] is True
-    assert capabilities.AVAILABLE["desktop"] is False
+    monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
     parser = cli._build_parser()
     released = [["serve"], ["serve", "--restart"], ["serve", "--max-ticks", "1"], ["worker"],
                 ["worker", "kick"], ["mine"], ["steward"], ["doctor"], ["--selftest"],
@@ -166,7 +169,9 @@ def test_the_doctor_host_row_reads_the_task_on_windows(tmp_path, monkeypatch, st
     assert words in row.detail and "not installed" not in row.detail, row.detail
     assert "steward_last_run_at=never" in row.detail and status.asked == [("\\self-learn\\host-test", 5.0)]
     # The web UI service needs the desktop, still off.
-    ui = provider._ui_row()
+    with monkeypatch.context() as m:  # the desktop's rollback profile
+        m.setitem(capabilities.AVAILABLE, "desktop", False)
+        ui = provider._ui_row()
     assert (ui.verdict, ui.detail) == ("SKIP", "not installed: the web UI service is not available on this "
                                        "machine yet")
 
@@ -266,13 +271,27 @@ def _commit(home: Path, rel: str, text: str) -> None:
     git(home, "commit", "-q", "-m", f"scratch {rel}")
 
 
+def _mine_target_at(target: float):
+    """A stand-in for `serve._today_mine_target` that says today's nightly
+    mine target is *target*. The real one is today's `miner.schedule_time`
+    (03:30 plus jitter), so on a ledger never mined the host's first tick
+    mines only once that time has passed today: before it, at 00:46, the
+    tick rightly waits. Pinning the target a minute in the past makes "the
+    night's target has passed and no mine has run since" hold at any hour
+    (the pattern of `test_serve.py`, which pins the same seam)."""
+    return lambda cache_dir, now, home=None: target
+
+
 def test_one_host_tick_runs_the_catch_up_mine_the_steward_and_the_overseer(ledger, capsys, tmp_path,
                                                                           monkeypatch):
     """`serve --max-ticks 1` on a ledger never mined, with a lesson the
     worker proposed and an overseer whose last run was ten days ago: the
     tick runs the catch-up mine, the steward (which decides the lesson) and
     the overseer (the week's catch-up run), each inside the host, and starts
-    no detached run."""
+    no detached run. Today's mine target is pinned in the past, so the
+    result does not depend on the hour (the overseer's catch-up does not:
+    a run ten days ago is before every week boundary)."""
+    monkeypatch.setattr(serve, "_today_mine_target", _mine_target_at(time.time() - 60))
     monkeypatch.setenv("SELF_LEARN_TRANSCRIPTS_DIR", str(tmp_path / "no-transcripts"))
     monkeypatch.setattr(miner, "_spawn_run", lambda *a, **k: pytest.fail("the host spawned a mine"))
     monkeypatch.setattr(worker, "_spawn_window", lambda *a, **k: pytest.fail("the host spawned a worker"))
@@ -348,6 +367,9 @@ def child_start() -> None:
         path = Path(folder) / f"{os.getpid()}-{created}"
         path.with_suffix(".tmp").write_text(json.dumps(record), encoding="utf-8")
         os.replace(path.with_suffix(".tmp"), path.with_suffix(".json"))
+    target = os.environ.get("W11_MINE_TARGET")
+    if target:  # the test's pinned mine target (`_mine_target_at`), in every child
+        serve._today_mine_target = _mine_target_at(float(target))
     import test_windows_sdk_e2e as kit
 
     kit.child_setup()
@@ -418,7 +440,9 @@ class _Box:
         (site / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
         env.update(PYTHONPATH=str(site), W11_SELVES=str(self.selves),
                    SELF_LEARN_SERVE_TICK_SECS=TICK_SECS,
-                   SELF_LEARN_TRANSCRIPTS_DIR=str(tmp_path / "transcripts"))
+                   SELF_LEARN_TRANSCRIPTS_DIR=str(tmp_path / "transcripts"),
+                   # a host's first tick mines at any hour (see `_mine_target_at`)
+                   W11_MINE_TARGET=str(time.time() - 60))
         (tmp_path / "transcripts").mkdir()
         for key in ("SELF_LEARN_SERVE_TICK_SECS", "SELF_LEARN_TRANSCRIPTS_DIR"):
             os.environ[key] = env[key]  # this process reads the same (restored by the fixture)
@@ -637,11 +661,13 @@ def _ready(box: _Box, what: str) -> dict:
 
 @windows
 def test_windows_desktop_forms_stay_refused_before_any_write(ledger, capsys, tmp_path, monkeypatch):
-    """Every `attention` form (the inbox, its runs and the login check) is
-    refused before dispatch: nothing committed, nothing written, nothing
-    started."""
+    """In the desktop's rollback profile (the switch off; on since
+    S-197), every `attention` form (the inbox, its runs and the
+    login check) is refused before dispatch: nothing committed, nothing
+    written, nothing started."""
     from test_windows_capture import all_forms
 
+    monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
     monkeypatch.setattr(procs, "spawn_detached", lambda *a, **k: pytest.fail("spawned"))
     parser = cli._build_parser()
     before = git(ledger.ledger, "rev-parse", "HEAD").stdout
@@ -771,7 +797,10 @@ def test_windows_the_host_task_lifecycle(box):
     first = box.host_up()
     code, out, err = run_cli("doctor")
     assert "doctor: PASS serve — heartbeat fresh" in out, out
-    assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
+    if capabilities.AVAILABLE["desktop"]:  # no desktop task is registered for this scratch ledger
+        assert "doctor: SKIP ui — no web UI or tray task is registered for this ledger" in out, out
+    else:
+        assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
 
     # A kick with the host running starts the detached worker, as on Linux.
     kick = box.sl("worker", "kick", env=dict(box.env, SELF_LEARN_WORKER_AUTOKICK="1"))

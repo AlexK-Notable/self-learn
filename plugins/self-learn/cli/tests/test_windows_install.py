@@ -495,8 +495,8 @@ def test_install_places_the_links_the_hooks_and_the_manifest(profile):
     uv = str(profile.tools / "uv.exe")
     assert profile.runner.uv_calls == [
         [uv, "sync", "--locked", "--check", "--project", str(profile.plugin / "cli"), "--extra", "desktop"],
-        [uv, "sync", "--locked", "--project", str(profile.plugin / "ui")],
-    ], "the CLI environment is checked, never synced; only the UI is synced"
+        [uv, "sync", "--locked", "--project", str(profile.plugin / "ui"), "--extra", "desktop"],
+    ], "the CLI environment is checked, never synced; only the UI is synced, with its desktop extra"
     for env in profile.runner.envs[1:]:
         assert env is not None and "UV_PROJECT_ENVIRONMENT" not in env
     assert "Audited 39 packages" in profile.out
@@ -662,12 +662,9 @@ def test_a_failed_check_is_one_line_and_changes_nothing(profile, broken, monkeyp
     elif broken == "bits32":
         changes["bits64"] = False
     elif broken == "host-gate":
-        # The gate itself: with the host's capabilities off (they are on
-        # since S-196), --register-host is refused before anything changes.
-        from self_learn.primitives import capabilities
-
+        # The host's switches are on since the background switch-on: the
+        # refusal is its rollback profile's.
         monkeypatch.setitem(capabilities.AVAILABLE, "background", False)
-        monkeypatch.setitem(capabilities.AVAILABLE, "supervisor", False)
         argv = ["--register-host"]
     elif broken == "cli-env-outdated":
         profile.runner.check_code = 1
@@ -1215,7 +1212,7 @@ def test_options_that_do_not_go_together_are_usage_errors(profile):
 
 def test_the_extension_point_is_a_list_of_steps():
     keys = [step.key for step in install_windows.STEPS]
-    assert keys == ["uv", "skill", "commands", "hooks", "path", "host"]
+    assert keys == ["uv", "skill", "commands", "hooks", "path", "host", "desktop"]
     assert all(isinstance(step, install_windows.Step) for step in install_windows.STEPS)
 
 

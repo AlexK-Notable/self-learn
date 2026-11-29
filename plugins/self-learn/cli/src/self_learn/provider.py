@@ -1361,6 +1361,12 @@ def _ui_row() -> Row:
         windows_row = _windows_host_row("ui", "the web UI service", "", "desktop")
         if windows_row is not None:
             return windows_row
+        # The web UI and the tray as Task Scheduler tasks (registered by
+        # `self-learn-install --register-desktop`), never a unit file.
+        from . import _desktop_windows
+
+        verdict, detail = _desktop_windows.doctor_row()
+        return Row(name="ui", verdict=verdict, detail=detail)
     if not serve_mod.is_configured(unit_name):
         return Row(name="ui", verdict="SKIP", detail=f"{unit_name} is not linked on this machine")
     if serve_mod.is_enabled(unit_name, "default.target"):

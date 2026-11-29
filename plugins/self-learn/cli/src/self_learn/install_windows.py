@@ -22,7 +22,12 @@ tell. What it does, each step idempotent:
   to the user PATH;
 - with ``--register-host`` (and ``--start``): the background host's per-user
   logon task, through ``primitives.supervisor``. Without it nothing is
-  scheduled, as ``install.sh`` never enables a unit.
+  scheduled, as ``install.sh`` never enables a unit;
+- with ``--register-desktop`` (and ``--start``): two more tasks the same
+  way, the web UI (``self-learn-ui serve``, started on demand by the opener
+  and the tray, never at logon, with the Linux unit's idle window) and the
+  tray icon (``self-learn-trayicon``, at logon), once the ``desktop``
+  extra imports in both environments.
 
 ``--dry-run`` prints every step and changes nothing (it runs no ``uv sync``
 of any kind and takes no lock); ``--repair`` finishes and re-does what the
@@ -66,8 +71,8 @@ How it stays safe on a person's profile:
 On Linux and macOS the entry point exists (an entry point cannot carry a
 platform marker) but refuses with one line and changes nothing.
 
-The extension point for later lanes (a UI shortcut, the tray's task) is
-:data:`STEPS`, a list of :class:`Step` objects."""
+The extension point for later lanes (a UI shortcut) is :data:`STEPS`, a
+list of :class:`Step` objects."""
 
 from __future__ import annotations
 
@@ -142,6 +147,10 @@ CLI_PROGRAM = "self-learn.exe"
 HOOK_PROGRAM = "self-learn-hook.exe"
 LAUNCHER_PROGRAM = "self-learn-supervise.exe"
 UI_PROGRAM = "self-learn-ui.exe"
+TRAY_PROGRAM = "self-learn-trayicon.exe"
+#: The UI project synced with its ``desktop`` extra (pystray and Pillow on
+#: Windows), as the CLI is (:data:`SYNC_COMMAND`).
+UI_SYNC_COMMAND = "uv sync --locked --project plugins\\self-learn\\ui --extra desktop"
 
 #: The two observer hooks: (manifest id, event, matcher, the exec-form
 #: handler's argument, its timeout). The Linux entries in the hooks'
@@ -162,6 +171,34 @@ REG_EXPAND_SZ = 2
 #: ``capabilities.REQUIRES`` form whose switches the host task needs: the
 #: task runs ``self-learn serve``.
 HOST_FORM = "serve"
+
+#: ``capabilities.REQUIRES`` form the desktop tasks need (the tray polls
+#: ``self-learn attention --json``), plus the ``supervisor`` switch.
+DESKTOP_FORM = "attention"
+#: The order the desktop tasks are registered in (uninstall: reversed).
+DESKTOP_ROLES = ("ui", "tray")
+#: ``SELF_LEARN_UI_IDLE_EXIT_SECONDS`` for the web UI's task: the Linux
+#: unit's window (the server's default under systemd), so a UI the task
+#: started still exits when nobody uses it. A UI test ties it to
+#: ``self_learn_ui.open_windows.UNIT_IDLE_EXIT_SECONDS``.
+UI_IDLE_EXIT_SECONDS = 600
+#: How long the launcher lets the UI or the tray finish after a stop
+#: request (neither watches the stop event, so this is a short wait).
+DESKTOP_STOP_GRACE_S = 5.0
+#: What must import for each desktop task to start (the extras' modules).
+DESKTOP_MODULES = {"cli": ("winrt.windows.ui.notifications", "winrt.windows.data.xml.dom"),
+                   "ui": ("pystray", "PIL.Image")}
+IMPORT_CHECK_TIMEOUT_S = 60.0
+#: Run as ``python -I -c`` in an environment: prints the JSON list of the
+#: modules (its arguments) that do not import there.
+_IMPORT_PROBE = ("import importlib, json, sys\n"
+                 "missing = []\n"
+                 "for name in sys.argv[1:]:\n"
+                 "    try:\n"
+                 "        importlib.import_module(name)\n"
+                 "    except Exception:\n"
+                 "        missing.append(name)\n"
+                 "print(json.dumps(missing))\n")
 
 #: Variables that would send a uv child to another environment than the
 #: project's own ``.venv``; removed from every uv child's environment.
@@ -216,6 +253,25 @@ class HostTasks(Protocol):
     def start(self, name: str) -> None: ...
 
     def unregister(self, name: str) -> None: ...
+
+    def desktop_name(self, role: str, home: Path) -> str: ...
+
+    def expected_service(self, name: str, spec: "TaskSpec", home: Path) -> tuple[str, str]: ...
+
+    def register_service(self, name: str, spec: "TaskSpec", home: Path) -> None: ...
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    """One desktop task: its command, whether it starts at logon, the
+    launcher's stop grace, and the variables the launcher sets for it."""
+
+    role: str
+    command: list[str]
+    description: str
+    at_logon: bool
+    stop_grace: float
+    environment: dict[str, str]
 
 
 @dataclass
@@ -510,6 +566,24 @@ class SupervisorTasks:
 
         supervisor.unregister(name)
 
+    def desktop_name(self, role: str, home: Path) -> str:
+        from .primitives import _supervisor_tasks as tasks
+
+        return {"ui": tasks.ui_name, "tray": tasks.tray_name}[role](home)
+
+    def expected_service(self, name: str, spec: TaskSpec, home: Path) -> tuple[str, str]:
+        from .primitives import _supervisor_tasks as tasks
+
+        program, arguments, _folder = tasks.action_for(name, spec.command, Path(os.path.abspath(home.expanduser())),
+                                                       stop_grace=spec.stop_grace, environment=spec.environment)
+        return program, arguments
+
+    def register_service(self, name: str, spec: TaskSpec, home: Path) -> None:
+        from .primitives import supervisor
+
+        supervisor.register_service(name, spec.command, description=spec.description, at_logon=spec.at_logon,
+                                    stop_grace=spec.stop_grace, environment=dict(spec.environment), home=home)
+
 
 def _windows_volume(path: Path) -> str | None:
     """Why a junction cannot live at or point into *path* (the nearest
@@ -785,7 +859,7 @@ def manifest_path(ctx: Context) -> Path:
 
 
 _FIXED_IDS = {"uv:ui": "command", "skill": "junction", "commands": "junction", "settings": "file-edit",
-              "path": "user-env", "host": "task"}
+              "path": "user-env", "host": "task", "ui": "task", "tray": "task"}
 _STATUSES = ("pending", "done")
 _OBSERVER_IDS = tuple(o[0] for o in OBSERVERS)
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -804,7 +878,8 @@ def _recovery(ctx: Context, path: Path) -> str:
             f"remove the hook entries that run {ctx.hook_program} from {ctx.settings_path} (the installer's "
             f"backups are the settings.json.self-learn-bak.* files beside it); remove {ctx.scripts_dir} from "
             "your user PATH if it is there; unregister any \\self-learn\\host-* task you registered with "
-            f"--register-host; then delete {path} and run the installer again.")
+            "--register-host and any \\self-learn\\ui-* or \\self-learn\\tray-* task you registered with "
+            f"--register-desktop; then delete {path} and run the installer again.")
 
 
 def link_paths(ctx: Context) -> dict[str, tuple[Path, Path]]:
@@ -834,6 +909,18 @@ def host_command(ctx: Context) -> list[str]:
     return [str(ctx.scripts_dir / CLI_PROGRAM), "serve"]
 
 
+def desktop_specs(ctx: Context) -> dict[str, TaskSpec]:
+    """The two desktop tasks, from the checkout's UI environment."""
+    return {
+        "ui": TaskSpec("ui", [str(ctx.ui_scripts_dir / UI_PROGRAM), "serve"],
+                       "self-learn web UI (started on demand)", at_logon=False,
+                       stop_grace=DESKTOP_STOP_GRACE_S,
+                       environment={"SELF_LEARN_UI_IDLE_EXIT_SECONDS": str(UI_IDLE_EXIT_SECONDS)}),
+        "tray": TaskSpec("tray", [str(ctx.ui_scripts_dir / TRAY_PROGRAM)], "self-learn tray icon",
+                         at_logon=True, stop_grace=DESKTOP_STOP_GRACE_S, environment={}),
+    }
+
+
 class Manifest:
     """What this installer wrote for this checkout and user. Rewritten
     atomically after every change, and BEFORE the change it records."""
@@ -852,7 +939,7 @@ class Manifest:
         return cls(manifest_path(ctx), {
             "kind": MANIFEST_KIND, "version": MANIFEST_VERSION, "checkout": str(ctx.plugin),
             "user": ctx.user, "claude_dir": str(ctx.claude_dir), "ledger_home": str(ctx.ledger_home),
-            "plan": {"add_to_path": False, "register_host": False},
+            "plan": {"add_to_path": False, "register_host": False, "register_desktop": False},
             "created_folders": [str(f) for f in created_folders], "entries": [],
         }, False)
 
@@ -911,7 +998,11 @@ class Manifest:
         if not isinstance(data["ledger_home"], str):
             return "has no ledger"
         plan = data["plan"]
-        if (not isinstance(plan, dict) or set(plan) != {"add_to_path", "register_host"}
+        # A manifest from before --register-desktop has no such key (read as
+        # False); every manifest this build writes has it.
+        if (not isinstance(plan, dict)
+                or set(plan) not in ({"add_to_path", "register_host"},
+                                     {"add_to_path", "register_host", "register_desktop"})
                 or not all(isinstance(v, bool) for v in plan.values())):
             return "has a malformed plan"
         allowed_state = {_canon(ctx.state_dir), _canon(ctx.state_dir.parent)}
@@ -1113,7 +1204,9 @@ def _validate_entry(entry: dict, kind: str, ctx: Context, links: dict,
     if not status_ok:
         return "has no status"
     if kind == "command":
-        if set(entry) != {"id", "kind", "status", "args"} or entry["args"] != ui_sync_args(ctx):
+        # The build before --register-desktop synced the UI without its extra.
+        if set(entry) != {"id", "kind", "status", "args"} or entry["args"] not in (
+                ui_sync_args(ctx), ui_sync_args(ctx)[:-2]):
             return "is not this installer's UI sync"
         return None
     if kind == "junction":
@@ -1147,13 +1240,14 @@ def _validate_entry(entry: dict, kind: str, ctx: Context, links: dict,
     if kind == "task":
         if set(entry) != {"id", "kind", "status", "name", "command"}:
             return "is malformed"
-        if entry["command"] != host_command(ctx):
-            return "is not this checkout's host command"
+        host = entry["id"] == "host"
+        if entry["command"] != (host_command(ctx) if host else desktop_specs(ctx)[entry["id"]].command):
+            return f"is not this checkout's {'host' if host else entry['id']} command"
         if not _same_path(data["ledger_home"], ctx.ledger_home):
             return (f"was registered for the ledger {data['ledger_home']!r}, not {ctx.ledger_home} "
                     "(set SELF_LEARN_HOME as it was)")
         try:
-            name = ctx.tasks.name(ctx.ledger_home)
+            name = ctx.tasks.name(ctx.ledger_home) if host else ctx.tasks.desktop_name(entry["id"], ctx.ledger_home)
         except Exception as exc:  # noqa: BLE001 - a name that cannot be derived is a refusal
             return f"cannot be checked ({exc})"
         if entry["name"] != name:
@@ -1191,6 +1285,7 @@ class Options:
     register_host: bool = False
     start: bool = False
     add_to_path: bool = False
+    register_desktop: bool = False
 
 
 class Step:
@@ -1239,7 +1334,9 @@ def _text(stream: object) -> str:
 
 
 def ui_sync_args(ctx: Context) -> list[str]:
-    return ["sync", "--locked", "--project", str(ctx.ui_project)]
+    """With the ``desktop`` extra (pystray and Pillow, Windows only): a sync
+    without it would remove them, and a registered tray could not start."""
+    return ["sync", "--locked", "--project", str(ctx.ui_project), "--extra", "desktop"]
 
 
 def _ui_sync(ctx: Context, manifest: Manifest) -> Outcome:
@@ -1280,7 +1377,7 @@ class UiSync(Step):
             return [Action(line, functools.partial(_ui_sync, ctx, manifest))]
         if opts.repair and (record is None or record["status"] == "done"):
             program = ctx.ui_scripts_dir / UI_PROGRAM
-            current, _why = _uv_check(ctx, ctx.ui_project, [])
+            current, _why = _uv_check(ctx, ctx.ui_project, ["--extra", "desktop"])
             if program.is_file() and current:
                 return [Action("ok    the UI environment matches its lock")]
         return [Action(line, functools.partial(_ui_sync, ctx, manifest))]
@@ -2531,9 +2628,173 @@ def _mark_only(manifest: Manifest, entry_id: str) -> None:
     manifest.mark(entry_id, "done")
 
 
+# ------------------------------------------------------ the desktop tasks
+
+
+def _desktop_allowed() -> bool:
+    from .primitives import capabilities
+
+    needs = capabilities.REQUIRES[DESKTOP_FORM] | {"supervisor"}
+    return all(capabilities.AVAILABLE[cap] for cap in needs)
+
+
+_DESKTOP_OFF = "the web UI and tray tasks are not available on Windows yet"
+
+
+def _ours_service(ctx: Context, name: str, spec: TaskSpec, live: tuple[str, str] | None) -> bool:
+    """The live task's action is the one this installer registers for
+    *spec* (the launcher, with exactly these arguments)."""
+    if live is None:
+        return False
+    program, arguments = ctx.tasks.expected_service(name, spec, ctx.ledger_home)
+    return _same_path(live[0], program) and live[1] == arguments
+
+
+def _missing_modules(ctx: Context, python: Path, modules: Sequence[str]) -> list[str] | None:
+    """The *modules* that do not import in the environment of *python*
+    (isolated mode, so nothing from the current folder or the user's site
+    is read); ``None`` when that could not be told."""
+    if not python.is_file():
+        return None
+    try:
+        result = ctx.run([str(python), "-I", "-c", _IMPORT_PROBE, *modules], IMPORT_CHECK_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        missing = json.loads(_text(result.stdout).strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+    if not (isinstance(missing, list) and all(isinstance(m, str) and m in modules for m in missing)):
+        return None
+    return missing
+
+
+def desktop_extra_problems(ctx: Context) -> list[str]:
+    """Why a desktop task could not start, one line per environment, each
+    naming the exact command that installs the ``desktop`` extra there;
+    empty when both environments import it."""
+    problems = []
+    for project, scripts, command in (("CLI", ctx.scripts_dir, SYNC_COMMAND),
+                                      ("UI", ctx.ui_scripts_dir, UI_SYNC_COMMAND)):
+        missing = _missing_modules(ctx, scripts / "python.exe", DESKTOP_MODULES[project.lower()])
+        if missing is None:
+            problems.append(f"whether the {project} environment {scripts.parent} has the desktop extra could "
+                            f"not be checked; run {command}")
+        elif missing:
+            problems.append(f"the {project} environment {scripts.parent} cannot import {', '.join(missing)}; "
+                            f"run {command}")
+    return problems
+
+
+def _desktop_register(ctx: Context, manifest: Manifest, spec: TaskSpec, name: str, start: bool) -> Outcome | None:
+    if not _desktop_allowed():
+        raise InstallError(f"--register-desktop: {_DESKTOP_OFF}; no task was registered")
+    program = Path(spec.command[0])
+    if not program.is_file():
+        raise InstallError(f"{program} is missing (run {UI_SYNC_COMMAND}); no task was registered")
+    problems = desktop_extra_problems(ctx)
+    if problems:
+        raise InstallError("--register-desktop: the desktop extra is not installed, so the "
+                           f"{'web UI' if spec.role == 'ui' else 'tray'} could not start: "
+                           + "; ".join(problems) + f"; then run the installer again. {name} was not registered")
+    if ctx.tasks.definition(name) is not None:
+        return Outcome([f"  left  {name} appeared while the installer ran: left alone"], 1)
+    manifest.put({"id": spec.role, "kind": "task", "status": "pending", "name": name, "command": spec.command})
+    ctx.tasks.register_service(name, spec, ctx.ledger_home)
+    ctx.checkpoint(f"task-{spec.role}-registered")
+    if not _ours_service(ctx, name, spec, ctx.tasks.definition(name)):
+        raise InstallError(f"{name} does not read back as the task this installer registered")
+    manifest.mark(spec.role, "done")
+    if start and spec.at_logon:
+        ctx.tasks.start(name)
+    return None
+
+
+def _desktop_start(ctx: Context, name: str) -> None:
+    if not _desktop_allowed():
+        raise InstallError(f"--start: {_DESKTOP_OFF}")
+    ctx.tasks.start(name)
+
+
+def _desktop_unregister(ctx: Context, manifest: Manifest, role: str, name: str) -> Outcome | None:
+    if not _desktop_allowed():
+        return Outcome([f"  left  {name}: {_DESKTOP_OFF}, so the installer does not touch the task"], 1)
+    live = ctx.tasks.definition(name)
+    if live is None:
+        manifest.drop(role)
+        return Outcome([f"  gone  {name} (already removed)"])
+    if not _ours_service(ctx, name, desktop_specs(ctx)[role], live):
+        return Outcome([f"  left  {name} was changed since the install (it now runs {live[0]}): left alone"], 1)
+    ctx.tasks.unregister(name)
+    ctx.checkpoint(f"task-{role}-unregistered")
+    manifest.drop(role)
+    return None
+
+
+class DesktopTasks(Step):
+    """Opt-in (``--register-desktop``): the web UI's task (started on demand
+    by the opener and the tray's "Restart the web UI", never at logon) and
+    the tray's logon task, for this ledger. Registered only once the
+    ``desktop`` extra imports in the CLI and UI environments; removed only
+    while their action is still the one registered here."""
+
+    key = "desktop"
+    title = "web UI and tray tasks (opt-in)"
+
+    def install(self, ctx, manifest, opts):
+        records = {role: manifest.get(role) for role in DESKTOP_ROLES}
+        wanted = opts.register_desktop or (opts.repair and manifest.data["plan"].get("register_desktop", False))
+        if not wanted and not any(records.values()):
+            return [Action("skip  no web UI or tray task registered (opt-in: --register-desktop)")]
+        if not _desktop_allowed():
+            return [Action(f"left  {_DESKTOP_OFF}; nothing was registered or changed", left=True)]
+        actions: list[Action] = []
+        for role, spec in desktop_specs(ctx).items():
+            record = records[role]
+            name = ctx.tasks.desktop_name(role, ctx.ledger_home)
+            live = ctx.tasks.definition(name)
+            if live is None and not wanted:
+                actions.append(Action(f"note  {name} is not registered (it was removed since the install); "
+                                      "--register-desktop registers it again"))
+                continue
+            if live is None:
+                if not spec.at_logon:
+                    then = " (started when a page is opened, never at logon)"
+                else:
+                    then = " and start it" if opts.start else " (starts at logon; --start starts it now)"
+                verb = "redo " if record is not None else "task "
+                actions.append(Action(f"{verb} register {name}: {subprocess.list2cmdline(spec.command)}{then}",
+                                      functools.partial(_desktop_register, ctx, manifest, spec, name, opts.start)))
+                continue
+            if record is None or not _ours_service(ctx, name, spec, live):
+                what = "was not registered by this installer" if record is None else "was changed since the install"
+                actions.append(Action(f"left  {name} {what}: left alone", left=True))
+                continue
+            mine: list[Action] = []
+            if record["status"] == "pending":
+                mine.append(Action(f"done  {name} (an interrupted run registered it)",
+                                   functools.partial(_mark_only, manifest, role)))
+            if opts.start and spec.at_logon:
+                mine.append(Action(f"start {name}", functools.partial(_desktop_start, ctx, name)))
+            actions.extend(mine or [Action(f"ok    {name} is registered")])
+        return actions
+
+    def uninstall(self, ctx, manifest, opts):
+        actions = []
+        for role in reversed(DESKTOP_ROLES):
+            record = manifest.get(role)
+            if record is not None:
+                actions.append(Action(f"task  unregister {record['name']} (if it is still this installer's; "
+                                      "stops it if it runs)",
+                                      functools.partial(_desktop_unregister, ctx, manifest, role, record["name"])))
+        return actions
+
+
 #: THE extension point: every step the installer runs, in order (an
 #: uninstall runs them in reverse). A later lane adds its own Step here
-#: (the UI's Start menu shortcut, the tray's logon task).
+#: (the UI's Start menu shortcut).
 STEPS: list[Step] = [
     UiSync(),
     Link("skill", "skill (junction)"),
@@ -2541,6 +2802,7 @@ STEPS: list[Step] = [
     ObserverHooks(),
     UserPath(),
     HostTask(),
+    DesktopTasks(),
 ]
 
 
@@ -2647,6 +2909,8 @@ def preflight(ctx: Context, opts: Options) -> list[str]:
             problems.append(f"a junction cannot be made there: {why_not}")
     if opts.register_host and not _host_allowed():
         problems.append(f"--register-host: {_HOST_OFF}, so no task would run; leave the option out for now")
+    if opts.register_desktop and not _desktop_allowed():
+        problems.append(f"--register-desktop: {_DESKTOP_OFF}, so no task would run; leave the option out for now")
     if not problems and not opts.dry_run and ctx.uv is not None:
         current, why_uv = _uv_check(ctx, ctx.cli_project, ["--extra", "desktop"])
         if current is False:
@@ -2677,19 +2941,23 @@ def _parser() -> argparse.ArgumentParser:
                         help="append the CLI's Scripts folder to the user PATH")
     parser.add_argument("--register-host", action="store_true",
                         help="register the background host's logon task (never started without --start)")
-    parser.add_argument("--start", action="store_true", help="with --register-host: start the task now")
+    parser.add_argument("--register-desktop", action="store_true",
+                        help="register the web UI's task (started on demand) and the tray's logon task")
+    parser.add_argument("--start", action="store_true",
+                        help="with --register-host or --register-desktop: start the logon tasks now")
     return parser
 
 
 def _options(argv: Sequence[str] | None) -> Options:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.start and not args.register_host:
-        parser.error("--start needs --register-host")
-    if (args.uninstall or args.repair) and (args.add_to_path or args.register_host):
+    if args.start and not (args.register_host or args.register_desktop):
+        parser.error("--start needs --register-host or --register-desktop")
+    if (args.uninstall or args.repair) and (args.add_to_path or args.register_host or args.register_desktop):
         parser.error("--uninstall and --repair take no step option (repair uses what was installed)")
     return Options(dry_run=args.dry_run, repair=args.repair, uninstall=args.uninstall,
-                   register_host=args.register_host, start=args.start, add_to_path=args.add_to_path)
+                   register_host=args.register_host, start=args.start, add_to_path=args.add_to_path,
+                   register_desktop=args.register_desktop)
 
 
 class _Lock:
@@ -2877,7 +3145,8 @@ def _run(ctx: Context, opts: Options, created: Sequence[Path]) -> tuple[int, lis
     if not opts.dry_run and not opts.uninstall:
         plan = manifest.data["plan"]
         wanted = {"add_to_path": plan["add_to_path"] or opts.add_to_path,
-                  "register_host": plan["register_host"] or opts.register_host}
+                  "register_host": plan["register_host"] or opts.register_host,
+                  "register_desktop": plan.get("register_desktop", False) or opts.register_desktop}
         if wanted != plan or not manifest.exists:
             manifest.data["plan"] = wanted
             manifest.save()
