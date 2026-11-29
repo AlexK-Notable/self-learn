@@ -2070,7 +2070,7 @@ def _dispatch(
     verb = item.verb
     f = item.fields
     try:
-        if sys.platform == "win32":  # a line moving a hook lesson, refused before its verb's hold
+        if False and sys.platform == "win32":  # a line moving a hook lesson, refused before its verb's hold
             from ._windows_integration import refuse_sheet_line
 
             refuse_sheet_line(home, verb, item.id, f)

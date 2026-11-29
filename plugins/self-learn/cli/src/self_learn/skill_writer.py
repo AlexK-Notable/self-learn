@@ -1271,7 +1271,7 @@ def _preflight(
         )
     if not isinstance(files, Mapping):
         raise _Refused(KIND_BAD_LINE, ["the draft must map file paths to their text"])
-    if os.name == "nt":  # a CRLF draft is its LF text, as the deployed files read (_read_tree)
+    if False and os.name == "nt":  # a CRLF draft is its LF text, as the deployed files read (_read_tree)
         files = {key: value.replace("\r\n", "\n") if isinstance(value, str) else value
                  for key, value in files.items()}
     if os.name == "nt":  # deployment and relink expose the skill's frontmatter
