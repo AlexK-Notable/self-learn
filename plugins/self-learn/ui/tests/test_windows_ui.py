@@ -21,10 +21,12 @@ What runs where:
   ``run_bounded``, the exit status a stop leaves, and UTF-8 on the ask
   input pipe.
 
-**Stand-ins.** The installed Windows CLI still refuses ``ask``,
-``summarise``, ``attention check-login`` and ``worker kick`` (their
-capabilities are switched on by later integration lanes, which prove those
-pages end to end). So every test of an action, a turn or a stop runs a
+**Stand-ins.** When these tests were written the installed Windows CLI
+refused ``ask``, ``summarise``, ``attention check-login`` and ``worker
+kick`` (their capabilities are switched on by later integration lanes, which
+prove those pages end to end; S-NEXT-w10-sdk released ``ask`` and
+``summarise``, whose UI-style stop the CLI's ``test_windows_sdk_e2e.py``
+drives). So every test of an action, a turn or a stop runs a
 stand-in script in the CLI's place, and proves the UI's transport (how the
 child is started, fed, read, stopped and reported), not the verb itself.
 The real CLI runs only where Windows already allows it: ``init`` through the

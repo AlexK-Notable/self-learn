@@ -474,7 +474,9 @@ def test_windows_doctor_invocation_names_the_installed_claude_exe(ledger, capsys
     monkeypatch.setattr(provider, "_resolve_sdk_cli_path", lambda: (str(bundled), "bundled"))
     version = provider._bundled_cli_version(claude_agent_sdk)
     code, out, err = run(capsys, "doctor", "invocation")
-    assert code == 0, err
+    # The bundled copy is older than a registered model floor, so the sdk
+    # row may FAIL on the floor (S-69): that is the doctor doing its job.
+    assert code in (0, 1), err
     sdk_line = next(line for line in out.splitlines() if " sdk — " in line)
     assert f"cli={installed} chosen by installed (PATH)" in sdk_line, sdk_line
     assert f"operative-cli={version}" in sdk_line, sdk_line
@@ -959,13 +961,13 @@ def test_windows_console_interrupt_of_a_foreground_run_leaves_no_child(child_env
     session = _wait_ready(hanging, proc)
     watch = _watch(reaper, session["pids"])
     assert session["contained"] is contained and all(watch.alive())
+    owner = _Watch([session["self"]])
+    reaper.append(owner.kill)
     helper = subprocess.run([sys.executable, "-c", CONSOLE_HELPER, str(proc.pid), event],
                             creationflags=subprocess.DETACHED_PROCESS, capture_output=True, text=True, timeout=60)
     # A console close also ends every process still attached when it lands,
     # the helper included (STATUS_CONTROL_C_EXIT).
     assert helper.returncode in ((0, 0xC000013A) if event == "close" else (0,)), helper.stderr
-    owner = _Watch([session["self"]])
-    reaper.append(owner.kill)
     owner.wait_dead(30)
     proc.wait(timeout=60)
     if contained:
