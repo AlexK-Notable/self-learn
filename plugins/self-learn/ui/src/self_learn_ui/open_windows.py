@@ -129,6 +129,13 @@ WINDOW_TITLE_PREFIX = "self-learn — "
 BROWSER_IMAGES = ("msedge.exe", "chrome.exe")
 #: How long :func:`ensure_hidden_console` keeps trying to attach.
 HIDDEN_CONSOLE_SECS = 5.0
+#: The console helper: it lends its console without a window and ends as
+#: soon as a second process shares that console (or after 10 s).
+HIDDEN_CONSOLE_HELPER = ("import ctypes, time\n"
+                         "k = ctypes.WinDLL('kernel32'); ids = (ctypes.c_uint32 * 8)()\n"
+                         "end = time.monotonic() + 10\n"
+                         "while time.monotonic() < end and k.GetConsoleProcessList(ids, 8) < 2:\n"
+                         "    time.sleep(0.01)\n")
 #: How long an opener waits for another one (of this user and ledger) to
 #: finish starting the server: that one's task status, task start and
 #: readiness wait, with room to spare.
@@ -507,9 +514,14 @@ def ensure_hidden_console() -> HiddenConsole:
     console).
 
     How: a console helper is started detached (``CREATE_NO_WINDOW``: a
-    console without a window), this process attaches to its console, and the
-    helper is ended at once, on every path (the console stays while this
-    process is attached to it)."""
+    console without a window) and this process attaches to its console. The
+    helper ends by itself as soon as a second process shares its console,
+    and this waits until it has (the console stays while this process is
+    attached). When attaching fails, the helper is ended here, with its
+    console. Never by ending its tree after an attach: the console host is
+    one of its descendants, and ending it would leave this process attached
+    to a dead console (every console child then fails to start, 0xC0000142,
+    seen on the runner)."""
     if sys.platform != "win32":
         raise OSError("a console without a window is a Windows matter")
     import ctypes
@@ -527,7 +539,7 @@ def ensure_hidden_console() -> HiddenConsole:
         log("no python.exe beside this interpreter: no console without a window")
         return HiddenConsole("failed")
     try:
-        holder = procs.spawn_detached([str(python), "-I", "-S", "-c", "import time; time.sleep(10)"])
+        holder = procs.spawn_detached([str(python), "-I", "-S", "-c", HIDDEN_CONSOLE_HELPER])
     except OSError as exc:
         log(f"could not start a console helper ({exc.strerror or type(exc).__name__}): "
             "no console without a window")
@@ -551,10 +563,27 @@ def ensure_hidden_console() -> HiddenConsole:
             time.sleep(0.05)
     finally:
         try:
-            stop_identified(holder.pid, identity)
+            if state == "attached":
+                if not wait_gone(holder.pid, identity, HIDDEN_CONSOLE_SECS):
+                    log("the console helper has not ended yet; it ends by itself within 10 s")
+            else:
+                stop_identified(holder.pid, identity)
         except Exception as exc:  # noqa: BLE001 - it ends by itself within 10 s anyway
             log(f"could not end the console helper ({type(exc).__name__})")
     return HiddenConsole(state, holder.pid)
+
+
+def wait_gone(pid: int, identity: Any, secs: float) -> bool:
+    """Wait until *pid* no longer names the process *identity* describes."""
+    from self_learn.primitives import procs
+
+    deadline = time.monotonic() + secs
+    while True:
+        if identity is None or procs.process_identity(pid) != identity:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
 
 
 def allow_foreground(pid: int) -> None:
