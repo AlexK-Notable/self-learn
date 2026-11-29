@@ -4217,6 +4217,10 @@ def _retirement_preflight(
         assert retiring.spec is not None
         _refuse_unsafe_tracked_removal(home, retiring.spec, record.id)  # S-89
         return retiring
+    if os.name == "nt" and destination == "hook":
+        from ._windows_integration import refuse_hook
+
+        refuse_hook(record.id)
     if destination == "hook":
         # S-71 fold: the first hosts.yaml read on this path. Wrapped HERE,
         # not inside `_hook_script_location`, whose other callers (hook
@@ -6201,6 +6205,20 @@ def route_dry_run(
         )
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
+    if os.name == "nt" and destination == "hook":
+        # The preview refuses as the route would, before the example replay
+        # (which runs the generated Bash script) is reached.
+        try:
+            from ._windows_integration import refuse_hook
+
+            refuse_hook(record_id)
+        except VerbError as exc:
+            would_refuse.append(refusal_text(exc))
+            errors.append(exc)
+            return RouteDryRunResult(
+                id=record_id, destination=destination, scope=record.scope,
+                would_refuse=would_refuse, refusal_errors=errors,
+            )
     if destination == "hook":
         # A hook route is a one-motion approval flow (M3: the whole
         # generated script IS the preview) — a dry run over the
@@ -7380,6 +7398,10 @@ def route(
                 f"route {record_id}: a hook compile input needs dest: hook, "
                 f"not {destination!r}"
             )
+        if os.name == "nt" and destination == "hook":
+            from ._windows_integration import refuse_hook
+
+            refuse_hook(record_id)
         if destination == "hook":
             hook_route = (
                 _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
@@ -10445,6 +10467,10 @@ def _reroute_plan(
             f"reroute {record_id}: a hook compile input needs dest: hook, not {destination!r}"
         )
     hook_route: _HookRoute | None = None
+    if os.name == "nt" and destination == "hook":
+        from ._windows_integration import refuse_hook
+
+        refuse_hook(record_id)
     if destination == "hook" and hook_input is not None:
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
     elif destination == "new-skill" and resolved_dest.ref_name:
@@ -13152,6 +13178,11 @@ def _pending_verdicts(
       bytes, or the lesson is no longer a live warning hook.
 
     A hook not recorded pending is never placed by this rule."""
+    if os.name == "nt":  # hooks off: pending placements are left as recorded
+        from . import _windows_integration as _win
+
+        if _win.hooks_off():
+            return [], {}, []
     from . import hook_pending
 
     wanted = set(only_records) if only_records is not None else None
@@ -13332,6 +13363,11 @@ def refresh_warn_hooks(
     commit."""
     home = Path(home)
     result = HookRefreshResult()
+    if os.name == "nt":  # hooks off: no candidate is built, replayed or stored
+        from . import _windows_integration as _win
+
+        if _win.hooks_off():
+            return result
     todo, result.refused = _plan_warn_hook_refresh(home, only_records)
     if not todo:
         return result
@@ -13577,6 +13613,13 @@ def recompile(
             # and report's routed_live accumulation use, never a third
             # inline definition of "is this routing still live".
             retired = not domain.is_canon_live(record)
+            if os.name == "nt" and destination == "hook":
+                from .primitives.capabilities import hook_destination_refusal
+
+                refusal = hook_destination_refusal(record.id)
+                if refusal is not None:
+                    result.warnings.append(f"{refusal}; its hook was not recompiled")
+                    continue
             if destination == "hook":
                 meta = (record.routing or {}).get("hook") or {}
                 if retired:
