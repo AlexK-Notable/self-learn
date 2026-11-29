@@ -412,6 +412,7 @@ else
     >>"$SCRATCH/stderr.log" 2>&1
   printf '  config.yaml now names: %s\n' "$WORKING"
 
+  RUNS_BEFORE=$(ls "$SELF_LEARN_HOME/cases/runs" 2>/dev/null | tr '\n' ' ')
   STEWARD_2=$(sl_json steward run --json)
   MODEL_CALLS=$((MODEL_CALLS + $(py '
 import json, sys
@@ -446,11 +447,16 @@ outcome = result.get("outcome")
 if status != "complete":
     print(f"RUN-NOT-COMPLETE (record status={status}, reported outcome={outcome})")
     raise SystemExit
-if attempts < 2:
-    print(f"NOT-RE-ATTEMPTED (highest packet attempt_count={attempts}, expected >= 2)")
+# The proof of a re-attempt is that the run step 2 left unfinished is the one
+# that completed. Its failure is an environment failure (the binary was too
+# old), which holds the packet without using up an attempt, so the count
+# alone stays 1 after a healthy recovery.
+if attempts < 2 and f"{run_id}.json" not in sys.argv[3].split():
+    print(f"NOT-RE-ATTEMPTED (a new run {run_id}; highest packet attempt_count={attempts}, "
+          "and the run from step 2 was not resumed)")
     raise SystemExit
 print(f"OK (status=complete, highest attempt_count={attempts}, reported outcome={outcome})")
-' "$STEWARD_2" "$SELF_LEARN_HOME")
+' "$STEWARD_2" "$SELF_LEARN_HOME" "$RUNS_BEFORE")
   printf '  committed truth: %s\n' "$VERDICT"
   case "$VERDICT" in OK*) ok ;; *) bad "$VERDICT" ;; esac
 fi
