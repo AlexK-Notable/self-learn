@@ -2190,11 +2190,26 @@ def test_windows_the_token_is_read_only_from_where_the_server_would_write_it(tmp
     assert open_windows.WindowsOps().read_token(path) == "a" * 43
 
 
+#: The installed CLI in the desktop's rollback profile: ``desktop`` switched
+#: off in that child only (it is on since S-NEXT-w12-desktop), so the real
+#: dispatcher refuses ``attention`` as it did before the switch-on.
+_ROLLBACK_CLI = textwrap.dedent("""\
+    import sys
+    from self_learn.primitives import capabilities
+    capabilities.AVAILABLE["desktop"] = False
+    from self_learn import cli
+    sys.exit(cli.main(sys.argv[1:]))
+""")
+
+
 @windows
 def test_windows_real_cli_refusal_shows_broken_with_the_reason(tray, monkeypatch):
-    """The installed CLI refuses ``attention`` on Windows today: the icon is
-    "broken" and the tooltip says why (never a crash, never a quiet idle)."""
-    monkeypatch.setenv("SELF_LEARN_UI_CLI_BIN", str(_SCRIPTS / "self-learn.exe"))
+    """The real CLI refusing ``attention`` (the desktop's rollback profile):
+    the icon is "broken" and the tooltip says why (never a crash, never a
+    quiet idle). The switched-on states are ``test_windows_tray_e2e.py``'s."""
+    shim = tray.tmp / "rollback_cli.py"
+    shim.write_text(_ROLLBACK_CLI, encoding="utf-8")
+    monkeypatch.setenv("SELF_LEARN_UI_CLI_BIN", json.dumps([str(_SCRIPTS / "python.exe"), str(shim)]))
     out = tray.pure("poll")
     assert out["view"]["state"] == "broken"
     assert "unavailable in Windows capture mode (exit 1)" in out["view"]["tooltip_description"]

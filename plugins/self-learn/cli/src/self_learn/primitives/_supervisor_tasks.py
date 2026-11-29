@@ -55,6 +55,7 @@ from xml.sax.saxutils import escape
 
 from . import fsops, locks, names, procs
 from .supervisor import (
+    MAX_STOP_GRACE_SECS,
     RESTART_REQUESTED_EXIT,
     STOP_EVENT_ENV,
     ServiceStatus,
@@ -198,13 +199,23 @@ def host_name(home: Path) -> str:
 def ui_name(home: Path) -> str:
     """The web UI's task for the ledger at *home*, named like
     :func:`host_name` (same folder, same per-user, per-ledger digest) with
-    ``ui-`` in place of ``host-``. Nothing registers it yet; the opener
+    ``ui-`` in place of ``host-``. ``self-learn-install --register-desktop``
+    registers it (started on demand, never at logon); the opener
     (``self_learn_ui.open_windows``) and the tray start or restart it
     through the facade when it exists, and start the UI another way when it
     does not."""
     key = names.registration_key(Path(os.path.abspath(home)))
     digest = hashlib.sha256(f"{current_sid()}\0{key}".encode("utf-8")).hexdigest()[:16]
     return f"{FOLDER}ui-{digest}"
+
+
+def tray_name(home: Path) -> str:
+    """The tray icon's task for the ledger at *home* (``tray-`` and the same
+    digest as :func:`host_name`), registered at logon by
+    ``self-learn-install --register-desktop``."""
+    key = names.registration_key(Path(os.path.abspath(home)))
+    digest = hashlib.sha256(f"{current_sid()}\0{key}".encode("utf-8")).hexdigest()[:16]
+    return f"{FOLDER}tray-{digest}"
 
 
 def stop_event_name(leaf_name: str) -> str:
@@ -616,22 +627,25 @@ def check_program(path: str) -> str:
 
 
 def task_xml(*, user: str, command: str, arguments: str, working_directory: str,
-             description: str) -> bytes:
+             description: str, at_logon: bool = True) -> bytes:
     """The task the trial registered (spike, "Full Accepted XML") without
     ``RestartOnFailure``: the launcher is the one restart policy. UTF-16
     with a byte order mark. It carries no environment and no secret: the
-    launcher's arguments name the ledger, the log folder and the host."""
-    text = f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>{escape(description)}</Description>
-  </RegistrationInfo>
+    launcher's arguments name the ledger, the log folder and the host.
+    ``at_logon=False`` leaves out the logon trigger: the task then runs only
+    when it is started (``/Run``), like a unit that is never enabled."""
+    triggers = f"""
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{escape(user)}</UserId>
     </LogonTrigger>
-  </Triggers>
+  </Triggers>""" if at_logon else ""
+    text = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{escape(description)}</Description>
+  </RegistrationInfo>{triggers}
   <Principals>
     <Principal id="Author">
       <UserId>{escape(user)}</UserId>
@@ -678,15 +692,43 @@ def create_task(name: str, xml: bytes, *, timeout: float) -> None:
         _schtasks("/Create", name, ["/XML", str(path), "/TN", name, "/F"], timeout)
 
 
-def action_for(name: str, command: Sequence[str], home: Path) -> tuple[str, str, str]:
+#: A variable the launcher may set for its command (``--env NAME=VALUE``):
+#: an identifier, never one of the launcher's own (it sets those itself).
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+RESERVED_ENV = frozenset({"SELF_LEARN_HOME", STOP_EVENT_ENV, LAUNCHER_ENV, HANDOFF_ENV, RESTART_ID_ENV})
+
+
+def check_env(name: str, value: str) -> str:
+    """``NAME=VALUE`` for the launcher's ``--env``; :class:`ValueError` for a
+    name that is not an identifier or is the launcher's own, or a value with
+    a NUL (Windows environment blocks end at one)."""
+    if not ENV_NAME.fullmatch(name) or name.upper() in {n.upper() for n in RESERVED_ENV}:
+        raise ValueError(f"the launcher cannot set the variable {name!r}")
+    if "\0" in value:
+        raise ValueError(f"the value of {name} contains a NUL character")
+    return f"{name}={value}"
+
+
+def action_for(name: str, command: Sequence[str], home: Path, *, stop_grace: float | None = None,
+               environment: Mapping[str, str] | None = None) -> tuple[str, str, str]:
     """``(program, arguments, working directory)`` of the task's action,
-    each checked: no ``%`` anywhere, fully qualified programs."""
+    each checked: no ``%`` anywhere, fully qualified programs. *stop_grace*
+    and *environment* become the launcher's ``--stop-grace`` and ``--env``
+    options (sorted by name); left out, the arguments are exactly the host
+    task's."""
     if not command:
         raise ValueError("the supervised command is empty")
     check_program(command[0])
     launcher = str(launcher_path())
     folder = state_dir(home)
-    argv = ["--name", leaf(name), "--state-dir", str(folder), "--home", str(home), "--", *command]
+    options: list[str] = []
+    if stop_grace is not None:
+        if not (math.isfinite(stop_grace) and 0 <= stop_grace <= MAX_STOP_GRACE_SECS):
+            raise ValueError(f"the stop grace must be 0 to {MAX_STOP_GRACE_SECS:g} seconds, not {stop_grace!r}")
+        options += ["--stop-grace", f"{stop_grace:g}"]
+    for key in sorted(environment or {}):
+        options += ["--env", check_env(key, (environment or {})[key])]
+    argv = ["--name", leaf(name), "--state-dir", str(folder), "--home", str(home), *options, "--", *command]
     for value in argv:
         refuse_percent("the supervised command", value)
     refuse_percent("the launcher path", launcher)
@@ -694,16 +736,18 @@ def action_for(name: str, command: Sequence[str], home: Path) -> tuple[str, str,
 
 
 def register(name: str, command: list[str], *, description: str, home: Path,
-             timeout: float) -> None:
+             timeout: float, at_logon: bool = True, stop_grace: float | None = None,
+             environment: Mapping[str, str] | None = None) -> None:
     deadline = time.monotonic() + timeout
     home = Path(os.path.abspath(home.expanduser()))
-    launcher, arguments, folder = action_for(name, command, home)
+    launcher, arguments, folder = action_for(name, command, home, stop_grace=stop_grace,
+                                             environment=environment)
     if not Path(launcher).is_file():
         raise SupervisorUnavailable(f"{launcher} is missing; run `uv sync` for the CLI",
                                     verb="/Create", name=name, detail=launcher)
     Path(folder).mkdir(parents=True, exist_ok=True)
     xml = task_xml(user=current_user(), command=launcher, arguments=arguments,
-                   working_directory=folder, description=description)
+                   working_directory=folder, description=description, at_logon=at_logon)
     with _serialized(name, "/Create", deadline):
         create_task(name, xml, timeout=_remaining(deadline))
 

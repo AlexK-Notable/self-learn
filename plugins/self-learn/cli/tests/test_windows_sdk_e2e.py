@@ -421,6 +421,8 @@ def test_read_commands_doctor_premises_selftest(ledger, capsys):
                 assert "doctor: SKIP serve — not installed: the background host is not available" in out, out
             if not capabilities.AVAILABLE["desktop"]:
                 assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
+            else:  # no desktop task is registered for a scratch ledger
+                assert "doctor: SKIP ui — no web UI or tray task is registered for this ledger" in out, out
             assert re.search(r"doctor: INFO jobs — (a program started|this process is in a job)", out), out
     code, out, err = run(capsys, "doctor", "miner")
     assert code == 0 and "waiting-answers" in out, err
@@ -443,16 +445,20 @@ def test_read_commands_doctor_premises_selftest(ledger, capsys):
 
 
 @windows
-def test_windows_commands_whose_capabilities_stay_off_are_refused(ledger, capsys, tmp_path):
+def test_windows_commands_whose_capabilities_stay_off_are_refused(ledger, capsys, tmp_path, monkeypatch):
     """`attention check-login` is a model call made for the inbox: it needs
     desktop too. The host's own commands need background or supervisor:
-    whichever of these the table still has off is refused."""
+    whichever of these the table still has off is refused (with every
+    capability on, S-NEXT-w12-desktop: the desktop's rollback profile)."""
     from self_learn.primitives import capabilities
 
     assert capabilities.AVAILABLE["sdk"] is True
     before = head(ledger.ledger)
     entries = sorted(tmp_path.rglob("*"))
     off = {c for c, on in capabilities.AVAILABLE.items() if not on}
+    if not off:
+        monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
+        off = {"desktop"}
     forms = (((["attention", "check-login"], "attention"), {"sdk", "desktop"}),
              ((["worker", "kick"], "worker"), {"ledger", "background"}),
              ((["serve"], "serve"), {"background", "supervisor"}),

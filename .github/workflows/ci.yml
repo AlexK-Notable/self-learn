@@ -1658,6 +1658,44 @@ jobs:
             throw "Windows desktop test selection changed: ran $($ran.Count), skipped $($skips.Count), missing $($missing -join ', '), unexpected $($unexpected.Count)"
           }
 
+      - name: Windows desktop end to end (the desktop capability switched on)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          uv sync --locked --project plugins/self-learn/cli --extra desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv sync --locked --project plugins/self-learn/ui --extra desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cliReport = Join-Path $env:RUNNER_TEMP "desktop-e2e.xml"
+          $uiReport = Join-Path $env:RUNNER_TEMP "tray-e2e.xml"
+          Push-Location plugins/self-learn/cli
+          uv run --no-sync python -m pytest tests/test_windows_desktop_e2e.py -p no:cacheprovider -q -rA -s --junitxml=$cliReport
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { exit $code }
+          Push-Location plugins/self-learn/ui
+          uv run --no-sync python -m pytest tests/test_windows_tray_e2e.py -p no:cacheprovider -q -rA -s --junitxml=$uiReport
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { exit $code }
+          $cases = @(([xml](Get-Content -Raw $cliReport)).SelectNodes("//testcase")) + @(([xml](Get-Content -Raw $uiReport)).SelectNodes("//testcase"))
+          $windowsOnly = @(
+            'test_windows_the_inbox_verbs_run_through_the_cli'
+            'test_windows_check_login_runs_with_the_fake_sdk'
+            'test_windows_the_login_hold_popup_starts_its_helper_which_logs_and_fails_quietly'
+            'test_windows_fix_restarts_a_real_host_task_through_the_cli'
+            'test_windows_a_desktop_task_runs_on_demand_with_its_variables_and_stops_within_its_grace'
+            'test_windows_register_desktop_creates_both_tasks_and_uninstall_removes_only_its_own'
+            'test_windows_the_tray_reads_each_state_from_the_real_cli'
+            'test_windows_the_opener_starts_the_real_server_and_an_open_page_receives_navigate'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $missing = @($windowsOnly | Where-Object { $ran -cnotcontains $_ })
+          if ($ran.Count -ne 39 -or $missing.Count -or (Compare-Object -CaseSensitive @('test_desktop_tasks_are_registered_on_windows_only') $skips)) {
+            throw "Windows desktop end-to-end selection changed: ran $($ran.Count), skipped $($skips -join ', '), missing $($missing -join ', ')"
+          }
+
       - name: Verify LF line endings on armor-pinned fixtures
         run: |
           $files = @(
@@ -1677,17 +1715,23 @@ jobs:
           }
           $lines
 
-      - name: Native CLI import, help and refusal
+      - name: Native CLI import, help and the inbox
         working-directory: plugins/self-learn/cli
         run: |
           uv run --no-sync python -c "import self_learn.cli"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --no-sync self-learn --help
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $errFile = Join-Path $env:RUNNER_TEMP "capture-refusal.txt"
-          $out = uv run --no-sync self-learn attention 2>$errFile
-          if ($LASTEXITCODE -ne 1 -or $out -or (Get-Content $errFile -Raw).TrimEnd() -cne 'self-learn attention: unavailable in Windows capture mode') {
-            throw "Unexpected native CLI refusal"
+          # Every capability is on: the last command that was refused natively
+          # now answers (exit 0, or 1 with the document when the scratch
+          # ledger cannot be read), and nothing says "capture mode".
+          $errFile = Join-Path $env:RUNNER_TEMP "native-attention.txt"
+          $out = uv run --no-sync self-learn attention --json 2>$errFile
+          $code = $LASTEXITCODE
+          $err = Get-Content $errFile -Raw
+          $doc = $out | ConvertFrom-Json
+          if ($code -notin 0, 1 -or @('idle', 'new', 'needs-you', 'broken') -cnotcontains $doc.state -or "$err" -match 'capture mode') {
+            throw "Unexpected native CLI inbox: exit $code, state $($doc.state)"
           }
           exit 0
 

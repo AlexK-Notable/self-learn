@@ -51,11 +51,12 @@ SUBFORMS = {
     "skill script review": {L, C, S},
     # S-179: the launcher is registered only on Windows.
     **({"skill script run": {L}} if os.name == "nt" else {}),
-    **dict.fromkeys(("attention seen", "attention packet", "attention feedback", "attention answer",
-                     "attention undo"), {D}),
-    **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
-                     "attention done"), {B, D}),
-    "attention check-login": {S, D},
+    # The inbox (S-NEXT-w12-desktop): what each subcommand touches.
+    **dict.fromkeys(("attention seen", "attention packet", "attention feedback"), {L, D}),
+    **dict.fromkeys(("attention answer", "attention undo"), {L, C, D}),
+    **dict.fromkeys(("attention run", "attention stop", "attention claim", "attention done"), {L, B, D}),
+    "attention fix": {L, B, V, D},
+    "attention check-login": {L, S, D},
     "steward run": {L, S},
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"), {L, S}),
     "canary plant": {L},
@@ -71,19 +72,24 @@ SUBFORMS = {
 }
 # Which top-level verbs need each capability, spelled out independently of the table.
 NEEDED_BY = {
-    "ledger": LEDGER | CANON | JOBS | {"doctor"},
+    "ledger": LEDGER | CANON | JOBS | {"doctor", "attention"},
     "canon": CANON | {"hook"},
     "hooks": {"doctor", "hook"},
     "sdk": JOBS | {"doctor", "ask", "premises", "summarise"},
     "background": JOBS | {"serve"},
-    "supervisor": {"serve", "doctor"},
+    "supervisor": {"serve", "doctor", "attention"},
     "desktop": {"attention"},
 }
 VERBS = BASIC | LEDGER | CANON | JOBS | {"hook", "doctor", "ask", "premises", "summarise", "serve", "attention"}
 VERB_NEEDS = {verb: {cap for cap, verbs in NEEDED_BY.items() if verb in verbs} for verb in VERBS}
 #: The capabilities switched on for Windows: the one place this is pinned
-#: (S-192 sdk, the hooks switch-on, then background and supervisor).
-SWITCHED_ON = {L, C, H, S, B, V}
+#: (S-192 sdk, the hooks switch-on, background and supervisor, then the
+#: desktop: every capability).
+SWITCHED_ON = {L, C, H, S, B, V, D}
+#: Forms the parser knows that stay refused on Windows, each with why. None:
+#: since the desktop switch-on every command form runs on native Windows.
+#: (`skill script run` is the reverse case: a parser node on Windows only.)
+LINUX_ONLY: dict[str, str] = {}
 
 
 def released_forms():
@@ -180,10 +186,11 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
         if outcome is None:
             released.add(form)
     assert released == released_forms()
-    # With the switches on now, only the forms that need the desktop are refused.
+    # Every form the parser knows is released on Windows, or is on the
+    # justified Linux-only list (empty since the desktop switch-on).
     parsed = {form for _, form, _ in all_forms(parser)}
-    assert parsed - released == {
-        form for form, need in {**VERB_NEEDS, **SUBFORMS}.items() if D in need} & parsed
+    assert parsed - released == set(LINUX_ONLY), parsed - released
+    assert len(parsed) > 100 and {"attention", "attention run", "attention check-login", "serve"} <= released
     # teach: an explicit destination, a hook one included, releases the route
     # options and hook input; the analyst (no destination) needs sdk, which is on.
     assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
@@ -191,8 +198,12 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
     for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
         assert cap.refused(parser.parse_args(argv), parser) is None, argv
     assert cap.refused(parser.parse_args(["--selftest"]), parser) is None
-    # The login check also needs the desktop capability (the inbox's page).
+    # The login check also needs the desktop capability (the inbox's page):
+    # released with it, refused in a profile without it.
+    assert cap.refused(parser.parse_args(["attention", "check-login"]), parser) is None
+    monkeypatch.setitem(cap.AVAILABLE, "desktop", False)
     assert cap.refused(parser.parse_args(["attention", "check-login"]), parser) == "attention"
+    monkeypatch.setitem(cap.AVAILABLE, "desktop", True)
     # Fail closed: an unlisted verb or subcommand is refused.
     assert cap.refused(argparse.Namespace(command="unlisted", selftest=False), parser) == "unlisted"
     monkeypatch.delitem(cap.REQUIRES, "doctor settings")

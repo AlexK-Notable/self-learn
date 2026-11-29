@@ -64,9 +64,11 @@ differs, and why:
   published (:meth:`Tray.publish`, behind one lock); at quit, publishing
   stops, then the loop, then the icon.
 
-The ``attention`` capability is still switched off on Windows, so the real CLI
-refuses ``attention --json`` there today: the icon then shows "broken", with
-the refusal in its tooltip. On every system but Windows the program
+The ``desktop`` capability is on (S-NEXT-w12-desktop), so the real CLI answers
+``attention --json``; in its rollback profile (the switch off) the CLI refuses
+and the icon shows "broken", with the refusal in its tooltip.
+``self-learn-install --register-desktop`` registers this program as a logon
+task. On every system but Windows the program
 refuses to run (exit 64) before it reads its arguments, so ``--pure`` too
 runs only on Windows; the tests call :func:`pure_main` directly.
 """

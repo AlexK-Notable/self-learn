@@ -91,9 +91,12 @@ def _wait_for(predicate, timeout=_SECS, what="condition"):
 # ==========================================================================
 
 
-def test_the_table_releases_background_work_and_keeps_the_desktop_off():
+def test_the_table_releases_background_work_and_keeps_the_desktop_off(monkeypatch):
+    """The background forms are released; in a profile with the desktop
+    switched off (its rollback switch, on since S-NEXT-w12-desktop) every
+    `attention` form is refused and the background forms still run."""
     assert capabilities.AVAILABLE["background"] is True and capabilities.AVAILABLE["supervisor"] is True
-    assert capabilities.AVAILABLE["desktop"] is False
+    monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
     parser = cli._build_parser()
     released = [["serve"], ["serve", "--restart"], ["serve", "--max-ticks", "1"], ["worker"],
                 ["worker", "kick"], ["mine"], ["steward"], ["doctor"], ["--selftest"],
@@ -166,7 +169,9 @@ def test_the_doctor_host_row_reads_the_task_on_windows(tmp_path, monkeypatch, st
     assert words in row.detail and "not installed" not in row.detail, row.detail
     assert "steward_last_run_at=never" in row.detail and status.asked == [("\\self-learn\\host-test", 5.0)]
     # The web UI service needs the desktop, still off.
-    ui = provider._ui_row()
+    with monkeypatch.context() as m:  # the desktop's rollback profile
+        m.setitem(capabilities.AVAILABLE, "desktop", False)
+        ui = provider._ui_row()
     assert (ui.verdict, ui.detail) == ("SKIP", "not installed: the web UI service is not available on this "
                                        "machine yet")
 
@@ -637,11 +642,13 @@ def _ready(box: _Box, what: str) -> dict:
 
 @windows
 def test_windows_desktop_forms_stay_refused_before_any_write(ledger, capsys, tmp_path, monkeypatch):
-    """Every `attention` form (the inbox, its runs and the login check) is
-    refused before dispatch: nothing committed, nothing written, nothing
-    started."""
+    """In the desktop's rollback profile (the switch off; on since
+    S-NEXT-w12-desktop), every `attention` form (the inbox, its runs and the
+    login check) is refused before dispatch: nothing committed, nothing
+    written, nothing started."""
     from test_windows_capture import all_forms
 
+    monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
     monkeypatch.setattr(procs, "spawn_detached", lambda *a, **k: pytest.fail("spawned"))
     parser = cli._build_parser()
     before = git(ledger.ledger, "rev-parse", "HEAD").stdout
