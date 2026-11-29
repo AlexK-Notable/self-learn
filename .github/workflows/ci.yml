@@ -1122,7 +1122,7 @@ jobs:
           $prompts = @($ran | Where-Object { $_ -clike 'test_each_agent_is_sent_its_systems_text*' -or $_ -clike 'test_the_windows_compositions_*' -or $_ -clike 'test_a_proposal_written_to_the_windows_instructions_*' })
           $allowed = @("Linux composition: compared with master's bytes on Linux")
           $unexpected = @($skips | Where-Object { $allowed -cnotcontains $_.skipped.message })
-          if ($ran.Count -ne 39 -or $native.Count -ne 9 -or $prompts.Count -ne 6 -or $skips.Count -ne 1 -or $unexpected.Count -ne 0) {
+          if ($ran.Count -ne 45 -or $native.Count -ne 9 -or $prompts.Count -ne 6 -or $skips.Count -ne 1 -or $unexpected.Count -ne 0) {
             throw "Unexpected PowerShell guards and prompts selection: ran $($ran.Count) ($($native.Count) native, $($prompts.Count) prompt), skipped $($skips.Count) ($($unexpected.Count) unexpected): $($ran -join ', ')"
           }
 

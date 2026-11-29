@@ -168,13 +168,64 @@ def test_the_loader_refuses_a_twin_out_of_place(tools):
 def test_a_powershell_call_is_matched_raw_by_a_warning(tmp_path):
     """The S-133 command view is Bash's quoting: under the Bash tool a
     commit message that only mentions the pattern is hidden; under PowerShell
-    the command is matched raw, so the warning fires (never quieter)."""
+    the command is matched as written first, so the warning fires on that
+    quoted mention (the documented direction: louder than Bash, never
+    quieter; the next test shows the view as PowerShell's second chance)."""
     path = _rule_path(tmp_path, WARN_BASH, WARN_BASH_EXAMPLES, powershell=True)
     command = "git commit -m 'stop using pkill -f here'"
     line = hook_compiler.warn_output("PreToolUse", RID, WARN_BASH["warn_message"]) + "\n"
     assert _evaluate(path, _bytes(_call("Bash", command)), "warn") == (0, b"", b"")
     assert _evaluate(path, _bytes(_call("PowerShell", command)), "warn") == (0, line.encode(), b"")
     assert _evaluate(path, _bytes(_call("PowerShell", "pkill -x a")), "warn") == (0, b"", b"")
+
+
+#: The fix-round-1 reviewer's example: a warning pattern that matches only
+#: once the message body is blanked by the Bash view.
+VIEW_ONLY = {"mode": "warn", "event": "PreToolUse", "tools": ["Bash"],
+             "path_regex": "-m [^ ]+ --no-verify", "warn_message": "do not skip the hooks"}
+VIEW_ONLY_EXAMPLES = {
+    "allow": [{"tool_name": "Bash", "tool_input": {"command": "git commit -m 'fix bug'"}}],
+    "warn": [{"tool_name": "Bash", "tool_input": {"command": "git commit -m 'fix bug' --no-verify"}}],
+}
+
+
+def test_a_powershell_warning_takes_the_bash_view_as_a_second_chance(tmp_path):
+    """A warning that matches only the view (``-m [^ ]+ --no-verify``
+    against ``git commit -m 'fix bug' --no-verify``, whose raw ``[^ ]+``
+    stops at ``'fix``) warns under PowerShell exactly as under Bash: the raw
+    text does not match, so the view is tried. A deny guard keeps matching
+    raw: the same pattern as deny lets the raw text through under both."""
+    command = "git commit -m 'fix bug' --no-verify"
+    path = _rule_path(tmp_path, VIEW_ONLY, VIEW_ONLY_EXAMPLES, powershell=True)
+    line = (hook_compiler.warn_output("PreToolUse", RID, VIEW_ONLY["warn_message"]) + "\n").encode()
+    for tool in ("Bash", "PowerShell"):
+        assert _evaluate(path, _bytes(_call(tool, command)), "warn") == (0, line, b""), tool
+        assert _evaluate(path, _bytes(_call(tool, "git commit -m 'fix bug'")), "warn") == (0, b"", b"")
+    deny = {"tools": ["Bash"], "path_regex": VIEW_ONLY["path_regex"], "deny_message": "no"}
+    rule = hook_rules.load_rule(_rule(deny, None, powershell=True))
+    for tool in ("Bash", "PowerShell"):
+        assert hook_rules.evaluate(rule, _bytes(_call(tool, command))).verdict == "allow", tool
+        assert hook_rules.evaluate(rule, _bytes(_call(tool, "git commit -m x --no-verify"))).verdict == "deny"
+
+
+def test_a_two_tool_rule_replays_its_examples_as_powershell_calls_too():
+    """Every stored Bash example of a rule that lists PowerShell is replayed
+    as a PowerShell call: a wrong expectation is reported twice, once per
+    tool; a warning whose example fires only through the view builds, since
+    its PowerShell replay warns too; a rule without the twin replays once."""
+    art = _rule(DENY, DENY_EXAMPLES, powershell=True)
+    assert hook_rules.check_examples(hook_rules.load_rule(art)) == []  # control
+    art["examples"] = [{"input": _call("Bash", "rm -rf x"), "expect": "allow"}]
+    art["digest"] = hook_rules.rule_digest(art)
+    problems = hook_rules.check_examples(hook_rules.load_rule(art))
+    assert len(problems) == 2 and "replayed as a PowerShell call" in problems[1], problems
+    assert '"tool_name": "PowerShell"' in problems[1]
+    one = _rule(DENY, None, powershell=False)
+    one["examples"] = [{"input": _call("Bash", "rm -rf x"), "expect": "allow"}]
+    one["digest"] = hook_rules.rule_digest(one)
+    assert len(hook_rules.check_examples(hook_rules.load_rule(one))) == 1
+    built = _rule(VIEW_ONLY, VIEW_ONLY_EXAMPLES, powershell=True)  # raises if a replay disagrees
+    assert built["tools"] == ["Bash", "PowerShell"]
 
 
 def test_the_evaluate_program_blocks_powershell_hook_json_as_bash(tmp_path):

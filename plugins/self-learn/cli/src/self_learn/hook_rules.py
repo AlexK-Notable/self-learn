@@ -20,8 +20,8 @@ What "exactly" models, step by step (the script's own order):
   replaced the way jq replaces it;
 - the S-133 command view of a warning hook on Bash (:func:`command_view`, a
   port of :data:`hook_compiler.COMMAND_VIEW_AWK` run under ``LC_ALL=C``);
-  a call through the PowerShell tool is matched raw, never through the view
-  (below);
+  a call through the PowerShell tool is matched raw and, for a warning
+  hook, through the view as a second chance (below);
 - ``grep -qE -- <pattern>``: GNU grep's extended regular expressions under a
   ``C.UTF-8`` locale, matched line by line, through this module's own
   automaton (:func:`compile_pattern`), so no pattern can backtrack.
@@ -83,11 +83,16 @@ commands through a ``PowerShell`` tool beside ``Bash``, whose hook input
 carries the command in ``tool_input.command`` as the Bash tool's does. A rule
 built for a guard on Bash may therefore list ``PowerShell`` right after
 ``Bash`` (:func:`registered_tools`; Windows activation always builds it so):
-a PowerShell call is then decided exactly as the script would decide the
-same command under the Bash tool, except that it is matched raw, never
-through the S-133 command view, whose shapes are Bash's quoting (a warning
-may fire on a quoted mention it would have hidden under Bash; it never
-stays quiet where the raw match fires). The guard's lesson keeps one
+a PowerShell call is then decided as the script would decide the same
+command under the Bash tool, with one difference for a warning hook: the
+S-133 command view's quoting rules are Bash's, so under PowerShell the
+command is matched as written first, and the view is applied to the
+PowerShell text only as a second chance when the raw text does not match.
+A PowerShell warning therefore fires wherever the Bash one would (never
+quieter), and also on a quoted mention the view hides under Bash. A deny
+hook matches the raw command under both tools, as it always has under
+Bash. :func:`check_examples` replays every stored Bash example of a rule
+that lists PowerShell as a PowerShell call too. The guard's lesson keeps one
 pattern and its record names Bash only, so a ledger shared with Linux reads
 the same record; a rule without ``PowerShell`` (one built before this) still
 loads and decides as before.
@@ -1713,6 +1718,11 @@ def _decide(rule: Rule, hook_input: bytes, budget: _Budget) -> Decision:
                             "malformed-input")
     if not value:
         return _allow("no-value")
+    if (rule.view == VIEW_COMMAND and tool in _TWINS and len(value) <= COMMAND_VIEW_MAX_CHARS
+            and not rule.matcher.search(value, budget)):
+        # A warning under PowerShell: the raw command did not match, so the
+        # Bash view is the second chance (never quieter than under Bash).
+        value = command_view(value, budget)
     if rule.view == VIEW_COMMAND and tool == "Bash" and len(value) <= COMMAND_VIEW_MAX_CHARS:
         value = command_view(value, budget)
     if not rule.matcher.search(value, budget):
@@ -1752,13 +1762,30 @@ def check_examples(rule: Rule) -> list[str]:
     """Run the artifact's stored examples through :func:`evaluate` (with
     its deadline), fed the way the replay feeds the script
     (``json.dumps(example)``); one sentence per example whose decision
-    differs from its expected verdict."""
+    differs from its expected verdict.
+
+    A rule that lists the PowerShell tool (lane w13-prompts) also replays
+    each example naming Bash as the same call under PowerShell: a deny
+    rule must decide it as expected, and a warning rule must warn on every
+    example expected to warn (an allow example may warn under PowerShell,
+    the documented direction: a quoted mention the Bash view hides)."""
     problems = []
     for i, ex in enumerate(rule.examples):
         got = evaluate(rule, json.dumps(ex["input"]).encode("utf-8"))
         if got.verdict != ex["expect"]:
             problems.append(f"example {i} ({ex['expect']}) was decided {got.verdict} "
                             f"({got.reason}): {json.dumps(ex['input'])}")
+    if "PowerShell" in rule.tools:
+        for i, ex in enumerate(rule.examples):
+            if not (isinstance(ex["input"], dict) and ex["input"].get("tool_name") == "Bash"):
+                continue
+            if rule.mode == "warn" and ex["expect"] != "warn":
+                continue
+            as_pwsh = {**ex["input"], "tool_name": "PowerShell"}
+            got = evaluate(rule, json.dumps(as_pwsh).encode("utf-8"))
+            if got.verdict != ex["expect"]:
+                problems.append(f"example {i} ({ex['expect']}) replayed as a PowerShell call was "
+                                f"decided {got.verdict} ({got.reason}): {json.dumps(as_pwsh)}")
     return problems
 
 

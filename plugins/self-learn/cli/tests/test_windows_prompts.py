@@ -105,19 +105,29 @@ LINUX_ONLY = {
                 "subset of Edit | Write | Bash — the tools with",
                 "or Bash .tool_input.command — never the raw JSON"),
     "steward": ("(Edit, Write) or the command (Bash); a warning hook matches a Bash command's",),
-    "premise_tool": ("`systemctl show", "`pacman -Q`", "Paths are absolute or start with ~/"),
+    "premise_tool": ("`systemctl show", "`pacman -Q`", "Paths are absolute or start with ~/",
+                     "git-file {repo, path,"),
     "overseer": ("A helper is bash or standard-library Python",),
 }
 #: Lines of the steward's contract that must not survive as they are.
-STEWARD_LINUX_LINES = ("      package       name", "      systemd-show  property, scope, unit")
+STEWARD_LINUX_LINES = ("      package       name", "      systemd-show  property, scope, unit",
+                       "      git-file      contains, line, lines, path, repo")
+#: The passage that tells an agent's Windows text from its Linux text.
+WINDOWS_DOCTRINE_MARK = "On this Windows machine: how commands reach a guard."
+WINDOWS_STEWARD_MARK = "here a guard on Bash also watches Claude Code's PowerShell tool"
 #: What each agent's Windows text must say.
 WINDOWS_SAYS = {
-    "analyst": ("You are running on native Windows", "**PowerShell** tool by default",
+    "analyst": (WINDOWS_DOCTRINE_MARK, "**PowerShell** tool by default",
                 "`Remove-Item -Recurse x`", "[Rr]emove-[Ii]tem", "`(?i)`", "(write `[0-9]`)",
-                "C:\\Users\\you\\ha\\.storage\\auth", "What a guard cannot see"),
-    "steward": ("also watches Claude Code's PowerShell tool", "rm -rf and Remove-Item -Recurse",
-                "unavailable on Windows: no systemd", "ON THIS WINDOWS MACHINE"),
-    "premise_tool": ("unavailable on this", "Windows machine start with a drive letter"),
+                "C:\\Users\\you\\ha\\.storage\\auth", "what a guard cannot see",
+                "there is no lazy matching: `.*?` is accepted",
+                "matches the command as written and, when that does not match, the command "
+                "as the view above presents it", "A deny guard matches the raw command under "
+                "both tools."),
+    "steward": (WINDOWS_STEWARD_MARK, "rm -rf and Remove-Item -Recurse",
+                "(unavailable on Windows: systemd-show reads systemd", "ON THIS WINDOWS MACHINE",
+                "A deny hook matches the raw command under both tools;"),
+    "premise_tool": ("git-file (unavailable on Windows:", "Windows machine start with a drive letter"),
     "overseer": ("A helper is standard-library Python (this machine runs Windows",),
 }
 
@@ -167,16 +177,25 @@ def test_every_windows_delta_finds_its_passage(tmp_path, monkeypatch):
     assert prompts_windows.missing_passages(
         doctrine, texts["steward"].split("\n"), texts["premise_tool"], phase_b,
         texts["overseer_readme"]) == []
-    # control: a text without them is reported, one line per passage
+    # control: a text without them is reported, one line per passage: the
+    # doctrine headings, the hook block, the example and advice lines, a
+    # contract line and a tool passage per unavailable kind, the path rule,
+    # and the two helper lines
     assert len(prompts_windows.missing_passages("", [], "", "", "")) == (
-        1 + len(prompts_windows._STEWARD_LINES) + 1 + len(prompts_windows._PREMISE_TOOL) + 2)
+        1 + 1 + 2 + 2 * len(prompts_windows.windows_unavailable()) + 1 + 2)
+
+
+def _flat(text: str) -> str:
+    """Text with every run of whitespace one space: a passage is found
+    whichever line it was wrapped across."""
+    return " ".join(text.split())
 
 
 def _check(agent: str, text: str) -> None:
     for said in WINDOWS_SAYS[agent]:
-        assert said in text, (agent, said)
+        assert _flat(said) in _flat(text), (agent, said)
     for linux in LINUX_ONLY[agent]:
-        assert linux not in text, (agent, linux)
+        assert _flat(linux) not in _flat(text), (agent, linux)
 
 
 def test_the_windows_compositions_say_windows_and_nothing_linux_only(tmp_path, monkeypatch, windows_switch):
@@ -272,7 +291,7 @@ def test_each_agent_is_sent_its_systems_text(ledger, captured, capsys, monkeypat
     teach_behaviour(capsys, "--route")
     (system, prompt), = captured
     assert prompt.startswith("Choose the routing destination")
-    assert ("You are running on native Windows" in system) is on
+    assert (WINDOWS_DOCTRINE_MARK in system) is on
     assert ("### 5.1 Hook proposals" in system)  # control: the doctrine is there
     captured.clear()
 
@@ -281,7 +300,7 @@ def test_each_agent_is_sent_its_systems_text(ledger, captured, capsys, monkeypat
     assert code == 0, (out, err)
     (system, prompt), = captured
     assert "You are the self-learn routing analyst worker" in prompt
-    assert ("You are running on native Windows" in prompt) is on
+    assert (WINDOWS_DOCTRINE_MARK in prompt) is on
     assert ("- {tool_name: Edit, tool_input: {file_path: /x/configuration.yaml}}" in prompt) is not on
     captured.clear()
 
@@ -289,7 +308,7 @@ def test_each_agent_is_sent_its_systems_text(ledger, captured, capsys, monkeypat
     assert code == 0, (out, err)
     briefs = [system for system, _prompt in captured]
     assert briefs and all("A HOOK (a script that runs on a tool call" in b for b in briefs)  # control
-    assert all(("also watches Claude Code's PowerShell tool" in b) is on for b in briefs)
+    assert all((WINDOWS_STEWARD_MARK in _flat(b)) is on for b in briefs)
     captured.clear()
 
     code, out, err = run(capsys, "overseer", "run", "--dry-run", "--json")
@@ -360,3 +379,130 @@ def test_a_proposal_written_to_the_windows_instructions_validates_compiles_and_r
         spellings = " ".join(e["tool_input"]["command"] for _v, e in commands)
         if index == 1:  # the built-in guard shows both spellings
             assert "rm -rf" in spellings and "Remove-Item -Recurse" in spellings
+
+
+# ------------------------------------- fix round 1: probe kinds, §5.1, dialect
+
+
+def test_every_probe_kind_is_marked_exactly_as_the_prober_judges_it_on_windows(
+        tmp_path, monkeypatch, windows_switch):
+    """Every probe kind the prober knows, judged by the prober itself on
+    Windows (``platform_label(..., windows=True)``, the switch the path tests
+    pass): the composed Windows steward contract and premise-tool
+    description mark exactly the kinds it cannot run, no more and no fewer,
+    and the git-file advice that does not hold here is gone."""
+    from self_learn import premises
+
+    kinds = sorted(premises.PROBE_KINDS)
+    unavailable = {k for k in kinds if premises.platform_label({"kind": k}, windows=True) == k}
+    assert unavailable and unavailable != set(kinds)  # control: both sides are exercised
+    texts = _texts(_scratch(tmp_path, monkeypatch))
+    contract, tool = texts["steward"].split("\n"), _flat(texts["premise_tool"])
+    for kind in kinds:
+        lines = [line for line in contract if re.match(rf"      {re.escape(kind)} +\S", line)]
+        assert len(lines) == 1, (kind, lines)
+        assert ("(unavailable on Windows" in lines[0]) is (kind in unavailable), lines[0]
+        assert (f"{kind} (unavailable on Windows" in tool) is (kind in unavailable), kind
+        assert re.search(rf"(?<![\w-]){re.escape(kind)}(?![\w-])", tool), kind  # still named
+    listed = re.search(r"never run here \(([^)]*)\)", _flat(texts["steward"]))
+    assert listed and set(listed.group(1).split(", ")) == unavailable
+    assert tool.count("(unavailable on Windows") == len(unavailable)
+    assert "`file-match`/`git-file`" not in texts["steward"]
+    assert "(the file at HEAD" not in tool
+    # the note sits after the whole kind list, never inside it
+    at = [i for i, line in enumerate(contract) if "ON THIS WINDOWS MACHINE" in line]
+    kind_rows = [i for i, line in enumerate(contract) if prompts_windows._kind_of(line)]
+    assert at and kind_rows and at[0] == kind_rows[-1] + 1
+    assert kind_rows == list(range(kind_rows[0], kind_rows[-1] + 1))
+
+
+def _sentences_51_linux() -> list[str]:
+    """The prose of the Linux §5.1 (outside its YAML blocks and headings),
+    whitespace-flattened and split at sentence boundaries."""
+    from self_learn import analyst
+
+    doctrine = analyst.doctrine_path().read_text(encoding="utf-8")
+    start = doctrine.index(prompts_windows._DOCTRINE_51_START)
+    text = doctrine[start:doctrine.index(prompts_windows._DOCTRINE_51_END, start)]
+    text = re.sub(r"```.*?```", "\n\n", text, flags=re.S)
+    text = "\n".join(line for line in text.split("\n") if not line.startswith("#"))
+    flat = _flat(text.replace("\n- ", "\n\n"))
+    return [s for s in re.split(r"(?<=[.:;])\s+(?=[A-Z*`(])", flat) if s]
+
+
+#: Linux §5.1 sentences the Windows text leaves out on purpose, with why.
+#: None: every instruction of the Linux section still applies on Windows.
+LEFT_OUT_51: dict[str, str] = {}
+
+
+def test_the_windows_doctrine_keeps_every_linux_51_instruction():
+    """Each sentence of the Linux §5.1's prose is in the Windows §5.1 word
+    for word (the Windows text inserts its own paragraphs between them),
+    except the ones :data:`LEFT_OUT_51` names with a reason."""
+    sentences = _sentences_51_linux()
+    assert len(sentences) >= 15  # control: the split found the section's prose
+    windows = _flat(prompts_windows.DOCTRINE_51)
+    missing = [s for s in sentences if s not in windows and s not in LEFT_OUT_51]
+    assert missing == []
+    for must in ("Never leave the over-block implicit.",
+                 "a warning carries no over-block, so its `rationale` names what it warns on "
+                 "and what it stays quiet for.",
+                 "Everything else, including every other quoted string and heredoc, is matched "
+                 "as written"):
+        assert must in windows and any(must in s for s in sentences), must
+
+
+#: The doctrine's dialect claims, each with a pattern the evaluator must
+#: accept or refuse as the doctrine says.
+DIALECT_ACCEPTS = {
+    "`.`": "a.c", "`[[:space:]]`": "a[[:space:]]b", "`[^ ]`": "-m [^ ]+",
+    "groups and `|`": "(rm|ri) x", "`{m,n}`": "a{2,3}", "`^`": "^git",
+    r"`\b`": r"\bgit\b", r"`\<`": r"\<rm\>", r"`\w`": r"\w+", r"`\S`": r"\S",
+    r"`\.`": r"a\.b", "`.*?` is accepted": "a.*?b",
+}
+DIALECT_REFUSES = {
+    "`(?i)`": "(?i)rm", "`(?:…)`": "(?:rm)", "lookahead": "rm(?=x)", "lookbehind": "(?<=x)rm",
+    r"`\d`": r"\d", r"`\t`": r"a\tb", r"`\n`": r"a\nb", r"`\1`": r"(a)\1",
+    "a range with a non-ASCII end": "[a-é]",
+    "an anchor or word boundary inside a repeated group": r"(\ba)+",
+}
+
+
+def test_the_windows_dialect_text_says_what_the_evaluator_accepts():
+    """Every construct the Windows §5.1 says the evaluator accepts compiles,
+    every one it says is refused raises, and the doctrine names each: the
+    text is checked against the parser, not against a recollection of it."""
+    from self_learn import hook_rules
+
+    doctrine = _flat(prompts_windows.DOCTRINE_51)
+    for claim, pattern in DIALECT_ACCEPTS.items():
+        assert claim in doctrine, claim
+        hook_rules.compile_pattern(pattern)
+    for claim, pattern in DIALECT_REFUSES.items():
+        assert claim in doctrine, claim
+        with pytest.raises(hook_rules.RuleError):
+            hook_rules.compile_pattern(pattern)
+    lazy, greedy = hook_rules.compile_pattern("a.*?b"), hook_rules.compile_pattern("a.*b")
+    for line in ("axxb", "ab", "a", "xaxbxb"):
+        assert bool(lazy.search(line)) is bool(greedy.search(line)), line
+    assert "no lazy quantifiers" not in doctrine
+
+
+def test_the_review_command_on_windows_reads_the_windows_51_beside_the_doctrine():
+    """``/self-learn:review`` reads the doctrine from the deployed skill, so
+    on Windows it is pointed at the Windows §5.1 shipped beside it; that
+    file is exactly the §5.1 the analyst on Windows is sent, and each
+    command's Windows passage is marked as one."""
+    from self_learn import analyst
+
+    reference = analyst.doctrine_path().parent / prompts_windows.REFERENCE_51
+    assert reference.read_text(encoding="utf-8") == prompts_windows.windows_reference_51()
+    assert prompts_windows.DOCTRINE_51 in prompts_windows.windows_reference_51()
+    commands = Path(__file__).resolve().parents[2] / "commands"
+    review = (commands / "review.md").read_text(encoding="utf-8")
+    assert f"read `{prompts_windows.REFERENCE_51}` in the" in review
+    for name, said in (("review.md", "`$env:SELF_LEARN_HOME`"),
+                       ("teach.md", "a trailing `\\` does not continue a PowerShell line"),
+                       ("overseer.md", "`$env:CLAUDE_CODE_SESSION_ID`")):
+        text = (commands / name).read_text(encoding="utf-8")
+        assert "**On Windows:**" in text and _flat(said) in _flat(text), name
