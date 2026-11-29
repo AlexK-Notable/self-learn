@@ -221,6 +221,12 @@ Nothing below is known to be broken; it is simply unseen.
   session cannot be seen from a remote one: the installer exits 1 with "no
   running host confirmed in time" although the task did start. Run the
   installer in a terminal on the desktop itself.
+- **Installing and uninstalling from different kinds of terminal.** A task
+  registered from an elevated terminal ("Run as administrator", or an SSH
+  session of an administrator) cannot be removed from a normal one:
+  `--uninstall` reports `schtasks /Delete ... Access is denied`, exits 1 and
+  keeps that step on record. Run `--uninstall` again from an elevated
+  terminal and it finishes. Using a normal terminal for both avoids it.
 - **A standard (non-administrator) account** running the tasks, and
   **non-English Windows**, were not exercised.
 - **Windows Terminal from the Store**, and Windows 11's "default terminal"
