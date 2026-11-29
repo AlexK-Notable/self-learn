@@ -361,7 +361,13 @@ class Profile:
                     found[rel] = ("dir",)
                     walk(path)
                 else:
-                    found[rel] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+                    try:
+                        found[rel] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+                    except PermissionError:
+                        # Windows: a lock sidecar someone holds cannot be read.
+                        if not path.name.endswith(".lck"):
+                            raise
+                        found[rel] = ("file", "held")
 
         walk(self.root)
         return found
@@ -768,6 +774,49 @@ def test_one_installer_at_a_time(profile):
             assert "another self-learn-install is running" in profile.out
             assert profile.snapshot() == before and profile.runner.syncs == []  # the check reads only
             assert profile.run("--dry-run") == 0  # a preview takes no lock
+
+
+def test_a_lock_whose_file_was_removed_meanwhile_is_not_the_lock(profile, monkeypatch):
+    """The last installer out removes the lock file while it holds it; one
+    that opened the old file just before and locks it after the release
+    holds nothing, so it stops with nothing changed."""
+    from self_learn.primitives import locks as lock_module
+
+    real_acquire = lock_module.acquire
+
+    def finishing_installer_left(fd, *, path, **kw):
+        lease = real_acquire(fd, path=path, **kw)
+        path.unlink()  # the one finishing removed it, and a third made a new one
+        path.write_bytes(b"")
+        return lease
+
+    monkeypatch.setattr(lock_module, "acquire", finishing_installer_left)
+    assert profile.run() == install_windows.EXIT_REFUSED, profile.out
+    assert "was finishing as this one started" in profile.out
+    assert not any(profile.ctx().state_dir.glob("checkout-*.json"))
+    assert not os.path.lexists(profile.claude / "skills" / "self-learn")
+    assert profile.runner.syncs == []
+    monkeypatch.setattr(lock_module, "acquire", real_acquire)
+    assert profile.run() == 0, profile.out
+
+
+def test_uninstall_removes_the_lock_files_while_it_holds_the_lock(profile, monkeypatch):
+    """The lock file (and on Windows the primitive's ``.lck`` sidecar) go
+    before the lock is released, never after, when the last manifest goes."""
+    assert profile.run() == 0, profile.out
+    lock = profile.ctx().lock_path
+    seen = {}
+    real_exit = install_windows._Lock.__exit__
+
+    def recording_exit(self, *exc):
+        if self._lease is not None:
+            seen["at release"] = os.path.lexists(lock) or os.path.lexists(lock.with_name(lock.name + ".lck"))
+        return real_exit(self, *exc)
+
+    monkeypatch.setattr(install_windows._Lock, "__exit__", recording_exit)
+    assert profile.run("--uninstall") == 0, profile.out
+    assert seen == {"at release": False}
+    assert not os.path.lexists(profile.ctx().state_dir)
 
 
 def test_a_settings_edit_during_the_sync_survives_and_is_what_the_backup_holds(profile):
@@ -1502,17 +1551,18 @@ def test_the_baseline_backup_survives_a_retried_first_write_and_repairs(profile)
     """MAJOR-1: a retry of the first write keeps the pre-install backup as
     the baseline (the bytes actually replaced); repairs never prune it."""
     profile.write_settings({"model": "opus"})
-    done = []
+    done: list[bytes] = []
 
     def edit_once():
         if not done:
             profile.write_settings({"model": "sonnet"})
-            done.append(1)
+            done.append(profile.settings.read_bytes())  # CRLF on Windows
 
     profile.checkpoints["settings-before-compare"] = edit_once
     assert profile.run() == 0, profile.out
     profile.checkpoints.clear()
-    replaced = (json.dumps({"model": "sonnet"}, indent=2) + "\n").encode()
+    replaced = done[0]
+    assert b'"sonnet"' in replaced
     for _ in range(3):
         _drop_session_start(profile)
         assert profile.run("--repair") == 0, profile.out

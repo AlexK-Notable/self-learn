@@ -1317,6 +1317,8 @@ jobs:
             'test_repair_then_uninstall_still_removes_both_hooks'
             'test_an_interrupted_ui_sync_is_recorded_and_repair_finishes_the_install'
             'test_one_installer_at_a_time'
+            'test_a_lock_whose_file_was_removed_meanwhile_is_not_the_lock'
+            'test_uninstall_removes_the_lock_files_while_it_holds_the_lock'
             'test_a_settings_edit_during_the_sync_survives_and_is_what_the_backup_holds'
             'test_a_change_between_read_and_replace_starts_over_then_refuses'
             'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[other-checkout]'

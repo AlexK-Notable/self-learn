@@ -2602,13 +2602,42 @@ class _Lock:
         except BlockingIOError as exc:
             self._holder.close()
             raise InstallError("another self-learn-install is running for this user; nothing was changed") from exc
+        # The last installer out removes the lock file while it still holds
+        # it (:meth:`discard`): a lock taken on a file that is no longer the
+        # one at the lock's name is not the lock, so this run stops.
+        try:
+            same = os.path.samestat(os.fstat(self._holder.fileno()), os.stat(self.path))
+        except OSError:
+            same = False
+        if not same:
+            self.__exit__()
+            raise InstallError("another self-learn-install was finishing as this one started; "
+                               "nothing was changed; run the installer again")
         return self
 
     def __exit__(self, *exc_info: object) -> None:
         if self._lease is not None:
             self._lease.release()
+            self._lease = None
         if self._holder is not None:
             self._holder.close()
+            self._holder = None
+
+    def discard(self) -> None:
+        """While held: remove the lock file and, on Windows, the sidecar the
+        lock primitive keeps beside it (``primitives/_locks_windows.acquire``
+        locks ``<name>.lck``), so an uninstall leaves no state folder behind.
+        Best effort: what cannot be removed stays, and so do its folders."""
+        from .primitives import fsops
+
+        sidecar = self.path.with_name(self.path.name + ".lck") if sys.platform == "win32" else None
+        for path in (sidecar, self.path):
+            if path is None or not os.path.lexists(path) or fsops.is_link(path) or not path.is_file():
+                continue
+            try:
+                _unlink_owned(path)
+            except OSError:
+                return
 
 
 def _missing_state_folders(ctx: Context) -> list[Path]:
@@ -2617,21 +2646,20 @@ def _missing_state_folders(ctx: Context) -> list[Path]:
     return [f for f in (ctx.state_dir.parent, ctx.state_dir) if not os.path.lexists(f)]
 
 
+def _no_manifest_left(ctx: Context) -> bool:
+    return not any(ctx.state_dir.glob("checkout-*.json"))
+
+
 def _clear_state(ctx: Context, folders: Sequence[Path]) -> list[str]:
-    """After the lock is released: when no manifest of any checkout remains,
-    remove the lock file and then *folders* (state folders this installer
-    created), each only when it is a real, empty folder."""
+    """After the lock is released (its files were removed while it was held,
+    :meth:`_Lock.discard`): when no manifest of any checkout remains, remove
+    *folders* (state folders this installer created), each only when it is a
+    real, empty folder."""
     from .primitives import fsops
 
-    if not folders or any(ctx.state_dir.glob("checkout-*.json")):
+    if not folders or not _no_manifest_left(ctx):
         return []
     lines = []
-    lock = ctx.lock_path
-    try:
-        if os.path.lexists(lock) and not fsops.is_link(lock):
-            _unlink_owned(lock)
-    except OSError:
-        pass  # another installer holds it now: the folders stay
     for folder in sorted({Path(f) for f in folders}, key=lambda f: len(str(f)), reverse=True):
         if not os.path.lexists(folder) or fsops.is_link(folder):
             continue
@@ -2670,9 +2698,13 @@ def execute(argv: Sequence[str] | None, ctx: Context) -> int:
     created = _missing_state_folders(ctx)
     to_clear: list[Path] = list(created)
     try:
-        with _Lock(ctx.lock_path):
-            code, removed_folders = _run(ctx, opts, created)
-            to_clear += removed_folders
+        with _Lock(ctx.lock_path) as lock:
+            try:
+                code, removed_folders = _run(ctx, opts, created)
+                to_clear += removed_folders
+            finally:
+                if to_clear and _no_manifest_left(ctx):
+                    lock.discard()
     except InstallError as exc:
         say(f"{PROG}: {exc}")
         code = EXIT_REFUSED
