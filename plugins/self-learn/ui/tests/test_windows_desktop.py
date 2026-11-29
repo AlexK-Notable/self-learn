@@ -1482,10 +1482,20 @@ _ICON_SCRIPT = textwrap.dedent('''\
             _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
                         ("guidItem", ctypes.c_byte * 16)]
 
-        def shown(icon):
-            ident = IDENT(ctypes.sizeof(IDENT), icon._hwnd, id(icon))
+        def on_screen(icon):
+            # Only for an icon drawn on the taskbar; one in the overflow fails.
+            ident = IDENT(ctypes.sizeof(IDENT), icon._hwnd, 0)
             rect = wintypes.RECT()
             return shell32.Shell_NotifyIconGetRect(ctypes.byref(ident), ctypes.byref(rect)) == 0
+
+        def shown(icon):
+            # NIM_MODIFY changing nothing succeeds only for an icon the
+            # notification area holds, wherever it is drawn. pystray 0.19.5
+            # passes its id as `hID`, a field NOTIFYICONDATAW does not have,
+            # so every icon it adds has the id 0 on its own window.
+            from pystray._util import win32 as w
+            data = w.NOTIFYICONDATAW(cbSize=ctypes.sizeof(w.NOTIFYICONDATAW), hWnd=icon._hwnd, uID=0, uFlags=0)
+            return bool(w.Shell_NotifyIcon(w.NIM_MODIFY, data))
 
         out["taskbar"] = bool(user32.FindWindowW("Shell_TrayWnd", None))
         loop = t.Loop()
@@ -1506,6 +1516,7 @@ _ICON_SCRIPT = textwrap.dedent('''\
                 out["first_poll"] = waited(lambda: icon.tray.result["tooltip"] != "self-learn: checking…")
                 save()
                 out["shown"] = shown(native)
+                out["on_screen"] = on_screen(native)
                 out["title"] = native.title
                 out["menu"] = [str(i) for i in native.menu.items]
                 native._update_menu()
