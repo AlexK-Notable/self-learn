@@ -671,9 +671,11 @@ def test_windows_a_host_run_by_hand_is_poked_and_stops_on_serve_stop(box):
               what="the poked host to mine again")
     teach = box.teach(dict(box.env, SELF_LEARN_WORKER_AUTOKICK="1", SELF_LEARN_MINER_AUTOKICK="1"))
     assert "worker: analysis window opened" in teach.stderr and "catch-up run spawned" not in teach.stderr
-    workers = box.matching("worker", "run", "--coalesce")
-    assert len(workers) == 1 and box.matching("mine", "run", "--trigger", "kick") == []
+    # The detached worker records itself once its interpreter has started.
+    workers = _wait_for(lambda: box.matching("worker", "run", "--coalesce"), what="the detached worker")
     box.wait_ended(workers, what="the detached worker")
+    assert len(box.matching("worker", "run", "--coalesce")) == 1
+    assert box.matching("mine", "run", "--trigger", "kick") == []
     stop = box.sl("serve", "--stop")
     assert stop.returncode == 0 and json.loads(stop.stdout)["host_pid"] == host["pid"], stop.stderr
     assert proc.wait(timeout=_SECS) == 0, box.by_hand_log.read_text(encoding="utf-8", errors="replace")
@@ -716,8 +718,9 @@ def test_windows_the_host_task_lifecycle(box):
     # A kick with the host running starts the detached worker, as on Linux.
     kick = box.sl("worker", "kick", env=dict(box.env, SELF_LEARN_WORKER_AUTOKICK="1"))
     assert (kick.returncode, kick.stdout.strip()) == (0, "worker kick: spawned"), kick.stderr
-    (kicked,) = box.matching("worker", "run", "--coalesce")
-    box.wait_ended([kicked], what="the kicked worker")
+    kicked = _wait_for(lambda: box.matching("worker", "run", "--coalesce"), what="the kicked worker")
+    box.wait_ended(kicked, what="the kicked worker")
+    assert len(box.matching("worker", "run", "--coalesce")) == 1
 
     # A second launcher for the same task is refused; a second start is a no-op.
     duplicate = subprocess.run([str(tasks.launcher_path()), "--name", tasks.leaf(name), "--state-dir",

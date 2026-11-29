@@ -570,8 +570,14 @@ def test_two_powershell_processes_share_committed_capture(tmp_path, utf8):
     log = tmp_path / "observed"
     env.update(PYTHONPATH=str(observer), CAPTURE_OBSERVED=str(log),
                CAPTURE_CLI=str(Path(sys.executable).with_name("self-learn.exe")),
-               CAPTURE_ROOT=str(tmp_path), CAPTURE_REMOTE=str(remote),
-               SELF_LEARN_WORKER_AUTOKICK="1", SELF_LEARN_MINER_AUTOKICK="1")
+               CAPTURE_ROOT=str(tmp_path), CAPTURE_REMOTE=str(remote))
+    from self_learn.primitives import capabilities
+
+    # With `background` off the capability alone stops both kicks, so they are
+    # asked for; with it on they start real work (test_windows_background_e2e.py),
+    # so their own settings stay off and capture itself still starts only git.
+    kicks = "0" if capabilities.AVAILABLE["background"] else "1"
+    env.update(SELF_LEARN_WORKER_AUTOKICK=kicks, SELF_LEARN_MINER_AUTOKICK=kicks)
     probe = subprocess.run([sys.executable, "-c", "import subprocess; subprocess.run(['synthetic-worker-sdk.exe'])"],
                            env=env, capture_output=True, timeout=20)
     assert probe.returncode and b"unexpected child synthetic-worker-sdk.exe" in probe.stderr
