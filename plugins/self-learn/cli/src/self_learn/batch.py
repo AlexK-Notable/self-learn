@@ -2070,6 +2070,10 @@ def _dispatch(
     verb = item.verb
     f = item.fields
     try:
+        if sys.platform == "win32":  # a line moving a hook lesson, refused before its verb's hold
+            from ._windows_integration import refuse_sheet_line
+
+            refuse_sheet_line(home, verb, item.id, f)
         if verb == "route":
             routed = _dispatch_route(
                 home, item, case=case, actor=actor,
@@ -2079,11 +2083,6 @@ def _dispatch(
                 return routed
             result = routed
         elif verb == "reject":
-            if sys.platform == "win32":  # a hook lesson's reconsider line, refused before the verb's hold
-                from ._windows_integration import placed_hook, refuse_hook
-
-                if placed_hook(home, item.id):
-                    refuse_hook(item.id)
             result = verbs.reject(
                 home, item.id, note=f.get("note"), by=(f.get("by") or actor),
                 no_push=True,
@@ -2092,11 +2091,6 @@ def _dispatch(
                 runner=actor,  # S-109: who rejects is the runner, not the line
             )
         elif verb == "defer":
-            if sys.platform == "win32":  # a hook lesson's reconsider line, refused before the verb's hold
-                from ._windows_integration import placed_hook, refuse_hook
-
-                if placed_hook(home, item.id):
-                    refuse_hook(item.id)
             until = f.get("until")
             result = verbs.defer(
                 home, item.id, until=until, note=f.get("note"),
@@ -2438,11 +2432,6 @@ def decision_code(results: list[ItemResult]) -> int:
 def _preview_reject(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    if sys.platform == "win32":  # as the apply path refuses it
-        from ._windows_integration import placed_hook, refuse_hook
-
-        if placed_hook(home, item.id):
-            refuse_hook(item.id)
     path, _body, extra_allowed = verbs._preflight_reject_or_defer(
         home, item.id, verb="reject", note=item.fields.get("note"), by=by,
         reconsider_case=rc,
@@ -2454,11 +2443,6 @@ def _preview_reject(
 def _preview_defer(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    if sys.platform == "win32":  # as the apply path refuses it
-        from ._windows_integration import placed_hook, refuse_hook
-
-        if placed_hook(home, item.id):
-            refuse_hook(item.id)
     path, _body, extra_allowed = verbs._preflight_reject_or_defer(
         home, item.id, verb="defer", note=item.fields.get("note"), by=by,
         reconsider_case=rc,
@@ -2907,6 +2891,14 @@ def _dry_run_items(
                            state="already-applied")
             )
             continue
+        if sys.platform == "win32":  # as the apply path refuses it
+            from ._windows_integration import sheet_line_refusal
+
+            if (moved := sheet_line_refusal(home, item.verb, item.id, item.fields)) is not None:
+                result.items.append(DryRunItem(
+                    n=item.n, id=item.id, verb=item.verb, state="would-refuse", detail=moved,
+                    kind=_preview_kind([verbs.DestinationUnavailable(moved)])))
+                continue
         if item.verb == "route":
             try:
                 path = find_record_path(home, item.id)

@@ -722,16 +722,17 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     (skills_root / "hooks" / "self-learn" / "guard.sh").write_bytes(GUARD)
     s.git(skills_root, "add", "--", ".")
     s.git(skills_root, "commit", "-q", "-m", "a placed guard")
-    fresh, hooked, plain, proposed, extra, held = s.setup_lessons(6)
+    fresh, hooked, plain, proposed, extra, held, retiring, superseding, rerouting = s.setup_lessons(9)
+    movers = (held, retiring, superseding, rerouting)  # hook lessons a sheet line moves
     s.script(["host", "add", str(skills_root), "--skills-root"],
              ["route", hooked, "--dest", "claude-md", "--no-push"],
-             ["route", held, "--dest", "claude-md", "--no-push"],
+             *[["route", rid, "--dest", "claude-md", "--no-push"] for rid in movers],
              ["route", plain, "--dest", "claude-md:local", "--no-push"],
              ["route", extra, "--dest", "claude-md:local", "--no-push"])
     # `plain` and `extra` go to another file than `hooked` did, so recompile has
     # no claude-md block of `hooked`'s old target to rebuild once it is a hook.
     hooked_bytes = as_hook(s, hooked, "hooks/self-learn/guard.sh", warn=True)
-    held_bytes = as_hook(s, held, "hooks/self-learn/held.sh")
+    mover_bytes = {rid: as_hook(s, rid, f"hooks/self-learn/{rid}.sh") for rid in movers}
     sibling = record_path(s, proposed).parent.parent / "proposals" / f"{proposed}.yaml"
     sibling.parent.mkdir(exist_ok=True)
     sibling.write_bytes(HOOK_PROPOSAL.encode("utf-8"))
@@ -833,6 +834,36 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     flushed = s.git(s.ledger, "diff", "--name-only", "-z", batch_head.decode().strip(), "HEAD").split(b"\0")
     if not any(path.startswith(b"telemetry/") for path in flushed):
         problems.append(f"the batch with a refused line did not flush the spool: {flushed}")
+    # Fix round 3: lines that retire, supersede or reroute a hook lesson, a
+    # hook lesson's reconsider defer and a route to a hook, alone in a sheet,
+    # are each refused before its verb runs: the batch's own hold is the only
+    # one taken.
+    movers_sheet = s.root / "movers.yaml"
+    movers_sheet.write_text(
+        f"version: 1\nitems:\n"
+        f"  - id: {retiring}\n    verb: retire\n    covered_by: claude-md:team-notes\n"
+        f"  - id: {superseding}\n    verb: supersede\n    new_id: {fresh}\n"
+        f"  - id: {rerouting}\n    verb: route\n    dest: claude-md:local\n"
+        f"  - id: {held}\n    verb: defer\n"
+        f"  - id: {hooked}\n    verb: route\n    dest: hook\n", encoding="utf-8")
+    movers_ids = {retiring, superseding, rerouting, held, hooked}
+    (preview,) = s.script((["batch", str(movers_sheet), "--dry-run", "--json"], None))
+    trace.unlink(missing_ok=True)
+    (applied,) = s.script((["batch", str(movers_sheet), "--no-push", "--json"], None))
+    holds = trace.read_text(encoding="utf-8").split().count("hold") if trace.exists() else 0
+    for label, result, state in (("movers --dry-run", preview, "would-refuse"), ("movers", applied, "refused")):
+        try:
+            items = s.json(result)["items"]
+        except (ValueError, KeyError):
+            problems.append(f"{label}: " + json.dumps(result, ensure_ascii=True))
+            continue
+        if {(i["id"], i["state"]) for i in items} != {(rid, state) for rid in movers_ids}:
+            problems.append(f"{label}: states {sorted((i['id'], i['state']) for i in items)}")
+        for item in items:
+            if f"{item['id']}: {REFUSED}" not in str(item.get("detail")):
+                problems.append(f"{label}: {item}")
+    if holds != 1:
+        problems.append(f"movers: {holds} sentinel holds, so a line reached its verb's hold")
     r = [*r, *s.script((["recompile", "--no-push"], None))]
     del r[6]  # the telemetry note
     for result in r[:4]:
@@ -862,7 +893,8 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     recompiled = r[7]
     if recompiled["rc"] != 0 or f"{hooked}: {REFUSED}" not in recompiled["out"] + recompiled["err"]:
         problems.append("recompile: " + json.dumps(recompiled, ensure_ascii=True))
-    if record_path(s, hooked).read_bytes() != hooked_bytes or record_path(s, held).read_bytes() != held_bytes:
+    if record_path(s, hooked).read_bytes() != hooked_bytes or any(
+            record_path(s, rid).read_bytes() != data for rid, data in mover_bytes.items()):
         problems.append("a hook lesson's stored bytes changed")
     if pending_file.read_bytes() != pending_bytes:
         problems.append("the pending placement changed")
@@ -879,7 +911,7 @@ def test_windows_hook_destinations_refuse_before_writing(tmp_path):
     assert {path for path in changed if path and not path.startswith(b"telemetry/")} == {
         record_path(s, extra).relative_to(s.ledger).as_posix().encode()}, changed
     assert show(s, fresh)["status"] == "pending" and show(s, hooked)["status"] == "routed"
-    assert show(s, held)["status"] == "routed"
+    assert all(show(s, rid)["status"] == "routed" for rid in movers)
     s.check_ledger()
 
 
@@ -1252,6 +1284,81 @@ def test_windows_other_skill_files_compare_as_text(tmp_path, monkeypatch):
     assert again.ok, again
     assert env.count(env.root) == count
     assert {path: path.read_bytes() for path in files} == checkout
+    assert git(env.root, "status", "--porcelain") == b""
+
+
+def _crlf_draft(folder: Path, files: dict) -> dict:
+    """*files* written as a Windows editor saves them (CRLF), read back the
+    way `skill write --from` reads a draft folder."""
+    from self_learn import skill_writer
+
+    for rel, body in files.items():
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text(body, encoding="utf-8", newline="\r\n")
+    read = skill_writer.read_draft_dir(folder)
+    assert all("\r\n" in text for text in read.values() if isinstance(text, str))  # really CRLF
+    return read
+
+
+@windows
+def test_windows_a_crlf_draft_is_the_same_skill_as_its_lf_text(tmp_path, monkeypatch):
+    """Fix round 3 M1: a CRLF draft is written as its LF text, so the hash
+    recorded for it is the one every later read measures. Written twice it
+    is a no-op, an LF draft after it is a no-op, a changed CRLF draft is an
+    update, none needing --expect; a real hand edit of a deployed file is
+    still refused (only line endings are read away)."""
+    from self_learn import skill_writer
+
+    sk1, env = _skill_env(tmp_path / "w", monkeypatch, "false")
+
+    def write(files):
+        return skill_writer.write(env.home, sk1.NAME, files, case=None, by="human", no_push=True)
+
+    crlf = _crlf_draft(tmp_path / "draft", sk1.draft())
+    first = write(crlf)
+    assert first.ok, first
+    folder = skill_writer.skill_dir(env.root, sk1.NAME)
+    deployed = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    assert deployed and not any(b"\r" in data for data in deployed.values())  # written as LF
+    count = env.count(env.root)
+    for label, files in (("the same CRLF draft", crlf), ("its LF text", sk1.draft())):
+        again = write(files)
+        assert again.ok, (label, again)
+        assert env.count(env.root) == count, label
+        assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == deployed, label
+    updated = write(_crlf_draft(tmp_path / "draft 2", sk1.draft(extra="\nOne more line.\n")))
+    assert updated.ok, updated
+    assert env.count(env.root) == count + 1
+    assert b"One more line." in (folder / "SKILL.md").read_bytes()
+    assert git(env.root, "status", "--porcelain") == b""
+    # Positive control: a person's edit of a deployed reference is refused.
+    ref = folder / sk1.REF
+    ref.write_bytes(ref.read_bytes() + b"A hand edit.\n")
+    git(env.root, "add", "--", ref.relative_to(env.root).as_posix())
+    git(env.root, "commit", "-q", "-m", "a person edits the reference")
+    refused = write(_crlf_draft(tmp_path / "draft 3", sk1.draft(extra="\nOne more line.\n")))
+    assert not refused.ok and refused.kind == skill_writer.KIND_TARGET_BUSY, refused
+    assert any("was changed since self-learn last wrote it" in p for p in refused.problems), refused
+
+
+@windows
+def test_windows_a_crlf_draft_renames_under_autocrlf(tmp_path, monkeypatch):
+    """Fix round 3 M1: under core.autocrlf=true (HEAD holds LF blobs, the
+    checkout CRLF), a skill written from a CRLF draft renames."""
+    from self_learn import skill_writer
+
+    sk1, env = _skill_env(tmp_path, monkeypatch, "true")
+    first = skill_writer.write(env.home, sk1.NAME, _crlf_draft(tmp_path / "draft", sk1.draft()),
+                               case=None, by="human", no_push=True)
+    assert first.ok, first
+    plugin = env.root / "plugins" / sk1.NAME
+    for path in [p for p in plugin.rglob("*") if p.is_file()]:
+        path.unlink()
+    git(env.root, "checkout", "--", f"plugins/{sk1.NAME}")
+    assert b"\r\n" in (skill_writer.skill_dir(env.root, sk1.NAME) / "SKILL.md").read_bytes()
+    renamed = skill_writer.rename(env.home, sk1.NAME, "mouse-care-two", case=None, by="human", no_push=True)
+    assert renamed.ok, renamed
+    assert (skill_writer.skill_dir(env.root, "mouse-care-two") / "SKILL.md").is_file()
     assert git(env.root, "status", "--porcelain") == b""
 
 

@@ -73,6 +73,37 @@ def refuse_hook(record_id: str) -> None:
         raise PlatformRefusal(refusal)
 
 
+#: Sheet verbs whose line moves, retires or replaces the lesson it names.
+_SHEET_MOVES = frozenset({"reject", "defer", "retire", "supersede", "route", "replace"})
+
+
+def sheet_line_refusal(home: Path, verb: str, record_id: str, fields) -> str | None:
+    """The refusal for a sheet line that moves, retires or replaces a hook
+    lesson (a reconsider correction, a retire or supersede, a replace
+    merging one, a route of a routed one) while ``hooks`` is off, decided
+    before the line's verb and its hold; ``None`` otherwise. A route line
+    *to* a hook is refused by the route dispatch itself."""
+    if not hooks_off() or verb not in _SHEET_MOVES:
+        return None
+    ids = [record_id]
+    if verb == "replace":
+        also = fields.get("also")
+        ids += [also] if isinstance(also, str) else [a for a in also or () if isinstance(a, str)]
+        dest = fields.get("dest")
+        if isinstance(dest, str) and dest.partition(":")[0] == "hook":
+            return hook_refusal(record_id)
+    for rid in ids:
+        if placed_hook(home, rid):
+            return hook_refusal(rid)
+    return None
+
+
+def refuse_sheet_line(home: Path, verb: str, record_id: str, fields) -> None:
+    refusal = sheet_line_refusal(home, verb, record_id, fields)
+    if refusal is not None:
+        raise PlatformRefusal(refusal)
+
+
 # ------------------------------------------------- the CLI's early refusal
 
 

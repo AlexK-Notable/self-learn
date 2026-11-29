@@ -401,6 +401,7 @@ def refuse_shared_registry(home: Path | str) -> None:
         entries += [(f"projects[{i}]", entry) for i, entry in enumerate(projects)]
     for where, entry in entries:
         value = entry.get("path") if isinstance(entry, dict) else entry
+        value = value.strip() if isinstance(value, str) else value  # as load_hosts reads it
         if isinstance(value, str) and value and _other_platform_path(value):
             raise HostsError(
                 f"{path}: {where} is {value!r}, a path from another platform; a "
@@ -1053,6 +1054,7 @@ def _host_add(
     # the round-trip instead of reconcile's generic one.
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP before opening its own
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_add", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -1213,6 +1215,7 @@ def _host_set_mode(
     message = f"self-learn: host set-mode {kind} {target} {old_mode} → {mode}{subject_suffix}"
     with intents.ledger_write(home) as recovered:
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -1798,6 +1801,7 @@ def host_rebind(
             intent_paths.append(new_bucket / "meta.yaml")
         seen: set[str] = set()
         intent_paths = [p for p in intent_paths if not (str(p) in seen or seen.add(str(p)))]
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_rebind", intent_paths, message)
 
         touched: list[Path] = []
@@ -2044,6 +2048,7 @@ def host_remove(
     )
     with intents.ledger_write(home) as recovered:  # BLOCKER 4 + round 7 BLOCKER 1; S-62 checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_remove", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)

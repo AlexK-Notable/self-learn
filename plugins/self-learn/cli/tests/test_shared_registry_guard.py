@@ -13,6 +13,7 @@ The Windows side (a POSIX path in a Windows registry) is
 
 from __future__ import annotations
 
+import io
 import os
 from pathlib import Path
 
@@ -33,6 +34,7 @@ FOREIGN = {
     "a Windows skills root": ("skills_root", "skills_root: 'C:\\Users\\someone\\skills'\n"),
     "a Windows project": ("projects[1]", "  - path: 'D:/work/project'\n    mode: plain\n"),
     "a UNC project": ("projects[1]", "  - '\\\\server\\share\\project'\n"),
+    "a padded Windows project": ("projects[1]", "  - '  C:\\x'\n"),
 }
 
 
@@ -132,16 +134,84 @@ def test_a_registry_without_other_platform_paths_never_reaches_the_refusal(tmp_p
     """The guard parses the registry and returns: every writer ends exactly
     as it does with the guard taken out, and the refusal is never reached
     (every entry it tests reads as local)."""
-    tested = []
-    original = hosts._other_platform_path
+    tested, calls = [], []
+    original, guard = hosts._other_platform_path, hosts.refuse_shared_registry
 
     def spy(value):
         tested.append((value, original(value)))
         return tested[-1][1]
 
+    def counted(home):
+        calls.append(home)
+        return guard(home)
+
     monkeypatch.setattr(hosts, "_other_platform_path", spy)
+    monkeypatch.setattr(hosts, "refuse_shared_registry", counted)
     guarded = _ops(make_env(tmp_path / "a"), tmp_path / "a")
     assert tested and all(result is False for _value, result in tested), tested  # positive control: it ran
+    assert len(calls) == 2 * 7, calls  # each of the 7 writes: at its entry and again under its lock
     monkeypatch.setattr(hosts, "refuse_shared_registry", lambda home: None)
     bare = _ops(make_env(tmp_path / "b"), tmp_path / "b")
     assert guarded == bare
+
+
+@pytest.mark.parametrize("writer", ["host add", "host set-mode", "host rebind", "host remove"])
+def test_an_entry_from_another_platform_written_meanwhile_is_refused_under_the_lock(tmp_path, monkeypatch, writer):
+    """The guard runs again under the ledger lock: a Windows entry another
+    process wrote after the writer's first check is refused before the
+    writer's first write under the lock (no intent, no registry write, no
+    commit), and the registry keeps it."""
+    env = make_env(tmp_path)
+    new, moved = tmp_path / "new host", tmp_path / "moved host"
+    init_repo(new)
+    init_repo(moved)
+    hosts.host_add(env.ledger, new, "project")
+    foreign = "C:\\elsewhere\\project"
+    real_lock = hosts.intents.ledger_write
+
+    def lock_after_a_foreign_write(home, *args, **kwargs):
+        registry = hosts.hosts_path(home)
+        data = hosts._yaml().load(registry.read_text(encoding="utf-8"))
+        data["projects"].append(foreign)
+        stream = io.StringIO()
+        hosts._yaml().dump(data, stream)
+        registry.write_text(stream.getvalue(), encoding="utf-8")
+        return real_lock(home, *args, **kwargs)
+
+    plain = tmp_path / "plain host"
+    plain.mkdir()
+    writers = {
+        "host add": lambda: hosts.host_add(env.ledger, plain, "project", mode="plain"),
+        "host set-mode": lambda: hosts.host_set_mode(env.ledger, new, "plain"),
+        "host rebind": lambda: hosts.host_rebind(env.ledger, str(new), moved),
+        "host remove": lambda: hosts.host_remove(env.ledger, new),
+    }
+    head = git(env.ledger, "rev-parse", "HEAD")
+    monkeypatch.setattr(hosts.intents, "ledger_write", lock_after_a_foreign_write)
+    with pytest.raises(hosts.HostsError, match="a registry shared between platforms"):
+        writers[writer]()
+    text = (env.ledger / "hosts.yaml").read_text(encoding="utf-8")
+    listed = [e.get("path") if isinstance(e, dict) else e for e in hosts._yaml().load(text)["projects"]]
+    assert foreign in listed and str(new) in listed, listed
+    assert git(env.ledger, "rev-parse", "HEAD") == head
+    # (add and set-mode write a plain host's marker before they take the lock,
+    # an inherited order; the entry check refuses before it when the foreign
+    # entry is already there, the case the writer test above covers)
+    journal = hosts.intents.intents_dir(env.ledger)
+    assert not journal.is_dir() or not list(journal.glob("*.json"))  # no intent was begun
+
+
+def test_the_host_policy_is_refused_on_a_registry_shared_with_windows(tmp_path, monkeypatch):
+    """`apply_policy` (the serve daemon's daily step) reaches the registry
+    through `_host_set_mode`, so it is refused like `host set-mode`."""
+    env = make_env(tmp_path)
+    before = _seed(env, FOREIGN["a Windows project"][1])
+    head = git(env.ledger, "rev-parse", "HEAD")
+    change = hosts.PolicyChange("project", env.host.resolve(), "git", "plain")
+    monkeypatch.setattr(hosts, "policy_changes", lambda registry: [change])
+    result = hosts.apply_policy(env.ledger)
+    assert result.changed == [] and len(result.failed) == 1, result
+    assert SHARED in result.failed[0] and "projects[1]" in result.failed[0], result
+    assert (env.ledger / "hosts.yaml").read_bytes() == before
+    assert git(env.ledger, "rev-parse", "HEAD") == head
+    assert not (env.host / hosts.MARKER_FILENAME).exists()

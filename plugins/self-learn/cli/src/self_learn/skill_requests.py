@@ -36,6 +36,7 @@ named callback, so the lock invariant sees it.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -233,7 +234,7 @@ def veto(
             problems=(f"--rename-to {rename_to!r} is not a skill name (kebab-case, at most "
                       f"{SKILL_NAME_MAX_CHARS} characters)",),
         )
-    if skill_writer.os.name == "nt" and rename_to is not None:  # (no new import on Linux)
+    if os.name == "nt" and rename_to is not None:
         # The shared hook preflight, before the veto's commit.
         from ._windows_integration import skill_hook_refusal
 

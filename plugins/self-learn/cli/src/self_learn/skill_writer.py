@@ -509,7 +509,8 @@ def _read_tree(directory: Path) -> dict[str, str]:
                 continue
             key = file_path.relative_to(directory).as_posix()
             files[key] = file_path.read_bytes().decode("utf-8", errors="backslashreplace")
-            if os.name == "nt":  # a CRLF checkout of an LF blob (core.autocrlf) reads as the blob
+            if os.name == "nt":  # a CRLF checkout of an LF blob (core.autocrlf) reads as the blob;
+                # a skill write reads its draft the same way (_preflight)
                 files[key] = files[key].replace("\r\n", "\n")
     return files
 
@@ -1270,6 +1271,9 @@ def _preflight(
         )
     if not isinstance(files, Mapping):
         raise _Refused(KIND_BAD_LINE, ["the draft must map file paths to their text"])
+    if os.name == "nt":  # a CRLF draft is its LF text, as the deployed files read (_read_tree)
+        files = {key: value.replace("\r\n", "\n") if isinstance(value, str) else value
+                 for key, value in files.items()}
     if os.name == "nt":  # deployment and relink expose the skill's frontmatter
         from ._windows_integration import skill_hook_refusal
 
