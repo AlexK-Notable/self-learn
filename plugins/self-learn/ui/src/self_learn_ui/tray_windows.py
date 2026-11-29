@@ -830,7 +830,7 @@ def acquire_single_instance(home: str) -> tuple[bool, Any]:
 
     try:
         handle = win32event.CreateMutex(cast(Any, None), False, instance_name(home))
-        already = False
+        already = win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS
     except pywintypes.error as exc:
         raise OSError(0, exc.strerror, None, exc.winerror) from exc
     if already:
@@ -882,7 +882,7 @@ class TrayIcon:
                 out.append(pystray.MenuItem(menu_label(item["label"]), None, enabled=False))
             else:
                 out.append(pystray.MenuItem(menu_label(item["label"]), functools.partial(self.clicked, item["key"]),
-                                            enabled=item["enabled"], default=False))
+                                            enabled=item["enabled"], default=item["key"] == "open-inbox"))
         return out
 
     def clicked(self, key: str, _icon: Any, _item: Any) -> None:
