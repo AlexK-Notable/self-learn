@@ -73,9 +73,17 @@ SCHED_S_TASK_READY = 0x00041300
 SCHED_S_TASK_RUNNING = 0x00041301
 SCHED_S_TASK_HAS_NOT_RUN = 0x00041303
 SCHED_S_TASK_TERMINATED = 0x00041306
+#: The exit status Windows gives a windowless program it ends itself at
+#: shutdown, restart or sign-out (DBG_TERMINATE_PROCESS). Seen on a real
+#: Windows 11 desktop as the web UI task's last result after a reboot.
+SESSION_ENDED = 0x40010004
 #: Results that mean the last run ended cleanly or was ended on purpose
-#: (``/End``, like systemd's ``SuccessExitStatus=143 SIGTERM``).
-CLEAN_RESULTS = frozenset({0, SCHED_S_TASK_READY, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_TERMINATED})
+#: (``/End``, like systemd's ``SuccessExitStatus=143 SIGTERM``), or was
+#: ended by Windows together with the session (S-201): a task that is
+#: merely not running after a reboot has not given up.
+CLEAN_RESULTS = frozenset(
+    {0, SCHED_S_TASK_READY, SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_TERMINATED, SESSION_ENDED}
+)
 
 #: ``TASK_STATE`` (taskschd.h). Queued counts as running: the run is on its way.
 TASK_STATES = {0: "Unknown", 1: "Disabled", 2: "Queued", 3: "Ready", 4: "Running"}

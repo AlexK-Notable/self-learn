@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from self_learn import cli, hook_activation, hook_compiler, selfcheck, settings, skill_scripts
+from self_learn import cli, hook_activation, hook_compiler, reachability, selfcheck, settings, skill_scripts
 from self_learn.hook_compiler import script_name
 from self_learn.ledger_ops import write_proposal
 from self_learn.primitives import capabilities
@@ -322,6 +322,14 @@ def test_deny_guard_end_to_end(box):
     assert verdict is selfcheck.Verdict.PASS, message
     if WINDOWS:
         assert "1 rule(s) registered on this machine" in message, message
+    if WINDOWS:
+        # S-201: the reachability view (--selftest's surface row) sees the
+        # activated guard: its entry names the shared program, and the rule
+        # file in its arguments is what identifies the guard. (Linux is not
+        # asserted here: this box's Claude folder has a space in its name,
+        # and the Linux entry is a quoted shell string the view reads whole.)
+        (reach,) = [r for r in reachability.reachability_rows(box.ledger, box.claude) if r.record_id == rid]
+        assert (reach.state, reach.reason) == ("reachable", "registered"), reach
     assert box.record(rid).history[-1]["event"] == "hook-activated"
 
     for example in DENY_EXAMPLES["deny"]:
@@ -659,3 +667,14 @@ def test_windows_skill_script_end_to_end(box, tmp_path, monkeypatch):
     rc, out, err = box.code("skill", "script", "run", "w10-tools/count-py")
     assert rc == 1 and "no active script" in err, (out, err)
     assert box.settings.read_bytes() == box.seed
+
+
+@windows
+def test_windows_reachability_reads_settings_that_start_with_a_byte_order_mark(tmp_path):
+    """S-201: PowerShell 5.1 writes a UTF-8 byte-order mark, guard activation
+    accepts and keeps one, and the reachability view must not then call the
+    same file unparseable. Mutation: read as plain utf-8 -> the state is
+    ``settings-unparseable``."""
+    (tmp_path / "settings.json").write_bytes(b"\xef\xbb\xbf" + b'{"hooks": {}}\r\n')
+    found = reachability.read_instrument(tmp_path)
+    assert (found.state, found.settings_usable) == ("ok", True), found

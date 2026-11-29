@@ -743,6 +743,30 @@ def doctor_no_heartbeat(home: Path | str, cache_dir: Path) -> tuple[str, str] | 
     return "FAIL", f"the host task {name} is registered ({found.state}{result}) but {seen}"
 
 
+def doctor_stale(home: Path | str) -> tuple[str | None, str]:
+    """What the doctor's ``serve`` row adds on Windows when the heartbeat is
+    stale (S-201): ``(verdict, text)``. With no host task registered the old
+    heartbeat is a leftover (an uninstalled host, or a ``serve`` once run by
+    hand), so the verdict is ``SKIP`` and the text is the whole detail.
+    Otherwise the verdict is ``None`` (the row stays FAIL) and the text names
+    the task's state as Task Scheduler gives it and its last result. One
+    bounded read; never raises; ``(None, "")`` when Task Scheduler could not
+    be asked."""
+    try:
+        name = supervisor.host_name(home)
+        found = supervisor.status(name, timeout=DOCTOR_STATUS_SECS)
+    except Exception:  # noqa: BLE001 -- a status view never raises
+        return None, ""
+    if found.state == "unknown":
+        return None, ""
+    if found.state == "missing":
+        return "SKIP", (f"no host task is registered for this ledger on this machine ({name}) and the "
+                        "last heartbeat is old: no host runs here; `self-learn-install --register-host` "
+                        "registers one, or run `self-learn serve` in a terminal")
+    result = "" if found.last_result is None else f", last result {found.last_result}"
+    return None, f"; the host task {name} is {found.state} ({found.raw}{result})"
+
+
 # --------------------------------------------------------- embedding key
 
 

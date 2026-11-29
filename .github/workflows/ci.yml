@@ -667,6 +667,7 @@ jobs:
             'test_status_mapping[3-0-stopped]'
             'test_status_mapping[3-267011-stopped]'
             'test_status_mapping[3-267014-stopped]'
+            'test_status_mapping[3-1073807364-stopped]'
             'test_status_mapping[3-3-failed]'
             'test_status_mapping[3-70-failed]'
             'test_status_mapping[3--2147024894-failed]'
@@ -1101,6 +1102,7 @@ jobs:
             'test_windows_the_doctor_names_guards_that_watch_only_bash'
             'test_hook_carrying_skills_rename_retire_and_write'
             'test_windows_skill_script_end_to_end'
+            'test_windows_reachability_reads_settings_that_start_with_a_byte_order_mark'
           )
           $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
           $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })

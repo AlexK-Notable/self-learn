@@ -1027,6 +1027,7 @@ def test_windows_restart_into_a_missing_program_reports_failure(win, tmp_path):
     (3, 0, "stopped"),
     (3, 0x41303, "stopped"),
     (3, 0x41306, "stopped"),
+    (3, 0x40010004, "stopped"),  # ended by Windows at shutdown or sign-out (S-201)
     (3, 3, "failed"),
     (3, supervisor.LAUNCHER_GAVE_UP_EXIT, "failed"),
     (3, -2147024894, "failed"),

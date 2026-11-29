@@ -1249,12 +1249,19 @@ def _serve_row(home: Path | str) -> Row:
     tick_secs = tick_secs if isinstance(tick_secs, (int, float)) and tick_secs > 0 else serve_mod.DEFAULT_TICK_SECS
     if age is None or age > tick_secs:
         age_detail = "unknown" if age is None else f"{age:.0f}s"
+        task_detail = ""
+        if os.name == "nt":
+            from . import _serve_windows
+
+            stale_verdict, task_detail = _serve_windows.doctor_stale(home)
+            if stale_verdict is not None:
+                return Row(name="serve", verdict=stale_verdict, detail=task_detail + run_detail)
         return Row(
             name="serve",
             verdict="FAIL",
             detail=(
                 f"heartbeat is stale (age={age_detail}, tick={tick_secs:.0f}s) "
-                f"-- serve may have died{run_detail}"
+                f"-- serve may have died{task_detail}{run_detail}"
             ),
         )
 
