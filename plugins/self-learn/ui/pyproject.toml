@@ -32,13 +32,13 @@ desktop = [
 
 [project.scripts]
 self-learn-ui = "self_learn_ui.cli:entrypoint"
+self-learn-open = "self_learn_ui.open_windows:main"
 
 # Windows desktop programs (S-NEXT-w9-desktop). GUI scripts, so Windows opens
 # no console window for them. Their names differ from every Bash helper in
 # scripts/ (self-learn-ui-open, self-learn-tray, ...), which an entry point of
 # the same name would shadow on Linux. On Linux both refuse to run (exit 64).
 [project.gui-scripts]
-self-learn-open = "self_learn_ui.open_windows:main"
 self-learn-trayicon = "self_learn_ui.tray_windows:main"
 
 [build-system]

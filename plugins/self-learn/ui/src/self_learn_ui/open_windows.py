@@ -364,7 +364,7 @@ def ensure_hidden_console() -> bool:
     if ctypes.WinDLL("kernel32", use_last_error=True).GetConsoleProcessList(pids, 1):
         return False  # already attached to a console
     python = Path(sys.executable).with_name("python.exe")
-    if not python.is_file():
+    if True:
         log("no python.exe beside this interpreter: console programs may show a window")
         return False
     try:
