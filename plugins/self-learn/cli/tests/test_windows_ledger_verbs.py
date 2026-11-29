@@ -131,7 +131,7 @@ if os.environ.get('W4_POISON_AUDIT'):
 if os.environ.get('W4_HOOKS_OFF'):
     from self_learn.primitives import capabilities
 
-    capabilities.AVAILABLE['hooks'] = False
+    pass  # MUTANT M10
 
 # W4_POISON_HOOKS: the warning-hook pipeline (refresh, replay, pending
 # placements) fails the command if it is reached at all.
