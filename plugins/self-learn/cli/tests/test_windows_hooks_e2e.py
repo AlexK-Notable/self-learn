@@ -253,7 +253,7 @@ def test_windows_capabilities_still_off_refuse_before_any_write(box):
     assert {"background", "supervisor", "desktop"} <= off
     argvs = [["doctor"], ["--selftest"], ["skill", "script", "review", "x", "--note", "n"],
              ["teach", "--route", "--skill", "s", "--trigger", TRIGGER, "--instruction", INSTRUCTION],
-             ["serve"], ["worker", "kick"], ["attention"], ["attention", "run"]]
+             ["serve"], ["worker", "kick"], ["attention"], ["attention", "run", "x"]]
     before = {p: p.read_bytes() for p in box.root.rglob("*") if p.is_file() and ".git" not in p.parts}
     head = git(box.ledger, "rev-parse", "HEAD")
     for argv in argvs:
@@ -287,8 +287,9 @@ def test_deny_guard_end_to_end(box):
     assert "unavailable" not in preview and git(box.ledger, "rev-parse", "HEAD") == head
     out = box.run("route", rid, "--no-push")
     assert f"self-learn hook activate {rid}" in out
-    if WINDOWS:  # the route's instructions name what Windows activation does
-        assert ".rule.json" in out and "self-learn-hook.exe" in out and "symlink" not in out
+    if WINDOWS:  # the route's instructions (after the approved script's bytes) name Windows' form
+        notes = out[out.index("hook routed"):]
+        assert ".rule.json" in notes and "self-learn-hook.exe" in notes and "symlink" not in notes, notes
     assert box.record(rid).status == "routed" and box.record(rid).routing["destination"] == "hook"
     assert proposal.id == rid and not sibling.exists()  # the route swept the proposal
     script = box.script(rid)
@@ -530,7 +531,12 @@ def test_hook_carrying_skills_rename_retire_and_write(box):
     box.run("skill", "rename", "w10-hooked", "w10-renamed", "--no-push")
     moved = box.skills / "plugins" / "w10-renamed" / "hooks" / "guard.sh"
     assert moved.read_bytes() == guard and not hooks_dir.exists()
-    box.run("skill", "retire", "w10-renamed", "--no-push")
+    rc, out, err = box.code("skill", "veto", "w10-renamed", "--rename-to", "w10-vetoed", "--note", "a better name",
+                            "--no-push")
+    assert rc == 0, (rc, out, err)
+    moved = box.skills / "plugins" / "w10-vetoed" / "hooks" / "guard.sh"
+    assert moved.read_bytes() == guard
+    box.run("skill", "retire", moved.parent.parent.name, "--no-push")
     assert not moved.exists() and git(box.skills, "status", "--porcelain") == ""
     # The maintainer declares hooks in the deployed SKILL.md and commits it;
     # a later write of the skill from its draft runs (a draft itself may
@@ -549,6 +555,14 @@ def test_hook_carrying_skills_rename_retire_and_write(box):
     box.run(*write, "--expect", authored)
     assert b"hooks:" not in deployed.read_bytes()  # the draft's text, written over the edit it read
     assert links_to(box.claude / "skills" / "w10-declared", deployed.parent)
+    # A loose skill whose frontmatter registers hooks is judged as on Linux.
+    loose = box.claude / "skills" / "w10-hooky"
+    write_draft(loose, "w10-hooky")
+    md = loose / "SKILL.md"
+    md.write_text(md.read_text(encoding="utf-8").replace("---\n\n#", "hooks:\n  PreToolUse: []\n---\n\n#", 1),
+                  encoding="utf-8")
+    rc, out, err = box.code("skill", "register", "w10-hooky", "--note", "keep it current")
+    assert (rc, out.strip()) == (0, "w10-hooky: registered"), (rc, out, err)
     assert box.settings.read_bytes() == box.seed
 
 
@@ -558,9 +572,10 @@ def test_hook_carrying_skills_rename_retire_and_write(box):
 @windows
 def test_windows_skill_script_end_to_end(box, tmp_path, monkeypatch):
     """draft through the CLI; the review refused there (a model call); the
-    review through the module with a fake SDK session; run, deactivate,
-    activate and run again through the CLI. settings.json keeps the
-    person's entries byte for byte throughout."""
+    review through the module with a fake SDK session, its activation held
+    by a dirty SKILL.md; activate, run and deactivate through the CLI, and
+    the run refused after it. settings.json keeps the person's entries byte
+    for byte throughout."""
     import test_windows_skill_scripts as sks
     from test_windows_ledger_verbs import write_draft
 
@@ -574,14 +589,19 @@ def test_windows_skill_script_end_to_end(box, tmp_path, monkeypatch):
     rc, out, err = box.code("skill", "script", "review", sid, "--note", "review now")
     assert (rc, out) == (1, "") and "unavailable in Windows capture mode" in err
     sks.fake_review(monkeypatch)
+    # The approval lands but its activation is held while SKILL.md is dirty;
+    # the CLI's activate then applies that approval.
+    md = box.skills / "plugins" / "w10-tools" / "skills" / "w10-tools" / "SKILL.md"
+    clean = md.read_bytes()
+    md.write_bytes(clean + b"\nlocal edit\n")
     row = skill_scripts.review(box.ledger, sid, note="review now")
+    assert row["state"] == "approved" and "dirty" in row["activation_error"], row
+    md.write_bytes(clean)
+    row = json.loads(box.run("skill", "script", "activate", sid))
     assert row["state"] == "active", row
     out = box.run("skill", "script", "run", "w10-tools/count-py", "--", "a", "b")
     assert out.strip().splitlines()[-1] == "3"
     box.run("skill", "script", "deactivate", sid, "--note", "not needed now")
     rc, out, err = box.code("skill", "script", "run", "w10-tools/count-py")
-    assert rc == 1, (out, err)
-    box.run("skill", "script", "activate", sid)
-    out = box.run("skill", "script", "run", "w10-tools/count-py", "--", "x")
-    assert out.strip().splitlines()[-1] == "2"
+    assert rc == 1 and "no active script" in err, (out, err)
     assert box.settings.read_bytes() == box.seed

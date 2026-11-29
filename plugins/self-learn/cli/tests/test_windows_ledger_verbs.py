@@ -648,8 +648,9 @@ def test_b3_canon_writes_in_a_crlf_profile(session):
         ["list", "--json"],
     )
     batch = r[3]
-    hook_refusal = (f"{hooked}: the hook destination is unavailable in Windows capture mode"
-                    if os.name == "nt" else f"{hooked}: a hook route is refused inside a batch (S-29)")
+    # With hooks switched on (S-NEXT-w10-hooks) a person's batch refuses a
+    # hook route line with S-29's sentence on both systems.
+    hook_refusal = f"{hooked}: a hook route is refused inside a batch (S-29)"
     assert hook_refusal in batch["out"] + batch["err"], batch
     assert show(s, pending)["status"] == "routed" and show(s, hooked)["status"] == "pending"
     assert b"Rewritten user fact" in user_md.read_bytes() and only_crlf(user_md.read_bytes())
