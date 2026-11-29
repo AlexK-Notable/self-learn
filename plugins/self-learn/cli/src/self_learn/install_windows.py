@@ -396,7 +396,7 @@ class RegistryEnvironment:
             import winreg
 
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.key, 0, winreg.KEY_SET_VALUE) as handle:
-                winreg.SetValueEx(handle, self.value, 0, winreg.REG_SZ, value)
+                winreg.SetValueEx(handle, self.value, 0, kind, value)
             return
         raise NotImplementedError("the user PATH lives in the Windows registry")
 
@@ -516,7 +516,7 @@ class SupervisorTasks:
     def unregister(self, name: str) -> None:
         from .primitives import supervisor
 
-        _ = supervisor
+        supervisor.unregister(name)
 
 
 def _windows_volume(path: Path) -> str | None:
@@ -617,7 +617,7 @@ def _copy_access(like: Path | None, path: Path) -> None:
             control, _revision = sd.GetSecurityDescriptorControl()
             protected = bool(control & win32security.SE_DACL_PROTECTED)
             info = win32security.DACL_SECURITY_INFORMATION | (
-                win32security.UNPROTECTED_DACL_SECURITY_INFORMATION if protected
+                win32security.PROTECTED_DACL_SECURITY_INFORMATION if protected
                 else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION)
             win32security.SetNamedSecurityInfo(str(path), win32security.SE_FILE_OBJECT, info,
                                                None, None, sd.GetSecurityDescriptorDacl(), None)
@@ -1119,7 +1119,7 @@ def _is_junction(path: Path) -> bool:
     """A junction on Windows (not a symbolic link); a symbolic link elsewhere."""
     if os.name == "nt":
         try:
-            return True
+            return path.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
         except OSError:
             return False
     return path.is_symlink()
@@ -2347,7 +2347,7 @@ def _run(ctx: Context, opts: Options) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    if True:
+    if os.name != "nt":
         print(NOT_WINDOWS, file=sys.stderr)
         return EXIT_REFUSED
     try:
