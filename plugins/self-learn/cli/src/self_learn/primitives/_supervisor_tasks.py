@@ -195,6 +195,18 @@ def host_name(home: Path) -> str:
     return f"{FOLDER}host-{digest}"
 
 
+def ui_name(home: Path) -> str:
+    """The web UI's task for the ledger at *home*, named like
+    :func:`host_name` (same folder, same per-user, per-ledger digest) with
+    ``ui-`` in place of ``host-``. Nothing registers it yet; the opener
+    (``self_learn_ui.open_windows``) and the tray start or restart it
+    through the facade when it exists, and start the UI another way when it
+    does not."""
+    key = names.registration_key(Path(os.path.abspath(home)))
+    digest = hashlib.sha256(f"{current_sid()}\0{key}".encode("utf-8")).hexdigest()[:16]
+    return f"{FOLDER}ui-{digest}"
+
+
 def stop_event_name(leaf_name: str) -> str:
     return f"Local\\self-learn-supervise-{check_leaf(leaf_name)}-stop"
 
@@ -278,6 +290,76 @@ def query(name: str, *, timeout: float = QUERY_SECS) -> Found | QueryFailed | No
             box.append(QueryFailed(None, f"{type(exc).__name__}: {exc}"))
 
     worker = threading.Thread(target=run, name="task-scheduler-query", daemon=True)
+    worker.start()
+    worker.join(max(0.0, timeout))
+    if not box:
+        return QueryFailed(None, f"no answer within {timeout:g} s")
+    return box[0]
+
+
+#: ``(program, arguments)`` of a task's one Exec action.
+Action = tuple[str, str]
+_TASK_ACTION_EXEC = 0
+
+
+def _com_action(name: str) -> Action | QueryFailed | None:
+    """The task's single Exec action, read through ``Schedule.Service`` on
+    the calling thread, which must be a fresh one (as :func:`_com_lookup`):
+    no pipe, so no console code page between the task and the caller.
+    ``("", "")`` for any other shape (more than one action, or not Exec)."""
+    import pythoncom
+    import pywintypes
+    import win32com.client
+
+    try:
+        pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+    except pywintypes.com_error as exc:
+        return QueryFailed(_com_code(exc), "CoInitializeEx failed")
+    service = folder = task = actions = action = None
+    try:
+        try:
+            service = win32com.client.Dispatch("Schedule.Service")
+            service.Connect()
+            folder = service.GetFolder("\\")
+        except pywintypes.com_error as exc:
+            return QueryFailed(_com_code(exc), "connecting to Task Scheduler failed")
+        try:
+            task = folder.GetTask(name)
+        except pywintypes.com_error as exc:
+            code = _com_code(exc)
+            if _win32_code(code) in _NOT_FOUND:
+                return None
+            return QueryFailed(code, "looking up the task failed")
+        try:
+            actions = task.Definition.Actions
+            if int(actions.Count) != 1:
+                return "", ""
+            action = actions.Item(1)
+            if int(action.Type) != _TASK_ACTION_EXEC:
+                return "", ""
+            return str(action.Path or ""), str(action.Arguments or "")
+        except pywintypes.com_error as exc:
+            return QueryFailed(_com_code(exc), "reading the task's action failed")
+    finally:
+        service = folder = task = actions = action = None
+        pythoncom.CoUninitialize()
+
+
+def task_action(name: str, *, timeout: float = QUERY_SECS) -> Action | QueryFailed | None:
+    """The task's one Exec action ``(program, arguments)`` (``("", "")`` for
+    any other shape), ``None`` when there is no such task, or
+    :class:`QueryFailed` when the read failed or did not answer within
+    *timeout*; never raises. Like :func:`query`, on a daemon thread."""
+    leaf(name)
+    box: list[Action | QueryFailed | None] = []
+
+    def run() -> None:
+        try:
+            box.append(_com_action(name))
+        except BaseException as exc:  # noqa: BLE001 -- reported, never raised
+            box.append(QueryFailed(None, f"{type(exc).__name__}: {exc}"))
+
+    worker = threading.Thread(target=run, name="task-scheduler-action", daemon=True)
     worker.start()
     worker.join(max(0.0, timeout))
     if not box:

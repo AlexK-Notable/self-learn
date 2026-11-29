@@ -69,12 +69,13 @@ SUBFORMS = {
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
     "bucket prune": {L}, "proposal validate": {L},
 }
-# What the switched-on capabilities (ledger, canon, sdk) release, spelled out:
+# What the switched-on capabilities (ledger, canon, hooks, sdk) release, spelled out:
 # every top-level verb, bare verb and subcommand path that runs on Windows.
 # (`index` and `skill` have no bare form: argparse requires their subcommand.)
 RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
     "host add", "host list", "host rebind", "host remove", "host set-mode", "host commit-drift",
-    "link contradicts", "followup done", "followup add", "notice list", "notice done",
+    "link contradicts", "hook", "hook activate", "hook deactivate",
+    "followup done", "followup add", "notice list", "notice done",
     "telemetry note", "telemetry flush", "telemetry read-observed",
     "overseer status", "overseer report", "overseer open", "overseer respond",
     "index status", "index build", "index related", "index groups",
@@ -110,7 +111,7 @@ def test_capability_table_matches_parser():
         "desktop": {"attention"},
     }
     assert set(cap.AVAILABLE) == set(expected)
-    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon", "sdk"}
+    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon", "hooks", "sdk"}
     for capability, needs_it in expected.items():
         assert {v for v in verbs if capability in cap.REQUIRES[v]} == needs_it
     assert {v for v in verbs if not cap.REQUIRES[v]} == BASIC
@@ -182,13 +183,12 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
         if outcome is None:
             released.add(form)
     assert released == RELEASED
-    # teach: an explicit non-hook destination releases the route options, and
-    # the analyst (no destination) needs sdk; a hook destination and hook
-    # input stay off.
+    # teach: an explicit destination, a hook one included, releases the route
+    # options and hook input; the analyst (no destination) needs sdk, which is on.
     assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
     assert cap.refused(parser.parse_args(["teach", "--route"]), parser) is None
     for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
-        assert cap.refused(parser.parse_args(argv), parser) == "teach", argv
+        assert cap.refused(parser.parse_args(argv), parser) is None, argv
     assert cap.refused(parser.parse_args(["--selftest"]), parser) is None
     # The login check also needs the desktop capability (the inbox's page).
     assert cap.refused(parser.parse_args(["attention", "check-login"]), parser) == "attention"
@@ -196,10 +196,12 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
     assert cap.refused(argparse.Namespace(command="unlisted", selftest=False), parser) == "unlisted"
     monkeypatch.delitem(cap.REQUIRES, "doctor settings")
     assert cap.refused(parser.parse_args(["doctor", "settings"]), parser) == "doctor"
+    assert cap.hook_destination_refusal("lrn-00000000") is None
+    monkeypatch.setitem(cap.AVAILABLE, "hooks", False)  # a profile with hooks off
     assert cap.hook_destination_refusal("lrn-00000000") == (
         "lrn-00000000: the hook destination is unavailable in Windows capture mode")
-    monkeypatch.setitem(cap.AVAILABLE, "hooks", True)
-    assert cap.hook_destination_refusal("lrn-00000000") is None
+    for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
+        assert cap.refused(parser.parse_args(argv), parser) == "teach", argv
 
 
 
@@ -416,8 +418,7 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(module, attr, forbidden)
     parser = cli._build_parser()
     forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in RELEASED]
-    assert {verb for _, verb in forms} == {"hook", "worker", "attention", "steward", "mine", "serve"}
-    forms += [(["teach", "--hook-input="], "teach"), (["teach", "--dest", "hook"], "teach")]
+    assert {verb for _, verb in forms} == {"worker", "attention", "steward", "mine", "serve"}
     sentinel = tmp_path / "visible"
     sentinel.write_bytes(b"baseline")
     baseline = set(tmp_path.rglob("*"))

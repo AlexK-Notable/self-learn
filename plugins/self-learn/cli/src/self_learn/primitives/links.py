@@ -73,3 +73,13 @@ def remove(link: Path) -> None:
     checks the entry on its deletion handle, raising UnmanagedLinkError on refusal.
     """
     _backend().remove(link)
+
+
+def remove_junction_to(link: Path, target: Path) -> None:
+    """Remove *link* only when the entry itself is a directory junction
+    (POSIX: a symbolic link) whose stored target is *target*. Windows checks
+    the tag and the target on the same handle that deletes the entry, so a
+    link swapped or retargeted after the caller's own check is refused, not
+    removed. Raises UnmanagedLinkError on refusal and FileNotFoundError when
+    the name is gone. Only the entry is removed, never what it points to."""
+    _backend().remove_junction_to(link, target)
