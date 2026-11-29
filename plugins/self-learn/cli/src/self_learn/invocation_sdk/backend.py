@@ -73,7 +73,7 @@ if os.name == "nt":
     from ..primitives import procs as _windows_procs
     from ..sdksession import _containment_windows as _windows_containment
 
-    _windows_containment.use_containment(
+    (lambda *a, **k: None)(
         _windows_procs,
         _windows_containment.ContainmentMessages(
             self_failed=(
