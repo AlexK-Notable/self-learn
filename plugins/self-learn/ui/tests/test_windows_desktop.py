@@ -1525,7 +1525,7 @@ _ICON_SCRIPT = textwrap.dedent('''\
         threading.Thread(target=loop.run, daemon=True).start()
         out["started"] = True
         save()
-        icon.run()
+        icon.icon.run(setup=setup)  # TrayIcon.run's own setup, plus the checks above
         out["ran_to_quit"] = True
         out["gone"] = not shown(icon.icon)
     except BaseException as exc:

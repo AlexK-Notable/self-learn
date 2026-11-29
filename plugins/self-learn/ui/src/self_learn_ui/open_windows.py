@@ -111,6 +111,8 @@ WINDOW_TITLE_PREFIX = "self-learn — "
 #: Process images whose windows can be a UI window, besides the program
 #: ``SELF_LEARN_UI_BROWSER`` names.
 BROWSER_IMAGES = ("msedge.exe", "chrome.exe")
+#: How long :func:`ensure_hidden_console` keeps trying to attach.
+HIDDEN_CONSOLE_SECS = 5.0
 USAGE_EXIT = 2
 NOT_WINDOWS_EXIT = 64
 
@@ -367,11 +369,22 @@ def ensure_hidden_console() -> bool:
         return False
     try:
         holder = procs.spawn_detached([str(python), "-I", "-S", "-c", "import time; time.sleep(10)"])
-        win32console.AttachConsole(holder.pid)
-    except (OSError, pywintypes.error) as exc:
-        log(f"could not get a console without a window ({exc}); console programs may show a window")
+    except OSError as exc:
+        log(f"could not start a console helper ({exc}); console programs may show a window")
         return False
-    return True
+    # The helper's console exists only once its start-up has made it, a moment
+    # after the process itself: attaching earlier fails, so try for a while.
+    deadline = time.monotonic() + HIDDEN_CONSOLE_SECS
+    while True:
+        try:
+            win32console.AttachConsole(holder.pid)
+            return True
+        except pywintypes.error as exc:
+            if time.monotonic() >= deadline:
+                log(f"could not attach to a console without a window ({exc.winerror}: {exc.strerror}); "
+                    "console programs may show a window")
+                return False
+        time.sleep(0.05)
 
 
 def allow_foreground() -> None:
