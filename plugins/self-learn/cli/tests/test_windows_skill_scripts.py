@@ -495,9 +495,15 @@ def test_windows_device_names_and_timeouts_are_refused(env, capsys, tmp_path):
 @windows
 def test_windows_production_defaults_refuse_review(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SELF_LEARN_HOME", str(tmp_path / "home"))
-    assert all(capabilities.AVAILABLE[c] for c in ("ledger", "canon")) and not capabilities.AVAILABLE["sdk"]
+    # S-NEXT-w10-sdk switched sdk on: the production table releases review
+    # (its model call is the sdk capability's); with sdk off it is refused.
+    assert all(capabilities.AVAILABLE[c] for c in ("ledger", "canon", "sdk"))
+    assert capabilities.refused(cli._build_parser().parse_args(
+        ["skill", "script", "review", "x", "--note", "n"]), cli._build_parser()) is None
+    monkeypatch.setitem(capabilities.AVAILABLE, "sdk", False)
     code, out, err = main(capsys, "review", "x", "--note", "n")
     assert (code, out, err) == (1, "", "self-learn skill: unavailable in Windows capture mode\n")
+    monkeypatch.setitem(capabilities.AVAILABLE, "sdk", True)
     # run is released with the integration stage; with ledger off it is refused.
     assert capabilities.refused(cli._build_parser().parse_args(
         ["skill", "script", "run", sk1.NAME + "/count-py"]), cli._build_parser()) is None

@@ -1129,6 +1129,13 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     is absent (nothing registered → nothing compiled anywhere), same rule
     as the drift check."""
     if os.name == "nt":
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["hooks"]:
+            return Verdict.UNMEASURED, (
+                "not available on this machine: hooks are not switched on for "
+                "Windows yet, so no hook was checked"
+            )
         return _check_hooks_windows(home, claude_dir)
     failures: list[str] = []
     checked = 0
