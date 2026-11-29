@@ -1009,11 +1009,26 @@ def _reply_file(request: Request, text: str) -> Path:
     from self_learn import attention as sl_attention
 
     folder = Path(sl_attention.cache_dir(_home(request))) / "ui"
+    if os.name == "nt":
+        # A private file there needs a private folder (a protected access
+        # list); a plain one is refused by open_private_new.
+        fsops.ensure_private_parent(folder)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"reply-{secrets.token_hex(8)}.txt"
     fd = fsops.open_private_new(path)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(text)
+    if os.name == "nt":
+        # The folder was checked by name before the file was made in it;
+        # check the file's own access list now, and never hand on a file
+        # others could open.
+        from .middleware import verify_private_file_windows
+
+        try:
+            verify_private_file_windows(path)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     return path
 
 
