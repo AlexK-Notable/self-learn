@@ -1098,6 +1098,7 @@ jobs:
             'test_warn_hook_one_motion_end_to_end'
             'test_batch_hook_lines_as_on_linux'
             'test_windows_a_guard_activated_on_linux'
+            'test_windows_the_doctor_names_guards_that_watch_only_bash'
             'test_hook_carrying_skills_rename_retire_and_write'
             'test_windows_skill_script_end_to_end'
           )
