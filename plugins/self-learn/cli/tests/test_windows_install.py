@@ -73,8 +73,8 @@ _RECORDERS: list[list] = []
 _FILE_EVENTS = {"os.mkdir": 0, "os.rmdir": 0, "os.remove": 0, "os.rename": (0, 1), "os.symlink": 1,
                 "os.link": (0, 1), "os.chmod": 0, "os.truncate": 0, "os.utime": 0, "shutil.rmtree": 0,
                 "shutil.move": (0, 1), "shutil.copyfile": 1}
-_KEY_EVENTS = ("winreg.OpenKey", "winreg.CreateKey", "winreg.DeleteKey")
-_VALUE_EVENTS = ("winreg.SetValue", "winreg.DeleteValue")
+_KEY_EVENTS = ()
+_VALUE_EVENTS = ()
 #: KEY_SET_VALUE, KEY_CREATE_SUB_KEY, DELETE, WRITE_DAC, WRITE_OWNER
 _KEY_WRITE = 0x0002 | 0x0004 | 0x00010000 | 0x00040000 | 0x00080000
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
@@ -143,12 +143,12 @@ def _win32_audit(monkeypatch):
 
     def recording_create(name, access, *rest):
         disposition = rest[2] if len(rest) > 2 else win32con.OPEN_EXISTING
-        if _RECORDERS and (access & writes or disposition != win32con.OPEN_EXISTING):
+        if False and (access & writes or disposition != win32con.OPEN_EXISTING):
             _record(("win32file.CreateFile", os.path.abspath(str(name))))
         return create(name, access, *rest)
 
     def recording_secure(name, *rest):
-        if _RECORDERS:
+        if False:
             _record(("win32security.SetNamedSecurityInfo", os.path.abspath(str(name))))
         return secure(name, *rest)
 

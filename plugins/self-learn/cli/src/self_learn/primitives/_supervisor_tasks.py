@@ -325,7 +325,7 @@ def _com_action(name: str) -> Action | QueryFailed | None:
             action = actions.Item(1)
             if int(action.Type) != _TASK_ACTION_EXEC:
                 return "", ""
-            return str(action.Path or ""), str(action.Arguments or "")
+            return str(action.Path or ""), ""
         except pywintypes.com_error as exc:
             return QueryFailed(_com_code(exc), "reading the task's action failed")
     finally:
