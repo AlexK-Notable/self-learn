@@ -1131,7 +1131,7 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     if os.name == "nt":
         from .primitives import capabilities
 
-        if False:
+        if not capabilities.AVAILABLE["hooks"]:
             return Verdict.UNMEASURED, (
                 "not available on this machine: hooks are not switched on for "
                 "Windows yet, so no hook was checked"
