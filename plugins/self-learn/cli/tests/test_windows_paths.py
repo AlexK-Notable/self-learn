@@ -686,7 +686,7 @@ def test_linux_drive_probe_is_platform_unavailable_and_touches_nothing(probe, tm
         ({"kind": "systemd-show", "scope": "user", "unit": "x.service", "property": "A"}, False, None),
         ({"kind": "path", "path": "/home/me/x"}, True, "a path on Linux"),
         ({"kind": "systemd-show", "scope": "user", "unit": "x.service", "property": "A"}, True, "systemd-show"),
-        ({"kind": "git-file", "repo": "/repo", "path": "a", "contains": "x"}, True, "git-file"),
+        ({"kind": "git-file", "repo": "/repo", "path": "a", "contains": "x"}, True, "a path on Linux"),
         ({"kind": "path", "path": "C:\\x"}, True, None),
         ({"kind": "path", "path": "~/x"}, True, None),
         ({"kind": "path", "path": "~/x"}, False, None),

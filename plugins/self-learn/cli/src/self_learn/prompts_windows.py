@@ -259,7 +259,6 @@ def windows_unavailable() -> dict[str, str]:
 
 #: What works on Windows instead of an unavailable kind, where something does.
 _INSTEAD = {
-    "git-file": "probe the checked-out file with file-match instead: it reads the working tree, not HEAD",
     "package": "use which for whether a program is on PATH",
 }
 
@@ -302,12 +301,6 @@ _STEWARD_EXAMPLE_WINDOWS = [
     "                as a PowerShell call), and the examples give both spellings so the replay",
     "                proves the pattern catches each",
 ]
-_STEWARD_ADVICE_LINUX = (
-    "  value must contain, lack, equal or satisfy; none for changed; a `file-match`/`git-file`"
-)
-_STEWARD_ADVICE_WINDOWS = (
-    "  value must contain, lack, equal or satisfy; none for changed; a `file-match`"
-)
 _KIND_LINE = re.compile(r"^      ([a-z][a-z-]*) +\S")
 
 
@@ -325,19 +318,20 @@ def _steward_note(unavailable: dict[str, str]) -> list[str]:
     return [
         "  ON THIS WINDOWS MACHINE: the probe kinds marked unavailable above never run here",
         f"  ({kinds}): a line with one is refused, so never write one, whatever the method",
-        "  section says; for a file in a repository, probe the checked-out file with",
-        "  file-match. A probe path starts with a drive letter (C:\\...) or with ~\\ (the",
-        "  user's profile folder); ~/ with forward slashes only is the spelling Linux reads",
-        "  too. A path with no drive letter (/etc/x) is refused here.",
+        "  section says. A probe path, a git-file's repo included, starts with a drive letter",
+        "  (C:\\...) or with ~\\ (the user's profile folder); ~/ with forward slashes only is",
+        "  the spelling Linux reads too. A path with no drive letter (/etc/x) is refused here.",
+        "  A git-file's path is inside its repository, with / between folders as git stores it",
+        "  (src/app.py); a repo that is a junction or a symbolic link is refused.",
     ]
 
 
 def steward_contract(lines: list[str]) -> list[str]:
     """The steward's output contract lines for native Windows: the hook
     block's matching lines replaced as one group, each probe kind the
-    prober cannot run here marked unavailable on its own line, the
-    `git-file` advice dropped, and the Windows probe note after the last
-    kind line (appended at the end when no kind line is found)."""
+    prober cannot run here marked unavailable on its own line, and the
+    Windows probe note after the last kind line (appended at the end when
+    no kind line is found)."""
     unavailable = windows_unavailable()
     out: list[str] = []
     i, last_kind = 0, -1
@@ -352,9 +346,6 @@ def steward_contract(lines: list[str]) -> list[str]:
         if line == _STEWARD_EXAMPLE_LINUX:
             out.extend(_STEWARD_EXAMPLE_WINDOWS)
             continue
-        if line == _STEWARD_ADVICE_LINUX:
-            out.append(_STEWARD_ADVICE_WINDOWS)
-            continue
         kind = _kind_of(line)
         if kind in unavailable:
             out.append(f"{line} {_unavailable_note(kind, unavailable[kind])}")
@@ -368,9 +359,11 @@ def steward_contract(lines: list[str]) -> list[str]:
 
 _PATHS_LINUX = ("Paths are absolute or "
                 "start with ~/; credential and key locations are refused.")
-_PATHS_WINDOWS = ("Paths on this Windows machine start with a drive letter (C:\\...) or "
-                  "with ~\\ (the user's profile folder); one with no drive letter (/etc/x) "
-                  "is refused; credential and key locations are refused.")
+_PATHS_WINDOWS = ("Paths on this Windows machine, a git-file's repo included, start with a "
+                  "drive letter (C:\\...) or with ~\\ (the user's profile folder); one with no "
+                  "drive letter (/etc/x) is refused; a git-file's path is inside its "
+                  "repository, with / between folders as git stores it; credential and key "
+                  "locations are refused.")
 
 
 def _kind_segment(kind: str):
@@ -446,9 +439,8 @@ def missing_passages(doctrine: str, contract: list[str], premise_text: str,
     n = len(_STEWARD_HOOK_LINUX)
     if not any(contract[i:i + n] == _STEWARD_HOOK_LINUX for i in range(len(contract))):
         missing.append("steward contract hook-block lines")
-    for line in (_STEWARD_EXAMPLE_LINUX, _STEWARD_ADVICE_LINUX):
-        if line not in contract:
-            missing.append(f"steward contract line {line.strip()!r}")
+    if _STEWARD_EXAMPLE_LINUX not in contract:
+        missing.append(f"steward contract line {_STEWARD_EXAMPLE_LINUX.strip()!r}")
     kinds = {_kind_of(line) for line in contract}
     for kind in sorted(windows_unavailable()):
         if kind not in kinds:

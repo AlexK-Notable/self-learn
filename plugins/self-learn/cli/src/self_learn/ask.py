@@ -199,17 +199,21 @@ packet.md in your working directory; read it again whenever you are unsure what 
 - If a question is not about this item, answer briefly only when it bears on this decision.
 """
 
-#: The own tools that run Linux-only programs; Windows never offers them.
+#: The own tools whose Linux form runs Linux-only programs; on Windows each
+#: has its own form instead (`probe`: `_ask_probe_windows`).
 LINUX_ONLY_TOOLS = frozenset({"probe"})
 
 
 def windows_doctrine() -> str:
-    """:data:`ASK_DOCTRINE` without the ``probe`` tool, which Windows does
-    not offer (:data:`LINUX_ONLY_TOOLS`). Every cut must match, so an edit
-    of the doctrine that leaves a cut behind fails here, not in a prompt."""
+    """:data:`ASK_DOCTRINE` for native Windows, where ``probe`` looks at
+    self-learn's own scheduled tasks and their logs instead of running
+    systemctl, journalctl and pacman (``_ask_probe_windows``). Every cut
+    must match, so an edit of the doctrine that leaves a cut behind fails
+    here, not in a prompt."""
     text = ASK_DOCTRINE
-    for old, new in (("  list_dir, probe, settings_hooks)", "  list_dir, settings_hooks)"),
-                     (" probe shows what is running and\n  installed.", "")):
+    for old, new in ((" probe shows what is running and\n  installed.",
+                      " probe shows whether self-learn's own\n  scheduled tasks (host, "
+                      "web UI, tray) are running and what their logs last said."),):
         if text.count(old) != 1:
             raise AssertionError(f"ASK_DOCTRINE no longer holds {old!r}")
         text = text.replace(old, new)
@@ -556,9 +560,13 @@ class AskTools:
         self.sealed: list[int] = []
         self.drafts: list[dict] = []
         if os.name == "nt":
-            # Windows has no systemctl, journalctl or pacman: the model is
-            # never offered `probe` there (parity plan 6C).
-            self._TOOLS = tuple(t for t in AskTools._TOOLS if t[0] not in LINUX_ONLY_TOOLS)
+            # Windows has no systemctl, journalctl or pacman: `probe` keeps
+            # its name and arguments and answers about self-learn's own
+            # scheduled tasks instead (S-200).
+            from . import _ask_probe_windows
+
+            row = _ask_probe_windows.tool_row(_schema)
+            self._TOOLS = tuple(row if t[0] == "probe" else t for t in AskTools._TOOLS)
 
     # -- the ledger
 
@@ -849,8 +857,17 @@ class AskTools:
 
     def probe(self, args: dict) -> str:
         if os.name == "nt":
-            raise _Refused("probe: not available on Windows (it runs systemctl, journalctl "
-                           "and pacman, which Windows does not have)")
+            from . import _ask_probe_windows
+
+            try:
+                shown, out = _ask_probe_windows.probe(
+                    self.home, args.get("command"), args.get("target"),
+                    timeout=PROBE_TIMEOUT_SECS, budget=PROBE_MAX_CHARS)
+            except _ask_probe_windows.ProbeRefused as exc:
+                raise _Refused(f"probe: {exc}") from None
+            if len(out) > PROBE_MAX_CHARS:
+                out = out[:PROBE_MAX_CHARS] + "\n… (cut at 8,000 characters)"
+            return redact(f"$ {shown}\n{out}")
         argv = probe_argv(args.get("command"), args.get("target"))
         out = _run_probe(argv)
         if len(out) > PROBE_MAX_CHARS:

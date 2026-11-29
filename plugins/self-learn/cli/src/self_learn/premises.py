@@ -354,12 +354,11 @@ CAUSE_PLATFORM = "platform"
 #: answer on Windows. They are ``unavailable`` there (cause
 #: :data:`CAUSE_PLATFORM`) before any command runs: a ``pacman.exe`` that
 #: an MSYS2 install puts on PATH must not answer for this machine.
-#: ``git-file`` is here because its argv gate takes POSIX repository paths
-#: only (:func:`_git_shape_ok`).
+#: ``git-file`` runs on Windows (S-200, ``_premises_windows``):
+#: only a repository path of Linux (``/x``) is platform-unavailable there.
 WINDOWS_UNAVAILABLE = {
     "systemd-show": "unavailable on Windows: systemd-show reads systemd, which Windows does not have",
     "package": "unavailable on Windows: package asks pacman, which does not manage Windows",
-    "git-file": "unavailable on Windows: git-file probes take POSIX repository paths only",
 }
 __all__ += ["CAUSE_PLATFORM", "WINDOWS_UNAVAILABLE"]
 
@@ -584,8 +583,9 @@ def _repo_relative_problem(value: object, what: str, *, policy: bool = True) -> 
     if not policy:
         return None
     if os.name == "nt":
-        # Only a git-file probe names a repository path, and git-file is a
-        # Linux kind (WINDOWS_UNAVAILABLE): Linux's rules judge it here too.
+        # Only a git-file probe names a repository path, and git names it
+        # with `/` on every system: Linux's rules judge it here too (the
+        # Windows gate refuses a backslash in it, `_premises_windows`).
         return _posix_policy_problem(value, what, reads_content=True)
     problem = credential_path_problem(value, reads_content=True)
     if problem is not None:
@@ -814,13 +814,16 @@ def _windows_foreign_reason(value: object) -> str | None:
 
 
 def _windows_probe_reason(probe: object) -> str | None:
-    """:func:`_windows_foreign_reason` for a probe's ``path`` (the kinds
-    that read a file here; ``git-file`` is a platform kind already)."""
+    """:func:`_windows_foreign_reason` for the field of a probe that names
+    a file of this machine (:data:`_PATH_FIELDS`: a ``path``, or a
+    ``git-file``'s ``repo``)."""
     if not isinstance(probe, Mapping):
         return None
-    if probe.get("kind") not in ("path", "file-match", "json-key", "yaml-key", "toml-key"):
-        return None
-    return _windows_foreign_reason(probe.get("path"))
+    for name in _PATH_FIELDS.get(str(probe.get("kind")), ()):
+        reason = _windows_foreign_reason(probe.get(name))
+        if reason is not None:
+            return reason
+    return None
 
 
 def _windows_canonical_name(low: str) -> str:
@@ -1882,7 +1885,12 @@ CommandRunner = Callable[[list[str], dict[str, str], float], CommandResult]
 def default_runner(argv: list[str], env: dict[str, str], timeout: float) -> CommandResult:
     """Run *argv* with stdin ``/dev/null`` (``run_bounded`` passes
     ``DEVNULL`` when there is no input), cwd ``/``, the given environment,
-    and the process group killed at *timeout*."""
+    and the process group killed at *timeout*. Windows:
+    :func:`_premises_windows.default_runner`."""
+    if os.name == "nt":
+        from . import _premises_windows
+
+        return _premises_windows.default_runner(argv, env, timeout)
     proc = procs.run_bounded(argv, timeout=timeout, cwd="/", env=env, binary=True)
     return CommandResult(proc.returncode, proc.stdout or b"", proc.stderr or b"")
 
@@ -2120,7 +2128,13 @@ def _check_argv(argv: Sequence[str]) -> None:
     above are only conveniences. Raises :class:`ProbeRefused`, so nothing
     outside the catalog -- a ``systemctl start``, a ``sudo``, a ``busctl
     call``, a ``git fetch``, a ``systemctl show`` of ``Environment`` -- can
-    reach any runner, injected or not."""
+    reach any runner, injected or not. Windows has its own gate
+    (:func:`_premises_windows.check_argv`: ``git.exe`` and a drive path)."""
+    if os.name == "nt":
+        from . import _premises_windows
+
+        _premises_windows.check_argv(argv)
+        return
     args = list(argv)
     if not args or not all(isinstance(a, str) for a in args):
         raise ProbeRefused("a probe command must be a non-empty list of strings")
@@ -2727,7 +2741,12 @@ def _probe_git_file(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     share one probe bound: ``rev-parse`` names the object, ``cat-file -s``
     sizes it, and only an object within :data:`READ_LIMIT` is read
     (``cat-file blob`` by the same id). A path that is not in ``HEAD`` is
-    ``unavailable`` (02 §3a.10.2 rule 4), like a file that is gone."""
+    ``unavailable`` (02 §3a.10.2 rule 4), like a file that is gone.
+    Windows: :func:`_premises_windows.probe_git_file`."""
+    if os.name == "nt":
+        from . import _premises_windows
+
+        return _premises_windows.probe_git_file(probe, env)
     deadline = time.monotonic() + env.bounded_timeout()
     raw_repo = str(probe["repo"])
     home = _home_problem(raw_repo, env)

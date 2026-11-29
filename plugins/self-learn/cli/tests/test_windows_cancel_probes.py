@@ -6,11 +6,15 @@ probes, on Windows.
   time, polled by the running command) and on Ctrl+Break (`SIGBREAK`), and
   leaves no stop file; a stop file named for its PID under another
   creation time is stale and ignored.
-- On Windows `systemd-show`, `package` and `git-file` probes are
-  `unavailable` (cause `platform`) before any command runs, never counted
-  as broken, and the mount table is never read.
-- On Windows `ask` never offers the model its `probe` tool; on Linux the
-  tool schema and the doctrine are byte-identical to master `729f58ed`.
+- On Windows `systemd-show` and `package` probes, and a `git-file` probe
+  of a Linux repository (`/x`), are `unavailable` (cause `platform`) before
+  any command runs, never counted as broken, and the mount table is never
+  read. (`git-file` itself runs on Windows since S-200:
+  `test_windows_gaps.py`.)
+- On Windows `ask` offers the model its Windows `probe` (self-learn's own
+  scheduled tasks and their logs, `test_windows_gaps.py`), never the Linux
+  one; on Linux the tool schema and the doctrine are byte-identical to
+  master `729f58ed`.
 
 Every model session is a scripted stand-in on `ask._backend`; no test
 crosses the real model boundary.
@@ -185,8 +189,9 @@ def test_windows_ask_stops_on_request_stop_and_leaves_no_stop_file(monkeypatch, 
     assert stop_request._active == []  # noqa: SLF001
     assert signal.getsignal(signal.SIGBREAK) is before
     spec = backend.specs[0]
-    assert spec.doctrine == ask.windows_doctrine() and "probe" not in spec.doctrine
-    assert "probe" not in [t.name for t in spec.mcp_toolset.tools]
+    assert spec.doctrine == ask.windows_doctrine() and "systemctl" not in spec.doctrine
+    (probe,) = [t for t in spec.mcp_toolset.tools if t.name == "probe"]
+    assert "systemctl" not in probe.description and "Task Scheduler" in probe.description
 
 
 @windows
@@ -630,7 +635,8 @@ def test_windows_doctor_premises_reports_platform_probes_and_no_broken(tmp_path,
 _LINUX_ONLY_PROBES = [
     {"kind": "systemd-show", "scope": "user", "unit": "foo.service", "property": "ActiveState"},
     {"kind": "package", "name": "git"},
-    {"kind": "git-file", "repo": "~/repo", "path": "README.md", "contains": "x"},
+    # A Linux repository: git-file runs on Windows, a /x repo never does.
+    {"kind": "git-file", "repo": "/srv/repo", "path": "README.md", "contains": "x"},
 ]
 
 
@@ -684,16 +690,26 @@ def test_windows_mount_table_reads_no_linux_path(monkeypatch):
 
 @windows
 def test_windows_ask_schema_omits_probe_and_keeps_every_other_tool(tmp_path):
+    """The Linux `probe` row (systemctl, journalctl, pacman) is never
+    offered on Windows; every other tool is offered exactly as on Linux, and
+    `probe` is there in its Windows form, in the same place, with the same
+    arguments (S-200)."""
     tools, toolset = _toolset(tmp_path)
-    linux_rows = [row for row in ask.AskTools._TOOLS if row[0] != "probe"]  # noqa: SLF001
-    assert [(t.name, t.description, t.input_schema) for t in toolset.tools] == [
-        (name, description, schema) for name, description, schema, _attr in linux_rows]
-    assert "mcp__selflearn_ask__probe" not in ask.allowed_tools(toolset)
-    with pytest.raises(ask._Refused, match="not available on Windows"):  # noqa: SLF001
+    rows = [(t.name, t.description, t.input_schema) for t in toolset.tools]
+    linux = [(name, description, schema) for name, description, schema, _attr in ask.AskTools._TOOLS]  # noqa: SLF001
+    assert [r[0] for r in rows] == [r[0] for r in linux]
+    assert [r for r in rows if r[0] != "probe"] == [r for r in linux if r[0] != "probe"]
+    (windows_probe,) = [r for r in rows if r[0] == "probe"]
+    (linux_probe,) = [r for r in linux if r[0] == "probe"]
+    assert windows_probe != linux_probe
+    assert windows_probe[2]["required"] == linux_probe[2]["required"] == ["command", "target"]
+    assert windows_probe[2]["properties"]["command"]["enum"] == ["task log", "task status"]
+    assert "mcp__selflearn_ask__probe" in ask.allowed_tools(toolset)
+    with pytest.raises(ask._Refused, match="not something probe can answer on Windows"):  # noqa: SLF001
         tools.probe({"command": "systemctl show", "target": "foo.service"})
     doctrine = ask.windows_doctrine()
-    assert "probe" not in doctrine
-    assert doctrine.replace("list_dir, settings_hooks)", "list_dir, probe, settings_hooks)") != doctrine
+    assert "list_dir, probe, settings_hooks)" in doctrine and "installed." not in doctrine
+    assert "scheduled tasks (host, web UI, tray)" in doctrine
 
 
 # -------------------------------------------------------------------- Linux
