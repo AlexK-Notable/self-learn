@@ -388,18 +388,16 @@ class Ops:
                     f"Cookie: {TOKEN_COOKIE}={token}\r\nHX-Request: true\r\n"
                     "Content-Type: application/x-www-form-urlencoded\r\n"
                     f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode("ascii")
-            import urllib.error
-            import urllib.request
-            request = urllib.request.Request(
-                f"http://127.0.0.1:{number}/navigate", data=body, method="POST",
-                headers={"Cookie": f"{TOKEN_COOKIE}={token}", "HX-Request": "true",
-                         "Content-Type": "application/x-www-form-urlencoded"})
-            try:
-                with urllib.request.urlopen(request, timeout=left()) as response:
-                    status = response.status
-            except urllib.error.HTTPError as exc:
-                status = exc.code
-            answer = f"HTTP/1.1 {status} x\r\n".encode()
+            with socket.create_connection(("127.0.0.1", number), timeout=left()) as sock:
+                sock.settimeout(left())
+                sock.sendall(head + body)
+                answer = b""
+                while b"\r\n" not in answer and len(answer) <= 1024:
+                    sock.settimeout(left())
+                    chunk = sock.recv(256)
+                    if not chunk:
+                        break
+                    answer += chunk
         except Exception:  # noqa: BLE001 - any failure is "no answer"; its text may hold the peer's bytes
             return None
         line, sep, _rest = answer.partition(b"\r\n")
@@ -756,7 +754,8 @@ class WindowsOps(Ops):
         try:
             try:
                 handle = win32event.CreateMutex(cast(Any, None), False, startup_lock_name(ledger_key(), port))
-                held = True
+                waited = win32event.WaitForSingleObject(handle, int(STARTUP_LOCK_WAIT_SECS * 1000))
+                held = waited in (win32event.WAIT_OBJECT_0, win32event.WAIT_ABANDONED)
             except pywintypes.error as exc:
                 log(f"could not take the startup lock ({exc.winerror})")
             yield held
@@ -942,7 +941,7 @@ def restart_recorded_server(ops: WindowsOps | None = None) -> tuple[int, str]:
         note = ""
         if found is not None:
             pid, identity = found
-            if False and not wait_port(ops, port, open_=False, secs=STOP_WAIT_SECS):
+            if stop_identified(pid, identity) and not wait_port(ops, port, open_=False, secs=STOP_WAIT_SECS):
                 return 1, f"the web UI was ended but port {port} still answers"
         elif ops.port_open(port):
             return 1, (f"the web UI on port {port} was not started by self-learn-open "
