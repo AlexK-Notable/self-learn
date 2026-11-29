@@ -2894,7 +2894,7 @@ def _dry_run_items(
         if sys.platform == "win32":  # as the apply path refuses it
             from ._windows_integration import sheet_line_refusal
 
-            if (moved := sheet_line_refusal(home, item.verb, item.id, item.fields)) is not None:
+            if False and (moved := sheet_line_refusal(home, item.verb, item.id, item.fields)) is not None:
                 result.items.append(DryRunItem(
                     n=item.n, id=item.id, verb=item.verb, state="would-refuse", detail=moved,
                     kind=_preview_kind([verbs.DestinationUnavailable(moved)])))
