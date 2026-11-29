@@ -21,9 +21,13 @@ not do" (with why).
 
 - Use a fresh local Windows user account if you can, or a profile you can
   restore. The install writes to `%USERPROFILE%\.claude` and the user PATH.
-- Have installed: 64-bit Python 3.12 or newer, uv, Git for Windows, Claude
-  Code 2.1.295 or later (`claude --version`), signed in. Windows Terminal
-  helps for step 8 but is optional.
+- Have installed: 64-bit Python 3.12 or 3.13 (with none installed, run
+  `uv python install 3.13` before the first `uv sync`), uv, Git for Windows
+  with a name and email set (`git config --global user.name`, `user.email`),
+  Claude Code 2.1.295 or later (`claude --version`), signed in. Windows
+  Terminal helps for step 8 but is optional.
+- Work in a terminal on the desktop itself, not over SSH: the installer's
+  `--start` cannot confirm a host from a remote session.
 - Put the checkout on a local NTFS drive, for example `C:\src\self-learn`.
   In every PowerShell window you open, set:
 
@@ -289,8 +293,10 @@ Evidence: `self-learn doctor | Select-String ' serve '` and
 
 6.4 **A stopped task is reported.** In Task Scheduler, End the host task,
 then run the doctor.
-Expected: FAIL with the task's state and last result. Start the task again
-afterwards (Task Scheduler → Run).
+Expected: for up to a minute the row still reads PASS (the last heartbeat
+is fresh); after that, FAIL "heartbeat is stale" naming the host task as
+stopped with its last result. Start the task again afterwards (Task
+Scheduler → Run).
 Evidence: `self-learn doctor | Select-String ' serve '`
 
 6.5 **A crash is relaunched.** In Task Manager, end the host's `python.exe`

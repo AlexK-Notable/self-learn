@@ -839,6 +839,7 @@ def test_windows_the_host_task_lifecycle(box):
     time.sleep(float(TICK_SECS) + 1)
     code, out, err = run_cli("doctor")
     assert "doctor: FAIL serve — heartbeat is stale" in out, out
+    assert f"the host task {name} is stopped (Ready, last result 0)" in out, out
 
 
 @windows

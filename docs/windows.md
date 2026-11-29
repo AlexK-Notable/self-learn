@@ -32,15 +32,25 @@ Some words used throughout:
 The installer checks all of these before it changes anything, and stops with
 one line per problem (`install_windows.preflight`):
 
-- **Windows 11, 64-bit, with a 64-bit Python 3.12 or newer.** The Windows CI
-  jobs run 3.12 and 3.13. An older or 32-bit Python is refused: "self-learn
-  on Windows needs a 64-bit Python 3.12 or newer".
+- **Windows 11, 64-bit, with a 64-bit Python 3.12 or 3.13.** The Windows CI
+  jobs run those two. An older or 32-bit Python is refused: "self-learn
+  on Windows needs a 64-bit Python 3.12 or newer". With no Python on the
+  machine, uv downloads the newest one by itself, and on a version newer
+  than the dependencies have ready-made builds for (3.15 on a fresh Windows
+  11 in November 2026) the first `uv sync` fails trying to compile
+  `pydantic-core`. Run `uv python install 3.13` first; if a newer one was
+  already downloaded, `uv python uninstall 3.15` as well.
 - **uv**, found as `uv.exe` on PATH (or an absolute `UV` variable naming a
   `uv.exe` outside the checkout and outside the current folder). Install it
   from <https://docs.astral.sh/uv/>.
 - **Git for Windows**, found as `git.exe` on PATH, whose `git --version`
   says `.windows.`. Install it from <https://git-scm.com/>. Its `bash.exe`
-  is also what runs Bash skill scripts (S-179).
+  is also what runs Bash skill scripts (S-179). A fresh Git has no name or
+  email, and the ledger is a git repository: set them once
+  (`git config --global user.name "..."`, `git config --global user.email
+  "..."`) or `self-learn init` stops with git's "Please tell me who you are".
+  Running `self-learn init` again afterwards finishes it, and a capture made
+  in between is committed with the next one.
 - **Claude Code**, a native `claude.exe` on PATH or at
   `%USERPROFILE%\.local\bin\claude.exe` (S-180). A `.cmd` or `.bat` shim is
   not used. The installer's hint is `irm https://claude.ai/install.ps1 | iex`.
@@ -206,6 +216,11 @@ Nothing below is known to be broken; it is simply unseen.
   program that is in use. When the host updates itself and the sync fails,
   it stays on its old code and retries hourly; the exact message uv gives on
   Windows was not seen.
+- **Installing over SSH or another remote session.** `--start` confirms the
+  host by looking for its launcher, and a launcher in the desktop's login
+  session cannot be seen from a remote one: the installer exits 1 with "no
+  running host confirmed in time" although the task did start. Run the
+  installer in a terminal on the desktop itself.
 - **A standard (non-administrator) account** running the tasks, and
   **non-English Windows**, were not exercised.
 - **Windows Terminal from the Store**, and Windows 11's "default terminal"

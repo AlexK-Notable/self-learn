@@ -743,6 +743,25 @@ def doctor_no_heartbeat(home: Path | str, cache_dir: Path) -> tuple[str, str] | 
     return "FAIL", f"the host task {name} is registered ({found.state}{result}) but {seen}"
 
 
+def doctor_stale_detail(home: Path | str) -> str:
+    """What the doctor's ``serve`` row adds on Windows when the heartbeat is
+    stale: the host task's state as Task Scheduler gives it and its last
+    result, so the row says whether the task is stopped, gone or still
+    running without a heartbeat (S-201). One bounded read; never raises;
+    empty when Task Scheduler could not be asked."""
+    try:
+        name = supervisor.host_name(home)
+        found = supervisor.status(name, timeout=DOCTOR_STATUS_SECS)
+    except Exception:  # noqa: BLE001 -- a status view never raises
+        return ""
+    if found.state == "unknown":
+        return ""
+    if found.state == "missing":
+        return f"; no host task is registered for this ledger ({name})"
+    result = "" if found.last_result is None else f", last result {found.last_result}"
+    return f"; the host task {name} is {found.state} ({found.raw}{result})"
+
+
 # --------------------------------------------------------- embedding key
 
 
