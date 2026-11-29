@@ -1233,6 +1233,46 @@ jobs:
             throw "Windows UI server test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count)"
           }
 
+      # The opener and the tray icon on Windows (S-NEXT-w9-desktop), with the
+      # UI package's `desktop` extra (pystray, Pillow) installed; every test
+      # but the three Linux-only ones must run, and the Windows ones by name.
+      - name: Windows UI opener and tray icon
+        working-directory: plugins/self-learn/ui
+        timeout-minutes: 8
+        run: |
+          uv sync --locked --extra desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path $env:RUNNER_TEMP "ui-windows-desktop.xml"
+          uv run --no-sync python -m pytest tests/test_windows_desktop.py -p no:cacheprovider -q -rA -s --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $windowsOnly = @(
+            'test_windows_programs_are_installed_as_gui_programs[self-learn-open]'
+            'test_windows_programs_are_installed_as_gui_programs[self-learn-trayicon]'
+            'test_windows_task_names_share_the_host_tasks_digest'
+            'test_windows_registry_lookup_reads_app_paths'
+            'test_windows_opener_starts_a_detached_server_that_outlives_it'
+            'test_windows_opener_main_codes_and_print_paths'
+            'test_windows_finds_only_a_ui_window_of_an_allowed_browser_and_brings_it_forward'
+            'test_windows_one_tray_per_session_and_ledger'
+            'test_windows_real_cli_refusal_shows_broken_with_the_reason'
+            'test_windows_every_icon_loads_with_pillow'
+            'test_windows_real_tray_icon_is_made_clicked_and_removed_without_console_windows'
+          )
+          $linuxOnly = @(
+            'test_linux_ui_package_and_cli_never_load_the_windows_desktop_modules'
+            'test_linux_both_programs_refuse_to_run[open_windows]'
+            'test_linux_both_programs_refuse_to_run[tray_windows]'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $unexpected = @($skips | Where-Object { $_.skipped.message -cne "Linux desktop contract" })
+          $missing = @($windowsOnly | Where-Object { $ran -cnotcontains $_ })
+          if ($ran.Count -ne 96 -or $missing.Count -or $unexpected.Count -or
+              (Compare-Object -CaseSensitive $linuxOnly @($skips | ForEach-Object { $_.name }))) {
+            throw "Windows desktop test selection changed: ran $($ran.Count), skipped $($skips.Count), missing $($missing -join ', '), unexpected $($unexpected.Count)"
+          }
+
       - name: Verify LF line endings on armor-pinned fixtures
         run: |
           $files = @(
