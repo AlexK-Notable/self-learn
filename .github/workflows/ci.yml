@@ -1280,6 +1280,7 @@ jobs:
             'test_the_doctor_host_row_reads_the_task_on_windows[running]'
             'test_the_doctor_host_row_reads_the_task_on_windows[unknown]'
             'test_the_doctor_host_row_never_raises_and_reads_a_heartbeat_as_before'
+            'test_a_waiting_windows_host_keeps_its_heartbeat_fresh'
             'test_teach_no_longer_says_background_analysis_is_unavailable[spawned]'
             'test_teach_no_longer_says_background_analysis_is_unavailable[disabled]'
             'test_one_host_tick_runs_the_catch_up_mine_the_steward_and_the_overseer'

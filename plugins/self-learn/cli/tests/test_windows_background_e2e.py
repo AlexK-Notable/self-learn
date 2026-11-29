@@ -73,7 +73,7 @@ HERE = Path(__file__).resolve().parent
 #: Waits for a process or a file: well above what the runner takes when the
 #: contract holds, short enough that a broken one fails inside the job.
 _SECS = 90.0
-TICK_SECS = "3"
+TICK_SECS = "5"
 
 
 def _wait_for(predicate, timeout=_SECS, what="condition"):
@@ -190,6 +190,52 @@ def test_the_doctor_host_row_never_raises_and_reads_a_heartbeat_as_before(tmp_pa
     row = provider._serve_row(home)
     assert (row.verdict, row.detail.split(";")[0]) == (
         "SKIP", "not installed: the background host is not available on this machine yet"), row
+
+
+def _age_heartbeat(cache: Path, secs: float, **fields) -> float:
+    path = serve.heartbeat_path(cache)
+    record = {**json.loads(path.read_text(encoding="utf-8")), **fields, "ts": time.time() - secs}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return record["ts"]
+
+
+def test_a_waiting_windows_host_keeps_its_heartbeat_fresh(tmp_path):
+    """Between ticks the Windows host rewrites its heartbeat, so it never
+    reads as gone for the moment before the next tick's first write (when
+    `serve --stop` refused and the watchdog would have started a detached
+    run beside it). Only its own record between jobs is rewritten."""
+    import threading
+
+    from self_learn import _serve_windows as sw
+
+    home = tmp_path / "ledger"
+    home.mkdir()
+    cache = worker.cache_dir(home)
+    stop = threading.Event()
+    serve.write_heartbeat(cache, pid=os.getpid(), next_job="mine at 03:30", tick_secs=4.0)
+    old = _age_heartbeat(cache, 3.9)  # nearly a tick old
+    host, sw._host = sw._host, sw.WindowsHost(home, cache, stop, tick_secs=4.0)
+    try:
+        assert sw.stop_wanted(cache, stop) is False
+        beat = serve.read_heartbeat(cache)
+        assert beat["ts"] > old + 3 and beat["next_job"] == "mine at 03:30" and beat["tick_secs"] == 4.0
+        assert "running" not in beat and serve.heartbeat_is_fresh(cache)
+        # A young heartbeat is left as it is.
+        sw.stop_wanted(cache, stop)
+        assert serve.read_heartbeat(cache)["ts"] == beat["ts"]
+        # Another process's record, and one written while a job runs, are never rewritten.
+        for fields in ({"pid": os.getpid() + 1}, {"running": "mine", "running_since": time.time()}):
+            serve.write_heartbeat(cache, pid=os.getpid(), next_job="x", tick_secs=4.0)
+            stale = _age_heartbeat(cache, 3.9, **fields)
+            sw.stop_wanted(cache, stop)
+            assert serve.read_heartbeat(cache)["ts"] == stale, fields
+    finally:
+        sw._host = host
+    # Control: with no host running here nothing is rewritten.
+    serve.write_heartbeat(cache, pid=os.getpid(), next_job="x", tick_secs=4.0)
+    stale = _age_heartbeat(cache, 3.9)
+    sw.stop_wanted(cache, stop)
+    assert serve.read_heartbeat(cache)["ts"] == stale
 
 
 @pytest.mark.parametrize("outcome", ["spawned", "disabled"])

@@ -579,11 +579,43 @@ def exit_code() -> int:
     return _host.exit_code() if _host is not None else 0
 
 
-def stop_wanted(cache_dir: Path, stop: threading.Event) -> bool:  # noqa: ARG001
-    """A waiting stop request sets the stop flag. Whether the loop must stop."""
+def stop_wanted(cache_dir: Path, stop: threading.Event) -> bool:
+    """A waiting stop request sets the stop flag. Whether the loop must stop.
+    Called after each tick and about once a second while the loop waits, so
+    it also keeps the heartbeat fresh between ticks (:func:`_beat`)."""
     if _host is not None:
         _host.take_request()
+        _beat(cache_dir)
     return stop.is_set()
+
+
+#: A waiting host rewrites its heartbeat once it is older than this share
+#: of a tick.
+BEAT_SHARE = 0.25
+
+
+def _beat(cache_dir: Path) -> None:
+    """Rewrite the heartbeat with what it already says (no job running).
+
+    The loop writes the heartbeat at the end of a tick and then waits a whole
+    tick, so without this, for a moment every tick (until the next tick's
+    first write) the heartbeat is older than one tick and the host reads as
+    gone: `serve --stop` refuses and the watchdog would start a detached run
+    beside this host. Only the waiting loop beats, so a host stuck anywhere
+    else still goes stale. A record another process wrote is left alone.
+    Never raises."""
+    try:
+        record = serve.read_heartbeat(cache_dir)
+        if record is None or record.get("pid") != os.getpid() or "running" in record:
+            return
+        tick = record.get("tick_secs")
+        tick = tick if isinstance(tick, (int, float)) and tick > 0 else serve.DEFAULT_TICK_SECS
+        age = serve.heartbeat_age_secs(cache_dir)
+        if age is None or age < tick * BEAT_SHARE:
+            return
+        serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job=record.get("next_job"), tick_secs=tick)
+    except Exception:  # noqa: BLE001 -- a heartbeat never widens anything
+        pass
 
 
 def relaunching() -> bool:
