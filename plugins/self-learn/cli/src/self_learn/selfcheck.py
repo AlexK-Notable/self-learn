@@ -1349,7 +1349,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     where, never a crash (m4)."""
     from pathlib import PureWindowsPath
 
-    from . import hook_activation, hook_rules
+    from . import hook_activation, hook_rules, powershell_spelling
     from .primitives import fsops
 
     failures: list[str] = []
@@ -1357,10 +1357,14 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     placed_only: list[str] = []
     # S-193: a live guard with nothing of it on this machine (one
     # routed or activated on another machine of a shared ledger, or routed
-    # here and not yet activated), and registered guards that watch only the
-    # Bash tool.
+    # here and not yet activated). Lane w13-prompts: a guard on Bash now
+    # registers for the PowerShell tool as well; `bash_only` holds the ones
+    # an earlier self-learn registered for Bash alone, and `unix_spelled`
+    # the registered ones whose examples show only a Unix spelling of a
+    # command PowerShell spells as a cmdlet.
     not_active: list[str] = []
     bash_only: list[str] = []
+    unix_spelled: list[str] = []
     checked = 0
     active = 0
 
@@ -1459,11 +1463,14 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             state, detail = hook_activation.record_registration(
                 record, meta, script.name, claude_dir, data, artifact=artifact
             )
-            if state == "registered":
+            if state in ("registered", "outdated"):
                 active += 1
                 owned.add(_key(str(rule_path)))
-                if "Bash" in (meta.get("tools") or []) and "PowerShell" not in (meta.get("tools") or []):
+                if state == "outdated":
                     bash_only.append(record.id)
+                spellings = powershell_spelling.unix_only_spellings(meta, meta.get("examples"))
+                if spellings:
+                    unix_spelled.append(f"{record.id}: {', '.join(spellings)}")
             elif state == "placed":
                 placed_only.append(record.id)
             elif state == "absent":
@@ -1546,14 +1553,23 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
         from .skill_scripts import _git_bash
 
         note += (
-            f"; {len(bash_only)} watch only the Bash tool ({', '.join(bash_only)}): Claude "
-            "Code on Windows may run commands through its PowerShell tool, which they never see"
+            f"; {len(bash_only)} watch only the Bash tool ({', '.join(bash_only)}), as an "
+            "earlier self-learn registered them: Claude Code on Windows may run commands "
+            "through its PowerShell tool, which they never see — `self-learn recompile` "
+            "brings them forward to watch both"
         )
         if _git_bash() is None:
             note += (
                 ", and this machine has no Git for Windows bash.exe, so Claude Code offers no "
                 "Bash tool here and they never fire"
             )
+    if unix_spelled:
+        note += (
+            f"; {len(unix_spelled)} watch Bash and PowerShell but were proven only against "
+            f"a Unix spelling ({'; '.join(unix_spelled)}): no example shows the PowerShell "
+            "cmdlet, so the pattern may only ever match the Bash spelling — a revised "
+            "guard whose pattern and examples show both spellings closes the gap"
+        )
     if failures:
         return Verdict.FAIL, "; ".join(failures) + note
     if not hosts_known:

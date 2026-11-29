@@ -1296,7 +1296,8 @@ def rule_for_record(
 
     try:
         trigger = record_title(record)
-        artifact = rule_artifact_for_hook(record.id, trigger, meta, examples or None)
+        artifact = rule_artifact_for_hook(record.id, trigger, meta, examples or None,
+                                          powershell=True)
         current = script_for_hook(record.id, trigger, meta)
     except (HookCompileError, hook_rules.RuleError) as exc:
         raise RuleUnavailable(" ".join(str(exc).split())) from exc
@@ -1336,6 +1337,108 @@ def rule_hook_entry(program: Path, rule_path: Path, mode: str, record_id: str) -
     if mode == "deny":
         entry["onFailure"] = "block"
     return entry
+
+
+def registered_matcher(meta: dict) -> str:
+    """The matcher a guard registers under on native Windows (lane
+    w13-prompts): its recorded tools with Claude Code's PowerShell tool
+    after Bash (:func:`hook_rules.registered_tools`), so a guard on Bash
+    also sees the commands Claude Code runs through PowerShell. A guard on
+    Edit or Write alone registers under its recorded tools, as before. The
+    record itself is never changed: it names Bash only, as on Linux."""
+    from . import hook_rules
+
+    return "|".join(hook_rules.registered_tools(list(meta.get("tools") or [])))
+
+
+def earlier_matcher(meta: dict) -> str | None:
+    """The matcher self-learn registered this guard under before it
+    watched PowerShell (its recorded tools joined), or ``None`` when that
+    is the current matcher (a guard not on Bash). An entry under it whose
+    handler is exactly self-learn's is self-learn's own earlier
+    registration, which activation and recompile bring forward."""
+    old = "|".join(meta.get("tools") or [])
+    return None if old == registered_matcher(meta) else old
+
+
+def _without_twins(view: dict) -> dict:
+    """A rule's comparable view as it was built before the PowerShell twin:
+    the same rule with ``PowerShell`` left out of its tools and fields."""
+    from . import hook_rules
+
+    twins = set(hook_rules.SHELL_TWINS.values())
+    out = dict(view)
+    out["tools"] = [t for t in view["tools"] if t not in twins]
+    out["fields"] = {t: f for t, f in view["fields"].items() if t not in twins}
+    return out
+
+
+def _bring_forward(data: dict, event: str, mentions: list, earlier: str | None,
+                   item: dict) -> tuple[dict, bool]:
+    """settings.json's data with this guard's registration made current:
+    every handler of self-learn's earlier registration (under *earlier*)
+    removed, exactly as :func:`_remove_handlers` removes one, and *item*
+    appended unless a current registration remains. *mentions* are all
+    self-learn's own (the caller refused anything else). Every other item
+    and handler, the person's own under the earlier matcher included, is
+    left as it was."""
+    stale = [m[2] for m in mentions if earlier is not None and m[1].get("matcher") == earlier]
+    current = [m for m in mentions if not any(m[2] is h for h in stale)]
+    merged, changed = data, False
+    if stale:
+        merged, changed = _remove_handlers(data, event, stale)
+    if not current:
+        hooks_cfg = dict(merged.get("hooks") or {})
+        hooks_cfg[event] = list(hooks_cfg.get(event) or []) + [item]
+        merged = dict(merged)
+        merged["hooks"] = hooks_cfg
+        changed = True
+    return merged, changed
+
+
+def _bring_forward_settings(record: Record, meta: dict, claude_dir: Path,
+                            rule_path: Path) -> str | None:
+    """Recompile's half of bringing an earlier registration forward (lane
+    w13-prompts): rewrite settings.json so this guard is registered under
+    :func:`registered_matcher`, after a backup of the bytes it read, and
+    only when the file still holds those bytes immediately before the
+    replace. Returns why it did not, else ``None``. Callers hold the ledger
+    lock and have already placed the current rule file."""
+    from .hook_compiler import hook_mode
+
+    settings_path = claude_dir / "settings.json"
+    start, data, problem, bom, crlf = _read_settings_style(settings_path)
+    if problem is not None:
+        return problem
+    if start is None:
+        return None
+    event = hook_event(meta)
+    entry = rule_hook_entry(hook_program(), rule_path, hook_mode(meta), record.id)
+    matcher, earlier = registered_matcher(meta), earlier_matcher(meta)
+    mentions = _mentions(data, rule_path)
+    if any(not (m[0] == event and m[1].get("matcher") in (matcher, earlier)
+                and _kind(m[2], entry) == "exact") for m in mentions):
+        return (f"settings.json refers to {rule_path} in a form self-learn did not write; "
+                "its registration was not brought forward")
+    merged, changed = _bring_forward(data, event, mentions, earlier,
+                                     {"matcher": matcher, "hooks": [entry]})
+    if not changed:
+        return None
+    new_bytes = _render_settings(merged, bom, crlf)
+    backup = claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
+    _write_claude_runtime(backup_path=backup, backup_bytes=start)
+    try:
+        now = settings_path.read_bytes()
+    except OSError as exc:
+        now = None
+        why = f"cannot read {settings_path} again: {exc.strerror or exc}"
+    else:
+        why = "settings.json changed while its registration was being brought forward"
+    if now != start:
+        _write_claude_runtime(remove_backup=backup)
+        return f"{why}; nothing was written — the next recompile tries again"
+    _write_claude_runtime(settings_path=settings_path, settings_bytes=new_bytes)
+    return None
 
 
 def _read_settings_style(
@@ -1704,6 +1807,10 @@ def record_registration(
       settings.json holds exactly self-learn's entry for it (event, matcher,
       program, every argument, timeout, failure policy) and nothing else
       refers to it;
+    - ``outdated`` (lane w13-prompts): registered as an earlier self-learn
+      registered it, for the Bash tool only: the entry under the guard's
+      recorded tools, or the rule file without the PowerShell tool, and
+      otherwise exactly as ``registered``; it still guards Bash calls;
     - ``placed``: the rule file is placed and current, nothing refers to it;
     - ``absent``: neither the rule file nor any reference;
     - ``broken``: anything else: a reference self-learn did not write, an
@@ -1719,9 +1826,11 @@ def record_registration(
     if artifact is None:
         artifact, _note = rule_for_record(record, meta, script_name, meta.get("examples"))
     entry = rule_hook_entry(hook_program(), rule_path, hook_mode(meta), record.id)
-    event, matcher = hook_event(meta), "|".join(meta.get("tools") or [])
+    event, matcher = hook_event(meta), registered_matcher(meta)
+    earlier = earlier_matcher(meta)
     foreign = [m for m in mentions
-               if not (m[0] == event and m[1].get("matcher") == matcher and m[2] == entry)]
+               if not (m[0] == event and m[1].get("matcher") in (matcher, earlier)
+                       and m[2] == entry)]
     if foreign:
         return "broken", (f"settings.json refers to {rule_path} in a form self-learn did "
                           f"not write ({_describe(foreign[0], event, matcher, entry)})")
@@ -1741,9 +1850,12 @@ def record_registration(
         return "broken", (f"rule file {rule_path} is not laid out as self-learn writes it "
                           f"(a hand edit) — remove it, then `self-learn hook activate {record.id}`")
     keep = lambda art: {k: v for k, v in art.items() if k not in ("examples", "digest")}  # noqa: E731
+    earlier_rule = False
     if keep(loaded.data) != keep(artifact):
-        return "broken", (f"rule file {rule_path} is not this guard's current rule — run "
-                          f"`self-learn hook activate {record.id}`, which replaces it")
+        if earlier is None or keep(loaded.data) != _without_twins(keep(artifact)):
+            return "broken", (f"rule file {rule_path} is not this guard's current rule — run "
+                              f"`self-learn hook activate {record.id}`, which replaces it")
+        earlier_rule = True
     mismatches = hook_rules.check_examples(loaded)
     if mismatches:
         return "broken", f"rule file {rule_path} failed its replay — " + "; ".join(mismatches)
@@ -1751,6 +1863,10 @@ def record_registration(
         return "placed", f"{rule_path} placed but not registered"
     if not Path(entry["command"]).is_file():
         return "broken", f"settings.json runs {entry['command']}, which is missing — reinstall self-learn (`uv sync`)"
+    if earlier_rule or any(m[1].get("matcher") == earlier for m in mentions):
+        return "outdated", (f"{rule_path} registered by an earlier self-learn for the Bash tool "
+                            f"only (matcher {earlier!r}) — `self-learn recompile` or `self-learn "
+                            f"hook activate {record.id}` brings it forward to {matcher!r}")
     return "registered", f"{rule_path} registered under {event} (matcher {matcher!r})"
 
 
@@ -1808,6 +1924,15 @@ def refresh_rule_file(home: Path, record: Record, claude_dir: Path) -> str | Non
         if problem is not None:
             return f"{rid}: {problem} — its registration could not be verified"
         own, detail = record_registration(record, meta, name, claude_dir, data, artifact=artifact)
+        if own == "outdated":
+            why = _bring_forward_settings(record, meta, claude_dir, rule_path)
+            if why is not None:
+                return f"{rid}: {why} — {owed}"
+            _raw, data, problem, _bom, _crlf = _read_settings_style(claude_dir / "settings.json")
+            if problem is not None:
+                return f"{rid}: {problem} — its registration could not be verified"
+            own, detail = record_registration(record, meta, name, claude_dir, data,
+                                              artifact=artifact)
     except (OSError, hook_rules.RuleError) as exc:
         return f"{rid}: its rule file {rule_path} could not be refreshed ({exc}) — {owed}"
     if own in ("registered", "placed"):
@@ -1866,7 +1991,8 @@ def _activate_rule(
         )
     mode = hook_mode(meta)
     event = hook_event(meta)
-    matcher = "|".join(tools)
+    matcher = registered_matcher(meta)
+    earlier = earlier_matcher(meta)
     entry = rule_hook_entry(program, rule_path, mode, record_id)
     item = {"matcher": matcher, "hooks": [entry]}
     entry_json = json.dumps(item, sort_keys=True)
@@ -1874,6 +2000,7 @@ def _activate_rule(
 
     start_bytes: bytes | None = None
     changed = False
+    brought_forward = False
     new_settings_bytes: bytes | None = None
     backup_path: Path | None = None
     if register:
@@ -1883,7 +2010,7 @@ def _activate_rule(
         mentions = _mentions(data, rule_path)
         foreign = [
             m for m in mentions
-            if not (m[0] == event and m[1].get("matcher") == matcher
+            if not (m[0] == event and m[1].get("matcher") in (matcher, earlier)
                     and _kind(m[2], entry) == "exact")
         ]
         if foreign:
@@ -1894,14 +2021,12 @@ def _activate_rule(
                 "registration this call does not own (fix settings.json by hand: "
                 "remove that entry, then activate again)"
             )
-        if mentions:
+        brought_forward = earlier is not None and any(
+            m[1].get("matcher") == earlier for m in mentions)
+        if mentions and not brought_forward:
             entry_json = json.dumps(mentions[0][1], sort_keys=True)
         else:
-            hooks_cfg = dict(data.get("hooks") or {})
-            hooks_cfg[event] = list(hooks_cfg.get(event) or []) + [item]
-            merged = dict(data)
-            merged["hooks"] = hooks_cfg
-            changed = True
+            merged, changed = _bring_forward(data, event, mentions, earlier, item)
             new_settings_bytes = _render_settings(merged, bom, crlf)
             if start_bytes is not None:
                 backup_path = claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
@@ -1980,10 +2105,13 @@ def _activate_rule(
             backup_note = str(backup_path) if backup_path is not None else (
                 "settings.json created — no prior file to back up"
             )
+            what = (f"brought forward the {event} entry for {rule_path.name} from the "
+                    f"Bash tool only (matcher {earlier!r}) to" if brought_forward
+                    else f"inserted the {event} entry for {rule_path.name}:")
             steps.append(
                 StepReceipt(
                     "registered",
-                    f"inserted the {event} entry for {rule_path.name}: {entry_json} "
+                    f"{what} {entry_json} "
                     f"(script {script_abs}, sha256 {script_sha256})",
                 )
             )
@@ -2070,7 +2198,8 @@ def _deactivate_rule(
     steps: list[StepReceipt] = []
     mode = hook_mode(meta)
     event = hook_event(meta)
-    matcher = "|".join(tools)
+    matcher = registered_matcher(meta)
+    earlier = earlier_matcher(meta)
     entry = rule_hook_entry(hook_program(), rule_path, mode, record_id)
 
     # ------------------------------------------------- Phase 1: prepare
@@ -2084,7 +2213,8 @@ def _deactivate_rule(
     mentions = _mentions(data, rule_path)
     foreign = [
         m for m in mentions
-        if not (m[0] == event and m[1].get("matcher") == matcher and _kind(m[2], entry) == "exact")
+        if not (m[0] == event and m[1].get("matcher") in (matcher, earlier)
+                and _kind(m[2], entry) == "exact")
     ]
     if foreign:
         desc = _describe(foreign[0], event, matcher, entry)

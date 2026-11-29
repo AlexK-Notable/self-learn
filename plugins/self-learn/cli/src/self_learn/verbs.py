@@ -3312,7 +3312,7 @@ def _native_snippet(hook: dict, name: str, record_id: str) -> str:
     entry = hook_activation.rule_hook_entry(
         hook_activation.hook_program(), rule, hook_mode(hook), record_id
     )
-    item = {"matcher": "|".join(hook["tools"]), "hooks": [entry]}
+    item = {"matcher": hook_activation.registered_matcher(hook), "hooks": [entry]}
     return f"{json.dumps(hook_event(hook))}: [{json.dumps(item)}]"
 
 

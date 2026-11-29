@@ -1154,13 +1154,19 @@ def rule_artifact(
     mode: str = "deny",
     event: str = "PreToolUse",
     examples: dict | None = None,
+    powershell: bool = False,
 ) -> dict:
     """The versioned JSON rule artifact for the script :func:`generate_script`
     makes from the same inputs (:mod:`hook_rules`). Raises
     :class:`HookCompileError` where the script would be refused, and
     ``hook_rules.RuleError`` where the evaluator cannot decide exactly what
     the script decides (a pattern grep reads in an unspecified or
-    locale-bound way, or an example the evaluator decides differently)."""
+    locale-bound way, or an example the evaluator decides differently).
+
+    *powershell* (native Windows activation, lane w13-prompts): the rule
+    lists the PowerShell tool after Bash (:func:`hook_rules.registered_tools`),
+    so a guard on Bash also decides Claude Code's PowerShell tool there. The
+    script, made from *tools* alone, is unchanged."""
     from . import hook_rules
 
     script = generate_script(record_id, trigger, tools, path_regex, deny_message,
@@ -1169,6 +1175,19 @@ def rule_artifact(
         output = warn_output(event, record_id, deny_message)
     else:
         output = prefixed_message(record_id, deny_message)
+    if powershell:
+        return hook_rules.build_rule(
+            record_id=record_id,
+            tools=hook_rules.registered_tools(tools),
+            path_regex=path_regex,
+            message=deny_message,
+            mode=mode,
+            event=event,
+            script=script,
+            script_name=script_name(record_id, trigger),
+            output=output,
+            examples=examples,
+        )
     return hook_rules.build_rule(
         record_id=record_id,
         tools=list(tools),
@@ -1184,7 +1203,7 @@ def rule_artifact(
 
 
 def rule_artifact_for_hook(record_id: str, trigger: str, hook: dict,
-                           examples: dict | None = None) -> dict:
+                           examples: dict | None = None, *, powershell: bool = False) -> dict:
     """:func:`rule_artifact` for a hook block, read the way
     :func:`script_for_hook` reads it. Without *examples*, a placed hook's
     own stored ``examples`` are carried (``routing.hook.examples``); pass
@@ -1200,4 +1219,5 @@ def rule_artifact_for_hook(record_id: str, trigger: str, hook: dict,
         mode=hook_mode(hook),
         event=hook_event(hook),
         examples=examples,
+        powershell=powershell,
     )
