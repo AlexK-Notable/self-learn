@@ -403,13 +403,14 @@ def test_windows_ask_probe_task_log_tails_redacts_and_caps(ledger):
     assert token not in said and "[redacted:" in said
     assert "line 1\n" not in said and "(older lines left out)" in said
     assert len(said) <= ask.PROBE_MAX_CHARS + 200
-    huge = "".join(f"{'z' * 180} {n}\n" for n in range(2000))
+    words = "the host wrote an ordinary line of its log " * 4  # long, and nothing secret-shaped
+    huge = "".join(f"{words}{n}\n" for n in range(2000))
     log.write_text(huge, encoding="utf-8")
     said = tools.probe({"command": "task log", "target": "tray"})
     assert len(said) <= ask.PROBE_MAX_CHARS + 200 and "cut at 8,000" not in said
-    assert said.rstrip().endswith(" 1999")
+    assert said.rstrip().endswith(" 1999") and "[redacted:" not in said
     body = said.split("\n")[3:]
-    assert body and all(line.startswith("z" * 180) for line in body)  # whole lines only
+    assert len(body) > 10 and all(line.startswith(words) for line in body)  # whole lines only
 
 
 @windows

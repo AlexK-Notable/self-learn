@@ -1773,7 +1773,8 @@ def _platform_rows(placed: Iterable[tuple[Any, Record]]) -> list[DoctorRow]:
     """One INFO row counting the written probes this operating system
     cannot run (``premises.platform_label``): on Windows a kind of
     ``premises.WINDOWS_UNAVAILABLE`` or a path from Linux (a ``git-file``'s
-    ``/x`` repository included), elsewhere a path from Windows. They are never counted as broken. No such probe, no row."""
+    ``/x`` repository included), elsewhere a path from Windows. They are
+    never counted as broken. No such probe, no row."""
     labels = sorted(
         label
         for _bucket, record in placed
