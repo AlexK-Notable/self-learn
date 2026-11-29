@@ -709,7 +709,7 @@ def stop_session(home: Path, item_id: str, unit: str) -> bool:
             raise SessionError(f"{unit}: its run record or claim changed while stopping; nothing was changed")
         _check_ours(home, record, unit)
         job = _job_name(record, unit)
-        if job is None:  # BREAK W5
+        if job is None or claim.get("job") != job:
             raise SessionError(
                 f"{unit}: the claim was made in another launch of this approval's terminal "
                 f"({claim.get('job') or 'none named'}), not the one now recorded "
