@@ -35,6 +35,7 @@ from ruamel.yaml import YAML, YAMLError
 
 from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, user_model, verbs, worker
 from .. import effects as effects_mod
+from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import notices as project_notices
 from .. import report as report_mod
@@ -8010,6 +8011,10 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         prompt_b = _phase_b_prompt(
             stage, selected, tuple(row["case"] for row in parked_rows), discovery=discovery_on,
         )
+        if prompt_platform.windows():
+            from .. import prompts_windows
+
+            prompt_b = prompts_windows.overseer_phase_b(prompt_b)
         _write_stage(stage, stage / "prompt-b.md", prompt_b)
         timeout_b = phase_timeout(timeout_seconds, len(blind) + len(parked_rows))
         outcome_b = _invoke(home, stage, prompt_b, timeout_b, "phase-b", run_id, sessions)

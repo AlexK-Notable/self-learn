@@ -23,6 +23,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from .. import lesson_writing
+from .. import prompt_platform
 
 FORMATS_DIR = "formats"
 
@@ -1376,6 +1377,10 @@ def write(workspace: Path, phase: str) -> Path:
             {key: sets[key] for key in ("selection", "initial_views")}
         )
     files["README.md"] = _rules(phase)
+    if phase == "B" and prompt_platform.windows():
+        from .. import prompts_windows
+
+        files = prompts_windows.overseer_formats(files)
     for name, text in files.items():
         run._write_stage(workspace, root / name, text)
     return root
