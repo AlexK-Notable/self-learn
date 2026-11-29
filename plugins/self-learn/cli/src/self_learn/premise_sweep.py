@@ -805,7 +805,11 @@ def _placement_rows(
     """The derived rows of every placement premise (``@reach``,
     ``@writable``, ``@intact``) of every placed lesson."""
     try:
-        verdicts = {v.record_id: v for v in reachability.reachability_rows(home, claude_dir)}
+        reach_rows = reachability.reachability_rows(home, claude_dir)
+        verdicts = {v.record_id: v for v in reach_rows}
+        # S-203: a guard inactive on this machine because of the
+        # operating system is `unavailable` here, never failing.
+        inactive = {v.record_id: v for v in getattr(reach_rows, "inactive", ())}
     except Exception as exc:  # noqa: BLE001 -- the instrument failing is "unavailable", not a crash
         return _unavailable_placement_rows(
             placed, f"reachability could not be measured ({type(exc).__name__})", sweep
@@ -816,6 +820,10 @@ def _placement_rows(
     members_by_target: dict[Path, list[Record]] = {}
     for bucket, record in placed:
         verdict = verdicts.get(record.id)
+        if verdict is None and record.id in inactive:
+            facts.append(_Fact(record.id, REACH, "unavailable",
+                               detail=f"inactive on this machine — {inactive[record.id].detail}"))
+            continue
         if verdict is None:  # not in the reachability domain (e.g. `reference`)
             continue
         facts.append(_reach_fact(verdict, hook_gate))

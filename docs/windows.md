@@ -46,11 +46,15 @@ one line per problem (`install_windows.preflight`):
 - **Git for Windows**, found as `git.exe` on PATH, whose `git --version`
   says `.windows.`. Install it from <https://git-scm.com/>. Its `bash.exe`
   is also what runs Bash skill scripts (S-179). A fresh Git has no name or
-  email, and the ledger is a git repository: set them once
-  (`git config --global user.name "..."`, `git config --global user.email
-  "..."`) or `self-learn init` stops with git's "Please tell me who you are".
-  Running `self-learn init` again afterwards finishes it, and a capture made
-  in between is committed with the next one.
+  email, and the ledger is a git repository. self-learn never sets one: the
+  choice is yours. Without one, `self-learn init` stops and says so in its
+  own words, with the two commands to run
+  (`git config --global user.name "Your Name"`,
+  `git config --global user.email "you@example.com"`); run `self-learn init`
+  again afterwards. A capture made in between is written but not committed,
+  and says so; `self-learn reconcile` commits it once the name and email are
+  set (a later capture commits only its own lesson). `--selftest` and
+  `self-learn doctor` name a missing identity as the cause (S-203).
 - **Claude Code**, a native `claude.exe` on PATH or at
   `%USERPROFILE%\.local\bin\claude.exe` (S-180). A `.cmd` or `.bat` shim is
   not used. The installer's hint is `irm https://claude.ai/install.ps1 | iex`.
@@ -170,7 +174,7 @@ the differences you will meet.
 | Review and routing (`route`, `batch`, `retire`, `replace`, `reroute`, `recompile`, the review sheets, `status`, `report`, `select`, `push`) | Yes | Yes | Released in S-191. A `rules_paths` glob must be relative with forward slashes (S-175). A command that rewrites `hosts.yaml` (`host add`, `host set-mode`, `host rebind`, `host remove`) is refused, before any write, while the registry holds a path spelled for the other system: **a host registry shared between Linux and Windows cannot be rewritten** from either side. Reads still work (S-191). Unattended `push` turns off credential prompts and uses SSH batch mode (S-173). |
 | Skills (`skill write`, `register`, `rename`, `retire`, `veto`) | Yes, installed through symbolic links | Yes, installed through directory junctions | Junctions need a local NTFS drive; network, relative and non-NTFS paths are refused (S-172). `marketplace.json` keeps each line's own ending (S-191). |
 | Skill scripts | Yes, run by their shebang | Yes, through `self-learn skill script run SKILL/NAME -- ARGS` | Windows has no shebang execution, so the new `run` command checks the copy's SHA-256 against the reviewed bytes and the approval, then runs a Python script with the environment's `python.exe` and a Bash script with Git for Windows' `bash.exe`. Without that `bash.exe`, Bash scripts show as "unavailable on this machine" (S-179). |
-| Guards (hook lessons) | Yes, a generated Bash script run by Claude Code | Yes, a JSON rule file run by `self-learn-hook.exe evaluate` | No Bash, grep or jq is needed: one evaluator gives the Bash script's answer (S-177, S-185, S-193). The rule file lives under `<claude>\hooks\` and the `settings.json` entry is in exec form; a deny guard uses `onFailure: "block"` (Claude Code 2.1.295 or later). A guard on Claude Code's Bash tool also watches its **PowerShell** tool, with one pattern; an earlier Bash-only registration is brought forward by `recompile` and `hook activate` (S-198). A guard activated on another machine of a shared ledger shows in the doctor as "not active on this machine" (S-193). A Linux shell-form entry in this machine's `settings.json` fails the doctor and blocks activation (S-193). |
+| Guards (hook lessons) | Yes, a generated Bash script run by Claude Code | Yes, a JSON rule file run by `self-learn-hook.exe evaluate` | No Bash, grep or jq is needed: one evaluator gives the Bash script's answer (S-177, S-185, S-193). The rule file lives under `<claude>\hooks\` and the `settings.json` entry is in exec form; a deny guard uses `onFailure: "block"` (Claude Code 2.1.295 or later). A guard on Claude Code's Bash tool also watches its **PowerShell** tool, with one pattern; an earlier Bash-only registration is brought forward by `recompile` and `hook activate` (S-198). A guard activated on another machine of a shared ledger shows in the doctor as "not active on this machine" (S-193); one the ledger records as activated on Linux only reads "inactive on this machine — activated on Linux only", never as unreachable (S-203). A Linux shell-form entry in this machine's `settings.json` fails the doctor and blocks activation (S-193). |
 | Observer hooks (SessionStart pending count, Read telemetry) | Yes, Bash hook files | Yes, `self-learn-hook.exe session-start` and `read-observed` | Same output and exit status as the Bash files (S-170); the installer registers them (S-194). They find `self-learn.exe` through PATH, so use `--add-to-path`. |
 | The worker and the lesson analyst (`worker run`, `teach --route`) | Yes | Yes | Released in S-192. Needs a native `claude.exe` (S-180). Every Claude Code child is held in a Windows job object, so a killed self-learn takes its Claude Code processes with it, and a later run clears any leftover (S-180). The analyst is given a Windows version of its instructions (S-198). |
 | `ask` and `summarise` | Yes, stopped by SIGTERM | Yes, stopped by a stop request | Windows has no SIGTERM between processes, so a stop writes a small stop file the running command watches for; Ctrl+Break works too (S-178). **The ask agent's `probe` tool looks at self-learn's own Task Scheduler tasks** instead of running `systemctl`, `journalctl` and `pacman`: `task status` with `host`, `ui` or `tray` gives the task's state and last result, and `task log` the last lines of its launcher log (the program's own output), redacted and cut at 8,000 characters like the Linux probe's; it runs no other command (S-200). |
@@ -237,7 +241,16 @@ Nothing below is known to be broken; it is simply unseen.
   lessons and premises (each side reads the other's premises as
   "unavailable"), but host changes are refused while the registry holds the
   other system's paths, and a real push-and-pull round trip between two
-  machines was not run.
+  machines was not run. What belongs to the other system is "inactive on
+  this machine", never a failure: a guard the ledger records as activated
+  only there, a lesson whose host is a path spelled for it, a premise probe
+  only it can run, and on Windows a Bash skill script without `bash.exe`.
+  `self-learn doctor` counts them in one `inactive-here` row,
+  `self-learn report --json` lists them (`inactive_here`), and the web UI's
+  Health page shows the list. The ledger can tell a guard activated only on
+  the other system from one switched off here only for activations made
+  since S-203, which record the system; an older guard with
+  nothing registered here keeps its earlier verdict (S-203).
 - **`git-file` probes and the ask agent's `probe`** were run on GitHub's
   Windows runner against scratch repositories, a scratch Task Scheduler task
   and a stand-in log; a real ledger's host, web UI and tray tasks, and their

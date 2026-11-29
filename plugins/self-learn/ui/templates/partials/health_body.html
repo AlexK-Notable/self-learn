@@ -204,6 +204,27 @@
 </details>
 {% endif %}
 
+{% if health.inactive_here %}
+<section class="health-section" aria-label="inactive on this machine">
+  <h2>Inactive on this machine ({{ health.inactive_here | length }})</h2>
+  <p class="health-more">These belong to the other operating system, or cannot run on this one. They are not broken and need nothing done here.</p>
+  <div class="health-table-wrap">
+  <table class="health-table health-stack">
+    <thead><tr><th scope="col">Lesson</th><th scope="col">Kind</th><th scope="col">Why</th></tr></thead>
+    <tbody>
+      {% for d in health.inactive_here %}
+      <tr>
+        <td class="health-rule">{% if d.lesson %}<a href="/record/{{ d.lesson }}">{{ d.title }}</a>{% else %}{{ d.title }}{% endif %}</td>
+        <td data-label="Kind">{{ d.kind }}</td>
+        <td data-label="Why">{{ d.reason }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
 {% if health.budget %}
 <details class="health-fold" aria-label="instruction file size">
   <summary>How big the instruction files are ({{ health.budget | length }}){% if health.warnings %}, {{ health.warnings | length }} flagged{% endif %}</summary>

@@ -377,6 +377,23 @@ def _project_path() -> Path:
     return capture_host_path(resolve_home(), gitops.toplevel(Path.cwd()) or Path.cwd())
 
 
+def capture_identity_message(path: Path) -> str:
+    """A capture that could not be committed because Git has no name or
+    email (S-203). Measured on Linux 2026-11-29: a later capture
+    commits only its own files, so the stranded record waits for
+    ``self-learn reconcile`` (which commits every uncommitted record), or
+    for ``self-learn init`` while the ledger has no first commit yet (its
+    first commit takes in everything already staged)."""
+    return (
+        "self-learn: lesson NOT COMMITTED — Git has no name or email set.\n"
+        f"  The lesson is written: {path}\n"
+        "  self-learn leaves the choice of name and email to you. Set them once:\n"
+        + gitops.identity_commands_text("    ") + "\n"
+        "  then run `self-learn reconcile`, which commits it (or `self-learn "
+        "init`, if the ledger has no first commit yet)."
+    )
+
+
 def _capture_txn(
     home: Path,
     record: Record,
@@ -430,6 +447,11 @@ def _capture_txn(
             gitops.stage(home, touched)
             gitops.commit(home, message, body=attribution.stamp(None), paths=touched)
         except gitops.GitOpsError as exc:
+            if gitops.identity_missing(home):
+                # S-203: the cause in our words, once, without
+                # Git's block; the exit code is the same as before.
+                print(capture_identity_message(path), file=sys.stderr)
+                return path, False
             print(
                 f"self-learn: CAPTURE NOT COMMITTED ({exc})\n"
                 f"  The record IS written: {path}\n"

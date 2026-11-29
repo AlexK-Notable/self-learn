@@ -524,6 +524,37 @@ def test_windows_a_guard_activated_on_linux(box):
 
 
 @windows
+def test_windows_a_guard_the_ledger_says_linux_activated_is_inactive_here(box):
+    """S-203 (VM finding 10): a guard the shared ledger records as
+    activated on Linux and never on this machine is "inactive on this
+    machine" in the hooks row, the surface row and the list, never
+    unreachable. Positive control first: written before the system was
+    recorded, the same guard keeps S-193's wording and the surface row's
+    FAIL (the ledger cannot tell)."""
+    from self_learn import os_fit
+
+    rid, _script = _seed_linux_guard(box)
+    verdict, message = selfcheck._check_surface(box.ledger, box.claude)
+    assert verdict is selfcheck.Verdict.FAIL and "1 UNREACHABLE" in message, message
+    assert f"1 not active on this machine ({rid})" in box.doctor()[1]
+
+    path = box.ledger / "skills" / "s" / "resolved" / f"{rid}.md"
+    record = Record.from_path(path)
+    record._fm["history"][-1]["platform"] = "linux"  # noqa: SLF001 -- as Linux now writes it
+    record.write(path)
+    git(box.ledger, "commit", "-q", "-am", "the entry names its system")
+
+    verdict, message = box.doctor()
+    assert verdict is selfcheck.Verdict.PASS, message
+    assert f"{rid}: inactive on this machine — activated on Linux only" in message, message
+    assert "not active on this machine" not in message
+    verdict, message = selfcheck._check_surface(box.ledger, box.claude)
+    assert verdict is selfcheck.Verdict.PASS, message
+    assert "UNREACHABLE" not in message and f"1 inactive on this machine ({rid}" in message
+    assert [(i.id, i.kind) for i in os_fit.inactive_here(box.ledger)] == [(rid, "guard")]
+
+
+@windows
 def test_windows_the_doctor_names_guards_that_watch_only_bash(box, monkeypatch):
     """Lane w13-prompts: a guard on Bash registers here for the Bash and
     PowerShell tools, so the doctor no longer says it watches only Bash. It

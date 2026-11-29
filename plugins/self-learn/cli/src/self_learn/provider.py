@@ -394,6 +394,11 @@ DOCTOR_ROWS = (
     "serve",
     "ui",
     "sessions",
+    # S-203 (`os_fit.doctor_rows`): whether Git can commit to the
+    # ledger (its name and email), and what is inactive on this machine
+    # because of the operating system.
+    "git-identity",
+    "inactive-here",
     # S-107 amended 2026-10-31: present only when the overseer reads the
     # setting as off although nobody wrote off.
     "overseer.skill_writing",
@@ -1546,6 +1551,14 @@ def preflight(home: Path | str) -> list[Row]:
 
     # sessions (2026-09-28, follow-up 6) — the kept transcript copies
     rows.append(_sessions_row(home))
+
+    # S-203: Git's identity (its two `git var` reads are the one
+    # sanctioned addition to `Doc-a`'s single subprocess) and what is
+    # inactive on this machine because of the operating system.
+    from . import os_fit
+
+    rows.extend(Row(name=name, verdict=verdict, detail=detail)
+                for verdict, name, detail in os_fit.doctor_rows(home))
 
     # S-107 amended 2026-10-31 (S-107 part 6): an overseer.skill_writing the
     # overseer reads as off although nobody wrote off -- an unknown value

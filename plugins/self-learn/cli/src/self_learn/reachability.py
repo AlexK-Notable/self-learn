@@ -91,6 +91,9 @@ class VerdictList(list):
     (``T-ONE-PREDICATE``) or a plain ``list`` return still behaves."""
 
     unparseable_records: int = 0
+    #: S-203: hook verdicts whose state is :data:`INACTIVE`,
+    #: kept out of the list itself.
+    inactive: "tuple[Verdict, ...]" = ()
     instrument_state: str = "ok"
     claude_dir_usable: bool = True
     settings_usable: bool = True
@@ -568,21 +571,44 @@ def _windows_rule_argument(hook: dict) -> str | None:
     return None
 
 
+#: S-203: a guard inactive on this machine because of the
+#: operating system (`os_fit.guard_reason`). Never a row of the
+#: reachability domain: :func:`reachability_rows` keeps such verdicts aside
+#: on ``VerdictList.inactive``, so no count, no FAIL and no repair sheet
+#: ever sees them.
+INACTIVE = "inactive"
+
+
 def _rp_hook(
     claude_dir: Path,
     record: Record,
     routing: dict,
     instrument: Instrument,
     skills_root: Path | None,
+    home: Path | None = None,
 ) -> tuple[str, str, str, Path | None]:
     meta = routing.get("hook") or {}
     rel = meta.get("script_path")
+
+    def _inactive(script: Path | None) -> tuple[str, str, str, Path | None] | None:
+        if home is None:
+            return None
+        from . import os_fit
+
+        name = Path(str(rel)).name if rel else None
+        reason = os_fit.guard_reason(home, record, meta, name)
+        return None if reason is None else (INACTIVE, "os", reason, script)
+
     if rel is None or skills_root is None:
+        if (inactive := _inactive(None)) is not None:
+            return inactive
         return "unmeasurable", "target-unresolvable", (
             "no routing.hook.script_path, or no skills root registered"
         ), None
     script = (skills_root / rel).resolve()
     if not script.is_file():
+        if (inactive := _inactive(script)) is not None:
+            return inactive
         return "unmeasurable", "target-missing", (
             f"hook script {script} does not exist — run `self-learn recompile`"
         ), script
@@ -595,6 +621,8 @@ def _rp_hook(
             instrument.problem or "settings.json unparseable"
         ), script
     if instrument.state == "settings-absent":
+        if (inactive := _inactive(script)) is not None:
+            return inactive
         return "unreachable", "no-registrations", (
             f"{claude_dir / 'settings.json'} does not exist — no hooks are registered at all"
         ), script
@@ -611,6 +639,8 @@ def _rp_hook(
         if Path(command).name in names
     ]
     if not matching_any:
+        if (inactive := _inactive(script)) is not None:
+            return inactive
         return "unreachable", "not-registered", (
             f"no settings.json registration names {script_name}"
         ), script
@@ -677,8 +707,16 @@ def _verdict_for(
             )
     else:  # "hook"
         state, reason, detail, target = _rp_hook(
-            claude_dir, record, routing, instrument, skills_root
+            claude_dir, record, routing, instrument, skills_root, home
         )
+    if destination != "hook" and state in ("unreachable", "unmeasurable"):
+        # S-203: a lesson whose host is a path on the other
+        # operating system is inactive here, not unreachable.
+        from . import os_fit
+
+        elsewhere = os_fit.lesson_host_reason(home, bucket, record)
+        if elsewhere is not None:
+            state, reason, detail = INACTIVE, "os", elsewhere
 
     return Verdict(
         record_id=record.id,
@@ -756,7 +794,8 @@ def reachability_rows(
                 )
             )
 
-    result = VerdictList(rows)
+    result = VerdictList(r for r in rows if r.state != INACTIVE)
+    result.inactive = tuple(r for r in rows if r.state == INACTIVE)
     result.unparseable_records = unparseable
     result.instrument_state = instrument.state
     result.claude_dir_usable = instrument.claude_dir_usable
