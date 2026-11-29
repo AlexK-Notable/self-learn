@@ -1336,6 +1336,151 @@ jobs:
       # the checkout and from an sdist, installed into a fresh environment and
       # served. The wheel-building tests skip unless SELF_LEARN_PACKAGING_TESTS
       # is 1; here every one must run, none may skip.
+      - name: Windows installer
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "windows-install.xml"
+          uv run --no-sync python -m pytest tests/test_windows_install.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_dry_run_prints_every_step_and_changes_nothing'
+            'test_install_places_the_links_the_hooks_and_the_manifest'
+            'test_a_second_install_changes_nothing'
+            'test_unrelated_hooks_survive_and_uninstall_puts_the_bytes_back'
+            'test_uninstall_removes_the_rest_down_to_the_fresh_profile'
+            'test_what_the_user_changed_survives_uninstall_and_is_reported'
+            'test_entries_it_did_not_make_are_reported_and_never_replaced'
+            'test_a_link_someone_else_made_to_the_same_place_is_left_alone'
+            'test_a_failed_check_is_one_line_and_changes_nothing[checkout]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[uv]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[uv-override]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[git]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[git-not-windows]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[claude]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[python]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[bits32]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[host-gate]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[cli-env-outdated]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[cli-env-unverifiable]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[wrong-env]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[missing-lockfile]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[commands-is-a-file]'
+            'test_a_failed_check_is_one_line_and_changes_nothing[volume]'
+            'test_an_unreadable_settings_file_refuses_before_anything_changes'
+            'test_settings_that_would_not_survive_a_rewrite_are_refused_with_the_entries_to_add[duplicate-key]'
+            'test_settings_that_would_not_survive_a_rewrite_are_refused_with_the_entries_to_add[huge-exponent]'
+            'test_settings_that_would_not_survive_a_rewrite_are_refused_with_the_entries_to_add[precise-decimal]'
+            'test_settings_that_would_not_survive_a_rewrite_are_refused_with_the_entries_to_add[nan]'
+            'test_settings_that_would_not_survive_a_rewrite_are_refused_with_the_entries_to_add[too-deep]'
+            'test_settings_that_would_not_survive_a_rewrite_are_refused_with_the_entries_to_add[too-large]'
+            'test_a_layout_change_is_said_before_the_write'
+            'test_repair_redoes_what_is_gone_and_only_that'
+            'test_repair_then_uninstall_still_removes_both_hooks'
+            'test_an_interrupted_ui_sync_is_recorded_and_repair_finishes_the_install'
+            'test_one_installer_at_a_time'
+            'test_a_lock_whose_file_was_removed_meanwhile_is_not_the_lock'
+            'test_uninstall_removes_the_lock_files_while_it_holds_the_lock'
+            'test_every_manifest_the_installer_writes_is_one_it_accepts[install-after-a-changed-baseline]'
+            'test_every_manifest_the_installer_writes_is_one_it_accepts[install-new-file]'
+            'test_every_manifest_the_installer_writes_is_one_it_accepts[install-over-a-file]'
+            'test_every_manifest_the_installer_writes_is_one_it_accepts[repair-redo]'
+            'test_every_manifest_the_installer_writes_is_one_it_accepts[uninstall]'
+            'test_every_manifest_the_installer_writes_is_one_it_accepts[uninstall-created-file]'
+            'test_a_write_between_the_compare_and_the_replace_is_never_lost'
+            'test_uninstall_never_deletes_a_file_changed_just_before_the_delete'
+            'test_a_backup_entry_without_its_fields_is_a_refusal_not_a_traceback'
+            'test_a_crash_never_leaves_a_temporary_copy_of_the_settings'
+            'test_the_state_folder_goes_with_the_last_manifest_whoever_made_it'
+            'test_a_settings_edit_during_the_sync_survives_and_is_what_the_backup_holds'
+            'test_a_change_between_read_and_replace_starts_over_then_refuses'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[other-checkout]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[other-user]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[newer-version]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[older-version]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[baseline-backup-elsewhere]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[baseline-digest-mismatch]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[attempt-without-its-backup]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[hooks-without-baseline]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[path-written-is-not-before-plus-folder]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[path-type-without-value]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[unknown-entry]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[junction-elsewhere]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[backup-elsewhere]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[folder-elsewhere]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[state-folder-elsewhere]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[corrupt]'
+            'test_a_manifest_this_installer_cannot_trust_is_refused_and_nothing_changes[truncated]'
+            'test_two_checkouts_keep_their_own_manifests_and_never_take_each_others'
+            'test_a_changed_claude_folder_is_refused'
+            'test_a_redirected_parent_is_never_written_through[False]'
+            'test_a_redirected_parent_is_never_written_through[True]'
+            'test_a_staging_entry_an_interrupted_run_left_is_cleaned'
+            'test_path_is_read_again_before_it_is_written'
+            'test_add_to_path_records_the_previous_value_and_uninstall_restores_it'
+            'test_uninstall_removes_only_its_own_path_segment_from_a_changed_path'
+            'test_a_path_value_that_is_not_a_string_or_too_long_is_left_untouched'
+            'test_another_self_learn_on_path_is_named'
+            'test_program_lookup_is_path_only_outside_the_checkout_and_the_current_folder'
+            'test_backups_keep_the_originals_access_and_are_pruned'
+            'test_uninstall_removes_one_copy_and_leaves_an_identical_extra_or_a_changed_wrapper'
+            'test_the_host_task_is_opt_in_and_only_its_own_is_removed'
+            'test_a_host_task_it_did_not_register_or_that_changed_is_left'
+            'test_a_recorded_task_is_never_touched_while_the_host_switches_are_off'
+            'test_a_hook_removed_by_hand_lets_uninstall_finish_cleanly'
+            'test_a_folder_that_cannot_be_removed_is_kept_on_record'
+            'test_options_that_do_not_go_together_are_usage_errors'
+            'test_the_extension_point_is_a_list_of_steps'
+            'test_no_bash_helper_shares_the_entry_point_name'
+            'test_windows_main_runs_the_installer_and_checks_the_real_machine'
+            'test_windows_the_links_are_junctions_and_a_symlink_in_their_place_is_left'
+            'test_windows_backups_and_the_rewrite_keep_a_protected_dacl'
+            'test_windows_observer_programs_exit_zero_when_the_cli_refuses_or_is_missing'
+            'test_windows_add_to_path_writes_the_registry_and_uninstall_restores_it'
+            'test_windows_register_host_creates_the_task_and_uninstall_removes_only_its_own'
+            'test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries[symlink]'
+            'test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries[claude-folder-link]'
+            'test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries[directory]'
+            'test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries[read-only]'
+            'test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries[empty]'
+            'test_a_settings_file_that_cannot_be_written_safely_is_refused_with_the_entries[not-json]'
+            'test_a_settings_file_another_program_holds_is_left_unchanged_and_the_next_run_finishes'
+            'test_retries_exhausted_leave_a_manifest_the_next_install_and_uninstall_accept'
+            'test_an_interrupted_settings_write_is_settled_by_the_next_run[install-settings-before-compare]'
+            'test_an_interrupted_settings_write_is_settled_by_the_next_run[install-settings-after-replace]'
+            'test_an_interrupted_settings_write_is_settled_by_the_next_run[repair-settings-before-compare]'
+            'test_an_interrupted_settings_write_is_settled_by_the_next_run[repair-settings-after-replace]'
+            'test_an_interrupted_settings_write_is_settled_by_the_next_run[uninstall-settings-before-compare]'
+            'test_an_interrupted_settings_write_is_settled_by_the_next_run[uninstall-settings-after-replace]'
+            'test_a_settings_file_created_during_the_first_attempt_becomes_the_baseline'
+            'test_the_baseline_backup_survives_a_retried_first_write_and_repairs'
+            'test_uninstall_restores_bytes_only_when_they_lose_nothing'
+            'test_an_unreadable_task_never_wedges_uninstall'
+            'test_a_redirected_state_folder_is_refused_and_never_removed[self-learn]'
+            'test_a_redirected_state_folder_is_refused_and_never_removed[install]'
+            'test_uninstall_never_removes_through_a_redirected_parent'
+            'test_a_lost_creation_race_drops_the_ownership_record'
+            'test_link_removal_is_checked_on_the_entry_it_deletes'
+            'test_uninstall_finds_its_path_segment_however_it_was_respelt'
+            'test_a_plain_install_does_not_reapply_options_the_person_undid'
+            'test_a_conflicting_hook_added_during_the_sync_is_reported'
+            'test_the_lock_lives_beside_the_manifests'
+            'test_a_failed_first_manifest_write_leaves_no_state_folder'
+            'test_the_write_audit_catches_each_kind_of_write'
+            'test_windows_the_write_audit_catches_pywin32_writes'
+            'test_windows_the_write_audit_catches_a_registry_write_outside_the_scratch_key'
+            'test_windows_the_environment_change_is_broadcast'
+            'test_windows_a_protected_dacl_is_set_when_the_temporary_is_created'
+            'test_windows_a_settings_file_open_without_sharing_is_left_unchanged'
+            'test_an_interrupted_write_the_person_partly_undid_is_still_undone'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $unexpected = @($skips | Where-Object { $_.skipped.message -cne 'Linux entry point' })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 1 -or $unexpected.Count) {
+            throw "Unexpected Windows installer selection: ran $($ran -join ', '); skipped $($skips.Count), unexpected $($unexpected.Count)"
+          }
+
       - name: Windows UI package data
         working-directory: plugins/self-learn/ui
         env:
@@ -1493,7 +1638,7 @@ jobs:
 
       - name: CLI home-floor tests
         working-directory: plugins/self-learn/cli
-        run: uv run --no-sync pytest tests/test_home_floor.py -p no:cacheprovider -q
+        run: uv run --no-sync pytest tests/test_home_floor.py tests/test_windows_install.py -p no:cacheprovider -q
 
       - name: UI home-floor tests
         working-directory: plugins/self-learn/ui

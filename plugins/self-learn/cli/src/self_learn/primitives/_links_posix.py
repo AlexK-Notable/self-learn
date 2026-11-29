@@ -29,3 +29,17 @@ def read_target(link: Path) -> str:
 
 def remove(link: Path) -> None:
     link.unlink()
+
+
+def remove_junction_to(link: Path, target: Path) -> None:
+    import errno
+
+    from .links import UnmanagedLinkError
+
+    if not os.path.islink(link):
+        if not os.path.lexists(link):
+            raise FileNotFoundError(errno.ENOENT, "no such entry", str(link))
+        raise UnmanagedLinkError(errno.EEXIST, "refusing to remove an entry that is not a link", str(link))
+    if os.path.normpath(os.readlink(link)) != os.path.normpath(str(target)):
+        raise UnmanagedLinkError(errno.EEXIST, "refusing to remove a link to another target", str(link))
+    os.unlink(link)
