@@ -718,7 +718,7 @@ def _windows_cli_choice(sdk_default: str | None, sdk_reason: str) -> "CliChoice"
             None,
             sdk_reason,
         )
-    installed, why = None, "mutant"
+    installed, why = _installed_cli_path()
     if installed:
         return CliChoice(installed, why, sdk_default, sdk_reason)
     if _windows_batch_path(sdk_default):
@@ -1202,7 +1202,7 @@ def _serve_row(home: Path | str) -> Row:
     overseer_detail = f"; overseer_last_run={overseer_last_run or 'never'}"
     run_detail = steward_detail + overseer_detail
     if os.name == "nt":
-        windows_row = None
+        windows_row = _windows_host_row("serve", "the background host", run_detail)
         if windows_row is not None:
             return windows_row
     both_enabled = serve_mod.is_enabled(
