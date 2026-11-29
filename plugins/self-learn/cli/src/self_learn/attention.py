@@ -1864,8 +1864,6 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
             i for i in items
             if i["class"] != "decided" or _within(i.get("updated_at"), DECIDED_WINDOW_DAYS, now)
         ]
-    if os.name == "nt":  # BREAK W6
-        items = [i for i in items if i["kind"] != "approved.pending"]
     items.sort(key=_sort_key)
     counts = {
         "needs_you": sum(1 for i in items if i["class"] == "needs-you"),
