@@ -45,6 +45,17 @@ half-applied. Verify the install with:
 self-learn --selftest
 ```
 
+### Windows
+
+On Windows 11 there is no `install.sh`: the installer is
+`self-learn-install`, run from the checkout's root in PowerShell after
+`uv sync --locked --project plugins\self-learn\cli --extra desktop`. It makes
+the skill and command links as directory junctions and writes the two
+observer hooks into `settings.json` in exec form (`self-learn-hook.exe
+session-start` and `read-observed`), so the hand registration described
+below is Linux's. See [`docs/windows.md`](../../docs/windows.md) for the
+whole install, its options, and how each feature differs from Linux.
+
 ## The capture line (S-15) — a documented install step
 
 The capture loop starts with Claude capturing a lesson quietly, with no

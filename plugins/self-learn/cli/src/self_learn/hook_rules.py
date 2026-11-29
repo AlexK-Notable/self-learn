@@ -20,6 +20,8 @@ What "exactly" models, step by step (the script's own order):
   replaced the way jq replaces it;
 - the S-133 command view of a warning hook on Bash (:func:`command_view`, a
   port of :data:`hook_compiler.COMMAND_VIEW_AWK` run under ``LC_ALL=C``);
+  a call through the PowerShell tool is matched raw and, for a warning
+  hook, through the view as a second chance (below);
 - ``grep -qE -- <pattern>``: GNU grep's extended regular expressions under a
   ``C.UTF-8`` locale, matched line by line, through this module's own
   automaton (:func:`compile_pattern`), so no pattern can backtrack.
@@ -76,6 +78,25 @@ and matching, and checked again before any decision is returned. When it is
 hit the decision is the script's own matcher-failure branch: a deny guard
 fails closed (exit 2, "guard regex failed"), a warning stays silent (exit 0).
 
+The PowerShell tool (S-198). Claude Code on native Windows runs
+commands through a ``PowerShell`` tool beside ``Bash``, whose hook input
+carries the command in ``tool_input.command`` as the Bash tool's does. A rule
+built for a guard on Bash may therefore list ``PowerShell`` right after
+``Bash`` (:func:`registered_tools`; Windows activation always builds it so):
+a PowerShell call is then decided as the script would decide the same
+command under the Bash tool, with one difference for a warning hook: the
+S-133 command view's quoting rules are Bash's, so under PowerShell the
+command is matched as written first, and the view is applied to the
+PowerShell text only as a second chance when the raw text does not match.
+A PowerShell warning therefore fires wherever the Bash one would (never
+quieter), and also on a quoted mention the view hides under Bash. A deny
+hook matches the raw command under both tools, as it always has under
+Bash. :func:`check_examples` replays every stored Bash example of a rule
+that lists PowerShell as a PowerShell call too. The guard's lesson keeps one
+pattern and its record names Bash only, so a ledger shared with Linux reads
+the same record; a rule without ``PowerShell`` (one built before this) still
+loads and decides as before.
+
 Standard library only, and cheap to import: a hook runs on every tool call.
 The character tables (:mod:`hook_rules_ctype`) load only when a pattern or
 an input needs them. This module launches nothing and writes nothing.
@@ -112,7 +133,9 @@ __all__ = [
     "dumps_rule",
     "evaluate",
     "load_rule",
+    "registered_tools",
     "rule_digest",
+    "SHELL_TWINS",
 ]
 
 #: The artifact format's version. A loader refuses any other.
@@ -133,6 +156,29 @@ _TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command"}
 _MODE_EVENTS = {"deny": ("PreToolUse",), "warn": ("PreToolUse", "PostToolUse")}
 _MODE_VERDICTS = {"deny": ("allow", "deny"), "warn": ("allow", "warn")}
 COMMAND_VIEW_MAX_CHARS = 262144
+
+#: The tool a guard on a shell tool also watches on native Windows (lane
+#: w13-prompts): Claude Code's PowerShell tool, whose hook input names the
+#: command in the same field as the Bash tool's.
+SHELL_TWINS = {"Bash": "PowerShell"}
+_TWINS = frozenset(SHELL_TWINS.values())
+_RULE_TOOL_FIELDS = {**_TOOL_FIELDS, "PowerShell": "command"}
+
+
+def registered_tools(tools) -> list[str]:
+    """*tools* as a guard registers them on native Windows: each tool
+    followed by its shell twin (``Bash`` by ``PowerShell``) unless the twin
+    is already named. ``["Bash", "Edit"]`` gives ``["Bash", "PowerShell",
+    "Edit"]``; a list without Bash is returned as it is."""
+    out: list[str] = []
+    for tool in tools:
+        out.append(tool)
+        twin = SHELL_TWINS.get(tool)
+        if twin is not None and twin not in tools:
+            out.append(twin)
+    return out
+
+
 _WARN_MESSAGE_MAX = 2000  # hook_compiler.WARN_MESSAGE_MAX
 
 #: The largest automaton a pattern may compile to (counted repetition is
@@ -1664,7 +1710,7 @@ def _decide(rule: Rule, hook_input: bytes, budget: _Budget) -> Decision:
                             "malformed-input")
     if tool not in rule.tools:
         return _allow("other-tool")
-    field = _TOOL_FIELDS[tool]
+    field = _RULE_TOOL_FIELDS[tool]
     try:
         value = _jq_field(values, ("tool_input", field), budget)
     except _JqError:
@@ -1672,6 +1718,11 @@ def _decide(rule: Rule, hook_input: bytes, budget: _Budget) -> Decision:
                             "malformed-input")
     if not value:
         return _allow("no-value")
+    if (rule.view == VIEW_COMMAND and tool in _TWINS and len(value) <= COMMAND_VIEW_MAX_CHARS
+            and not rule.matcher.search(value, budget)):
+        # A warning under PowerShell: the raw command did not match, so the
+        # Bash view is the second chance (never quieter than under Bash).
+        value = command_view(value, budget)
     if rule.view == VIEW_COMMAND and tool == "Bash" and len(value) <= COMMAND_VIEW_MAX_CHARS:
         value = command_view(value, budget)
     if not rule.matcher.search(value, budget):
@@ -1711,13 +1762,30 @@ def check_examples(rule: Rule) -> list[str]:
     """Run the artifact's stored examples through :func:`evaluate` (with
     its deadline), fed the way the replay feeds the script
     (``json.dumps(example)``); one sentence per example whose decision
-    differs from its expected verdict."""
+    differs from its expected verdict.
+
+    A rule that lists the PowerShell tool (S-198) also replays
+    each example naming Bash as the same call under PowerShell: a deny
+    rule must decide it as expected, and a warning rule must warn on every
+    example expected to warn (an allow example may warn under PowerShell,
+    the documented direction: a quoted mention the Bash view hides)."""
     problems = []
     for i, ex in enumerate(rule.examples):
         got = evaluate(rule, json.dumps(ex["input"]).encode("utf-8"))
         if got.verdict != ex["expect"]:
             problems.append(f"example {i} ({ex['expect']}) was decided {got.verdict} "
                             f"({got.reason}): {json.dumps(ex['input'])}")
+    if "PowerShell" in rule.tools:
+        for i, ex in enumerate(rule.examples):
+            if not (isinstance(ex["input"], dict) and ex["input"].get("tool_name") == "Bash"):
+                continue
+            if rule.mode == "warn" and ex["expect"] != "warn":
+                continue
+            as_pwsh = {**ex["input"], "tool_name": "PowerShell"}
+            got = evaluate(rule, json.dumps(as_pwsh).encode("utf-8"))
+            if got.verdict != ex["expect"]:
+                problems.append(f"example {i} ({ex['expect']}) replayed as a PowerShell call was "
+                                f"decided {got.verdict} ({got.reason}): {json.dumps(as_pwsh)}")
     return problems
 
 
@@ -1821,7 +1889,7 @@ def build_rule(*, record_id: str, tools: list[str], path_regex: str, message: st
     meaning cannot be reproduced exactly), and every example is decided by
     the evaluator: an example it decides differently from its verdict
     refuses the build."""
-    fields = list(dict.fromkeys(_TOOL_FIELDS[t] for t in tools))
+    fields = list(dict.fromkeys(_RULE_TOOL_FIELDS[t] for t in tools))
     flat = []
     for verdict, items in (examples or {}).items():
         if verdict not in _MODE_VERDICTS[mode]:
@@ -1837,7 +1905,7 @@ def build_rule(*, record_id: str, tools: list[str], path_regex: str, message: st
         "mode": mode,
         "event": event,
         "tools": list(tools),
-        "fields": {t: _TOOL_FIELDS[t] for t in tools},
+        "fields": {t: _RULE_TOOL_FIELDS[t] for t in tools},
         "match": {
             "dialect": DIALECT,
             "pattern": path_regex,
@@ -1923,9 +1991,11 @@ def _load_rule(source: bytes | str | dict) -> Rule:
     _need(_RECORD_ID_RE.fullmatch(rid) is not None, "bad record_id")
     _need(mode in _MODE_EVENTS, f"bad mode {mode!r}")
     _need(event in _MODE_EVENTS[mode], f"a {mode} rule cannot run on {event!r}")
-    _need(bool(tools) and all(t in _TOOL_FIELDS for t in tools)
-          and len(set(tools)) == len(tools), f"bad tools {tools!r}")
-    _need(data["fields"] == {t: _TOOL_FIELDS[t] for t in tools}, "fields do not match tools")
+    script_tools = [t for t in tools if t not in _TWINS]
+    _need(bool(script_tools) and all(t in _TOOL_FIELDS for t in script_tools)
+          and len(set(tools)) == len(tools)
+          and tools in (script_tools, registered_tools(script_tools)), f"bad tools {tools!r}")
+    _need(data["fields"] == {t: _RULE_TOOL_FIELDS[t] for t in tools}, "fields do not match tools")
     _need(match["dialect"] == DIALECT, f"unknown matcher dialect {match['dialect']!r}")
     _need(match["locale"] == LOCALE, f"the evaluator matches under {LOCALE} only")
     _need(match["ctype"] == _ctype_identity() and match["tables"] == _ctype_origin(),
@@ -1949,7 +2019,7 @@ def _load_rule(source: bytes | str | dict) -> Rule:
     name = _SCRIPT_NAME_RE.fullmatch(data["script_name"])
     _need(name is not None and name.group(1) == rid[4:], "the script name does not fit the record")
     _need(_HEX64_RE.fullmatch(data["script_sha256"]) is not None, "bad script digest")
-    want_lines = set() if mode == "warn" else {"tool", *(_TOOL_FIELDS[t] for t in tools)}
+    want_lines = set() if mode == "warn" else {"tool", *(_RULE_TOOL_FIELDS[t] for t in tools)}
     _need(set(lines) == want_lines and all(type(v) is int and v > 0 for v in lines.values()),
           "bad error_lines")
     _need(all(isinstance(e, dict) and set(e) == {"input", "expect"}

@@ -55,7 +55,7 @@ from typing import Any, cast
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from . import invocation, provider, settings
+from . import invocation, prompt_platform, provider, settings
 from .primitives import chrono
 from .ledger_ops import (
     ROSTER_UNAVAILABLE,
@@ -205,6 +205,10 @@ def analyze(
             f"analyst home is not a directory this process can enter ({home})"
         )
     doctrine_text = doctrine.read_text(encoding="utf-8")
+    if prompt_platform.windows():
+        from . import prompts_windows
+
+        doctrine_text = prompts_windows.routing_doctrine(doctrine_text)
     # M-S (S-58 code-gate fold r1, minor-1): STAMPED for the proposal
     # BEFORE the session build below, but computed via `provider.
     # model_for` (this run's OWN `home`, matching `spec.cwd` the

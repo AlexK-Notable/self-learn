@@ -64,6 +64,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from . import always_loaded
+from . import prompt_platform
 from . import batch
 from . import cases
 from . import conditions
@@ -1354,6 +1355,10 @@ def _render_output_contract(owned_skills: Sequence[str] | None = ()) -> str:
     for name, body in SKILL_PROPOSAL_EXAMPLES.items():
         out.append(f"\n--- {name}")
         out.append(body.rstrip("\n"))
+    if prompt_platform.windows():
+        from . import prompts_windows
+
+        out = prompts_windows.steward_contract(out)
     return "\n".join(out)
 
 

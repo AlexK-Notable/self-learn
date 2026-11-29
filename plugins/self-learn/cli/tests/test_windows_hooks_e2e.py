@@ -517,18 +517,36 @@ def test_windows_a_guard_activated_on_linux(box):
 
 @windows
 def test_windows_the_doctor_names_guards_that_watch_only_bash(box, monkeypatch):
-    """A registered guard whose tools are Bash and not PowerShell is named in
-    the PASS row: Claude Code on Windows may run commands through its
-    PowerShell tool, which the guard never sees; on a machine with no Git for
-    Windows bash.exe there is no Bash tool at all, and the row says so."""
+    """Lane w13-prompts: a guard on Bash registers here for the Bash and
+    PowerShell tools, so the doctor no longer says it watches only Bash. It
+    names instead what is still Bash-only: a guard whose examples show only
+    a Unix spelling of a command PowerShell spells as a cmdlet (``rm``, never
+    ``Remove-Item``), and a registration an earlier self-learn made for the
+    Bash tool alone (with, on a machine without Git for Windows' bash.exe,
+    that it never fires), until ``recompile`` brings it forward."""
+    from self_learn import hook_rules
+
     bash = {"tools": ["Bash"], "path_regex": r"(^|[;&|[:space:]])rm[[:space:]]+-rf",
             "deny_message": "never rm -rf here"}
     examples = {"allow": [{"tool_name": "Bash", "tool_input": {"command": "ls -la"}}],
                 "deny": [{"tool_name": "Bash", "tool_input": {"command": "rm -rf /x"}}]}
     rid, _script = _seed_linux_guard(box, hook=bash, examples=examples)
     verdict, message = box.doctor()
-    assert verdict is selfcheck.Verdict.PASS and "watch only the Bash tool" not in message, message  # control
+    assert verdict is selfcheck.Verdict.PASS and "Unix spelling" not in message, message  # control
     box.run("hook", "activate", rid, "--no-push")
+    verdict, message = box.doctor()
+    assert verdict is selfcheck.Verdict.PASS, message
+    assert "watch only the Bash tool" not in message and "never fire" not in message, message
+    assert f"proven only against a Unix spelling ({rid}: rm (PowerShell: Remove-Item))" in message, message
+    # The state an earlier self-learn left: a Bash-only rule and entry.
+    rule = box.rule(rid)
+    rule.write_bytes(hook_rules.dumps_rule(hook_compiler.rule_artifact_for_hook(
+        rid, TRIGGER, bash, examples)))
+    data = json.loads(box.settings.read_bytes().decode("utf-8-sig"))
+    for item in data["hooks"]["PreToolUse"]:
+        if item["matcher"] == "Bash|PowerShell":
+            item["matcher"] = "Bash"
+    box.settings.write_bytes((json.dumps(data, indent=2) + "\n").replace("\n", "\r\n").encode("utf-8"))
     verdict, message = box.doctor()
     assert verdict is selfcheck.Verdict.PASS, message
     assert f"1 watch only the Bash tool ({rid})" in message and "PowerShell tool" in message, message
@@ -536,6 +554,9 @@ def test_windows_the_doctor_names_guards_that_watch_only_bash(box, monkeypatch):
     monkeypatch.setattr(skill_scripts, "_git_bash", lambda: None)
     verdict, message = box.doctor()
     assert verdict is selfcheck.Verdict.PASS and "no Git for Windows bash.exe" in message, message
+    box.run("recompile", "--no-push")
+    verdict, message = box.doctor()
+    assert verdict is selfcheck.Verdict.PASS and "watch only the Bash tool" not in message, message
     box.run("hook", "deactivate", rid, "--no-push")
     assert box.settings.read_bytes() == box.seed
 

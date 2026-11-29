@@ -1108,6 +1108,24 @@ jobs:
             throw "Unexpected guards end-to-end selection: ran $($ran -join ', '); skipped $($skips.Count)"
           }
 
+      - name: Windows PowerShell guards and agent prompts
+        if: ${{ !cancelled() }}
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "powershell-guards-prompts.xml"
+          uv run --no-sync python -m pytest tests/test_windows_powershell_guards.py tests/test_windows_prompts.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $native = @($ran | Where-Object { $_ -clike 'test_windows_*' })
+          $prompts = @($ran | Where-Object { $_ -clike 'test_each_agent_is_sent_its_systems_text*' -or $_ -clike 'test_the_windows_compositions_*' -or $_ -clike 'test_a_proposal_written_to_the_windows_instructions_*' })
+          $allowed = @("Linux composition: compared with master's bytes on Linux")
+          $unexpected = @($skips | Where-Object { $allowed -cnotcontains $_.skipped.message })
+          if ($ran.Count -ne 45 -or $native.Count -ne 9 -or $prompts.Count -ne 6 -or $skips.Count -ne 1 -or $unexpected.Count -ne 0) {
+            throw "Unexpected PowerShell guards and prompts selection: ran $($ran.Count) ($($native.Count) native, $($prompts.Count) prompt), skipped $($skips.Count) ($($unexpected.Count) unexpected): $($ran -join ', ')"
+          }
+
       - name: Windows desktop notification contracts, without and with the desktop extra
         working-directory: plugins/self-learn/cli
         run: |
