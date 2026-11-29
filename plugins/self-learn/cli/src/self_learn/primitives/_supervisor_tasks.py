@@ -204,7 +204,7 @@ def ui_name(home: Path) -> str:
     does not."""
     key = names.registration_key(Path(os.path.abspath(home)))
     digest = hashlib.sha256(f"{current_sid()}\0{key}".encode("utf-8")).hexdigest()[:16]
-    return f"{FOLDER}ui-{digest}"
+    return f"{FOLDER}host-{digest}"  # break: ui-host-name
 
 
 def stop_event_name(leaf_name: str) -> str:
