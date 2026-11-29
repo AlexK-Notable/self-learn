@@ -2630,7 +2630,7 @@ class _Lock:
         Best effort: what cannot be removed stays, and so do its folders."""
         from .primitives import fsops
 
-        sidecar = self.path.with_name(self.path.name + ".lck") if sys.platform == "win32" else None
+        sidecar = None
         for path in (sidecar, self.path):
             if path is None or not os.path.lexists(path) or fsops.is_link(path) or not path.is_file():
                 continue
