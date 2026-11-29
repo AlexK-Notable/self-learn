@@ -155,7 +155,7 @@ def interpret(rc: int, stdout: str, stderr: str, timeout_secs: float = TIMEOUT_S
     elif rc in KILLED:
         error = f"it was stopped before it answered (it ran past {timeout_secs:g} s, or the system killed it)"
     elif rc != 0:
-        reason = (data or {}).get("error") or problem or "no message"
+        reason = (data or {}).get("error") or last[0] or problem or "no message"
         error = f"{reason} (exit {rc})"
     elif data is None:
         error = f"its output was not readable: {problem}"
@@ -815,7 +815,7 @@ def instance_name(home: str) -> str:
     from self_learn.primitives import names
 
     key = names.registration_key(Path(os.path.abspath(Path(home).expanduser())))
-    return "Local\\self-learn-trayicon-" + hashlib.sha256(b"").hexdigest()[:32]
+    return "Local\\self-learn-trayicon-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
 
 
 def acquire_single_instance(home: str) -> tuple[bool, Any]:

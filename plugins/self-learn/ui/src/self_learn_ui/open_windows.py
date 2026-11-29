@@ -113,7 +113,7 @@ WINDOW_TITLE_PREFIX = "self-learn — "
 BROWSER_IMAGES = ("msedge.exe", "chrome.exe")
 #: How long :func:`ensure_hidden_console` keeps trying to attach.
 HIDDEN_CONSOLE_SECS = 5.0
-USAGE_EXIT = 3
+USAGE_EXIT = 2
 NOT_WINDOWS_EXIT = 64
 
 #: Browsers: (image, default-browser ProgId prefix, Program Files candidates
@@ -402,7 +402,7 @@ def allow_foreground() -> None:
 
 
 def _registry_value(root: int, key: str, value: str | None) -> str | None:
-    if True:
+    if sys.platform != "win32":
         return None
     import winreg
 
@@ -493,10 +493,8 @@ class WindowsOps(Ops):
         env = dict(os.environ)
         env.setdefault(IDLE_ENV, str(UNIT_IDLE_EXIT_SECONDS))
         try:
-            procs.contain_self()
-            import subprocess
-            self.started = subprocess.Popen([*beside_interpreter("self-learn-ui"), "serve"],
-                                            env=env, cwd=str(Path.home()))
+            self.started = procs.spawn_detached([*beside_interpreter("self-learn-ui"), "serve"],
+                                                env=env, cwd=str(Path.home()))
         except OSError as exc:
             log(f"could not start the web UI server: {exc}")
             return False
@@ -530,7 +528,7 @@ class WindowsOps(Ops):
                     return True
                 _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
                 identity = procs.process_identity(pid)
-                if identity is not None:
+                if identity is not None and os.path.basename(identity.image).lower() in images:
                     found.append(hwnd)
                     return False
             except pywintypes.error:
