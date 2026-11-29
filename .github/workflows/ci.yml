@@ -1283,6 +1283,7 @@ jobs:
             'test_teach_no_longer_says_background_analysis_is_unavailable[spawned]'
             'test_teach_no_longer_says_background_analysis_is_unavailable[disabled]'
             'test_one_host_tick_runs_the_catch_up_mine_the_steward_and_the_overseer'
+            'test_the_bare_job_verbs_run_and_print_their_usage'
             'test_windows_desktop_forms_stay_refused_before_any_write'
             'test_windows_teach_with_no_host_starts_the_worker_and_exactly_one_catch_up_mine'
             'test_windows_a_host_run_by_hand_is_poked_and_stops_on_serve_stop'

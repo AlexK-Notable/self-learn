@@ -608,6 +608,18 @@ def test_windows_desktop_forms_stay_refused_before_any_write(ledger, capsys, tmp
     assert sorted(tmp_path.rglob("*")) == entries and Actor.calls == []
 
 
+def test_the_bare_job_verbs_run_and_print_their_usage(ledger, capsys):
+    """The bare `worker`, `mine` and `steward` forms need `background`: they
+    are dispatched now (their watchdog runs, auto-kicks off here) and print
+    their usage, as on Linux; nothing is committed and no model is asked."""
+    before = git(ledger.ledger, "rev-parse", "HEAD").stdout
+    for verb in ("worker", "mine", "steward"):
+        code, out, err = run(capsys, verb)
+        assert "unavailable in Windows capture mode" not in err, (verb, err)
+        assert code == cli.EXIT_USAGE and f"usage: self-learn {verb}" in out + err, (verb, code, out, err)
+    assert git(ledger.ledger, "rev-parse", "HEAD").stdout == before and Actor.calls == []
+
+
 @windows
 def test_windows_teach_with_no_host_starts_the_worker_and_exactly_one_catch_up_mine(box):
     """A fresh ledger (never mined), both auto-kicks on, no host: `teach`

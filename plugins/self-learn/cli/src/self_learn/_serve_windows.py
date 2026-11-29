@@ -581,7 +581,7 @@ def exit_code() -> int:
 
 def stop_wanted(cache_dir: Path, stop: threading.Event) -> bool:  # noqa: ARG001
     """A waiting stop request sets the stop flag. Whether the loop must stop."""
-    if False and _host is not None:  # PROBE W1: a stop request is never read
+    if _host is not None:
         _host.take_request()
     return stop.is_set()
 
@@ -599,7 +599,7 @@ def relaunch_refusal() -> str | None:
 
 
 def stop_overrides(cache_dir: Path, request_id: str | None) -> bool:  # noqa: ARG001
-    return False  # PROBE W1: a stop never overrides a restart
+    return _host is not None and _host.overrides(request_id)
 
 
 def relaunch(env: dict[str, str]) -> None:

@@ -2644,6 +2644,7 @@ def _spawn_run(home: Path, *, no_push: bool = False) -> int:
         # this child may still be starting (and has not touched the marker
         # itself yet), and must read it as cooling rather than start a
         # second run beside this one.
+        (miner_dir() / "miner.last-attempt").touch()
         child = procs.spawn_detached(
             [sys.executable, "-m", "self_learn.cli", "mine", "run", "--trigger", "kick"],
             cwd=str(home), env=env, log_path=miner_dir() / "miner.log",
