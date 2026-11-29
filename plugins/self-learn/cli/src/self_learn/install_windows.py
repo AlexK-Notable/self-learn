@@ -275,8 +275,6 @@ def _bounded(argv: Sequence[str], timeout: float,
              env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     from .primitives import procs
 
-    if os.name == "nt" and "--check" in argv:
-        raise OSError("probe W7")
     return procs.run_bounded(list(argv), timeout=timeout, env=env)
 
 
