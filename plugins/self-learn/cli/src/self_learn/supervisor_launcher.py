@@ -305,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args: argparse.Namespace, name: str, command: list[str], policy: Policy, log: _Log,
          tasks) -> int:
     try:
-        runtime = tasks.LauncherRuntime(name, grace=args.stop_grace, log=log,
+        runtime = tasks.LauncherRuntime(name, grace=tasks.HOST_STOP_GRACE_SECS, log=log,  # PROBE CW1
                                         handoff=args.state_dir / f"{name}.handoff")
     except OSError as exc:
         log(f"could not create the launcher's events: {exc}")
