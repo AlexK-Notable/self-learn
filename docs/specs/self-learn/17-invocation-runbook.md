@@ -560,6 +560,21 @@ the recovery. It refuses to do anything without
 `--i-understand-this-calls-the-real-model`, and it never touches
 `~/.self-learn`.
 
+*(added 2026-11-28, S-NEXT-w10-sdk.)* On native Windows the same role is
+played by `plugins/self-learn/cli/scripts/liveness-acceptance-windows`, a
+Python translation of the same steps, run from PowerShell with
+`uv run --no-sync --project plugins\self-learn\cli python
+plugins\self-learn\cli\scripts\liveness-acceptance-windows`. It refuses
+without the same flag, builds its own scratch ledger under `%TEMP%`, never
+touches `%USERPROFILE%\.self-learn`, and adds one step the Linux script
+does not have: a `summarise` stopped mid-turn the way the web UI stops it
+(a stop request, then the hard stop), checked to end as interrupted and to
+leave no `claude.exe` child running. `--dry-run` prints the plan, the
+scratch path and which `claude.exe` it would use, and starts nothing. It
+runs the overseer once, not twice: a run started from the command line is
+never held by the same-week guard (`overseer/run.py`, `held = not manual
+and ...`), so a second run would only spend calls.
+
 ### 3b. Reading the `switches` row
 
 Updated 2026-10-24: every surface prints `backend=sdk (built-in)`.

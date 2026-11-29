@@ -1201,6 +1201,10 @@ def _serve_row(home: Path | str) -> Row:
     overseer_last_run = overseer_mod.last_run_iso_from_cache(cache_dir)
     overseer_detail = f"; overseer_last_run={overseer_last_run or 'never'}"
     run_detail = steward_detail + overseer_detail
+    if os.name == "nt":
+        windows_row = _windows_host_row("serve", "the background host", run_detail)
+        if windows_row is not None:
+            return windows_row
     both_enabled = serve_mod.is_enabled(
         "self-learn-host.service", "default.target"
     ) and serve_mod.is_enabled("self-learn-miner.timer", "timers.target")
@@ -1270,6 +1274,44 @@ def _serve_row(home: Path | str) -> Row:
     )
 
 
+def _windows_host_row(name: str, what: str, detail: str) -> Row | None:
+    """Windows only: while the ``supervisor`` capability is off nothing runs
+    *what* under Task Scheduler, so its row says it is not installed instead
+    of reading systemd unit files that never exist here; ``None`` once the
+    capability is on (the row then does its own work)."""
+    from .primitives import capabilities
+
+    if capabilities.AVAILABLE["supervisor"]:
+        return None
+    return Row(
+        name=name,
+        verdict="SKIP",
+        detail=f"not installed: {what} is not available on this machine yet{detail}",
+    )
+
+
+def _windows_jobs_row() -> Row:
+    """Windows only: whether a program this process starts to outlive it
+    could leave its job (``procs.breakaway_allowed``). Inside a job that
+    forbids breakaway (some terminals and agent shells start commands in
+    one) a detached worker or host started from here would end with this
+    command. INFO only: nothing in a foreground command needs breakaway."""
+    from .primitives import procs
+
+    try:
+        allowed = procs.breakaway_allowed()
+    except Exception as exc:  # noqa: BLE001 -- a broken probe must not end the doctor
+        return Row(name="jobs", verdict="INFO", detail=f"could not be determined ({type(exc).__name__})")
+    if allowed is True:
+        detail = "a program started from here to outlive it would leave this process's job"
+    elif allowed is False:
+        detail = ("this process is in a job that forbids breakaway: a program started from here "
+                  "ends when this command's job ends")
+    else:
+        detail = "could not be determined"
+    return Row(name="jobs", verdict="INFO", detail=detail)
+
+
 def _orphan_report_row() -> Row:
     """`Doc-e` -- consumes an OPTIONAL hook U-sdk may export, and never
     acts on it. This build of U-sdk exports no such symbol (`R-6`), so
@@ -1309,6 +1351,10 @@ def _ui_row() -> Row:
     from . import serve as serve_mod
 
     unit_name = "self-learn-ui.service"
+    if os.name == "nt":
+        windows_row = _windows_host_row("ui", "the web UI service", "")
+        if windows_row is not None:
+            return windows_row
     if not serve_mod.is_configured(unit_name):
         return Row(name="ui", verdict="SKIP", detail=f"{unit_name} is not linked on this machine")
     if serve_mod.is_enabled(unit_name, "default.target"):
@@ -1470,6 +1516,8 @@ def preflight(home: Path | str) -> list[Row]:
 
     # orphans
     rows.append(_orphan_report_row())
+    if os.name == "nt":
+        rows.append(_windows_jobs_row())
 
     # serve (U-engine Phase 2, Doc-g)
     rows.append(_serve_row(home))

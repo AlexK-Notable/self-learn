@@ -1201,6 +1201,43 @@ jobs:
             throw "Windows SDK lifecycle test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
           }
 
+      - name: Windows model-backed commands end to end with the fake SDK
+        if: ${{ !cancelled() }}
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "sdk-e2e.xml"
+          uv run --no-sync python -m pytest tests/test_windows_sdk_e2e.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_worker_then_steward_decide_a_lesson'
+            'test_teach_route_places_a_lesson_through_the_analyst'
+            'test_overseer_dry_run_then_a_full_run'
+            'test_summarise_and_ask_answer'
+            'test_mine_reads_a_new_session_and_reports'
+            'test_read_commands_doctor_premises_selftest'
+            'test_windows_commands_whose_capabilities_stay_off_are_refused'
+            'test_windows_doctor_invocation_names_the_installed_claude_exe'
+            'test_acceptance_script_refuses_without_its_flag'
+            'test_acceptance_script_dry_plan_starts_nothing'
+            'test_windows_teach_then_worker_run_starts_no_detached_process'
+            'test_windows_ui_stop_leaves_no_child[ask-soft]'
+            'test_windows_ui_stop_leaves_no_child[ask-hard]'
+            'test_windows_ui_stop_leaves_no_child[summarise-soft]'
+            'test_windows_ui_stop_leaves_no_child[summarise-hard]'
+            'test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it[contained]'
+            'test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it[leaked]'
+            'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[ctrl-c]'
+            'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[close]'
+            'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[ctrl-c-uncontained-control]'
+            'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[close-uncontained-control]'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Windows sdk end-to-end test selection changed: ran $($ran -join ', '); skipped $($skips.Count)"
+          }
+
       - name: Windows premise and host path contracts
         working-directory: plugins/self-learn/cli
         run: |

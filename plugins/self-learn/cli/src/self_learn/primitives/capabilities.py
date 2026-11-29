@@ -26,7 +26,7 @@ AVAILABLE = {
     "ledger": True,  # general ledger administration beyond basic capture
     "canon": True,
     "hooks": False,
-    "sdk": False,
+    "sdk": True,
     "background": False,
     "supervisor": False,
     "desktop": False,
@@ -81,7 +81,8 @@ REQUIRES = {
                      "attention answer", "attention undo"), frozenset({"desktop"})),
     **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
                      "attention done"), frozenset({"background", "desktop"})),
-    "attention check-login": frozenset({"sdk"}),
+    # The login check is a model call made for the inbox (a desktop page).
+    "attention check-login": frozenset({"sdk", "desktop"}),
     "steward run": frozenset({"ledger", "sdk"}),
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"),
                     frozenset({"ledger", "sdk"})),
@@ -103,7 +104,8 @@ REQUIRES = {
     # A direct route writes its resolved record and may retire a predecessor.
     "teach --route": frozenset({"ledger", "canon", "sdk"}),
     "teach --hook-input": frozenset({"ledger", "canon", "hooks"}),
-    "--selftest": frozenset({"ledger", "hooks", "sdk", "supervisor"}),
+    # Its hooks row says "not available on this machine" while hooks are off.
+    "--selftest": frozenset({"ledger", "sdk"}),
 }
 
 # argparse's destinations are authoritative, including abbreviated options
