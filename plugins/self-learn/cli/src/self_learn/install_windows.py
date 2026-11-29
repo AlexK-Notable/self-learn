@@ -575,7 +575,7 @@ class SupervisorTasks:
         from .primitives import _supervisor_tasks as tasks
 
         program, arguments, _folder = tasks.action_for(name, spec.command, Path(os.path.abspath(home.expanduser())),
-                                                       stop_grace=spec.stop_grace, environment={})  # PROBE CW2
+                                                       stop_grace=spec.stop_grace, environment=spec.environment)
         return program, arguments
 
     def register_service(self, name: str, spec: TaskSpec, home: Path) -> None:
