@@ -643,6 +643,10 @@ def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict |
 def _display_path(path: str) -> str:
     """Walk fixes, item 6: a path as a person reads it, the home folder
     written ``~``, whole (never cut)."""
+    if os.name == "nt":
+        from . import attention_windows
+
+        return attention_windows.display_path(path)
     try:
         home = str(Path.home())
     except RuntimeError:
@@ -875,6 +879,10 @@ _VIA_DOES = {
 
 def _does(option: dict) -> str:
     via = option.get("via")
+    if os.name == "nt" and via == "fix":
+        from . import attention_windows
+
+        return attention_windows.FIX_DOES
     if isinstance(via, str) and via in _VIA_DOES:
         return _VIA_DOES[via]
     return _EFFECT_DOES.get(str(option.get("effect")), _EFFECT_DOES["other"])

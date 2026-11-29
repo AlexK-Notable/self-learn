@@ -26,6 +26,70 @@ def subcommands(parser):
     return next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
 
 
+L, C, H, S, B, V, D = "ledger", "canon", "hooks", "sdk", "background", "supervisor", "desktop"
+# Every subcommand path and what it needs, spelled out independently of the table.
+SUBFORMS = {
+    **dict.fromkeys(("host add", "host list"), set()),
+    **dict.fromkeys(("host rebind", "host remove", "host set-mode"), {L}),
+    "host commit-drift": {L, C},
+    "link contradicts": {L},
+    **dict.fromkeys(("hook activate", "hook deactivate"), {C, H}),
+    **dict.fromkeys(("followup done", "followup add"), {L}),
+    "premises check": {S},
+    **dict.fromkeys(("notice list", "notice done"), {L}),
+    **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), {L}),
+    "worker kick": {L, B}, "worker run": {L, S}, "overseer run": {L, S},
+    **dict.fromkeys(("overseer status", "overseer report", "overseer open", "overseer respond"), {L}),
+    **dict.fromkeys(("index status", "index build", "index related", "index groups"), {L}),
+    **dict.fromkeys(("skill write", "skill retire", "skill rename", "skill veto", "skill register",
+                     "skill unregister"), {L, C}),
+    "skill list": {L},
+    **dict.fromkeys(("skill request build", "skill request change", "skill request withdraw"), {L}),
+    **dict.fromkeys(("skill reference show", "skill reference check", "skill reference status"), {L}),
+    **dict.fromkeys(("skill script list", "skill script show", "skill script draft"), {L}),
+    **dict.fromkeys(("skill script activate", "skill script deactivate"), {L, C}),
+    "skill script review": {L, C, S},
+    # S-179: the launcher is registered only on Windows.
+    **({"skill script run": {L}} if os.name == "nt" else {}),
+    **dict.fromkeys(("attention seen", "attention packet", "attention feedback", "attention answer",
+                     "attention undo"), {D}),
+    **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
+                     "attention done"), {B, D}),
+    "attention check-login": {S},
+    "steward run": {L, S},
+    **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"), {L, S}),
+    "canary plant": {L},
+    **dict.fromkeys(("case record", "case show", "case list", "case observe", "case receipt", "case index",
+                     "case refreeze"), {L}),
+    **dict.fromkeys(("statement add", "statement list"), {L}),
+    **dict.fromkeys(("grant add", "grant revoke", "grant list"), {L}),
+    **dict.fromkeys(("user-model show", "user-model add", "user-model lapse"), {L}),
+    "doctor settings": {L},
+    **dict.fromkeys(("doctor invocation", "doctor miner", "doctor premises"), {S}),
+    **dict.fromkeys(("config get", "config set", "config unset"), {L}),
+    "bucket prune": {L}, "proposal validate": {L},
+}
+# What the switched-on capabilities (ledger, canon) release, spelled out:
+# every top-level verb, bare verb and subcommand path that runs on Windows.
+# (`index` and `skill` have no bare form: argparse requires their subcommand.)
+RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
+    "host add", "host list", "host rebind", "host remove", "host set-mode", "host commit-drift",
+    "link contradicts", "followup done", "followup add", "notice list", "notice done",
+    "telemetry note", "telemetry flush", "telemetry read-observed",
+    "overseer status", "overseer report", "overseer open", "overseer respond",
+    "index status", "index build", "index related", "index groups",
+    "skill write", "skill retire", "skill rename", "skill veto", "skill register", "skill unregister",
+    "skill list", "skill request build", "skill request change", "skill request withdraw",
+    "skill reference show", "skill reference check", "skill reference status",
+    "skill script list", "skill script show", "skill script draft", "skill script activate",
+    "skill script deactivate", *(["skill script run"] if os.name == "nt" else []), "canary plant",
+    "case record", "case show", "case list", "case observe", "case receipt", "case index", "case refreeze",
+    "statement add", "statement list", "grant add", "grant revoke", "grant list",
+    "user-model show", "user-model add", "user-model lapse", "doctor settings",
+    "config get", "config set", "config unset", "bucket prune", "proposal validate",
+}
+
+
 def test_capability_table_matches_parser():
     from self_learn.primitives import capabilities as cap
 
@@ -42,6 +106,7 @@ def test_capability_table_matches_parser():
         "desktop": {"attention"},
     }
     assert set(cap.AVAILABLE) == set(expected)
+    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon"}
     for capability, needs_it in expected.items():
         assert {v for v in verbs if capability in cap.REQUIRES[v]} == needs_it
     assert {v for v in verbs if not cap.REQUIRES[v]} == BASIC
@@ -51,23 +116,283 @@ def test_capability_table_matches_parser():
         "teach --follow-up-note",
     }
     assert set(subcommands(choices["host"])) == {"add", "list", "rebind", "commit-drift", "remove", "set-mode"}
+    # Every subcommand path is listed, with exactly the needs spelled out above.
+    paths = {form for _, form, _ in all_forms(cli._build_parser()) if " " in form}
+    listed = {k: set(v) for k, v in cap.REQUIRES.items() if " " in k and not k.startswith("teach ")
+              and (os.name == "nt" or k != "skill script run")}  # a parser node only on Windows
+    assert set(listed) == paths == set(SUBFORMS)
+    assert listed == SUBFORMS
+    # The path a parsed command names is read from the parser itself.
+    parser = cli._build_parser()
+    defaulted = set()
+    for argv, form, _verb in all_forms(parser):
+        path = cap.command_path(parser.parse_args(argv), parser)
+        assert path == form or path.startswith(form + " "), argv
+        if path != form:
+            defaulted.add(path)
+    assert defaulted == {"doctor invocation"}  # bare `doctor` runs `doctor invocation`
 
 
-def minimum_arguments(parser):
-    """Build syntactically valid inputs for each real parser, including required groups."""
+def all_forms(parser):
+    """(argv, form, verb) for every top-level verb, bare verb whose
+    subcommand is optional, and subcommand path the real parser accepts."""
+    out = []
+
+    def walk(node, path):
+        sub = next((a for a in node._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if sub is None or not sub.required:
+            out.append(([*path, *required_arguments(node)], " ".join(path), path[0]))
+        if sub is not None:
+            for name, child in sub.choices.items():
+                walk(child, [*path, name])
+
+    for verb, child in subcommands(parser).items():
+        walk(child, [verb])
+    return out
+
+
+def required_arguments(parser):
+    """The required arguments of *parser* itself, its subcommands left out."""
     args = []
     grouped = {g._group_actions[0] for g in parser._mutually_exclusive_groups if g.required}
     for a in parser._actions:
         if isinstance(a, argparse._SubParsersAction):
-            name, child = next(iter(a.choices.items()))
-            args.extend([name, *minimum_arguments(child)])
-        elif a.required or a in grouped:
+            continue
+        if a.required or a in grouped:
             if a.option_strings:
                 args.append(a.option_strings[0])
             if a.nargs != 0:
                 args.append(str(next(iter(a.choices))) if a.choices else "1")
     return args
 
+
+def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
+    from self_learn.primitives import capabilities as cap
+
+    parser = cli._build_parser()
+    released = set()
+    for argv, form, verb in all_forms(parser):
+        args = parser.parse_args(argv)
+        outcome = cap.refused(args, parser)
+        assert outcome in (None, verb), (argv, outcome)
+        if outcome is None:
+            released.add(form)
+    assert released == RELEASED
+    # teach: an explicit non-hook destination releases the route options; the
+    # analyst (no destination), a hook destination and hook input stay off.
+    assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
+    for argv in (["teach", "--route"], ["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
+        assert cap.refused(parser.parse_args(argv), parser) == "teach", argv
+    assert cap.refused(parser.parse_args(["--selftest"]), parser) == "--selftest"
+    # Fail closed: an unlisted verb or subcommand is refused.
+    assert cap.refused(argparse.Namespace(command="unlisted", selftest=False), parser) == "unlisted"
+    monkeypatch.delitem(cap.REQUIRES, "doctor settings")
+    assert cap.refused(parser.parse_args(["doctor", "settings"]), parser) == "doctor"
+    assert cap.hook_destination_refusal("lrn-00000000") == (
+        "lrn-00000000: the hook destination is unavailable in Windows capture mode")
+    monkeypatch.setitem(cap.AVAILABLE, "hooks", True)
+    assert cap.hook_destination_refusal("lrn-00000000") is None
+
+
+
+def test_a_new_subcommand_at_any_depth_stays_refused():
+    """Fail closed for a parser extended later (gate MINOR 2): the path is
+    read from the parser, so a child added under a released leaf, or a new
+    child of a nested parent, names a form with no row."""
+    from self_learn.primitives import capabilities as cap
+
+    parser = cli._build_parser()
+    status = subcommands(parser)["status"]
+    status.add_subparsers(dest="status_extra").add_parser("later")
+    args = parser.parse_args(["status", "later"])
+    assert cap.command_path(args, parser) == "status later"
+    assert cap.refused(args, parser) == "status"
+    assert cap.refused(parser.parse_args(["status"]), parser) is None  # control: the leaf itself runs
+    script = subcommands(subcommands(subcommands(parser)["skill"])["script"])
+    script["list"].add_subparsers(dest="list_extra").add_parser("deeper")
+    args = parser.parse_args(["skill", "script", "list", "deeper"])
+    assert cap.refused(args, parser) == "skill"
+    assert cap.refused(parser.parse_args(["skill", "script", "list"]), parser) is None
+
+
+#: Every parser node's own options, pinned (gate MINOR 2): an option added on
+#: Linux can change what a released form needs, so it must be judged for the
+#: Windows table (a row, a teach option rule or a runtime refusal) and then
+#: pinned here. ``skill script run`` is registered only on Windows.
+OPTION_INVENTORY = """
+(root): --selftest
+status: --fast --json
+list: --id --include-deferred --json --surface-fill --surface-fill-id
+show: --json
+teach: --allow-empty-glob --allow-unpathed --context --dest --env --evidence-session --fact --follow-up --follow-up-note --generality --hook-input --incident-cost --instruction --json --kind --no-push --note --project --quote --redact --route --rules-path --session --skill --statement --supersedes --trigger --type --unblocks-on --user --verified --verified-how
+init:
+route: --allow-empty-glob --allow-unpathed --by --collapse --dest --dry-run --follow-up --follow-up-note --json --no-push --note --rules-path --unblocks-on
+reject: --json --no-push --note
+defer: --json --no-push --note --until
+retire: --covered-by --json --no-push --note
+rehome: --no-push --note --to
+rescope: --no-push --note --to
+undefer: --no-push --note
+reopen: --no-push --note
+reconsider: --by --case --json --no-push --note
+reroute: --allow-empty-glob --allow-unpathed --by --dest --json --no-push --note --rules-path
+reclassify: --kind --no-push --note --type
+revise: --because --by --no-push --section --text
+note: --append --json --key --no-push
+replace: --also --because --by --context --dest --fact --instruction --json --kind --no-push --note --rules-path --text-from --to --trigger --type
+supersede: --json --no-push --note
+confirm-recurrence: --event --no-push --note --tolerate
+confirm-held: --json --key --no-push --note
+dismiss-suspect: --event --no-push --note --why
+link:
+link contradicts: --no-push --note
+hook:
+hook activate: --json --no-push --note
+hook deactivate: --json --no-push --note
+followup:
+followup done: --no-push --note
+followup add: --action --no-push --note --unblocks-on
+premises:
+premises check: --id --json
+notice:
+notice list: --all --json
+notice done:
+telemetry:
+telemetry note: --reason
+telemetry flush:
+telemetry read-observed: --path --session --subagent
+report: --json
+worker:
+worker kick: --json
+worker run: --coalesce --json
+overseer:
+overseer run: --dry-run --json
+overseer status: --json
+overseer report: --date
+overseer open:
+overseer respond: --as-asked --decline --proposition --scope --session --text
+index:
+index status: --json
+index build: --json --no-embed
+index related: --json --limit
+index groups: --json
+select: --exclude --json --limit --literal-path --no-embed --path --project --query --skill --tier
+skill:
+skill write: --by --case --check --expect --from --json --no-push --note
+skill retire: --by --case --json --no-push --note
+skill rename: --case --expect --json --no-push --note
+skill veto: --json --no-push --note --rename-to
+skill list: --json
+skill register: --json --note
+skill unregister: --json --note
+skill request:
+skill request build: --json --lessons --name --note
+skill request change: --json --note
+skill request withdraw: --json --note
+skill reference:
+skill reference show: --path
+skill reference check: --draft --installed
+skill reference status: --fetch
+skill script:
+skill script list:
+skill script show:
+skill script draft: --file --name --note --usage
+skill script review: --note
+skill script deactivate: --note
+skill script activate: --note
+attention: --all --json
+attention seen: --all-decided
+attention packet: --json
+attention feedback: --note --wanted
+attention answer: --confirm --draft --json --note --option --ref --session --text-file --words-from
+attention undo: --no-push --note --redo
+attention run: --json --login
+attention fix: --option
+attention stop:
+attention claim: --session
+attention done: --failed --note --session
+attention check-login:
+ask: --json --message-file --stream
+summarise: --again --json --show --stream
+steward:
+steward run: --dry-run --json
+mine:
+mine run: --engine --json --preview --session --since --trigger
+mine status: --json
+mine tasks: --all --json
+mine backfill-tasks: --days --dry-run --file-from --json --max-file --max-sessions --max-usd
+canary:
+canary plant: --expect --lesson
+batch: --dry-run --json --no-push
+case:
+case record: --actor --json
+case show: --evidence-only --json
+case list: --json --parked-for --parked-reason --provisional --record --since
+case observe: --by --covering --entries --json --kind --presented-outcome --ref --text --to --via
+case receipt: --from-batch --json
+case index: --json --rebuild
+case refreeze: --keep --note --restore
+statement:
+statement add: --amends --answers-kind --answers-ref --answers-text --json --recorded-by --ref --scope-host --scope-level --uncertainty --verbatim
+statement list: --answers-ref --json --recorded-by --scope-level --since
+grant:
+grant add: --json --note --statement
+grant revoke: --note
+grant list: --json
+user-model:
+user-model show: --json
+user-model add: --basis --because --by --conditions --container --held-since --json --recorded-by --ref --source --statements --title
+user-model lapse: --at --by --changed-condition --consolidated-into --contrary --json
+push:
+serve: --max-ticks --restart
+doctor:
+doctor invocation:
+doctor settings:
+doctor miner:
+doctor premises:
+config:
+config get: --json
+config set: --json --note
+config unset: --note
+reconcile: --clear-intent --json --no-push
+host:
+host add: --init --mode --note --skills-root
+host rebind: --note
+host remove: --gate-only --note --project --skills-root
+host set-mode: --note --project --skills-root
+host list:
+host commit-drift: --dest --dry-run --json
+bucket:
+bucket prune: --dry-run --no-push
+recompile: --adopt --no-push
+sentinel:
+import: --backlog --memory
+prune-memory: --dry-run
+proposal:
+proposal validate:
+"""
+
+
+def test_option_inventory_is_pinned():
+    def options(node):
+        return sorted(o for a in node._actions if not isinstance(a, argparse._SubParsersAction)
+                      for o in a.option_strings if o not in ("-h", "--help"))
+
+    seen = {}
+
+    def walk(node, path):
+        seen[" ".join(path) or "(root)"] = " ".join(options(node))
+        sub = next((a for a in node._actions if isinstance(a, argparse._SubParsersAction)), None)
+        for name, child in (sub.choices.items() if sub else ()):
+            walk(child, [*path, name])
+
+    walk(cli._build_parser(), [])
+    pinned = dict(line.partition(":")[::2] for line in OPTION_INVENTORY.strip().splitlines())
+    pinned = {k: v.strip() for k, v in pinned.items()}
+    if os.name == "nt":
+        pinned["skill script run"] = "--stdin --timeout"
+        pinned["serve"] = "--max-ticks --restart --stop"  # S-187: Windows' stop request
+    assert seen == pinned
 
 @windows
 def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
@@ -82,16 +407,11 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
                          (cli.gitops.procs, "run_command"), (cli.gitops.procs, "run_bounded")]:
         monkeypatch.setattr(module, attr, forbidden)
     parser = cli._build_parser()
-    choices = subcommands(parser)
-    forms = [([v, *minimum_arguments(choices[v])], v) for v in sorted(choices.keys() - BASIC)]
-    for v, child in subcommands(choices["host"]).items():
-        if v not in ("add", "list"):
-            forms.append((["host", v, *minimum_arguments(child)], "host"))
-    for opt in ["--route", "--allow-empty-glob", "--allow-unpathed"]:
-        forms.append((["teach", opt], "teach"))
-    for opt in ["--dest", "--note", "--hook-input", "--rules-path", "--follow-up", "--unblocks-on", "--follow-up-note"]:
-        forms.append((["teach", opt + "="], "teach"))
-    forms.append((["--selftest"], "--selftest"))
+    forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in RELEASED]
+    assert {verb for _, verb in forms} == {"hook", "premises", "worker", "overseer", "skill", "attention",
+                                          "ask", "summarise", "steward", "mine", "serve", "doctor"}
+    forms += [(["teach", "--route"], "teach"), (["teach", "--hook-input="], "teach"),
+              (["teach", "--dest", "hook"], "teach"), (["--selftest"], "--selftest")]
     sentinel = tmp_path / "visible"
     sentinel.write_bytes(b"baseline")
     baseline = set(tmp_path.rglob("*"))
@@ -164,6 +484,7 @@ with patch.object(hosts, '_host_add') as add, patch.object(intents, 'ledger_writ
 assert main(['teach','--user','--no-push','--fact','synthetic capture']) == 0
 assert 'self_learn.primitives.capabilities' not in sys.modules
 assert 'self_learn.primitives._capture_windows' not in sys.modules
+assert 'self_learn._windows_integration' not in sys.modules
 assert 'self_learn._serve_windows' not in sys.modules
 from self_learn import cli
 with patch.object(cli.miner, 'maybe_kick', return_value='disabled') as watchdog:

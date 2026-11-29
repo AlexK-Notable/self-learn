@@ -370,6 +370,17 @@ NOT_REPO_TRUTH = {
     "attention_answers._mark_run_stopped": "XDG cache: rewrites <cache>/attention/runs/<id>.json with stopped_at after `attention stop` closed the launched unit; never ledger truth",
     "attention_answers._write_held_approval": "XDG cache: <cache>/attention/held-approvals/<id>.json, a broken.stopped approval clicked while the ledger is STOPPED; `done` commits it under the lock once the intent is cleared",
     "attention_answers._clear_held_approval": "XDG cache: removes a held approval once `done` committed it; never ledger truth",
+    # S-190: the inbox's Windows terminal launch. Every file is
+    # under <cache>/attention/, rewritten or ignored when lost, never ledger
+    # truth -- the Windows forms of the run record and the claim above, and
+    # one launch attempt's handshake files (description, two reports, go,
+    # cancel) beside them.
+    "attention_windows.write_run_record": "XDG cache: <cache>/attention/runs/<id>.json {unit, at, job, holder, session, terminal, ledger, windows_session}, which job a Windows launch made and who is in it; never ledger truth",
+    "attention_windows.write_claim": "XDG cache: <cache>/attention/claims/<id>.json {session, at, unit, job}, the Windows claim and the launch it was made in; never ledger truth",
+    "attention_windows._write_file": "XDG cache: <cache>/attention/runs/<id>/{launch,first,second,go,cancel}-<nonce>[.json], one launch attempt's handshake files between attention run and the session holder; never ledger truth",
+    "attention_windows._remove": "XDG cache: unlinks one launch attempt's handshake file under <cache>/attention/runs/<id>/ once the attempt is recorded or abandoned; never ledger truth",
+    "attention_windows._drop_run_record": "XDG cache: unlinks <cache>/attention/runs/<id>.json when it is still the record of a launch that started nothing; never ledger truth",
+    "attention_windows._clear_claim": "XDG cache: unlinks <cache>/attention/claims/<id>.json when it is the claim made in the stopped launch; never ledger truth",
     # S-66 / 13 §7.4 (O-2a): `hook_activation._write_claude_runtime` had
     # an entry here through the build and fold r1 (its raw writes sat
     # OUTSIDE `verbs.hook_activate`/`hook_deactivate`'s ledger lock).

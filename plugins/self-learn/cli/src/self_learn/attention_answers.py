@@ -1368,6 +1368,11 @@ def _run_item(home: Path | str, item_id: str, *, login: bool = False) -> RunResu
         if item["kind"] != "hold.credentials" or item.get("class") != "needs-you":
             return RunResult(EXIT_REFUSED, "--login opens a login terminal only for an open "
                                            "log-in item")
+        if os.name == "nt":
+            from . import attention_windows
+
+            return attention_windows.run_item(home, item, item_id, args=[], plan=None,
+                                              login=True, brief=None)
         terminal = resolve_terminal(home)
         if terminal is None:
             return RunResult(EXIT_NO_TERMINAL, "no terminal found: open one yourself, run "
@@ -1413,6 +1418,11 @@ def _run_item(home: Path | str, item_id: str, *, login: bool = False) -> RunResu
     brief = _write_brief(home, item["id"], str(item.get("title") or ""))
     first_line = _brief_text(item["id"], str(item.get("title") or "")).splitlines()[0]
     message = f"{first_line} Read {brief} and follow it."
+    if os.name == "nt":
+        from . import attention_windows
+
+        return attention_windows.run_item(home, item, item["id"], args=[message],
+                                          plan=item.get("_plan"), login=False, brief=brief)
     terminal = resolve_terminal(home)
     if terminal is None:
         command = f"claude {shlex.quote(message)}"
@@ -1484,6 +1494,16 @@ def fix(home: Path | str, item_id: str, option: str) -> str:
         raise AnswerError(f"unknown item {item_id}", EXIT_UNKNOWN)
     if item["kind"] != "broken.host" or option != "opt-restart":
         raise AnswerError(f"{item_id} has no option {option!r} to fix with", EXIT_REFUSED)
+    if os.name == "nt":
+        from . import attention_windows
+
+        try:
+            said = attention_windows.fix(home)
+        except attention_windows.SessionError as exc:
+            raise AnswerError(str(exc), EXIT_REFUSED) from exc
+        _try_seal(home, item, {"role": "user", "origin": "clicked", "kind": "fix", "text": None,
+                               "option": option})
+        return said
     binary = shutil.which("systemctl")
     if binary is None:
         raise AnswerError("systemctl is not on PATH", EXIT_REFUSED)
@@ -1616,6 +1636,19 @@ def stop(home: Path | str, item_id: str) -> str:
             "stop it, and its hold on the work stays", EXIT_REFUSED,
         )
     unit = attention.run_unit(item["id"])
+    if os.name == "nt":
+        from . import attention_windows
+
+        # Under the item's lock: the record and claim read again, the same
+        # launch on both, then that session ended, the record marked
+        # stopped and that claim (only) cleared.
+        try:
+            ended = attention_windows.stop_session(home, item["id"], unit)
+        except attention_windows.SessionError as exc:
+            raise AnswerError(str(exc), EXIT_REFUSED) from exc
+        _try_seal(home, item, {"role": "user", "origin": "clicked", "kind": "stop", "text": None,
+                               "option": None})
+        return STOPPED_MESSAGE if ended else ALREADY_CLOSED_MESSAGE
     binary = shutil.which("systemctl")
     if binary is None:
         raise AnswerError("systemctl is not on PATH", EXIT_REFUSED)
@@ -1675,6 +1708,20 @@ def _write_claim(home: Path, item_id: str, session: str) -> None:
     """``<cache>/attention/claims/<id>.json`` (cache only; 2-hour TTL):
     ``{session, at, unit}``, ``unit`` the caller's own run unit or null
     (gate r1 F1)."""
+    if os.name == "nt":
+        # Windows: the caller's run unit is the item's own, when this
+        # process is in the job its run record names (no cgroup there); the
+        # claim records that job. A process of a launch the record does not
+        # cover is refused.
+        from . import attention_windows
+
+        unit = attention.run_unit(item_id)
+        try:
+            job = attention_windows.caller_job(home, attention._run_record(home, item_id), unit)  # noqa: SLF001
+        except attention_windows.SessionError as exc:
+            raise AnswerError(str(exc), EXIT_REFUSED) from exc
+        attention_windows.write_claim(home, item_id, session, unit if job else None, job)
+        return
     target = _claim_path(home, item_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     fsops.atomic_write(

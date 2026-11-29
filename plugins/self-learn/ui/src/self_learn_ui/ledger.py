@@ -145,6 +145,8 @@ def _invoke_json(
     full_env = dict(env if env is not None else os.environ)
     full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
+    if os.name == "nt":
+        return _windows_json(args, full_env=full_env, label=label)
     try:
         proc = subprocess.run(
             [_self_learn_bin(), *args],
@@ -162,6 +164,48 @@ def _invoke_json(
         return CliRead(data=None, error=message)
     try:
         return CliRead(data=json.loads(proc.stdout), error=None)
+    except json.JSONDecodeError as exc:
+        return CliRead(data=None, error=f"{label} produced invalid JSON: {exc}")
+
+
+def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, label: str,
+                 timed_out: str) -> tuple[int | None, str, str]:
+    """Windows: one read through ``procs.run_bounded`` (the child and every
+    process it starts run in a job that is killed whole on the timeout; stdin
+    is the null device), resolved by the same rules as the verb runner
+    (:func:`self_learn_ui.runner.resolve_self_learn_argv_prefix`), applied
+    to the environment the child gets, so a read and a verb given the same
+    environment run the same program. ``(None, "", reason)`` when it could
+    not start or timed out."""
+    from self_learn.primitives import procs
+
+    from .runner import resolve_self_learn_argv_prefix
+
+    try:
+        proc = procs.run_bounded([*resolve_self_learn_argv_prefix(full_env), *args], timeout=timeout,
+                                 env=full_env, binary=True)
+    except subprocess.TimeoutExpired:
+        return None, "", timed_out
+    except (OSError, ValueError) as exc:  # ValueError: a refused SELF_LEARN_UI_CLI_BIN
+        return None, "", f"{label} failed to start: {exc}"
+
+    def text(data: bytes) -> str:
+        return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+    return proc.returncode, text(proc.stdout), text(proc.stderr)
+
+
+def _windows_json(args: list[str], *, full_env: dict[str, str], label: str) -> CliRead:
+    """Windows: :func:`_invoke_json`'s outcome from :func:`_windows_cli`."""
+    code, stdout, stderr = _windows_cli(
+        args, full_env=full_env, timeout=_CLI_TIMEOUT_SECS, label=label,
+        timed_out=f"{label} timed out after {_CLI_TIMEOUT_SECS}s")
+    if code is None:
+        return CliRead(data=None, error=stderr)
+    if code != 0:
+        return CliRead(data=None, error=stderr.strip() or f"{label} exited {code}")
+    try:
+        return CliRead(data=json.loads(stdout), error=None)
     except json.JSONDecodeError as exc:
         return CliRead(data=None, error=f"{label} produced invalid JSON: {exc}")
 
@@ -269,6 +313,9 @@ def _run_cli(args: list[str], *, home: Path, env: dict[str, str] | None,
     full_env = dict(env if env is not None else os.environ)
     full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
+    if os.name == "nt":
+        return _windows_cli(args, full_env=full_env, timeout=timeout, label=label,
+                            timed_out=f"{label} timed out after {timeout:.0f}s")
     try:
         proc = subprocess.run(
             [_self_learn_bin(), *args], capture_output=True, text=True, env=full_env,
