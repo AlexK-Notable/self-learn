@@ -1116,6 +1116,11 @@ def _billing_reason() -> str | None:
 def _systemctl_active(unit: str) -> bool | None:
     """``systemctl --user is-active <unit>``, bounded; ``None`` when it
     cannot be asked."""
+    if os.name == "nt":
+        # Never a `systemctl` on Windows (CreateProcess would also search
+        # the current folder for it): the host check there is the
+        # supervisor's, in `_src_broken`'s Windows branch.
+        return None
     try:
         proc = subprocess.run(
             ["systemctl", "--user", "is-active", unit], capture_output=True, text=True,
@@ -1130,6 +1135,12 @@ def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
     from . import serve
 
     out: list[dict] = []
+    if os.name == "nt":
+        # Windows: the host is this ledger's Task Scheduler task, asked
+        # through the supervisor (`attention_windows.broken_host_items`).
+        from . import attention_windows
+
+        out.extend(attention_windows.broken_host_items(home, ctx))
     # broken.host: the heartbeat stale past the bound while the unit is not
     # active (systemd gave up). Asked only when the unit is installed.
     if serve.is_configured(HOST_UNIT):
