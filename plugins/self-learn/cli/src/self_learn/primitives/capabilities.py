@@ -49,6 +49,7 @@ REQUIRES = {
     "doctor": frozenset({"ledger", "hooks", "sdk", "supervisor"}),
     **dict.fromkeys("mine overseer steward worker".split(), frozenset({"ledger", "sdk", "background"})),
     **dict.fromkeys("ask premises summarise".split(), frozenset({"sdk"})),
+    "ask": frozenset({"sdk", "background"}),
     "serve": frozenset({"background", "supervisor"}),
     "attention": frozenset({"desktop"}),
     # Subcommand rows: the most specific path decides.
@@ -63,7 +64,7 @@ REQUIRES = {
     **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), _L),
     "worker kick": frozenset({"ledger", "background"}),
     "worker run": frozenset({"ledger", "sdk"}),
-    "overseer run": frozenset({"ledger", "sdk"}),
+    "overseer run": frozenset({"ledger", "sdk", "background"}),
     **dict.fromkeys(("overseer status", "overseer report", "overseer open", "overseer respond"), _L),
     **dict.fromkeys(("index status", "index build", "index related", "index groups"), _L),
     **dict.fromkeys(("skill write", "skill retire", "skill rename", "skill veto",
@@ -82,10 +83,11 @@ REQUIRES = {
     **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
                      "attention done"), frozenset({"background", "desktop"})),
     # The login check is a model call made for the inbox (a desktop page).
-    "attention check-login": frozenset({"sdk", "desktop"}),
-    "steward run": frozenset({"ledger", "sdk"}),
+    "attention check-login": frozenset({"sdk"}),
+    "steward run": frozenset({"ledger", "sdk", "background"}),
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"),
                     frozenset({"ledger", "sdk"})),
+    "mine run": frozenset({"ledger", "sdk", "background"}),
     "canary plant": _L,
     **dict.fromkeys(("case record", "case show", "case list", "case observe", "case receipt",
                      "case index", "case refreeze"), _L),
@@ -102,7 +104,7 @@ REQUIRES = {
                      "teach --rules-path", "teach --allow-unpathed", "teach --follow-up",
                      "teach --unblocks-on", "teach --follow-up-note"), _LC),
     # A direct route writes its resolved record and may retire a predecessor.
-    "teach --route": frozenset({"ledger", "canon", "sdk"}),
+    "teach --route": frozenset({"ledger", "canon", "sdk", "background"}),
     "teach --hook-input": frozenset({"ledger", "canon", "hooks"}),
     # Its hooks row says "not available on this machine" while hooks are off.
     "--selftest": frozenset({"ledger", "sdk"}),

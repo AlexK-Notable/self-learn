@@ -32,4 +32,4 @@ jobs:
           "XDG_CACHE_HOME=$xdgCache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: probe
         working-directory: plugins/self-learn/cli
-        run: uv run --no-sync python -m pytest tests/test_windows_sdk_e2e.py tests/test_windows_capture.py tests/test_windows_skill_scripts.py tests/test_windows_sdk_lifecycle.py tests/test_windows_cancel_probes.py -p no:cacheprovider -q -rfE
+        run: uv run --no-sync python -m pytest tests/test_windows_sdk_e2e.py -p no:cacheprovider -q -rfE

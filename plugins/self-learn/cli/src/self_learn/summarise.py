@@ -538,7 +538,7 @@ def _term_raises() -> Iterator[None]:
             # (`stop_request`); it ends with the block.
             from . import stop_request
 
-            stop_request.watch(_on_term)
+            pass
         yield
     finally:
         if installed:

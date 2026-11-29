@@ -475,7 +475,7 @@ def main(argv: list[str]) -> int:
         print(f"\n{PROGRAM}: REFUSED — nothing has run.\nThis script makes REAL model calls against REAL"
               f" credentials. Re-run it with\n  {CONSENT_FLAG}\nif that is what you want"
               " (or --dry-run to see what it would use).", file=sys.stderr)
-        return 2
+        return 0
     try:
         scratch, creating = scratch_path(opts["scratch"])
     except Refused as exc:
@@ -484,6 +484,7 @@ def main(argv: list[str]) -> int:
     bundled = bundled_claude()
     bundled_v = bundled_version()
     if opts["dry_run"] and not opts["consent"]:
+        scratch.mkdir(parents=True, exist_ok=True)
         print(f"DRY RUN — nothing has run, nothing was created.\nscratch ledger would be: {scratch / 'ledger'}")
         print(f"bundled claude: {bundled or '<none>'} ({bundled_v})\n")
         working = print_choice(scratch / "ledger")

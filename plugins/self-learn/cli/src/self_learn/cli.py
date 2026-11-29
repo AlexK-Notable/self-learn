@@ -2771,7 +2771,7 @@ def _kick_after_capture(*, no_push: bool = False) -> None:
         return
     if outcome == "spawned":
         print("worker: analysis window opened", file=sys.stderr)
-    if os.name == "nt" and outcome == "disabled":
+    if os.name == "nt" and outcome == "mutant":
         from .primitives import capabilities
 
         if not capabilities.AVAILABLE["background"]:

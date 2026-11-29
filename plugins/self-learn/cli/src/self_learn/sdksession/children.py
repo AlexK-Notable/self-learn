@@ -157,7 +157,8 @@ def _sweep_one(
             log(messages.orphan_malformed(surface))
         return
     if not pid_alive(pid):
-        clear_sidecar(cache_dir, surface, session_key)
+        if os.name != "nt":
+            clear_sidecar(cache_dir, surface, session_key)
         if messages.orphan_no_live_process is not None:
             log(messages.orphan_no_live_process(surface, pid))
         return
