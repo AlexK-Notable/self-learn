@@ -641,7 +641,7 @@ CHECKS = {
 
 
 @pytest.mark.parametrize("broken", list(CHECKS))
-def test_a_failed_check_is_one_line_and_changes_nothing(profile, broken):
+def test_a_failed_check_is_one_line_and_changes_nothing(profile, broken, monkeypatch):
     changes: dict = {}
     argv = []
     if broken == "checkout":
@@ -662,6 +662,12 @@ def test_a_failed_check_is_one_line_and_changes_nothing(profile, broken):
     elif broken == "bits32":
         changes["bits64"] = False
     elif broken == "host-gate":
+        # The gate itself: with the host's capabilities off (they are on
+        # since S-196), --register-host is refused before anything changes.
+        from self_learn.primitives import capabilities
+
+        monkeypatch.setitem(capabilities.AVAILABLE, "background", False)
+        monkeypatch.setitem(capabilities.AVAILABLE, "supervisor", False)
         argv = ["--register-host"]
     elif broken == "cli-env-outdated":
         profile.runner.check_code = 1
