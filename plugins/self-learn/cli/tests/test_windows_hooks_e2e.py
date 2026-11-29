@@ -231,8 +231,10 @@ def test_hooks_are_on_and_every_hook_form_is_released():
             assert capabilities._available(form) == all(capabilities.AVAILABLE[c] for c in needs), form
     for form in ("hook", "hook activate", "hook deactivate", "teach --hook-input"):
         assert capabilities._available(form), form
-    # With `sdk` on as well (S-192) the doctor and the self-test run too.
-    assert capabilities._available("doctor") and capabilities._available("--selftest")
+    # With `sdk` on as well (S-192) the self-test runs; the bare doctor
+    # needs `supervisor` too.
+    assert capabilities._available("--selftest")
+    assert capabilities._available("doctor") is capabilities.AVAILABLE["supervisor"]
     assert capabilities.hook_destination_refusal("lrn-00000000") is None
     parser = cli._build_parser()
     for argv in (["teach", "--route", "--dest", "hook", "--hook-input", "x"], ["hook", "activate", "x"],
@@ -248,7 +250,8 @@ def test_windows_capabilities_still_off_refuse_before_any_write(box):
     ``background`` and ``supervisor`` are on)."""
     parser = cli._build_parser()
     off = {c for c, on in capabilities.AVAILABLE.items() if not on}
-    candidates = {("serve",): {"background", "supervisor"}, ("worker", "kick"): {"ledger", "background"},
+    candidates = {("doctor",): {"ledger", "hooks", "sdk", "supervisor"},
+                  ("serve",): {"background", "supervisor"}, ("worker", "kick"): {"ledger", "background"},
                   ("attention",): {"desktop"}, ("attention", "run", "x"): {"background", "desktop"}}
     argvs = [list(argv) for argv, needs in candidates.items() if needs & off]
     assert argvs, "positive control: the desktop forms are still off"
@@ -610,8 +613,9 @@ def test_windows_skill_script_end_to_end(box, tmp_path, monkeypatch):
     out = box.run("skill", "script", "draft", "w10-tools", "--file", str(source), "--name", "count-py",
                   "--usage", sks.USAGE, "--note", "repeatable count")
     sid = json.loads(out)["id"]
-    rc, out, err = box.code("skill", "script", "review", sid, "--note", "review now")
-    assert (rc, out) == (1, "") and "unavailable in Windows capture mode" in err
+    if not capabilities.AVAILABLE["sdk"]:  # a model call: refused while `sdk` is off
+        rc, out, err = box.code("skill", "script", "review", sid, "--note", "review now")
+        assert (rc, out) == (1, "") and "unavailable in Windows capture mode" in err
     sks.fake_review(monkeypatch)
     # The approval lands but its activation is held while SKILL.md is dirty;
     # the CLI's activate then applies that approval.
