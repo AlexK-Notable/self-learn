@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from self_learn import cli, miner, worker
+from self_learn.primitives import capabilities
 
 windows = pytest.mark.skipif(os.name != "nt", reason="native Windows capture")
 linux = pytest.mark.skipif(os.name == "nt", reason="Linux capture contract")
@@ -428,6 +429,10 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
     for module, attr in [(miner, "maybe_kick"), (worker, "kick"), (cli.selfcheck, "run_selftest"),
                          (cli.gitops.procs, "run_command"), (cli.gitops.procs, "run_bounded")]:
         monkeypatch.setattr(module, attr, forbidden)
+    # Every capability is on (S-NEXT-w12-desktop): the refusal path is
+    # proved in the desktop's rollback profile.
+    if all(capabilities.AVAILABLE.values()):
+        monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
     parser = cli._build_parser()
     released = released_forms()
     forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in released]

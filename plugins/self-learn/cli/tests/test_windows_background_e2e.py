@@ -778,7 +778,10 @@ def test_windows_the_host_task_lifecycle(box):
     first = box.host_up()
     code, out, err = run_cli("doctor")
     assert "doctor: PASS serve — heartbeat fresh" in out, out
-    assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
+    if capabilities.AVAILABLE["desktop"]:  # no desktop task is registered for this scratch ledger
+        assert "doctor: SKIP ui — no web UI or tray task is registered for this ledger" in out, out
+    else:
+        assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
 
     # A kick with the host running starts the detached worker, as on Linux.
     kick = box.sl("worker", "kick", env=dict(box.env, SELF_LEARN_WORKER_AUTOKICK="1"))
