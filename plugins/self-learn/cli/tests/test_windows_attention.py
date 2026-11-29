@@ -1124,6 +1124,8 @@ def _claim_script(item_id: str, session: str = "sess-standin") -> str:
     return ("import sys\n"
             "from self_learn.primitives import capabilities\n"
             "capabilities.AVAILABLE['desktop'] = True\n"
+            # `attention claim` also needs `background` (S-191's per-subcommand rows).
+            "capabilities.AVAILABLE['background'] = True\n"
             "from self_learn import cli\n"
             f"sys.exit(cli.main(['attention', 'claim', {item_id!r}, '--session', {session!r}]))\n")
 

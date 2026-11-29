@@ -496,6 +496,12 @@ def _hook_refused_detail(record_id: str) -> str:
     any non-overseer actor — a single definition so the two copies can
     never drift (gate-o2b-r1.md F8 measured them byte-identical today
     but only one of the two carried a test pinning its text)."""
+    if sys.platform == "win32":
+        from ._windows_integration import hook_refusal
+
+        refusal = hook_refusal(record_id)
+        if refusal is not None:
+            return refusal
     return (
         f"{record_id}: a hook route is refused inside a batch (S-29) — "
         "route it by hand"
@@ -1166,6 +1172,11 @@ def classify(
         routing = record.routing or {}
         if routing.get("destination") != want_dest:
             return False
+        if sys.platform == "win32" and want_dest == REFUSED_HOOK_DESTINATION:
+            from ._windows_integration import hooks_off
+
+            if hooks_off():  # never "already applied": dispatch refuses it for the platform
+                return False
         if want_dest == REFUSED_HOOK_DESTINATION and actor in HOOK_ROUTING_ACTORS:
             # Fold r1 (F4): the route leg landed (status/destination
             # already matched above), but for the OVERSEER's own path
@@ -1910,6 +1921,11 @@ def _dispatch_route(
     # SK2: likewise, before the reconsider branch.
     _refuse_agent_new_skill(home, item.id, resolved, actor)
     is_hook_dest = resolved == (REFUSED_HOOK_DESTINATION, None)
+    if sys.platform == "win32":
+        from ._windows_integration import refuse_hook, wanted_hook
+
+        if is_hook_dest or (resolved is None and wanted_hook(home, item.id, f.get("dest"))):
+            refuse_hook(item.id)
     if is_hook_dest and actor not in HOOK_ROUTING_ACTORS:
         raise verbs.VerbError(_hook_refused_detail(item.id))
     if is_hook_dest and actor in HOOK_ROUTING_ACTORS:
@@ -2054,6 +2070,10 @@ def _dispatch(
     verb = item.verb
     f = item.fields
     try:
+        if sys.platform == "win32":  # a line moving a hook lesson, refused before its verb's hold
+            from ._windows_integration import refuse_sheet_line
+
+            refuse_sheet_line(home, verb, item.id, f)
         if verb == "route":
             routed = _dispatch_route(
                 home, item, case=case, actor=actor,
@@ -2871,6 +2891,14 @@ def _dry_run_items(
                            state="already-applied")
             )
             continue
+        if sys.platform == "win32":  # as the apply path refuses it
+            from ._windows_integration import sheet_line_refusal
+
+            if (moved := sheet_line_refusal(home, item.verb, item.id, item.fields)) is not None:
+                result.items.append(DryRunItem(
+                    n=item.n, id=item.id, verb=item.verb, state="would-refuse", detail=moved,
+                    kind=_preview_kind([verbs.DestinationUnavailable(moved)])))
+                continue
         if item.verb == "route":
             try:
                 path = find_record_path(home, item.id)

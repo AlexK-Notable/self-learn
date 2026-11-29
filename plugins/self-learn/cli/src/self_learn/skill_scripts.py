@@ -544,6 +544,11 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
 def audit(home: Path | str, *, enforce: bool = True) -> list[str]:
     """Contain every failure; doctor uses the strictly read-only branch."""
     home = Path(home)
+    if os.name == "nt":  # enforcing installs or withdraws helpers: only where that lifecycle runs
+        from .primitives import capabilities
+
+        if not all(capabilities._available(f"skill script {verb}") for verb in ("activate", "deactivate")):
+            enforce = False
     try:
         if not enforce:
             return inspect(home)

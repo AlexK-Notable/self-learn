@@ -300,6 +300,16 @@ def prune_memory(home: Path, memory_dir: Path, dry_run: bool = False) -> PruneRe
                 filename, sha = ref
                 item = (record.id, filename, record.status)
 
+                if os.name == "nt":  # one local file name, directly in the folder
+                    import sys
+
+                    from ._windows_integration import memory_child
+
+                    if memory_child(memory_dir, filename) is None:
+                        print(f"left {filename!r}: not one file in {memory_dir} ({record.id})",
+                              file=sys.stderr)
+                        report.drifted.append(item)
+                        continue
                 target = memory_dir / filename
                 if record.status not in _TERMINAL_STATUSES:
                     report.refused_in_flight.append(item)
