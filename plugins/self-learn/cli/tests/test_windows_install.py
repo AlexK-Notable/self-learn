@@ -1895,11 +1895,18 @@ def test_windows_a_protected_dacl_is_set_when_the_temporary_is_created(profile, 
                                        None, None, sd.GetSecurityDescriptorDacl(), None)
 
     def dacl(path):
+        """The ACEs and the protection; without the ``AI`` flag, which says
+        only that inheritance was once computed (SetNamedSecurityInfo sets
+        it, a descriptor given to CreateFile does not) and under ``P``
+        grants nothing. The exact descriptor comes from the later copy."""
         found = win32security.GetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION)
-        return win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+        text = win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
             found, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION)
+        flags, aces = text[2:text.index("(")], text[text.index("("):]
+        return "D:" + flags.replace("AI", "") + aces
 
     want = dacl(profile.settings)
+    assert want.startswith("D:P("), want  # protected, as set above
     monkeypatch.setattr(install_windows, "_copy_access", lambda like, path: None)
     assert profile.run() == 0, profile.out
     backup = sorted(profile.claude.glob("settings.json.self-learn-bak.*"))[0]
