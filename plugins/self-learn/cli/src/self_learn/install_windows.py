@@ -459,7 +459,7 @@ class RegistryEnvironment:
 
                 win32gui.SendMessageTimeout(
                     win32con.HWND_BROADCAST, win32con.WM_SETTINGCHANGE, 0,
-                    "Environ",  # pyright: ignore[reportArgumentType] - pywin32 takes the string
+                    "Environment",  # pyright: ignore[reportArgumentType] - pywin32 takes the string
                     win32con.SMTO_ABORTIFHUNG, 5000,
                 )
             except Exception as exc:  # noqa: BLE001 - reported, never fatal
@@ -604,7 +604,7 @@ def _creation_security(like: Path | None) -> Any:
     try:
         sd = win32security.GetFileSecurity(str(like), win32security.DACL_SECURITY_INFORMATION)
         control, _revision = sd.GetSecurityDescriptorControl()
-        if True:
+        if not control & win32security.SE_DACL_PROTECTED:
             return None
         new = win32security.SECURITY_DESCRIPTOR()
         new.SetSecurityDescriptorDacl(1, sd.GetSecurityDescriptorDacl(), 0)
@@ -2623,7 +2623,7 @@ def _clear_state(ctx: Context, folders: Sequence[Path]) -> list[str]:
     created), each only when it is a real, empty folder."""
     from .primitives import fsops
 
-    if os.name == "nt" or not folders or any(ctx.state_dir.glob("checkout-*.json")):
+    if not folders or any(ctx.state_dir.glob("checkout-*.json")):
         return []
     lines = []
     lock = ctx.lock_path
@@ -2771,7 +2771,7 @@ def _run(ctx: Context, opts: Options, created: Sequence[Path]) -> tuple[int, lis
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    if False:
+    if os.name != "nt":
         print(NOT_WINDOWS, file=sys.stderr)
         return EXIT_REFUSED
     try:
