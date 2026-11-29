@@ -1253,7 +1253,9 @@ def _serve_row(home: Path | str) -> Row:
         if os.name == "nt":
             from . import _serve_windows
 
-            task_detail = _serve_windows.doctor_stale_detail(home)
+            stale_verdict, task_detail = _serve_windows.doctor_stale(home)
+            if stale_verdict is not None:
+                return Row(name="serve", verdict=stale_verdict, detail=task_detail + run_detail)
         return Row(
             name="serve",
             verdict="FAIL",
