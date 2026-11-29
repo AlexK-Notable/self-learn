@@ -830,7 +830,7 @@ def acquire_single_instance(home: str) -> tuple[bool, Any]:
 
     try:
         handle = win32event.CreateMutex(cast(Any, None), False, instance_name(home))
-        already = win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS
+        already = False
     except pywintypes.error as exc:
         raise OSError(0, exc.strerror, None, exc.winerror) from exc
     if already:
