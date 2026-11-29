@@ -54,7 +54,9 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
 
 from self_learn import attention, cli, settings, worker
+from self_learn.invocation.contract import Containment
 from self_learn.invocation_sdk import backend
+from self_learn.invocation_sdk import charter as charter_mod
 from self_learn.sdksession.fake import FakeSdkClient
 from support import days_ago, git, make_env
 from test_windows_sdk_lifecycle import reaper  # noqa: F401 - the shared cleanup fixture
@@ -1034,3 +1036,68 @@ def test_windows_console_interrupt_of_a_foreground_run_leaves_no_child(child_env
     else:
         time.sleep(1.0)
         assert watch.alive()[1], "control: without containment the grandchild outlives the console event"
+
+
+# ------------------------------------------------------------------ S-202
+# The write scope with real paths. The fake SDK never calls the charter, so
+# until a real Claude Code ran on Windows 11 nothing showed that every
+# agent's write was refused there ("write scope does not include ...").
+
+
+def _charter(tool: str, tool_input: dict, **scope) -> bool:
+    from claude_agent_sdk import PermissionResultAllow
+
+    containment = Containment(
+        allowed_tools="Read,Glob,Grep,Write,Edit", disallowed_tools="Bash", strict_mcp=True,
+        default_mode="default", write_globs=scope.get("globs", ()), write_exact=scope.get("exact", ()),
+        read_roots=scope.get("read_roots", ()),
+    )
+    callback = charter_mod.build_can_use_tool(containment, cwd=scope.get("cwd"))
+    return isinstance(asyncio.run(callback(tool, tool_input, object())), PermissionResultAllow)
+
+
+def test_the_write_scope_takes_a_real_path_inside_it(tmp_path):
+    """Both systems: a stage folder's own files are writable through the
+    scope a caller builds from a native path, files beside it are not.
+    Mutation: match the native string against the '/'-built pattern (the
+    code before S-202) -> on Windows the first assertion fails."""
+    stage = tmp_path / "runs" / "stage"
+    stage.mkdir(parents=True)
+    scope = {"globs": (f"{stage}/**",), "exact": (str(tmp_path / "runs" / "note.md"),)}
+    assert _charter("Write", {"file_path": str(stage / "cases" / "one.yaml")}, **scope)
+    assert _charter("Edit", {"file_path": str(stage / "sheet.yaml")}, **scope)
+    assert _charter("Write", {"file_path": str(tmp_path / "runs" / "note.md")}, **scope)
+    assert not _charter("Write", {"file_path": str(stage)}, **scope)  # the folder itself is not a file in it
+    assert not _charter("Write", {"file_path": str(tmp_path / "runs" / "stage2" / "x.yaml")}, **scope)
+    assert not _charter("Write", {"file_path": str(tmp_path / "runs" / "other.md")}, **scope)
+    assert not _charter("Write", {"file_path": str(stage / ".." / "escape.yaml")}, **scope)
+
+
+@windows
+def test_windows_the_write_scope_takes_every_spelling_of_a_path(tmp_path):
+    """Windows: the spellings a real model sent (backslashes, forward
+    slashes, a lower-case drive letter, upper-case folders) all reach the
+    same file; a path outside stays refused in each spelling."""
+    stage = tmp_path / "runs" / "stage"
+    stage.mkdir(parents=True)
+    native = str(stage / "cases" / "one.yaml")
+    outside = str(tmp_path / "runs" / "stage2" / "one.yaml")
+    for built in (f"{stage}/**", f"{stage}\\**", str(stage).replace("\\", "/") + "/**"):
+        scope = {"globs": (built,)}
+        for spell in (native, native.replace("\\", "/"), native[0].lower() + native[1:], native.upper()):
+            assert _charter("Write", {"file_path": spell}, **scope), (built, spell)
+        for spell in (outside, outside.replace("\\", "/"), outside[0].lower() + outside[1:]):
+            assert not _charter("Write", {"file_path": spell}, **scope), (built, spell)
+
+
+@windows
+def test_windows_a_glob_rooted_at_a_drive_is_fenced(tmp_path):
+    """Windows: an absolute Glob pattern starts with a drive, not '/', and
+    is judged against the read roots like any other."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    scope = {"read_roots": (str(root),), "cwd": str(root)}
+    assert _charter("Glob", {"pattern": "**/*"}, **scope)
+    assert _charter("Glob", {"pattern": f"{root}\\**\\*.md"}, **scope)
+    assert not _charter("Glob", {"pattern": f"{tmp_path}\\other\\**"}, **scope)
+    assert not _charter("Glob", {"pattern": str(tmp_path).replace("\\", "/") + "/other/**"}, **scope)
