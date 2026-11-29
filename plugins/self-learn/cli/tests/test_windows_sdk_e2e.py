@@ -653,6 +653,13 @@ def child_setup() -> None:
         from self_learn.sdksession import _containment_windows as cw
 
         cw._CONTAINMENT.clear()
+    if os.environ.get("W10_NO_JOBS"):
+        # Containment is registered (the sidecar records identities) but no
+        # job is made: a crash leaves the children running, as before S-180.
+        from self_learn.primitives import procs
+
+        procs.contain_self = lambda: True
+        procs.contain_child = lambda pid, expect=None: None
 
 
 @pytest.fixture()
@@ -676,7 +683,8 @@ def child_env(tmp_path, monkeypatch):
     env.update(SELF_LEARN_HOME=str(sandbox.ledger), PYTHONPATH=str(site), W10_TESTS=str(HERE),
                SELF_LEARN_SDK_CLI_PATH=str(_claude_exe(tmp_path / "bin")), SELF_LEARN_ACTOR="w10-sdk-e2e",
                SELF_LEARN_EMBED_PROVIDER="none", SELF_LEARN_TRANSCRIPTS_DIR=str(tmp_path / "no-transcripts"),
-               W10_READY=str(tmp_path / "ready.json"), PYTHONUTF8="1")
+               W10_READY=str(tmp_path / "ready.json"), PYTHONUTF8="1",
+               XDG_RUNTIME_DIR=str(tmp_path / "runtime"))  # this test's own stop-request folder
     for key, value in env.items():
         if os.environ.get(key) != value and key != "PYTHONPATH" and not key.startswith("W10_"):
             monkeypatch.setenv(key, value)
@@ -881,24 +889,39 @@ def test_windows_ui_stop_leaves_no_child(child_env, reaper, tmp_path, verb, mode
 
 
 @windows
-def test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it(child_env, reaper):
+@pytest.mark.parametrize("jobs", [True, False], ids=["contained", "leaked"])
+def test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it(child_env, reaper, jobs):
+    """`worker run` killed abruptly mid-call. Contained: its jobs end the
+    stand-in and its grandchild with it, and the next run's sweep finds no
+    live process and clears the record. Leaked (no job was made, as before
+    S-180): both survive the kill, and the next run's sweep, seeing a dead
+    owner and the recorded identity, kills the leftover tree."""
+    from self_learn.invocation_sdk import lifecycle
     from test_windows_sdk_lifecycle import _terminate_pid
 
     sandbox, env = child_env
     rid = last_json(_sl_teach(env, sandbox.host).stdout)["id"]
     hanging = {**env, "W10_MODE": "hang"}
+    if not jobs:
+        hanging["W10_NO_JOBS"] = "1"
     proc = subprocess.Popen([_cli(), "worker", "run", "--json"], env=hanging, cwd=sandbox.host,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _kill_later(reaper, proc)
     session = _wait_ready(hanging, proc)
     watch = _watch(reaper, session["pids"])
-    assert session["contained"] and all(watch.alive())
+    assert session["contained"] is jobs and all(watch.alive())
     (sidecar,) = _sidecars(env)
     record = json.loads(sidecar.read_text(encoding="utf-8"))
     assert (record["pid"], record["owner"]["pid"]) == (session["pids"][0], session["self"]), record
+    assert record["identity"] is not None, record
+    surface = sidecar.name.split(".")[0]
     _terminate_pid(session["self"])  # self-learn dies abruptly, mid-call
     proc.wait(timeout=60)
-    watch.wait_dead(15)
+    if jobs:
+        watch.wait_dead(15)
+    else:
+        time.sleep(1.0)
+        assert watch.alive() == [True, True], "control: without jobs the tree outlives self-learn"
     assert sidecar.exists(), "an abrupt death runs no teardown: the record is the next run's to sweep"
 
     again = _sl(env, sandbox.host, "worker", "run", "--json")
@@ -906,7 +929,12 @@ def test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it
     assert (again.returncode, result["outcome"], result["proposed"]) == (0, "ok", 1), again.stderr
     assert not sidecar.exists()
     log = (_cache(env) / "worker.log").read_text(encoding="utf-8")
-    assert f"found no live process at pid {session['pids'][0]}" in log, log[-2000:]
+    messages = lifecycle.CLI_SHUTDOWN_MESSAGES
+    if jobs:
+        assert messages.orphan_no_live_process(surface, session["pids"][0]) in log, log[-2000:]
+    else:
+        assert messages.orphan_killed(surface, session["pids"][0]) in log, log[-2000:]
+        watch.wait_dead(15)
     assert (sandbox.ledger / "skills" / "s" / "proposals" / f"{rid}.yaml").is_file()
 
 
