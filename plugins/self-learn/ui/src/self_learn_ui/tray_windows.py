@@ -882,7 +882,7 @@ class TrayIcon:
                 out.append(pystray.MenuItem(menu_label(item["label"]), None, enabled=False))
             else:
                 out.append(pystray.MenuItem(menu_label(item["label"]), functools.partial(self.clicked, item["key"]),
-                                            enabled=item["enabled"], default=item["key"] == "open-inbox"))
+                                            enabled=item["enabled"], default=False))
         return out
 
     def clicked(self, key: str, _icon: Any, _item: Any) -> None:
