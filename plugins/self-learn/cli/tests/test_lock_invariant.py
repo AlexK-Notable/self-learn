@@ -139,8 +139,7 @@ NOT_REPO_TRUTH = {
     "install_windows._unlink_owned": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
     "install_windows._place_link": "Claude folder: the <claude>/skills/self-learn and <claude>/commands/self-learn junctions into the checkout",
     "install_windows._drop_link": "Claude folder: removes a junction the installer made, after checking it still points where it made it",
-    "install_windows._write_settings": "Claude folder: <claude>/settings.json (the two observer entries) and its backup, through hook_activation's writer",
-    "install_windows._restore_settings": "Claude folder: puts back <claude>/settings.json's pre-install bytes, or removes the file the installer created",
+    "install_windows._write_file_like": "Claude folder: <claude>/settings.json (the two observer entries, read-modify-write) and its settings.json.self-learn-bak.<n> backups, with the original's access",
     # S-181: the Windows launcher's own log, under the ledger's
     # cache folder (`supervisor.state_dir`), outside every ledger and host.
     "supervisor_launcher._Log._open": "XDG cache: opens <cache>/home-<digest>/supervisor/<name>.log for append, the launcher's log",
@@ -810,21 +809,23 @@ def test_skill_installation_mutators_require_the_host_lock(analysis):
 
 def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch):
     """Red control for the installer's NOT_REPO_TRUTH entries: without its
-    entry, each writer carries a lock obligation for the write it names, so
-    each entry is load-bearing and says why."""
+    entry, each writer carries exactly the lock obligations listed (the
+    operation and how many call sites), so each entry is load-bearing, says
+    why, and covers no write it does not name."""
     expected = {
-        "install_windows._write_manifest": "fsops.atomic_write",
-        "install_windows._unlink_owned": "Path.unlink",
-        "install_windows._place_link": "links.create",
-        "install_windows._drop_link": "links.remove",
-        "install_windows._write_settings": "hook_activation._write_claude_runtime",
-        "install_windows._restore_settings": "hook_activation._write_claude_runtime",
+        "install_windows._write_manifest": ["fsops.atomic_write"],
+        "install_windows._unlink_owned": ["Path.unlink"],
+        "install_windows._place_link": ["links.create", "Path.rename", "Path.unlink"],
+        "install_windows._drop_link": ["links.remove"],
+        "install_windows._write_file_like": ["fsops.replace_staged", "Path.rename", "Path.unlink", "Path.unlink"],
     }
+    assert sorted(k for k in NOT_REPO_TRUTH if k.startswith("install_windows.")) == sorted(expected)
     required = set(analysis.requires_lock())
-    for function, operation in expected.items():
+    for function, operations in expected.items():
         assert analysis.mutations(function, required) == []
         monkeypatch.delitem(NOT_REPO_TRUTH, function)
-        assert operation in {name for _, name in analysis.mutations(function, required)}, function
+        found = sorted(name for _, name in analysis.mutations(function, required))
+        assert found == sorted(operations), (function, found)
 
 
 class TestNoMutationPrecedesItsLock:
