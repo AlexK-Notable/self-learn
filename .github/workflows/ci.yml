@@ -1491,8 +1491,8 @@ jobs:
           uv run --no-sync self-learn --help
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $errFile = Join-Path $env:RUNNER_TEMP "capture-refusal.txt"
-          $out = uv run --no-sync self-learn serve 2>$errFile
-          if ($LASTEXITCODE -ne 1 -or $out -or (Get-Content $errFile -Raw).TrimEnd() -cne 'self-learn serve: unavailable in Windows capture mode') {
+          $out = uv run --no-sync self-learn attention 2>$errFile
+          if ($LASTEXITCODE -ne 1 -or $out -or (Get-Content $errFile -Raw).TrimEnd() -cne 'self-learn attention: unavailable in Windows capture mode') {
             throw "Unexpected native CLI refusal"
           }
           exit 0
