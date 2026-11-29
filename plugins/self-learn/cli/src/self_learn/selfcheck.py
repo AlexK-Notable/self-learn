@@ -1542,7 +1542,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             f"; {len(bash_only)} watch only the Bash tool ({', '.join(bash_only)}): Claude "
             "Code on Windows may run commands through its PowerShell tool, which they never see"
         )
-        if False:
+        if _git_bash() is None:
             note += (
                 ", and this machine has no Git for Windows bash.exe, so Claude Code offers no "
                 "Bash tool here and they never fire"
