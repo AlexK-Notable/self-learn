@@ -26,7 +26,7 @@ AVAILABLE = {
     "ledger": True,  # general ledger administration beyond basic capture
     "canon": True,
     "hooks": False,
-    "sdk": False,
+    "sdk": True,
     "background": False,
     "supervisor": False,
     "desktop": False,
