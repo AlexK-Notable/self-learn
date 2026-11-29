@@ -91,7 +91,7 @@ class VerdictList(list):
     (``T-ONE-PREDICATE``) or a plain ``list`` return still behaves."""
 
     unparseable_records: int = 0
-    #: S-NEXT-w17-osfit: hook verdicts whose state is :data:`INACTIVE`,
+    #: S-203: hook verdicts whose state is :data:`INACTIVE`,
     #: kept out of the list itself.
     inactive: "tuple[Verdict, ...]" = ()
     instrument_state: str = "ok"
@@ -571,7 +571,7 @@ def _windows_rule_argument(hook: dict) -> str | None:
     return None
 
 
-#: S-NEXT-w17-osfit: a guard inactive on this machine because of the
+#: S-203: a guard inactive on this machine because of the
 #: operating system (`os_fit.guard_reason`). Never a row of the
 #: reachability domain: :func:`reachability_rows` keeps such verdicts aside
 #: on ``VerdictList.inactive``, so no count, no FAIL and no repair sheet
@@ -710,7 +710,7 @@ def _verdict_for(
             claude_dir, record, routing, instrument, skills_root, home
         )
     if destination != "hook" and state in ("unreachable", "unmeasurable"):
-        # S-NEXT-w17-osfit: a lesson whose host is a path on the other
+        # S-203: a lesson whose host is a path on the other
         # operating system is inactive here, not unreachable.
         from . import os_fit
 

@@ -266,7 +266,7 @@ def _commit_allow_empty(target: Path) -> None:
     # (step 6 commits a pre-existing repo). Raw subprocess made it
     # invisible to the structural analysis (delta code gate).
     # S-109: the ledger's first commit says who made it too.
-    # S-NEXT-w17-osfit: with no Git name or email, say so in our own words
+    # S-203: with no Git name or email, say so in our own words
     # (asked first, and again after a failed commit: config can change in
     # between); never set one, and never pass Git's own block through.
     if gitops.identity_missing(target):

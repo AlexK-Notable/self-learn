@@ -379,7 +379,7 @@ def _project_path() -> Path:
 
 def capture_identity_message(path: Path) -> str:
     """A capture that could not be committed because Git has no name or
-    email (S-NEXT-w17-osfit). Measured on Linux 2026-11-29: a later capture
+    email (S-203). Measured on Linux 2026-11-29: a later capture
     commits only its own files, so the stranded record waits for
     ``self-learn reconcile`` (which commits every uncommitted record), or
     for ``self-learn init`` while the ledger has no first commit yet (its
@@ -448,7 +448,7 @@ def _capture_txn(
             gitops.commit(home, message, body=attribution.stamp(None), paths=touched)
         except gitops.GitOpsError as exc:
             if gitops.identity_missing(home):
-                # S-NEXT-w17-osfit: the cause in our words, once, without
+                # S-203: the cause in our words, once, without
                 # Git's block; the exit code is the same as before.
                 print(capture_identity_message(path), file=sys.stderr)
                 return path, False

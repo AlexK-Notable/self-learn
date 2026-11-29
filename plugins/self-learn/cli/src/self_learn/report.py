@@ -2307,7 +2307,7 @@ def gather(
         "reference_shelf": _reference_shelf(home, today, flush_state=flush_state),
         "context_budget": context_budget(home, today, flush_state=flush_state),
         "surface_reach": _surface_reach(home, claude_dir, reach_rows),
-        # S-NEXT-w17-osfit: lessons and guards inactive on this machine
+        # S-203: lessons and guards inactive on this machine
         # because of the operating system (the web UI's Health page lists
         # them; `doctor` counts them). Never counted in `surface_reach`.
         "inactive_here": [

@@ -1278,6 +1278,9 @@ jobs:
             'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[close]'
             'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[ctrl-c-uncontained-control]'
             'test_windows_console_interrupt_of_a_foreground_run_leaves_no_child[close-uncontained-control]'
+            'test_the_write_scope_takes_a_real_path_inside_it'
+            'test_windows_the_write_scope_takes_every_spelling_of_a_path'
+            'test_windows_a_glob_rooted_at_a_drive_is_fenced'
           )
           $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
           $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })

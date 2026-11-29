@@ -1,4 +1,4 @@
-"""S-NEXT-w17-osfit: what belongs to the other operating system is
+"""S-203: what belongs to the other operating system is
 "inactive on this machine", never a failure (Linux side; the Windows side is
 in ``test_windows_hooks_e2e.py``).
 

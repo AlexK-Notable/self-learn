@@ -472,7 +472,7 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
     if not hosts_path(home).is_file():
         return Verdict.UNMEASURED, "hosts.yaml absent — reachability not checked"
     failures: list[str] = []
-    inactive: list[str] = []  # S-NEXT-w17-osfit
+    inactive: list[str] = []  # S-203
     checked = 0
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
@@ -491,7 +491,7 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
             target = _reference_target_for(home, bucket, record)
             if target is None:
                 if (elsewhere := os_fit.lesson_host_reason(home, bucket, record)) is not None:
-                    inactive.append(f"{record.id}: {elsewhere}")  # S-NEXT-w17-osfit
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-203
                     continue
                 failures.append(
                     f"{record.id}: reference target unresolvable via "
@@ -546,7 +546,7 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
 
 
 def _inactive_note(inactive: list[str]) -> str:
-    """S-NEXT-w17-osfit: lessons a row did not check because they belong to
+    """S-203: lessons a row did not check because they belong to
     the other operating system, named in the one wording."""
     if not inactive:
         return ""
@@ -804,7 +804,7 @@ def _check_drift(
     if not hosts_path(home).is_file():
         return Verdict.UNMEASURED, "hosts.yaml absent — drift not checked"
     failures: list[str] = []
-    inactive: list[str] = []  # S-NEXT-w17-osfit
+    inactive: list[str] = []  # S-203
     checked = 0
     # U-hostmode PLAIN8: non-failing region-verdict notes (unknown/stale/
     # clean) for PLAIN-mode managed targets — never gate the boolean, but
@@ -841,7 +841,7 @@ def _check_drift(
                 if ref_target is None and (
                     elsewhere := os_fit.lesson_host_reason(home, bucket, record)
                 ) is not None:
-                    inactive.append(f"{record.id}: {elsewhere}")  # S-NEXT-w17-osfit
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-203
                     continue
                 if ref_target is None:
                     failures.append(
@@ -878,7 +878,7 @@ def _check_drift(
             target = _target_for(home, bucket, record)
             if target is None:
                 if (elsewhere := os_fit.lesson_host_reason(home, bucket, record)) is not None:
-                    inactive.append(f"{record.id}: {elsewhere}")  # S-NEXT-w17-osfit
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-203
                     continue
                 failures.append(
                     f"{record.id}: target unresolvable via hosts.yaml — "
@@ -1036,7 +1036,7 @@ def _check_capture(home: Path) -> tuple[Verdict, str]:
     except RecordError as exc:
         return Verdict.FAIL, f"scratch record failed round-trip: {exc}"
     if gitops.identity_missing(home):
-        # S-NEXT-w17-osfit: the cause, named before any lesson is stranded;
+        # S-203: the cause, named before any lesson is stranded;
         # a WARN, never a FAIL (nothing is wrong with the ledger yet).
         return Verdict.WARN, (
             f"scratch record round-tripped under {home}, but "
@@ -1047,7 +1047,7 @@ def _check_capture(home: Path) -> tuple[Verdict, str]:
 
 def identity_clause() -> str:
     """One clause naming a missing Git identity as the cause, with the two
-    commands (S-NEXT-w17-osfit): for one-line rows."""
+    commands (S-203): for one-line rows."""
     first, second = gitops.IDENTITY_COMMANDS
     return (
         "Git has no name or email set, so no lesson can be committed to the "
@@ -1189,7 +1189,7 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     checked = 0
     stale = 0
     pinned: list[str] = []
-    inactive: list[str] = []  # S-NEXT-w17-osfit
+    inactive: list[str] = []  # S-203
 
     hosts_known = hosts_path(home).is_file()
     root = None
@@ -1226,7 +1226,7 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                     )
                 continue
             if live and root_elsewhere is not None:
-                # S-NEXT-w17-osfit: a registry written on the other system;
+                # S-203: a registry written on the other system;
                 # nothing here can find, let alone fix, its script.
                 inactive.append(
                     f"{record.id}: {os_fit.inactive_text(os_fit.skills_root_reason(root_elsewhere))}"
@@ -1495,7 +1495,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                     )
                 continue
             if root_elsewhere is not None and not (still_there or runs):
-                # S-NEXT-w17-osfit: a registry written on Linux.
+                # S-203: a registry written on Linux.
                 inactive.append(
                     f"{record.id}: {os_fit.inactive_text(os_fit.skills_root_reason(root_elsewhere))}"
                 )
@@ -1546,7 +1546,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                 placed_only.append(record.id)
             elif state == "absent":
                 other = os_fit.guard_other_system(record)
-                if other is not None:  # S-NEXT-w17-osfit: the ledger says whose it is
+                if other is not None:  # S-203: the ledger says whose it is
                     inactive.append(
                         f"{record.id}: {os_fit.inactive_text(os_fit.other_system_reason(other))}"
                     )
@@ -1705,7 +1705,7 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
 
     rows = reachability_rows(home, claude_dir)
     total = len(rows)
-    # S-NEXT-w17-osfit: guards inactive on this machine because of the
+    # S-203: guards inactive on this machine because of the
     # operating system are never counted, only named.
     inactive: tuple = tuple(getattr(rows, "inactive", None) or ())
     inactive_note = ""
@@ -2150,7 +2150,7 @@ def _check_steward_queue(home: Path) -> tuple[Verdict, str]:
         listed = "; ".join(f"{row.record} [{row.bucket}]: {row.reason}" for row in rows)
         cause = ""
         if any("is not committed" in row.reason for row in rows) and gitops.identity_missing(home):
-            # S-NEXT-w17-osfit: the cause, not only the consequence.
+            # S-203: the cause, not only the consequence.
             cause = f" -- the cause: {identity_clause()}"
         return Verdict.FAIL, (
             f"{len(rows)} queued lesson(s) the steward never selects -- {listed}{cause}"

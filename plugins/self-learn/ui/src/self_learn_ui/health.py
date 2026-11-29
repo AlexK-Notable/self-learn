@@ -426,7 +426,7 @@ def _dismissed_rows(report: dict) -> list[dict]:
     return rows
 
 
-#: S-NEXT-w17-osfit: `report --json`'s `inactive_here` kinds, in words.
+#: S-203: `report --json`'s `inactive_here` kinds, in words.
 INACTIVE_KIND_WORDS = {
     "guard": "Warning hook",
     "premise probe": "Premise check",
@@ -437,7 +437,7 @@ INACTIVE_KIND_WORDS = {
 
 def _inactive_here(report: dict) -> list[dict]:
     """``inactive_here``: lessons and guards inactive on this machine
-    because of the operating system (S-NEXT-w17-osfit), read-only. A row
+    because of the operating system (S-203), read-only. A row
     whose id starts with a lesson id links to that lesson."""
     titles = {_text(r.get("id")): _text(r.get("title")) for r in _list(report.get("routed_live"))}
     rows = []

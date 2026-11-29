@@ -1,5 +1,5 @@
 """What is inactive on this machine because of the operating system
-(S-NEXT-w17-osfit).
+(S-203).
 
 A ledger can be shared between a Linux and a Windows machine. Each side
 treats what belongs to the other side as "inactive on this machine", with the
@@ -259,7 +259,7 @@ def _skill_scripts(home: Path) -> list[InactiveItem]:
 
 def doctor_rows(home: Path | str) -> list[tuple[str, str, str]]:
     """``(verdict, name, detail)`` rows ``self-learn doctor`` prints after
-    the provider's (S-NEXT-w17-osfit): ``git-identity`` (PASS, or a WARN
+    the provider's (S-203): ``git-identity`` (PASS, or a WARN
     naming the cause and the two commands; never a FAIL: self-learn never
     sets an identity) and ``inactive-here`` (INFO, the count and the list;
     ``self-learn report --json``'s ``inactive_here`` carries it). Reads

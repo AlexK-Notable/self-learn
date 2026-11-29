@@ -618,7 +618,7 @@ def flush(home: Path | str, *, push: bool = True) -> FlushReport:
                 # benign (unchanged from pre-fold): the events are on disk
                 # and the NEXT flush's commit sweeps them in.
                 if gitops.identity_missing(home):
-                    # S-NEXT-w17-osfit: name the cause without Git's block;
+                    # S-203: name the cause without Git's block;
                     # the commands are printed once, by the verb itself.
                     print(
                         "self-learn: telemetry events are flushed but not "

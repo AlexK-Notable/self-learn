@@ -653,7 +653,7 @@ $blob = git -C $h show "HEAD:$env:CAPTURE_REL"
 
 @windows
 def test_windows_init_and_capture_name_a_missing_git_identity(tmp_path):
-    """S-NEXT-w17-osfit (VM finding 2): on a fresh Git for Windows with no
+    """S-203 (VM finding 2): on a fresh Git for Windows with no
     name or email, `init` and a capture say so in self-learn's words, with
     the two commands, never Git's own block, keep their exit codes, and never
     set an identity; the remedies they name work."""

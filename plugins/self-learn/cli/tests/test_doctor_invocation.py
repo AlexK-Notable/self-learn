@@ -755,7 +755,7 @@ def test_dc10_no_network_no_extra_spawn(monkeypatch, capsys, _home, tmp_path):
     identity_reads = []
 
     def _recording_run(argv, *a, **kw):
-        # S-NEXT-w17-osfit: the one sanctioned addition to `Doc-a`'s single
+        # S-203: the one sanctioned addition to `Doc-a`'s single
         # subprocess: the `git-identity` row asks git, locally and
         # read-only, whether a ledger commit would have a name and email --
         # exactly `git -C <home> var GIT_AUTHOR_IDENT` and `...

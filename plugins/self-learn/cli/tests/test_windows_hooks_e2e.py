@@ -525,7 +525,7 @@ def test_windows_a_guard_activated_on_linux(box):
 
 @windows
 def test_windows_a_guard_the_ledger_says_linux_activated_is_inactive_here(box):
-    """S-NEXT-w17-osfit (VM finding 10): a guard the shared ledger records as
+    """S-203 (VM finding 10): a guard the shared ledger records as
     activated on Linux and never on this machine is "inactive on this
     machine" in the hooks row, the surface row and the list, never
     unreachable. Positive control first: written before the system was

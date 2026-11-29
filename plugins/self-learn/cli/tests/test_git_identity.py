@@ -1,4 +1,4 @@
-"""S-NEXT-w17-osfit: when Git has no name or email, self-learn says so in its
+"""S-203: when Git has no name or email, self-learn says so in its
 own words, once, without Git's "Please tell me who you are" block, never sets
 an identity itself, and keeps its exit codes; every other commit failure
 keeps its own text.

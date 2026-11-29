@@ -3474,7 +3474,7 @@ def _hook_commit_or_undo(
     try:
         path = ledger_ops.find_record_path(home, record_id)
         record = Record.from_path(path)
-        # S-NEXT-w17-osfit: which system did it, so a ledger shared between
+        # S-203: which system did it, so a ledger shared between
         # Linux and Windows can tell the other machine's guard from one
         # switched off here (`os_fit.guard_other_system`).
         from . import os_fit

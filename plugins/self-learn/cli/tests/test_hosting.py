@@ -379,7 +379,7 @@ class TestHostAddInit:
         target = tmp_path / "no-identity-project"
         target.mkdir()
         ledger_head = head(env.ledger)
-        # S-NEXT-w17-osfit: the cause in self-learn's words, not git's.
+        # S-203: the cause in self-learn's words, not git's.
         with pytest.raises(HostsError, match="Git has no name or email set") as caught:
             host_add(env.ledger, target, "project", init=True)
         assert "Please tell me who you are" not in str(caught.value)

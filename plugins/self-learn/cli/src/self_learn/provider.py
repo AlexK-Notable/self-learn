@@ -394,7 +394,7 @@ DOCTOR_ROWS = (
     "serve",
     "ui",
     "sessions",
-    # S-NEXT-w17-osfit (`os_fit.doctor_rows`): whether Git can commit to the
+    # S-203 (`os_fit.doctor_rows`): whether Git can commit to the
     # ledger (its name and email), and what is inactive on this machine
     # because of the operating system.
     "git-identity",
@@ -1552,7 +1552,7 @@ def preflight(home: Path | str) -> list[Row]:
     # sessions (2026-09-28, follow-up 6) — the kept transcript copies
     rows.append(_sessions_row(home))
 
-    # S-NEXT-w17-osfit: Git's identity (its two `git var` reads are the one
+    # S-203: Git's identity (its two `git var` reads are the one
     # sanctioned addition to `Doc-a`'s single subprocess) and what is
     # inactive on this machine because of the operating system.
     from . import os_fit

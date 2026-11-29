@@ -761,7 +761,7 @@ class TestHealthModelUnits:
 
 
 class TestInactiveOnThisMachine:
-    """S-NEXT-w17-osfit: `report --json`'s `inactive_here` (lessons and
+    """S-203: `report --json`'s `inactive_here` (lessons and
     guards inactive on this machine because of the operating system) as one
     read-only section, shown only when the list is not empty."""
 

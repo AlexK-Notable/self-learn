@@ -345,7 +345,7 @@ def _git_ok(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return proc
 
 
-#: S-NEXT-w17-osfit: the two commands a person runs to give Git a name and
+#: S-203: the two commands a person runs to give Git a name and
 #: email. self-learn prints them and never runs them (or any other way of
 #: setting an identity): the choice of name and email is the person's.
 IDENTITY_COMMANDS = (

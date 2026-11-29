@@ -567,7 +567,7 @@ def is_repo_root(path: Path | str) -> bool:
 
 def _identity_missing_message(target: Path) -> str:
     """``host add --init``'s refusal when Git has no name or email
-    (S-NEXT-w17-osfit): nothing was registered, and a retry skips the
+    (S-203): nothing was registered, and a retry skips the
     ``git init`` it already did."""
     return (
         f"Git has no name or email set, so {target} was initialized but its "
@@ -628,7 +628,7 @@ def _init_for_registration(path: Path | str) -> None:
         raise HostsError(f"git init {target} did not finish: {exc}") from exc
     if init.returncode != 0:
         raise HostsError(f"git init {target} failed: {init.stderr.strip()}")
-    # S-NEXT-w17-osfit: asked after `git init` (the new repository's own
+    # S-203: asked after `git init` (the new repository's own
     # config is what the commit reads) and again after a failed commit.
     if gitops.identity_missing(target):
         raise HostsError(_identity_missing_message(target))

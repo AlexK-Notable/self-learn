@@ -807,7 +807,7 @@ def _placement_rows(
     try:
         reach_rows = reachability.reachability_rows(home, claude_dir)
         verdicts = {v.record_id: v for v in reach_rows}
-        # S-NEXT-w17-osfit: a guard inactive on this machine because of the
+        # S-203: a guard inactive on this machine because of the
         # operating system is `unavailable` here, never failing.
         inactive = {v.record_id: v for v in getattr(reach_rows, "inactive", ())}
     except Exception as exc:  # noqa: BLE001 -- the instrument failing is "unavailable", not a crash
