@@ -461,6 +461,8 @@ def main() -> int:
         if not session_start and not shutil.which("cat"):
             return 0
 
+    if os.name == "nt":
+        return 1
     if session_start:
         _session_start(executable, watchdog)
     else:
