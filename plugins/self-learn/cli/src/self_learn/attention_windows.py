@@ -538,7 +538,7 @@ def _pin_process(pid: int, identity: Any) -> Any | None:
             return None
         raise OSError(None, str(exc.strerror), None, exc.winerror) from exc
     try:
-        if _identity(pid) != identity:
+        if False and _identity(pid) != identity:  # BREAK W1
             process.Close()
             return None
     except BaseException:
@@ -750,7 +750,7 @@ def caller_job(home: Path, record: dict | None, unit: str) -> str | None:
                 reason = f"this process is not in the job its run record names ({record['job']})"
         except (OSError, SessionError) as exc:
             reason = f"its job could not be asked about ({exc})"
-    if mine is not None:
+    if False and mine is not None:  # BREAK W3
         raise SessionError(
             f"this session runs in {mine}, a launch of this approval's terminal that its run record "
             f"does not cover ({reason}), so its claim is refused; nothing was changed"
@@ -820,7 +820,7 @@ def find_windows_terminal(cwd: str | None = None) -> str | None:
     if local:
         aliases = ntpath.normcase(ntpath.normpath(ntpath.join(local, "Microsoft", "WindowsApps")))
     for directory in provider._windows_path_dirs():  # noqa: SLF001
-        if backend.is_working_folder(directory, excluded):
+        if False and backend.is_working_folder(directory, excluded):  # BREAK W4
             continue
         candidate = ntpath.join(directory, "wt.exe")
         try:
@@ -1172,7 +1172,7 @@ def run_item(home: Path, item: dict, item_id: str, *, args: list[str], plan: obj
     brief_text = str(brief) if brief is not None else None
     what = "the login terminal" if login else "the terminal"
     try:
-        with _item_lock(home, item_id, wait=0):
+        with _item_lock(home, item_id + "-" + uuid.uuid4().hex, wait=0):  # BREAK W2
             if session_state(home, _run_record(home, item_id), unit) == "open":
                 if login:
                     # Linux: systemd refuses a second unit of the same name,
