@@ -30,9 +30,16 @@ differs, and why:
   Where the Linux tray runs ``systemctl``, this one calls
   ``primitives.supervisor``: ``status`` for ``is-active``, ``start`` for the
   start, ``restart`` for the UI restart and the force restart, with the
-  same bounds (15, 120, 120 and 180 s). The opener (``self-learn-open``) is
-  started detached, never bounded: it may start a browser and a server that
-  must outlive it.
+  same bounds (15, 120, 120 and 180 s). "Restart the web UI" restarts the
+  UI task when one is registered, else the server the opener started
+  (``open_windows.restart_recorded_server``: exactly the process recorded
+  beside the token). The opener (``self-learn-open``) is started detached,
+  never bounded: it may start a browser and a server that must outlive it.
+  While an opener this tray started still runs, a click starts no other;
+  the opener alone is granted the right to bring a window forward
+  (``AllowSetForegroundWindow`` with its process number, after it started);
+  every path in its environment is made absolute first. A failure to open
+  or to mark items seen is shown as a notification.
 - **Watching.** Where the Linux tray has inotify monitors on the ledger
   root, ``overseer/``, ``attention/`` and ``<cache_dir>/attention/`` (not
   recursive), this one compares a listing of the same four folders (each
@@ -45,15 +52,23 @@ differs, and why:
   next logon starts it again.
 - **One tray per user session and ledger**: a named mutex in the session
   namespace, named from the ledger's canonical identity
-  (``names.registration_key``); a second start exits quietly with status 0.
+  (``names.registration_key``); a second start exits quietly with status 0,
+  and a mutex that cannot be made or opened ends the start (status 1, one
+  log line) rather than run a second, unprotected tray.
 - **No console windows.** A GUI process's console children would each open a
   console window, so at start the tray gives itself a console that has no
   window (``open_windows.ensure_hidden_console``) and the children share it.
+  When it cannot, it runs no console program at all and shows why
+  (:data:`CONSOLE_REFUSAL`).
+- **Threads.** The icon's thread reads only what the loop thread last
+  published (:meth:`Tray.publish`, behind one lock); at quit, publishing
+  stops, then the loop, then the icon.
 
 The ``attention`` capability is still switched off on Windows, so the real CLI
 refuses ``attention --json`` there today: the icon then shows "broken", with
-the refusal in its tooltip. On Linux the real tray refuses to run (exit 64);
-``--pure`` runs anywhere, for the tests.
+the refusal in its tooltip. On every system but Windows the program
+refuses to run (exit 64) before it reads its arguments, so ``--pure`` too
+runs only on Windows; the tests call :func:`pure_main` directly.
 """
 
 from __future__ import annotations
@@ -113,6 +128,12 @@ CONTROL_TIMEOUT_SECS: float | None = None  # hidden test-only override; producti
 BROKEN_TITLE = "self-learn: could not check what needs you"
 NOT_WINDOWS_EXIT = 64
 NO_EXTRA_EXIT = 69
+NO_CONSOLE_EXIT = 126
+#: Set when the tray could not get a console without a window: every console
+#: program it would run (the CLI, ``schtasks.exe``) is refused with this text.
+CONSOLE_REFUSAL: str | None = None
+CONSOLE_REFUSAL_TEXT = ("the tray has no console without a window, so it runs no command "
+                        "(each would open a console window); restart the tray")
 
 
 def log(msg: str) -> None:
@@ -145,8 +166,8 @@ def interpret(rc: int, stdout: str, stderr: str, timeout_secs: float = TIMEOUT_S
         data = json.loads(stdout or "")
         if not isinstance(data, dict):
             data, problem = None, "not a JSON object"
-    except ValueError as exc:
-        problem = f"not JSON ({exc})"
+    except (ValueError, RecursionError) as exc:
+        problem = f"not JSON ({type(exc).__name__})" if isinstance(exc, RecursionError) else f"not JSON ({exc})"
     cache_dir = data.get("cache_dir") if data else None
     cache_dir = cache_dir if isinstance(cache_dir, str) and cache_dir else None
     last = (stderr or "").strip().splitlines()[-1:] or [""]
@@ -215,7 +236,7 @@ def dir_signature(path: str) -> frozenset | None:
                 except OSError:
                     entries.add((entry.name, "?"))
         return frozenset(entries)
-    except OSError:
+    except Exception:  # noqa: BLE001 - absent, unreadable, or a name the system refuses (a NUL)
         return None
 
 
@@ -332,6 +353,8 @@ def run_cli(args: tuple[str, ...] | list[str], timeout: float) -> tuple[int, str
     """``self-learn <args>`` through ``procs.run_bounded``: (status, stdout,
     stderr). 124 when the bound passed (the whole tree is killed); 127 when
     it could not start. Never raises."""
+    if CONSOLE_REFUSAL:
+        return NO_CONSOLE_EXIT, "", CONSOLE_REFUSAL
     from self_learn.primitives import procs
 
     try:
@@ -368,7 +391,9 @@ def supervisor_op(op: str, home: str, timeout: float) -> tuple[int, str]:
     """One service manager operation: (status, detail). ``host-active``: 0
     running, 3 not running, 124 when the state could not be read. The others:
     0 done, 124 when the manager could not be asked or did not confirm in
-    time, else the manager's refusal. Never raises."""
+    time, else the manager's refusal. ``restart-ui`` with no UI task
+    registered restarts the server the opener started instead
+    (``open_windows.restart_recorded_server``). Never raises."""
     from self_learn.primitives import supervisor
 
     try:
@@ -378,6 +403,16 @@ def supervisor_op(op: str, home: str, timeout: float) -> tuple[int, str]:
             if status.state == "running":
                 return 0, status.raw
             return (TIMED_OUT if status.state == "unknown" else 3), status.raw
+        if op == "restart-ui":
+            status = supervisor.status(ui, timeout=min(timeout, control_timeout("host-active")))
+            if status.state == "missing":
+                from .open_windows import restart_recorded_server
+
+                return restart_recorded_server()
+            if status.state == "unknown":
+                return TIMED_OUT, status.raw
+        if CONSOLE_REFUSAL:
+            return NO_CONSOLE_EXIT, CONSOLE_REFUSAL  # schtasks.exe is a console program
         if op == "start-host":
             supervisor.start(host, timeout=timeout)
         elif op == "restart-ui":
@@ -402,25 +437,44 @@ def opener_prefix() -> list[str]:
     return beside_interpreter("self-learn-open")
 
 
-def start_opener(args: tuple[str, ...]) -> tuple[int, str]:
+def start_opener(args: tuple[str, ...]) -> tuple[int, str, tuple[int, Any] | None]:
     """Start the opener detached (it may start a browser and a server that
-    must outlive it, so it is never bounded): 0 when it started, 127 when it
-    could not. On Windows it may first bring a window forward: the tray just
-    got the click, so it lets the opener do that."""
+    must outlive it, so it is never bounded): ``(0, "", (pid, identity))``
+    when it started, ``(127, why, None)`` when it could not. Every path in
+    its environment is made absolute first (it runs in the profile folder).
+    The tray just got the click, so the opener it started, and only that
+    process, may then bring a window forward."""
     from self_learn.primitives import procs
+
+    from . import open_windows
 
     try:
         prefix = opener_prefix()
-        if os.name == "nt":
-            from .open_windows import allow_foreground
-
-            allow_foreground()
-        procs.spawn_detached([*prefix, *args], cwd=str(Path.home()))
+        env = open_windows.absolute_child_env(os.environ)
+        child = procs.spawn_detached([*prefix, *args], env=env, cwd=str(Path.home()))
     except (OSError, ValueError) as exc:
-        return 127, str(exc)
+        return 127, str(exc), None
     except Exception as exc:  # a tray never dies of one click
-        return 127, f"{type(exc).__name__}: {exc}"
-    return 0, ""
+        return 127, f"{type(exc).__name__}: {exc}", None
+    open_windows.allow_foreground(child.pid)
+    try:
+        identity = procs.process_identity(child.pid)
+    except OSError:
+        identity = None
+    return 0, "", ((child.pid, identity) if identity is not None else None)
+
+
+def still_running(started: tuple[int, Any] | None) -> bool:
+    """Whether the process *started* recorded is still that process."""
+    if started is None:
+        return False
+    from self_learn.primitives import procs
+
+    pid, identity = started
+    try:
+        return procs.process_identity(pid) == identity
+    except OSError:
+        return False
 
 
 # --------------------------------------------------------------- event loop
@@ -507,7 +561,9 @@ class Loop:
 class Tray:
     """State, polling and folder watching; the Linux tray's ``Tray``, with the
     GLib calls swapped for :class:`Loop`. Every method runs on the loop's
-    thread. The drawing is :class:`TrayIcon`."""
+    thread, except :meth:`published` and :meth:`close`, which any thread may
+    call: the icon's thread reads only the view and menu last published,
+    behind :attr:`_lock`. The drawing is :class:`TrayIcon`."""
 
     def __init__(self, loop: Loop, on_change: Callable[[], None] | None = None,
                  timeout_secs: float = TIMEOUT_SECS, notify: Callable[[str, str], None] | None = None,
@@ -530,7 +586,32 @@ class Tray:
         self.again = False
         self.quiet_until = 0.0
         self.pending: list | None = None
+        self.opener: tuple[int, Any] | None = None  # the last opener started, while it may run
+        self.launching = False  # an opener is being started (or checked) right now
+        self._lock = threading.Lock()
+        self.closed = False
+        self._published = (tray_view(self.result), self.menu())
         self.rewatch()
+
+    # -- publishing (the only state another thread reads)
+
+    def publish(self) -> bool:
+        """Publish the view and the menu of this moment; false once closed."""
+        view, menu = tray_view(self.result), self.menu()
+        with self._lock:
+            if self.closed:
+                return False
+            self._published = (view, menu)
+        return True
+
+    def published(self) -> tuple[dict, list[dict]]:
+        with self._lock:
+            return self._published
+
+    def close(self) -> None:
+        """Publish nothing more (the tray is quitting)."""
+        with self._lock:
+            self.closed = True
 
     # -- watching
 
@@ -582,13 +663,17 @@ class Tray:
         self.quiet_until = time.monotonic() + QUIET_SECS
         if result["error"]:
             log(f"self-learn attention --json: {result['error']}")
-        if result["cache_dir"] and result["cache_dir"] != self.cache_dir:
-            self.cache_dir = result["cache_dir"]
-            self.rewatch()
         changed = result != self.result
         self.result = result
-        if changed and self.on_change:
+        if self.publish() and changed and self.on_change:
             self.on_change()
+        # Watching follows the result, never stops it from being shown.
+        if result["cache_dir"] and result["cache_dir"] != self.cache_dir:
+            self.cache_dir = result["cache_dir"]
+            try:
+                self.rewatch()
+            except Exception as exc:  # noqa: BLE001 - a folder the CLI named is optional
+                log(f"cannot watch the cache folder the CLI named ({type(exc).__name__})")
         if done:
             done()
         if self.again:
@@ -625,21 +710,45 @@ class Tray:
         self.loop.background(work, finished)
 
     def launch(self, args: tuple[str, ...], done: Callable[[int], None] | None = None) -> None:
-        def started(result: tuple[int, str]) -> None:
-            rc, detail = result
-            if rc != 0:
-                log(f"could not start the opener: {detail}")
+        """Start the opener, unless the one this tray started last still runs
+        (two clicks during a cold start make one opener, so one server)."""
+        if self.launching:
+            log("an opener is being started for an earlier click; this click starts no other")
+            if done:
+                done(0)
+            return
+        self.launching = True
+        previous = self.opener
+
+        def started(result: tuple[int, str, tuple[int, Any] | None]) -> None:
+            rc, detail, child = result
+            self.launching = False
+            if child is not None:
+                self.opener = child
+            if rc == 1:
+                log("the opener started for an earlier click still runs; this click starts no other")
+                rc = 0
+            elif rc != 0:
+                self.notify("self-learn: could not open the web UI", f"The opener could not start: {detail}")
             if done:
                 done(rc)
 
-        self.loop.background(lambda: start_opener(args), started)
+        def work() -> tuple[int, str, tuple[int, Any] | None]:
+            if still_running(previous):
+                return 1, "", None
+            return start_opener(args)
+
+        self.loop.background(work, started)
 
     def activate(self, done: Callable[[int], None] | None = None) -> None:
         self.launch(OPEN_INBOX_ARGS, done)
 
     def secondary(self, done: Callable[[int], None] | None = None) -> None:
         """Mark every decided item seen, then poll so the icon drops ``new`` at once."""
-        def marked(rc: int, _detail: str) -> None:
+        def marked(rc: int, detail: str) -> None:
+            if rc != 0:
+                reason = (detail or "").strip().splitlines()[-1:] or [f"exit {rc}"]
+                self.notify("self-learn: could not mark the decided items as seen", reason[0])
             if done is None:
                 self.poll()
             else:
@@ -652,7 +761,7 @@ class Tray:
         return menu_items(self.result, self.restarting, self.host_wait is not None)
 
     def changed(self) -> None:
-        if self.on_change:
+        if self.publish() and self.on_change:
             self.on_change()
 
     def click(self, key: str, on_done: Callable[[int], None] | None = None) -> None:
@@ -863,19 +972,20 @@ class TrayIcon:
             with Image.open(ICON_DIR / f"self-learn-tray-{state}.png") as img:
                 self.images[state] = img.convert("RGBA")
         self.pystray = pystray
+        self.console: Any = None  # what ensure_hidden_console did, set by run_windows
         self.tray = Tray(loop, on_change=self.refresh, notify=self.notify, on_quit=self.stop)
-        view = tray_view(self.tray.result)
+        view = self.tray.published()[0]
         self.shown = view
         icon_class = _icon_class(pystray)
         self.icon = icon_class("self-learn", self.images[view["state"]], view["tooltip"],
                                menu=pystray.Menu(self.items))
 
     def items(self) -> list:
-        """The menu, from the tray's state at this moment (pystray calls this
-        on the icon's own thread, when the menu is about to be built)."""
+        """The menu the loop thread last published (pystray calls this on the
+        icon's own thread, when the menu is about to be built)."""
         pystray = self.pystray
         out = []
-        for item in self.tray.menu():
+        for item in self.tray.published()[1]:
             if item["type"] == "separator":
                 out.append(pystray.Menu.SEPARATOR)
             elif item["key"] == "status":
@@ -889,7 +999,7 @@ class TrayIcon:
         self.loop.call_soon(self.tray.click, key)
 
     def refresh(self) -> None:
-        view = tray_view(self.tray.result)
+        view = self.tray.published()[0]
         if view == self.shown:
             return
         old, self.shown = self.shown, view
@@ -905,6 +1015,9 @@ class TrayIcon:
             log(f"could not show a notification: {exc}")
 
     def stop(self) -> None:
+        """Quit: publish nothing more, stop the loop, then remove the icon."""
+        self.tray.close()
+        self.loop.quit()
         self.icon.stop()
 
     def run(self) -> None:
@@ -1019,7 +1132,7 @@ def pure(step: str, timeout_secs: float, item: str | None = None, wait_secs: flo
         loop.call_soon(loop.quit)
 
     def ran(rc: int) -> None:
-        out.update(rc=rc)
+        out.update(rc=rc, notices=notices)
         if step == "secondary":
             polled()  # `secondary` calls back after its re-poll
         loop.call_soon(loop.quit)
@@ -1053,6 +1166,41 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The ``self-learn-trayicon`` program. On every system but Windows it
+    refuses before anything else: nothing is parsed, imported or run (the
+    Linux tray is ``scripts/self-learn-tray``)."""
+    if os.name != "nt":
+        log("this is the Windows tray; on Linux the tray is self-learn-tray (self-learn-tray.service)")
+        return NOT_WINDOWS_EXIT
+    return windows_main(argv)
+
+
+def windows_main(argv: list[str] | None = None) -> int:
+    global CONSOLE_REFUSAL
+    args, ap = parse(argv)
+    if args.pure:
+        from .open_windows import ensure_hidden_console
+
+        CONSOLE_REFUSAL = CONSOLE_REFUSAL_TEXT if ensure_hidden_console().state == "failed" else None
+        return run_pure(args)
+    return run_windows(args.poll_secs)
+
+
+def pure_main(argv: list[str]) -> int:
+    """``--pure`` without the platform check, for the tests on every system:
+    no installed program reaches it."""
+    args, _ap = parse(argv)
+    if not args.pure:
+        raise SystemExit("pure_main runs --pure steps only")
+    return run_pure(args)
+
+
+def run_pure(args: argparse.Namespace) -> int:
+    return pure(args.pure, args.timeout_secs, args.item, args.wait_secs, args.then, args.then_after,
+                args.watch_secs, args.linger)
+
+
+def parse(argv: list[str] | None) -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     global CONTROL_TIMEOUT_SECS
     ap = build_parser()
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
@@ -1067,20 +1215,15 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"--{name.replace('_', '-')} must be finite and positive")
     if args.pure == "click" and not args.item:
         ap.error("--pure click needs --item")
-    if args.pure:
-        if os.name == "nt":
-            from .open_windows import ensure_hidden_console
-
-            ensure_hidden_console()
-        return pure(args.pure, args.timeout_secs, args.item, args.wait_secs, args.then, args.then_after,
-                    args.watch_secs, args.linger)
-    if os.name != "nt":
-        log("this is the Windows tray; on Linux the tray is self-learn-tray (self-learn-tray.service)")
-        return NOT_WINDOWS_EXIT
-    return run_windows(args.poll_secs)
+    return args, ap
 
 
-def run_windows(poll_secs: float) -> int:
+def run_windows(poll_secs: float, on_started: Callable[[Any], None] | None = None) -> int:
+    """The tray: one per session and ledger, a console without a window, the
+    loop on its own thread and the icon on this one, until Quit.
+    *on_started* (tests only) is called with the :class:`TrayIcon` just
+    before the icon runs."""
+    global CONSOLE_REFUSAL
     if sys.platform != "win32":
         raise OSError("the tray icon is drawn on Windows only")
     import importlib
@@ -1096,23 +1239,31 @@ def run_windows(poll_secs: float) -> int:
     try:
         first, _mutex = acquire_single_instance(home)
     except OSError as exc:
-        log(f"could not check for another tray ({exc}); starting anyway")
-        first, _mutex = True, None
+        log(f"could not make sure no other tray of this ledger runs ({exc.strerror or type(exc).__name__}); "
+            "not starting")
+        return 1
     if not first:
         log("a tray for this ledger already runs in this session; exiting")
         return 0
     from .open_windows import ensure_hidden_console
 
-    ensure_hidden_console()
+    console = ensure_hidden_console()
+    CONSOLE_REFUSAL = CONSOLE_REFUSAL_TEXT if console.state == "failed" else None
     loop = Loop()
     icon = TrayIcon(loop, poll_secs)
+    icon.console = console
     thread = threading.Thread(target=loop.run, name="tray-loop", daemon=True)
     thread.start()
     try:
+        if on_started:
+            on_started(icon)
         icon.run()
     finally:
+        icon.tray.close()
         loop.quit()
         thread.join(5)
+        if thread.is_alive():
+            log("the tray's loop did not end within 5 s of quitting")
     return 0
 
 

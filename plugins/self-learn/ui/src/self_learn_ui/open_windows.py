@@ -14,25 +14,37 @@ line, so it is checked). ``--print-paths`` prints ``cache_dir=`` and
 
 The sequence is the Linux script's:
 
+0. ``SELF_LEARN_UI_PORT`` (default 7357) must be a whole number from 1 to
+   65535, else the opener refuses before it reads a token or builds a URL.
 1. Resolve the token path from :func:`self_learn_ui.middleware.resolve_token_path`
-   (the Python-owned resolution; Windows needs no shell mirror), snapshot the
-   token, then make sure the server is up. A server is already up when its
-   port answers or the UI's supervisor task runs (Linux: ``is-active`` says
-   ``active``). Otherwise the UI task, when one is registered with
-   ``primitives.supervisor`` (``_supervisor_tasks.ui_name``), is started
-   through the facade; when none is, ``self-learn-ui serve`` is started
-   detached through ``procs.spawn_detached`` with
-   ``SELF_LEARN_UI_IDLE_EXIT_SECONDS`` set to the value the Linux unit runs
-   with (:data:`UNIT_IDLE_EXIT_SECONDS`), so a server nobody registered still
-   ends itself when idle. After a start, the Linux readiness wait: one 5 s
-   budget for a token that differs from the snapshot, then a TCP connect on
-   the port; an unchanged token with a successful connect also counts.
-   Running out of time falls through to the 403 page, as on Linux.
-2. With ``--page`` and a token, POST ``/navigate`` (standard library
-   ``urllib``, no proxy, 2 s, the cookie and ``HX-Request`` header the
-   middleware requires). 204: an open page went there; its window is brought
-   forward when one is found (below) and nothing else opens. Any other
-   answer or any error: open the URL as for a fresh window.
+   (the Python-owned resolution; Windows needs no shell mirror), then, holding
+   the per-user, per-ledger startup mutex (:meth:`WindowsOps.startup_lock`: one
+   opener at a time decides and starts; a second waits, bounded, then finds
+   the listener), snapshot the token and make sure the server is up. A server
+   is up when its port answers. Otherwise the UI task, when one is registered
+   with ``primitives.supervisor`` (``_supervisor_tasks.ui_name``), is started
+   through the facade (a running or queued task is waited for); when none is,
+   ``self-learn-ui serve`` is started detached through
+   ``procs.spawn_detached`` with ``SELF_LEARN_UI_IDLE_EXIT_SECONDS`` set to
+   the value the Linux unit runs with (:data:`UNIT_IDLE_EXIT_SECONDS`), so a
+   server nobody registered still ends itself when idle, every path the
+   server reads made absolute first (:func:`absolute_child_env`), and that
+   server's identity recorded beside the token (:data:`RECORD_NAME`) so the
+   tray can restart exactly it. A task whose state cannot be read starts
+   nothing. After a start, the Linux readiness wait: one 5 s budget for a
+   token that differs from the snapshot, then a TCP connect on the port; an
+   unchanged token with a successful connect also counts. Running out of
+   time falls through to the 403 page, as on Linux. The token is read only
+   from a folder and file that pass the checks the server makes before it
+   writes one (:meth:`WindowsOps.read_token`).
+2. With ``--page`` and a token, POST ``/navigate``: one request on a socket
+   to the literal loopback address, with the cookie and ``HX-Request``
+   header the middleware requires, one 2 s deadline for the connect and the
+   answer together, and nothing but the status line read (no redirect is
+   followed; nothing the peer sends is logged). 204: an open page went
+   there; its window is brought forward when one is found (below), and when
+   none is found the URL opens as for a fresh window. Any other answer or
+   any failure: open the URL as for a fresh window.
 3. Without ``--page``, an open UI window found (below) is brought forward
    and nothing else opens (Linux focuses the window it finds, whatever the
    record asked for).
@@ -54,22 +66,26 @@ page title prefix the server sets on every page (``self-learn — ``) and
 whose process is Edge, Chrome or the ``SELF_LEARN_UI_BROWSER`` program. The
 first one found is restored if minimised and made the foreground window.
 Windows lets that happen only for a process the person just used (the tray
-grants it before it starts this program); when it refuses, the window's
-taskbar button flashes instead. Nothing else is ever focused.
+grants it to this opener's process alone, after starting it); when it
+refuses, Windows flashes the window's taskbar button instead. Nothing else
+is ever focused.
 
 **No console windows.** This is a GUI program. The only console program it
 can start is ``schtasks.exe`` (through the supervisor facade, to start a
 registered UI task); before that it gives itself a console that has no
 window (:func:`ensure_hidden_console`), so the child shares it instead of
-opening one.
+opening one. When no such console can be had, the task is not started.
 
-On Linux it refuses to run (exit 64): ``scripts/self-learn-ui-open`` is the
-opener there.
+On every system but Windows it refuses to run (exit 64) before it reads
+its arguments: ``scripts/self-learn-ui-open`` is the opener there.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import ntpath
 import os
 import re
 import socket
@@ -77,7 +93,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence, cast
 
 PROG = "self-learn-open"
 #: The Linux script's page check, verbatim (``[[ "$PAGE" =~ … ]]``).
@@ -113,6 +129,26 @@ WINDOW_TITLE_PREFIX = "self-learn — "
 BROWSER_IMAGES = ("msedge.exe", "chrome.exe")
 #: How long :func:`ensure_hidden_console` keeps trying to attach.
 HIDDEN_CONSOLE_SECS = 5.0
+#: How long an opener waits for another one (of this user and ledger) to
+#: finish starting the server: that one's task status, task start and
+#: readiness wait, with room to spare.
+STARTUP_LOCK_WAIT_SECS = TASK_STATUS_TIMEOUT_SECS + TASK_START_TIMEOUT_SECS + READY_BUDGET_SECS + 6.0
+#: The server this opener started, beside the token: its process number,
+#: image, creation time, port and ledger identity, for the tray's restart.
+RECORD_NAME = "ui-server.json"
+#: How long a restart waits for the old server's port to close.
+STOP_WAIT_SECS = 10.0
+#: The status line of an HTTP answer, the only part of it the opener reads.
+STATUS_LINE_RE = re.compile(rb"HTTP/1\.[01] ([1-5][0-9][0-9])(?: [^\r\n]*)?")
+#: A token the server mints (``secrets.token_urlsafe``) and the cookie can carry.
+TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{1,256}")
+#: Environment entries naming a path the server (or the opener the tray
+#: starts) reads, and whether that reader expands ``~`` in it. A relative one
+#: is made absolute before the child's working directory changes.
+CHILD_PATH_VARS = (("SELF_LEARN_HOME", True), ("XDG_CACHE_HOME", True), ("XDG_RUNTIME_DIR", False),
+                   ("XDG_CONFIG_HOME", True), ("SELF_LEARN_CLAUDE_DIR", True), ("CLAUDE_CONFIG_DIR", True))
+#: Environment entries naming a program (one path, or a JSON array).
+CHILD_PROGRAM_VARS = ("SELF_LEARN_UI_CLI_BIN", "SELF_LEARN_UI_BROWSER", "SELF_LEARN_UI_OPEN_BIN")
 USAGE_EXIT = 2
 NOT_WINDOWS_EXIT = 64
 
@@ -219,6 +255,58 @@ def beside_interpreter(stem: str) -> list[str]:
     return [str(candidate)] if candidate.is_file() else [stem]
 
 
+def parse_port(value: str) -> int:
+    """The UI port: ASCII digits only, from 1 to 65535 (so nothing in it can
+    become part of a URL's host). Raises :class:`ValueError` otherwise."""
+    if not (isinstance(value, str) and value.isascii() and value.isdigit()):
+        raise ValueError(f"{PORT_ENV} must be a port number from 1 to 65535")
+    number = int(value)
+    if not 1 <= number <= 65535:
+        raise ValueError(f"{PORT_ENV} must be a port number from 1 to 65535")
+    return number
+
+
+def fully_qualified(path: str) -> bool:
+    """A Windows path that names one file wherever it is used from: a drive
+    (``C:``) or a share (``\\\\server\\share``), then a root. ``\\x.exe``
+    (the current drive) and ``C:x.exe`` (that drive's current folder) are not."""
+    drive, rest = ntpath.splitdrive(path)
+    return bool(drive) and rest.startswith(("\\", "/"))
+
+
+def absolute_child_env(environ: Mapping[str, str], cwd: str | None = None) -> dict[str, str]:
+    """A copy of *environ* in which every path the server or the opener
+    reads (:data:`CHILD_PATH_VARS`) and every program override with a folder
+    in it (:data:`CHILD_PROGRAM_VARS`) is absolute, resolved against *cwd*
+    (default: this process's folder), the way this process reads it. A child
+    started in another folder then means the same ledger, cache, token and
+    programs."""
+    base = os.path.abspath(cwd or os.getcwd())
+    env = dict(environ)
+
+    def absolute(path: str) -> str:
+        return path if os.path.isabs(path) else os.path.normpath(os.path.join(base, path))
+
+    for name, expands in CHILD_PATH_VARS:
+        value = env.get(name)
+        if value:
+            env[name] = absolute(os.path.expanduser(value) if expands else value)
+    for name in CHILD_PROGRAM_VARS:
+        value = env.get(name)
+        if not value:
+            continue
+        try:
+            argv = program_override(value, name)
+        except ValueError:
+            continue  # refused by its reader, as before
+        first = argv[0]
+        if os.path.isabs(first) or not (os.sep in first or (os.altsep and os.altsep in first)):
+            continue  # absolute, or a bare name looked up on PATH
+        argv[0] = absolute(first)
+        env[name] = json.dumps(argv) if value.lstrip().startswith("[") else argv[0]
+    return env
+
+
 # ------------------------------------------------------------ the sequence
 
 
@@ -230,7 +318,9 @@ class Ops:
     sleep: Callable[[float], None] = staticmethod(time.sleep)
 
     def port(self) -> str:
-        return os.environ.get(PORT_ENV) or DEFAULT_PORT
+        """The UI port in canonical form; :class:`ValueError` when
+        ``SELF_LEARN_UI_PORT`` is not a port number."""
+        return str(parse_port(os.environ.get(PORT_ENV) or DEFAULT_PORT))
 
     def token_path(self) -> Path:
         from .middleware import resolve_token_path
@@ -247,11 +337,18 @@ class Ops:
 
     def port_open(self, port: str) -> bool:
         try:
-            number = int(port)
+            number = parse_port(port)
             with socket.create_connection(("127.0.0.1", number), timeout=PROBE_TIMEOUT_SECS):
                 return True
         except (OSError, ValueError, OverflowError):
             return False
+
+    @contextlib.contextmanager
+    def startup_lock(self, port: str) -> Iterator[bool]:
+        """Held while this opener decides whether to start the server and
+        waits for it; yields whether it is held (false: another opener kept
+        it past the bound). Here: no other opener exists."""
+        yield True
 
     def ensure_server(self, port: str) -> tuple[bool, bool]:
         """``(already_up, started)``, as the Linux script's
@@ -259,26 +356,46 @@ class Ops:
         raise NotImplementedError
 
     def navigate(self, port: str, token: str, page: str) -> int | None:
-        """POST ``/navigate``; the HTTP status, or ``None`` when it could not
-        ask (refused, timed out, any other error)."""
-        import urllib.error
+        """POST ``/navigate`` to the literal loopback address; the HTTP
+        status, or ``None`` when no status came back within one
+        :data:`NAVIGATE_TIMEOUT_SECS` deadline for the connect, the request
+        and the answer together, or anything at all went wrong. One request
+        on one socket: a redirect is a status like any other (never
+        followed), and nothing the peer sent is kept or logged."""
         import urllib.parse
-        import urllib.request
 
-        body = urllib.parse.urlencode({"path": page}).encode("ascii")
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/navigate", data=body, method="POST",
-            headers={"Cookie": f"{TOKEN_COOKIE}={token}", "HX-Request": "true",
-                     "Content-Type": "application/x-www-form-urlencoded"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline = time.monotonic() + NAVIGATE_TIMEOUT_SECS
+
+        def left() -> float:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("navigate deadline")
+            return remaining
+
         try:
-            with opener.open(request, timeout=NAVIGATE_TIMEOUT_SECS) as response:
-                return int(response.status)
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            return int(exc.code)
-        except (OSError, ValueError):
+            number = parse_port(port)
+            if not TOKEN_RE.fullmatch(token) or not PAGE_RE.fullmatch(page):
+                return None
+            body = urllib.parse.urlencode({"path": page}).encode("ascii")
+            head = (f"POST /navigate HTTP/1.1\r\nHost: 127.0.0.1:{number}\r\n"
+                    f"Cookie: {TOKEN_COOKIE}={token}\r\nHX-Request: true\r\n"
+                    "Content-Type: application/x-www-form-urlencoded\r\n"
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode("ascii")
+            with socket.create_connection(("127.0.0.1", number), timeout=left()) as sock:
+                sock.settimeout(left())
+                sock.sendall(head + body)
+                answer = b""
+                while b"\r\n" not in answer and len(answer) <= 1024:
+                    sock.settimeout(left())
+                    chunk = sock.recv(256)
+                    if not chunk:
+                        break
+                    answer += chunk
+        except Exception:  # noqa: BLE001 - any failure is "no answer"; its text may hold the peer's bytes
             return None
+        line, sep, _rest = answer.partition(b"\r\n")
+        found = STATUS_LINE_RE.fullmatch(line) if sep else None
+        return int(found.group(1)) if found else None
 
     def find_window(self) -> object | None:
         return None
@@ -313,14 +430,24 @@ def wait_ready(ops: Ops, token_path: Path, before: str, port: str) -> str:
 
 
 def run(req: Request, ops: Ops) -> int:
-    """Steps 1 to 4 of the module docstring. 0 when something was shown (or
-    asked to show), 1 when nothing could be opened at all."""
+    """Steps 0 to 4 of the module docstring. 0 when something was shown (or
+    asked to show), 1 when nothing could be opened at all, 2 for a port
+    setting that is not a port."""
+    try:
+        port = ops.port()
+    except ValueError as exc:
+        log(str(exc))
+        return USAGE_EXIT
     token_path = ops.token_path()
-    port = ops.port()
-    before = ops.read_token(token_path)
-    already_up, started = ops.ensure_server(port)
-    if not already_up and started:
-        wait_ready(ops, token_path, before, port)
+    with ops.startup_lock(port) as held:
+        before = ops.read_token(token_path)
+        if held:
+            already_up, started = ops.ensure_server(port)
+        else:
+            log("another opener is still starting the web UI; this one starts nothing")
+            already_up, started = ops.port_open(port), False
+        if not already_up and started:
+            wait_ready(ops, token_path, before, port)
     token = ops.read_token(token_path)
     url = page_url(port, req, token)
     if req.page and token:
@@ -328,7 +455,9 @@ def run(req: Request, ops: Ops) -> int:
             window = ops.find_window()
             if window is not None:
                 ops.focus(window)
-            return 0
+                return 0
+            # The page that took it is not a window this opener can show
+            # (a background tab, another browser): open one that is.
     elif not req.page:
         window = ops.find_window()
         if window is not None:
@@ -340,17 +469,47 @@ def run(req: Request, ops: Ops) -> int:
 # ---------------------------------------------------------- Windows system
 
 
-def ensure_hidden_console() -> bool:
+@dataclass
+class HiddenConsole:
+    """What :func:`ensure_hidden_console` did. ``state``: ``attached`` (this
+    process now has a console without a window), ``already`` (it had a
+    console: its children share that one), ``failed`` (it has none: a console
+    child would open a visible window, so callers start none).
+    ``helper_pid``: the helper's process number, for the tests (it has ended
+    by the time this is returned)."""
+
+    state: str
+    helper_pid: int | None = None
+
+
+def stop_identified(pid: int, identity: Any) -> bool:
+    """End exactly the process *identity* describes, through the process
+    interface's hard stop for an identified process (a job opened on that
+    process and checked against the identity on the same handle, then
+    terminated; never by bare process number, never by name). False when
+    there was nothing to end: no identity, one from before this boot, or the
+    process is gone or is another one."""
+    from self_learn.primitives import procs
+
+    if identity is None or procs.identity_predates_boot(identity):
+        return False
+    handle = procs.contain_child(pid, expect=identity)
+    if handle is None:
+        return False
+    procs.terminate_contained(handle)
+    return True
+
+
+def ensure_hidden_console() -> HiddenConsole:
     """Give this process a console that has no window, so the console
     programs it starts share it instead of each opening a window (a GUI
     process has no console, and a console child of one gets a new, visible
-    console). True when it attached one; False when it already had a
-    console or could not get one (then a child may show a window).
+    console).
 
     How: a console helper is started detached (``CREATE_NO_WINDOW``: a
-    console without a window), and this process attaches to its console.
-    The helper ends by itself a few seconds later; the console stays while
-    this process is attached."""
+    console without a window), this process attaches to its console, and the
+    helper is ended at once, on every path (the console stays while this
+    process is attached to it)."""
     if sys.platform != "win32":
         raise OSError("a console without a window is a Windows matter")
     import ctypes
@@ -362,41 +521,53 @@ def ensure_hidden_console() -> bool:
 
     pids = (ctypes.c_uint32 * 1)()
     if ctypes.WinDLL("kernel32", use_last_error=True).GetConsoleProcessList(pids, 1):
-        return False  # already attached to a console
+        return HiddenConsole("already")
     python = Path(sys.executable).with_name("python.exe")
     if not python.is_file():
-        log("no python.exe beside this interpreter: console programs may show a window")
-        return False
+        log("no python.exe beside this interpreter: no console without a window")
+        return HiddenConsole("failed")
     try:
         holder = procs.spawn_detached([str(python), "-I", "-S", "-c", "import time; time.sleep(10)"])
     except OSError as exc:
-        log(f"could not start a console helper ({exc}); console programs may show a window")
-        return False
-    # The helper's console exists only once its start-up has made it, a moment
-    # after the process itself: attaching earlier fails, so try for a while.
-    deadline = time.monotonic() + HIDDEN_CONSOLE_SECS
-    while True:
+        log(f"could not start a console helper ({exc.strerror or type(exc).__name__}): "
+            "no console without a window")
+        return HiddenConsole("failed")
+    identity = procs.process_identity(holder.pid)
+    state = "failed"
+    try:
+        # The helper's console exists only once its start-up has made it, a
+        # moment after the process itself: attaching earlier fails, so try
+        # for a while.
+        deadline = time.monotonic() + HIDDEN_CONSOLE_SECS
+        while True:
+            try:
+                win32console.AttachConsole(holder.pid)
+                state = "attached"
+                break
+            except pywintypes.error as exc:
+                if time.monotonic() >= deadline:
+                    log(f"could not attach to a console without a window ({exc.winerror})")
+                    break
+            time.sleep(0.05)
+    finally:
         try:
-            win32console.AttachConsole(holder.pid)
-            return True
-        except pywintypes.error as exc:
-            if time.monotonic() >= deadline:
-                log(f"could not attach to a console without a window ({exc.winerror}: {exc.strerror}); "
-                    "console programs may show a window")
-                return False
-        time.sleep(0.05)
+            stop_identified(holder.pid, identity)
+        except Exception as exc:  # noqa: BLE001 - it ends by itself within 10 s anyway
+            log(f"could not end the console helper ({type(exc).__name__})")
+    return HiddenConsole(state, holder.pid)
 
 
-def allow_foreground() -> None:
-    """Let the next process this one starts bring a window forward
-    (``AllowSetForegroundWindow(ASFW_ANY)``); Windows honours it only while
-    this process may set the foreground itself (it just got the click)."""
-    if sys.platform != "win32":
+def allow_foreground(pid: int) -> None:
+    """Let the process *pid* (the opener this process just started) bring a
+    window forward (``AllowSetForegroundWindow(pid)``); Windows honours it
+    only while this process may set the foreground itself (it just got the
+    click). No other process is granted anything."""
+    if sys.platform != "win32" or not isinstance(pid, int) or pid <= 0:
         return
     import ctypes
 
     try:
-        ctypes.WinDLL("user32", use_last_error=True).AllowSetForegroundWindow(ctypes.c_uint32(0xFFFFFFFF))
+        ctypes.WinDLL("user32", use_last_error=True).AllowSetForegroundWindow(ctypes.c_uint32(pid))
     except (OSError, AttributeError):
         pass
 
@@ -418,10 +589,14 @@ def _registry_value(root: int, key: str, value: str | None) -> str | None:
 
 def usable_program(path: str | None) -> str | None:
     """An absolute ``.exe`` that exists as a file, else ``None`` (quotes
-    around a registry value are dropped)."""
+    around a registry value are dropped). On Windows absolute means fully
+    qualified (:func:`fully_qualified`: a drive or share, then a root), so the
+    file checked is the file the process interface starts from any folder."""
     if not path:
         return None
     path = path.strip().strip('"')
+    if os.name == "nt" and not fully_qualified(path):
+        return None
     if not (os.path.isabs(path) and path.lower().endswith(".exe") and os.path.isfile(path)):
         return None
     return path
@@ -453,11 +628,140 @@ def browser_candidates(environ: Mapping[str, str], registry: Callable[[int, str,
     return found
 
 
+def ledger_key() -> str:
+    """The ledger's canonical identity (``names.registration_key`` of the
+    absolute ledger home), as every per-ledger name here is made from."""
+    from self_learn.primitives import names
+
+    return names.registration_key(Path(os.path.abspath(names.ledger_home())))
+
+
+def startup_lock_name(key: str, port: str) -> str:
+    """The startup mutex: per session (``Local\\``), ledger and port."""
+    digest = hashlib.sha256(f"{key}\0{port}".encode("utf-8")).hexdigest()[:32]
+    return "Local\\self-learn-open-" + digest
+
+
+def record_path(token_path: Path) -> Path:
+    return token_path.with_name(RECORD_NAME)
+
+
+def write_server_record(path: Path, pid: int, identity: Any, port: str, key: str) -> bool:
+    """Record the server this process started, privately, beside the token."""
+    from self_learn.primitives import fsops
+
+    if identity is None or identity.created is None:
+        return False
+    data = {"pid": pid, "image": identity.image, "created": identity.created, "port": port, "ledger": key}
+    try:
+        if os.name == "nt":
+            fsops.ensure_private_parent(path.parent)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.private_write(path, json.dumps(data, sort_keys=True) + "\n")
+    except OSError as exc:
+        log(f"could not record the web UI server ({exc.strerror or type(exc).__name__})")
+        return False
+    return True
+
+
+def recorded_server(path: Path, port: str, key: str) -> tuple[int, Any] | None:
+    """``(pid, identity)`` of the server the record beside the token names,
+    when it is still that very process (same image and creation time, from
+    this boot) and was started for this port and ledger; ``None`` for no
+    record, an unreadable or mismatched one, or a process that has gone."""
+    from self_learn.primitives import procs
+
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not (isinstance(data, dict) and type(data.get("pid")) is int and data["pid"] > 0
+            and isinstance(data.get("image"), str) and type(data.get("created")) is int
+            and data.get("port") == port and data.get("ledger") == key):
+        return None
+    live = procs.process_identity(data["pid"])
+    if live is None or live.image != data["image"] or live.created != data["created"]:
+        return None
+    if procs.identity_predates_boot(live):
+        return None
+    return data["pid"], live
+
+
+def wait_port(ops: Ops, port: str, *, open_: bool, secs: float) -> bool:
+    """Wait until the port answers (*open_*) or stops answering."""
+    deadline = ops.clock() + secs
+    while True:
+        if ops.port_open(port) is open_:
+            return True
+        if ops.clock() >= deadline:
+            return False
+        ops.sleep(READY_STEP_SECS)
+
+
 class WindowsOps(Ops):
     """The real system calls (Windows only)."""
 
     def __init__(self) -> None:
         self.started: object | None = None
+        self.unsafe_logged = False
+        self.console_failed = False
+
+    @contextlib.contextmanager
+    def startup_lock(self, port: str) -> Iterator[bool]:
+        """The per-session, per-ledger, per-port startup mutex, held from the
+        "is the server up" check until it is ready or the attempt ends; a
+        second opener waits for it (:data:`STARTUP_LOCK_WAIT_SECS`), and one
+        that cannot get it starts nothing."""
+        if sys.platform != "win32":
+            raise OSError("the startup mutex is a Windows object")
+        import pywintypes
+        import win32api
+        import win32event
+
+        handle = None
+        held = False
+        try:
+            try:
+                handle = win32event.CreateMutex(cast(Any, None), False, startup_lock_name(ledger_key(), port))
+                waited = win32event.WaitForSingleObject(handle, int(STARTUP_LOCK_WAIT_SECS * 1000))
+                held = waited in (win32event.WAIT_OBJECT_0, win32event.WAIT_ABANDONED)
+            except pywintypes.error as exc:
+                log(f"could not take the startup lock ({exc.winerror})")
+            yield held
+        finally:
+            if handle is not None:
+                if held:
+                    try:
+                        win32event.ReleaseMutex(handle)
+                    except pywintypes.error:
+                        pass
+                win32api.CloseHandle(handle)
+
+    def read_token(self, path: Path) -> str:
+        """The token, read only from a folder and a file that pass the checks
+        the server makes before it writes one (``middleware.write_token_file``:
+        a private folder that is no link and is this user's; a file that is
+        no link, is this user's and grants nobody else anything); empty
+        otherwise."""
+        from self_learn.primitives import fsops
+
+        from .middleware import verify_private_file_windows
+
+        if not (os.path.isdir(path.parent) and os.path.lexists(path)):
+            return ""
+        try:
+            fsops.ensure_private_parent(path.parent)
+            if fsops.is_link(path) or not fsops.owned_by_current_user(path):
+                raise PermissionError(13, "the token file is a link or someone else's")
+            verify_private_file_windows(path)
+        except OSError as exc:
+            if not self.unsafe_logged:
+                self.unsafe_logged = True
+                log(f"not reading the token: its folder or file is not private ({type(exc).__name__})")
+            return ""
+        return super().read_token(path)
 
     def ensure_server(self, port: str) -> tuple[bool, bool]:
         if self.port_open(port):
@@ -471,33 +775,42 @@ class WindowsOps(Ops):
             task = _supervisor_tasks.ui_name(names.ledger_home())
             state = supervisor.status(task, timeout=TASK_STATUS_TIMEOUT_SECS).state
         except (OSError, ValueError) as exc:
-            log(f"could not ask for the UI task ({exc}); starting the server directly")
+            log(f"could not ask for the UI task ({type(exc).__name__})")
             state = "unknown"
         if state == "running":
-            return True, False
-        if task is not None and state in ("stopped", "failed"):
-            ensure_hidden_console()  # schtasks.exe is a console program
+            return False, True  # running or queued, and not answering yet: wait for it
+        if state in ("stopped", "failed"):
+            if ensure_hidden_console().state == "failed":
+                log("no console without a window: not starting the UI task (schtasks.exe would show a window)")
+                return False, False
             try:
-                supervisor.start(task, timeout=TASK_START_TIMEOUT_SECS)
+                supervisor.start(task, timeout=TASK_START_TIMEOUT_SECS)  # type: ignore[arg-type]
                 return False, True
             except supervisor.SupervisorError as exc:
                 log(f"could not start the UI task: {exc}")
                 return False, False
-        return False, self.start_detached()
+        if state != "missing":
+            log("could not tell whether the UI task runs; starting no other server")
+            return False, False
+        return False, self.start_detached(port)
 
-    def start_detached(self) -> bool:
+    def start_detached(self, port: str = DEFAULT_PORT) -> bool:
         """``self-learn-ui serve`` that outlives this program, with the Linux
-        unit's idle window unless the environment names one."""
+        unit's idle window unless the environment names one, and every path
+        it reads absolute; its identity is recorded beside the token."""
         from self_learn.primitives import procs
 
-        env = dict(os.environ)
+        env = absolute_child_env(os.environ)
         env.setdefault(IDLE_ENV, str(UNIT_IDLE_EXIT_SECONDS))
         try:
-            self.started = procs.spawn_detached([*beside_interpreter("self-learn-ui"), "serve"],
-                                                env=env, cwd=str(Path.home()))
+            self.started = child = procs.spawn_detached([*beside_interpreter("self-learn-ui"), "serve"],
+                                                        env=env, cwd=str(Path.home()))
         except OSError as exc:
-            log(f"could not start the web UI server: {exc}")
+            log(f"could not start the web UI server: {exc.strerror or type(exc).__name__}")
             return False
+        log("started the web UI server")
+        write_server_record(record_path(self.token_path()), child.pid, procs.process_identity(child.pid),
+                            port, ledger_key())
         return True
 
     def _allowed_images(self) -> set[str]:
@@ -577,6 +890,42 @@ class WindowsOps(Ops):
             return False
 
 
+def restart_recorded_server(ops: WindowsOps | None = None) -> tuple[int, str]:
+    """Restart the web UI server an opener started when no UI task is
+    registered: under the startup mutex, end exactly the process the record
+    beside the token names (only while it is still that process, started for
+    this port and ledger), wait for its port to close, and start a new one
+    the way the opener does. A stale or mismatched record means the web UI
+    is not running: then a plain start, unless something else holds the
+    port. ``(status, detail)``: 0 done (the detail says when nothing was
+    running), 1 refused or failed, 124 started but not answering yet."""
+    ops = ops or WindowsOps()
+    try:
+        port = ops.port()
+    except ValueError as exc:
+        return 1, str(exc)
+    path = record_path(ops.token_path())
+    with ops.startup_lock(port) as held:
+        if not held:
+            return 124, "an opener is still starting the web UI; try again in a moment"
+        found = recorded_server(path, port, ledger_key())
+        note = ""
+        if found is not None:
+            pid, identity = found
+            if stop_identified(pid, identity) and not wait_port(ops, port, open_=False, secs=STOP_WAIT_SECS):
+                return 1, f"the web UI was ended but port {port} still answers"
+        elif ops.port_open(port):
+            return 1, (f"the web UI on port {port} was not started by self-learn-open "
+                       "and no UI task is registered, so it is not restarted")
+        else:
+            note = "the web UI was not running; it was started"
+        if not ops.start_detached(port):
+            return 1, "could not start the web UI server"
+        if not wait_port(ops, port, open_=True, secs=2 * READY_BUDGET_SECS):
+            return 124, "the web UI was started but does not answer yet"
+    return 0, note
+
+
 def print_paths() -> int:
     from self_learn.serve import cache_dir_readonly
 
@@ -588,10 +937,10 @@ def print_paths() -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else list(argv)
-    if os.name != "nt":
+    if os.name != "nt":  # first, before anything is read or imported
         log("this is the Windows opener; on Linux run self-learn-ui-open")
         return NOT_WINDOWS_EXIT
+    args = sys.argv[1:] if argv is None else list(argv)
     try:
         req = parse_args(args)
     except UsageError as exc:

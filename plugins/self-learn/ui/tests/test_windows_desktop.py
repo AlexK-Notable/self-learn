@@ -36,6 +36,8 @@ record their argv. No test makes a model call.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import http.server
 import json
 import os
@@ -293,6 +295,72 @@ def test_without_a_token_navigate_is_not_tried(tmp_path):
     assert "navigate" not in _verbs(ops) and ops.calls[-1] == ("launch", "http://127.0.0.1:7357/inbox")
 
 
+def test_navigate_204_without_a_window_opens_one(tmp_path):
+    """204 says some page took the navigation; when no UI window can be found
+    (a background tab, another browser), the URL opens as for a fresh window
+    so the person sees it. Break: return after a 204 whatever was found -> red."""
+    ops = _FakeOps(tmp_path, up=True, tokens=["t"], navigate=204, window=None)
+    assert open_windows.run(Request(page="/inbox"), ops) == 0
+    assert _verbs(ops)[-3:] == ["navigate", "find", "launch"]
+    assert ops.calls[-1] == ("launch", "http://127.0.0.1:7357/inbox?token=t")
+
+
+class _EnvPortOps(_FakeOps):
+    port = Ops.port  # the real port rule, reading SELF_LEARN_UI_PORT
+
+
+@pytest.mark.parametrize("value", ["0", "65536", "7357@evil.example", "evil.example:80", "abc", " 7357",
+                                   "7357 ", "٣٤", "-1", "+80", ""])
+def test_a_port_setting_that_is_not_a_port_is_refused_before_any_token_is_read(tmp_path, monkeypatch, value):
+    """``SELF_LEARN_UI_PORT`` must be ASCII digits from 1 to 65535 before a
+    token is read or a URL built (text in it could become the URL's host and
+    carry the token elsewhere). An empty value is the default, 7357. Positive
+    control: a real port opens with it. Break: use the raw setting -> red."""
+    monkeypatch.setenv(open_windows.PORT_ENV, value)
+    ops = _EnvPortOps(tmp_path, up=True, tokens=["t"])
+    rc = open_windows.run(Request(), ops)
+    if value == "":
+        assert ops.calls[-1] == ("launch", "http://127.0.0.1:7357/?token=t")
+        return
+    assert rc == open_windows.USAGE_EXIT
+    assert ops.calls == [], "nothing was read, asked or opened"
+    monkeypatch.setenv(open_windows.PORT_ENV, "8080")
+    ops = _EnvPortOps(tmp_path, up=True, tokens=["t"])
+    assert open_windows.run(Request(), ops) == 0
+    assert ops.calls[-1] == ("launch", "http://127.0.0.1:8080/?token=t")
+
+
+class _LockOps(_FakeOps):
+    def __init__(self, *a, held=True, **kw):
+        super().__init__(*a, **kw)
+        self.held = held
+
+    @contextlib.contextmanager
+    def startup_lock(self, port):
+        self.calls.append(("lock",))
+        try:
+            yield self.held
+        finally:
+            self.calls.append(("unlock",))
+
+
+def test_one_opener_decides_and_starts_at_a_time(tmp_path):
+    """The snapshot, the "is the server up" decision, the start and the
+    readiness wait all happen while the startup lock is held; the token used
+    is read after. An opener that could not get the lock in time starts
+    nothing and opens what answers. Break: decide without the lock -> red."""
+    ops = _LockOps(tmp_path, up=False, started=True, tokens=["old", "new"], ports=[True])
+    open_windows.run(Request(), ops)
+    verbs = _verbs(ops)
+    assert verbs[0] == "lock" and verbs.index("unlock") > verbs.index("ensure") > verbs.index("read")
+    assert verbs.index("unlock") > max(i for i, v in enumerate(verbs) if v == "connect")
+    assert ops.calls[-1] == ("launch", "http://127.0.0.1:7357/?token=new")
+    ops = _LockOps(tmp_path, held=False, up=False, started=True, tokens=["t"], ports=[True])
+    open_windows.run(Request(), ops)
+    assert "ensure" not in _verbs(ops), "an opener without the lock starts nothing"
+    assert ops.calls[-1] == ("launch", "http://127.0.0.1:7357/?token=t")
+
+
 class _NavigateServer:
     """A real loopback HTTP server answering ``/navigate`` with a set status."""
 
@@ -327,8 +395,8 @@ class _NavigateServer:
 def test_navigate_posts_what_the_middleware_requires_without_a_proxy(monkeypatch, status):
     """Against a real local server, with a proxy configured that does not
     exist: the request goes direct, with the cookie, ``HX-Request: true`` and
-    the page as form data, and the status comes back. Break: drop the empty
-    ``ProxyHandler`` -> the bogus proxy is used -> None -> red."""
+    the page as form data, and the status comes back. Break: send it through
+    ``urllib``'s default opener (which honours the proxy) -> None -> red."""
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     monkeypatch.delenv("NO_PROXY", raising=False)
@@ -345,6 +413,124 @@ def test_navigate_posts_what_the_middleware_requires_without_a_proxy(monkeypatch
 
 def test_navigate_to_a_closed_port_is_no_answer():
     assert Ops().navigate(str(_free_port()), "tok", "/inbox") is None
+
+
+class _RawServer:
+    """A loopback listener that answers each connection with *reply(request
+    bytes)* (sent in *chunks* with *gap* seconds between them) and records
+    what it received."""
+
+    def __init__(self, reply, gap: float = 0.0, chunk: int = 0):
+        self.seen: list[bytes] = []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.2)
+        self.port = str(self.sock.getsockname()[1])
+        self.reply, self.gap, self.chunk = reply, gap, chunk
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            with conn:
+                conn.settimeout(2)
+                data = b""
+                try:
+                    while b"\r\n\r\n" not in data:
+                        part = conn.recv(4096)
+                        if not part:
+                            break
+                        data += part
+                    head, _, body = data.partition(b"\r\n\r\n")
+                    want = re.search(rb"Content-Length: (\d+)", head)
+                    while want and len(body) < int(want.group(1)):
+                        body += conn.recv(4096)
+                    self.seen.append(head + b"\r\n\r\n" + body)
+                    answer = self.reply(data)
+                    step = self.chunk or len(answer) or 1
+                    for i in range(0, len(answer), step):
+                        if self.stop.is_set():
+                            break
+                        conn.sendall(answer[i:i + step])
+                        if self.gap:
+                            time.sleep(self.gap)
+                except OSError:
+                    pass
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(5)
+        self.sock.close()
+
+
+def test_navigate_never_follows_a_redirect(capsys):
+    """A listener on the UI port that answers 302 towards another listener:
+    the opener's one request is all that is sent; the second listener never
+    receives anything (so never the cookie); a 3xx is not a navigation.
+    Positive control: the second listener answers a request sent to it.
+    Break: navigate through ``urllib``'s default opener -> red."""
+    target = _RawServer(lambda req: b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+    for status in (301, 302, 303, 307, 308):
+        bouncer = _RawServer(lambda req, s=status: (
+            f"HTTP/1.1 {s} Moved\r\nLocation: http://127.0.0.1:{target.port}/navigate\r\n"
+            "Content-Length: 0\r\n\r\n").encode())
+        try:
+            got = Ops().navigate(bouncer.port, "tok", "/inbox")
+        finally:
+            bouncer.close()
+        assert got == status
+        assert len(bouncer.seen) == 1 and b"slu_token=tok" in bouncer.seen[0]
+        assert target.seen == [], f"{status}: the redirect was followed"
+    try:
+        assert Ops().navigate(target.port, "tok", "/inbox") == 204, "positive control"
+        assert len(target.seen) == 1
+    finally:
+        target.close()
+    assert "tok" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reply", [
+    lambda req: b"HTTP/1.1 2O4 " + req.split(b"\r\n\r\n")[0].replace(b"\r\n", b" ") + b"\r\n\r\n",
+    lambda req: b"SSH-2.0-OpenSSH_9.6 " + req[:200].replace(b"\r\n", b" ") + b"\r\n",
+    lambda req: b"HTTP/1.1 204" + b"x" * 5000,
+    lambda req: b"",
+], ids=["bad-status-echoing-the-cookie", "not-http", "no-line-end", "closed"])
+def test_navigate_a_malformed_answer_is_no_answer_and_nothing_of_it_is_shown(capsys, reply):
+    """A listener that sends no valid status line (here one echoing the
+    request, cookie included): no exception, no navigation, and nothing it
+    sent reaches the opener's output. Break: log an answer that does not
+    parse -> red."""
+    server = _RawServer(reply)
+    try:
+        assert Ops().navigate(server.port, "cookie-secret-value", "/inbox") is None
+    finally:
+        server.close()
+    err = capsys.readouterr().err
+    assert len(server.seen) == 1, "positive control: the request was made"
+    assert "cookie-secret-value" not in err and "OpenSSH" not in err
+
+
+def test_navigate_has_one_deadline_for_the_connect_and_the_answer():
+    """A listener that sends its answer one byte every 0.3 s never lets a
+    single read time out; the opener still gives up at its one 2 s deadline.
+    Break: a fresh 2 s timeout for each read -> the call runs on -> red."""
+    server = _RawServer(lambda req: b"HTTP/1.1 204 No Content\r\n" + b"X" * 600, gap=0.3, chunk=1)
+    result: list = []
+    started = time.monotonic()
+    worker = threading.Thread(target=lambda: result.append(Ops().navigate(server.port, "tok", "/inbox")),
+                              daemon=True)
+    worker.start()
+    worker.join(open_windows.NAVIGATE_TIMEOUT_SECS + 3)
+    took = time.monotonic() - started
+    server.close()
+    assert result == [None], f"no answer within the deadline (took {took:.1f} s)"
+    assert took < open_windows.NAVIGATE_TIMEOUT_SECS + 1.0
 
 
 def test_port_probe_is_bounded_and_true_only_for_a_listener():
@@ -406,30 +592,32 @@ class _ServerOps(open_windows.WindowsOps):
     def port_open(self, port):
         return self.open_port
 
-    def start_detached(self):
+    def start_detached(self, port="7357"):
         self.detached += 1
         return True
 
 
 @pytest.mark.parametrize(("state", "port", "want", "started_task", "detached"), [
-    ("running", False, (True, False), False, 0),
+    ("running", False, (False, True), False, 0),
     ("stopped", False, (False, True), True, 0),
     ("failed", False, (False, True), True, 0),
     ("missing", False, (False, True), False, 1),
-    ("unknown", False, (False, True), False, 1),
+    ("unknown", False, (False, False), False, 0),
     ("stopped", True, (True, False), False, 0),
 ])
 def test_server_start_goes_through_the_ui_task_when_one_is_registered(monkeypatch, state, port, want,
                                                                        started_task, detached):
-    """A port that answers, or a running UI task, is a server that is up. A
-    stopped or failed UI task is started through the supervisor facade; with
-    no task (or an unreadable state) the server is started detached. Break:
-    never use the task -> red."""
+    """A port that answers is a server that is up. A running (or queued) UI
+    task that does not answer yet is waited for. A stopped or failed UI task
+    is started through the supervisor facade; with no task the server is
+    started detached; a task whose state cannot be read starts nothing.
+    Breaks: never use the task -> red; a running task counts as up -> red;
+    an unreadable state starts a server -> red."""
     from self_learn.primitives import _supervisor_tasks
 
     calls: list = []
     monkeypatch.setattr(_supervisor_tasks, "ui_name", lambda home: "\\self-learn\\ui-0123456789abcdef")
-    monkeypatch.setattr(open_windows, "ensure_hidden_console", lambda: False)
+    monkeypatch.setattr(open_windows, "ensure_hidden_console", lambda: open_windows.HiddenConsole("already"))
     monkeypatch.setattr(supervisor, "status", lambda name, *, timeout: (
         calls.append(("status", name, timeout)), supervisor.ServiceStatus(state, state, None))[1])
     monkeypatch.setattr(supervisor, "start", lambda name, *, timeout: calls.append(("start", name, timeout)))
@@ -445,7 +633,7 @@ def test_a_refused_task_start_skips_the_wait(monkeypatch):
     from self_learn.primitives import _supervisor_tasks
 
     monkeypatch.setattr(_supervisor_tasks, "ui_name", lambda home: "\\self-learn\\ui-x")
-    monkeypatch.setattr(open_windows, "ensure_hidden_console", lambda: False)
+    monkeypatch.setattr(open_windows, "ensure_hidden_console", lambda: open_windows.HiddenConsole("already"))
     monkeypatch.setattr(supervisor, "status", lambda name, *, timeout: supervisor.ServiceStatus("failed", "Ready", 70))
 
     def refuse(name, *, timeout):
@@ -461,9 +649,13 @@ def test_detached_start_runs_serve_with_the_units_idle_window_and_no_token(monke
     value unless the environment names one. The browser alone gets the
     tokened URL. Break: drop the idle variable -> red."""
     from self_learn.primitives import procs
+    from self_learn.primitives._detached import DetachedChild
 
     spawned: list = []
-    monkeypatch.setattr(procs, "spawn_detached", lambda argv, **kw: spawned.append((list(argv), kw)) or object())
+    monkeypatch.setattr(procs, "spawn_detached",
+                        lambda argv, **kw: spawned.append((list(argv), kw)) or DetachedChild(pid=4242))
+    monkeypatch.setattr(procs, "process_identity", lambda pid: procs.ProcessIdentity("C:/x/self-learn-ui.exe", 7))
+    monkeypatch.setattr(open_windows.WindowsOps, "token_path", lambda self: tmp_path / "rt" / "ui-token")
     monkeypatch.delenv(open_windows.IDLE_ENV, raising=False)
     assert open_windows.WindowsOps().start_detached()
     argv, kw = spawned[-1]
@@ -522,6 +714,10 @@ _FAKE_CLI = textwrap.dedent('''\
         with open(os.environ["FAKE_RECEIPT"], "rb") as fh:
             sys.stdout.buffer.write(fh.read())
         sys.exit(int(os.environ.get("FAKE_RESTART_RC", "0")))
+    if args[:2] == ["attention", "seen"]:
+        if os.environ.get("FAKE_SEEN_RC"):
+            sys.stderr.write("self-learn attention seen: the ledger is locked\\n")
+        sys.exit(int(os.environ.get("FAKE_SEEN_RC", "0")))
     sys.exit(0)
 ''')
 
@@ -623,7 +819,7 @@ class TrayEnv:
         }.items():
             monkeypatch.setenv(key, value)
         for key in ("FAKE_SLEEP", "FAKE_RC", "FAKE_KILL", "FAKE_RECEIPT", "FAKE_RESTART_SLEEP",
-                    "FAKE_RESTART_RC", "FAKE_LAUNCH_SLEEP", "FAKE_CONSOLE_LOG"):
+                    "FAKE_RESTART_RC", "FAKE_LAUNCH_SLEEP", "FAKE_CONSOLE_LOG", "FAKE_SEEN_RC"):
             monkeypatch.delenv(key, raising=False)
         self.write(_attention("idle", "self-learn: nothing needs you", [], self.cache))
 
@@ -635,7 +831,7 @@ class TrayEnv:
         with self.mp.context() as m:
             for key, value in extra.items():
                 m.setenv(key, value)
-            rc = tray_windows.main(["--pure", step, *args])
+            rc = tray_windows.pure_main(["--pure", step, *args])
         out = self.capsys.readouterr().out
         assert rc == 0, out
         return json.loads(out)
@@ -783,12 +979,15 @@ def test_tray_6_watches_the_ledger_and_the_cache_dir_named_by_the_json(tray, mon
     assert tray.pure("poll")["home"] == str(tray.tmp / "home" / ".self-learn")
 
 
-def test_tray_6b_a_change_in_each_watched_folder_polls_once_after_the_quiet_window(tray, monkeypatch):
+def test_tray_6b_a_change_in_each_watched_folder_schedules_one_poll_a_debounce_later(tray, monkeypatch):
     """The live half of Linux tests 4 and 6, with the folder listing in place
     of inotify: a new or grown file in each watched folder schedules one
-    poll; a change inside a subfolder does not; a change during a poll or
-    within the quiet second after it does not. Break: list recursively, or
-    drop the quiet rule -> red."""
+    poll, :data:`DEBOUNCE_SECS` later (the delay asked of the loop is
+    checked; the loop's own timing is ``test_loop_runs_…``); a change inside
+    a subfolder does not; a change during a poll or within the quiet second
+    after it does not. The poll itself is replaced here (the CLI poll is
+    test 1 and 2). Breaks: list recursively, drop the quiet rule, or change
+    the delay -> red."""
     for d in ("overseer", "attention", "cases"):
         (tray.home / d).mkdir(parents=True, exist_ok=True)
     (tray.cache / "attention").mkdir(parents=True)
@@ -798,7 +997,8 @@ def test_tray_6b_a_change_in_each_watched_folder_polls_once_after_the_quiet_wind
     t.rewatch()
     polls: list = []
     monkeypatch.setattr(t, "poll", lambda done=None: polls.append(1))
-    monkeypatch.setattr(loop, "call_later", lambda secs, fn, *a: fn(*a) or ["timer"])
+    delays: list = []
+    monkeypatch.setattr(loop, "call_later", lambda secs, fn, *a: delays.append(secs) or fn(*a) or ["timer"])
 
     def touch(path: Path, text="x"):
         with path.open("a", encoding="utf-8") as fh:
@@ -835,6 +1035,7 @@ def test_tray_6b_a_change_in_each_watched_folder_polls_once_after_the_quiet_wind
     t.quiet_until = 0
     t.scan()
     assert len(polls) == 5, "and they are not remembered for later either"
+    assert delays == [tray_windows.DEBOUNCE_SECS] * 5 and tray_windows.DEBOUNCE_SECS == 1.0
 
 
 def test_tray_7_menu_lists_the_state_then_the_controls(tray):
@@ -860,13 +1061,14 @@ def test_tray_7_menu_lists_the_state_then_the_controls(tray):
 @pytest.mark.parametrize(("item", "opener", "manager"), [
     ("open-inbox", ["--page", "/inbox"], []),
     ("open", [], []),
-    ("restart-ui", None, ["restart UI"]),
+    ("restart-ui", None, ["status UI", "restart UI"]),
     ("quit", None, []),
 ])
 def test_tray_7b_each_menu_item_runs_exactly_its_command(tray, item, opener, manager):
     """Linux test 7b, with the service manager in place of ``systemctl``:
-    the opener's exact arguments, the UI task's restart, and quit, which ends
-    the tray itself. Break: any other argv or call -> red."""
+    the opener's exact arguments, the UI task's restart (its state asked
+    first: a registered task is restarted), and quit, which ends the tray
+    itself. Break: any other argv or call -> red."""
     out = tray.pure("click", "--item", item)
     assert out["rc"] == 0
     if opener is not None:
@@ -1134,6 +1336,316 @@ def test_loop_runs_callbacks_timers_and_background_results_in_order():
     assert seen.count("tick") == 2
 
 
+def _opener_runs(tray) -> int:
+    return tray.side("opener").count("<argv>")
+
+
+@pytest.mark.parametrize("sleep", ["6", None], ids=["still-running", "ended"])
+def test_tray_starts_no_second_opener_while_the_one_it_started_runs(tray, sleep):
+    """Two clicks during a cold start: while the opener the first click
+    started still runs (its identity checked, never a time limit), the second
+    starts none, so one opener decides and one server starts. Positive
+    control: once that opener has ended, a click starts a new one. Break:
+    start an opener for every click -> red."""
+    extra = {"FAKE_LAUNCH_SLEEP": sleep} if sleep else {}
+    out = tray.pure("click", "--item", "open-inbox", "--then", "open-inbox", "--then-after", "2.5",
+                    "--linger", "3.5", **extra)
+    assert out["rc"] == 0 and out["then_rc"] == 0
+    assert _wait(lambda: _opener_runs(tray) >= 1, 15)
+    time.sleep(0.5)
+    assert _opener_runs(tray) == (1 if sleep else 2)
+
+
+def test_tray_grants_the_foreground_only_to_the_opener_it_just_started(monkeypatch, tmp_path):
+    """The grant names the opener's own process, after the start succeeded;
+    a start that fails grants nothing. Break: grant before the start, or to
+    every process -> red."""
+    from self_learn.primitives import procs
+    from self_learn.primitives._detached import DetachedChild
+
+    events: list = []
+    monkeypatch.setenv(tray_windows.OPEN_BIN_ENV, json.dumps([sys.executable, "opener.py"]))
+    monkeypatch.setattr(open_windows, "allow_foreground", lambda pid: events.append(("allow", pid)))
+    monkeypatch.setattr(procs, "process_identity", lambda pid: procs.ProcessIdentity("opener", 5))
+    monkeypatch.setattr(procs, "spawn_detached",
+                        lambda argv, **kw: events.append(("spawn", list(argv)[-2:])) or DetachedChild(pid=4242))
+    rc, _detail, child = tray_windows.start_opener(("--page", "/inbox"))
+    assert rc == 0 and child == (4242, procs.ProcessIdentity("opener", 5))
+    assert events == [("spawn", ["--page", "/inbox"]), ("allow", 4242)]
+    events.clear()
+
+    def refuse(argv, **kw):
+        events.append(("spawn", None))
+        raise FileNotFoundError(2, "no such program")
+
+    monkeypatch.setattr(procs, "spawn_detached", refuse)
+    assert tray_windows.start_opener(("--page", "/inbox"))[0] == 127
+    assert events == [("spawn", None)], "a failed start grants nothing"
+
+
+def test_children_get_every_path_absolute_before_their_folder_changes(monkeypatch, tmp_path):
+    """The server and the opener run in the profile folder; every ledger,
+    cache, runtime and program path they read is made absolute against the
+    folder the starter runs in (``~`` only where their reader expands it),
+    so both sides mean the same ledger and token. Break: pass the
+    environment unchanged -> red."""
+    from self_learn.primitives import procs
+    from self_learn.primitives._detached import DetachedChild
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", os.path.join("rel", "ledger"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "~rt")
+    monkeypatch.setenv("XDG_CACHE_HOME", os.path.join("~", "cache-x"))
+    monkeypatch.setenv("SELF_LEARN_UI_CLI_BIN", json.dumps([os.path.join("tools", "py.exe"), "cli.py"]))
+    monkeypatch.setenv("SELF_LEARN_UI_BROWSER", os.path.join("bin", "browser.exe"))
+    monkeypatch.setenv(tray_windows.OPEN_BIN_ENV, "self-learn-open")  # a bare name: PATH, unchanged
+    spawned: list = []
+    monkeypatch.setattr(procs, "spawn_detached",
+                        lambda argv, **kw: spawned.append(kw) or DetachedChild(pid=4242))
+    monkeypatch.setattr(procs, "process_identity", lambda pid: procs.ProcessIdentity("x", 1))
+    monkeypatch.setattr(open_windows, "allow_foreground", lambda pid: None)
+    monkeypatch.setattr(open_windows.WindowsOps, "token_path", lambda self: tmp_path / "rt-token" / "ui-token")
+    assert open_windows.WindowsOps().start_detached()
+    assert tray_windows.start_opener(("--page", "/inbox"))[0] == 0
+    for kw in spawned:
+        env = kw["env"]
+        assert kw["cwd"] == str(Path.home())
+        assert env["SELF_LEARN_HOME"] == str(tmp_path / "rel" / "ledger")
+        assert env["XDG_RUNTIME_DIR"] == str(tmp_path / "~rt"), "its reader does not expand ~"
+        assert env["XDG_CACHE_HOME"] == os.path.expanduser(os.path.join("~", "cache-x"))
+        assert json.loads(env["SELF_LEARN_UI_CLI_BIN"]) == [str(tmp_path / "tools" / "py.exe"), "cli.py"]
+        assert env["SELF_LEARN_UI_BROWSER"] == str(tmp_path / "bin" / "browser.exe")
+        assert env[tray_windows.OPEN_BIN_ENV] == "self-learn-open"
+    assert len(spawned) == 2
+
+
+def test_restart_the_web_ui_without_a_task_restarts_the_recorded_server(monkeypatch):
+    """No UI task registered: "Restart the web UI" restarts the server the
+    opener started (the record beside the token), never a task that does
+    not exist; an unreadable task state is the timeout; a registered task is
+    restarted through the facade as before. Break: always restart the task
+    -> red."""
+    calls: list = []
+    state = {"ui": "missing"}
+    monkeypatch.setattr(tray_windows, "task_names", lambda home: ("HOST", "UI"))
+    monkeypatch.setattr(supervisor, "status", lambda name, *, timeout: supervisor.ServiceStatus(state["ui"], "s", None))
+    monkeypatch.setattr(supervisor, "restart", lambda name, *, timeout: calls.append(("restart", name)))
+    monkeypatch.setattr(open_windows, "restart_recorded_server",
+                        lambda ops=None: calls.append(("recorded",)) or (0, ""))
+    assert tray_windows.supervisor_op("restart-ui", "h", 120) == (0, "")
+    assert calls == [("recorded",)]
+    calls.clear()
+    state["ui"] = "unknown"
+    assert tray_windows.supervisor_op("restart-ui", "h", 120)[0] == tray_windows.TIMED_OUT and calls == []
+    state["ui"] = "running"
+    assert tray_windows.supervisor_op("restart-ui", "h", 120) == (0, "") and calls == [("restart", "UI")]
+
+
+def test_without_a_console_without_a_window_the_tray_runs_no_console_program(tray, monkeypatch):
+    """When the tray could not get a console without a window, a console
+    child would open a window: so it runs none (no CLI, no ``schtasks``) and
+    the icon says why. The opener does not start a UI task then either.
+    Break: run the CLI anyway -> red."""
+    monkeypatch.setattr(tray_windows, "CONSOLE_REFUSAL", tray_windows.CONSOLE_REFUSAL_TEXT)
+    out = tray.pure("poll")
+    assert out["view"]["state"] == "broken" and "no console without a window" in out["view"]["tooltip_description"]
+    assert tray.calls() == [], "no CLI was run"
+    assert tray_windows.supervisor_op("start-host", str(tray.home), 120)[0] == tray_windows.NO_CONSOLE_EXIT
+    assert tray.sup.calls == []
+    from self_learn.primitives import _supervisor_tasks
+
+    monkeypatch.setattr(_supervisor_tasks, "ui_name", lambda home: "\\self-learn\\ui-x")
+    monkeypatch.setattr(open_windows, "ensure_hidden_console", lambda: open_windows.HiddenConsole("failed"))
+    monkeypatch.setattr(supervisor, "status", lambda name, *, timeout: supervisor.ServiceStatus("stopped", "Ready", 0))
+    monkeypatch.setattr(supervisor, "start", lambda name, *, timeout: pytest.fail("a task was started"))
+    assert _ServerOps(False).ensure_server("7357") == (False, False)
+
+
+def test_the_icon_thread_reads_only_what_the_loop_last_published(tray):
+    """The menu and the face come from one snapshot the loop thread
+    publishes behind a lock at each change; after Quit nothing more is
+    published or announced. Breaks: read the live state -> red; keep
+    publishing after close -> red."""
+    loop = tray_windows.Loop()
+    changes: list = []
+    t = tray_windows.Tray(loop, on_change=lambda: changes.append(1))
+    view, menu = t.published()
+    assert menu[8]["label"] == "Restart the web UI" and menu[8]["enabled"]
+    t.restarting.add("restart-ui")
+    assert t.published()[1][8]["enabled"], "unpublished state is not read"
+    t.changed()
+    assert t.published()[1][8] == {**menu[8], "label": "Restarting the web UI…", "enabled": False}
+    assert changes == [1]
+    t.close()
+    t.finish({"state": "needs-you", "tooltip": "self-learn: 1 needs you", "error": None, "cache_dir": None}, None)
+    t.changed()
+    assert changes == [1], "nothing is announced after Quit"
+    assert t.published()[0]["state"] == view["state"], "nothing is published after Quit"
+
+
+def test_tray_a_cache_folder_it_cannot_list_still_shows_broken(tray):
+    """A failing CLI whose JSON names a cache folder with a NUL in it: the
+    icon still turns broken with the reason (watching is optional). Break:
+    set up the watch before publishing, without containing its failure -> red."""
+    data = _attention("idle", "self-learn: nothing needs you", [], tray.cache)
+    data["cache_dir"] = str(tray.tmp / "bad\u0000folder")
+    tray.write(data)
+    out = tray.pure("poll", FAKE_RC="1")
+    assert out["view"]["state"] == "broken" and "(exit 1)" in out["view"]["tooltip_description"]
+
+
+def test_tray_json_nested_too_deep_to_read_is_unreadable():
+    """The JSON reader gives up on very deep nesting with RecursionError,
+    which is unreadable output like any other. Break: catch ValueError only -> red."""
+    result = tray_windows.interpret(0, "[" * 200_000, "")
+    assert result["state"] == "broken" and "not JSON" in result["error"]
+
+
+def test_tray_open_and_mark_seen_failures_are_shown(tray, monkeypatch, tmp_path):
+    """A GUI program has no console to log to: an opener that cannot start,
+    and a mark-seen that fails, are shown as notifications. Breaks: only log
+    them -> red."""
+    monkeypatch.setenv(tray_windows.OPEN_BIN_ENV, str(tmp_path / "no-such-opener.exe"))
+    out = tray.pure("click", "--item", "open-inbox")
+    assert out["rc"] == 127
+    assert out["notices"] and out["notices"][0][0] == "self-learn: could not open the web UI"
+    out = tray.pure("click", "--item", "seen", FAKE_SEEN_RC="3")
+    assert out["notices"][0] == ["self-learn: could not mark the decided items as seen",
+                                 "self-learn attention seen: the ledger is locked"]
+
+
+def test_a_browser_path_from_the_registry_must_be_fully_qualified():
+    """``\\\\x.exe`` (the current drive) and ``C:x.exe`` (that drive's current
+    folder) can name a different file from another folder: refused. Break:
+    take any path Windows calls absolute -> red."""
+    assert open_windows.fully_qualified(r"C:\Program Files\Edge\msedge.exe")
+    assert open_windows.fully_qualified(r"\\server\share\msedge.exe")
+    assert open_windows.fully_qualified("C:/Program Files/Edge/msedge.exe")
+    for path in (r"\Program Files\Edge\msedge.exe", r"C:msedge.exe", "msedge.exe", r"Edge\msedge.exe", ""):
+        assert not open_windows.fully_qualified(path), path
+
+
+# ----------------------------------------------- the record beside the token
+
+
+def _identity(image="C:/v/Scripts/self-learn-ui.exe", created=1234):
+    from self_learn.primitives import procs
+
+    return procs.ProcessIdentity(image, created)
+
+
+def test_the_record_names_only_the_very_server_started_for_this_port_and_ledger(monkeypatch, tmp_path):
+    """The record beside the token is trusted only while the process number
+    still names the same process (same image, same creation time, from this
+    boot) and the record was made for this port and ledger. Break: compare
+    the image but not the creation time -> red."""
+    from self_learn.primitives import procs
+
+    path = tmp_path / "rt" / open_windows.RECORD_NAME
+    live = {"identity": _identity(), "old": False}
+    monkeypatch.setattr(procs, "process_identity", lambda pid: live["identity"] if pid == 4242 else None)
+    monkeypatch.setattr(procs, "identity_predates_boot", lambda identity: live["old"])
+    assert open_windows.write_server_record(path, 4242, _identity(), "7357", "ledger-a")
+    assert open_windows.recorded_server(path, "7357", "ledger-a") == (4242, _identity())
+    assert open_windows.recorded_server(path, "7358", "ledger-a") is None, "another port"
+    assert open_windows.recorded_server(path, "7357", "ledger-b") is None, "another ledger"
+    for changed in (_identity(created=1235), _identity(image="C:/other/self-learn-ui.exe"), None):
+        live["identity"] = changed
+        assert open_windows.recorded_server(path, "7357", "ledger-a") is None, changed
+    live["identity"], live["old"] = _identity(), True
+    assert open_windows.recorded_server(path, "7357", "ledger-a") is None, "an identity from before this boot"
+    live["old"] = False
+    path.write_text("{not json", encoding="utf-8")
+    assert open_windows.recorded_server(path, "7357", "ledger-a") is None
+    assert not open_windows.write_server_record(path, 4242, _identity(created=None), "7357", "ledger-a"), \
+        "an identity without a creation time cannot be recorded"
+
+
+def test_stop_identified_ends_only_a_process_checked_against_its_identity(monkeypatch):
+    """The hard stop goes through the process interface with the identity to
+    check on the opened process, and acts on the job it returns; nothing is
+    ended for no identity, an old one, or a process that is not that one.
+    Break: open the process without the identity -> red."""
+    from self_learn.primitives import procs
+
+    events: list = []
+    monkeypatch.setattr(procs, "identity_predates_boot", lambda identity: identity.created == 1)
+    monkeypatch.setattr(procs, "contain_child", lambda pid, *, expect=None: (
+        events.append(("contain", pid, expect)), "job" if expect == _identity() else None)[1])
+    monkeypatch.setattr(procs, "terminate_contained", lambda handle: events.append(("terminate", handle)))
+    assert open_windows.stop_identified(4242, _identity())
+    assert events == [("contain", 4242, _identity()), ("terminate", "job")]
+    events.clear()
+    assert not open_windows.stop_identified(4242, None)
+    assert not open_windows.stop_identified(4242, _identity(created=1))
+    assert events == []
+    assert not open_windows.stop_identified(4242, _identity(created=99))
+    assert events == [("contain", 4242, _identity(created=99))], "another process: nothing terminated"
+
+
+class _RestartOps(open_windows.WindowsOps):
+    def __init__(self, tmp: Path, ports: list[bool], held: bool = True):
+        super().__init__()
+        self.tmp, self.ports, self.held = tmp, list(ports), held
+        self.events: list = []
+        self.now = 0.0
+
+    def clock(self):  # type: ignore[override]
+        return self.now
+
+    def sleep(self, secs):  # type: ignore[override]
+        self.now += secs
+
+    def port(self):
+        return "7357"
+
+    def token_path(self):
+        return self.tmp / "rt" / "ui-token"
+
+    @contextlib.contextmanager
+    def startup_lock(self, port):
+        self.events.append("lock")
+        yield self.held
+
+    def port_open(self, port):
+        value = self.ports.pop(0) if len(self.ports) > 1 else self.ports[0]
+        self.events.append(("port", value))
+        return value
+
+    def start_detached(self, port="7357"):
+        self.events.append("start")
+        return True
+
+
+@pytest.mark.parametrize(("record", "ports", "want", "stopped", "started"), [
+    (True, [False, True], (0, ""), True, True),
+    (False, [False, True], (0, "the web UI was not running; it was started"), False, True),
+    (False, [True], (1, None), False, False),
+    (True, [True], (1, None), True, False),
+], ids=["recorded", "stale-and-free", "stale-and-taken", "does-not-stop"])
+def test_restart_of_the_recorded_server_ends_exactly_it_then_starts_one(monkeypatch, tmp_path, record, ports,
+                                                                         want, stopped, started):
+    """Under the startup lock: the recorded server is ended (only it), its
+    port seen closed, then a new one started and seen answering. A stale or
+    mismatched record means the web UI is not running: a plain start, unless
+    something else holds the port (then nothing is done). Break: start
+    without ending the recorded one -> red."""
+    stops: list = []
+    monkeypatch.setattr(open_windows, "ledger_key", lambda: "ledger-a")
+    monkeypatch.setattr(open_windows, "recorded_server",
+                        lambda path, port, key: (4242, _identity()) if record else None)
+    monkeypatch.setattr(open_windows, "stop_identified", lambda pid, identity: stops.append((pid, identity)) or True)
+    ops = _RestartOps(tmp_path, ports)
+    rc, detail = open_windows.restart_recorded_server(ops)
+    assert rc == want[0] and (want[1] is None or detail == want[1]), detail
+    assert stops == ([(4242, _identity())] if stopped else [])
+    assert ("start" in ops.events) is started
+    if stopped and started:
+        assert ops.events.index(("port", False)) < ops.events.index("start"), "the old port closed first"
+    held = _RestartOps(tmp_path, [False], held=False)
+    assert open_windows.restart_recorded_server(held)[0] == 124 and "start" not in held.events
+
+
 def test_entry_point_names_never_shadow_a_linux_helper():
     """A console or GUI script named like a helper in ``scripts/`` is
     installed on Linux too and would shadow it. Break: name the tray
@@ -1158,20 +1670,22 @@ def test_entry_point_names_never_shadow_a_linux_helper():
 
 @linux
 def test_linux_ui_package_and_cli_never_load_the_windows_desktop_modules(tmp_path):
-    """A fresh interpreter imports the UI package, builds its app and runs its
-    CLI's ``paths`` verb: neither new module, pystray nor Pillow is loaded.
-    Positive control: the middleware ran and printed the token path. Break:
-    import ``tray_windows`` from ``self_learn_ui/__init__.py`` -> red."""
+    """A fresh interpreter imports the UI package, builds its app with
+    ``create_app`` and runs its CLI's ``paths`` verb: neither new module,
+    pystray nor Pillow is loaded. Positive controls: the app object was
+    built and the middleware printed the token path. Break: import
+    ``tray_windows`` from ``self_learn_ui/__init__.py`` -> red."""
     code = textwrap.dedent('''\
         import io, json, sys, contextlib
         import self_learn_ui
-        from self_learn_ui import app, cli
+        from self_learn_ui import app, cli, env as ui_env
+        built = app.create_app(env=ui_env.load_env({}), token="t" * 32, start_watcher=False)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = cli.main(["paths", "--json"])
         print(json.dumps({"rc": rc, "paths": json.loads(buf.getvalue()),
+                          "built": type(built).__name__,
                           "middleware": "self_learn_ui.middleware" in sys.modules,
-                          "app": "self_learn_ui.app" in sys.modules,
                           "loaded": sorted(m for m in sys.modules if m in (
                               "self_learn_ui.open_windows", "self_learn_ui.tray_windows")
                               or m.split(".")[0] in ("pystray", "PIL"))}))
@@ -1180,17 +1694,61 @@ def test_linux_ui_package_and_cli_never_load_the_windows_desktop_modules(tmp_pat
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
     assert res.returncode == 0, res.stderr[-2000:]
     out = json.loads(res.stdout.strip().splitlines()[-1])
-    assert out["rc"] == 0 and out["middleware"] and out["app"] and out["paths"]["token_path"].endswith("ui-token")
+    assert out["rc"] == 0 and out["middleware"] and out["paths"]["token_path"].endswith("ui-token")
+    assert out["built"] == "FastAPI", "positive control: the app was built"
     assert out["loaded"] == []
 
 
 @linux
-@pytest.mark.parametrize("module", ["open_windows", "tray_windows"])
-def test_linux_both_programs_refuse_to_run(module):
-    res = subprocess.run([sys.executable, "-m", f"self_learn_ui.{module}"], capture_output=True, text=True,
-                         timeout=60)
-    assert res.returncode == 64
-    assert "Linux" in res.stderr
+@pytest.mark.parametrize(("program", "args", "helper"), [
+    ("self-learn-open", ["--page", "/inbox"], "self-learn-ui-open"),
+    ("self-learn-trayicon", ["--pure", "click", "--item", "restart-ui"], "self-learn-tray"),
+    ("self-learn-trayicon", ["--pure", "click", "--item", "seen"], "self-learn-tray"),
+], ids=["opener", "tray-pure-restart", "tray-pure-seen"])
+def test_linux_both_programs_refuse_to_run(tmp_path, program, args, helper):
+    """The installed programs, run as a person would run them, refuse at
+    once on Linux, even in ``--pure`` mode: exit 64, one line naming the
+    Linux helper, nothing on standard output. Break: dispatch ``--pure``
+    before the platform check -> red."""
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "c"), "SELF_LEARN_HOME": str(tmp_path / "h"),
+           "SELF_LEARN_UI_CLI_BIN": json.dumps([sys.executable, "-c", "raise SystemExit(9)"])}
+    res = subprocess.run([str(_SCRIPTS / program), *args], capture_output=True, text=True, timeout=60, env=env)
+    assert res.returncode == 64 and res.stdout == ""
+    lines = res.stderr.splitlines()
+    assert len(lines) == 1 and helper in lines[0], lines
+
+
+@linux
+def test_linux_entry_points_refuse_before_touching_anything(monkeypatch, tray, capsys):
+    """Through the real entry functions, with the service manager, the
+    process interface and the CLI wired to record any touch: both programs
+    (the tray in ``--pure click`` mode with the restart item) refuse with
+    exit 64, import nothing and touch nothing. Positive control: the tests'
+    own harness (``pure_main``) with the same wiring does reach the service
+    manager. Break: let ``--pure`` run before the platform check -> red."""
+    from self_learn.primitives import procs
+
+    touched: list = []
+
+    def wire(module, name):
+        monkeypatch.setattr(module, name, lambda *a, **kw: touched.append(name) or (_ for _ in ()).throw(
+            RuntimeError(f"{name} touched")))
+
+    for name in ("status", "start", "restart"):
+        wire(supervisor, name)
+    for name in ("run_bounded", "spawn_detached", "process_identity", "contain_child"):
+        wire(procs, name)
+    monkeypatch.setattr(tray_windows, "run_cli", lambda *a, **kw: touched.append("run_cli") or (1, "", "wired"))
+    before = set(sys.modules)
+    capsys.readouterr()
+    assert tray_windows.main(["--pure", "click", "--item", "restart-ui"]) == 64
+    assert open_windows.main(["--page", "/inbox"]) == 64
+    assert tray_windows.main(["--pure", "click", "--item", "seen"]) == 64
+    err = capsys.readouterr().err.splitlines()
+    assert touched == [] and set(sys.modules) == before
+    assert len(err) == 3 and "self-learn-tray" in err[0] and "self-learn-ui-open" in err[1]
+    tray_windows.pure_main(["--pure", "click", "--item", "restart-ui"])
+    assert "run_cli" in touched and "status" in touched, "positive control: the harness reaches them"
 
 
 # ========================================================== Windows only
@@ -1247,10 +1805,20 @@ def test_windows_registry_lookup_reads_app_paths(tmp_path):
 
 
 _FAKE_BROWSER = textwrap.dedent('''\
-    import json, os, sys
+    import hashlib, json, os, re, sys
+
+    def redact(arg):
+        # The real token never reaches the log: only its digest.
+        return re.sub(r"token=([A-Za-z0-9_-]+)",
+                      lambda m: "token=sha256:" + hashlib.sha256(m.group(1).encode()).hexdigest(), arg)
+
     with open(os.environ["FAKE_BROWSER_LOG"], "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(sys.argv[1:]) + "\\n")
+        fh.write(json.dumps([redact(a) for a in sys.argv[1:]]) + "\\n")
 ''')
+
+
+def _digest(token: str) -> str:
+    return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
 def _init_ledger(home: Path, env: dict) -> None:
@@ -1261,74 +1829,181 @@ def _init_ledger(home: Path, env: dict) -> None:
     assert done.returncode == 0, "init_home failed; output in init.out"
 
 
-def _listener_pid(port: int) -> int | None:
-    out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=60).stdout
-    for fields in (line.split() for line in out.splitlines()):
-        if len(fields) >= 5 and fields[0] == "TCP" and fields[3] == "LISTENING" and fields[1].endswith(f":{port}"):
-            return int(fields[4])
-    return None
+class _UiSetup:
+    """A scratch ledger, cache, port and stand-in browser for the opener end
+    to end, and the token path the server will use."""
+
+    def __init__(self, tmp_path: Path):
+        self.tmp = tmp_path
+        self.home = tmp_path / "ledger"
+        self.port = _free_port()
+        browser = tmp_path / "browser.py"
+        browser.write_text(_FAKE_BROWSER, encoding="utf-8")
+        self.browser_log = tmp_path / "browser.log"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("XDG_RUNTIME_DIR", "SELF_LEARN_UI_IDLE_EXIT_SECONDS", "INVOCATION_ID")}
+        env.update(SELF_LEARN_HOME=str(self.home), XDG_CACHE_HOME=str(tmp_path / "cache"),
+                   SELF_LEARN_UI_PORT=str(self.port), SELF_LEARN_UI_BROWSER=json.dumps([sys.executable, str(browser)]),
+                   FAKE_BROWSER_LOG=str(self.browser_log), SELF_LEARN_WORKER_AUTOKICK="0",
+                   SELF_LEARN_MINER_AUTOKICK="0", SELF_LEARN_NO_NOTIFY="1",
+                   SELF_LEARN_SDK_CLI_PATH=str(tmp_path / "no-claude-here"),
+                   GIT_AUTHOR_NAME="UI Test", GIT_COMMITTER_NAME="UI Test",
+                   GIT_AUTHOR_EMAIL="ui-test@example.invalid", GIT_COMMITTER_EMAIL="ui-test@example.invalid")
+        self.env = env
+        _init_ledger(self.home, env)
+        # Warm the bytecode so the server's first start fits the Linux 5 s budget.
+        subprocess.run([sys.executable, "-c", "import self_learn_ui.app, self_learn_ui.cli"], env=env,
+                       capture_output=True, timeout=180)
+        paths = json.loads(subprocess.run([str(_SCRIPTS / "self-learn-ui.exe"), "paths", "--json"], env=env,
+                                          capture_output=True, text=True, timeout=60, check=True).stdout)
+        self.token_path = Path(paths["token_path"])
+        self.record = self.token_path.with_name(open_windows.RECORD_NAME)
+        assert str(self.token_path).startswith(str(tmp_path)), "the token path is the test's own"
+        assert not self.token_path.exists() and not _port_open(self.port)
+
+    def opener(self, *args: str, name: str = "opener") -> subprocess.CompletedProcess:
+        done = subprocess.run([sys.executable, "-m", "self_learn_ui.open_windows", *args], env=self.env,
+                              capture_output=True, text=True, timeout=90)
+        _keep(self.tmp, f"{name}.out", done.stdout, done.stderr)
+        return done
+
+    def recorded(self) -> tuple[int, object] | None:
+        """The server the record names, while it is still that process (its
+        identity, not only its number, as the opener recorded it)."""
+        from self_learn.primitives import procs
+
+        try:
+            data = json.loads(self.record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        live = procs.process_identity(data["pid"])
+        if live is None or (live.image, live.created) != (data["image"], data["created"]):
+            return None
+        return data["pid"], live
+
+    def end_recorded(self) -> None:
+        """End the server the record names, and only if it is still that
+        process; then its port must close."""
+        found = self.recorded()
+        if found is not None:
+            open_windows.stop_identified(*found)
+            assert _wait(lambda: not _port_open(self.port), 15), "the test server did not end"
 
 
 @windows
 def test_windows_opener_starts_a_detached_server_that_outlives_it(tmp_path):
     """End to end on the runner: no server and no UI task, so the opener
-    starts the installed ``self-learn-ui.exe serve`` detached, waits for its
-    fresh token and port, asks ``/navigate`` (409: no page is connected) and
-    starts the stand-in browser with the tokened ``--app`` URL. The opener
-    exits; the server still listens. The token is in the browser's argv
-    only: not in the opener's output. Breaks: run the server as a bounded
-    or owned child -> it dies with the opener -> red; no readiness wait ->
-    the URL has no token -> red."""
-    home = tmp_path / "ledger"
-    port = _free_port()
-    browser = tmp_path / "browser.py"
-    browser.write_text(_FAKE_BROWSER, encoding="utf-8")
-    browser_log = tmp_path / "browser.log"
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("XDG_RUNTIME_DIR", "SELF_LEARN_UI_IDLE_EXIT_SECONDS", "INVOCATION_ID")}
-    env.update(SELF_LEARN_HOME=str(home), XDG_CACHE_HOME=str(tmp_path / "cache"), SELF_LEARN_UI_PORT=str(port),
-               SELF_LEARN_UI_BROWSER=json.dumps([sys.executable, str(browser)]),
-               FAKE_BROWSER_LOG=str(browser_log), SELF_LEARN_WORKER_AUTOKICK="0", SELF_LEARN_MINER_AUTOKICK="0",
-               SELF_LEARN_NO_NOTIFY="1", SELF_LEARN_SDK_CLI_PATH=str(tmp_path / "no-claude-here"),
-               GIT_AUTHOR_NAME="UI Test", GIT_COMMITTER_NAME="UI Test",
-               GIT_AUTHOR_EMAIL="ui-test@example.invalid", GIT_COMMITTER_EMAIL="ui-test@example.invalid")
-    _init_ledger(home, env)
-    # Warm the bytecode so the server's first start fits the Linux 5 s budget.
-    subprocess.run([sys.executable, "-c", "import self_learn_ui.app, self_learn_ui.cli"], env=env,
-                   capture_output=True, timeout=180)
-    paths = json.loads(subprocess.run([str(_SCRIPTS / "self-learn-ui.exe"), "paths", "--json"], env=env,
-                                      capture_output=True, text=True, timeout=60, check=True).stdout)
-    token_path = Path(paths["token_path"])
-    assert str(token_path).startswith(str(tmp_path)), "the token path is the test's own"
-    assert not token_path.exists() and not _port_open(port)
-    pid = None
+    starts the installed ``self-learn-ui.exe serve`` detached, records its
+    identity beside the token, waits for its fresh token and port, asks
+    ``/navigate`` (409: no page is connected) and starts the stand-in browser
+    with the tokened ``--app`` URL (the stand-in logs only the token's
+    digest). The opener exits; the recorded server still listens. The token
+    is in no output of the opener. Breaks: run the server as a bounded or
+    owned child -> it dies with the opener -> red; no readiness wait -> the
+    URL has no token -> red."""
+    ui = _UiSetup(tmp_path)
     try:
         started = time.monotonic()
-        opener = subprocess.run([sys.executable, "-m", "self_learn_ui.open_windows", "--page", "/inbox"], env=env,
-                                capture_output=True, text=True, timeout=60)
+        opener = ui.opener("--page", "/inbox")
         took = time.monotonic() - started
-        _keep(tmp_path, "opener.out", opener.stdout, opener.stderr)
         assert opener.returncode == 0, "the opener failed; output in opener.out"
-        assert _port_open(port), "the server did not outlive the opener"
-        pid = _listener_pid(port)
-        assert pid is not None
-        token = _Secret(token_path.read_text(encoding="utf-8").strip())
+        assert _port_open(ui.port), "the server did not outlive the opener"
+        found = ui.recorded()
+        assert found is not None, "the record names the running server"
+        token = _Secret(ui.token_path.read_text(encoding="utf-8").strip())
         assert len(token) > 20
-        assert _wait(lambda: browser_log.exists() and browser_log.read_text(encoding="utf-8").strip(), 20)
-        argv = json.loads(browser_log.read_text(encoding="utf-8").splitlines()[0])
-        tokened = argv == [f"--app=http://127.0.0.1:{port}/inbox?token={token}"]
-        assert tokened, f"the browser was not given the tokened URL (opener took {took:.1f} s)"
+        assert _wait(lambda: ui.browser_log.exists() and ui.browser_log.read_text(encoding="utf-8").strip(), 20)
+        log_text = ui.browser_log.read_text(encoding="utf-8")
+        assert token not in log_text, "the stand-in browser's log holds no token"
+        argv = json.loads(log_text.splitlines()[0])
+        assert argv == [f"--app=http://127.0.0.1:{ui.port}/inbox?token={_digest(token)}"], \
+            f"the browser was not given the tokened URL (opener took {took:.1f} s)"
         quiet = token not in opener.stdout and token not in opener.stderr
         assert quiet, "the token reached the opener's output"
         time.sleep(1.0)
-        assert _port_open(port) and _listener_pid(port) == pid, "the server ended after the opener"
-        print(f"opener took {took:.1f} s; server pid {pid} still listening")
+        assert _port_open(ui.port) and ui.recorded() == found, "the server ended after the opener"
+        print(f"opener took {took:.1f} s; server pid {found[0]} still listening")
     finally:
-        if pid is None:
-            pid = _listener_pid(port)
-        if pid is not None:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=30)
-            assert _wait(lambda: not _port_open(port), 15), "the test server did not end"
+        ui.end_recorded()
+
+
+@windows
+def test_windows_two_cold_start_openers_make_one_server_and_keep_its_token(tmp_path):
+    """Two openers started together with no server: the startup mutex lets
+    one start a server while the other waits, then finds it; exactly one
+    server is started, and the token in the file is the one the running
+    server accepts (``/navigate`` answers 409, no page connected, never 403).
+    Break: let every opener decide without the mutex -> two starts -> red."""
+    ui = _UiSetup(tmp_path)
+    procs_ = []
+    try:
+        for name in ("a", "b"):
+            out = (tmp_path / f"{name}.err").open("w", encoding="utf-8")
+            procs_.append((subprocess.Popen([sys.executable, "-m", "self_learn_ui.open_windows", "--page", "/inbox"],
+                                            env=ui.env, stdout=subprocess.DEVNULL, stderr=out), out))
+        for proc, out in procs_:
+            assert proc.wait(90) == 0
+            out.close()
+        logs = [(tmp_path / f"{n}.err").read_text(encoding="utf-8") for n in ("a", "b")]
+        starts = sum(text.count("started the web UI server") for text in logs)
+        assert starts == 1, f"{starts} servers were started"
+        assert any("another opener" in text or "started the web UI server" in text for text in logs)
+        token = _Secret(ui.token_path.read_text(encoding="utf-8").strip())
+        assert Ops().navigate(str(ui.port), token, "/inbox") == 409, "the token on file is the live server's"
+        assert ui.recorded() is not None
+    finally:
+        for proc, out in procs_:
+            if proc.poll() is None:
+                proc.kill()
+            out.close()
+        ui.end_recorded()
+
+
+@windows
+def test_windows_restart_ends_exactly_the_recorded_server_and_spares_anything_else(tmp_path, monkeypatch):
+    """No UI task: "Restart the web UI" ends the server the opener recorded
+    (that process, by its identity), waits for the port to close and starts
+    a new one, which answers with a new token. Then a record naming a live
+    unrelated process with another creation time is stale: that process is
+    left alone and a plain start follows. Breaks: start without ending the
+    recorded server -> the old one still runs -> red; trust a record whose
+    creation time differs -> the unrelated process is ended -> red."""
+    from self_learn.primitives import procs
+
+    ui = _UiSetup(tmp_path)
+    for key, value in ui.env.items():
+        monkeypatch.setenv(key, value)
+    for key in ("XDG_RUNTIME_DIR", "SELF_LEARN_UI_IDLE_EXIT_SECONDS", "INVOCATION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    sleeper = None
+    try:
+        assert ui.opener("--page", "/inbox").returncode == 0
+        first = ui.recorded()
+        assert first is not None
+        old_token = ui.token_path.read_text(encoding="utf-8").strip()
+        rc, detail = tray_windows.supervisor_op("restart-ui", str(ui.home), 120)
+        assert (rc, detail) == (0, ""), detail
+        assert procs.process_identity(first[0]) != first[1], "the recorded server was ended"
+        second = ui.recorded()
+        assert second is not None and second[0] != first[0] and _port_open(ui.port)
+        token = _Secret(ui.token_path.read_text(encoding="utf-8").strip())
+        assert token != old_token and Ops().navigate(str(ui.port), token, "/inbox") == 409
+        ui.end_recorded()
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        live = procs.process_identity(sleeper.pid)
+        assert live is not None
+        ui.record.write_text(json.dumps({"pid": sleeper.pid, "image": live.image, "created": live.created + 1,
+                                         "port": str(ui.port), "ledger": open_windows.ledger_key()}),
+                             encoding="utf-8")
+        rc, detail = tray_windows.supervisor_op("restart-ui", str(ui.home), 120)
+        assert rc == 0 and "was not running" in detail, detail
+        assert sleeper.poll() is None, "a process the record does not truly name is left alone"
+        assert ui.recorded() is not None and _port_open(ui.port)
+    finally:
+        if sleeper is not None:
+            sleeper.kill()
+            sleeper.wait(15)
+        ui.end_recorded()
 
 
 @windows
@@ -1371,7 +2046,8 @@ _WINDOW = textwrap.dedent('''\
 def test_windows_finds_only_a_ui_window_of_an_allowed_browser_and_brings_it_forward(tmp_path, monkeypatch):
     """A real top-level window titled like a UI page, owned by the browser
     program ``SELF_LEARN_UI_BROWSER`` names (here Python): found, restored
-    from minimised, and brought forward when Windows allows it. Control: the
+    from minimised, and brought forward (the runner lets the test process
+    set the foreground, so this is asserted, not hoped for). Control: the
     same window is not a UI window when no allowed program owns it, and a
     window with another title is never found. Break: drop the program check
     -> red."""
@@ -1396,11 +2072,9 @@ def test_windows_finds_only_a_ui_window_of_an_allowed_browser_and_brings_it_forw
 
         win32gui.ShowWindow(hwnds["ui"], win32con.SW_MINIMIZE)
         assert _wait(lambda: win32gui.IsIconic(hwnds["ui"]), 5)
-        focused = ops.focus(hwnds["ui"])
+        assert ops.focus(hwnds["ui"]), "the runner lets the test process set the foreground"
         assert not win32gui.IsIconic(hwnds["ui"]), "a minimised UI window is restored"
-        if focused:
-            assert win32gui.GetForegroundWindow() == hwnds["ui"]
-        print(f"SetForegroundWindow from the test process: {'allowed' if focused else 'refused'}")
+        assert win32gui.GetForegroundWindow() == hwnds["ui"], "and brought forward"
     finally:
         for proc in procs:
             proc.kill()
@@ -1436,6 +2110,87 @@ def test_windows_one_tray_per_session_and_ledger(tmp_path):
 
 
 @windows
+def test_windows_a_tray_that_cannot_make_its_mutex_does_not_start(tmp_path):
+    """Another kind of object already holds the mutex's name, so the mutex
+    cannot be made: the tray ends at once (status 1, one log line) instead of
+    running a second, unprotected tray. Positive control: once the name is
+    free, the mutex is made. Break: start anyway -> the tray runs on ->
+    timeout -> red."""
+    import win32api
+    import win32event
+
+    home = str(tmp_path / "ledger")
+    squatter = win32event.CreateEvent(None, False, False, tray_windows.instance_name(home))
+    env = {**os.environ, "SELF_LEARN_HOME": home, "SELF_LEARN_UI_CLI_BIN": str(tmp_path / "none.exe")}
+    try:
+        res = subprocess.run([sys.executable, "-m", "self_learn_ui.tray_windows"], env=env,
+                             capture_output=True, text=True, timeout=60)
+        assert res.returncode == 1 and "not starting" in res.stderr, res.stderr[-500:]
+    finally:
+        win32api.CloseHandle(squatter)
+    first, handle = tray_windows.acquire_single_instance(home)
+    assert first, "positive control: a free name gives a mutex"
+    win32api.CloseHandle(handle)
+
+
+_CONSOLE_SCRIPT = textwrap.dedent('''\
+    import json, sys
+    from self_learn.primitives import procs
+    from self_learn_ui import open_windows as o
+    out = {}
+    first = o.ensure_hidden_console()
+    out["attached"] = {"state": first.state, "helper_alive": procs.process_identity(first.helper_pid) is not None}
+    import pywintypes, win32console
+    win32console.FreeConsole()
+
+    def refuse(pid):
+        raise pywintypes.error(5, "AttachConsole", "Access is denied.")
+
+    win32console.AttachConsole = refuse
+    o.HIDDEN_CONSOLE_SECS = 0.5
+    second = o.ensure_hidden_console()
+    out["failed"] = {"state": second.state, "helper_alive": procs.process_identity(second.helper_pid) is not None}
+    with open(sys.argv[1], "w", encoding="utf-8") as fh:
+        json.dump(out, fh)
+''')
+
+
+@windows
+def test_windows_the_console_helper_is_ended_whether_or_not_the_attach_worked(tmp_path):
+    """A GUI process (``pythonw``) gets its console without a window, and the
+    helper that lent it is ended at once; when attaching fails, the helper is
+    ended too and the result says so (callers then start no console child).
+    Break: leave the helper to end by itself -> it is still alive -> red."""
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    script = tmp_path / "console.py"
+    script.write_text(_CONSOLE_SCRIPT, encoding="utf-8")
+    result = tmp_path / "console.json"
+    subprocess.run([str(pythonw), str(script), str(result)], timeout=120)
+    out = json.loads(result.read_text(encoding="utf-8"))
+    assert out["attached"] == {"state": "attached", "helper_alive": False}, out
+    assert out["failed"] == {"state": "failed", "helper_alive": False}, out
+
+
+@windows
+def test_windows_the_token_is_read_only_from_where_the_server_would_write_it(tmp_path, monkeypatch):
+    """A token file in a folder others may read is not read (the checks the
+    server makes before writing one). Positive control: the token the server's
+    own writer puts in its private folder is read. Break: read whatever file
+    is there -> red."""
+    from self_learn_ui import middleware
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    subprocess.run(["icacls", str(shared), "/grant", "*S-1-1-0:(OI)(CI)R"], check=True, capture_output=True,
+                   timeout=60)
+    (shared / "ui-token").write_text("planted-token-value", encoding="utf-8")
+    assert open_windows.WindowsOps().read_token(shared / "ui-token") == ""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "rt"))
+    path = middleware.write_token_file("a" * 43)
+    assert open_windows.WindowsOps().read_token(path) == "a" * 43
+
+
+@windows
 def test_windows_real_cli_refusal_shows_broken_with_the_reason(tray, monkeypatch):
     """The installed CLI refuses ``attention`` on Windows today: the icon is
     "broken" and the tooltip says why (never a crash, never a quiet idle)."""
@@ -1464,17 +2219,23 @@ _ICON_SCRIPT = textwrap.dedent('''\
     out = {}
     stacks = open(out_path + ".stacks", "w")
     faulthandler.dump_traceback_later(80, exit=True, file=stacks)
-    import logging
     sys.stderr = open(out_path + ".stderr", "w", buffering=1, encoding="utf-8")
-    logging.basicConfig(stream=sys.stderr, level=logging.DEBUG)
 
     def save():
         with open(out_path, "w", encoding="utf-8") as fh:
             json.dump(out, fh)
 
+    def waited(cond, secs=20):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
     try:
-        from self_learn_ui import open_windows, tray_windows as t
-        out["hidden_console"] = open_windows.ensure_hidden_console()
+        from self_learn.primitives import procs
+        from self_learn_ui import tray_windows as t
         shell32 = ctypes.WinDLL("shell32")
         user32 = ctypes.WinDLL("user32")
 
@@ -1482,69 +2243,65 @@ _ICON_SCRIPT = textwrap.dedent('''\
             _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
                         ("guidItem", ctypes.c_byte * 16)]
 
-        def on_screen(icon):
+        def on_screen(native):
             # Only for an icon drawn on the taskbar; one in the overflow fails.
-            ident = IDENT(ctypes.sizeof(IDENT), icon._hwnd, 0)
+            ident = IDENT(ctypes.sizeof(IDENT), native._hwnd, 0)
             rect = wintypes.RECT()
             return shell32.Shell_NotifyIconGetRect(ctypes.byref(ident), ctypes.byref(rect)) == 0
 
-        def shown(icon):
+        def shown(native):
             # NIM_MODIFY changing nothing succeeds only for an icon the
             # notification area holds, wherever it is drawn. pystray 0.19.5
             # passes its id as `hID`, a field NOTIFYICONDATAW does not have,
             # so every icon it adds has the id 0 on its own window.
             from pystray._util import win32 as w
-            data = w.NOTIFYICONDATAW(cbSize=ctypes.sizeof(w.NOTIFYICONDATAW), hWnd=icon._hwnd, uID=0, uFlags=0)
+            data = w.NOTIFYICONDATAW(cbSize=ctypes.sizeof(w.NOTIFYICONDATAW), hWnd=native._hwnd, uID=0, uFlags=0)
             return bool(w.Shell_NotifyIcon(w.NIM_MODIFY, data))
 
         out["taskbar"] = bool(user32.FindWindowW("Shell_TrayWnd", None))
-        loop = t.Loop()
-        icon = t.TrayIcon(loop, poll_secs=3600)
+        held = {}
 
-        def waited(cond, secs=20):
-            end = time.monotonic() + secs
-            while time.monotonic() < end:
-                if cond():
-                    return True
-                time.sleep(0.05)
-            return False
+        def drive(icon):
+            held["icon"] = icon
+            out["hidden_console"] = icon.console.state
+            out["helper_gone"] = procs.process_identity(icon.console.helper_pid) is None
 
-        def setup(native):
-            try:
-                native.visible = True
-                loop.call_soon(icon.tray.start, 3600)
-                out["first_poll"] = waited(lambda: icon.tray.result["tooltip"] != "self-learn: checking…")
-                save()
-                out["shown"] = shown(native)
-                out["on_screen"] = on_screen(native)
-                out["title"] = native.title
-                out["menu"] = [str(i) for i in native.menu.items]
-                native._update_menu()
-                out["menu_built"] = bool(native._menu_handle)
-                # A left click as the notification area reports it to the icon's window.
-                user32.PostMessageW(native._hwnd, 0x400 + 11, 0, 0x0202)
-                log = os.environ["FAKE_LOG"] + ".opener"
-                out["clicked"] = waited(lambda: os.path.exists(log) and "--page" in open(log).read())
-                save()
-            except BaseException as exc:
-                import traceback
-                out["setup_error"] = traceback.format_exc()
-                save()
-            finally:
-                loop.call_later(0.2, icon.tray.click, "quit")
+            def go():
+                native = icon.icon
+                try:
+                    out["visible"] = waited(lambda: native.visible and native._hwnd)
+                    out["first_poll"] = waited(
+                        lambda: icon.tray.published()[0]["tooltip_title"] != "self-learn: checking…")
+                    out["shown"] = shown(native)
+                    out["on_screen"] = on_screen(native)
+                    out["title"] = native.title
+                    out["menu"] = [str(i) for i in native.menu.items]
+                    native._update_menu()
+                    out["menu_built"] = bool(native._menu_handle)
+                    # A left click as the notification area reports it to the icon's window.
+                    user32.PostMessageW(native._hwnd, 0x400 + 11, 0, 0x0202)
+                    log = os.environ["FAKE_LOG"] + ".opener"
+                    out["clicked"] = waited(lambda: os.path.exists(log) and "--page" in open(log).read())
+                    save()
+                except BaseException:
+                    import traceback
+                    out["setup_error"] = traceback.format_exc()
+                    save()
+                finally:
+                    icon.clicked("quit", None, None)  # exactly what the menu's Quit item does
 
-        threading.Thread(target=loop.run, daemon=True).start()
-        out["started"] = True
-        save()
-        icon.icon.run(setup=setup)  # TrayIcon.run's own setup, plus the checks above
+            threading.Thread(target=go, name="test-driver", daemon=True).start()
+
+        out["rc"] = t.run_windows(3600, on_started=drive)  # the production start and shutdown
         out["ran_to_quit"] = True
-        out["gone"] = not shown(icon.icon)
-    except BaseException as exc:
+        out["gone"] = not shown(held["icon"].icon)
+        out["loop_alive"] = any(th.name == "tray-loop" and th.is_alive() for th in threading.enumerate())
+    except BaseException:
         import traceback
         out["error"] = traceback.format_exc()
     save()
     stacks.close()
-    os._exit(0)
+    sys.exit(0)
 ''')
 
 _CONTROL_SCRIPT = textwrap.dedent('''\
@@ -1556,14 +2313,16 @@ _CONTROL_SCRIPT = textwrap.dedent('''\
 
 @windows
 def test_windows_real_tray_icon_is_made_clicked_and_removed_without_console_windows(tray):
-    """A real pystray icon, run as the GUI program runs (``pythonw.exe``, no
-    console): it polls the stand-in CLI, is shown in the notification area
-    when the runner has one, builds its menu, opens the inbox through the
-    opener on a left click delivered to its window, quits with status 0 and
-    is gone after. The poll's child sees no console window; control: a
-    GUI process without the hidden console gives its console child a
-    visible window. Breaks: no ``ensure_hidden_console`` -> the poll child
-    reports a window -> red; no default item -> ``clicked`` red."""
+    """The real tray as the GUI program runs it (``pythonw.exe``, no console,
+    ``run_windows``: the mutex, the console without a window, the loop thread,
+    the icon), driven from outside its threads: it polls the stand-in CLI, is
+    in the notification area (the runner has a taskbar), builds its menu,
+    opens the inbox through the opener on a left click delivered to its
+    window, and on the menu's Quit stops its loop, removes the icon and
+    returns 0. The console helper is gone; the poll's child sees no visible
+    console window. Control: a GUI process without the hidden console gives
+    its console child a visible window. Breaks: no ``ensure_hidden_console``
+    -> red; no default item -> ``clicked`` red."""
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     assert pythonw.is_file()
     consoles = tray.tmp / "consoles.jsonl"
@@ -1590,14 +2349,16 @@ def test_windows_real_tray_icon_is_made_clicked_and_removed_without_console_wind
     out = json.loads(result.read_text(encoding="utf-8"))
     print(json.dumps({"control_child_console": control_seen, "icon": out}))
     assert "error" not in out and "setup_error" not in out, out
-    assert run.returncode == 0 and out["ran_to_quit"]
+    assert run.returncode == 0 and out["ran_to_quit"] and out["rc"] == 0
+    assert out["taskbar"] and out["visible"], "the runner has a notification area and the icon was made"
     assert out["first_poll"] and out["title"] == "self-learn: nothing needs you"
     assert out["menu_built"] and "Open the inbox" in out["menu"] and "Restart the web UI" in out["menu"]
     assert out["clicked"], "a left click did not open the inbox"
     assert tray.opener_argv() == ["--page", "/inbox"]
-    assert out["shown"] is out["taskbar"], "with a notification area, the icon is in it"
+    assert out["shown"], "the icon is in the notification area"
     assert out["gone"], "the icon is removed when the tray quits"
-    assert out["hidden_console"] is True
+    assert not out["loop_alive"], "the loop thread ended"
+    assert out["hidden_console"] == "attached" and out["helper_gone"]
     seen = [json.loads(line) for line in consoles.read_text().splitlines()]
     assert seen and not any(s["visible"] for s in seen), seen
-    assert control_seen["window"], "control: a GUI process's console child gets a console window"
+    assert control_seen["visible"], "control: a GUI process's console child gets a visible console window"
