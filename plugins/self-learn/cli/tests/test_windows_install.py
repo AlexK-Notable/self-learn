@@ -1089,6 +1089,7 @@ def test_windows_main_runs_the_installer_and_checks_the_real_machine(profile, mo
     Git for Windows (``git --version`` through the process facade), its uv
     (found outside the checkout), and uv's check mode answering for a
     project."""
+    original = install_windows.default_context
     scratch = profile.ctx()  # built before the patch: Profile.ctx starts from default_context itself
     monkeypatch.setattr(install_windows, "default_context", lambda: scratch)
     recorder: list = []
@@ -1098,7 +1099,10 @@ def test_windows_main_runs_the_installer_and_checks_the_real_machine(profile, mo
     finally:
         _RECORDERS.remove(recorder)
     assert not recorder and profile.runner.uv_calls == []
-    monkeypatch.undo()
+    # Only the patch goes back (never monkeypatch.undo(), which would also
+    # restore the real profile's environment): the real lookups below still
+    # see the scratch profile.
+    monkeypatch.setattr(install_windows, "default_context", original)
     real = install_windows.default_context()
     assert real.uv is not None and real.git is not None, (real.uv_problem, real.git_problem)
     assert install_windows._same_path(real.claude_dir, os.environ["CLAUDE_CONFIG_DIR"])
