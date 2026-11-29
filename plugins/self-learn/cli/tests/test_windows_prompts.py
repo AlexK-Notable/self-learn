@@ -106,12 +106,11 @@ LINUX_ONLY = {
                 "or Bash .tool_input.command — never the raw JSON"),
     "steward": ("(Edit, Write) or the command (Bash); a warning hook matches a Bash command's",),
     "premise_tool": ("`systemctl show", "`pacman -Q`", "Paths are absolute or start with ~/",
-                     "git-file {repo, path,"),
+                     "git-file (unavailable on Windows"),
     "overseer": ("A helper is bash or standard-library Python",),
 }
 #: Lines of the steward's contract that must not survive as they are.
-STEWARD_LINUX_LINES = ("      package       name", "      systemd-show  property, scope, unit",
-                       "      git-file      contains, line, lines, path, repo")
+STEWARD_LINUX_LINES = ("      package       name", "      systemd-show  property, scope, unit")
 #: The passage that tells an agent's Windows text from its Linux text.
 WINDOWS_DOCTRINE_MARK = "On this Windows machine: how commands reach a guard."
 WINDOWS_STEWARD_MARK = "here a guard on Bash also watches Claude Code's PowerShell tool"
@@ -126,8 +125,10 @@ WINDOWS_SAYS = {
                 "both tools."),
     "steward": (WINDOWS_STEWARD_MARK, "rm -rf and Remove-Item -Recurse",
                 "(unavailable on Windows: systemd-show reads systemd", "ON THIS WINDOWS MACHINE",
-                "A deny hook matches the raw command under both tools;"),
-    "premise_tool": ("git-file (unavailable on Windows:", "Windows machine start with a drive letter"),
+                "A deny hook matches the raw command under both tools;",
+                "A git-file's path is inside its repository, with / between folders as git stores it"),
+    "premise_tool": ("Windows machine, a git-file's repo included, start with a drive letter",
+                     "a git-file's path is inside its repository, with / between folders"),
     "overseer": ("A helper is standard-library Python (this machine runs Windows",),
 }
 
@@ -178,11 +179,11 @@ def test_every_windows_delta_finds_its_passage(tmp_path, monkeypatch):
         doctrine, texts["steward"].split("\n"), texts["premise_tool"], phase_b,
         texts["overseer_readme"]) == []
     # control: a text without them is reported, one line per passage: the
-    # doctrine headings, the hook block, the example and advice lines, a
-    # contract line and a tool passage per unavailable kind, the path rule,
-    # and the two helper lines
+    # doctrine headings, the hook block, the example line, a contract line
+    # and a tool passage per unavailable kind, the path rule, and the two
+    # helper lines
     assert len(prompts_windows.missing_passages("", [], "", "", "")) == (
-        1 + 1 + 2 + 2 * len(prompts_windows.windows_unavailable()) + 1 + 2)
+        1 + 1 + 1 + 2 * len(prompts_windows.windows_unavailable()) + 1 + 2)
 
 
 def _flat(text: str) -> str:
@@ -390,7 +391,8 @@ def test_every_probe_kind_is_marked_exactly_as_the_prober_judges_it_on_windows(
     Windows (``platform_label(..., windows=True)``, the switch the path tests
     pass): the composed Windows steward contract and premise-tool
     description mark exactly the kinds it cannot run, no more and no fewer,
-    and the git-file advice that does not hold here is gone."""
+    and the git-file advice, which holds here since git-file runs on
+    Windows (S-NEXT-w15-gaps), is kept."""
     from self_learn import premises
 
     kinds = sorted(premises.PROBE_KINDS)
@@ -407,8 +409,9 @@ def test_every_probe_kind_is_marked_exactly_as_the_prober_judges_it_on_windows(
     listed = re.search(r"never run here \(([^)]*)\)", _flat(texts["steward"]))
     assert listed and set(listed.group(1).split(", ")) == unavailable
     assert tool.count("(unavailable on Windows") == len(unavailable)
-    assert "`file-match`/`git-file`" not in texts["steward"]
-    assert "(the file at HEAD" not in tool
+    assert "git-file" not in unavailable
+    assert "`file-match`/`git-file`" in texts["steward"]
+    assert "(the file at HEAD" in tool
     # the note sits after the whole kind list, never inside it
     at = [i for i, line in enumerate(contract) if "ON THIS WINDOWS MACHINE" in line]
     kind_rows = [i for i, line in enumerate(contract) if prompts_windows._kind_of(line)]
