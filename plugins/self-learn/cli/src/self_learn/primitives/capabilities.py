@@ -50,7 +50,7 @@ REQUIRES = {
     **dict.fromkeys("mine overseer steward worker".split(), frozenset({"ledger", "sdk", "background"})),
     **dict.fromkeys("ask premises summarise".split(), frozenset({"sdk"})),
     "serve": frozenset({"background", "supervisor"}),
-    "attention": frozenset(),
+    "attention": frozenset({"desktop"}),
     # Subcommand rows: the most specific path decides.
     **dict.fromkeys(("host add", "host list"), frozenset()),
     **dict.fromkeys(("host rebind", "host remove", "host set-mode"), _L),
@@ -75,7 +75,7 @@ REQUIRES = {
     # Windows; a review is a model call.
     **dict.fromkeys(("skill script list", "skill script show", "skill script draft",
                      "skill script run"), _L),
-    "skill script activate": _LC, "skill script deactivate": frozenset({"ledger", "canon", "sdk"}),
+    **dict.fromkeys(("skill script activate", "skill script deactivate"), _LC),
     "skill script review": frozenset({"ledger", "canon", "sdk"}),
     **dict.fromkeys(("attention seen", "attention packet", "attention feedback",
                      "attention answer", "attention undo"), frozenset({"desktop"})),
@@ -102,7 +102,7 @@ REQUIRES = {
                      "teach --unblocks-on", "teach --follow-up-note"), _LC),
     # A direct route writes its resolved record and may retire a predecessor.
     "teach --route": frozenset({"ledger", "canon", "sdk"}),
-    "teach --hook-input": frozenset({"ledger", "canon", "hooks", "sdk"}),
+    "teach --hook-input": frozenset({"ledger", "canon", "hooks"}),
     "--selftest": frozenset({"ledger", "hooks", "sdk", "supervisor"}),
 }
 

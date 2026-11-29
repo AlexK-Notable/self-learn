@@ -500,8 +500,8 @@ def _hook_refused_detail(record_id: str) -> str:
         from ._windows_integration import hook_refusal
 
         refusal = hook_refusal(record_id)
-        if True:
-            return f"{record_id}: the hook destination is unavailable in Windows capture mode"
+        if refusal is not None:
+            return refusal
     return (
         f"{record_id}: a hook route is refused inside a batch (S-29) — "
         "route it by hand"

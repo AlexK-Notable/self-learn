@@ -1460,7 +1460,7 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             elif state == "placed":
                 placed_only.append(record.id)
             elif state == "absent":
-                pass
+                not_active.append(record.id)
             elif state == "broken":
                 failures.append(f"{record.id}: {detail}")
                 owned.add(_key(str(rule_path)))  # reported once, here
