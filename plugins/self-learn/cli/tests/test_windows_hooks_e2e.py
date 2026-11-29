@@ -243,13 +243,18 @@ def test_hooks_are_on_and_every_hook_form_is_released():
 
 
 @windows
-def test_windows_capabilities_still_off_refuse_before_any_write(box):
+def test_windows_capabilities_still_off_refuse_before_any_write(box, monkeypatch):
     """Every form here that needs a capability the table still has off is
     refused by the CLI before dispatch, with nothing written (the forms
     behind ``desktop`` at least; ``serve`` and ``worker kick`` run once
     ``background`` and ``supervisor`` are on)."""
     parser = cli._build_parser()
     off = {c for c, on in capabilities.AVAILABLE.items() if not on}
+    if not off:
+        # Every capability is on (S-197): the desktop's rollback
+        # profile, so the refusal stays proved.
+        monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
+        off = {"desktop"}
     candidates = {("doctor",): {"ledger", "hooks", "sdk", "supervisor"},
                   ("serve",): {"background", "supervisor"}, ("worker", "kick"): {"ledger", "background"},
                   ("attention",): {"desktop"}, ("attention", "run", "x"): {"background", "desktop"}}

@@ -2101,6 +2101,12 @@ def run_selftest(home: Path) -> int:
         ("premises", *_check_premises(home)),
         ("steward-queue", *_check_steward_queue(home)),
     ]
+    if os.name == "nt":
+        # The web UI's and the tray's tasks (opt-in): their real state.
+        from . import _desktop_windows
+
+        name, detail = _desktop_windows.selftest_row(home)
+        results.append(("desktop", Verdict[name], detail))
 
     passed = failed = unmeasured = warned = 0
     for name, verdict, reason in results:

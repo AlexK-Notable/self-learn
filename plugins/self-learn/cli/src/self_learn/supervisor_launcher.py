@@ -32,7 +32,8 @@ pipe by a thread, so the command never waits on the disk), to
 ``<state dir>/<name>.log``, moved to ``<name>.log.1`` whenever it would grow
 past ``LOG_ROTATE_BYTES``.
 
-    self-learn-supervise --name NAME --state-dir DIR [--home HOME] -- COMMAND...
+    self-learn-supervise --name NAME --state-dir DIR [--home HOME]
+                         [--stop-grace SECS] [--env NAME=VALUE]... -- COMMAND...
 """
 
 from __future__ import annotations
@@ -226,8 +227,24 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--window", type=_seconds, default=supervisor.START_LIMIT_INTERVAL_SECS)
     parser.add_argument("--stop-grace", type=_seconds, default=_supervisor_tasks.HOST_STOP_GRACE_SECS)
     parser.add_argument("--log-bytes", type=int, default=LOG_ROTATE_BYTES)
+    # NAME=VALUE, repeatable: a variable for the command (a task carries no
+    # environment of its own; the web UI's task sets its idle window here).
+    parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser
+
+
+def _environment(pairs: list[str]) -> dict[str, str]:
+    """``--env`` values as a mapping; :class:`ValueError` for a pair without
+    ``=``, a name the launcher sets itself, or a name given twice."""
+    out: dict[str, str] = {}
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        if not sep or name.upper() in {n.upper() for n in out}:
+            raise ValueError(f"not a usable --env value: {pair!r}")
+        _supervisor_tasks.check_env(name, value)
+        out[name] = value
+    return out
 
 
 def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str], Policy] | None:
@@ -236,6 +253,7 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str], Policy] | Non
     try:
         args = _parser().parse_args(argv)
         policy = Policy(args.restart_delay, args.burst, args.window)
+        args.env = _environment(args.env)
     except (SystemExit, ValueError):
         return None
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -293,6 +311,7 @@ def _run(args: argparse.Namespace, name: str, command: list[str], policy: Policy
         log(f"could not create the launcher's events: {exc}")
         return supervisor.LAUNCHER_GAVE_UP_EXIT
     extra = {} if args.home is None else {"SELF_LEARN_HOME": str(args.home)}
+    extra = {**args.env, **extra}
     log(f"supervising {command!r}")
     try:
         # Each start gets its own environment: a restart request's id

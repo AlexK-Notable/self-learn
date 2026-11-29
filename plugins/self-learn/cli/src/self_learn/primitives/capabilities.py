@@ -29,7 +29,7 @@ AVAILABLE = {
     "sdk": True,
     "background": True,
     "supervisor": True,
-    "desktop": False,
+    "desktop": True,
 }
 
 _L = frozenset({"ledger"})
@@ -50,7 +50,10 @@ REQUIRES = {
     **dict.fromkeys("mine overseer steward worker".split(), frozenset({"ledger", "sdk", "background"})),
     **dict.fromkeys("ask premises summarise".split(), frozenset({"sdk"})),
     "serve": frozenset({"background", "supervisor"}),
-    "attention": frozenset({"desktop"}),
+    # The inbox (S-197). The list reads the ledger and, on
+    # Windows, asks Task Scheduler about the host task, so it needs the
+    # supervisor; every other row names what that one subcommand touches.
+    "attention": frozenset({"ledger", "supervisor", "desktop"}),
     # Subcommand rows: the most specific path decides.
     **dict.fromkeys(("host add", "host list"), frozenset()),
     **dict.fromkeys(("host rebind", "host remove", "host set-mode"), _L),
@@ -77,12 +80,22 @@ REQUIRES = {
                      "skill script run"), _L),
     **dict.fromkeys(("skill script activate", "skill script deactivate"), _LC),
     "skill script review": frozenset({"ledger", "canon", "sdk"}),
-    **dict.fromkeys(("attention seen", "attention packet", "attention feedback",
-                     "attention answer", "attention undo"), frozenset({"desktop"})),
-    **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
-                     "attention done"), frozenset({"background", "desktop"})),
-    # The login check is a model call made for the inbox (a desktop page).
-    "attention check-login": frozenset({"sdk", "desktop"}),
+    # `seen` and `packet` read the ledger (`seen` writes a cache file only);
+    # `feedback` commits a row and a setting.
+    **dict.fromkeys(("attention seen", "attention packet", "attention feedback"),
+                    frozenset({"ledger", "desktop"})),
+    # An answer or an undo applies the decision through the ledger and canon
+    # verbs in process (a retire, a route, a skill change).
+    **dict.fromkeys(("attention answer", "attention undo"), frozenset({"ledger", "canon", "desktop"})),
+    # `run` starts a terminal that outlives it; `stop` ends that terminal's
+    # job; `claim` and `done` are the session's own calls about that run.
+    **dict.fromkeys(("attention run", "attention stop", "attention claim", "attention done"),
+                    frozenset({"ledger", "background", "desktop"})),
+    # The host's own repair: a restart through the service manager.
+    "attention fix": frozenset({"ledger", "background", "supervisor", "desktop"}),
+    # The login check is a model call made for the inbox (a desktop page),
+    # and its success ends a login hold.
+    "attention check-login": frozenset({"ledger", "sdk", "desktop"}),
     "steward run": frozenset({"ledger", "sdk"}),
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"),
                     frozenset({"ledger", "sdk"})),
