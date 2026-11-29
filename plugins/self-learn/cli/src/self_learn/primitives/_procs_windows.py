@@ -110,13 +110,26 @@ def _stdin(children, inherit):
     return handle
 
 
+def working_folders(cwd=None) -> set[str]:
+    """The identities (links and junctions followed, case folded) of this
+    process's working folder and *cwd*: folders a PATH search never takes a
+    program from."""
+    return {os.path.normcase(os.path.realpath(path)) for path in (os.curdir, cwd or os.curdir)}
+
+
+def is_working_folder(entry, excluded) -> bool:
+    """Whether the PATH folder *entry* is, by identity, one of *excluded*
+    (:func:`working_folders`)."""
+    return os.path.normcase(os.path.realpath(entry)) in excluded
+
+
 def _executable(program, cwd, env):
     if os.path.dirname(program):
         return shutil.which(os.path.join(cwd, program) if cwd else program)
 
     # which(bare_name) on Windows may prepend "." even with an explicit PATH.
     # Compare directory identities so spelling or junctions cannot reintroduce cwd.
-    excluded = {os.path.normcase(os.path.realpath(path)) for path in (os.curdir, cwd or os.curdir)}
+    excluded = working_folders(cwd)
     environment = env if env is not None else os.environ
     extensions = environment.get("PATHEXT") or os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
     suffixes = [ext for ext in extensions.split(os.pathsep) if ext]

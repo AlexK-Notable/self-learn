@@ -1639,12 +1639,13 @@ def stop(home: Path | str, item_id: str) -> str:
     if os.name == "nt":
         from . import attention_windows
 
+        # Under the item's lock: the record and claim read again, the same
+        # launch on both, then that session ended, the record marked
+        # stopped and that claim (only) cleared.
         try:
-            ended = attention_windows.stop(record, unit)
+            ended = attention_windows.stop_session(home, item["id"], unit)
         except attention_windows.SessionError as exc:
             raise AnswerError(str(exc), EXIT_REFUSED) from exc
-        _mark_run_stopped(home, item["id"], record)
-        _clear_claim(home, item["id"])
         _try_seal(home, item, {"role": "user", "origin": "clicked", "kind": "stop", "text": None,
                                "option": None})
         return STOPPED_MESSAGE if ended else ALREADY_CLOSED_MESSAGE
@@ -1709,12 +1710,17 @@ def _write_claim(home: Path, item_id: str, session: str) -> None:
     (gate r1 F1)."""
     if os.name == "nt":
         # Windows: the caller's run unit is the item's own, when this
-        # process is in the job its run record names (no cgroup there).
+        # process is in the job its run record names (no cgroup there); the
+        # claim records that job. A process of a launch the record does not
+        # cover is refused.
         from . import attention_windows
 
         unit = attention.run_unit(item_id)
-        found = attention_windows.caller_unit(attention._run_record(home, item_id), unit)  # noqa: SLF001
-        attention_windows.write_claim(home, item_id, session, found)
+        try:
+            job = attention_windows.caller_job(home, attention._run_record(home, item_id), unit)  # noqa: SLF001
+        except attention_windows.SessionError as exc:
+            raise AnswerError(str(exc), EXIT_REFUSED) from exc
+        attention_windows.write_claim(home, item_id, session, unit if job else None, job)
         return
     target = _claim_path(home, item_id)
     target.parent.mkdir(parents=True, exist_ok=True)
