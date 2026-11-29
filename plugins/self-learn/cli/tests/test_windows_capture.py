@@ -55,7 +55,7 @@ SUBFORMS = {
                      "attention undo"), {D}),
     **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
                      "attention done"), {B, D}),
-    "attention check-login": {S},
+    "attention check-login": {S, D},
     "steward run": {L, S},
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"), {L, S}),
     "canary plant": {L},
@@ -69,7 +69,7 @@ SUBFORMS = {
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
     "bucket prune": {L}, "proposal validate": {L},
 }
-# What the switched-on capabilities (ledger, canon) release, spelled out:
+# What the switched-on capabilities (ledger, canon, sdk) release, spelled out:
 # every top-level verb, bare verb and subcommand path that runs on Windows.
 # (`index` and `skill` have no bare form: argparse requires their subcommand.)
 RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
@@ -87,6 +87,10 @@ RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
     "statement add", "statement list", "grant add", "grant revoke", "grant list",
     "user-model show", "user-model add", "user-model lapse", "doctor settings",
     "config get", "config set", "config unset", "bucket prune", "proposal validate",
+    # The sdk capability (S-192): the model-backed commands.
+    "ask", "summarise", "premises", "premises check", "worker run", "steward run", "overseer run",
+    "mine run", "mine status", "mine tasks", "mine backfill-tasks", "doctor", "doctor invocation",
+    "doctor miner", "doctor premises", "skill script review",
 }
 
 
@@ -106,7 +110,7 @@ def test_capability_table_matches_parser():
         "desktop": {"attention"},
     }
     assert set(cap.AVAILABLE) == set(expected)
-    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon"}
+    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon", "sdk"}
     for capability, needs_it in expected.items():
         assert {v for v in verbs if capability in cap.REQUIRES[v]} == needs_it
     assert {v for v in verbs if not cap.REQUIRES[v]} == BASIC
@@ -178,12 +182,16 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
         if outcome is None:
             released.add(form)
     assert released == RELEASED
-    # teach: an explicit non-hook destination releases the route options; the
-    # analyst (no destination), a hook destination and hook input stay off.
+    # teach: an explicit non-hook destination releases the route options, and
+    # the analyst (no destination) needs sdk; a hook destination and hook
+    # input stay off.
     assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
-    for argv in (["teach", "--route"], ["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
+    assert cap.refused(parser.parse_args(["teach", "--route"]), parser) is None
+    for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
         assert cap.refused(parser.parse_args(argv), parser) == "teach", argv
-    assert cap.refused(parser.parse_args(["--selftest"]), parser) == "--selftest"
+    assert cap.refused(parser.parse_args(["--selftest"]), parser) is None
+    # The login check also needs the desktop capability (the inbox's page).
+    assert cap.refused(parser.parse_args(["attention", "check-login"]), parser) == "attention"
     # Fail closed: an unlisted verb or subcommand is refused.
     assert cap.refused(argparse.Namespace(command="unlisted", selftest=False), parser) == "unlisted"
     monkeypatch.delitem(cap.REQUIRES, "doctor settings")
@@ -408,10 +416,8 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(module, attr, forbidden)
     parser = cli._build_parser()
     forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in RELEASED]
-    assert {verb for _, verb in forms} == {"hook", "premises", "worker", "overseer", "skill", "attention",
-                                          "ask", "summarise", "steward", "mine", "serve", "doctor"}
-    forms += [(["teach", "--route"], "teach"), (["teach", "--hook-input="], "teach"),
-              (["teach", "--dest", "hook"], "teach"), (["--selftest"], "--selftest")]
+    assert {verb for _, verb in forms} == {"hook", "worker", "attention", "steward", "mine", "serve"}
+    forms += [(["teach", "--hook-input="], "teach"), (["teach", "--dest", "hook"], "teach")]
     sentinel = tmp_path / "visible"
     sentinel.write_bytes(b"baseline")
     baseline = set(tmp_path.rglob("*"))

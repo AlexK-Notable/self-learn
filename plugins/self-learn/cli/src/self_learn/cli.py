@@ -2771,6 +2771,15 @@ def _kick_after_capture(*, no_push: bool = False) -> None:
         return
     if outcome == "spawned":
         print("worker: analysis window opened", file=sys.stderr)
+    if os.name == "nt" and outcome == "disabled":
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["background"]:
+            print(
+                "worker: background analysis is not available on Windows yet; run "
+                "`self-learn worker run` to analyse this lesson now",
+                file=sys.stderr,
+            )
 
 
 def _cmd_status(as_json: bool) -> int:

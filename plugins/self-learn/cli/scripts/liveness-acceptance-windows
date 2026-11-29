@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""self-learn liveness acceptance on native Windows: OPT-IN, HUMAN-RUN, MAKES
+REAL MODEL CALLS.
+
+Run it from the repository root, in PowerShell, through the CLI's own venv:
+
+    uv run --no-sync --project plugins\\self-learn\\cli python plugins\\self-learn\\cli\\scripts\\liveness-acceptance-windows
+        refuses, explains, exits 2
+    ... --dry-run
+        prints the plan, the scratch path and which claude.exe it would use; runs nothing
+    ... --i-understand-this-calls-the-real-model
+        runs it
+    ... --scratch C:\\Temp\\sl-acceptance-1   name the scratch folder yourself
+    ... --keep                                do not delete the scratch folder at the end
+
+WHY THIS EXISTS. It is the Windows translation of ``liveness-acceptance``
+beside it (read that file's header: the same reasons hold). Nothing in the
+test suite crosses the real SDK -> Claude Code -> model boundary, on Linux or
+on the Windows runner: every Windows test drives the fake SDK client and
+Python stand-ins for ``claude.exe``. This script is the deliberate,
+human-supervised exception, and it adds what only a logged-in Claude Code on
+Windows can show: that the real ``claude.exe`` child is found, contained and
+ended, and that stopping a model call the way the web UI does (a stop request,
+then the hard stop) leaves no ``claude.exe`` behind.
+
+NEVER part of the suite: pytest does not collect it, nothing imports it, and
+without the flag above it does nothing beyond printing (``--dry-run`` reads
+the filesystem only and starts no program).
+
+THE REAL LEDGER IS NEVER TOUCHED. Everything happens in a fresh scratch
+ledger this script creates. It refuses to start if ``SELF_LEARN_HOME`` is the
+real ledger (``%USERPROFILE%\\.self-learn``), and it clears every
+``SELF_LEARN_OVERRIDE_*`` plus ``SELF_LEARN_ANALYST_MODEL`` /
+``SELF_LEARN_ANALYST_TIMEOUT`` for its children. ``steward.enabled`` and
+``overseer.enabled`` are set in the SCRATCH ``config.yaml`` only.
+
+THIS SCRIPT HAS NEVER BEEN RUN END TO END. Only its refusal and its dry plan
+have run (in CI). A FAIL may be a defect of this script as much as of the
+product: re-run with ``--keep`` and read ``<scratch>\\stderr.log`` and the run
+records under ``<scratch>\\ledger\\cases\\runs\\`` before concluding anything.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+
+CONSENT_FLAG = "--i-understand-this-calls-the-real-model"
+PROGRAM = Path(__file__).name
+TOTAL_STEPS = 6
+
+PLAN = f"""{PROGRAM} — real-model acceptance for the steward, the overseer and a stopped call, on Windows.
+
+What it will do, in order:
+  0. Print which claude.exe a DEFAULT configuration chooses, and by which rule.
+                                                    (0 model calls, no program started)
+  1. Point sdk.cli_path at the SDK's BUNDLED claude.exe and assert the doctor's
+     sdk row FAILS on the version floor.            (0 model calls)
+  2. Seed a few lessons in a scratch ledger, analyze them, then run the
+     steward against that same too-old binary and assert the committed run
+     record carries the REAL failure reason.        (about 2-3 model calls)
+  3. Set sdk.cli_path to the installed claude.exe in the SCRATCH config.yaml,
+     run the steward again, and assert the packets are re-attempted and the
+     run completes.                                 (about 1-3 model calls)
+  4. Run the overseer to completion against that same binary. (Unlike the
+     Linux script it does not run it twice: a run started from the command
+     line is never held by the same-week guard, see overseer/run.py,
+     `held = not manual and ...`, so a second run would only spend calls.)
+                                                    (up to 10 model calls)
+  5. Summarise the overseer's report and stop the call mid-turn the way the
+     web UI does (a stop request, then the hard stop); assert it ends as
+     interrupted and that no claude.exe child it started is still running.
+                                                    (1 model call, cut short)
+  6. Print counts of PASS / FAIL / SKIPPED, the model calls made, and the
+     scratch path.
+
+Honest estimate: roughly 4 to 17 real model calls. The scratch config caps
+the overseer's runaway guard (overseer.max_model_calls) at 10. Costs are
+billed to whatever credentials the operative claude.exe uses.
+"""
+
+#: Environment the children must not inherit.
+_SCRUBBED = (
+    "SELF_LEARN_ANALYST_MODEL", "SELF_LEARN_ANALYST_TIMEOUT", "SELF_LEARN_SDK_CLI_PATH",
+    "SELF_LEARN_SDK_MODEL_CLI_FLOORS", "SELF_LEARN_SDK_PREFER_INSTALLED_CLI",
+)
+
+
+class Refused(Exception):
+    """A reason to stop before anything runs (exit 2)."""
+
+
+def parse(argv: list[str]) -> dict:
+    opts = {"consent": False, "keep": False, "scratch": None, "dry_run": False}
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg == CONSENT_FLAG:
+            opts["consent"] = True
+        elif arg == "--keep":
+            opts["keep"] = True
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+        elif arg == "--scratch":
+            opts["scratch"] = args.pop(0) if args else ""
+        elif arg.startswith("--scratch="):
+            opts["scratch"] = arg.partition("=")[2]
+        elif arg in ("-h", "--help"):
+            opts["help"] = True
+        else:
+            raise Refused(f"{PROGRAM}: unknown argument: {arg}")
+    return opts
+
+
+def real_ledger() -> Path:
+    return (Path.home() / ".self-learn").resolve()
+
+
+def scratch_path(given: str | None) -> tuple[Path, bool]:
+    """The scratch folder and whether this run creates it; refuses every
+    path it must not own (the same rules as the Linux script)."""
+    inherited = os.environ.get("SELF_LEARN_HOME")
+    if inherited and Path(inherited).expanduser().resolve() == real_ledger():
+        raise Refused(f"{PROGRAM}: REFUSED — SELF_LEARN_HOME points at the real ledger ({real_ledger()}).")
+    if given is None:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        # A hyphen in the leaf: a slash-only path of opaque segments trips
+        # the ledger's high-entropy secret scan.
+        scratch = Path(tempfile.gettempdir()) / f"self-learn-acceptance-{stamp}-{os.getpid()}"
+    else:
+        if not given:
+            raise Refused(f"{PROGRAM}: REFUSED — --scratch needs a path")
+        scratch = Path(given)
+    scratch = Path(os.path.abspath(scratch))
+    if scratch.resolve() == real_ledger():
+        raise Refused(f"{PROGRAM}: REFUSED — the scratch path IS the real ledger.")
+    if "-" not in scratch.name and "." not in scratch.name:
+        raise Refused(f"{PROGRAM}: REFUSED — the scratch folder name must contain a hyphen or a dot\n"
+                      "  (a path of opaque segments trips the ledger's secret scan).")
+    if scratch.exists():
+        if not scratch.is_dir():
+            raise Refused(f"{PROGRAM}: REFUSED — the scratch path exists and is not a folder: {scratch}")
+        if any(scratch.iterdir()):
+            raise Refused(f"{PROGRAM}: REFUSED — the scratch folder already exists and is not empty:\n"
+                          f"  {scratch}\n  This script deletes its scratch folder when it finishes; it will"
+                          " not take\n  ownership of a folder it did not create. Name an unused path.")
+        return scratch, False
+    return scratch, True
+
+
+def bundled_claude() -> str:
+    try:
+        import claude_agent_sdk
+    except ImportError:
+        return ""
+    folder = Path(claude_agent_sdk.__file__).parent / "_bundled"
+    for name in ("claude.exe", "claude"):
+        if (folder / name).is_file():
+            return str(folder / name)
+    return ""
+
+
+def bundled_version() -> str:
+    try:
+        import claude_agent_sdk
+
+        from self_learn import provider
+    except ImportError:
+        return "?"
+    return provider._bundled_cli_version(claude_agent_sdk)
+
+
+def default_choice(home: Path):
+    """Step 0: which binary a default configuration picks. Filesystem
+    checks only; no program is started."""
+    from self_learn import provider
+
+    return provider.resolve_cli_choice(home)
+
+
+def print_choice(home: Path) -> str:
+    """Prints step 0; returns the installed claude.exe it found, if any."""
+    print("STEP 0 (informational, no model call): what a DEFAULT configuration chooses")
+    try:
+        choice = default_choice(home)
+    except ImportError:
+        print("  claude_agent_sdk / self_learn not importable; nothing to report\n")
+        return ""
+    nothing = "<nothing passed — the SDK chooses>"
+    print(f"  cli_path passed to the SDK: {choice.path or nothing}")
+    print(f"  rule:                       {choice.rule}")
+    print(f"  the SDK would have chosen:  {choice.sdk_default or choice.sdk_reason}\n")
+    return choice.path if choice.path and choice.rule.startswith("installed") else ""
+
+
+def self_learn_argv() -> list[str]:
+    exe = Path(sys.executable).with_name("self-learn.exe" if os.name == "nt" else "self-learn")
+    if exe.is_file():
+        return [str(exe)]
+    return ["uv", "run", "--no-sync", "--project", str(Path(__file__).resolve().parents[1]), "self-learn"]
+
+
+class Run:
+    def __init__(self, scratch: Path):
+        self.scratch = scratch
+        self.home = scratch / "ledger"
+        self.cache = scratch / "cache"
+        self.stderr = scratch / "stderr.log"
+        self.passes = self.failures = self.skips = self.calls = 0
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("SELF_LEARN_OVERRIDE_") and k not in _SCRUBBED}
+        self.env.update(SELF_LEARN_HOME=str(self.home), XDG_CACHE_HOME=str(self.cache),
+                        SELF_LEARN_WORKER_AUTOKICK="0", SELF_LEARN_MINER_AUTOKICK="0",
+                        SELF_LEARN_NO_NOTIFY="1")
+
+    def sl(self, *args: str, extra: dict | None = None) -> subprocess.CompletedProcess:
+        env = {**self.env, **(extra or {})}
+        with self.stderr.open("a", encoding="utf-8") as err:
+            return subprocess.run([*self_learn_argv(), *args], env=env, stdout=subprocess.PIPE,
+                                  stderr=err, text=True, encoding="utf-8", errors="replace")
+
+    def sl_json(self, *args: str, extra: dict | None = None) -> dict:
+        lines = self.sl(*args, extra=extra).stdout.strip().splitlines()
+        try:
+            return json.loads(lines[-1]) if lines else {}
+        except ValueError:
+            return {"_bad_json": lines[-1]}
+
+    def git(self, *args: str) -> None:
+        with self.stderr.open("a", encoding="utf-8") as err:
+            subprocess.run(["git", "-C", str(self.home), *args], env=self.env, stdout=err, stderr=err)
+
+    def step(self, n: int, text: str) -> None:
+        print(f"STEP {n}/{TOTAL_STEPS}: {text}")
+
+    def ok(self) -> None:
+        print("PASS")
+        self.passes += 1
+
+    def bad(self, why: str) -> None:
+        print(f"FAIL: {why}")
+        self.failures += 1
+
+    def skip(self, why: str) -> None:
+        print(f"SKIPPED: {why}")
+        self.skips += 1
+
+
+def _run_record(home: Path, run_id: str) -> dict | None:
+    path = home / "cases" / "runs" / f"{run_id}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def step_1(r: Run, bundled: str, bundled_v: str) -> None:
+    r.step(1, "positive control — the doctor's sdk row must FAIL against the bundled binary")
+    if not bundled:
+        r.skip("the SDK ships no _bundled claude.exe in this venv; there is no too-old binary to point at")
+        return
+    out = r.sl("doctor", "invocation", extra={"SELF_LEARN_SDK_CLI_PATH": bundled}).stdout
+    rows = [line for line in out.splitlines() if " sdk —" in line]
+    if any("doctor: FAIL sdk —" in line for line in rows):
+        print("\n".join(line for line in rows if "FAIL" in line))
+        r.ok()
+    elif any(line.startswith(("doctor: PASS sdk —", "doctor: INFO sdk —")) for line in rows):
+        r.skip(f"the bundled binary ({bundled_v}) already clears every registered floor; nothing to trip")
+    else:
+        r.bad(f"the sdk row neither FAILed nor cleared the floor: {' | '.join(rows)}")
+
+
+def step_2(r: Run, bundled: str, working: str) -> None:
+    r.step(2, "reproduce 2026-09-14 — a steward run against the too-old binary records the REAL reason")
+    seed_error = ""
+    if r.sl("init").returncode != 0:
+        seed_error = "self-learn init failed"
+    r.git("config", "user.name", "self-learn acceptance")
+    r.git("config", "user.email", "acceptance@example.invalid")
+    (r.home / "config.yaml").write_text(
+        "steward:\n  enabled: true\n  cooldown_secs: 0\noverseer:\n  enabled: true\n  max_model_calls: 10\n",
+        encoding="utf-8")
+    for n, text in enumerate(("The acceptance ledger is scratch; nothing here is a real lesson.",
+                              "A second scratch fact, so the steward has more than one packet input.",
+                              "A third scratch fact, for the same reason as the second."), 1):
+        if r.sl("teach", "--user", "--type", "knowledge", "--fact", text,
+                "--context", f"liveness-acceptance seed {n}").returncode != 0:
+            seed_error = seed_error or f"teach failed: seed {n}"
+    pending = r.home / "user" / "pending"
+    seeded = len(list(pending.glob("lrn-*.md"))) if pending.is_dir() else 0
+    if seed_error:
+        r.bad(f"{seed_error} (see {r.stderr})")
+    elif seeded < 3:
+        r.bad(f"seeding produced {seeded} records, expected 3 (see {r.stderr})")
+    elif not bundled:
+        r.skip("no bundled binary to reproduce the failure against")
+    elif not working:
+        r.skip("no installed claude.exe found, so the analysis the steward needs cannot be produced")
+    else:
+        r.sl("worker", "run", extra={"SELF_LEARN_SDK_CLI_PATH": working})
+        r.calls += 1  # the worker reports no count; one batch, one call
+        first = r.sl_json("steward", "run", "--json", extra={"SELF_LEARN_SDK_CLI_PATH": bundled})
+        r.calls += int(first.get("calls") or 0)
+        runs = sorted((r.home / "cases" / "runs").glob("run-*.json"))
+        if not runs:
+            reason = "NO-RUN-RECORD"
+        else:
+            data = json.loads(runs[-1].read_text(encoding="utf-8"))
+            details = [str(p.get("failure_detail")) for p in data.get("packets") or [] if p.get("failure_detail")]
+            reason = " | ".join(details) or "NO-FAILURE-DETAIL"
+        print(f"  steward run 1: {json.dumps(first)}\n  committed reason: {reason}")
+        if "API Error" in reason or "does not support this model" in reason:
+            r.ok()
+        elif reason == "NO-RUN-RECORD":
+            r.bad("the steward committed no run record at all")
+        elif reason == "NO-FAILURE-DETAIL":
+            r.bad("a packet failed but the run record carries no failure_detail")
+        else:
+            r.bad(f"the committed reason is not the API message: {reason}")
+
+
+def step_3(r: Run, working: str) -> None:
+    r.step(3, "recovery — a second steward run against a working binary re-attempts and completes")
+    if not working:
+        r.skip("no installed claude.exe found")
+        return
+    # The route production uses: the binary in the scratch config.yaml, the
+    # environment variable unset. Committed: the steward refuses to continue
+    # past an unexplained dirty ledger path.
+    with (r.home / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write(f"sdk:\n  cli_path: {json.dumps(working)}\n")
+    r.git("add", "config.yaml")
+    r.git("commit", "-m", "acceptance: sdk.cli_path -> working claude")
+    print(f"  config.yaml now names: {working}")
+    second = r.sl_json("steward", "run", "--json")
+    r.calls += int(second.get("calls") or 0)
+    print(f"  steward run 2: {json.dumps(second)}")
+    run_id = str(second.get("run_id") or "")
+    record = _run_record(r.home, run_id) if run_id else None
+    if record is None:
+        verdict = f"NO-RUN-RECORD (run_id={run_id!r})"
+    else:
+        attempts = max([int(p.get("attempt_count") or 0) for p in record.get("packets") or []] or [0])
+        if record.get("status") != "complete":
+            verdict = f"RUN-NOT-COMPLETE (record status={record.get('status')}, reported {second.get('outcome')})"
+        elif attempts < 2:
+            verdict = f"NOT-RE-ATTEMPTED (highest packet attempt_count={attempts}, expected >= 2)"
+        else:
+            verdict = f"OK (status=complete, highest attempt_count={attempts}, reported {second.get('outcome')})"
+    print(f"  committed truth: {verdict}")
+    r.ok() if verdict.startswith("OK") else r.bad(verdict)
+
+
+def step_4(r: Run, working: str) -> str:
+    """Returns the date of the report the overseer wrote, if any."""
+    r.step(4, "the overseer — one real run to completion")
+    if not working:
+        r.skip("no installed claude.exe found")
+        return ""
+    first = r.sl_json("overseer", "run", "--json")
+    print(f"  overseer run: {json.dumps(first)}")
+    r.calls += int(first.get("model_calls") or 0)
+    run_id = str(first.get("run") or "")
+    record = _run_record(r.home, run_id) if run_id else None
+    if record is None:
+        verdict = f"FIRST-RUN-WROTE-NO-RECORD (status={first.get('status')}, run={run_id!r})"
+    elif record.get("actor") != "overseer":
+        verdict = f"WRONG-RECORD (actor={record.get('actor')}, expected overseer)"
+    elif record.get("status") != "complete":
+        verdict = f"FIRST-RUN-DID-NOT-COMPLETE (record status={record.get('status')}, reported {first.get('status')})"
+    else:
+        verdict = f"OK (record status=complete, reported {first.get('status')})"
+    print(f"  committed truth: {verdict}")
+    r.ok() if verdict.startswith("OK") else r.bad(verdict)
+    reports = sorted((r.home / "overseer").glob("*-report.md"))
+    return reports[-1].name[: -len("-report.md")] if reports else ""
+
+
+def _live_children(cache: Path) -> list[str]:
+    """Each recorded Claude Code child whose live identity is still the one
+    recorded: a child that outlived its run."""
+    from self_learn.primitives import procs
+
+    alive = []
+    for sidecar in cache.rglob("*.sdk-child*.pid"):
+        try:
+            record = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid, identity = record.get("pid"), record.get("identity")
+        if not isinstance(pid, int) or not isinstance(identity, dict):
+            continue
+        live = procs.process_identity(pid)
+        if live is not None and (str(live.image), live.created) == (identity.get("image"), identity.get("created")):
+            alive.append(f"{sidecar.name}: pid {pid}")
+    return alive
+
+
+async def _stop_like_the_ui(r: Run, date: str) -> tuple[int | None, bool]:
+    """Start ``summarise --stream`` as the UI does, wait for its first line,
+    then the UI's stop: a stop request, up to 10 s, then the hard stop."""
+    from self_learn import stop_request
+    from self_learn.primitives import procs
+
+    env = {**r.env}
+    proc = await procs.async_owned_child(
+        *self_learn_argv(), "summarise", f"overseer-report:{date}", "--again", "--stream",
+        env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    try:
+        await asyncio.wait_for(proc.stdout.readline(), 60)
+    except asyncio.TimeoutError:
+        pass
+    hard = False
+    if proc.returncode is None and procs.stop_owned(proc, hard=False, soft_request=stop_request.request_stop):
+        try:
+            await asyncio.wait_for(proc.wait(), 10)
+        except asyncio.TimeoutError:
+            hard = True
+            procs.stop_owned(proc, hard=True)
+            try:
+                await asyncio.wait_for(proc.wait(), 10)
+            except asyncio.TimeoutError:
+                pass
+    await procs.terminate_owned(proc, kill_grace=10)
+    return proc.returncode, hard
+
+
+def step_5(r: Run, working: str, date: str) -> None:
+    r.step(5, "a stopped call — summarise stopped mid-turn as the UI does, and no claude.exe left behind")
+    if os.name != "nt":
+        r.skip("Windows only: on Linux the UI stops these verbs with SIGTERM")
+        return
+    if not working or not date:
+        r.skip("no installed claude.exe, or no overseer report to summarise")
+        return
+    code, hard = asyncio.run(_stop_like_the_ui(r, date))
+    r.calls += 1
+    time.sleep(2)
+    left = _live_children(r.cache)
+    print(f"  summarise exit: {code}; hard stop needed: {hard}; children still running: {left or 'none'}")
+    if left:
+        r.bad(f"a Claude Code child outlived its run: {', '.join(left)}")
+    elif code != 7:
+        r.bad(f"the stopped summary exited {code}, expected 7 (interrupted)")
+    else:
+        r.ok()
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # A redirected stream on Windows is the ANSI code page; never die
+        # on a dash in the plan.
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
+    try:
+        opts = parse(argv)
+    except Refused as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if opts.get("help"):
+        print(__doc__)
+        return 0
+    print(PLAN)
+    if not opts["consent"] and not opts["dry_run"]:
+        print(f"\n{PROGRAM}: REFUSED — nothing has run.\nThis script makes REAL model calls against REAL"
+              f" credentials. Re-run it with\n  {CONSENT_FLAG}\nif that is what you want"
+              " (or --dry-run to see what it would use).", file=sys.stderr)
+        return 2
+    try:
+        scratch, creating = scratch_path(opts["scratch"])
+    except Refused as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    bundled = bundled_claude()
+    bundled_v = bundled_version()
+    if opts["dry_run"] and not opts["consent"]:
+        print(f"DRY RUN — nothing has run, nothing was created.\nscratch ledger would be: {scratch / 'ledger'}")
+        print(f"bundled claude: {bundled or '<none>'} ({bundled_v})\n")
+        working = print_choice(scratch / "ledger")
+        print(f"installed claude.exe for steps 2-5: {working or '<none found: those steps would be SKIPPED>'}")
+        return 0
+
+    r = Run(scratch)
+    r.home.mkdir(parents=True, exist_ok=True)
+    r.cache.mkdir(parents=True, exist_ok=True)
+    os.environ.update({k: r.env[k] for k in ("SELF_LEARN_HOME", "XDG_CACHE_HOME")})
+    for key in _SCRUBBED:
+        os.environ.pop(key, None)
+    working = ""
+    try:
+        working_version = "?"
+        print(f"\nbundled claude: {bundled or '<none>'} ({bundled_v})\nscratch ledger: {r.home}\n")
+        working = print_choice(r.home)
+        if working:
+            out = subprocess.run([working, "--version"], capture_output=True, text=True, timeout=60)
+            working_version = (out.stdout.split() or ["?"])[0]
+        print(f"working claude: {working or '<none installed>'} ({working_version})\n")
+        step_1(r, bundled, bundled_v)
+        step_2(r, bundled, working)
+        step_3(r, working)
+        date = step_4(r, working)
+        step_5(r, working, date)
+    finally:
+        r.step(6, "summary")
+        print(f"PASS={r.passes} FAIL={r.failures} SKIPPED={r.skips}  model calls made: ~{r.calls}  scratch: {scratch}")
+        print(f"stderr from every child is in {r.stderr}")
+        if opts["keep"]:
+            print(f"scratch ledger kept at {scratch} (--keep)")
+        elif creating:
+            shutil.rmtree(scratch, ignore_errors=True)
+            print("scratch ledger deleted; re-run with --keep to inspect it")
+        else:
+            for part in (r.home, r.cache):
+                shutil.rmtree(part, ignore_errors=True)
+            r.stderr.unlink(missing_ok=True)
+            print(f"scratch CONTENTS deleted; {scratch} existed before this run and is left in place")
+    return 1 if r.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
