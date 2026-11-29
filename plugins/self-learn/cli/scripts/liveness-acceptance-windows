@@ -340,6 +340,7 @@ def step_3(r: Run, working: str) -> None:
     r.git("add", "config.yaml")
     r.git("commit", "-m", "acceptance: sdk.cli_path -> working claude")
     print(f"  config.yaml now names: {working}")
+    runs_before = {p.stem for p in (r.home / "cases" / "runs").glob("*.json")}
     second = r.sl_json("steward", "run", "--json")
     r.calls += int(second.get("calls") or 0)
     print(f"  steward run 2: {json.dumps(second)}")
@@ -351,8 +352,13 @@ def step_3(r: Run, working: str) -> None:
         attempts = max([int(p.get("attempt_count") or 0) for p in record.get("packets") or []] or [0])
         if record.get("status") != "complete":
             verdict = f"RUN-NOT-COMPLETE (record status={record.get('status')}, reported {second.get('outcome')})"
-        elif attempts < 2:
-            verdict = f"NOT-RE-ATTEMPTED (highest packet attempt_count={attempts}, expected >= 2)"
+        # The proof of a re-attempt is that the run step 2 left unfinished
+        # is the one that completed. Its failure is an environment failure
+        # (the binary was too old), which holds the packet without using up
+        # an attempt, so the count alone stays 1 after a healthy recovery.
+        elif attempts < 2 and run_id not in runs_before:
+            verdict = (f"NOT-RE-ATTEMPTED (a new run {run_id}; highest packet attempt_count="
+                       f"{attempts}, and step 2's run was not resumed)")
         else:
             verdict = f"OK (status=complete, highest attempt_count={attempts}, reported {second.get('outcome')})"
     print(f"  committed truth: {verdict}")

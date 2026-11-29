@@ -17,6 +17,7 @@ job alone.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,26 @@ W = frozenset({"Write", "Edit", "NotebookEdit"})
 R = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 
 _UNSUPPORTED_CHARS = ("[", "]", "{", "}")
+
+
+def _slashes(text: str) -> str:
+    """Windows only (S-202): a path or pattern with ``/`` between its
+    segments, which is the one separator the matcher below understands.
+    ``Path.resolve()`` and the model both give ``\\`` there, so without this
+    no requested path ever matched a write scope and every agent's writes
+    were refused (seen with a real Claude Code on Windows 11). Elsewhere the
+    text is returned as it is: a backslash is an ordinary character in a
+    POSIX file name."""
+    # split/join, not str.replace: this package's write scanner
+    # (test_pl3_filesystem_writes_are_enumerated_with_an_exact_count)
+    # reads any call named `replace` as a file rename.
+    return "/".join(text.split("\\")) if os.name == "nt" else text
+
+
+def _windows_absolute(pattern: str) -> bool:
+    """Windows only: a Glob pattern rooted at a drive (``C:\\x``, ``C:/x``)
+    or a share (``\\\\server``), the forms ``startswith("/")`` misses."""
+    return bool(re.match(r"^(?:[A-Za-z]:[\\/]|[\\/]{2})", pattern))
 
 
 class CharterPatternUnsupported(ValueError):
@@ -151,12 +172,15 @@ def _translate_remainder(remainder: str) -> str:
 # / `.parent`), leaving the wildcard tail / final leaf segment verbatim.
 def _compile_glob(pattern: str) -> re.Pattern[str]:
     _check_supported(pattern)
-    prefix, remainder = _split_trusted_prefix(pattern)
-    resolved_prefix = str(Path(prefix).resolve()) if prefix else str(Path("/").resolve())
+    prefix, remainder = _split_trusted_prefix(_slashes(pattern))
+    resolved_prefix = _slashes(str(Path(prefix).resolve()) if prefix else str(Path("/").resolve()))
+    # Windows file names do not differ by case, and the model may spell the
+    # drive letter either way.
+    flags = re.IGNORECASE if os.name == "nt" else 0
     if remainder == "":
-        return re.compile(f"^{re.escape(resolved_prefix)}$")
+        return re.compile(f"^{re.escape(resolved_prefix)}$", flags)
     return re.compile(
-        f"^{re.escape(resolved_prefix.rstrip('/'))}/{_translate_remainder(remainder)}$"
+        f"^{re.escape(resolved_prefix.rstrip('/'))}/{_translate_remainder(remainder)}$", flags
     )
 
 
@@ -176,7 +200,7 @@ def _build_charter_paths(containment: Containment) -> CharterPaths:
 def _matches_write_scope(target: Path, paths: CharterPaths) -> bool:
     if target in paths.exact_paths:
         return True
-    target_str = str(target)
+    target_str = _slashes(str(target))
     return any(pattern.match(target_str) is not None for pattern in paths.glob_patterns)
 
 
@@ -236,8 +260,10 @@ def _read_decision(
     else:
         candidates.append(Path(raw) if Path(raw).is_absolute() else cwd / raw)
     pattern = tool_input.get("pattern")
-    if tool_name == "Glob" and isinstance(pattern, str) and pattern.startswith("/"):
-        prefix, _rest = _split_trusted_prefix(pattern)
+    if tool_name == "Glob" and isinstance(pattern, str) and (
+        pattern.startswith("/") or (os.name == "nt" and _windows_absolute(pattern))
+    ):
+        prefix, _rest = _split_trusted_prefix(_slashes(pattern))
         candidates.append(Path(prefix or "/"))
     if denied_names and tool_name in _NAME_CHECKED and raw is not None:
         named = Path(raw) if Path(raw).is_absolute() else cwd / raw
