@@ -69,30 +69,34 @@ SUBFORMS = {
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
     "bucket prune": {L}, "proposal validate": {L},
 }
-# What the switched-on capabilities (ledger, canon, hooks, sdk) release, spelled out:
-# every top-level verb, bare verb and subcommand path that runs on Windows.
-# (`index` and `skill` have no bare form: argparse requires their subcommand.)
-RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
-    "host add", "host list", "host rebind", "host remove", "host set-mode", "host commit-drift",
-    "link contradicts", "hook", "hook activate", "hook deactivate",
-    "followup done", "followup add", "notice list", "notice done",
-    "telemetry note", "telemetry flush", "telemetry read-observed",
-    "overseer status", "overseer report", "overseer open", "overseer respond",
-    "index status", "index build", "index related", "index groups",
-    "skill write", "skill retire", "skill rename", "skill veto", "skill register", "skill unregister",
-    "skill list", "skill request build", "skill request change", "skill request withdraw",
-    "skill reference show", "skill reference check", "skill reference status",
-    "skill script list", "skill script show", "skill script draft", "skill script activate",
-    "skill script deactivate", *(["skill script run"] if os.name == "nt" else []), "canary plant",
-    "case record", "case show", "case list", "case observe", "case receipt", "case index", "case refreeze",
-    "statement add", "statement list", "grant add", "grant revoke", "grant list",
-    "user-model show", "user-model add", "user-model lapse", "doctor settings",
-    "config get", "config set", "config unset", "bucket prune", "proposal validate",
-    # The sdk capability (S-192): the model-backed commands.
-    "ask", "summarise", "premises", "premises check", "worker run", "steward run", "overseer run",
-    "mine run", "mine status", "mine tasks", "mine backfill-tasks", "doctor", "doctor invocation",
-    "doctor miner", "doctor premises", "skill script review",
+# Which top-level verbs need each capability, spelled out independently of the table.
+NEEDED_BY = {
+    "ledger": LEDGER | CANON | JOBS | {"doctor"},
+    "canon": CANON | {"hook"},
+    "hooks": {"doctor", "hook"},
+    "sdk": JOBS | {"doctor", "ask", "premises", "summarise"},
+    "background": JOBS | {"serve"},
+    "supervisor": {"serve", "doctor"},
+    "desktop": {"attention"},
 }
+VERBS = BASIC | LEDGER | CANON | JOBS | {"hook", "doctor", "ask", "premises", "summarise", "serve", "attention"}
+VERB_NEEDS = {verb: {cap for cap, verbs in NEEDED_BY.items() if verb in verbs} for verb in VERBS}
+#: The capabilities switched on for Windows: the one place this is pinned
+#: (S-192 sdk, the hooks switch-on, then background and supervisor).
+SWITCHED_ON = {L, C, H, S, B, V}
+
+
+def released_forms():
+    """Every top-level verb, bare verb and subcommand path that runs on
+    Windows with the switches the table has on now, from the needs spelled
+    out above, among the forms the parser accepts (`index`, `overseer` and
+    `skill` have no bare form: argparse requires their subcommand)."""
+    from self_learn.primitives import capabilities as cap
+
+    on = {name for name, switched in cap.AVAILABLE.items() if switched}
+    needs = {**VERB_NEEDS, **SUBFORMS}
+    parsed = {form for _, form, _ in all_forms(cli._build_parser())}
+    return {form for form, need in needs.items() if need <= on} & parsed
 
 
 def test_capability_table_matches_parser():
@@ -101,17 +105,10 @@ def test_capability_table_matches_parser():
     choices = subcommands(cli._build_parser())
     verbs = {v for v in cap.REQUIRES if " " not in v and not v.startswith("-")}
     assert verbs == set(choices)
-    expected = {
-        "ledger": LEDGER | CANON | JOBS | {"doctor"},
-        "canon": CANON | {"hook"},
-        "hooks": {"doctor", "hook"},
-        "sdk": JOBS | {"doctor", "ask", "premises", "summarise"},
-        "background": JOBS | {"serve"},
-        "supervisor": {"serve", "doctor"},
-        "desktop": {"attention"},
-    }
+    expected = NEEDED_BY
+    assert verbs == VERBS
     assert set(cap.AVAILABLE) == set(expected)
-    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon", "hooks", "sdk"}
+    assert {k for k, on in cap.AVAILABLE.items() if on} == SWITCHED_ON
     for capability, needs_it in expected.items():
         assert {v for v in verbs if capability in cap.REQUIRES[v]} == needs_it
     assert {v for v in verbs if not cap.REQUIRES[v]} == BASIC
@@ -182,7 +179,11 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
         assert outcome in (None, verb), (argv, outcome)
         if outcome is None:
             released.add(form)
-    assert released == RELEASED
+    assert released == released_forms()
+    # With the switches on now, only the forms that need the desktop are refused.
+    parsed = {form for _, form, _ in all_forms(parser)}
+    assert parsed - released == {
+        form for form, need in {**VERB_NEEDS, **SUBFORMS}.items() if D in need} & parsed
     # teach: an explicit destination, a hook one included, releases the route
     # options and hook input; the analyst (no destination) needs sdk, which is on.
     assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
@@ -417,8 +418,12 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
                          (cli.gitops.procs, "run_command"), (cli.gitops.procs, "run_bounded")]:
         monkeypatch.setattr(module, attr, forbidden)
     parser = cli._build_parser()
-    forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in RELEASED]
-    assert {verb for _, verb in forms} == {"worker", "attention", "steward", "mine", "serve"}
+    released = released_forms()
+    forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in released]
+    parsed = {form for _, form, _ in all_forms(parser)}
+    assert {verb for _, verb in forms} == {
+        form.split()[0] for form in {*VERB_NEEDS, *SUBFORMS} & parsed if form not in released}
+    assert forms, "positive control: some form is still refused"
     sentinel = tmp_path / "visible"
     sentinel.write_bytes(b"baseline")
     baseline = set(tmp_path.rglob("*"))
@@ -435,6 +440,12 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
 
 @windows
 def test_background_kicks_refuse_before_settings(monkeypatch, tmp_path):
+    """A profile with background off (the switch is the rollback): both
+    kicks refuse before any setting or cache is read."""
+    from self_learn.primitives import capabilities as cap
+
+    monkeypatch.setitem(cap.AVAILABLE, "background", False)
+
     def forbidden(*args, **kwargs):
         pytest.fail("kick reached settings or cache")
     monkeypatch.setattr(worker, "_autokick_disabled", forbidden)

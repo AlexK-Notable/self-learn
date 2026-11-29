@@ -221,13 +221,11 @@ def hook_proposal_data(hook: dict, examples: dict) -> dict:
 
 
 def test_hooks_are_on_and_every_hook_form_is_released():
-    """The shipped profile: ``hooks`` on, ``background``, ``supervisor`` and
-    ``desktop`` still off. Every form that needs only switched-on
-    capabilities runs; a form that also needs one still off (``doctor``,
-    ``--selftest``, ``skill script review``, ``teach --route`` without a
-    destination) stays refused, and the run-time hook refusal is gone."""
+    """The shipped profile: ``hooks`` on (the other switches as the table
+    has them). Every form that needs only switched-on capabilities runs; a
+    form that also needs one still off stays refused, and the run-time hook
+    refusal is gone."""
     assert capabilities.AVAILABLE["hooks"] is True
-    assert not any(capabilities.AVAILABLE[c] for c in ("background", "supervisor", "desktop"))
     for form, needs in capabilities.REQUIRES.items():
         if "hooks" in needs:
             assert capabilities._available(form) == all(capabilities.AVAILABLE[c] for c in needs), form
@@ -244,17 +242,16 @@ def test_hooks_are_on_and_every_hook_form_is_released():
 
 @windows
 def test_windows_capabilities_still_off_refuse_before_any_write(box):
-    """Every hook-adjacent form that also needs a capability still off is
-    refused by the CLI before dispatch, with nothing written: the doctor
-    and the self-test (``sdk``, ``supervisor``), the script review (a model
-    call), the analyst route, and every form behind ``background`` or
-    ``desktop``."""
+    """Every form here that needs a capability the table still has off is
+    refused by the CLI before dispatch, with nothing written (the forms
+    behind ``desktop`` at least; ``serve`` and ``worker kick`` run once
+    ``background`` and ``supervisor`` are on)."""
     parser = cli._build_parser()
     off = {c for c, on in capabilities.AVAILABLE.items() if not on}
-    assert {"background", "supervisor", "desktop"} <= off
-    # The forms that needed only `sdk` beside `hooks` (the doctor, the
-    # self-test, the script review, the analyst route) run since S-192.
-    argvs = [["serve"], ["worker", "kick"], ["attention"], ["attention", "run", "x"]]
+    candidates = {("serve",): {"background", "supervisor"}, ("worker", "kick"): {"ledger", "background"},
+                  ("attention",): {"desktop"}, ("attention", "run", "x"): {"background", "desktop"}}
+    argvs = [list(argv) for argv, needs in candidates.items() if needs & off]
+    assert argvs, "positive control: the desktop forms are still off"
     before = {p: p.read_bytes() for p in box.root.rglob("*") if p.is_file() and ".git" not in p.parts}
     head = git(box.ledger, "rev-parse", "HEAD")
     for argv in argvs:

@@ -1263,6 +1263,40 @@ jobs:
             throw "Windows sdk end-to-end test selection changed: ran $($ran -join ', '); skipped $($skips.Count)"
           }
 
+      - name: Windows background work end to end (background and supervisor switched on)
+        if: ${{ !cancelled() }}
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "background-e2e.xml"
+          uv run --no-sync python -m pytest tests/test_windows_background_e2e.py -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_the_table_releases_background_work_and_keeps_the_desktop_off'
+            'test_a_second_watchdog_reads_the_first_spawn_as_an_attempt'
+            'test_the_watchdog_still_spawns_once_the_cooldown_has_passed'
+            'test_the_doctor_host_row_reads_the_task_on_windows[missing]'
+            'test_the_doctor_host_row_reads_the_task_on_windows[stopped]'
+            'test_the_doctor_host_row_reads_the_task_on_windows[running]'
+            'test_the_doctor_host_row_reads_the_task_on_windows[unknown]'
+            'test_the_doctor_host_row_never_raises_and_reads_a_heartbeat_as_before'
+            'test_teach_no_longer_says_background_analysis_is_unavailable[spawned]'
+            'test_teach_no_longer_says_background_analysis_is_unavailable[disabled]'
+            'test_one_host_tick_runs_the_catch_up_mine_the_steward_and_the_overseer'
+            'test_windows_desktop_forms_stay_refused_before_any_write'
+            'test_windows_teach_with_no_host_starts_the_worker_and_exactly_one_catch_up_mine'
+            'test_windows_a_host_run_by_hand_is_poked_and_stops_on_serve_stop'
+            'test_windows_a_catch_up_run_contains_its_model_session'
+            'test_windows_the_host_task_lifecycle'
+            'test_windows_a_stop_wins_over_a_restart_under_the_task'
+            'test_windows_a_catch_up_mine_inside_the_host_ends_with_the_host'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Windows background end-to-end test selection changed: ran $($ran -join ', '); skipped $($skips.Count)"
+          }
+
       - name: Windows premise and host path contracts
         working-directory: plugins/self-learn/cli
         run: |

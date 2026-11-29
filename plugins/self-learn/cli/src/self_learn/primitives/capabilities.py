@@ -27,8 +27,8 @@ AVAILABLE = {
     "canon": True,
     "hooks": True,
     "sdk": True,
-    "background": False,
-    "supervisor": False,
+    "background": True,
+    "supervisor": True,
     "desktop": False,
 }
 

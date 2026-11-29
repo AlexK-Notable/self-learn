@@ -678,6 +678,39 @@ def sync_venv(project: Path, timeout: float) -> tuple[bool, str]:
     return False, said
 
 
+# ------------------------------------------------------------- doctor
+
+
+#: How long the doctor's host row may wait for Task Scheduler's answer.
+DOCTOR_STATUS_SECS = 5.0
+
+
+def doctor_no_heartbeat(home: Path | str, cache_dir: Path) -> tuple[str, str] | None:
+    """The doctor's ``serve`` row on Windows when no heartbeat could be read:
+    ``(verdict, detail)`` from the host task's registration, the Windows
+    counterpart of the Linux "is the unit linked" check; ``None`` when a
+    heartbeat was read (the shared stale/fresh logic then decides). Reads
+    only: one bounded Task Scheduler query, never a write, never raises."""
+    if serve.read_heartbeat(cache_dir) is not None:
+        return None
+    try:
+        name = supervisor.host_name(home)
+        found = supervisor.status(name, timeout=DOCTOR_STATUS_SECS)
+    except Exception as exc:  # noqa: BLE001 -- a status view never raises
+        return "WARN", f"could not ask Task Scheduler about the host task ({serve._short_cause(exc)})"
+    if found.state == "unknown":
+        return "WARN", f"could not ask Task Scheduler about the host task {name} ({found.raw})"
+    if found.state == "missing":
+        return "SKIP", (f"no host task is registered for this ledger on this machine ({name}); "
+                        "`self-learn-install --register-host` registers it, or run "
+                        "`self-learn serve` in a terminal")
+    exists = serve.heartbeat_path(cache_dir).is_file()
+    seen = ("its heartbeat file exists and could not be parsed -- is `self-learn serve` writing "
+            "a valid one?" if exists else "no heartbeat was ever seen -- is `self-learn serve` running?")
+    result = "" if found.last_result is None else f", last result {found.last_result}"
+    return "FAIL", f"the host task {name} is registered ({found.state}{result}) but {seen}"
+
+
 # --------------------------------------------------------- embedding key
 
 
