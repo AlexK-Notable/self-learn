@@ -893,9 +893,10 @@ def test_windows_ui_stop_leaves_no_child(child_env, reaper, tmp_path, verb, mode
 def test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it(child_env, reaper, jobs):
     """`worker run` killed abruptly mid-call. Contained: its jobs end the
     stand-in and its grandchild with it, and the next run's sweep finds no
-    live process and clears the record. Leaked (no job was made, as before
-    S-180): both survive the kill, and the next run's sweep, seeing a dead
-    owner and the recorded identity, kills the leftover tree."""
+    live process and clears the record. Leaked (the control: no job was made,
+    so no identity was recorded either): both survive the kill, and the next
+    run's sweep, which never acts on a bare PID, leaves them alone and clears
+    the record."""
     from self_learn.invocation_sdk import lifecycle
     from test_windows_sdk_lifecycle import _terminate_pid
 
@@ -913,7 +914,7 @@ def test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it
     (sidecar,) = _sidecars(env)
     record = json.loads(sidecar.read_text(encoding="utf-8"))
     assert (record["pid"], record["owner"]["pid"]) == (session["pids"][0], session["self"]), record
-    assert record["identity"] is not None, record
+    assert (record["identity"] is not None) is jobs, record
     surface = sidecar.name.split(".")[0]
     _terminate_pid(session["self"])  # self-learn dies abruptly, mid-call
     proc.wait(timeout=60)
@@ -933,8 +934,8 @@ def test_windows_killed_worker_run_leaves_no_claude_and_the_next_sweep_clears_it
     if jobs:
         assert messages.orphan_no_live_process(surface, session["pids"][0]) in log, log[-2000:]
     else:
-        assert messages.orphan_killed(surface, session["pids"][0]) in log, log[-2000:]
-        watch.wait_dead(15)
+        assert messages.orphan_killed(surface, session["pids"][0]) not in log, log[-2000:]
+        assert watch.alive() == [True, True], "the sweep killed a process it could not identify"
     assert (sandbox.ledger / "skills" / "s" / "proposals" / f"{rid}.yaml").is_file()
 
 
