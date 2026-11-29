@@ -391,6 +391,7 @@ def test_option_inventory_is_pinned():
     pinned = {k: v.strip() for k, v in pinned.items()}
     if os.name == "nt":
         pinned["skill script run"] = "--stdin --timeout"
+        pinned["serve"] = "--max-ticks --restart --stop"  # S-187: Windows' stop request
     assert seen == pinned
 
 @windows
