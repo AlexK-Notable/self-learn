@@ -469,6 +469,9 @@ def test_windows_doctor_invocation_names_the_installed_claude_exe(ledger, capsys
     except OSError:
         shutil.copy2(bundled, installed)
     monkeypatch.setenv("PATH", str(folder) + os.pathsep + os.environ.get("PATH", ""))
+    # The SDK's own resolver is the suite's tripwire (tests/conftest.py); its
+    # answer outside a test is its bundled copy, first.
+    monkeypatch.setattr(provider, "_resolve_sdk_cli_path", lambda: (str(bundled), "bundled"))
     version = provider._bundled_cli_version(claude_agent_sdk)
     code, out, err = run(capsys, "doctor", "invocation")
     assert code == 0, err
@@ -863,7 +866,16 @@ def test_windows_ui_stop_leaves_no_child(child_env, reaper, tmp_path, verb, mode
     else:
         assert result["hard"] is True and result["rc"] not in (0, 7), result
     folder = stop_request.stop_dir()
-    assert not folder.exists() or [p for p in folder.iterdir() if p.is_file()] == []
+    left = [p.name for p in folder.iterdir() if p.is_file()] if folder.exists() else []
+    if mode == "hard":
+        # A hard stop runs no teardown: the verb's own watch marker stays,
+        # naming a process that has exited, and the next watcher drops it.
+        assert all(name.endswith(".watch") and name.startswith(f"{session['self']}-") for name in left), left
+        env.pop("W10_MODE")
+        follow = _sl(env, sandbox.host, "summarise", TARGET, "--again", "--json")
+        assert follow.returncode == 0, follow.stderr
+        left = [p.name for p in folder.iterdir() if p.is_file()]
+    assert left == []
 
 
 @windows
@@ -949,7 +961,9 @@ def test_windows_console_interrupt_of_a_foreground_run_leaves_no_child(child_env
     assert session["contained"] is contained and all(watch.alive())
     helper = subprocess.run([sys.executable, "-c", CONSOLE_HELPER, str(proc.pid), event],
                             creationflags=subprocess.DETACHED_PROCESS, capture_output=True, text=True, timeout=60)
-    assert helper.returncode == 0, helper.stderr
+    # A console close also ends every process still attached when it lands,
+    # the helper included (STATUS_CONTROL_C_EXIT).
+    assert helper.returncode in ((0, 0xC000013A) if event == "close" else (0,)), helper.stderr
     owner = _Watch([session["self"]])
     reaper.append(owner.kill)
     owner.wait_dead(30)
