@@ -667,3 +667,14 @@ def test_windows_skill_script_end_to_end(box, tmp_path, monkeypatch):
     rc, out, err = box.code("skill", "script", "run", "w10-tools/count-py")
     assert rc == 1 and "no active script" in err, (out, err)
     assert box.settings.read_bytes() == box.seed
+
+
+@windows
+def test_windows_reachability_reads_settings_that_start_with_a_byte_order_mark(tmp_path):
+    """S-201: PowerShell 5.1 writes a UTF-8 byte-order mark, guard activation
+    accepts and keeps one, and the reachability view must not then call the
+    same file unparseable. Mutation: read as plain utf-8 -> the state is
+    ``settings-unparseable``."""
+    (tmp_path / "settings.json").write_bytes(b"\xef\xbb\xbf" + b'{"hooks": {}}\r\n')
+    found = reachability.read_instrument(tmp_path)
+    assert (found.state, found.settings_usable) == ("ok", True), found

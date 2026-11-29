@@ -147,7 +147,11 @@ def read_instrument(claude_dir: Path) -> Instrument:
         state = "settings-absent"
     else:
         try:
-            data = json.loads(settings_path.read_text(encoding="utf-8"))
+            # Windows (S-201): a settings.json that starts with a UTF-8
+            # byte-order mark (PowerShell 5.1 writes one) is one guard
+            # activation accepts and keeps, so it is read here too.
+            encoding = "utf-8-sig" if os.name == "nt" else "utf-8"
+            data = json.loads(settings_path.read_text(encoding=encoding))
         except (OSError, ValueError) as exc:
             state = "settings-unparseable"
             settings_usable = False
