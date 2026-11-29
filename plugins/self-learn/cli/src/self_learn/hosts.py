@@ -364,6 +364,52 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
     )
 
 
+#: A registry path spelled for Windows: a drive letter and a separator, or a
+#: backslash UNC share.
+_WINDOWS_SPELLED = re.compile(r"[A-Za-z]:[\\/]|\\\\")
+
+
+def _other_platform_path(value: str) -> bool:
+    """Whether a registry path is spelled for the other platform: on Linux
+    a Windows drive or backslash UNC path; on Windows a path with no drive
+    or share (the capture profile's own test, ``local_registry``). A pure
+    string test: nothing on disk is consulted."""
+    if os.name == "nt":
+        return not Path(value).is_absolute()
+    return _WINDOWS_SPELLED.match(value) is not None
+
+
+def refuse_shared_registry(home: Path | str) -> None:
+    """Fix round 2 (S-191): a command that rewrites the host
+    registry refuses, before any write, while the registry holds an entry
+    spelled for the other platform. The registry has one skills-root slot
+    and no machine identity, so a write could not keep the other system's
+    entries faithfully. Reads keep their local view. A file that cannot be
+    parsed is left to :func:`load_hosts`, which reports it as before."""
+    path = hosts_path(home)
+    if not path.is_file():
+        return
+    try:
+        data = _yaml().load(path.read_text(encoding="utf-8"))
+    except (YAMLError, OSError, UnicodeDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+    entries = [("skills_root", data.get("skills_root"))]
+    projects = data.get("projects")
+    if isinstance(projects, list):
+        entries += [(f"projects[{i}]", entry) for i, entry in enumerate(projects)]
+    for where, entry in entries:
+        value = entry.get("path") if isinstance(entry, dict) else entry
+        value = value.strip() if isinstance(value, str) else value  # as load_hosts reads it
+        if isinstance(value, str) and value and _other_platform_path(value):
+            raise HostsError(
+                f"{path}: {where} is {value!r}, a path from another platform; a "
+                "registry shared between platforms is not supported for host "
+                "changes yet"
+            )
+
+
 def save_hosts(home: Path | str, hosts: Hosts) -> Path:
     """Serialize the registry back to ``<home>/hosts.yaml`` (canonical
     shape: ``skills_root`` scalar + ``projects`` list of path mappings).
@@ -850,6 +896,7 @@ def host_add(
     attribution.refuse_unless_authorized("host add", HostModeAgentRefusal)
     if os.name == "nt":
         _validate_add_arguments(Path(home), kind, mode, init)
+        refuse_shared_registry(Path(home))  # before the lock and its recovery
         # Registering a plain host nests its host lock inside this ledger lock.
         # Future Windows host writers must share this order.
         # Take the lock before the registry read that supplies the new contents.
@@ -874,6 +921,7 @@ def _host_add(
     shell started the run, so the shell's markers are not asked."""
     home = Path(home)
     _validate_add_arguments(home, kind, mode, init)
+    refuse_shared_registry(home)
     if os.name == "nt":
         from .primitives._capture_windows import checked_path, verify_project
 
@@ -1006,6 +1054,7 @@ def _host_add(
     # the round-trip instead of reconcile's generic one.
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP before opening its own
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_add", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -1079,6 +1128,7 @@ def _host_set_mode(
         raise HostsError(f"mode must be one of {list(HOST_MODES)}, got {mode!r}")
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
+    refuse_shared_registry(home)
     target = Path(path).expanduser()
     if os.name == "nt":
         linked = _windows_host_link_problem(target, f"host {target}")
@@ -1165,6 +1215,7 @@ def _host_set_mode(
     message = f"self-learn: host set-mode {kind} {target} {old_mode} → {mode}{subject_suffix}"
     with intents.ledger_write(home) as recovered:
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -1618,6 +1669,10 @@ def _project_bucket_for(home: Path, ref: str) -> Path | None:
     """Locate a project bucket by slug OR by (old) project path — the two
     things a human can still name once the repo itself has moved."""
     projects = home / "projects"
+    if os.name == "nt":  # a slug or a path, told apart; a path's bucket must record it
+        from ._windows_integration import project_bucket_for
+
+        return project_bucket_for(home, ref)
     by_slug = names.component_path(projects, ref)
     if by_slug.is_dir() and by_slug.parent == projects:
         return by_slug
@@ -1665,6 +1720,7 @@ def host_rebind(
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
+    refuse_shared_registry(home)
     bucket = _project_bucket_for(home, ref)
     hosts = load_hosts(home)
     old_path: Path | None = None
@@ -1674,6 +1730,10 @@ def host_rebind(
         old_path = bucket_project_path(bucket)
     if old_path is None and not str(ref).startswith("-"):
         old_path = Path(ref).expanduser()
+    if os.name == "nt":  # no bucket: the old path must be a registered project
+        from ._windows_integration import check_rebind
+
+        check_rebind(hosts, bucket, old_path, ref)
     if bucket is None and old_path is None:
         raise HostsError(
             f"no project bucket for {ref!r} — name its slug (see "
@@ -1741,6 +1801,7 @@ def host_rebind(
             intent_paths.append(new_bucket / "meta.yaml")
         seen: set[str] = set()
         intent_paths = [p for p in intent_paths if not (str(p) in seen or seen.add(str(p)))]
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_rebind", intent_paths, message)
 
         touched: list[Path] = []
@@ -1928,6 +1989,7 @@ def host_remove(
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
+    refuse_shared_registry(home)
     target = Path(path).expanduser().resolve()
     hosts = load_hosts(home)
     projects = [p for p in hosts.projects
@@ -1986,6 +2048,7 @@ def host_remove(
     )
     with intents.ledger_write(home) as recovered:  # BLOCKER 4 + round 7 BLOCKER 1; S-62 checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_remove", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)

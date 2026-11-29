@@ -186,6 +186,105 @@ jobs:
             throw "Windows background host test selection changed: ran $($ran.Count), skipped $($skips.Count)"
           }
 
+      - name: Windows attention terminal, session job and host repair
+        working-directory: plugins/self-learn/cli
+        run: |
+          # The runner has no Windows Terminal: put the release's portable
+          # build (pinned by digest) on PATH for this step only, so the
+          # wt.exe launch runs too.
+          $wtVersion = "1.25.3131.0"
+          $wtZip = Join-Path $env:RUNNER_TEMP "windows-terminal.zip"
+          Invoke-WebRequest -Uri "https://github.com/microsoft/terminal/releases/download/v$wtVersion/Microsoft.WindowsTerminal_$($wtVersion)_x64.zip" -OutFile $wtZip
+          if ((Get-FileHash -Algorithm SHA256 $wtZip).Hash -ne "273D6F1502ECA1B5BD95C43F5D4D7EC72CC503DF340102F8659717E5BEAD3437") { throw "Windows Terminal download digest mismatch" }
+          $wtRoot = Join-Path $env:RUNNER_TEMP "windows-terminal"
+          Expand-Archive $wtZip -DestinationPath $wtRoot
+          $wtExe = @(Get-ChildItem -Path $wtRoot -Recurse -Filter wt.exe)[0]
+          New-Item -ItemType File -Path (Join-Path $wtExe.DirectoryName ".portable") | Out-Null
+          $env:PATH = "$($wtExe.DirectoryName);$env:PATH"
+          $report = Join-Path $env:RUNNER_TEMP "attention-contracts.xml"
+          uv run --no-sync python -m pytest tests/test_windows_attention.py -p no:cacheprovider -q -rsP --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          $linux = @('test_linux_never_loads_the_windows_module', 'test_linux_packet_words_are_unchanged')
+          $wt = 'test_windows_run_in_windows_terminal_claim_from_inside_and_stop'
+          $expected = @(
+            'test_wt_command_line_escapes_subcommand_separators_and_refuses_what_it_would_change'
+            'test_broken_host_follows_the_task_state[stopped-True]'
+            'test_broken_host_follows_the_task_state[failed-True]'
+            'test_broken_host_follows_the_task_state[running-False]'
+            'test_broken_host_follows_the_task_state[missing-False]'
+            'test_broken_host_follows_the_task_state[unknown-False]'
+            'test_a_fresh_heartbeat_never_asks_task_scheduler'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[nan]'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[infinity]'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[minus-infinity]'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[huge]'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[minus-huge]'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[bool]'
+            'test_a_heartbeat_time_that_is_not_a_time_reads_as_missing[string]'
+            'test_host_status_never_raises'
+            'test_the_host_probe_is_bounded_and_never_piles_threads_up'
+            'test_fix_restarts_the_task_and_refuses_a_missing_one_saying_how_to_register'
+            'test_a_saved_process_number_outside_the_windows_range_is_malformed'
+            'test_a_record_is_judged_by_its_job_and_its_holder[open-open]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[session-only-foreign]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[no-job-closed]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[empty-closed]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[rebooted-closed]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[rebooted-but-inside-open]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[foreign-foreign]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[no-holder-closed]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[other-items-job-closed]'
+            'test_a_record_is_judged_by_its_job_and_its_holder[short-suffix-closed]'
+            'test_stop_terminates_only_an_open_job_and_waits_until_it_is_empty'
+            'test_stop_acts_only_on_this_ledgers_launch_the_claim_was_made_in[same-launch]'
+            'test_stop_acts_only_on_this_ledgers_launch_the_claim_was_made_in[superseded]'
+            'test_stop_acts_only_on_this_ledgers_launch_the_claim_was_made_in[no-job]'
+            'test_stop_acts_only_on_this_ledgers_launch_the_claim_was_made_in[other-ledger]'
+            'test_stop_acts_only_on_this_ledgers_launch_the_claim_was_made_in[other-sign-in]'
+            'test_stop_waits_for_a_launch_holding_the_items_lock_then_refuses'
+            'test_a_claim_is_this_launchs_only_from_inside_its_job_and_a_superseded_one_is_refused'
+            'test_whether_a_session_is_open_refuses_the_launch_when_it_cannot_be_told'
+            'test_launch_prefers_windows_terminal_and_records_before_it_says_go'
+            'test_launch_cancels_a_wrong_or_silent_attempt_and_falls_back_to_a_console'
+            'test_launch_skips_windows_terminal_when_the_command_line_would_change'
+            'test_launch_refuses_launch_files_that_already_exist_for_its_attempt'
+            'test_launch_reports_every_failure_of_the_holder[first-report-error]'
+            'test_launch_reports_every_failure_of_the_holder[silent]'
+            'test_launch_reports_every_failure_of_the_holder[exit-74]'
+            'test_launch_reports_every_failure_of_the_holder[second-report-error]'
+            'test_launch_reports_every_failure_of_the_holder[exit-78]'
+            'test_launch_reports_every_failure_of_the_holder[hang]'
+            'test_launch_without_an_installed_claude_refuses'
+            'test_two_runs_at_once_open_one_session'
+            'test_windows_run_in_a_new_console_claim_from_inside_and_stop'
+            'test_windows_a_session_that_exited_is_a_closed_terminal'
+            'test_windows_a_program_that_cannot_start_is_reported_at_once'
+            'test_windows_login_terminal_runs_claude_alone_in_the_home_folder'
+            'test_windows_two_runs_at_once_open_one_session'
+            'test_windows_stale_and_foreign_records_never_end_a_job'
+            'test_windows_a_member_whose_saved_identity_is_wrong_is_never_ended[created]'
+            'test_windows_a_member_whose_saved_identity_is_wrong_is_never_ended[image]'
+            'test_windows_a_claim_or_stop_from_a_superseded_launch_is_not_honoured'
+            'test_windows_terminal_search_takes_path_files_and_the_users_store_alias_only'
+            'test_windows_terminal_search_skips_path_folders_that_are_the_working_folders'
+            'test_windows_list_view_with_each_supervisor_status[stopped-True]'
+            'test_windows_list_view_with_each_supervisor_status[failed-True]'
+            'test_windows_list_view_with_each_supervisor_status[running-False]'
+            'test_windows_list_view_with_each_supervisor_status[missing-False]'
+            'test_windows_list_view_with_each_supervisor_status[unknown-False]'
+            'test_windows_list_view_and_model_free_forms_against_the_real_scheduler'
+            'test_windows_fix_restarts_a_real_host_task'
+          )
+          $expected += $wt
+          $badSkips = @($skips | Where-Object { !($linux -ccontains $_.name -and $_.skipped.message -ceq 'Linux attention contract') })
+          $delta = Compare-Object -CaseSensitive $expected $ran
+          if ($delta -or $badSkips.Count -or $skips.Count -ne $linux.Count) {
+            throw "Windows attention test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected skips $($badSkips.Count) $($delta | Out-String)"
+          }
+
       - name: Windows canon destinations
         working-directory: plugins/self-learn/cli
         run: |
@@ -240,6 +339,9 @@ jobs:
             'test_first_capture_heals_missing_project_meta'
             'test_repair_hints_follow_capabilities_and_statement_captures'
             'test_capability_table_matches_parser'
+            'test_released_forms_are_exactly_the_switched_on_rows'
+            'test_a_new_subcommand_at_any_depth_stays_refused'
+            'test_option_inventory_is_pinned'
             'test_refusal_profile_precedes_dispatch'
             'test_background_kicks_refuse_before_settings'
             'test_two_powershell_processes_share_committed_capture[default]'
@@ -637,6 +739,39 @@ jobs:
             throw "Windows containment test selection changed: ran $($ran.Count), skipped $($skips.Count), unexpected $($unexpected.Count) $($delta | Out-String)"
           }
 
+      - name: Windows ledger and canon commands
+        if: ${{ !cancelled() }}
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "ledger-verbs.xml"
+          uv run --no-sync python -m pytest tests/test_windows_ledger_verbs.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_b1_read_only_commands'
+            'test_b2_a_lessons_life_without_a_model'
+            'test_index_and_select_without_a_provider_key'
+            'test_b3_canon_writes_in_a_crlf_profile'
+            'test_windows_hook_destinations_refuse_before_writing'
+            'test_windows_refusal_state_belongs_to_one_command'
+            'test_windows_registry_refuses_a_registry_shared_with_linux'
+            'test_windows_skill_operations_keep_hook_files'
+            'test_marketplace_text_keeps_each_lines_own_ending'
+            'test_windows_identical_marketplace_bytes_are_not_a_change'
+            'test_windows_other_skill_files_compare_as_text'
+            'test_windows_a_crlf_draft_is_the_same_skill_as_its_lf_text'
+            'test_windows_a_crlf_draft_renames_under_autocrlf'
+            'test_windows_a_bare_carriage_return_marketplace_is_refused'
+            'test_windows_rollbacks_restore_the_marketplace_bytes'
+            'test_windows_script_audit_enforces_only_where_the_lifecycle_runs'
+            'test_windows_ledger_writers_take_brackets_literally'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 0) {
+            throw "Unexpected ledger-verb test selection: ran $($ran -join ', '); skipped $($skips.Count)"
+          }
+
       - name: Windows containment refusal contracts
         working-directory: plugins/self-learn/cli
         run: |
@@ -937,7 +1072,7 @@ jobs:
             'test_windows_show_reads_exact_bytes_from_a_checked_path'
             'test_windows_list_survives_an_unavailable_host'
             'test_windows_device_names_and_timeouts_are_refused'
-            'test_windows_production_defaults_refuse_run'
+            'test_windows_production_defaults_refuse_review'
             'test_windows_git_bash_discovery'
           )
           $posix = @('test_linux_surface_has_no_windows_launcher', 'test_linux_checkout_mode_decides_the_mode_check')
@@ -1300,8 +1435,8 @@ jobs:
           uv run --no-sync self-learn --help
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $errFile = Join-Path $env:RUNNER_TEMP "capture-refusal.txt"
-          $out = uv run --no-sync self-learn status 2>$errFile
-          if ($LASTEXITCODE -ne 1 -or $out -or (Get-Content $errFile -Raw).TrimEnd() -cne 'self-learn status: unavailable in Windows capture mode') {
+          $out = uv run --no-sync self-learn serve 2>$errFile
+          if ($LASTEXITCODE -ne 1 -or $out -or (Get-Content $errFile -Raw).TrimEnd() -cne 'self-learn serve: unavailable in Windows capture mode') {
             throw "Unexpected native CLI refusal"
           }
           exit 0
