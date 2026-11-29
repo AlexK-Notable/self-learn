@@ -78,7 +78,7 @@ and matching, and checked again before any decision is returned. When it is
 hit the decision is the script's own matcher-failure branch: a deny guard
 fails closed (exit 2, "guard regex failed"), a warning stays silent (exit 0).
 
-The PowerShell tool (lane w13-prompts). Claude Code on native Windows runs
+The PowerShell tool (S-198). Claude Code on native Windows runs
 commands through a ``PowerShell`` tool beside ``Bash``, whose hook input
 carries the command in ``tool_input.command`` as the Bash tool's does. A rule
 built for a guard on Bash may therefore list ``PowerShell`` right after
@@ -1764,7 +1764,7 @@ def check_examples(rule: Rule) -> list[str]:
     (``json.dumps(example)``); one sentence per example whose decision
     differs from its expected verdict.
 
-    A rule that lists the PowerShell tool (lane w13-prompts) also replays
+    A rule that lists the PowerShell tool (S-198) also replays
     each example naming Bash as the same call under PowerShell: a deny
     rule must decide it as expected, and a warning rule must warn on every
     example expected to warn (an allow example may warn under PowerShell,

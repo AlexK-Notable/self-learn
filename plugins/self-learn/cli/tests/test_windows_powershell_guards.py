@@ -1,4 +1,4 @@
-"""Guards that see PowerShell on native Windows (lane w13-prompts, Part 1).
+"""Guards that see PowerShell on native Windows (S-198, Part 1).
 
 Claude Code on native Windows has a ``PowerShell`` tool beside ``Bash``; a
 PreToolUse hook receives its command in ``tool_input.command``, the Bash

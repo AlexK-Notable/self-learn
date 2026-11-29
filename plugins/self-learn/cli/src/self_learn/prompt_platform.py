@@ -1,4 +1,4 @@
-"""Which system's prompts an agent is sent (lane w13-prompts).
+"""Which system's prompts an agent is sent (S-198).
 
 The owner's ruling, 2026-11-28: "windows gets its own prompt for the lesson
 analyst, and any other agent that requires windows specific instruction".

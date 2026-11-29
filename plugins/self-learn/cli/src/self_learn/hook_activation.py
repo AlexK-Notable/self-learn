@@ -1587,7 +1587,7 @@ def _kind(handler: dict, entry: dict) -> str:
 
 def _describe(mention: tuple[str, dict, dict], event: str, matcher: str, entry: dict,
               earlier: str | None = None) -> str:
-    """Why *mention* is not self-learn's entry. *earlier* (lane w13-prompts):
+    """Why *mention* is not self-learn's entry. *earlier* (S-198):
     the matcher an earlier self-learn registered under, which is
     self-learn's too, so a handler under it is judged by the handler."""
     other_event, item, handler = mention
@@ -1811,7 +1811,7 @@ def record_registration(
       settings.json holds exactly self-learn's entry for it (event, matcher,
       program, every argument, timeout, failure policy) and nothing else
       refers to it;
-    - ``outdated`` (lane w13-prompts): registered as an earlier self-learn
+    - ``outdated`` (S-198): registered as an earlier self-learn
       registered it, for the Bash tool only: the entry under the guard's
       recorded tools, or the rule file without the PowerShell tool, and
       otherwise exactly as ``registered``; it still guards Bash calls;

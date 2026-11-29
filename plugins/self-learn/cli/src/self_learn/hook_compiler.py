@@ -1163,7 +1163,7 @@ def rule_artifact(
     the script decides (a pattern grep reads in an unspecified or
     locale-bound way, or an example the evaluator decides differently).
 
-    *powershell* (native Windows activation, lane w13-prompts): the rule
+    *powershell* (native Windows activation, S-198): the rule
     lists the PowerShell tool after Bash (:func:`hook_rules.registered_tools`),
     so a guard on Bash also decides Claude Code's PowerShell tool there. The
     script, made from *tools* alone, is unchanged."""

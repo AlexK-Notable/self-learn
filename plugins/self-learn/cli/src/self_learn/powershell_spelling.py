@@ -1,5 +1,5 @@
 """Which guards show only a Unix spelling of a command PowerShell spells
-another way (native Windows doctor, lane w13-prompts).
+another way (native Windows doctor, S-198).
 
 On native Windows a guard on Bash also watches Claude Code's PowerShell tool
 (:func:`hook_rules.registered_tools`), with the one pattern its lesson

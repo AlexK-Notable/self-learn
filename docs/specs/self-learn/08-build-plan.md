@@ -535,7 +535,7 @@ scope. *(Dated note 2026-07-18: that gate fired and the surface shipped
 2026-07-17 under its own execution authority, `10-surface-build-plan.md`
 — still out of this plan's scope, no longer future.)*
 
-### 8.4 Native Windows: guards on both shell tools, and the agents' Windows prompts (S-NEXT-w13-prompts)
+### 8.4 Native Windows: guards on both shell tools, and the agents' Windows prompts (S-198)
 
 *Added 2026-11-28; nothing above is changed.* Claude Code on native Windows
 runs shell commands through a `PowerShell` tool beside `Bash`; its hook

@@ -1,4 +1,4 @@
-"""The Windows variants of what self-learn's agents are sent (lane w13-prompts).
+"""The Windows variants of what self-learn's agents are sent (S-198).
 
 The owner's ruling, 2026-11-28: "windows gets its own prompt for the lesson
 analyst, and any other agent that requires windows specific instruction".

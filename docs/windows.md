@@ -1,0 +1,232 @@
+# self-learn on Windows 11
+
+self-learn started as a Linux product. It now runs natively on Windows 11:
+the command-line tool (`self-learn`), the local web UI, the Claude Code hooks,
+the background host, the tray icon and the inbox. This page is for a person
+installing it on a Windows 11 machine from a source checkout. It covers what
+you need, how to install, what each installer option changes and how to undo
+it, how each feature differs from Linux, and what has not yet been proved on
+a real desktop.
+
+Every statement here is traced to the design record, the revision log in
+[`docs/specs/self-learn/README.md`](specs/self-learn/README.md). Its entries
+are numbered `S-<n>`, and the notes below cite them. A tester's walk-through
+for one evening at a real desktop is in
+[`docs/windows-tester-checklist.md`](windows-tester-checklist.md).
+
+Some words used throughout:
+
+- **Ledger**: the git repository where your lessons live
+  (`%USERPROFILE%\.self-learn` unless `SELF_LEARN_HOME` says otherwise).
+- **Host**: the background process (`self-learn serve`) that runs the nightly
+  transcript mine, the worker, and the steward and overseer jobs.
+- **Guard**: a lesson turned into a Claude Code hook that blocks (deny) or
+  warns before a matching tool call.
+- **Task Scheduler**: the Windows service that starts programs at logon. On
+  Windows it takes the place of Linux's `systemd --user` units.
+- **Junction**: a Windows directory link. The installer uses junctions where
+  Linux uses symbolic links.
+
+## Requirements
+
+The installer checks all of these before it changes anything, and stops with
+one line per problem (`install_windows.preflight`):
+
+- **Windows 11, 64-bit, with a 64-bit Python 3.12 or newer.** The Windows CI
+  jobs run 3.12 and 3.13. An older or 32-bit Python is refused: "self-learn
+  on Windows needs a 64-bit Python 3.12 or newer".
+- **uv**, found as `uv.exe` on PATH (or an absolute `UV` variable naming a
+  `uv.exe` outside the checkout and outside the current folder). Install it
+  from <https://docs.astral.sh/uv/>.
+- **Git for Windows**, found as `git.exe` on PATH, whose `git --version`
+  says `.windows.`. Install it from <https://git-scm.com/>. Its `bash.exe`
+  is also what runs Bash skill scripts (S-179).
+- **Claude Code**, a native `claude.exe` on PATH or at
+  `%USERPROFILE%\.local\bin\claude.exe` (S-180). A `.cmd` or `.bat` shim is
+  not used. The installer's hint is `irm https://claude.ai/install.ps1 | iex`.
+  Deny guards need Claude Code 2.1.295 or later, for the `onFailure: "block"`
+  setting (S-185).
+- **A local NTFS drive** for both the checkout and the Claude folder
+  (`%USERPROFILE%\.claude`, or `CLAUDE_CONFIG_DIR`). Junctions cannot be made
+  on network, relative-path or non-NTFS locations (S-172). The Claude folder
+  and its parent must already exist and must not themselves be links.
+- **A complete checkout**: the installer refuses to run from anywhere but the
+  checkout's own CLI environment, `plugins\self-learn\cli\.venv`.
+
+## Install
+
+From the checkout's root, in PowerShell, two steps (S-194):
+
+```powershell
+uv sync --locked --project plugins\self-learn\cli --extra desktop
+uv run --no-sync --project plugins\self-learn\cli self-learn-install
+```
+
+The first command builds the CLI's own environment and changes nothing else.
+The `desktop` extra brings the packages the login popup needs (S-184). The
+second command is the installer. It never syncs the environment it runs from:
+it checks it against `uv.lock` with `uv sync --locked --check`, and if the
+environment is out of date it refuses and prints the first command again.
+
+Then create the ledger once, if you do not have one, and check the result:
+
+```powershell
+self-learn init
+self-learn --selftest
+```
+
+(`self-learn` is found by name only once its folder is on PATH; see
+`--add-to-path` below. Until then, prefix commands with
+`uv run --no-sync --project plugins\self-learn\cli`.)
+
+### What a plain install changes
+
+With no options, the installer does what `install.sh` does on Linux, and it
+schedules nothing (S-194):
+
+| Change | Where | Undone by |
+|---|---|---|
+| Syncs the web UI's environment, with the `desktop` extra | `plugins\self-learn\ui\.venv` | (left in the checkout) |
+| Makes the skill visible to Claude Code: a junction | `<claude>\skills\self-learn` → the checkout's `plugins\self-learn\skills\self-learn` | `--uninstall` |
+| Makes the slash commands visible: a junction | `<claude>\commands\self-learn` → the checkout's `plugins\self-learn\commands` | `--uninstall` |
+| Adds two observer hooks to `settings.json`, in exec form: `self-learn-hook.exe session-start` (SessionStart) and `self-learn-hook.exe read-observed` (PostToolUse, `Read`, 5 s timeout) | `<claude>\settings.json`, with a backup `settings.json.self-learn-bak.<number>` beside it | `--uninstall` |
+| Records every step before making it | `%LOCALAPPDATA%\self-learn\install\checkout-<hash>.json` (one per checkout and user) | `--uninstall` removes it when nothing is left |
+
+`<claude>` is your Claude folder. The skill is `self-learn` and the commands
+are `/self-learn:teach`, `/self-learn:review` and `/self-learn:overseer`, as
+on Linux. Edits in the checkout show at once, because the installed copy is
+the checkout.
+
+A few safety rules hold for every run (S-194):
+
+- An entry the installer did not make (a folder at a junction's name, a hook
+  someone else added, a task already registered) is never replaced. It is
+  reported on a `left` line, and the run exits with status 3.
+- `settings.json` is written only if it can be read and written back without
+  loss. Otherwise the installer prints the two entries for you to add by
+  hand and changes nothing. A `settings.json` that is a link, read-only,
+  empty or unparseable is refused before anything is written.
+- Only one installer runs at a time per user. A second one says "another
+  self-learn-install is running for this user; nothing was changed".
+
+### The options
+
+Each option comes from the installer's argument parser
+(`install_windows._parser`).
+
+| Option | What it changes | How to undo it |
+|---|---|---|
+| `--dry-run` | Nothing. Prints every step it would take. It runs no `uv` at all and takes no lock. | (nothing to undo) |
+| `--add-to-path` | Appends the CLI environment's `Scripts` folder (`plugins\self-learn\cli\.venv\Scripts`, which holds `self-learn.exe`, `self-learn-hook.exe` and `self-learn-supervise.exe`) to the end of your **user** PATH (`HKCU\Environment\Path`), recording the previous value. Open a new terminal afterwards. Without this option the installer says the folder is not on PATH and that the hooks and the skill need it there. That folder also holds the environment's `python.exe` and other tools; being last on PATH, they are found only when nothing earlier has the same name. | `--uninstall` removes only that one PATH segment. |
+| `--register-host` | Registers the background host as a per-user Task Scheduler task, `\self-learn\host-<hex>`, which starts `self-learn.exe serve` through the windowless launcher `self-learn-supervise` at logon (S-181, S-196). It is not started now unless you add `--start`. | `--uninstall` unregisters it, if its action is still the one the installer registered. |
+| `--register-desktop` | Registers two more per-user tasks for the same ledger (S-197): the web UI, `\self-learn\ui-<hex>` (`self-learn-ui serve`; no logon trigger, so it runs only when the opener or the tray starts it, and exits after 10 minutes idle), and the tray icon, `\self-learn\tray-<hex>` (`self-learn-trayicon`, at logon). Nothing is registered until the `desktop` extra imports in both environments; otherwise the installer prints the `uv sync --locked --project ... --extra desktop` commands to run. | `--uninstall` unregisters both, each only while its action is still the one registered. |
+| `--start` | With `--register-host` or `--register-desktop`: starts the logon tasks now (the host and the tray; the web UI stays on demand). Given alone it is an error: "--start needs --register-host or --register-desktop". | Stop the task in Task Scheduler, or `self-learn serve --stop` for the host. |
+| `--repair` | Finishes an interrupted run and re-creates whatever the manifest records that has gone (a deleted junction, a removed hook entry). It uses the options of the original install and takes no step option (`--dry-run` still works). With no manifest it refuses. | (repair only restores what was installed) |
+| `--uninstall` | Removes only what this installer wrote and still holds what it wrote. It puts `settings.json` back byte for byte when nothing else changed it; otherwise it removes only its own two entries. It removes a junction only after checking it is a junction into this checkout, removes only empty folders it created, and names everything it leaves. It takes no step option (`--dry-run` still works). | Install again. |
+
+`--repair` and `--uninstall` cannot be combined with each other or with
+`--add-to-path`, `--register-host` or `--register-desktop`.
+
+If the manifest itself is damaged, every mode refuses and prints how to undo
+the install by hand: remove the two junctions, remove the hook entries that
+run `self-learn-hook.exe` from `settings.json` (the backups are the
+`settings.json.self-learn-bak.*` files beside it), take the `Scripts` folder
+off your user PATH, unregister any `\self-learn\host-*`, `ui-*` or `tray-*`
+task you registered, then delete the manifest (S-194).
+
+### A full desktop install
+
+To get everything Linux's `install.sh` plus the three `systemctl --user
+enable` lines give you:
+
+```powershell
+uv sync --locked --project plugins\self-learn\cli --extra desktop
+uv run --no-sync --project plugins\self-learn\cli self-learn-install --add-to-path --register-host --register-desktop --start
+```
+
+Then open a new terminal so it sees the PATH change.
+
+## Support table
+
+"Linux" describes how the feature works there today; "Windows" says whether
+it works natively. Every feature is available on Windows: the capability
+table in `plugins/self-learn/cli/src/self_learn/primitives/capabilities.py`
+has every switch on and no Linux-only command forms (S-197). The notes are
+the differences you will meet.
+
+| Feature | Linux | Windows | Notes (Windows) |
+|---|---|---|---|
+| Capture (`teach`, `import`, `show`, `list`, `init`, `host add`) | Yes | Yes | The ledger is created with `core.autocrlf=false`, `core.longpaths=true` and `core.eol=lf`, so lessons stay LF (S-169). A lesson written into an instruction file (`CLAUDE.md`, rules files, reference shelves, `MEMORY.md`) keeps that file's own line endings: CRLF files stay CRLF, and only the changed lines are touched (S-175). |
+| Review and routing (`route`, `batch`, `retire`, `replace`, `reroute`, `recompile`, the review sheets, `status`, `report`, `select`, `push`) | Yes | Yes | Released in S-191. A `rules_paths` glob must be relative with forward slashes (S-175). A command that rewrites `hosts.yaml` (`host add`, `host set-mode`, `host rebind`, `host remove`) is refused, before any write, while the registry holds a path spelled for the other system: **a host registry shared between Linux and Windows cannot be rewritten** from either side. Reads still work (S-191). Unattended `push` turns off credential prompts and uses SSH batch mode (S-173). |
+| Skills (`skill write`, `register`, `rename`, `retire`, `veto`) | Yes, installed through symbolic links | Yes, installed through directory junctions | Junctions need a local NTFS drive; network, relative and non-NTFS paths are refused (S-172). `marketplace.json` keeps each line's own ending (S-191). |
+| Skill scripts | Yes, run by their shebang | Yes, through `self-learn skill script run SKILL/NAME -- ARGS` | Windows has no shebang execution, so the new `run` command checks the copy's SHA-256 against the reviewed bytes and the approval, then runs a Python script with the environment's `python.exe` and a Bash script with Git for Windows' `bash.exe`. Without that `bash.exe`, Bash scripts show as "unavailable on this machine" (S-179). |
+| Guards (hook lessons) | Yes, a generated Bash script run by Claude Code | Yes, a JSON rule file run by `self-learn-hook.exe evaluate` | No Bash, grep or jq is needed: one evaluator gives the Bash script's answer (S-177, S-185, S-193). The rule file lives under `<claude>\hooks\` and the `settings.json` entry is in exec form; a deny guard uses `onFailure: "block"` (Claude Code 2.1.295 or later). A guard on Claude Code's Bash tool also watches its **PowerShell** tool, with one pattern; an earlier Bash-only registration is brought forward by `recompile` and `hook activate` (S-198). A guard activated on another machine of a shared ledger shows in the doctor as "not active on this machine" (S-193). A Linux shell-form entry in this machine's `settings.json` fails the doctor and blocks activation (S-193). |
+| Observer hooks (SessionStart pending count, Read telemetry) | Yes, Bash hook files | Yes, `self-learn-hook.exe session-start` and `read-observed` | Same output and exit status as the Bash files (S-170); the installer registers them (S-194). They find `self-learn.exe` through PATH, so use `--add-to-path`. |
+| The worker and the lesson analyst (`worker run`, `teach --route`) | Yes | Yes | Released in S-192. Needs a native `claude.exe` (S-180). Every Claude Code child is held in a Windows job object, so a killed self-learn takes its Claude Code processes with it, and a later run clears any leftover (S-180). The analyst is given a Windows version of its instructions (S-198). |
+| `ask` and `summarise` | Yes, stopped by SIGTERM | Yes, stopped by a stop request | Windows has no SIGTERM between processes, so a stop writes a small stop file the running command watches for; Ctrl+Break works too (S-178). The ask agent is not offered its `probe` tool, which runs `systemctl`, `journalctl` and `pacman` (S-178). |
+| Steward and overseer | Yes | Yes | Released in S-192; run nightly and weekly inside the host (S-196). Both get Windows versions of their instructions (S-198). |
+| Mining (`mine run`, `mine status`, `mine backfill-tasks`) | Yes | Yes | Transcripts are found by the session id recorded inside each file, never by their folder's name, because Claude Code's folder-naming rule on Windows is not documented. Linked folders are skipped (S-176). |
+| Premises (`premises`, `premises check`) | Yes | Yes | A premise path is a drive path (`C:\x`) or a home path (`~\x`). **Network (UNC) paths, mapped network drives and `subst` letters onto a share are refused**, because opening one sends your Windows sign-in to the server (S-186). `systemd-show`, `package` and `git-file` probes are "unavailable" with cause `platform` and never count as broken (S-178). A premise written on Linux loads on Windows and reads "unavailable", and the reverse holds on Linux (S-186). |
+| The background host (`serve`) | Yes, `self-learn-host.service` under `systemd --user` | Yes, a Task Scheduler task | **Task Scheduler instead of systemd** (S-181). Registered by `self-learn-install --register-host`. The launcher relaunches the host 5 s after a crash, and gives up after five starts in 300 s, systemd's rule for the host unit. Exit 75 (restart on new code) relaunches at once (S-181, S-188). `serve --stop` is Windows-only and lets a running job finish; the launcher waits 90 s before forcing a stop (S-188). Logoff and shutdown events do not reach the host; ending the task ends it (S-188). A second host started by hand is not refused, on either system (S-188). |
+| Kicks (`worker kick`, the kicks after `teach` and `import`, the miner's watchdog) | Yes | Yes | They start detached work that outlives the command, as on Linux (S-188, S-196). If the starting process sits in a job that forbids leaving it, the detached run ends with that job, and one log line says so; `self-learn doctor invocation` shows whether this is possible in its `jobs` row (S-183, S-192). |
+| The web UI (`self-learn-ui serve`) | Yes, `self-learn-ui.service` | Yes, an on-demand Task Scheduler task | Listens on `127.0.0.1` only, as on Linux (S-189). **The web UI exits when idle**: the registered task sets a 600-second idle window, the Linux unit's (S-197). Started by hand, it exits on idle only when `SELF_LEARN_UI_IDLE_EXIT_SECONDS` is set (S-189). Its login token sits in a private folder whose access list allows only you, SYSTEM and the administrators (S-189). |
+| The opener (`self-learn-open`) | Yes, `self-learn-ui-open` | Yes, `self-learn-open` | Opens the inbox in an Edge or Chrome app window, or `SELF_LEARN_UI_BROWSER`, else the default browser. It starts the web UI first when needed. A record id must be letters, digits, `.`, `_`, `~`, `-` (S-195). |
+| The tray icon | Yes, `self-learn-tray` (needs a tray host) | Yes, `self-learn-trayicon` | Same states, tooltips and menu as the Linux tray (S-195). Registered by `--register-desktop`; starts at logon (S-197). **No middle click**: "Mark everything decided as seen" is in the right-click menu (S-195). Quit stays quit until the next sign-in. One tray per sign-in and ledger. |
+| The login popup | Yes, `self-learn-notify` | Yes, a Windows toast | When Claude Code is signed out and a job is held, a toast appears; clicking it or its "Open" button opens the inbox in the default browser, even after the helper has exited. It needs the `desktop` extra; without it the popup is skipped and logged (S-184). |
+| Attention sessions (`attention run`, `stop`, `claim`, `fix`, the inbox) | Yes | Yes | `attention run` opens Claude Code in a Windows Terminal tab when `wt.exe` is available, else in a console window of its own. The session and everything it starts sit in one job, which "Stop it" ends (S-190). `attention fix` restarts the host task; with none registered it says to run `self-learn-install --register-host` (S-190). Released in S-197. |
+| The installer | `install.sh` (symbolic links, never enables a unit) | `self-learn-install` | See [Install](#install) above (S-194, S-197). On Linux the `self-learn-install` command exists and refuses with one line naming `install.sh`. |
+| The doctor and the selftest (`self-learn doctor`, `--selftest`) | Yes | Yes | The `serve` row reads the host task's registration: SKIP when none is registered, FAIL when one is registered but no heartbeat was seen (S-196). The `ui` row reads both desktop tasks, and `--selftest` has a Windows-only `desktop` row (S-197). The hooks row names guards that watch only Bash (S-193). `doctor invocation` shows which `claude.exe` was chosen, and a Windows-only `jobs` row (S-180, S-192). |
+
+## Known limits
+
+These come from what the people who built each piece could not prove on
+GitHub's Windows runners. The runners have no real desktop, no person
+watching the screen, no real sign-in, and no real Claude Code session.
+Nothing below is known to be broken; it is simply unseen.
+
+- **A real Claude Code session on Windows.** No test runs the real
+  `claude.exe` with a real login. So these are unproved: that Claude Code
+  loads the skill and commands through junctions, that it runs the
+  exec-form hook entries and honours their `timeout` and `onFailure`
+  settings, whether a newly activated guard takes effect without restarting
+  the session, and that a real `claude.exe` and its own children (MCP
+  servers, tool commands) are contained and cleaned up as the stand-ins are.
+- **What a person sees.** The tray icon, its menu and tooltip, the toast,
+  a real Edge or Chrome app window, which window comes to the front, and the
+  absence of flashing console windows have not been looked at on a desktop.
+- **Sign-in, sign-out, sleep and reboot.** The logon trigger, a host
+  surviving sleep and resume, and a clean restart after a reboot are
+  untested. Logoff and shutdown events do not reach the host at all; it is
+  ended with the task.
+- **uv's program launchers as task commands.** The tasks start
+  `self-learn.exe`, `self-learn-ui.exe` and `self-learn-trayicon.exe`, which
+  are small launchers uv writes. Whether they pass the exit status through
+  and die with the launcher's job was not tested.
+- **`uv sync` while self-learn is running.** Windows may refuse to replace a
+  program that is in use. When the host updates itself and the sync fails,
+  it stays on its old code and retries hourly; the exact message uv gives on
+  Windows was not seen.
+- **A standard (non-administrator) account** running the tasks, and
+  **non-English Windows**, were not exercised.
+- **Windows Terminal from the Store**, and Windows 11's "default terminal"
+  setting, were not exercised for attention sessions.
+- **Python 3.13** was run only for some parts; most Windows tests ran on
+  3.12.
+- **A ledger shared between a Linux and a Windows machine** works for
+  lessons and premises (each side reads the other's premises as
+  "unavailable"), but host changes are refused while the registry holds the
+  other system's paths, and a real push-and-pull round trip between two
+  machines was not run.
+- **Network paths.** A symbolic link that leads to a network share may
+  contact the server before the premise check refuses it. A third-party
+  network file system that reports itself as a fixed drive is not detected.
+- **The web UI's token.** One narrow window is left in which another account
+  able to change an enclosing folder could swap it before the token file is
+  created; the server's check then removes the file and refuses to start.
+- **Agents and skill scripts.** Nothing in a skill's `SKILL.md` tells an
+  agent on Windows to use `self-learn skill script run`. An agent that runs a
+  script directly through Git Bash skips the digest check.
+- **The real-model acceptance run.** `scripts/liveness-acceptance-windows`,
+  the script that checks the steward, the overseer and a stopped model call
+  against a real model, has run only its refusal and its dry plan. A person
+  runs the real path; see the tester checklist.

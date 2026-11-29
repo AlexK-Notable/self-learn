@@ -1,4 +1,4 @@
-"""Windows prompts for self-learn's agents (lane w13-prompts, Part 2).
+"""Windows prompts for self-learn's agents (S-198, Part 2).
 
 The owner's ruling, 2026-11-28: "windows gets its own prompt for the lesson
 analyst, and any other agent that requires windows specific instruction".
