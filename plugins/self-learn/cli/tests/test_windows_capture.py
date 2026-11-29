@@ -87,7 +87,7 @@ RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
     "statement add", "statement list", "grant add", "grant revoke", "grant list",
     "user-model show", "user-model add", "user-model lapse", "doctor settings",
     "config get", "config set", "config unset", "bucket prune", "proposal validate",
-    # The sdk capability (S-NEXT-w10-sdk): the model-backed commands.
+    # The sdk capability (S-192): the model-backed commands.
     "ask", "summarise", "premises", "premises check", "worker run", "steward run", "overseer run",
     "mine run", "mine status", "mine tasks", "mine backfill-tasks", "doctor", "doctor invocation",
     "doctor miner", "doctor premises", "skill script review",

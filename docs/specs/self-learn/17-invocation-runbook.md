@@ -560,7 +560,7 @@ the recovery. It refuses to do anything without
 `--i-understand-this-calls-the-real-model`, and it never touches
 `~/.self-learn`.
 
-*(added 2026-11-28, S-NEXT-w10-sdk.)* On native Windows the same role is
+*(added 2026-11-28, S-192.)* On native Windows the same role is
 played by `plugins/self-learn/cli/scripts/liveness-acceptance-windows`, a
 Python translation of the same steps, run from PowerShell with
 `uv run --no-sync --project plugins\self-learn\cli python

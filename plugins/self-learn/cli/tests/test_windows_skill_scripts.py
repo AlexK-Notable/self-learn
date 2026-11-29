@@ -495,7 +495,7 @@ def test_windows_device_names_and_timeouts_are_refused(env, capsys, tmp_path):
 @windows
 def test_windows_production_defaults_refuse_review(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SELF_LEARN_HOME", str(tmp_path / "home"))
-    # S-NEXT-w10-sdk switched sdk on: the production table releases review
+    # S-192 switched sdk on: the production table releases review
     # (its model call is the sdk capability's); with sdk off it is refused.
     assert all(capabilities.AVAILABLE[c] for c in ("ledger", "canon", "sdk"))
     assert capabilities.refused(cli._build_parser().parse_args(

@@ -24,7 +24,7 @@ What runs where:
 **Stand-ins.** When these tests were written the installed Windows CLI
 refused ``ask``, ``summarise``, ``attention check-login`` and ``worker
 kick`` (their capabilities are switched on by later integration lanes, which
-prove those pages end to end; S-NEXT-w10-sdk released ``ask`` and
+prove those pages end to end; S-192 released ``ask`` and
 ``summarise``, whose UI-style stop the CLI's ``test_windows_sdk_e2e.py``
 drives). So every test of an action, a turn or a stop runs a
 stand-in script in the CLI's place, and proves the UI's transport (how the

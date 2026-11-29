@@ -1,5 +1,5 @@
 """Parity plan 6I: the model-backed commands on native Windows, end to end
-(the ``sdk`` capability switched on, S-NEXT-w10-sdk).
+(the ``sdk`` capability switched on, S-192).
 
 Every command runs through the unmodified ``cli.main`` (in this process) or
 the installed ``self-learn.exe`` (in a child), on a scratch ledger, with no
