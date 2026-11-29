@@ -1447,7 +1447,7 @@ def _open_window(home: Path, *, no_push: bool = False) -> str:
         # background capability is off.
         from .primitives import capabilities
 
-        if False:
+        if not capabilities.AVAILABLE["background"]:
             return "disabled"
     lock_path = _p("worker.spawn.lock")
     with locks.open_lock(lock_path, purpose="truncate") as lock_fh:
@@ -1510,7 +1510,7 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
     if os.name == "nt":
         from .primitives import capabilities
 
-        if False:
+        if not capabilities.AVAILABLE["background"]:
             return "disabled"
     if _autokick_disabled(home):
         return "disabled"
