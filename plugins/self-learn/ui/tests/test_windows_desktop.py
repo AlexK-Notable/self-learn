@@ -249,7 +249,7 @@ def test_readiness_times_out_on_one_budget_and_still_opens(tmp_path):
     by the test's own bound); a doubled budget -> red."""
     ops = _FakeOps(tmp_path, tokens=["stale"], ports=[False])
     assert open_windows.wait_ready(ops, tmp_path / "t", "stale", "7357") == "timeout"
-    assert open_windows.READY_BUDGET_SECS <= ops.now < open_windows.READY_BUDGET_SECS + 0.5
+    assert 5.0 <= ops.now < 5.5, "the Linux budget: 50 steps of 0.1 s"
     ops = _FakeOps(tmp_path, tokens=["stale"], ports=[False])
     assert open_windows.run(Request(page="/inbox"), ops) == 0
     assert ops.calls[-1] == ("launch", "http://127.0.0.1:7357/inbox?token=stale")
@@ -1113,18 +1113,22 @@ def test_tray_tooltip_and_menu_labels_fit_windows():
 
 
 def test_loop_runs_callbacks_timers_and_background_results_in_order():
-    main = threading.get_ident()
     loop = tray_windows.Loop()
     seen: list = []
     loop.call_later(0.2, seen.append, "late")
     cancelled = loop.call_later(0.1, seen.append, "cancelled")
     loop.cancel(cancelled)
     loop.call_soon(seen.append, "soon")
-    loop.background(lambda: threading.get_ident(), lambda ident: seen.append(("bg", ident != main)))
+    loop_thread: list = []
+    loop.call_soon(lambda: loop_thread.append(threading.get_ident()))
+    loop.background(lambda: threading.get_ident(), lambda ident: seen.append(("bg", ident != loop_thread[0])))
     ticks = iter(range(3))
     loop.every(0.05, lambda: seen.append("tick") or next(ticks) < 1)
     loop.call_later(0.4, loop.quit)
-    loop.run()
+    runner = threading.Thread(target=loop.run, daemon=True)
+    runner.start()
+    runner.join(10)
+    assert not runner.is_alive(), "the loop never reached its quit timer"
     assert seen[0] == "soon" and ("bg", True) in seen and "late" in seen and "cancelled" not in seen
     assert seen.count("tick") == 2
 
@@ -1453,10 +1457,17 @@ def test_windows_every_icon_loads_with_pillow():
 
 
 _ICON_SCRIPT = textwrap.dedent('''\
-    import ctypes, json, os, sys, threading, time
+    import ctypes, faulthandler, json, os, sys, threading, time
     from ctypes import wintypes
     out_path = sys.argv[1]
     out = {}
+    stacks = open(out_path + ".stacks", "w")
+    faulthandler.dump_traceback_later(80, exit=True, file=stacks)
+
+    def save():
+        with open(out_path, "w", encoding="utf-8") as fh:
+            json.dump(out, fh)
+
     try:
         from self_learn_ui import open_windows, tray_windows as t
         out["hidden_console"] = open_windows.ensure_hidden_console()
@@ -1489,6 +1500,7 @@ _ICON_SCRIPT = textwrap.dedent('''\
                 native.visible = True
                 loop.call_soon(icon.tray.start, 3600)
                 out["first_poll"] = waited(lambda: icon.tray.result["tooltip"] != "self-learn: checking…")
+                save()
                 out["shown"] = shown(native)
                 out["title"] = native.title
                 out["menu"] = [str(i) for i in native.menu.items]
@@ -1498,19 +1510,24 @@ _ICON_SCRIPT = textwrap.dedent('''\
                 user32.PostMessageW(native._hwnd, 0x400 + 11, 0, 0x0202)
                 log = os.environ["FAKE_LOG"] + ".opener"
                 out["clicked"] = waited(lambda: os.path.exists(log) and "--page" in open(log).read())
+                save()
             except BaseException as exc:
                 out["setup_error"] = repr(exc)
             finally:
                 loop.call_later(0.2, icon.tray.click, "quit")
 
         threading.Thread(target=loop.run, daemon=True).start()
+        out["started"] = True
+        save()
         icon.run()
         out["ran_to_quit"] = True
         out["gone"] = not shown(icon.icon)
     except BaseException as exc:
-        out["error"] = repr(exc)
-    with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump(out, fh)
+        import traceback
+        out["error"] = traceback.format_exc()
+    save()
+    stacks.close()
+    os._exit(0)
 ''')
 
 _CONTROL_SCRIPT = textwrap.dedent('''\
@@ -1546,7 +1563,12 @@ def test_windows_real_tray_icon_is_made_clicked_and_removed_without_console_wind
     script = tray.tmp / "icon.py"
     script.write_text(_ICON_SCRIPT, encoding="utf-8")
     result = tray.tmp / "icon.json"
-    run = subprocess.run([str(pythonw), str(script), str(result)], env=env, timeout=120)
+    try:
+        run = subprocess.run([str(pythonw), str(script), str(result)], env=env, timeout=120)
+    finally:
+        print("icon script so far:", result.read_text(encoding="utf-8") if result.exists() else "(nothing)")
+        stacks = Path(f"{result}.stacks")
+        print("icon script stacks:", stacks.read_text(encoding="utf-8") if stacks.exists() else "(none)")
     out = json.loads(result.read_text(encoding="utf-8"))
     print(json.dumps({"control_child_console": control_seen, "icon": out}))
     assert "error" not in out and "setup_error" not in out, out
