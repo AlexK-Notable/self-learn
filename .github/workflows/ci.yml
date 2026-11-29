@@ -1386,6 +1386,41 @@ jobs:
             throw "Windows path test selection changed: ran $($ran.Count), missing $missing, skipped $($skips.Count)"
           }
 
+      # S-NEXT-w15-gaps: git-file premise probes against real scratch
+      # repositories, and the ask agent's Windows probe against a scratch
+      # Task Scheduler task and a stand-in launcher log.
+      - name: Windows git-file probes and the ask agent's probe
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        working-directory: plugins/self-learn/cli
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "windows-gaps.xml"
+          uv run --no-sync python -m pytest tests/test_windows_gaps.py -o xfail_strict=true -p no:cacheprovider -q -rA --junitxml=$report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cases = ([xml](Get-Content -Raw $report)).SelectNodes("//testcase")
+          $expected = @(
+            'test_windows_git_gate_takes_only_the_three_read_shapes'
+            'test_windows_git_inside_path_rule'
+            'test_windows_ask_probe_refusals_are_one_sentence'
+            'test_windows_ask_probe_log_tail_keeps_whole_newest_lines'
+            'test_windows_git_file_reads_head_contains_line_and_lines'
+            'test_windows_git_file_reads_head_not_the_work_tree'
+            'test_windows_git_file_refuses_a_junction_repo_before_git_runs'
+            'test_windows_git_file_refuses_unc_mapped_drive_and_dotdot_before_git_runs'
+            'test_windows_git_file_bounds_a_huge_file_and_a_slow_git'
+            'test_windows_git_file_platform_rules_and_the_windows_spelling'
+            'test_windows_ask_probe_task_status_of_a_stand_in_task'
+            'test_windows_ask_probe_task_log_tails_redacts_and_caps'
+            'test_windows_ask_probe_refuses_everything_else_and_runs_nothing'
+            'test_windows_ask_probe_is_bounded_on_a_hung_scheduler_query'
+          )
+          $ran = @($cases | Where-Object { !$_.SelectSingleNode("skipped") } | ForEach-Object { $_.name })
+          $skips = @($cases | Where-Object { $_.SelectSingleNode("skipped") })
+          if ((Compare-Object -CaseSensitive $expected $ran) -or $skips.Count -ne 2 -or
+              @($skips | Where-Object { $_.skipped.message -cne "Linux gaps contract" }).Count) {
+            throw "Windows gaps test selection changed: ran $($ran -join ', '), skipped $($skips.Count)"
+          }
+
       # The UI and CLI as installed wheels (lane 8K): both wheels built from
       # the checkout and from an sdist, installed into a fresh environment and
       # served. The wheel-building tests skip unless SELF_LEARN_PACKAGING_TESTS
