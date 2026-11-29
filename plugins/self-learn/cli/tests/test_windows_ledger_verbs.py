@@ -196,9 +196,14 @@ class Session:
                    SELF_LEARN_EMBED_PROVIDER="gemini")
         env.update(extra)
         env = {k: v for k, v in env.items() if v != ""}  # extra={"W4_FAKE_EMBED": ""} removes it
-        if os.name == "nt":
-            # The kicks are disabled inside worker.kick and miner.maybe_kick on
-            # Windows; asking for them shows the switch is not what stops them.
+        from self_learn.primitives import capabilities
+
+        if os.name == "nt" and not capabilities.AVAILABLE["background"]:
+            # With `background` off the kicks are disabled inside worker.kick
+            # and miner.maybe_kick on Windows; asking for them shows the switch
+            # is not what stops them. With it on, the kicks' own settings stay
+            # off here (the observer allows git only); the kicks themselves are
+            # test_windows_background_e2e.py's.
             env.update(SELF_LEARN_WORKER_AUTOKICK="1", SELF_LEARN_MINER_AUTOKICK="1")
         self.env = env
         self.profile = Path(env["USERPROFILE"])

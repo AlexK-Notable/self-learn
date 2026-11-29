@@ -1205,6 +1205,11 @@ def _serve_row(home: Path | str) -> Row:
         windows_row = _windows_host_row("serve", "the background host", run_detail)
         if windows_row is not None:
             return windows_row
+        from . import _serve_windows
+
+        unread = _serve_windows.doctor_no_heartbeat(home, cache_dir)
+        if unread is not None:
+            return Row(name="serve", verdict=unread[0], detail=unread[1] + run_detail)
     both_enabled = serve_mod.is_enabled(
         "self-learn-host.service", "default.target"
     ) and serve_mod.is_enabled("self-learn-miner.timer", "timers.target")
@@ -1274,14 +1279,15 @@ def _serve_row(home: Path | str) -> Row:
     )
 
 
-def _windows_host_row(name: str, what: str, detail: str) -> Row | None:
-    """Windows only: while the ``supervisor`` capability is off nothing runs
-    *what* under Task Scheduler, so its row says it is not installed instead
-    of reading systemd unit files that never exist here; ``None`` once the
-    capability is on (the row then does its own work)."""
+def _windows_host_row(name: str, what: str, detail: str, capability: str = "supervisor") -> Row | None:
+    """Windows only: while *capability* is off nothing runs *what* here
+    (the host needs ``supervisor``, the web UI service ``desktop``), so its
+    row says it is not installed instead of reading systemd unit files that
+    never exist here; ``None`` once the capability is on (the row then does
+    its own work)."""
     from .primitives import capabilities
 
-    if capabilities.AVAILABLE["supervisor"]:
+    if capabilities.AVAILABLE[capability]:
         return None
     return Row(
         name=name,
@@ -1352,7 +1358,7 @@ def _ui_row() -> Row:
 
     unit_name = "self-learn-ui.service"
     if os.name == "nt":
-        windows_row = _windows_host_row("ui", "the web UI service", "")
+        windows_row = _windows_host_row("ui", "the web UI service", "", "desktop")
         if windows_row is not None:
             return windows_row
     if not serve_mod.is_configured(unit_name):
