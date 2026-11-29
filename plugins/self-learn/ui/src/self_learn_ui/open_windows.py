@@ -130,11 +130,14 @@ BROWSER_IMAGES = ("msedge.exe", "chrome.exe")
 #: How long :func:`ensure_hidden_console` keeps trying to attach.
 HIDDEN_CONSOLE_SECS = 5.0
 #: The console helper: it lends its console without a window and ends as
-#: soon as a second process shares that console (or after 10 s).
-HIDDEN_CONSOLE_HELPER = ("import ctypes, time\n"
-                         "k = ctypes.WinDLL('kernel32'); ids = (ctypes.c_uint32 * 8)()\n"
+#: soon as the process named by its argument shares that console (or after
+#: 10 s). Not "a second process": a venv's python.exe is a launcher that
+#: runs the real interpreter in the same console, so two are there from the
+#: start (seen on the runner).
+HIDDEN_CONSOLE_HELPER = ("import ctypes, sys, time\n"
+                         "me = int(sys.argv[1]); k = ctypes.WinDLL('kernel32'); ids = (ctypes.c_uint32 * 64)()\n"
                          "end = time.monotonic() + 10\n"
-                         "while time.monotonic() < end and k.GetConsoleProcessList(ids, 8) < 2:\n"
+                         "while time.monotonic() < end and me not in list(ids)[:k.GetConsoleProcessList(ids, 64)]:\n"
                          "    time.sleep(0.01)\n")
 #: How long an opener waits for another one (of this user and ledger) to
 #: finish starting the server: that one's task status, task start and
@@ -515,8 +518,8 @@ def ensure_hidden_console() -> HiddenConsole:
 
     How: a console helper is started detached (``CREATE_NO_WINDOW``: a
     console without a window) and this process attaches to its console. The
-    helper ends by itself as soon as a second process shares its console,
-    and this waits until it has (the console stays while this process is
+    helper ends by itself as soon as this process shares its console, and
+    this waits until it has (the console stays while this process is
     attached). When attaching fails, the helper is ended here, with its
     console. Never by ending its tree after an attach: the console host is
     one of its descendants, and ending it would leave this process attached
@@ -539,7 +542,7 @@ def ensure_hidden_console() -> HiddenConsole:
         log("no python.exe beside this interpreter: no console without a window")
         return HiddenConsole("failed")
     try:
-        holder = procs.spawn_detached([str(python), "-I", "-S", "-c", HIDDEN_CONSOLE_HELPER])
+        holder = procs.spawn_detached([str(python), "-I", "-S", "-c", HIDDEN_CONSOLE_HELPER, str(os.getpid())])
     except OSError as exc:
         log(f"could not start a console helper ({exc.strerror or type(exc).__name__}): "
             "no console without a window")
