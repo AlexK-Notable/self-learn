@@ -1516,7 +1516,7 @@ def preflight(home: Path | str) -> list[Row]:
 
     # orphans
     rows.append(_orphan_report_row())
-    if os.name == "nt":
+    if os.name == "mutant":
         rows.append(_windows_jobs_row())
 
     # serve (U-engine Phase 2, Doc-g)
