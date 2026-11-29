@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from self_learn import cli, miner, worker
+from self_learn.primitives import capabilities
 
 windows = pytest.mark.skipif(os.name != "nt", reason="native Windows capture")
 linux = pytest.mark.skipif(os.name == "nt", reason="Linux capture contract")
@@ -51,11 +52,12 @@ SUBFORMS = {
     "skill script review": {L, C, S},
     # S-179: the launcher is registered only on Windows.
     **({"skill script run": {L}} if os.name == "nt" else {}),
-    **dict.fromkeys(("attention seen", "attention packet", "attention feedback", "attention answer",
-                     "attention undo"), {D}),
-    **dict.fromkeys(("attention run", "attention fix", "attention stop", "attention claim",
-                     "attention done"), {B, D}),
-    "attention check-login": {S, D},
+    # The inbox (S-197): what each subcommand touches.
+    **dict.fromkeys(("attention seen", "attention packet", "attention feedback"), {L, D}),
+    **dict.fromkeys(("attention answer", "attention undo"), {L, C, D}),
+    **dict.fromkeys(("attention run", "attention stop", "attention claim", "attention done"), {L, B, D}),
+    "attention fix": {L, B, V, D},
+    "attention check-login": {L, S, D},
     "steward run": {L, S},
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"), {L, S}),
     "canary plant": {L},
@@ -69,30 +71,39 @@ SUBFORMS = {
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
     "bucket prune": {L}, "proposal validate": {L},
 }
-# What the switched-on capabilities (ledger, canon, hooks, sdk) release, spelled out:
-# every top-level verb, bare verb and subcommand path that runs on Windows.
-# (`index` and `skill` have no bare form: argparse requires their subcommand.)
-RELEASED = (BASIC | LEDGER | CANON) - {"index", "skill"} | {
-    "host add", "host list", "host rebind", "host remove", "host set-mode", "host commit-drift",
-    "link contradicts", "hook", "hook activate", "hook deactivate",
-    "followup done", "followup add", "notice list", "notice done",
-    "telemetry note", "telemetry flush", "telemetry read-observed",
-    "overseer status", "overseer report", "overseer open", "overseer respond",
-    "index status", "index build", "index related", "index groups",
-    "skill write", "skill retire", "skill rename", "skill veto", "skill register", "skill unregister",
-    "skill list", "skill request build", "skill request change", "skill request withdraw",
-    "skill reference show", "skill reference check", "skill reference status",
-    "skill script list", "skill script show", "skill script draft", "skill script activate",
-    "skill script deactivate", *(["skill script run"] if os.name == "nt" else []), "canary plant",
-    "case record", "case show", "case list", "case observe", "case receipt", "case index", "case refreeze",
-    "statement add", "statement list", "grant add", "grant revoke", "grant list",
-    "user-model show", "user-model add", "user-model lapse", "doctor settings",
-    "config get", "config set", "config unset", "bucket prune", "proposal validate",
-    # The sdk capability (S-192): the model-backed commands.
-    "ask", "summarise", "premises", "premises check", "worker run", "steward run", "overseer run",
-    "mine run", "mine status", "mine tasks", "mine backfill-tasks", "doctor", "doctor invocation",
-    "doctor miner", "doctor premises", "skill script review",
+# Which top-level verbs need each capability, spelled out independently of the table.
+NEEDED_BY = {
+    "ledger": LEDGER | CANON | JOBS | {"doctor", "attention"},
+    "canon": CANON | {"hook"},
+    "hooks": {"doctor", "hook"},
+    "sdk": JOBS | {"doctor", "ask", "premises", "summarise"},
+    "background": JOBS | {"serve"},
+    "supervisor": {"serve", "doctor", "attention"},
+    "desktop": {"attention"},
 }
+VERBS = BASIC | LEDGER | CANON | JOBS | {"hook", "doctor", "ask", "premises", "summarise", "serve", "attention"}
+VERB_NEEDS = {verb: {cap for cap, verbs in NEEDED_BY.items() if verb in verbs} for verb in VERBS}
+#: The capabilities switched on for Windows: the one place this is pinned
+#: (S-192 sdk, the hooks switch-on, background and supervisor, then the
+#: desktop: every capability).
+SWITCHED_ON = {L, C, H, S, B, V, D}
+#: Forms the parser knows that stay refused on Windows, each with why. None:
+#: since the desktop switch-on every command form runs on native Windows.
+#: (`skill script run` is the reverse case: a parser node on Windows only.)
+LINUX_ONLY: dict[str, str] = {}
+
+
+def released_forms():
+    """Every top-level verb, bare verb and subcommand path that runs on
+    Windows with the switches the table has on now, from the needs spelled
+    out above, among the forms the parser accepts (`index`, `overseer` and
+    `skill` have no bare form: argparse requires their subcommand)."""
+    from self_learn.primitives import capabilities as cap
+
+    on = {name for name, switched in cap.AVAILABLE.items() if switched}
+    needs = {**VERB_NEEDS, **SUBFORMS}
+    parsed = {form for _, form, _ in all_forms(cli._build_parser())}
+    return {form for form, need in needs.items() if need <= on} & parsed
 
 
 def test_capability_table_matches_parser():
@@ -101,17 +112,10 @@ def test_capability_table_matches_parser():
     choices = subcommands(cli._build_parser())
     verbs = {v for v in cap.REQUIRES if " " not in v and not v.startswith("-")}
     assert verbs == set(choices)
-    expected = {
-        "ledger": LEDGER | CANON | JOBS | {"doctor"},
-        "canon": CANON | {"hook"},
-        "hooks": {"doctor", "hook"},
-        "sdk": JOBS | {"doctor", "ask", "premises", "summarise"},
-        "background": JOBS | {"serve"},
-        "supervisor": {"serve", "doctor"},
-        "desktop": {"attention"},
-    }
+    expected = NEEDED_BY
+    assert verbs == VERBS
     assert set(cap.AVAILABLE) == set(expected)
-    assert {k for k, on in cap.AVAILABLE.items() if on} == {"ledger", "canon", "hooks", "sdk"}
+    assert {k for k, on in cap.AVAILABLE.items() if on} == SWITCHED_ON
     for capability, needs_it in expected.items():
         assert {v for v in verbs if capability in cap.REQUIRES[v]} == needs_it
     assert {v for v in verbs if not cap.REQUIRES[v]} == BASIC
@@ -182,7 +186,12 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
         assert outcome in (None, verb), (argv, outcome)
         if outcome is None:
             released.add(form)
-    assert released == RELEASED
+    assert released == released_forms()
+    # Every form the parser knows is released on Windows, or is on the
+    # justified Linux-only list (empty since the desktop switch-on).
+    parsed = {form for _, form, _ in all_forms(parser)}
+    assert parsed - released == set(LINUX_ONLY), parsed - released
+    assert len(parsed) > 100 and {"attention", "attention run", "attention check-login", "serve"} <= released
     # teach: an explicit destination, a hook one included, releases the route
     # options and hook input; the analyst (no destination) needs sdk, which is on.
     assert cap.refused(parser.parse_args(["teach", "--dest", "claude-md", "--route", "--note", "x"]), parser) is None
@@ -190,8 +199,12 @@ def test_released_forms_are_exactly_the_switched_on_rows(monkeypatch):
     for argv in (["teach", "--dest", "hook"], ["teach", "--hook-input", "x"]):
         assert cap.refused(parser.parse_args(argv), parser) is None, argv
     assert cap.refused(parser.parse_args(["--selftest"]), parser) is None
-    # The login check also needs the desktop capability (the inbox's page).
+    # The login check also needs the desktop capability (the inbox's page):
+    # released with it, refused in a profile without it.
+    assert cap.refused(parser.parse_args(["attention", "check-login"]), parser) is None
+    monkeypatch.setitem(cap.AVAILABLE, "desktop", False)
     assert cap.refused(parser.parse_args(["attention", "check-login"]), parser) == "attention"
+    monkeypatch.setitem(cap.AVAILABLE, "desktop", True)
     # Fail closed: an unlisted verb or subcommand is refused.
     assert cap.refused(argparse.Namespace(command="unlisted", selftest=False), parser) == "unlisted"
     monkeypatch.delitem(cap.REQUIRES, "doctor settings")
@@ -416,9 +429,17 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
     for module, attr in [(miner, "maybe_kick"), (worker, "kick"), (cli.selfcheck, "run_selftest"),
                          (cli.gitops.procs, "run_command"), (cli.gitops.procs, "run_bounded")]:
         monkeypatch.setattr(module, attr, forbidden)
+    # Every capability is on (S-197): the refusal path is
+    # proved in the desktop's rollback profile.
+    if all(capabilities.AVAILABLE.values()):
+        monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
     parser = cli._build_parser()
-    forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in RELEASED]
-    assert {verb for _, verb in forms} == {"worker", "attention", "steward", "mine", "serve"}
+    released = released_forms()
+    forms = [(argv, verb) for argv, form, verb in all_forms(parser) if form not in released]
+    parsed = {form for _, form, _ in all_forms(parser)}
+    assert {verb for _, verb in forms} == {
+        form.split()[0] for form in {*VERB_NEEDS, *SUBFORMS} & parsed if form not in released}
+    assert forms, "positive control: some form is still refused"
     sentinel = tmp_path / "visible"
     sentinel.write_bytes(b"baseline")
     baseline = set(tmp_path.rglob("*"))
@@ -435,6 +456,12 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
 
 @windows
 def test_background_kicks_refuse_before_settings(monkeypatch, tmp_path):
+    """A profile with background off (the switch is the rollback): both
+    kicks refuse before any setting or cache is read."""
+    from self_learn.primitives import capabilities as cap
+
+    monkeypatch.setitem(cap.AVAILABLE, "background", False)
+
     def forbidden(*args, **kwargs):
         pytest.fail("kick reached settings or cache")
     monkeypatch.setattr(worker, "_autokick_disabled", forbidden)
@@ -559,8 +586,14 @@ def test_two_powershell_processes_share_committed_capture(tmp_path, utf8):
     log = tmp_path / "observed"
     env.update(PYTHONPATH=str(observer), CAPTURE_OBSERVED=str(log),
                CAPTURE_CLI=str(Path(sys.executable).with_name("self-learn.exe")),
-               CAPTURE_ROOT=str(tmp_path), CAPTURE_REMOTE=str(remote),
-               SELF_LEARN_WORKER_AUTOKICK="1", SELF_LEARN_MINER_AUTOKICK="1")
+               CAPTURE_ROOT=str(tmp_path), CAPTURE_REMOTE=str(remote))
+    from self_learn.primitives import capabilities
+
+    # With `background` off the capability alone stops both kicks, so they are
+    # asked for; with it on they start real work (test_windows_background_e2e.py),
+    # so their own settings stay off and capture itself still starts only git.
+    kicks = "0" if capabilities.AVAILABLE["background"] else "1"
+    env.update(SELF_LEARN_WORKER_AUTOKICK=kicks, SELF_LEARN_MINER_AUTOKICK=kicks)
     probe = subprocess.run([sys.executable, "-c", "import subprocess; subprocess.run(['synthetic-worker-sdk.exe'])"],
                            env=env, capture_output=True, timeout=20)
     assert probe.returncode and b"unexpected child synthetic-worker-sdk.exe" in probe.stderr

@@ -2639,6 +2639,12 @@ def _spawn_run(home: Path, *, no_push: bool = False) -> int:
         # way (breaking away from a job when allowed).
         from .primitives import procs
 
+        # The attempt is recorded before the spawn, under the caller's spawn
+        # lock: the kicked worker's own watchdog runs a moment later, while
+        # this child may still be starting (and has not touched the marker
+        # itself yet), and must read it as cooling rather than start a
+        # second run beside this one.
+        (miner_dir() / "miner.last-attempt").touch()
         child = procs.spawn_detached(
             [sys.executable, "-m", "self_learn.cli", "mine", "run", "--trigger", "kick"],
             cwd=str(home), env=env, log_path=miner_dir() / "miner.log",

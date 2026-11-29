@@ -3,8 +3,8 @@
 
 Every command runs through the unmodified ``cli.main`` (in this process) or
 the installed ``self-learn.exe`` (in a child), on a scratch ledger, with no
-capability patched. The model is always a stand-in: the Agent SDK client the
-backend constructs (``invocation_sdk.backend.ClaudeSDKClient``) is replaced
+capability patched except where a test names the rollback profile. The
+model is always a stand-in: the Agent SDK client the backend constructs (``invocation_sdk.backend.ClaudeSDKClient``) is replaced
 by the fake SDK client (``sdksession/fake.py``), which plays the model's part
 (it writes the stage files a session would write, or answers text). Nothing
 here starts a real Claude Code or reaches a model.
@@ -20,9 +20,11 @@ here starts a real Claude Code or reaches a model.
   before anything is written; ``--selftest``'s hooks row and the doctor's
   host rows say what is not available rather than fail; ``doctor
   invocation`` names the installed ``claude.exe`` and runs its
-  ``--version`` (a copy of the SDK's bundled program); a full ``teach`` then
-  ``worker run`` on a fresh ledger, with both auto-kicks switched on, starts
-  no detached process and writes no spawn marker; ``ask`` and
+  ``--version`` (a copy of the SDK's bundled program); in the rollback
+  profile (``background`` switched off for that one test, in its children),
+  a full ``teach`` then ``worker run`` on a fresh ledger, with both
+  auto-kicks switched on, starts no detached process and writes no spawn
+  marker; ``ask`` and
   ``summarise`` started and stopped the way the web UI does (the stop
   request, then the hard stop) leave no child behind; a ``worker run``
   killed abruptly leaves no ``claude.exe`` stand-in alive and the next run's
@@ -410,9 +412,17 @@ def test_read_commands_doctor_premises_selftest(ledger, capsys):
         code, out, err = run(capsys, *argv)
         assert code == 0 and " sdk — " in out, (argv, out, err)
         if os.name == "nt":
-            # The host rows say plainly that the host is not installed here.
-            assert "doctor: SKIP serve — not installed: the background host is not available" in out, out
-            assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
+            # The host rows follow the table: with `supervisor` on, the host
+            # row asks Task Scheduler (no task is registered for a scratch
+            # ledger); the web UI service needs `desktop`.
+            if capabilities.AVAILABLE["supervisor"]:
+                assert "doctor: SKIP serve — no host task is registered for this ledger" in out, out
+            else:
+                assert "doctor: SKIP serve — not installed: the background host is not available" in out, out
+            if not capabilities.AVAILABLE["desktop"]:
+                assert "doctor: SKIP ui — not installed: the web UI service is not available" in out, out
+            else:  # no desktop task is registered for a scratch ledger
+                assert "doctor: SKIP ui — no web UI or tray task is registered for this ledger" in out, out
             assert re.search(r"doctor: INFO jobs — (a program started|this process is in a job)", out), out
     code, out, err = run(capsys, "doctor", "miner")
     assert code == 0 and "waiting-answers" in out, err
@@ -435,16 +445,27 @@ def test_read_commands_doctor_premises_selftest(ledger, capsys):
 
 
 @windows
-def test_windows_commands_whose_capabilities_stay_off_are_refused(ledger, capsys, tmp_path):
+def test_windows_commands_whose_capabilities_stay_off_are_refused(ledger, capsys, tmp_path, monkeypatch):
     """`attention check-login` is a model call made for the inbox: it needs
-    desktop too. The host's own commands need background or supervisor."""
+    desktop too. The host's own commands need background or supervisor:
+    whichever of these the table still has off is refused (with every
+    capability on, S-197: the desktop's rollback profile)."""
     from self_learn.primitives import capabilities
 
     assert capabilities.AVAILABLE["sdk"] is True
     before = head(ledger.ledger)
     entries = sorted(tmp_path.rglob("*"))
-    for argv, verb in ((["attention", "check-login"], "attention"), (["worker", "kick"], "worker"),
-                       (["serve"], "serve"), (["attention", "run", "att-000000000000"], "attention")):
+    off = {c for c, on in capabilities.AVAILABLE.items() if not on}
+    if not off:
+        monkeypatch.setitem(capabilities.AVAILABLE, "desktop", False)
+        off = {"desktop"}
+    forms = (((["attention", "check-login"], "attention"), {"sdk", "desktop"}),
+             ((["worker", "kick"], "worker"), {"ledger", "background"}),
+             ((["serve"], "serve"), {"background", "supervisor"}),
+             ((["attention", "run", "att-000000000000"], "attention"), {"background", "desktop"}))
+    refused = [form for form, needs in forms if needs & off]
+    assert refused, "positive control: the desktop forms are still off"
+    for argv, verb in refused:
         assert run(capsys, *argv) == (1, "", f"self-learn {verb}: unavailable in Windows capture mode\n"), argv
     assert Actor.calls == [] and head(ledger.ledger) == before
     assert sorted(tmp_path.rglob("*")) == entries
@@ -649,6 +670,11 @@ def child_setup() -> None:
     from self_learn.invocation_sdk import backend as child_backend
 
     child_backend.ClaudeSDKClient = HangingClient if os.environ.get("W10_MODE") == "hang" else Actor
+    if os.environ.get("W10_BACKGROUND_OFF"):
+        # The rollback profile: `background` switched off in the table.
+        from self_learn.primitives import capabilities
+
+        capabilities.AVAILABLE["background"] = False
     if os.environ.get("W10_UNCONTAINED"):
         from self_learn.sdksession import _containment_windows as cw
 
@@ -751,14 +777,18 @@ def _kill_later(cleanups, proc):
 
 @windows
 def test_windows_teach_then_worker_run_starts_no_detached_process(child_env):
-    """A fresh ledger (never mined), both auto-kicks switched on: `teach`
-    (which kicks the worker, and whose watchdog would start a catch-up mine)
-    and `worker run` (whose end would open a follow-on window) start no
-    process other than git and nothing detached, and write no spawn marker;
-    teach says plainly that the analysis waits for `worker run`."""
+    """The rollback profile (``background`` switched off in the table, the
+    switch that undoes the background switch-on): on a fresh ledger (never
+    mined), both auto-kicks switched on, `teach` (which kicks the worker,
+    and whose watchdog would start a catch-up mine) and `worker run` (whose
+    end would open a follow-on window) start no process other than git and
+    nothing detached, and write no spawn marker; teach says plainly that the
+    analysis waits for `worker run`. With ``background`` on, the same
+    commands are `test_windows_background_e2e.py`'s."""
     sandbox, env = child_env
     observed = Path(env["W10_READY"]).with_name("observed.jsonl")
-    env.update(W10_OBSERVED=str(observed), SELF_LEARN_WORKER_AUTOKICK="1", SELF_LEARN_MINER_AUTOKICK="1")
+    env.update(W10_OBSERVED=str(observed), SELF_LEARN_WORKER_AUTOKICK="1", SELF_LEARN_MINER_AUTOKICK="1",
+               W10_BACKGROUND_OFF="1")
     # Positive control: the observer sees a detached start and its flags.
     probe = subprocess.run([sys.executable, "-c", "import subprocess, sys; subprocess.Popen([sys.executable, "
                             "'-c', 'pass'], creationflags=0x8).wait()"], env=env, timeout=60)

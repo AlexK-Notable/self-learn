@@ -151,6 +151,24 @@ def register(name: str, command: Sequence[str], *, description: str,
                         home=names.ledger_home() if home is None else Path(home), timeout=timeout)
 
 
+def register_service(name: str, command: Sequence[str], *, description: str, at_logon: bool,
+                     stop_grace: float, environment: dict[str, str] | None = None,
+                     home: Path | str | None = None, timeout: float = DEFAULT_TIMEOUT_SECS) -> None:
+    """Windows only: :func:`register` for a desktop program (the web UI, the
+    tray). *at_logon* ``False`` makes a task that runs only when started;
+    *stop_grace* is how long the launcher lets the command finish after a
+    stop request; *environment* names variables the launcher sets for the
+    command (a task carries no environment of its own). Elsewhere:
+    ``NotImplementedError`` before anything else."""
+    if os.name != "nt":
+        raise NotImplementedError("desktop tasks are registered on Windows only")
+    from . import _supervisor_tasks
+
+    _supervisor_tasks.register(name, list(command), description=description,
+                               home=names.ledger_home() if home is None else Path(home), timeout=timeout,
+                               at_logon=at_logon, stop_grace=stop_grace, environment=environment)
+
+
 def unregister(name: str, *, timeout: float = STOP_TIMEOUT_SECS) -> None:
     """Windows: stop *name* if it runs and remove that task only; a task
     that does not exist is already unregistered. Linux: ``NotImplementedError``."""
