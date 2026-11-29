@@ -1355,6 +1355,12 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     failures: list[str] = []
     inactive: list[str] = []
     placed_only: list[str] = []
+    # S-193: a live guard with nothing of it on this machine (one
+    # routed or activated on another machine of a shared ledger, or routed
+    # here and not yet activated), and registered guards that watch only the
+    # Bash tool.
+    not_active: list[str] = []
+    bash_only: list[str] = []
     checked = 0
     active = 0
 
@@ -1456,8 +1462,12 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             if state == "registered":
                 active += 1
                 owned.add(_key(str(rule_path)))
+                if "Bash" in (meta.get("tools") or []) and "PowerShell" not in (meta.get("tools") or []):
+                    bash_only.append(record.id)
             elif state == "placed":
                 placed_only.append(record.id)
+            elif state == "absent":
+                not_active.append(record.id)
             elif state == "broken":
                 failures.append(f"{record.id}: {detail}")
                 owned.add(_key(str(rule_path)))  # reported once, here
@@ -1512,9 +1522,13 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                 registrations += 1
                 link = claude_dir / "hooks" / name
                 if not link.exists():
+                    # S-193: Linux's shell form (a script under
+                    # ~/.claude/hooks); install.sh does not exist here.
                     failures.append(
-                        f"settings.json registers {cmd} but {link} is missing or "
-                        "dangling — run ./install.sh (or retire the entry)"
+                        f"settings.json registers {cmd} but {link} is missing — a "
+                        "shell-form entry in Linux's form; on Windows self-learn "
+                        "registers self-learn-hook.exe instead: remove this entry "
+                        "(`self-learn hook activate <id>` registers a guard here)"
                     )
 
     note = ""
@@ -1522,6 +1536,24 @@ def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
         note += f"; {len(placed_only)} placed but not registered ({', '.join(placed_only)})"
     if inactive:
         note += f"; {len(inactive)} inactive on this machine ({'; '.join(inactive)})"
+    if not_active:
+        note += (
+            f"; {len(not_active)} not active on this machine ({', '.join(not_active)}): "
+            "nothing of it is placed or registered here (a guard activated on another "
+            "machine stays active there) — `self-learn hook activate <id>` turns it on here"
+        )
+    if bash_only:
+        from .skill_scripts import _git_bash
+
+        note += (
+            f"; {len(bash_only)} watch only the Bash tool ({', '.join(bash_only)}): Claude "
+            "Code on Windows may run commands through its PowerShell tool, which they never see"
+        )
+        if _git_bash() is None:
+            note += (
+                ", and this machine has no Git for Windows bash.exe, so Claude Code offers no "
+                "Bash tool here and they never fire"
+            )
     if failures:
         return Verdict.FAIL, "; ".join(failures) + note
     if not hosts_known:
