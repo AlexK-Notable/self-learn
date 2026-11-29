@@ -67,7 +67,7 @@ from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from typing import Any
 
-from . import ledger_ops, premises
+from . import ledger_ops, premises, prompt_platform
 from .invocation.contract import McpTool, McpToolset, ToolReply
 from .premises import Observation, PremiseCheck, ProbeEnv
 from .records import Record, RecordError
@@ -370,6 +370,16 @@ class PremiseProbeTool:
         async def handler(args: dict[str, Any]) -> ToolReply:
             return await asyncio.to_thread(self.dispatch, args)
 
+        if prompt_platform.windows():
+            from . import prompts_windows
+
+            return McpTool(
+                TOOL_DEFINITION["name"],
+                prompts_windows.premise_tool_description(TOOL_DEFINITION["description"]),
+                TOOL_DEFINITION["input_schema"],
+                handler,
+                read_only=True,
+            )
         return McpTool(
             TOOL_DEFINITION["name"],
             TOOL_DEFINITION["description"],

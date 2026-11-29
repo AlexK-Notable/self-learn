@@ -535,6 +535,47 @@ scope. *(Dated note 2026-07-18: that gate fired and the surface shipped
 2026-07-17 under its own execution authority, `10-surface-build-plan.md`
 — still out of this plan's scope, no longer future.)*
 
+### 8.4 Native Windows: guards on both shell tools, and the agents' Windows prompts (S-NEXT-w13-prompts)
+
+*Added 2026-11-28; nothing above is changed.* Claude Code on native Windows
+runs shell commands through a `PowerShell` tool beside `Bash`; its hook
+input names the command in `tool_input.command`, as Bash's does.
+
+- **Two-tool guard rule.** A guard whose lesson names `Bash` is registered
+  on Windows under the matcher `Bash|PowerShell` (`registered_tools`: each
+  `Bash` followed by `PowerShell`), and its rule file lists both tools. The
+  evaluator decides a PowerShell call exactly as the Bash call with the same
+  command, matched raw (the S-133 command view is Bash's quoting). One
+  pattern per guard; the record, the proposal and the approved script name
+  Bash only and are the same on Linux, where nothing changes. A rule file
+  without `PowerShell` still loads. self-learn's own earlier Bash-only
+  registration (its exact handler under the recorded tools' matcher, or such
+  a rule) is reported by the doctor as a PASS naming `self-learn recompile`,
+  and `recompile` and `hook activate` bring it forward (a backup first, and
+  only when settings.json still holds the bytes read); every other entry is
+  kept. The doctor never says a guard covers PowerShell; it names a guard
+  whose firing examples start the matched command with a Unix built-in
+  PowerShell spells as a cmdlet and never show the cmdlet.
+- **Windows prompts.** An agent is sent its Windows text when it RUNS on
+  Windows (`prompt_platform.windows()`, read at composition), never by where
+  a lesson was captured. Each Windows text is a delta over the shared Linux
+  text (`prompts_windows`), which Linux never imports: the routing
+  doctrine's §5.1 for the lesson analyst (the worker's inline doctrine and
+  the one-shot analyst's appended system prompt; the doctrine file stays
+  one file), the steward's output-contract hook and probe lines and the
+  `premise_probe` tool's description, and the overseer's phase-B helper
+  rule and its format README. The Windows §5.1 says commands arrive through
+  PowerShell by default and through Bash only with Git for Windows' Bash; a
+  pattern matches both spellings (the external program's own command line;
+  a built-in's Unix spelling and its cmdlet with common aliases); the
+  matcher is GNU `grep -E` with no `(?i)`, no `\d` and no back-references;
+  Windows paths; what a guard cannot see; and every command example names
+  the Bash tool with both spellings among the examples, so a proposal
+  written on Windows validates and replays on Linux too. A lesson analysed
+  on Linux gets Linux's §5.1 and may carry a Bash-only pattern; on Windows it
+  still watches PowerShell, and the doctor names it when its examples show
+  only a Unix built-in.
+
 ## 9. Change control
 
 - Pins in §1 change only with a dated edit here + a pointer from the

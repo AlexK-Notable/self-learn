@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from . import _package_data
+from . import prompt_platform
 from . import attribution, cache_gc, domain, intents, invocation, sentinel, settings, telemetry
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
@@ -2302,6 +2303,10 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
     composed for THIS run."""
     home = Path(home)
     doctrine, registry = _doctrine_and_registry_text()
+    if prompt_platform.windows():
+        from . import prompts_windows
+
+        doctrine = prompts_windows.routing_doctrine(doctrine)
     roster = skill_roster(home)
     candidates_by_id = cluster_candidates(home, batch)
     batch_canon_bytes: list[int] = []
