@@ -25,6 +25,10 @@ made since are in the last section.
   `self-learn` verb run as a child process, one at a time. Most reads were
   also child processes: `self-learn <command> --json`, with the UI parsing
   the JSON that comes back.
+- **The host service.** `self-learn serve`, started by
+  `self-learn-host.service` and always running: it runs the nightly jobs,
+  and since 2026-11-30 it answers the UI's reads (see "The UI asks, the
+  host service gathers" below).
 
 ## What a page view does
 
@@ -222,6 +226,48 @@ and read it again.
   and the reference-read counts as a lower bound, where
   `self-learn report --json` typed in a terminal files first and shows
   `ok`.
+
+### 2026-11-30: the UI asks, the host service gathers
+
+The rule, in the user's words: "web ui is web ui. it handles displaying
+and parsing data, not gathering it." Two earlier changes had crossed it:
+the UI server had been calling the inbox's reader inside its own process,
+and was about to do the same for the lesson list. Both were ways around
+the 0.2 s a new `self-learn` process needs before it does any work.
+
+- **The host service answers reads** (`self_learn.reads`, 02 §3a.10b). It
+  listens on a socket only this user can open, in the ledger's cache
+  folder. A request names a read; the answer is the value the command
+  would print as JSON, made by the same function. It offers the inbox's
+  list and the lesson list so far.
+- **The UI asks it** (`ledger._ask_host`) and holds no reader of its own.
+  The in-process inbox read is gone.
+- **When nobody answers, the UI starts the command**, as it always did:
+  the service is stopped, is restarting itself after new code landed, or
+  has `serve.reads` off. Pages are slower then, never broken.
+- **An inbox item's detail is still the command**
+  (`attention packet <id> --json`), for the reasons given above.
+
+Measured against the live ledger with a listener started by hand:
+
+| Read | As a command | Asked of the listener |
+|---|---|---|
+| The lesson list (`list --json --include-deferred`) | 0.24 s | 0.02 s |
+| The inbox's list (`attention --json`) | 0.35 s | 0.08 s |
+
+**Still gathered by the UI itself, and to move the same way.** The UI's
+data module (`ledger.py`) was written as "the one I/O module" and reads a
+good deal directly. In the order they will move:
+
+1. `status`, `report`, `mine status` and `config get`: commands the UI
+   starts. The usage filing the UI starts (the entry above) moves with
+   `report`.
+2. A lesson page's own files: the lesson, its proposal, its diff, its
+   cluster, read by the UI from the ledger folder.
+3. An inbox item's conversation rows and answer previews, read by the UI
+   through the command's own functions.
+4. The weekly report's text, the bucket folders, the host service's
+   heartbeat.
 
 ### Still slow, in order of what it costs
 

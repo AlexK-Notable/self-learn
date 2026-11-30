@@ -4968,6 +4968,51 @@ the file costs one slow read and changes no answer.
   setting again every 5 s and, finding it off, forgets what it holds. Off
   leaves the files where they are.
 
+### 3a.10b The host service's read listener *(S-NEXT-host-reads)*
+
+The web UI displays and parses; it does not gather (the user, 2026-11-30:
+"web ui is web ui. it handles displaying and parsing data, not gathering
+it."). What a page shows is gathered by the host service (`self-learn
+serve`), which is already running with the code loaded, and handed over on
+request. `reads` is the listener, `reads_wire` the wire and the client.
+
+- **Where.** A Unix stream socket, `reads.sock`, in the ledger's own cache
+  folder (`<cache root>/home-<fingerprint>/`, beside the service's
+  heartbeat), mode 0600. No listener on Windows.
+- **The wire.** One request and one answer per connection, each one line
+  of JSON. Request: `{"v": 1, "home": <ledger folder>, "read": <name>,
+  "args": {...}}`. Answer: `{"v": 1, "ok": true, "data": ...}` or `{"v": 1,
+  "ok": false, "kind": <why>, "error": <one line>}`.
+- **The reads.** Each is the value its command prints as JSON, made by the
+  function the command calls, so the two cannot differ: `attention`
+  (`attention --json`, no arguments) and `list` (`list --json`; arguments
+  `include_deferred`, `surface_fill`, `record_id`, `surface_fill_id`).
+  Nothing that writes to the ledger, takes the commit lock, or starts a
+  job or a model call is ever offered. An inbox item's packet is not
+  offered: it can sweep every transcript on the machine, and stays a
+  command that can be stopped and gives its memory back.
+- **Refusals.** `unknown-read`, `wrong-home` (the request names another
+  ledger than the service serves), `bad-request` (another version, a
+  malformed request, an argument the listener does not know) and `busy`
+  (more than four requests at once, after a 5 s wait) all mean "start the
+  command instead": the client treats them as no answer. `no-home` (the
+  ledger folder is missing or not a repository, in the command's words)
+  and `failed` (the read raised) are the read's own failure and are
+  reported as one; the command is not started for the same work.
+- **The client** (`reads_wire.ask`) returns no answer, never an error,
+  when nobody listens: the service is stopped, is between two images of
+  itself after a landing, or has the setting off. Whoever asked then
+  starts the command, exactly as before there was a listener. The UI does
+  not ask at all when it was told to run a specific program
+  (`SELF_LEARN_UI_CLI_BIN`) or handed an environment for the command.
+- **Beside the jobs.** Requests are answered on threads of their own in
+  the service's process, while a tick's job may be running. A read that
+  raises is that request's failed answer and nothing more; the listener
+  failing to start is one line on stderr and the service runs the same.
+- **The switch.** `serve.reads` (bool, default on;
+  `SELF_LEARN_SERVE_READS`), read when the service starts: off, it never
+  listens and every read is a command again.
+
 ### 3a.11 The inbox: items, the kind table, the packet, the workspace transcript *(S-121)*
 
 *(Added by the attention round, 2026-10-31c; design

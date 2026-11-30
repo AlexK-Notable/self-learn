@@ -1595,6 +1595,23 @@ REGISTRY: tuple[Setting, ...] = (
             "self-learn code it runs has changed on disk"
         ),
     ),
+    # S-207: the host process answers the web UI's reads over a socket
+    # only this user can open (`reads`), so a page does not start a
+    # command for each one. On by default; off, the process never listens
+    # and every read is a command again -- the rollback switch. Read when
+    # the process starts.
+    Setting(
+        name="serve.reads",
+        env_var="SELF_LEARN_SERVE_READS",
+        config_section="serve",
+        config_key="reads",
+        kind="bool",
+        default=True,
+        description=(
+            "whether the host process answers the web UI's reads itself; "
+            "off, each read starts a command (slower pages)"
+        ),
+    ),
     # -------------------------------------------------------- ledger
     Setting(
         name="ledger.actor",

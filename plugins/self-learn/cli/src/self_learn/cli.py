@@ -2897,6 +2897,32 @@ def _add_surface_fill(
         )
 
 
+def list_json(
+    home: Path,
+    *,
+    include_deferred: bool = False,
+    surface_fill: bool = False,
+    record_id: str | None = None,
+    surface_fill_id: str | None = None,
+) -> list[dict]:
+    """What ``list --json`` prints, as a value: the queue's items, cut to
+    *record_id* when given, with ``surface_fill`` added to every item
+    (*surface_fill*) or to the one named (*surface_fill_id*). Read-only:
+    it reads lesson files and the files lessons are placed in, writes
+    nothing and starts nothing. ``_cmd_list`` prints it after the home
+    gate; the web UI's server calls it in its own process (S-207), so the
+    two can never answer differently."""
+    items = list_items(home, include_deferred=include_deferred)
+    if record_id is not None:
+        items = [i for i in items if i["id"] == record_id]
+    if surface_fill or surface_fill_id is not None:
+        fill_items = items if surface_fill_id is None else [
+            i for i in items if i["id"] == surface_fill_id
+        ]
+        _add_surface_fill(home, fill_items)
+    return items
+
+
 def _cmd_list(
     as_json: bool,
     include_deferred: bool,
@@ -2908,18 +2934,15 @@ def _cmd_list(
     if (code := _home_gate(home)) is not None:
         return code
     _warn_unparseable(home)
+    if as_json:
+        print(json.dumps(list_json(
+            home, include_deferred=include_deferred, surface_fill=surface_fill,
+            record_id=record_id, surface_fill_id=surface_fill_id,
+        )))
+        return EXIT_OK
     items = list_items(home, include_deferred=include_deferred)
     if record_id is not None:
         items = [i for i in items if i["id"] == record_id]
-
-    if as_json:
-        if surface_fill or surface_fill_id is not None:
-            fill_items = items if surface_fill_id is None else [
-                i for i in items if i["id"] == surface_fill_id
-            ]
-            _add_surface_fill(home, fill_items)
-        print(json.dumps(items))
-        return EXIT_OK
 
     if not items:
         print("self-learn: 0 records")

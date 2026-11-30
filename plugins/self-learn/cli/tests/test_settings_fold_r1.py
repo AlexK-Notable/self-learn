@@ -255,6 +255,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "sdk.max_turns.ask",  # attention round 2026-10-31c (design r2 §4.11), ask-agent lane
         "serve.tick_secs",
         "serve.restart_on_new_code",  # L6 (2026-10-31)
+        "serve.reads",  # S-207, 2026-11-30: the read listener, and its rollback switch
         "ledger.actor",
         "ledger.glob_probe_budget_s",
     ]
