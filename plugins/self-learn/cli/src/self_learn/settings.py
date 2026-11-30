@@ -2201,17 +2201,25 @@ def override(name: str, value: SettingValue) -> Iterator[None]:
             f"setting whose OWN default is None accepts None here."
         )
     env_var = _override_env_var(name)
+    encoded = _encode_override_value(value, setting.kind)
     prior = os.environ.get(env_var)
-    os.environ[env_var] = _encode_override_value(value, setting.kind)
     # Only a span that put the override there counts as this process's
     # own: one already in the environment was somebody's, and stays shown.
+    # The count is raised BEFORE the variable is set and lowered AFTER it
+    # is taken back, so a reader on another thread never sees the variable
+    # without the count (`without_own_overrides`).
     own = prior is None
     if own:
         with _OWN_OVERRIDES_LOCK:
             _OWN_OVERRIDES[env_var] = _OWN_OVERRIDES.get(env_var, 0) + 1
+    os.environ[env_var] = encoded
     try:
         yield
     finally:
+        if prior is None:
+            os.environ.pop(env_var, None)
+        else:
+            os.environ[env_var] = prior
         if own:
             with _OWN_OVERRIDES_LOCK:
                 left = _OWN_OVERRIDES.get(env_var, 0) - 1
@@ -2219,10 +2227,6 @@ def override(name: str, value: SettingValue) -> Iterator[None]:
                     _OWN_OVERRIDES[env_var] = left
                 else:
                     _OWN_OVERRIDES.pop(env_var, None)
-        if prior is None:
-            os.environ.pop(env_var, None)
-        else:
-            os.environ[env_var] = prior
 
 
 #: Override variables this process set on itself with :func:`override` and

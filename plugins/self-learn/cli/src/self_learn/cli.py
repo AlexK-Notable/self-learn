@@ -1118,7 +1118,8 @@ def _build_parser() -> argparse.ArgumentParser:
     read_p.add_argument("read_name", metavar="NAME", help="the read, e.g. record, locate, buckets")
     read_p.add_argument(
         "--args", dest="read_args", default=None, metavar="JSON",
-        help="the read's arguments as one JSON object, e.g. '{\"record_id\": \"lrn-1a2b3c4d\"}'",
+        help="the read's arguments as one JSON object, e.g. '{\"record_id\": \"lrn-1a2b3c4d\"}'; "
+             "'-' reads the object from standard input (for arguments too long for a command line)",
     )
 
     worker_p = sub.add_parser(
@@ -2948,7 +2949,8 @@ def list_json(
     *record_id* when given, with ``surface_fill`` added to every item
     (*surface_fill*) or to the one named (*surface_fill_id*). Read-only:
     it reads lesson files and the files lessons are placed in, writes
-    nothing and starts nothing. ``_cmd_list`` prints it after the home
+    nothing to the ledger (it may add to the lesson-header copy under the
+    cache folder, as any command may) and starts nothing. ``_cmd_list`` prints it after the home
     gate, and the host service's read listener hands it to the web UI
     (S-207, `reads`), so the two can never answer differently."""
     items = list_items(home, include_deferred=include_deferred)
@@ -4659,10 +4661,16 @@ def _cmd_read(name: str, raw_args: str | None) -> int:
     Writes nothing: no flush, no commit, no heartbeat, no mining tick
     (``_main``), and the upkeep the listener runs beside the ``report``
     read (filing waiting usage events) is switched off for this process,
-    which ends as soon as it has printed."""
+    which ends as soon as it has printed.
+
+    ``--args -`` reads the JSON object from standard input: a list of
+    lesson ids can outgrow a command line (Windows caps one at 32,767
+    characters)."""
     from . import reads
     from . import reads_wire as wire
 
+    if raw_args == "-":
+        raw_args = sys.stdin.read()
     try:
         args = json.loads(raw_args) if raw_args is not None else {}
     except ValueError as exc:

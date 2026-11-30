@@ -31,6 +31,7 @@ content change between the human's read and their keystroke.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import secrets
 from collections.abc import Awaitable, Callable
@@ -215,6 +216,16 @@ class ProposalSlot:
     def clear(self) -> None:
         self._current = None
 
+    def clear_if_current(self, nonce: str) -> bool:
+        """Clear only the proposal minted with *nonce*: a handler that let
+        go of the event loop (a read, a verb) between seeing a proposal
+        and clearing it must never clear one a pane offered meanwhile,
+        which carries a new nonce."""
+        if self._current is not None and self._current.nonce == nonce:
+            self._current = None
+            return True
+        return False
+
     def clear_for_record(self, record_id: str) -> bool:
         """Clear-set member: the record left pending (resolved
         elsewhere, or a confirm just resolved it)."""
@@ -286,8 +297,13 @@ def validate_proposal(
                 f"this session is bound to {scope.record_id} and may only "
                 "propose on that record"
             )
-    # Where it lives and what it says, in one read.
-    entry = ledger.lessons(home, [record_id], records=True).get(record_id)
+    # Where it lives and what it says, in one read. A read that could not
+    # be made is said as such: "not a pending record" would be a guess.
+    try:
+        entry = ledger.lesson(home, record_id, records=True)
+    except ledger.ReadFailed:
+        return _refuse(f"{record_id} could not be checked just now (the ledger could not be "
+                       "read); try proposing again in a moment")
     if entry is None:
         return _refuse(f"{record_id} is not a pending record")
     location = entry.location
@@ -459,7 +475,9 @@ def make_propose_handler(
     :data:`TOOL_ACCEPTED_MESSAGE` or a refusal."""
 
     async def handle(args: dict[str, Any]) -> str:
-        result = validate_proposal(home, scope, args)
+        # The validation reads the lesson (a child process when the host
+        # service does not answer): off the event loop.
+        result = await asyncio.to_thread(validate_proposal, home, scope, args)
         if isinstance(result, str):
             return result
         if not slot.occupy(result):

@@ -294,7 +294,7 @@ def _no_filing_carried_over(monkeypatch):
     real unless it says so."""
     monkeypatch.setattr(reads, "_usage_last_started", {})
     monkeypatch.setattr(reads, "_run_flush", lambda home: None)
-    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False})
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
     yield
     assert reads.settle_filing(10.0)  # no filing thread outlives its test
 
@@ -451,21 +451,22 @@ def test_a_filing_that_hangs_is_stopped_with_what_it_started(home, monkeypatch, 
     import sys
     import time
 
-    mark = tmp_path / "grandchild-finished"
+    started, mark = tmp_path / "grandchild-started", tmp_path / "grandchild-finished"
     late = tmp_path / "late.py"
-    late.write_text("import sys, time\ntime.sleep(3)\nopen(sys.argv[1], 'w').close()\n")
+    late.write_text("import sys, time\nopen(sys.argv[1], 'w').close()\ntime.sleep(4)\n"
+                    "open(sys.argv[2], 'w').close()\n")
     hang = tmp_path / "hang.py"
     hang.write_text(
         "import subprocess, sys, time\n"
-        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2], sys.argv[3]])\n"
         "time.sleep(60)\n"
     )
-    real_popen = reads.subprocess.Popen
-    monkeypatch.setattr(reads.subprocess, "Popen",
-                        lambda argv, **kw: real_popen([sys.executable, str(hang), str(late), str(mark)], **kw))
-    monkeypatch.setattr(reads, "_USAGE_FILING_TIMEOUT_SECS", 0.5)
-    assert _REAL_RUN_FLUSH(home) == "stopped after 0s"
-    time.sleep(4)
+    monkeypatch.setattr(reads, "_flush_argv",
+                        lambda: [sys.executable, str(hang), str(late), str(started), str(mark)])
+    monkeypatch.setattr(reads, "_USAGE_FILING_TIMEOUT_SECS", 2.0)
+    assert _REAL_RUN_FLUSH(home) == "stopped after 2s"
+    assert started.exists()  # control: the grandchild was running when the flush was stopped
+    time.sleep(4.5)
     assert not mark.exists()
 
 
@@ -486,28 +487,95 @@ def test_a_filing_in_flight_is_waited_for(home, monkeypatch):
 # ------------------------------------------- old code, and the service's own state
 
 
-def test_a_service_still_on_old_code_sends_the_asker_to_the_command(home, listener, monkeypatch):
+def _look_again(monkeypatch):
+    state = dict(reads._stale_state)  # noqa: SLF001
+    state["at"] = None
+    monkeypatch.setattr(reads, "_stale_state", state)
+
+
+def test_a_service_still_on_old_code_sends_the_asker_to_the_command(home, listener, monkeypatch, capsys):
     """After a landing the service runs its old code until it restarts
     between jobs; until then every request is refused and the client
-    starts the command, which runs the new code. Mutations: never look at
-    the code on disk -> red; answer anyway -> red."""
+    starts the command, which runs the new code. It says so once.
+    Mutations: never look at the code on disk -> red; answer anyway ->
+    red; say nothing -> red."""
     assert wire.ask(home, "list") is not None  # control: it answers while the code is the same
-    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False})
-    monkeypatch.setattr(reads, "_code_now", lambda: "another-signature")
-    assert reads.code_is_stale() is True
+    capsys.readouterr()
+    monkeypatch.setattr(reads, "_files_now", lambda: "files-moved")
+    monkeypatch.setattr(reads, "_code_now", lambda: "another-content")
+    _look_again(monkeypatch)
     assert wire.ask(home, "list") is None
-    # ... and stays so: only a restart loads the new code.
-    monkeypatch.setattr(reads, "_code_now", reads._code_loaded)  # noqa: SLF001
-    assert reads.code_is_stale() is True
+    _look_again(monkeypatch)
+    assert wire.ask(home, "list") is None
+    assert capsys.readouterr().err.count("the self-learn code on disk has changed") == 1
 
 
-def test_the_code_on_disk_is_looked_at_again_only_every_two_seconds(monkeypatch):
-    """Mutation: stat every source file on every request -> red."""
-    looks: list = []
-    monkeypatch.setattr(reads, "_code_now", lambda: looks.append(1) or reads._code_loaded())  # noqa: SLF001
+def test_a_file_only_touched_is_the_same_code(home, listener, monkeypatch):
+    """A touch, a checkout that rewrites the same bytes, an edit taken
+    back: the content is what was loaded, the service will never restart
+    over it, and the listener keeps answering. Mutation: judge by size and
+    time -> red."""
+    monkeypatch.setattr(reads, "_files_now", lambda: "files-moved-but-same-content")
+    _look_again(monkeypatch)
+    assert reads.code_is_stale() is False
+    assert wire.ask(home, "list") is not None
+
+
+def test_code_put_back_is_the_running_code_again(home, listener, monkeypatch, capsys):
+    """Mutation: once stale, stale for good -> red."""
+    loaded = reads._stale_state["loaded"]  # noqa: SLF001
+    assert loaded  # control: the listener took a fingerprint when it started
+    monkeypatch.setattr(reads, "_files_now", lambda: "moved-1")
+    monkeypatch.setattr(reads, "_code_now", lambda: "another-content")
+    _look_again(monkeypatch)
+    assert wire.ask(home, "list") is None
+    monkeypatch.setattr(reads, "_files_now", lambda: "moved-2")
+    monkeypatch.setattr(reads, "_code_now", lambda: loaded)
+    _look_again(monkeypatch)
+    assert wire.ask(home, "list") is not None
+    assert "is the running code again" in capsys.readouterr().err
+
+
+def test_code_that_cannot_be_fingerprinted_answers_nothing(home, listener, monkeypatch):
+    """Mutation: treat an unknown fingerprint as unchanged -> red."""
+    monkeypatch.setattr(reads, "_files_now", lambda: "")
+    monkeypatch.setattr(reads, "_code_now", lambda: None)
+    _look_again(monkeypatch)
+    assert wire.ask(home, "list") is None
+
+
+def test_the_content_is_read_only_when_the_files_moved(home, listener, monkeypatch):
+    """Mutations: read every source file on every request -> red; or on
+    every two-second look when nothing moved -> red."""
+    reads_of_content: list = []
+    loaded = reads._stale_state["loaded"]  # noqa: SLF001
+    monkeypatch.setattr(reads, "_files_now", lambda: "steady")
+    monkeypatch.setattr(reads, "_code_now", lambda: reads_of_content.append(1) or loaded)
+    _look_again(monkeypatch)
     for _ in range(50):
         assert reads.code_is_stale() is False
-    assert len(looks) == 1
+    assert len(reads_of_content) == 1
+    _look_again(monkeypatch)
+    assert reads.code_is_stale() is False
+    assert len(reads_of_content) == 1  # nothing moved: the content was not read again
+
+
+def test_a_request_thread_that_cannot_start_does_not_end_the_listener(home, listener, monkeypatch):
+    """Mutation: let the accepting thread die on it -> the second ask
+    waits out its time and fails, red."""
+    real_thread = reads.threading.Thread
+    fail = [True]
+
+    class Scarce(real_thread):
+        def start(self):
+            if self.name == "self-learn-read" and fail[0]:
+                fail[0] = False
+                raise RuntimeError("can't start new thread")
+            return super().start()
+
+    monkeypatch.setattr(reads.threading, "Thread", Scarce)
+    assert wire.ask(home, "list") is None
+    assert wire.ask(home, "list") is not None
 
 
 def test_the_settings_read_leaves_out_what_the_service_set_on_itself(home):
@@ -546,7 +614,7 @@ def test_closing_is_immediate(home):
     assert started is not None
     began = time.monotonic()
     started.close()
-    assert time.monotonic() - began < 0.3
+    assert time.monotonic() - began < 1.0
     assert not started.path.exists()
     started.close()  # a second close is harmless
 

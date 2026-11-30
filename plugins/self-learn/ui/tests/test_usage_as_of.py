@@ -34,6 +34,9 @@ class _Rig:
         monkeypatch.setattr(ledger_mod, "report", lambda home, **kw: CliRead(data=data))
         monkeypatch.setattr(ledger_mod, "_run_cli",
                             lambda args, **kw: self.started.append(list(args)) or (0, "{}", ""))
+        real_json = ledger_mod._invoke_json  # noqa: SLF001
+        monkeypatch.setattr(ledger_mod, "_invoke_json",
+                            lambda args, **kw: self.started.append(list(args)) or real_json(args, **kw))
         app = create_app(env=load_env(sb.env), token=TOKEN, runner=self.runner, start_watcher=False)
         self.client = TestClient(app, base_url="http://127.0.0.1:7357")
         self.client.cookies.set("slu_token", TOKEN)
@@ -60,13 +63,18 @@ def test_the_report_is_read_without_filing_whoever_answers(monkeypatch, tmp_path
 
 
 def test_this_server_files_nothing_itself(tmp_path, monkeypatch):
-    """Events wait: the pages say so, and start no `telemetry flush`, as a
-    command or as a verb. Mutation: start one from a route -> red."""
+    """Events wait: the pages say so, and start no `telemetry flush`
+    through either of this server's ways of starting a command
+    (`ledger._run_cli`, `ledger._invoke_json`) or as a verb (the
+    runner). Mutation: start one from a Home or Health route through
+    either way, or as a verb -> red. (A route that started a process by
+    some third means would not be seen here; this server has none.)"""
     rig = _Rig(make_env(tmp_path), monkeypatch, _filing(3))
     line = rig.line()
     assert line.startswith("3 recent usage events are not counted yet; "
                            "the counts here were last brought up to date ")
     assert rig.line("/report/body") == line
+    assert rig.started  # control: the pages' other reads were seen starting
     assert [call for call in rig.started if call[:1] == ["telemetry"]] == []
     assert rig.runner.calls == []
     assert not hasattr(ledger_mod, "file_usage")

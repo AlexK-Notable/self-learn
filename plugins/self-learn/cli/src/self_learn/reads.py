@@ -31,8 +31,10 @@ bucket      ``self-learn read bucket`` (one bucket and its clusters)
 ``self-learn read NAME --args JSON`` prints any read above, made by
 :func:`answer_without_upkeep`; the last five have no other command.
 
-Reads only. No read writes to the ledger, takes the commit lock, starts a
-job or a model call. One piece of upkeep rides on the ``report`` read,
+Reads only. No read writes to the ledger, holds the commit lock, starts a
+job or a model call (fast ``status`` tries the lock for an instant to
+say whether a stopped change waits, as the command does; a read may add
+to the lesson-header copy under the cache folder, as any command may). One piece of upkeep rides on the ``report`` read,
 because it used to ride on the ``report`` command: usage events that wait
 in the spool are filed (:func:`_file_usage_if_due`), by a
 ``telemetry flush`` command of its own, at most once every ten minutes
@@ -49,8 +51,10 @@ itself between jobs, which can be hours after a landing. A read made by
 old code is not the read the command would make, so from the moment the
 code on disk differs from the code this process loaded, every request is
 refused with ``stale-code`` and the client starts the command
-(:func:`code_is_stale`). The modules the reads use are loaded when the
-listener starts, so no request loads a newer file into an older process.
+(:func:`code_is_stale`; "differs" is by content, as the service's own
+restart is, and is looked at every two seconds at most). The modules the
+reads use are loaded when the listener starts, so that a request is not
+the first to import one after the files changed.
 
 The reads run in the SERVICE's process and environment, not the asker's.
 Where an answer depends on the environment (a setting's value and
@@ -67,7 +71,6 @@ import contextlib
 import contextvars
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -244,10 +247,10 @@ def _record_id(args: dict) -> str:
     return value
 
 
-def _record_ids(args: dict) -> list[str]:
-    value = args.get("record_ids")
+def _record_ids(args: dict, name: str = "record_ids") -> list[str]:
+    value = args.get(name)
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ReadRefused(wire.KIND_BAD_REQUEST, "record_ids must be a list of text")
+        raise ReadRefused(wire.KIND_BAD_REQUEST, f"{name} must be a list of text")
     return value
 
 
@@ -270,12 +273,13 @@ def _read_record(home: Path, args: dict) -> Any:
 
 
 def _read_lessons(home: Path, args: dict) -> Any:
-    """Many lessons at once (`record_page.lessons`)."""
-    _only(args, "record_ids", "records", "proposals")
+    """Many lessons at once (`record_page.lessons`); ``next: true`` adds
+    the next lesson to review in each one's bucket."""
+    _only(args, "record_ids", "records", "proposals", "next")
     from . import record_page
 
     return record_page.lessons(home, _record_ids(args), records=_flag(args, "records"),
-                               proposals=_flag(args, "proposals"))
+                               proposals=_flag(args, "proposals"), next_in=_flag(args, "next"))
 
 
 def _read_buckets(home: Path, args: dict) -> Any:
@@ -287,14 +291,19 @@ def _read_buckets(home: Path, args: dict) -> Any:
 
 
 def _read_bucket(home: Path, args: dict) -> Any:
-    """One bucket with its merge clusters, or null."""
-    _only(args, "scope", "name")
+    """One bucket, or null (`record_page.bucket_page`): with its merge
+    clusters unless ``clusters: false``; ``queue: true`` adds what its page
+    lists; ``lesson_ids`` adds those lessons with their records."""
+    _only(args, "scope", "name", "clusters", "queue", "lesson_ids")
     scope, name = _text(args, "scope"), _text(args, "name")
     if scope is None or name is None:
         raise ReadRefused(wire.KIND_BAD_REQUEST, "scope and name are required")
+    with_clusters = _flag(args, "clusters") if "clusters" in args else True
+    lesson_ids = _record_ids(args, "lesson_ids") if "lesson_ids" in args else None
     from . import record_page
 
-    return record_page.bucket_page(home, scope, name)
+    return record_page.bucket_page(home, scope, name, with_clusters=with_clusters,
+                                   queue=_flag(args, "queue"), lesson_ids=lesson_ids)
 
 
 READS: dict[str, Callable[[Path, dict], Any]] = {
@@ -338,40 +347,29 @@ _UPKEEP: contextvars.ContextVar[bool] = contextvars.ContextVar("self_learn_reads
 _filing_thread: threading.Thread | None = None
 
 
-def _stop_group(proc: "subprocess.Popen[str]") -> None:
-    """Stop *proc* and whatever it started (a `git push` under the flush)."""
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (OSError, AttributeError):
-        with contextlib.suppress(OSError):
-            proc.terminate()
+def _flush_argv() -> list[str]:
+    return [sys.executable, "-m", "self_learn.cli", "telemetry", "flush"]
 
 
 def _run_flush(home: Path) -> str | None:
     """One ``telemetry flush`` for *home*; ``None`` when it worked, else
-    one line. The one call the tests stub. The command runs in a process
-    group of its own so that stopping it after
-    ``_USAGE_FILING_TIMEOUT_SECS`` stops its push too."""
+    one line. The one call the tests stub. Run through
+    ``procs.run_bounded``: the command gets a process group of its own,
+    and after ``_USAGE_FILING_TIMEOUT_SECS`` it is stopped together with
+    whatever it started (a push under it)."""
+    from .primitives import procs
+
     env = dict(os.environ, SELF_LEARN_HOME=str(home))
     try:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "self_learn.cli", "telemetry", "flush"],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            text=True, start_new_session=True,
-        )
+        done = procs.run_bounded(_flush_argv(), timeout=_USAGE_FILING_TIMEOUT_SECS, env=env)
+    except subprocess.TimeoutExpired:
+        return f"stopped after {_USAGE_FILING_TIMEOUT_SECS:.0f}s"
     except OSError as exc:
         return f"{type(exc).__name__}: {exc}"[:300]
-    try:
-        _out, err = proc.communicate(timeout=_USAGE_FILING_TIMEOUT_SECS)
-    except subprocess.TimeoutExpired:
-        _stop_group(proc)
-        with contextlib.suppress(Exception):
-            proc.communicate(timeout=10)
-        return f"stopped after {_USAGE_FILING_TIMEOUT_SECS:.0f}s"
-    if proc.returncode == 0:
+    if done.returncode == 0:
         return None
-    last = (err or "").strip().splitlines()[-1:] or [""]
-    return f"exit {proc.returncode}: {last[0]}"[:300]
+    last = str(done.stderr or "").strip().splitlines()[-1:] or [""]
+    return f"exit {done.returncode}: {last[0]}"[:300]
 
 
 def settle_filing(timeout: float) -> bool:
@@ -427,44 +425,78 @@ def _file_usage_if_due(home: Path, report_data: object) -> bool:
 
 
 # ------------------------------------------------------------- stale code
+#
+# "Did the code change" is answered the way the service answers it when it
+# decides to restart itself: by the CONTENT of the package's source files
+# (`serve.code_fingerprint`). A file that was only touched, or rewritten
+# with the same bytes (a checkout, an edit taken back), is the same code,
+# and the service will never restart over it; refusing reads over it would
+# switch the listener off for good. The content is read only when the
+# files' sizes or times have moved since the last look.
 
 _STALE_CHECK_EVERY_SECS = 2.0
 _stale_lock = threading.Lock()
-_stale_state: dict[str, Any] = {"at": None, "stale": False}
+_stale_state: dict[str, Any] = {"at": None, "stale": False, "loaded": None, "seen": None}
 
 
-def _code_now() -> str:
-    """The signature of the package's source files as they are on disk now
-    (every file's path, size and modification time: `record_cache`)."""
+def _files_now() -> str:
+    """A cheap signature of the source files as they are on disk now (each
+    file's path, size and modification time: `record_cache`). Only a hint
+    that the content is worth reading again."""
     from . import record_cache
 
     return record_cache._signature()  # noqa: SLF001
 
 
-def _code_loaded() -> str:
-    """The same signature as it was when this process loaded the package."""
-    from . import record_cache
+def _code_now() -> str | None:
+    """The content fingerprint of the package's source on disk now."""
+    from . import serve
 
-    return record_cache._SIGNATURE  # noqa: SLF001
+    return serve.code_fingerprint()
+
+
+def remember_loaded_code() -> None:
+    """Take the fingerprint of the code as it is now as the code this
+    process runs. Called when the listener starts, beside loading the
+    readers."""
+    with _stale_lock:
+        try:
+            loaded = _code_now()
+        except Exception:  # noqa: BLE001
+            loaded = None
+        _stale_state.update(at=None, stale=loaded is None, loaded=loaded, seen=None)
 
 
 def code_is_stale() -> bool:
-    """Whether the code on disk differs from the code this process loaded.
-    Looked at again at most every ``_STALE_CHECK_EVERY_SECS``; once stale,
-    stale for good (only a restart loads the new code). A signature that
-    cannot be worked out counts as stale: unknown code answers nothing."""
+    """Whether the code on disk differs from the code this process runs.
+    Looked at again at most every ``_STALE_CHECK_EVERY_SECS``. Not for
+    good: code put back as it was is the running code again. A fingerprint
+    that cannot be worked out counts as stale (unknown code answers
+    nothing). Each change of the answer is one line on stderr."""
     with _stale_lock:
-        if _stale_state["stale"]:
-            return True
         now = time.monotonic()
         if _stale_state["at"] is not None and now - _stale_state["at"] < _STALE_CHECK_EVERY_SECS:
-            return False
+            return bool(_stale_state["stale"])
         _stale_state["at"] = now
         try:
-            loaded, on_disk = _code_loaded(), _code_now()
-            stale = not loaded or loaded != on_disk
+            if _stale_state["loaded"] is None:
+                _stale_state["loaded"] = _code_now()
+            seen = _files_now()
+            if seen and seen == _stale_state["seen"]:
+                return bool(_stale_state["stale"])
+            on_disk = _code_now()
+            stale = _stale_state["loaded"] is None or on_disk is None or on_disk != _stale_state["loaded"]
+            _stale_state["seen"] = seen or None
         except Exception:  # noqa: BLE001
             stale = True
+            _stale_state["seen"] = None
+        if stale != _stale_state["stale"]:
+            print(
+                "serve: the self-learn code on disk has changed; reads are left to the command "
+                "until this process restarts onto it." if stale else
+                "serve: the self-learn code on disk is the running code again; answering reads.",
+                file=sys.stderr,
+            )
         _stale_state["stale"] = stale
         return stale
 
@@ -537,7 +569,12 @@ class Listener:
                 with contextlib.suppress(OSError):
                     conn.close()
                 return
-            threading.Thread(target=self._serve, args=(conn,), name="self-learn-read", daemon=True).start()
+            try:
+                threading.Thread(target=self._serve, args=(conn,), name="self-learn-read",
+                                 daemon=True).start()
+            except Exception:  # noqa: BLE001 - no thread to spare: this caller asks the command
+                with contextlib.suppress(OSError):
+                    conn.close()
 
     def _serve(self, conn: socket.socket) -> None:
         try:
@@ -619,7 +656,12 @@ def _load_readers() -> None:
     """Load every module a read uses, now, from the code this process
     started with: a request must never be the first to import one, after
     the files on disk have changed."""
-    from . import attention, cli, record_cache, record_page, report, settings  # noqa: F401
+    from . import (  # noqa: F401
+        attention, cli, ledger, ledger_ops, places, record_cache, record_page, records, report,
+        serve, settings, telemetry,
+    )
+
+    remember_loaded_code()
 
 
 def start(home: Path | str) -> Listener | None:

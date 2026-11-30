@@ -274,19 +274,49 @@ answers five more reads (`locate`, `record`, `lessons`, `buckets`,
 `self-learn read <name> --args <json>`, which prints the same answer.
 
 - **The lesson page makes one read**, `record`: the lesson, its proposal
-  parts, its bucket's place and the queue rows the page used to get from
-  `list --json`, with where each same-named row lives, so the next lesson
-  can be got ready without another read. Before, it was one `list`
-  command and six file reads.
-- **Pages that list lessons make one read for all of them**, `lessons`:
-  the bucket page (which lesson belongs to this bucket, and each
-  proposal), Home's suggestions, Health's deferred titles, the "Routed
-  here" section, and the action bars (the lesson's scope and its proposed
-  rules topic together).
-- **With no service running** each of these is one `self-learn` process
-  (about 0.2 s), so the lesson page costs the same as before, and the
-  bucket page starts two processes more than before (the bucket, read at
-  the same time as the lesson list, then its lessons).
+  parts, its bucket's place, the queue rows the page used to get from
+  `list --json`, and the next lesson to get ready, picked by the service
+  (it places same-named rows in queue order and stops at the first that
+  lives in this bucket). Before, it was one `list` command and six file
+  reads.
+- **The bucket page makes one read**, `bucket` with its queue: the
+  bucket, its merge clusters, the lesson rows with its name, which of
+  them live in this bucket, and each one's proposal. Its slow section
+  adds one more `bucket` read (no clusters) for the "Routed here" lessons.
+- **Home's suggestions and Health's deferred titles** are one `lessons`
+  read each, for all the lessons they show.
+- **An action reads the lesson once before its verb, where it needs to,
+  and once after.** Approving (`route`) reads the lesson's proposal
+  before (for the contradicts offer); every confirm reads once after, for
+  where the lesson is now, the next lesson in its bucket, and its scope
+  and rules topic. The `async` handlers make these reads on a worker
+  thread, so the server keeps answering other pages meanwhile.
+- **A read that could not be made is never "not there".** The reads
+  raise instead of answering "no such lesson" or "no buckets": an action
+  then runs nothing and keeps any pane proposal, and a page says the
+  ledger could not be read (503) instead of "not found" or "nothing is
+  waiting". After a verb has run, a failed read only drops the next-lesson
+  link.
+- **With no service running** (always on Windows, where the UI does not
+  ask it) each read is one `self-learn` process, about 0.2 s. Processes
+  per action, against `fc360f0e` (before S-209):
+
+  | Action | Now | Before |
+  |---|---|---|
+  | Lesson page | 1 (+1 for the next lesson, after the page is sent; +1 when an Iterate conversation is kept for it) | 1 (+1) |
+  | Bucket page | 1 | 1 |
+  | Bucket page's slow section | report and status at once, then 1 | report and status at once |
+  | Approve (`route`) | 2 + the verb | 1 + the verb |
+  | Reject, defer, retire, and the other confirms | 1 + the verb | 1 + the verb |
+  | A confirm whose verb failed | 1 (2 for `route`) | 0 |
+  | Disarm, change destination, arm, commit-drift arm or cancel | 1 each | 0 |
+  | Pane proposal: arm / confirm / cancel | 1 / 2 + the verb / 1 | 0 / 1 + the verb / 0 |
+  | Home with suggestions; Health with deferred lessons | 1 more each | 0 |
+  | Iterate start; resume; the pane's propose tool | 1; 2; 1 | 0 |
+
+  Arguments longer than 8,000 characters (a long list of lesson ids) go to
+  the command on its standard input (`--args -`), since Windows caps a
+  command line at 32,767 characters.
 
 **Still gathered by the UI itself, and to move the same way.** In the
 order they will move:

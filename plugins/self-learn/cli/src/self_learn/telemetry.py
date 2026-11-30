@@ -397,7 +397,7 @@ def filing_state(home: Path | str) -> dict:
         pass
     filed_at = None
     if newest is not None:
-        filed_at = datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        filed_at = chrono.now_iso(datetime.fromtimestamp(newest, timezone.utc))
     return {"waiting": waiting, "filed_at": filed_at}
 
 

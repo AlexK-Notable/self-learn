@@ -253,10 +253,24 @@ _BUCKET = {"path": "/l/skills/s", "scope": "skill", "name": "s", "project_path":
      {"lrn-aa000001": ledger.LessonEntry(location=ledger.RecordLocation.from_plain(_WHERE),  # type: ignore[arg-type]
                                          record=ledger.LessonView({"id": "lrn-aa000001", "title": "T"})),
       "lrn-aa000002": None}),
+    (lambda h: ledger.lesson(h, "lrn-aa000001", proposals=True, next_in=True), "lessons",
+     {"record_ids": ["lrn-aa000001"], "records": False, "proposals": True, "next": True},
+     {"lrn-aa000001": {"location": _WHERE, "proposal": None, "proposal_error": None,
+                       "next_id": "lrn-aa000002"}},
+     ledger.LessonEntry(location=ledger.RecordLocation.from_plain(_WHERE),  # type: ignore[arg-type]
+                        next_id="lrn-aa000002")),
     (lambda h: ledger.discover_buckets(h), "buckets", {}, [_BUCKET],
      [ledger.Bucket.from_plain(_BUCKET)]),
     (lambda h: ledger.find_bucket(h, "skill", "s"), "bucket", {"scope": "skill", "name": "s"},
      _BUCKET, ledger.Bucket.from_plain(_BUCKET)),
+    (lambda h: ledger.find_bucket(h, "skill", "s", clusters=False), "bucket",
+     {"scope": "skill", "name": "s", "clusters": False},
+     {**_BUCKET, "clusters": None}, ledger.Bucket.from_plain({**_BUCKET, "clusters": []})),
+    (lambda h: ledger.bucket_page(h, "skill", "s", clusters=False, lesson_ids=["lrn-aa000001"]),
+     "bucket", {"scope": "skill", "name": "s", "clusters": False, "lesson_ids": ["lrn-aa000001"]},
+     {**_BUCKET, "lessons": {"lrn-aa000001": None}},
+     ledger.BucketPage(bucket=ledger.Bucket.from_plain(_BUCKET),  # type: ignore[arg-type]
+                       lessons={"lrn-aa000001": None})),
 ])
 def test_the_lesson_reads_are_asked_for_and_fall_back_to_the_read_command(
     sandbox, monkeypatch, call, read, args, answer, expected
@@ -288,9 +302,9 @@ def test_a_lesson_page_s_answer_becomes_the_page_objects(sandbox, monkeypatch):
                    "body": "B", "routing": {"destination": "claude-md"},
                    "evidence": [{"quote": "q"}], "created_at": "2026-01-01 00:00:00+00:00"},
         "salvage": None, "proposal": {"destination": "claude-md"}, "proposal_error": None,
-        "proposal_text": "destination: claude-md\n", "diff": "--- a\n", "clusters": [],
+        "proposal_text": "destination: claude-md\n", "diff": "--- a\n",
         "project_path": None,
-        "queue": {"rows": [{"id": "lrn-aa000001"}], "locations": {"lrn-aa000001": _WHERE}},
+        "queue": {"rows": [{"id": "lrn-aa000001"}], "next_id": "lrn-aa000002"},
     }
     _Wire(monkeypatch, wire.Answer(data=answer))
     page = ledger.record_page(sandbox.ledger, "lrn-aa000001")
@@ -308,42 +322,111 @@ def test_a_lesson_page_s_answer_becomes_the_page_objects(sandbox, monkeypatch):
     assert (page.proposal, page.proposal_text, page.diff_text) == (
         {"destination": "claude-md"}, "destination: claude-md\n", "--- a\n")
     assert page.queue == ledger.CliRead(data=[{"id": "lrn-aa000001"}], error=None)
-    assert page.queue_locations == {"lrn-aa000001": page.location}
+    assert page.next_id == "lrn-aa000002"
     assert page.place == {"label": "s", "path": None}
 
     _Wire(monkeypatch, wire.Answer(data={**answer, "queue": {"error": "self-learn: not a repo"}}))
     page = ledger.record_page(sandbox.ledger, "lrn-aa000001")
     assert page is not None and page.queue == ledger.CliRead(data=None, error="self-learn: not a repo")
+    assert page.next_id is None
 
 
-def test_a_lesson_page_read_that_fails_is_loud_and_a_locate_that_fails_is_no_lesson(sandbox, monkeypatch):
-    """"Not found" would be a wrong answer for a page; a handler that only
-    asks where a lesson lives treats every miss alike. Mutation: return
-    None from `record_page` on a failed read -> red."""
+_READS = [
+    lambda h: ledger.record_page(h, "lrn-aa000001"),
+    lambda h: ledger.locate_record(h, "lrn-aa000001"),
+    lambda h: ledger.lessons(h, ["lrn-aa000001"]),
+    lambda h: ledger.lesson(h, "lrn-aa000001", next_in=True),
+    lambda h: ledger.discover_buckets(h),
+    lambda h: ledger.find_bucket(h, "skill", "s"),
+    lambda h: ledger.bucket_page(h, "skill", "s", queue=True),
+]
+
+
+@pytest.mark.parametrize("call", _READS)
+def test_a_read_that_could_not_be_made_is_never_not_there(sandbox, monkeypatch, call):
+    """MINOR-3: every lesson read tells "could not be read" from "no such
+    lesson" or "no buckets" by raising, so no page says nothing is there
+    and no action goes ahead on a guess. Mutation: return None / {} / []
+    for a failed read -> red. (The match on the read's own error is the
+    control: the raise comes from the failed answer, nothing else.)"""
     _Wire(monkeypatch, wire.Answer(error="the read failed: OSError: gone"))
     with pytest.raises(ledger.ReadFailed, match="OSError: gone"):
-        ledger.record_page(sandbox.ledger, "lrn-aa000001")
-    assert ledger.locate_record(sandbox.ledger, "lrn-aa000001") is None
-    assert ledger.lessons(sandbox.ledger, ["lrn-aa000001"]) == {}
-    assert ledger.discover_buckets(sandbox.ledger) == []
-    assert ledger.find_bucket(sandbox.ledger, "skill", "s") is None
+        call(sandbox.ledger)
+
+
+@pytest.mark.parametrize("call, answer", [
+    (lambda h: ledger.locate_record(h, "lrn-aa000001"), {"no": "location"}),
+    (lambda h: ledger.lessons(h, ["lrn-aa000001"]), ["not", "a", "mapping"]),
+    (lambda h: ledger.lessons(h, ["lrn-aa000001"]), {"lrn-aa000001": {"no": "location"}}),
+    (lambda h: ledger.discover_buckets(h), {"not": "a list"}),
+    (lambda h: ledger.find_bucket(h, "skill", "s"), {"no": "path"}),
+])
+def test_an_answer_of_the_wrong_shape_is_a_failed_read(sandbox, monkeypatch, call, answer):
+    """A newer or older service answering another shape is not "not
+    there" either. Mutation: read a shapeless answer as None -> red."""
+    _Wire(monkeypatch, wire.Answer(data=answer))
+    with pytest.raises(ledger.ReadFailed):
+        call(sandbox.ledger)
+
+
+def test_long_arguments_go_to_the_command_on_standard_input(sandbox, monkeypatch):
+    """A list of ids can outgrow a command line (Windows: 32,767
+    characters): past `_ARGS_ON_STDIN_OVER` the command gets `--args -`
+    and the JSON on its standard input. Mutations: always use argv -> red;
+    lose the JSON on the way -> red."""
+    import json
+
+    _Wire(monkeypatch, None)
+    calls: list[tuple[list[str], str | None]] = []
+    monkeypatch.setattr(ledger, "_invoke_json", lambda a, **kw: calls.append((list(a), kw.get("stdin")))
+                        or ledger.CliRead(data={}))
+    ids = [f"lrn-{i:08x}" for i in range(2000)]
+    ledger.lessons(sandbox.ledger, ids)
+    (argv, stdin), = calls
+    assert argv == ["read", "lessons", "--args", "-"]
+    assert stdin is not None and json.loads(stdin)["record_ids"] == ids
+    calls.clear()
+    ledger.lessons(sandbox.ledger, ids[:2])  # control: a short list stays on the command line
+    assert calls[0][0][:3] == ["read", "lessons", "--args"] and calls[0][0][3] != "-" and calls[0][1] is None
+
+
+def test_the_command_takes_long_arguments_from_standard_input(sandbox, monkeypatch):
+    """The real child process, end to end: `--args -` with the JSON on
+    standard input answers like the short form. Mutation: drop `input=`
+    from the child's start -> the command reads nothing, red."""
+    seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000003", scope="skill:s"))
+    _Wire(monkeypatch, None)
+    monkeypatch.setattr(ledger, "_ARGS_ON_STDIN_OVER", 10)
+    started: list[list[str]] = []
+    real = ledger._invoke_json
+    monkeypatch.setattr(ledger, "_invoke_json", lambda a, **kw: started.append(list(a)) or real(a, **kw))
+    found = ledger.lessons(sandbox.ledger, ["lrn-aa000003", "lrn-ffffffff"], records=True)
+    assert found["lrn-ffffffff"] is None
+    entry = found["lrn-aa000003"]
+    assert entry is not None and entry.record is not None and entry.record.id == "lrn-aa000003"
+    assert started == [["read", "lessons", "--args", "-"]]  # control: the stdin form ran
 
 
 def test_no_ids_is_no_read(sandbox, monkeypatch, children):
     """Mutation: ask for an empty list -> a command starts, red."""
     stand_in = _Wire(monkeypatch, None)
     assert ledger.lessons(sandbox.ledger, []) == {}
-    assert ledger.locate_records(sandbox.ledger, []) == {}
     assert stand_in.asked == [] and children == []
 
 
-def test_the_lesson_page_renders_the_same_from_the_service_and_from_the_command(sandbox, children):
+def test_the_lesson_page_renders_the_same_from_the_service_and_from_the_command(
+    sandbox, children, monkeypatch
+):
     """The real listener, then none: the same page, byte for byte, with
     one read each time and no `list` command. Mutations: build any part of
     the page from another read -> the command half starts more than one
-    child, red; drop a part from the plain answer -> the pages differ."""
+    child, red; drop a part from the plain answer -> the pages differ.
+    Independent of whether this checkout's code changed since the session
+    imported it (the listener refuses on stale code): the stale-code
+    state is pinned fresh."""
     from test_humane_home import _client
 
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
     seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000003", scope="skill:s"))
     proposals = sandbox.ledger / "skills" / "s" / "proposals"
     proposals.mkdir(exist_ok=True)
@@ -376,7 +459,7 @@ def test_this_server_opens_no_lesson_file():
     import re
 
     source = inspect.getsource(ledger)
-    assert '_read(home, "record"' in source  # control: the asking is there
+    assert '_answer(home, "record"' in source  # control: the asking is there
     for reader in (r"from self_learn\.records import", r"from self_learn\.ledger_ops import",
                    r"from self_learn\.ledger import", r"\bRecord\.from_path\b", r"find_record_path",
                    r"bucket_project_path", r"validate_merge_proposal",

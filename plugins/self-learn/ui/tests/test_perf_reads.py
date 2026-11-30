@@ -170,8 +170,8 @@ def test_inbox_reads_attention_once_and_seeds_count(tmp_path, monkeypatch):
 def test_detail_one_record_read_retains_queue_but_probes_only_current(tmp_path, monkeypatch):
     """The lesson page makes ONE read (S-209): the lesson,
     its proposal parts and the queue rows come together, and the next
-    lesson to get ready is picked from those rows and the locations the
-    same read carries, without another read."""
+    lesson to get ready is picked by the host service within the same
+    read, without another read."""
     sb = make_env(tmp_path, skills=("s",))
     current = make_behavior(scope="skill:s", record_id="lrn-aa000001")
     later = make_behavior(scope="skill:s", record_id="lrn-aa000002")
@@ -202,17 +202,9 @@ def test_detail_one_record_read_retains_queue_but_probes_only_current(tmp_path, 
     assert "surface_fill" not in rows[later.id]
 
 
-def test_prefetch_from_superset_skips_deferred_and_other_scope(tmp_path, monkeypatch):
-    monkeypatch.setattr(routes, "_belongs_to_bucket", lambda h, rid, s, b, **kw: rid != "other")
-    monkeypatch.setattr(ledger, "locate_records", lambda home, ids: {})
-    rows = models.CliRead(data=[
-        {"id": "current", "bucket": "same", "status": "pending"},
-        {"id": "deferred", "bucket": "same", "status": "pending", "deferred_until": "2099-01-01T00:00:00Z"},
-        {"id": "routed", "bucket": "same", "status": "routed"},
-        {"id": "other", "bucket": "same", "status": "pending"},
-        {"id": "next", "bucket": "same", "status": "pending"},
-    ])
-    assert routes._next_pending_id(tmp_path, "skill", "same", "current", list_read=rows) == "next"
+# The pick from a superset of rows (deferred and other-scope rows skipped)
+# moved with the pick itself to the host service: see the CLI's
+# tests/test_record_page_reads.py::test_the_next_pick_from_a_superset_skips_what_does_not_wait.
 
 
 def test_health_search_cache_cannot_extend_header_status_lifetime(tmp_path, monkeypatch):

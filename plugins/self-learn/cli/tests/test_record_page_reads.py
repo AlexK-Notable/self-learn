@@ -77,8 +77,10 @@ PROPOSAL = (
     ("record", {"record_id": A}),
     ("record", {"record_id": A, "queue": False}),
     ("lessons", {"record_ids": [A, "lrn-ffffffff"], "records": True, "proposals": True}),
+    ("lessons", {"record_ids": [A], "next": True}),
     ("buckets", {}),
     ("bucket", {"scope": "skill", "name": "s"}),
+    ("bucket", {"scope": "skill", "name": "s", "clusters": False, "queue": True, "lesson_ids": [B]}),
     ("list", {"include_deferred": True}),
 ])
 def test_the_command_prints_what_the_listener_answers(home, capsys, read, args):
@@ -108,6 +110,8 @@ def test_the_command_with_no_args_is_an_empty_object(home, capsys):
     (["record", "--args", '{"record_id": 7}'], cli.EXIT_USAGE),
     (["lessons", "--args", '{"record_ids": "lrn-aa000001"}'], cli.EXIT_USAGE),
     (["locate", "--args", '{"record_id": "lrn-aa000001", "extra": 1}'], cli.EXIT_USAGE),
+    (["bucket", "--args", '{"scope": "skill", "name": "s", "lesson_ids": "lrn-aa000001"}'], cli.EXIT_USAGE),
+    (["lessons", "--args", '{"record_ids": ["lrn-aa000001"], "next": "yes"}'], cli.EXIT_USAGE),
 ])
 def test_a_read_it_cannot_make_is_a_usage_error_on_stderr(home, capsys, argv, code):
     """Mutation: exit 1 for every refusal -> red; print the error on stdout
@@ -153,15 +157,29 @@ def test_the_command_writes_nothing_and_starts_nothing(home, capsys, monkeypatch
     assert code == 0 and json.loads(out)["telemetry_filing"]["waiting"] == 1  # control: events wait
     code, _out, _err = _command(capsys, "record", "--args", json.dumps({"record_id": A}))
     assert code == 0
-    import time
-    time.sleep(0.2)  # a filing thread, had one started, has run by now
+    assert reads.settle_filing(10.0)  # a filing thread, had one started, has run by now
     assert started == [] and ticked == []
     assert subprocess.run(["git", "-C", str(home), "rev-parse", "HEAD"],
                           capture_output=True, text=True).stdout == head
     # Positive control: the listener's own path does start the filing.
     reads.answer(home, _request(home, "report"))
-    time.sleep(0.2)
+    assert reads.settle_filing(10.0)
     assert started == [home]
+
+
+def test_long_arguments_come_on_standard_input(home, capsys, monkeypatch):
+    """`--args -` reads the JSON object from standard input (a list of
+    lesson ids can outgrow a command line). Mutations: read `-` as JSON
+    -> usage error, red; ignore stdin -> red."""
+    import io
+
+    args = {"record_ids": [A, B] + [f"lrn-{i:08x}" for i in range(2000)], "records": True}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(args)))
+    code, out, err = _command(capsys, "lessons", "--args", "-")
+    assert code == 0, err
+    printed = json.loads(out)
+    assert printed[A]["record"]["id"] == A and printed["lrn-000007cf"] is None
+    assert printed == _answered(home, "lessons", args)
 
 
 # ----------------------------------------------------------------- locate
@@ -205,7 +223,8 @@ def test_an_unknown_or_malformed_id_is_null_never_an_error(home, record_id):
 
 def test_the_record_read_is_the_whole_page_in_one_answer(home):
     """Mutations: leave out any part -> red; give the queue's surface
-    fill to every row -> red."""
+    fill to every row -> red; parse the bucket's cluster files for a
+    lesson page (MINOR-4) -> red."""
     proposals = _bucket(home) / "proposals"
     proposals.mkdir()
     (proposals / f"{A}.yaml").write_text(PROPOSAL, encoding="utf-8")
@@ -227,7 +246,8 @@ def test_the_record_read_is_the_whole_page_in_one_answer(home):
     assert got["proposal_error"] is None
     assert got["proposal_text"] == PROPOSAL
     assert got["diff"] == "--- a\n+++ b\n"
-    assert [c["cluster_id"] for c in got["clusters"]] == ["merge-aa000001"]
+    assert "clusters" not in got
+    assert _answered(home, "bucket", {"scope": "skill", "name": "s"})["clusters"]  # control
     assert got["project_path"] is None
     assert got["place"] == {"label": "s", "path": None, "path_exists": None}
     rows = {r["id"]: r for r in got["queue"]["rows"]}
@@ -235,8 +255,82 @@ def test_the_record_read_is_the_whole_page_in_one_answer(home):
     assert "surface_fill" in rows[A] and "surface_fill" not in rows[B]
     assert got["queue"]["rows"] == json.loads(json.dumps(
         cli.list_json(home, include_deferred=True, surface_fill_id=A)))
-    assert got["queue"]["locations"] == {
-        rid: _answered(home, "locate", {"record_id": rid}) for rid in (A, B)}
+    assert got["queue"]["next_id"] == B
+
+
+@pytest.fixture
+def user_skill_home(tmp_path, monkeypatch):
+    """A ledger whose skills root holds a skill literally named `user`,
+    beside the user bucket."""
+    home = make_env(tmp_path / "with-user-skill", skills=("s", "user")).ledger
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    return home
+
+
+def test_the_next_pick_stays_in_the_bucket_named_by_scope_and_name(user_skill_home):
+    """A skill and the user bucket can both be called `user`: the next
+    lesson is the first waiting one, oldest first, that lives in THIS
+    (scope, name) bucket. Mutations: match on the name alone -> the
+    user-scope lesson, red; drop the waiting-now test -> the deferred
+    one, red."""
+    home = user_skill_home
+    older = make_behavior(scope="skill:user", record_id="lrn-cc000001", created_at="2026-01-01T00:00:00Z")
+    wrong = make_behavior(scope="user", record_id="lrn-cc000002", created_at="2026-01-02T00:00:00Z")
+    later = make_behavior(scope="skill:user", record_id="lrn-cc000003", created_at="2026-01-03T00:00:00Z")
+    newer = make_behavior(scope="skill:user", record_id="lrn-cc000004", created_at="2026-01-04T00:00:00Z")
+    for record in (older, wrong, later, newer):
+        create_record(home, record)
+    from self_learn import verbs
+
+    verbs.defer(home, later.id, until="2099-01-01", no_push=True)
+    got = _answered(home, "record", {"record_id": older.id})
+    assert got["location"]["scope"] == "skill"  # control: the skill bucket named `user`
+    assert later.id in {r["id"] for r in got["queue"]["rows"]}  # control: deferred rows ride along
+    assert got["queue"]["next_id"] == newer.id
+    # After a verb (the lessons read): deferred ones are not in the list.
+    after = _answered(home, "lessons", {"record_ids": [older.id], "next": True})
+    assert after[older.id]["next_id"] == newer.id
+
+
+def test_the_next_pick_from_a_superset_skips_what_does_not_wait(home, monkeypatch):
+    """The lesson page's rows include deferred and resolved ones: the pick
+    takes the first that waits now and lives here (moved from the web
+    UI's test_perf_reads). Mutations: drop the waiting-now test -> the
+    deferred row, red; drop the location test -> `other`, red."""
+    monkeypatch.setattr(record_page, "location", lambda h, rid: None if rid == "other" else {
+        "scope": "skill", "bucket_name": "same"})
+    rows = [
+        {"id": "current", "bucket": "same", "status": "pending"},
+        {"id": "deferred", "bucket": "same", "status": "pending", "deferred_until": "2099-01-01T00:00:00Z"},
+        {"id": "routed", "bucket": "same", "status": "routed"},
+        {"id": "other", "bucket": "same", "status": "pending"},
+        {"id": "next", "bucket": "same", "status": "pending"},
+    ]
+    assert record_page.next_in_bucket(home, rows, scope="skill", bucket_name="same",
+                                      exclude_id="current", queued_only=True) == "next"
+
+
+def test_the_next_pick_locates_only_until_the_first_match(home, monkeypatch):
+    """MINOR-4: not every same-named row is placed, only rows up to the
+    first that lives here. Mutation: locate every row first -> red."""
+    for n in range(3, 9):
+        create_record(home, make_behavior(record_id=f"lrn-aa00000{n}"))
+    placed = []
+    real = record_page.location
+    monkeypatch.setattr(record_page, "location",
+                        lambda h, rid: placed.append(rid) or real(h, rid))
+    got = record_page.lessons(home, [A], next_in=True)
+    assert got[A]["next_id"] == B
+    assert placed == [A, B]
+
+
+def test_the_next_pick_says_when_the_list_could_not_be_read(home, monkeypatch):
+    """A failed list is not "nothing waits". Mutation: give next_id None
+    for a failed list -> red."""
+    monkeypatch.setattr(cli, "list_json", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
+    got = _answered(home, "lessons", {"record_ids": [A], "next": True})
+    assert "next_id" not in got[A]
+    assert got[A]["queue_error"] == "the lesson list could not be read: OSError: busy"
 
 
 def test_the_record_read_can_leave_the_queue_out(home):
@@ -250,7 +344,6 @@ def test_a_lesson_with_no_proposal_has_none_of_its_parts(home):
     got = _answered(home, "record", {"record_id": A})
     assert got["record"]["id"] == A  # control: the lesson read
     assert (got["proposal"], got["proposal_error"], got["proposal_text"], got["diff"]) == (None,) * 4
-    assert got["clusters"] == []
 
 
 def test_a_proposal_that_does_not_parse_gives_its_error_and_its_text(home):
@@ -276,10 +369,28 @@ def test_a_damaged_cluster_file_is_skipped_and_the_others_kept(home):
     (proposals / "merge-aa000004.yaml").write_bytes(b"\xff\xfe not text")
     (proposals / "merge-aa000005.yaml").write_text(merge_proposal_text("merge-aa000005", [A, B], B),
                                                    encoding="utf-8")
-    got = _answered(home, "record", {"record_id": A})
+    got = _answered(home, "bucket", {"scope": "skill", "name": "s"})
     assert [c["cluster_id"] for c in got["clusters"]] == ["merge-aa000005"]
     assert got["clusters"][0]["analyzed_at"]  # a timestamp arrives as text
-    assert _answered(home, "bucket", {"scope": "skill", "name": "s"})["clusters"] == got["clusters"]
+
+
+def test_a_repeated_key_keeps_the_last_value(home):
+    """MINOR-5: a header with a repeated key is exactly a lesson that does
+    not read (the record parser refuses it); its salvage still shows the
+    header, last value winning as PyYAML did; a cluster file with one is
+    kept. Mutation: drop `allow_duplicate_keys` -> no header, no cluster,
+    red."""
+    path = _bucket(home) / "pending" / f"{A}.md"
+    path.write_text("---\nid: lrn-aa000001\nstatus: pending\nstatus: routed\n---\nbody\n", encoding="utf-8")
+    got = _answered(home, "record", {"record_id": A})
+    assert got["record"] is None  # control: the parser refuses it
+    assert got["salvage"]["frontmatter"] == {"id": "lrn-aa000001", "status": "routed"}
+    proposals = _bucket(home) / "proposals"
+    proposals.mkdir()
+    text = merge_proposal_text("merge-aa000006", [A, B], B)
+    (proposals / "merge-aa000006.yaml").write_text(text + "cluster_id: merge-aa000006\n", encoding="utf-8")
+    clusters = _answered(home, "bucket", {"scope": "skill", "name": "s"})["clusters"]
+    assert [c["cluster_id"] for c in clusters] == ["merge-aa000006"]
 
 
 @pytest.mark.parametrize("content, frontmatter, body", [
@@ -395,12 +506,45 @@ def test_a_bucket_is_named_by_scope_and_name(home):
     assert _answered(home, "bucket", {"scope": "project", "name": "user"}) is None
 
 
+def test_the_bucket_read_gives_what_its_page_lists(user_skill_home):
+    """One read for the bucket page: the same-named rows of `list --json
+    --include-deferred`, which of them live in THIS (scope, name) bucket,
+    and each member's proposal. Mutations: count a same-named skill's
+    lesson as a member -> red; read a proposal for a row without one ->
+    red."""
+    home = user_skill_home
+    create_record(home, make_behavior(scope="skill:user", record_id="lrn-dd000001"))
+    create_record(home, make_behavior(scope="user", record_id="lrn-dd000002"))
+    create_record(home, make_behavior(scope="user", record_id="lrn-dd000003"))
+    (home / "user" / "proposals").mkdir(exist_ok=True)
+    (home / "user" / "proposals" / "lrn-dd000002.yaml").write_text(PROPOSAL, encoding="utf-8")
+    got = _answered(home, "bucket", {"scope": "user", "name": "user", "queue": True, "clusters": False})
+    assert "clusters" not in got
+    queue = got["queue"]
+    assert {r["id"] for r in queue["rows"]} == {"lrn-dd000001", "lrn-dd000002", "lrn-dd000003"}
+    assert sorted(queue["members"]) == ["lrn-dd000002", "lrn-dd000003"]
+    assert queue["proposals"] == {"lrn-dd000002": _answered(
+        home, "lessons", {"record_ids": ["lrn-dd000002"], "proposals": True})["lrn-dd000002"]["proposal"]}
+
+
+def test_the_bucket_read_places_and_reads_lessons_asked_for(home):
+    """`bucket_later`'s archive: existence and the lessons in one read.
+    Mutation: drop `lesson_ids` -> red."""
+    got = _answered(home, "bucket", {"scope": "skill", "name": "s", "clusters": False,
+                                     "lesson_ids": [A, "lrn-ffffffff"]})
+    assert got["lessons"] == _answered(home, "lessons", {"record_ids": [A, "lrn-ffffffff"], "records": True})
+    assert got["lessons"][A]["record"]["id"] == A  # control
+
+
 # ------------------------------------------------------------ the listener
 
 
-def test_the_listener_answers_the_new_reads(home):
+def test_the_listener_answers_the_new_reads(home, monkeypatch):
     """The whole way over the socket. Mutation: leave a read out of
-    `READS` -> no answer, red."""
+    `READS` -> no answer, red. Independent of whether this checkout's
+    code changed since the session imported it (the listener refuses on
+    stale code): the stale-code state is pinned fresh."""
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
     listener = reads.start(home)
     assert listener is not None
     try:

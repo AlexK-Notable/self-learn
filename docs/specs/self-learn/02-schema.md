@@ -5022,11 +5022,16 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   with until it restarts itself between jobs, which can be hours after a
   landing, or longer while a restart is refused. A read made by old code
   is not the read the command would make. So the listener compares the
-  package's source files on disk (path, size and modification time of
-  each) with what it loaded, at most every 2 s, and from the first
-  difference refuses every request with `stale-code` until the process
-  is replaced. The modules the reads use are loaded when the listener
-  starts, so a request never loads a newer file into an older process.
+  content of the package's source files on disk with what it started on
+  (`serve.code_fingerprint`, the same fingerprint the restart is decided
+  by), looking at most every 2 s and reading the content only when a
+  file's size or time has moved. While they differ it refuses every
+  request with `stale-code`, and says so once on stderr. A file that was
+  only touched, or rewritten with the same bytes, is the same code; code
+  put back as it was is answered for again. A fingerprint that cannot be
+  worked out counts as different. The modules the reads use are loaded
+  when the listener starts, so that a request is not the first to import
+  one after the files changed.
 - **Whose environment.** A read runs in the service's process, with the
   service's environment, not the asker's. Where an answer depends on the
   environment (a setting's value and source in `config`, the inbox's
@@ -5074,25 +5079,43 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     and `title`, the first line of its Trigger or Fact section),
     `proposal` (parsed, not checked against its schema), `proposal_error`
     (when the file exists but does not parse), `proposal_text` (the file
-    as it is), `diff`, the bucket's `clusters` (every
-    `proposals/merge-*.yaml` that parses and passes its schema; any other
-    is skipped), `project_path` (the bucket's `meta.yaml` folder), and,
-    unless `queue` is false, `queue`: the rows of `list --json
-    --include-deferred --surface-fill-id <id>` with `locations` (where
-    each row in a bucket of the same name lives), or that command's error
-    when the ledger folder is missing or not a repository. A lesson file
-    that does not read (an I/O error, bytes that are not UTF-8, a header or
-    body the parser refuses): `record` is null and `salvage` is
-    `{record_id, path, frontmatter, raw_body}`, with `frontmatter` only
-    when the header parses to a mapping and never the body's sections
-    (09 §5). Never an error for an unreadable lesson.
-  - `lessons` (`record_ids`; `records`, `proposals`): many lessons at
-    once, each null or `{location}` plus, as asked, `record` (null when
-    it does not read) and `proposal`, `proposal_error`. For pages that
-    list lessons, so they make one read, not one per lesson.
+    as it is), `diff`, `project_path` (the bucket's `meta.yaml` folder),
+    and, unless `queue` is false, `queue`: the rows of `list --json
+    --include-deferred --surface-fill-id <id>` with `next_id`, the next
+    lesson to review (below), or that command's error when the ledger
+    folder is missing or not a repository. No merge clusters: a lesson
+    page shows none. A lesson file that does not read (an I/O error,
+    bytes that are not UTF-8, a header or body the parser refuses):
+    `record` is null and `salvage` is `{record_id, path, frontmatter,
+    raw_body}`, with `frontmatter` only when the header parses to a
+    mapping (a repeated key keeps its last value, as the record parser
+    would not) and never the body's sections (09 §5). Never an error for
+    an unreadable lesson.
+  - `lessons` (`record_ids`; `records`, `proposals`, `next`): many
+    lessons at once, each null or `{location}` plus, as asked, `record`
+    (null when it does not read), `proposal`, `proposal_error`, and with
+    `next` the `next_id` in its bucket (from `list --json`, deferred
+    rows left out) or `queue_error` when that list could not be read.
+    For pages that list lessons, so they make one read, not one per
+    lesson, and for an action on one lesson (one read before its verb,
+    one after).
   - `buckets`: every bucket, `{path, scope, name, project_path, place}`.
-  - `bucket` (`scope`, `name`): one bucket with its `clusters`, or null.
-    A bucket is named by both: a skill may be called `user`.
+  - `bucket` (`scope`, `name`; `clusters` default true, `queue`,
+    `lesson_ids`): one bucket, or null, with as asked its `clusters`
+    (every `proposals/merge-*.yaml` that parses and passes its schema; any
+    other is skipped; a repeated key keeps its last value), its `queue`
+    (`{rows, members, proposals}`: the rows of `list --json
+    --include-deferred` whose bucket has this name, the ids among them
+    that live in this bucket, and each member's proposal when its row says
+    it has one; or that command's error), and `lessons` (the ids in
+    `lesson_ids` as `lessons` with `records` gives them). A bucket is
+    named by both: a skill may be called `user`.
+
+  The next lesson to review (`next_id`) is the first row, in the list's
+  own order, in a bucket of this lesson's bucket name, not this lesson,
+  waiting now (`domain.is_queued`, for rows that include deferred ones),
+  and living in this very `(scope, name)` bucket: rows are placed one at a
+  time and the search stops at the first match.
 
   Values are plain JSON: a YAML date or timestamp arrives as its `str()`,
   the text the pages showed for it. These reads apply no folder check: as
@@ -5104,6 +5127,11 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI
   starts it for the five reads above when the listener gives no answer.
+  `--args -` reads the JSON object from standard input; the web UI uses
+  it for arguments over 8,000 characters (a command line on Windows holds
+  at most 32,767). The web UI tells a read it could not make from "not
+  there" and acts on neither as the other: an action runs nothing and a
+  page says the ledger could not be read.
   A read it does not know, or arguments it refuses: the usage code (64);
   a ledger folder missing or not a repository: 5; any other failure: 1;
   the one-line error goes to stderr. It is a pure read: no telemetry

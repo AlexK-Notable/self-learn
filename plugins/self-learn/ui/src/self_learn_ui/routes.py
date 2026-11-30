@@ -23,7 +23,6 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, replace as dataclass_replace
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -32,7 +31,6 @@ from fastapi import APIRouter, BackgroundTasks, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.responses import StreamingResponse
 
-from self_learn import domain as sl_domain
 from self_learn.hosts import HOST_MODES, effective_default_mode, is_repo_root
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
@@ -346,78 +344,38 @@ def cycle_destination(
     return cycle[(idx + 1) % len(cycle)]
 
 
-def _next_pending_id(
-    home: Path, scope: str, bucket_name: str, exclude_id: str,
-    *, list_read: ledger.CliRead | None = None,
-    where: "dict[str, ledger.RecordLocation | None] | None" = None,
-) -> str | None:
-    """The next pending record in the SAME ``(scope, bucket_name)`` bucket
-    (any destination group, oldest-first per the CLI's own list order),
-    excluding *exclude_id* itself, or ``None`` when nothing remains. The
-    ONE shared computation (P2-4) behind both :func:`next_record_url` (the
-    queue-walk's actual hop target) and the Y-19 item 1 prefetch trigger in
-    :func:`detail_page` — the prefetch warms exactly the record the walk
-    would land on next, never a second guess at what "next" means.
-
-    Fourth instance of tonight's (scope, name) defect family — and the
-    worst: a bucket is identified by ``(scope, name)``, never by name
-    alone (a skill and the user bucket can both be called ``user``), and
-    this function used to filter on ``bucket_name`` alone. A same-named
-    bucket in another scope could hijack the queue-walk's ACTUAL hop
-    target mid-review — the human silently moved into a different
-    queue — and the prefetch would warm that same wrong record.
-
-    Name first (cheap — already sitting in ``item["bucket"]``), then
-    confirm ``(scope, bucket_name)`` via :func:`_belongs_to_bucket`'s
-    ``locate_record`` ground truth — the same two-step the Bucket page's
-    pending/archive lists use, and for the same reason: asking where a
-    record LIVES sidesteps the vocabulary mismatch between a bucket's
-    bare scope and a record's own (``skill:<name>``-qualified) one, so
-    there is no second scope-comparison rule to get wrong here. Every
-    candidate is placed in ONE read (`ledger.locate_records`), not one
-    read per row; *where*, when the caller already has the candidates'
-    locations (the lesson page's own read carries them), saves even that."""
-    read = list_read if list_read is not None else ledger.list_items(home, include_deferred=False)
-    if not read.ok or not read.data:
-        return None
-    # The retained --include-deferred rows can contain a non-draft record
-    # still in pending/; use the CLI's full queue-membership predicate.
-    now = datetime.now(timezone.utc)
-    candidates = [
-        item.get("id")
-        for item in read.data
-        if item.get("bucket") == bucket_name
-        and item.get("id") != exclude_id
-        and (list_read is None or sl_domain.is_queued(item, now))
-    ]
-    if not candidates:
-        return None
-    known = dict(where or {})
-    missing = [c for c in candidates if isinstance(c, str) and c not in known]
-    if missing:
-        known.update(ledger.locate_records(home, missing))
-    where = known
-    for item_id in candidates:
-        if _belongs_to_bucket(home, item_id, scope, bucket_name, where=where):
-            return item_id
-    return None
-
-
-def next_record_url(home: Path, scope: str, bucket_name: str, resolved_id: str) -> str:
-    """09 §2 / P3-9's "flow after resolution": the next pending record in
-    the SAME ``(scope, bucket_name)`` bucket, excluding *resolved_id*
-    itself. ``/?notice=bucket-clear`` when nothing remains — Front, not
+def _hop_url(next_id: str | None) -> str:
+    """09 §2 / P3-9's "flow after resolution": the next pending record's
+    page, or ``/?notice=bucket-clear`` when nothing remains — Front, not
     the now-empty bucket page (09 §1: "if the bucket empties, return to
-    Front with a one-line bucket-clear banner").
-
-    ``scope`` is required, not optional: this is the queue-walk's ACTUAL
-    hop target (see :func:`_next_pending_id`'s docstring) — a name-only
-    lookup could hop the human into a different scope's same-named
-    bucket with no indication."""
-    next_id = _next_pending_id(home, scope, bucket_name, resolved_id)
+    Front with a one-line bucket-clear banner")."""
     if next_id is None:
         return f"/?notice={NOTICE_BUCKET_CLEAR}"
     return f"/record/{next_id}"
+
+
+def next_record_url(home: Path, scope: str, bucket_name: str, resolved_id: str) -> str:
+    """The next pending record in the SAME ``(scope, bucket_name)`` bucket
+    as *resolved_id* (any destination group, oldest first in the CLI's own
+    list order), excluding *resolved_id* itself, as :func:`_hop_url`
+    words it; from ONE read (`ledger.lesson` with ``next_in``).
+
+    The pick is the host service's (`self_learn.record_page.
+    next_in_bucket`), the ONE computation behind the queue-walk's hop
+    target, the evidence leg's "next pending record" link and the Y-19
+    item 1 prefetch, so the prefetch warms exactly the record the walk
+    would land on next. A bucket is identified by ``(scope, name)``, never
+    by name alone (a skill and the user bucket can both be called
+    ``user``): the pick places each same-named candidate and stops at the
+    first that lives in THIS bucket. A lesson that no longer lives in
+    ``(scope, bucket_name)`` has no next hop here.
+
+    :class:`ledger.ReadFailed` when the read could not be made: the
+    caller says so rather than send the person to "bucket clear"."""
+    entry = ledger.lesson(home, resolved_id, next_in=True)
+    if entry is None or (entry.location.scope, entry.location.bucket_name) != (scope, bucket_name):
+        return _hop_url(None)
+    return _hop_url(entry.next_id)
 
 
 # --------------------------------------------------- Y-19 item 1: prefetch
@@ -453,9 +411,10 @@ class DetailReadBundle:
     host_registered: bool
     host_add_command: str | None
     queue_read: ledger.CliRead | None = None
-    #: Where each queue row of a same-named bucket lives, from the same
-    #: read (`_next_pending_id`'s *where*).
-    queue_locations: "dict[str, ledger.RecordLocation | None] | None" = None
+    #: The next waiting lesson in this lesson's own ``(scope, name)``
+    #: bucket, picked by the same read (`ledger.RecordPage.next_id`): the
+    #: record the Y-19 prefetch warms.
+    next_id: str | None = None
     #: The bucket's plain name and folder (`_place`).
     place: dict | None = None
     salvage: ledger.SalvageRecord | None = None
@@ -526,7 +485,7 @@ def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None
         host_registered=host_registered,
         host_add_command=host_add_command,
         queue_read=list_read,
-        queue_locations=page.queue_locations,
+        next_id=page.next_id,
         place=page.place,
     )
 
@@ -686,7 +645,8 @@ def _home_proposals(home: Path, list_read: ledger.CliRead) -> dict[str, dict | N
     bucket page reads it (`ledger.lessons` with the proposal), so Home words its
     suggested destination exactly as that lesson's bucket row arms it.
     Only lessons with a proposal, all in ONE read (`ledger.lessons`); a
-    failed read is simply absent."""
+    failed read is simply absent (Home then words no destination; it
+    acts on nothing)."""
     if not list_read.ok:
         return {}
     wanted = [
@@ -695,7 +655,11 @@ def _home_proposals(home: Path, list_read: ledger.CliRead) -> dict[str, dict | N
         if isinstance(item, dict) and item.get("has_proposal")
     ]
     out: dict[str, dict | None] = {}
-    for record_id, entry in ledger.lessons(home, wanted, proposals=True).items():
+    try:
+        found = ledger.lessons(home, wanted, proposals=True)
+    except ledger.ReadFailed:
+        return {}
+    for record_id, entry in found.items():
         if entry is not None:
             out[record_id] = entry.proposal
     return out
@@ -904,46 +868,47 @@ def _replaced_here(report_read: "ledger.CliRead", scope: str, name: str) -> int 
     return 0
 
 
-def _belongs_to_bucket(
-    home: Path, record_id: object, scope: str, name: str,
-    *, where: "dict[str, ledger.RecordLocation | None] | None" = None,
-) -> bool:
-    """Does ``record_id`` actually live in the ``(scope, name)`` bucket?
+def _lives_in(entry: "ledger.LessonEntry | None", scope: str, name: str) -> bool:
+    """Does the lesson *entry* describes live in the ``(scope, name)``
+    bucket?
 
     Bucket NAME alone does not identify a bucket: a skill and a project can
     share one (the shape that matters is a skill bucket literally named
-    ``user``). This is the O(k) collision guard the archive section has
-    always applied; it lives here so the Bucket page's two lists —
-    pending and archive — cannot answer the question differently.
+    ``user``). The Bucket page's two lists, pending and archive, both ask
+    where each lesson LIVES (the pending list through the `bucket` read's
+    ``members``, which the host service works out the same way), so they
+    cannot answer the question differently. Once they did: the pending
+    list filtered on ``item["bucket"] == name`` alone and put a same-named
+    skill's lessons on a project's page.
 
-    They did. The pending list filtered on ``item["bucket"] == name`` with
-    no scope test at all, so a same-named bucket in another scope had its
-    records rendered on this page — while the unreadable-count block a few
-    lines below it, and the archive section above, both matched on
-    ``(scope, name)``. Reproduced before fixing: two buckets named ``foo``,
-    one project and one skill, put BOTH records on the project page.
-
-    Note the two scope vocabularies, which is why the obvious one-line fix
-    is wrong: ``Bucket.scope`` (and this route's ``scope`` argument) is
-    bare — ``skill``/``project``/``user`` — while a record's own
-    ``scope`` field qualifies skills as ``skill:<name>``. Comparing
-    ``item["scope"] == scope`` therefore drops every record in every skill
-    bucket. Asking where the record LIVES sidesteps the mismatch, and is
-    the right question anyway: page membership is a fact about location,
-    not about what a record's frontmatter claims.
-
-    *where*: the locations a caller already read for many lessons at once
-    (`ledger.locate_records`); without it, one ``locate`` read.
-    """
-    if not isinstance(record_id, str):
-        return False
-    location = where.get(record_id) if where is not None else ledger.locate_record(home, record_id)
-    return location is not None and (location.scope, location.bucket_name) == (scope, name)
+    Note the two scope vocabularies, which is why comparing a lesson's own
+    ``scope`` field is wrong: ``Bucket.scope`` (and the route's ``scope``)
+    is bare — ``skill``/``project``/``user`` — while a record's own
+    ``scope`` field qualifies skills as ``skill:<name>``. Page membership
+    is a fact about location, not about what a record's frontmatter
+    claims."""
+    return entry is not None and (entry.location.scope, entry.location.bucket_name) == (scope, name)
 
 
-def _gather_archive_entries(
-    home: Path, scope: str, name: str, *, report_read: "ledger.CliRead | None" = None
-) -> tuple[list[dict], str | None]:
+def _archive_rows(report_read: "ledger.CliRead", name: str) -> tuple[list[dict], str | None]:
+    """The `report --json` ``routed_live`` rows whose bucket has this name
+    (the first, cheap half of :func:`_archive_entries`), or ``([], error)``
+    when that read failed or gave the wrong shape (see
+    :func:`_archive_entries`)."""
+    if not report_read.ok:
+        return [], report_read.error
+    data = report_read.data
+    if data is not None and not isinstance(data, dict):
+        return [], (
+            f"self-learn report --json returned {type(data).__name__}, expected an object"
+        )
+    return [row for row in (data or {}).get("routed_live") or []
+            if isinstance(row, dict) and row.get("bucket") == name], None
+
+
+def _archive_entries(
+    rows: list[dict], found: "dict[str, ledger.LessonEntry | None]", scope: str, name: str
+) -> list[dict]:
     """B1 (U-grad-ui §4/§7): the Bucket page's routed-record archive
     section, INDEX-SET (§2.2) — `report --json`'s `routed_live`, taken
     verbatim for the SET (never re-derived), scope-confirmed and
@@ -951,8 +916,9 @@ def _gather_archive_entries(
     :func:`models.build_archive_rows` formats it.
 
     Filter by NAME first (cheap, over-broad — `routed_live` rows carry no
-    scope), then confirm each survivor's `(scope, bucket_name)` via
-    :func:`ledger.locate_record` (§5's O(k) collision guard, criterion
+    scope; :func:`_archive_rows`), then confirm each survivor's
+    `(scope, bucket_name)` from *found*, the lessons the bucket read placed
+    and read (§5's O(k) collision guard, criterion
     3(b)) — the skill-bucket-literally-named-`user` collision is the one
     shape this matters for; every other bucket name is unique across
     scopes. A record that fails to locate or read (corruption, a race
@@ -960,15 +926,16 @@ def _gather_archive_entries(
     never blocks the rest" posture the `bucket` read's clusters already
     uses, not a new one.
 
-    Returns ``(entries, error)`` — code-gate finding 6 / user ruling
-    2026-08-02: a genuine CLI read failure is NOT the same state as "this
-    bucket has no routed records" and must not degrade to the same
-    silent-empty render. The bug this whole unit exists to fix was
-    exactly "a thing I needed was invisible with no indication it
-    existed" — a section that vanishes on a failed read reproduces that
-    one layer up. ``error`` is ``None`` on a successful read (whatever
-    its `routed_live` count, including zero); set to `report --json`'s
-    own error string when the read itself failed. `bucket.html` renders
+    The error leg is :func:`_archive_rows`' and :func:`bucket_later`'s —
+    code-gate finding 6 / user ruling 2026-08-02: a genuine read failure
+    is NOT the same state as "this bucket has no routed records" and must
+    not degrade to the same silent-empty render. The bug this whole unit
+    exists to fix was exactly "a thing I needed was invisible with no
+    indication it existed" — a section that vanishes on a failed read
+    reproduces that one layer up. The error is ``None`` on a successful
+    read (whatever its `routed_live` count, including zero); set to
+    `report --json`'s own error string when that read failed, or to the
+    bucket read's when that one could not be made. `bucket.html` renders
     a distinct "Routed here (unavailable)" header for the error case
     instead of omitting the section — never the same as an empty-but-ok
     result.
@@ -980,36 +947,21 @@ def _gather_archive_entries(
     `report_read.data` being a non-dict — a bare list, say — reaches
     ``.get("routed_live")`` and raises ``AttributeError``, 500ing the
     whole Bucket page over a read this page did not even used to
-    perform. Guarded below for any non-dict, non-``None`` payload,
-    surfaced through the same ``error`` leg the genuine-failure case
-    uses (so `bucket.html` needs no second branch). A bare ``null``
+    perform. :func:`_archive_rows` guards any non-dict, non-``None``
+    payload, surfaced through the same error leg the genuine-failure
+    case uses (so `bucket.html` needs no second branch). A bare ``null``
     payload is deliberately left in the pre-existing "degrades to empty,
     no error line" posture — `models.build_front_model` already treats a
     `None` `.data` this way, and this fix does not widen the disagreement
     between the two call sites beyond what already existed."""
-    # Humane lane 1 (gate r1 MINOR-6): a caller that already made this
-    # read passes it in, so the bucket page reads the report once.
-    if report_read is None:
-        report_read = ledger.report(home)
-    if not report_read.ok:
-        return [], report_read.error
-    data = report_read.data
-    if data is not None and not isinstance(data, dict):
-        return [], (
-            f"self-learn report --json returned {type(data).__name__}, expected an object"
-        )
     entries: list[dict] = []
-    rows = [row for row in (data or {}).get("routed_live") or [] if row.get("bucket") == name]
-    # Every survivor placed and read in ONE read, not one per row.
-    found = ledger.lessons(home, [r.get("id") for r in rows if isinstance(r.get("id"), str)],
-                           records=True)
-    where = {rid: (entry.location if entry is not None else None) for rid, entry in found.items()}
     for row in rows:
         record_id = row.get("id")
-        if not _belongs_to_bucket(home, record_id, scope, name, where=where):
-            continue
         entry = found.get(record_id) if isinstance(record_id, str) else None
-        record = entry.record if entry is not None else None
+        if not _lives_in(entry, scope, name):
+            continue
+        assert entry is not None
+        record = entry.record
         if record is None:
             continue
         entries.append(
@@ -1021,43 +973,33 @@ def _gather_archive_entries(
                 "recurrences": row.get("recurrences") or 0,
             }
         )
-    return entries, None
+    return entries
 
 
 @router.get("/bucket/{scope}/{name}", response_class=HTMLResponse)
 def bucket_page(request: Request, scope: str, name: str, notice: str | None = None) -> Response:
     _note_reload(request)
     home = _home(request)
-    # The bucket (with its clusters, place and project folder) and the
-    # lesson list are independent reads: made at the same time.
-    first = _gather(
-        request,
-        bucket=lambda: _find_bucket(home, scope, name),
-        list=lambda: _list_read(request),
-    )
-    bucket, list_read = first["bucket"], first["list"]
-    if bucket is None:
+    # ONE read (the host service's `bucket` read with its queue): the
+    # bucket with its clusters, place and project folder; the rows of
+    # `list --json --include-deferred` with this bucket's name; which of
+    # them live in THIS (scope, name) bucket (a same-named bucket in
+    # another scope is not this one; see `_lives_in`); and the proposal of
+    # each that has one. A read that could not be made raises
+    # `ReadFailed` (the app answers "could not be read; try again"):
+    # never "not found", never "nothing is waiting".
+    found = ledger.bucket_page(home, scope, name, queue=True)
+    if found is None:
         return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
+    bucket, queue = found.bucket, found.queue
+    assert queue is not None
+    list_read = queue.rows
+    members = set(queue.members)
+    items = [item for item in (list_read.data or []) if item.get("id") in members]
 
-    named =[item for item in (list_read.data or []) if item.get("bucket") == name] if list_read.ok else []
-    # Every same-named row placed, and its proposal read, in ONE read.
-    found = ledger.lessons(home, [i.get("id") for i in named if isinstance(i.get("id"), str)],
-                           proposals=True)
-    where = {rid: (entry.location if entry is not None else None) for rid, entry in found.items()}
-    items = [
-        item
-        for item in named
-        # Name first (cheap), then confirm the scope — see
-        # `_belongs_to_bucket`. Filtering on name alone rendered another
-        # scope's records on this page.
-        if _belongs_to_bucket(home, item.get("id"), scope, name, where=where)
-    ]
-
-    proposals_by_id: dict[str, dict | None] = {}
-    for item in items:
-        if item.get("has_proposal"):
-            entry = found.get(item["id"])
-            proposals_by_id[item["id"]] = entry.proposal if entry is not None else None
+    proposals_by_id: dict[str, dict | None] = {
+        item["id"]: queue.proposals.get(item["id"]) for item in items if item.get("has_proposal")
+    }
 
     clusters_raw = list(bucket.clusters)
     registry = ledger.read_registry()
@@ -1124,10 +1066,12 @@ def bucket_later(request: Request, scope: str, name: str, empty: int = 0) -> Res
     unreadable-records line, from `report --json` and `status --json` read at
     the same time. ``empty`` says the page showed its "Nothing is waiting"
     sentence, whose tail (the counts) this fills in. A failed report read
-    shows the archive's own "unavailable" state, as before."""
+    shows the archive's own "unavailable" state, as before.
+
+    After those two, ONE bucket read (no clusters) says whether the bucket
+    exists and places and reads the archive's lessons; a bucket read that
+    could not be made shows the archive as unavailable too, never empty."""
     home = _home(request)
-    if _find_bucket(home, scope, name) is None:
-        return Response(status_code=404)
     generation = _jobs_line_cache(request)["generation"]
     status_ran: list = []
     reads = _gather(
@@ -1138,7 +1082,19 @@ def bucket_later(request: Request, scope: str, name: str, empty: int = 0) -> Res
     report_read, status_read = reads["report"], reads["status"]
     if status_ran:
         _seed_header_status(request, status_read, generation)
-    archive_entries, archive_error = _gather_archive_entries(home, scope, name, report_read=report_read)
+    rows, archive_error = _archive_rows(report_read, name)
+    archive_entries: list[dict] = []
+    try:
+        found = ledger.bucket_page(
+            home, scope, name, clusters=False,
+            lesson_ids=[r["id"] for r in rows if isinstance(r.get("id"), str)])
+    except ledger.ReadFailed as exc:
+        archive_error = archive_error or str(exc) or "this bucket could not be read"
+    else:
+        if found is None:
+            return Response(status_code=404)
+        if archive_error is None:
+            archive_entries = _archive_entries(rows, found.lessons, scope, name)
     # 09 §5 unreadable-record row: the skip-and-count line's number comes
     # from `status --json`'s per-bucket `unreadable` field -- never a
     # server-side ledger derivation. A failed/old-CLI read (absent field)
@@ -1287,7 +1243,10 @@ def detail_page(
     # unarmed destination pane_close's redirect carried forward, in
     # place of the record's own analyst-suggested default. A no-op
     # (`pending_dest is None`) on every ordinary render.
-    pending_dest, pending_dest_note = _pending_dest_override(request, record_id, dest)
+    pending_dest, pending_dest_note = _pending_dest_override(
+        request, record_id, dest,
+        known={"scope": location.scope, "rules_topic": _rules_topic_of(bundle.proposal)},
+    )
     if pending_dest is not None:
         model = dataclass_replace(
             model, destination_default=pending_dest, destination_note=pending_dest_note
@@ -1350,10 +1309,7 @@ def detail_page(
     # since this route returns a Response object directly (FastAPI only
     # auto-attaches BackgroundTasks when it builds the Response itself).
     if cache is not None and hub is not None:
-        next_id = _next_pending_id(
-            home, location.scope, location.bucket_name, record_id, list_read=bundle.queue_read,
-            where=bundle.queue_locations,
-        )
+        next_id = bundle.next_id
         if next_id is not None:
             background_tasks.add_task(_warm_detail_prefetch, cache, hub, home, next_id)
             response.background = background_tasks
@@ -1416,7 +1372,9 @@ async def pane_resume(request: Request, record_id: str, force: bool = Form(False
             {"record_id": record_id, "blocked_by": manager.active_record_id},
         )
     if outcome == "not-resumable":
-        snapshot = manager.snapshot(record_id)
+        # No live session: the idle snapshot reads the lesson (its
+        # resumable check), off the event loop.
+        snapshot = await asyncio.to_thread(manager.snapshot, record_id)
         return _render(request, "partials/pane_idle.html", {"record_id": record_id, "pane": snapshot})
     snapshot = manager.snapshot(record_id)
     return _render(request, "partials/pane.html", {"record_id": record_id, "pane": snapshot})
@@ -1674,11 +1632,17 @@ _REPORT_CACHE_TTL = 300.0
 def _deferred_titles(home: Path, report: Any) -> dict[str, str]:
     """Each deferred lesson's own words (`report --json`'s `deferred[]`
     carries only its id): the first line of its Trigger or Fact, every
-    lesson read in ONE read."""
+    lesson read in ONE read. A read that could not be made gives no
+    titles (each row then says its text could not be read; the page acts
+    on nothing)."""
     titles: dict[str, str] = {}
     rows = report.get("deferred") if isinstance(report, dict) else None
     ids = [row.get("id") for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
-    for rid, entry in ledger.lessons(home, [i for i in ids if isinstance(i, str)], records=True).items():
+    try:
+        found = ledger.lessons(home, [i for i in ids if isinstance(i, str)], records=True)
+    except ledger.ReadFailed:
+        return titles
+    for rid, entry in found.items():
         record = entry.record if entry is not None else None
         if record is not None:
             titles[rid] = ledger.record_title(record)
@@ -2213,25 +2177,21 @@ def _record_scope(request: Request, record_id: str) -> str:
     feedback round 5, U19 §1.2 gate M1). An unlocatable record degrades
     to "user" — its cycle is the everywhere-valid claude-md singleton, so
     even this fallback can never offer a destination the CLI would
-    refuse on scope."""
+    refuse on scope. A read that could not be made raises
+    :class:`ledger.ReadFailed` (never "user" by guess)."""
     location = ledger.locate_record(_home(request), record_id)
     return location.scope if location is not None else "user"
 
 
-def _record_rules_topic(request: Request, record_id: str) -> str | None:
-    """U-demand-user §3.4: sibling of :func:`_record_scope` — same "from
-    the ledger, never a client field" posture. The record's own
-    analyst-proposed rules topic, iff its proposal names
-    ``destination: claude-md`` and ``variant: rules``; ``None`` on any
-    miss, an unreadable/unparseable proposal, or an unlocatable record.
-    Used to thread the per-record `o`-cycle through every POST-rendered
-    unarmed action bar (§3.4's blocker fix) — without this the cycle
-    reverts to the scope-level set on every re-render, stranding a human
-    who cycled onto the pathed dest with the bar lying about why."""
-    return _scope_and_topic(request, record_id)["rules_topic"]
-
-
 def _rules_topic_of(proposal: dict | None) -> str | None:
+    """U-demand-user §3.4: the record's own analyst-proposed rules topic,
+    iff its proposal names ``destination: claude-md`` and ``variant:
+    rules``; ``None`` on any miss, an unreadable/unparseable proposal, or
+    an unlocatable record. Threads the per-record `o`-cycle through every
+    POST-rendered unarmed action bar (§3.4's blocker fix) — without it
+    the cycle reverts to the scope-level set on every re-render,
+    stranding a human who cycled onto the pathed dest with the bar lying
+    about why. From the ledger, never a client field."""
     if proposal is None:
         return None
     if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
@@ -2240,19 +2200,26 @@ def _rules_topic_of(proposal: dict | None) -> str | None:
     return topic if isinstance(topic, str) and topic else None
 
 
-def _scope_and_topic(request: Request, record_id: str) -> dict[str, Any]:
-    """:func:`_record_scope` and :func:`_record_rules_topic` together, from
-    ONE read (`ledger.lessons` with the proposal): ``{"scope": ...,
-    "rules_topic": ...}``, the two keyword arguments every unarmed action
-    bar takes. Same fallbacks: an unlocatable record is "user" with no
-    topic."""
-    entry = ledger.lessons(_home(request), [record_id], proposals=True).get(record_id)
+def _known_of(entry: "ledger.LessonEntry | None") -> dict[str, Any]:
+    """``{"scope": ..., "rules_topic": ...}``, the two keyword arguments
+    every unarmed action bar takes, from a lesson read the caller already
+    made with its proposal. An unlocatable record is "user" with no topic
+    (see :func:`_record_scope`)."""
     if entry is None:
         return {"scope": "user", "rules_topic": None}
     return {"scope": entry.location.scope, "rules_topic": _rules_topic_of(entry.proposal)}
 
 
-def _scope_corrected_dest(request: Request, record_id: str, dest: str | None) -> str | None:
+def _scope_and_topic(request: Request, record_id: str) -> dict[str, Any]:
+    """:func:`_known_of` from ONE read of its own (`ledger.lesson` with
+    the proposal), for a handler that has read nothing else about the
+    lesson. :class:`ledger.ReadFailed` when the read could not be made."""
+    return _known_of(ledger.lesson(_home(request), record_id, proposals=True))
+
+
+def _scope_corrected_dest(
+    request: Request, record_id: str, dest: str | None, *, known: dict[str, Any] | None = None
+) -> str | None:
     """Client-echoed dest values re-enter ARMABLE renders (disarm, a
     failed confirm's re-render) — re-derive validity server-side so
     every unarmed bar's hidden field is scope-valid by construction,
@@ -2262,12 +2229,16 @@ def _scope_corrected_dest(request: Request, record_id: str, dest: str | None) ->
 
     U-demand-user §3.3(d')/F3: after correction, a QUALIFIED value is
     kept only when its topic equals the record's OWN proposed topic
-    (:func:`_record_rules_topic`) — never by trusting the echo. A
+    (:func:`_rules_topic_of`) — never by trusting the echo. A
     hand-crafted POST naming a topic the record never proposed falls
     back to the scope's cycle[0], exactly like any other scope-invalid
     suggestion, rather than reaching the route verb and creating a
-    topic file the record never proposed."""
-    known = _scope_and_topic(request, record_id)
+    topic file the record never proposed.
+
+    *known*: the ``{scope, rules_topic}`` the handler already read
+    (:func:`_known_of`); without it, one read of its own."""
+    if known is None:
+        known = _scope_and_topic(request, record_id)
     scope = known["scope"]
     corrected, _note = models.correct_destination(scope, dest or None)
     variant, rules_topic = models.parse_variant_qualifier(corrected)
@@ -2277,7 +2248,7 @@ def _scope_corrected_dest(request: Request, record_id: str, dest: str | None) ->
 
 
 def _pending_dest_override(
-    request: Request, record_id: str, dest: str | None
+    request: Request, record_id: str, dest: str | None, *, known: dict[str, Any] | None = None
 ) -> tuple[str | None, str | None]:
     """Live-walker defect: the unarmed bar's cycled-but-unarmed
     destination lives ONLY in that bar's hidden field (action_bar.html's
@@ -2301,10 +2272,12 @@ def _pending_dest_override(
     ...", which would misattribute a human's own restored choice to the
     analyst. A scope-corrected restore returns no note (matches an
     ordinary cycle's silence); an actually-corrected one explains why in
-    the human's own words, never the analyst's."""
+    the human's own words, never the analyst's. *known*: as for
+    :func:`_scope_corrected_dest` (the lesson page passes what its own
+    read gave)."""
     if not dest:
         return None, None
-    corrected = _scope_corrected_dest(request, record_id, dest)
+    corrected = _scope_corrected_dest(request, record_id, dest, known=known)
     if corrected is None:
         return None, None
     if corrected == dest:
@@ -2325,14 +2298,15 @@ def action_disarm(
     target: str | None = Form(None),
     dest_touched: bool = Form(False),
 ) -> HTMLResponse:
-    dest = _scope_corrected_dest(request, record_id, dest)
+    known = _scope_and_topic(request, record_id)  # one read for both uses
+    dest = _scope_corrected_dest(request, record_id, dest, known=known)
     ctx = _unarmed_context(
         kind=kind,
         record_id=record_id,
         dest=dest,
         event=event,
         target=target,
-        **_scope_and_topic(request, record_id),
+        **known,
         dest_touched=dest_touched,
     )
     return _render(request, "partials/action_bar.html", ctx)
@@ -2393,15 +2367,38 @@ def _sweep_stale_proposal(request: Request) -> None:
     """Review F3/F4: after any verb execution that can resolve records
     this handler didn't name (bulk loops, collapse members), re-check the
     slot's record — if it no longer reads as pending/deferred, clear
-    (the 'record leaving pending' clear-set member, swept)."""
+    (the 'record leaving pending' clear-set member, swept). A read that
+    could not be made clears nothing: the proposal stays, and its own
+    arm and confirm check the record again before anything runs.
+
+    Blocking (one read); an ``async`` handler runs it through
+    :func:`asyncio.to_thread`. Only the proposal seen before the read is
+    cleared (its nonce), never one a pane offered meanwhile."""
     slot = _proposal_slot(request)
     if slot is None or slot.current is None:
         return
-    rid = slot.current.record_id
-    entry = ledger.lessons(_home(request), [rid], records=True).get(rid)
+    current = slot.current
+    rid = current.record_id
+    try:
+        entry = ledger.lesson(_home(request), rid, records=True)
+    except ledger.ReadFailed:
+        return
     record = entry.record if entry is not None else None
     if record is None or record.status not in ("pending", "deferred"):
-        slot.clear_for_record(rid)
+        slot.clear_if_current(current.nonce)
+
+
+def _read_failed_bar(request: Request, kind: str, record_id: str, target: str | None,
+                     message: str) -> HTMLResponse:
+    """The action bar's place when the lesson could not be read before
+    acting (or, after a failed verb, to redraw the bar): *message* says
+    what did not happen, instead of controls worked out from a guess
+    (MINOR-3). The person reloads the page (:func:`_not_read_text`)."""
+    return _render(
+        request,
+        "partials/read_failed_bar.html",
+        {"dom_id": _dom_id(kind, record_id, target), "error": message},
+    )
 
 
 def _force_refresh(request: Request, scope: str = "front") -> None:
@@ -2484,10 +2481,16 @@ async def action_confirm(
     # proposal sibling — capture it BEFORE the verb runs (see
     # _capture_contradicts's docstring for why an after-the-fact read is
     # unsound for `route` specifically). Non-route verbs never consult
-    # this, so the read is skipped for them.
-    contradicts_pre: tuple[str, ...] = (
-        _capture_contradicts(home, record_id) if verb == "route" else ()
-    )
+    # this, so the read is skipped for them. A read that could not be
+    # made refuses the approval: going ahead would silently drop the
+    # offer the person is owed (MINOR-3).
+    contradicts_pre: tuple[str, ...] = ()
+    if verb == "route":
+        try:
+            contradicts_pre = await asyncio.to_thread(_capture_contradicts, home, record_id)
+        except ledger.ReadFailed:
+            return _read_failed_bar(request, kind, record_id, target,
+                                    _not_read_text("Not approved", record_id))
 
     # 09 §3 P1-4 / P3-8: resolving a record under active iteration
     # interrupts FIRST, at verb dispatch — never concurrently with a
@@ -2503,22 +2506,28 @@ async def action_confirm(
 
     if not result.ok:
         _force_refresh(request, f"record:{record_id}")
+        error_text = (
+            _humanize_verb_error(verb, result.stderr)
+            or result.stderr
+            or f"self-learn {' '.join(argv)} failed"
+        )
         # F2: the re-render is armable again — the echoed dest goes back
-        # through the scope rule, same as disarm.
-        corrected = _scope_corrected_dest(request, record_id, dest)
+        # through the scope rule, same as disarm. ONE read after the verb
+        # (its scope and rules topic serve both uses).
+        try:
+            known = _known_of(await asyncio.to_thread(ledger.lesson, home, record_id, proposals=True))
+        except ledger.ReadFailed:
+            return _read_failed_bar(request, kind, record_id, target, _verb_failed_unread_text(
+                error_text, record_id))
+        corrected = _scope_corrected_dest(request, record_id, dest, known=known)
         ctx = _unarmed_context(
             kind=kind,
             record_id=record_id,
             dest=corrected,
             event=event,
             target=target,
-            **_scope_and_topic(request, record_id),
+            **known,
             dest_touched=dest_touched,
-        )
-        error_text = (
-            _humanize_verb_error(verb, result.stderr)
-            or result.stderr
-            or f"self-learn {' '.join(argv)} failed"
         )
         ctx["error"] = error_text
         # U20 §2.2: the ONE dirty-target guided-commit button — eligible
@@ -2549,29 +2558,25 @@ async def action_confirm(
             slot.clear_for_record(record_id)
     # A collapse resolves cluster MEMBERS beyond record_id (review F4).
     if collapse:
-        _sweep_stale_proposal(request)
+        await asyncio.to_thread(_sweep_stale_proposal, request)
 
     # §3.4: the four verbs the evidence surface covers build their
     # evidence context ONCE here — the offer branches below and the
     # plain success leg both use it, so an offer COMPOSES with the
     # evidence (§3.4 ruling) rather than hiding it.
-    location = ledger.locate_record(home, record_id)
+    after = await asyncio.to_thread(_after_verb, home, record_id)
+    location = after.location if after is not None else None
     bucket_name = location.bucket_name if location is not None else None
     bucket_scope = location.scope if location is not None else None
-    # `next_record_url` always returns SOME string (a bucket-clear
-    # front-page URL when nothing remains — the OLD auto-redirect's own
-    # target in that case) — the evidence leg's "next pending record"
-    # link must stay ABSENT rather than point at that URL under a
-    # misleading label, so it is built from the raw id, not the URL
-    # helper. Both halves of the pair are required — bucket_name alone
-    # cannot identify a bucket (fourth instance of tonight's (scope,
-    # name) defect family: a same-named bucket in another scope could
-    # otherwise hijack this hop).
-    _next_id = (
-        _next_pending_id(home, bucket_scope, bucket_name, record_id)
-        if bucket_name and bucket_scope
-        else None
-    )
+    # The redirect target's own bucket-clear fallback is a front-page URL
+    # when nothing remains (the OLD auto-redirect's own target in that
+    # case) — the evidence leg's "next pending record" link must stay
+    # ABSENT rather than point at that URL under a misleading label, so
+    # it is built from the raw id. The pick is made in the (scope, name)
+    # bucket the lesson lives in, never by name alone (fourth instance of
+    # tonight's (scope, name) defect family: a same-named bucket in
+    # another scope could otherwise hijack this hop).
+    _next_id = after.next_id if after is not None else None
     next_url = f"/record/{_next_id}" if _next_id else None
     bucket_url = (
         f"/bucket/{bucket_scope}/{bucket_name}"
@@ -2602,23 +2607,73 @@ async def action_confirm(
             dest=None,
             event=event,
             target=target,
-            **_scope_and_topic(request, record_id),
+            **_known_of(after.entry if after is not None else None),
             evidence=evidence,
         )
         return _render(request, "partials/action_bar.html", ctx)
 
     # Non-evidence verbs (confirm-recurrence/link-contradicts/followup-
     # done) keep the PRE-EXISTING auto-redirect byte-for-
-    # byte — `next_record_url`'s own bucket-clear fallback, not the
-    # evidence leg's absent-link convention above.
-    url = (
-        next_record_url(home, bucket_scope, bucket_name, record_id)
-        if bucket_name and bucket_scope
-        else f"/?notice={NOTICE_BUCKET_CLEAR}"
-    )
+    # byte — `_hop_url`'s own bucket-clear fallback, not the evidence
+    # leg's absent-link convention above.
     resp = Response(status_code=200)
-    resp.headers["HX-Redirect"] = url
+    resp.headers["HX-Redirect"] = _after_verb_url(after, record_id)
     return resp
+
+
+@dataclass(frozen=True)
+class _AfterVerb:
+    """What a confirm handler reads once after its verb has run: the
+    lesson (``entry``: where it lives now, its proposal, the next lesson
+    to review in its bucket) or, when that read could not be made,
+    ``unread``. The verb has already run, so a failed read never undoes
+    or refuses anything: the success leg shows no next link and no
+    bucket link, and the redirect goes to the lesson's own page rather
+    than claim the bucket is clear."""
+
+    entry: "ledger.LessonEntry | None"
+    unread: bool = False
+
+    @property
+    def location(self) -> "ledger.RecordLocation | None":
+        return self.entry.location if self.entry is not None else None
+
+    @property
+    def next_id(self) -> str | None:
+        return self.entry.next_id if self.entry is not None else None
+
+
+def _after_verb(home: Path, record_id: str) -> _AfterVerb:
+    """ONE read after a verb (blocking; ``async`` handlers run it through
+    :func:`asyncio.to_thread`): `ledger.lesson` with the proposal and the
+    next pick, which a route can have moved to another bucket."""
+    try:
+        return _AfterVerb(ledger.lesson(home, record_id, proposals=True, next_in=True))
+    except ledger.ReadFailed:
+        return _AfterVerb(None, unread=True)
+
+
+def _after_verb_url(after: _AfterVerb, record_id: str) -> str:
+    """The auto-redirect after a non-evidence verb: the next lesson in the
+    same bucket, the bucket-clear notice when none waits, or (the read
+    could not be made) this lesson's own page."""
+    if after.unread:
+        return f"/record/{record_id}"
+    return _hop_url(after.next_id)
+
+
+def _not_read_text(what: str, record_id: str) -> str:
+    """What a refused action says when the lesson could not be read
+    before it (MINOR-3)."""
+    return (f"{what}: the ledger could not be read just now ({record_id}), so nothing was "
+            "done. Reload the page and try again.")
+
+
+def _verb_failed_unread_text(error_text: str, record_id: str) -> str:
+    """A failed verb's own words, when the lesson could not be read after
+    it to redraw the bar."""
+    return (f"{error_text} (The ledger could not be read just now ({record_id}) to show "
+            "the actions again: reload the page.)")
 
 
 def _capture_contradicts(home: Path, record_id: str) -> tuple[str, ...]:
@@ -2632,11 +2687,16 @@ def _capture_contradicts(home: Path, record_id: str) -> tuple[str, ...]:
     delete — the previous code only passed its own tests because the
     FakeRunner records argv without executing it, leaving the seeded
     proposal file untouched: mock theater). Capturing this tuple BEFORE
-    dispatch and rendering the Y-8 offer from it afterward is the fix."""
+    dispatch and rendering the Y-8 offer from it afterward is the fix.
+
+    Blocking (one read); the ``async`` confirm handlers run it through
+    :func:`asyncio.to_thread`. :class:`ledger.ReadFailed` when the read
+    could not be made: the caller refuses rather than approve without
+    the offer (MINOR-3)."""
     # Located on either side of resolution (`pending/` here, before the
     # verb runs), with its proposal, in one read; an unlocatable record
     # has none.
-    entry = ledger.lessons(home, [record_id], proposals=True).get(record_id)
+    entry = ledger.lesson(home, record_id, proposals=True)
     proposal = entry.proposal if entry is not None else None
     return tuple((proposal or {}).get("contradicts") or [])
 
@@ -2780,8 +2840,9 @@ def commit_drift_arm(
         event=event, tolerate=tolerate, target=target,
         dest_touched=dest_touched,
     )
-    corrected = _scope_corrected_dest(request, record_id, dest)
-    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
+    known = _scope_and_topic(request, record_id)  # one read for both uses
+    corrected = _scope_corrected_dest(request, record_id, dest, known=known)
+    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **known, dest_touched=dest_touched)
     if not read.ok:
         ctx["error"] = read.error or "commit-drift dry-run failed"
         ctx["commit_drift"] = None
@@ -2820,8 +2881,9 @@ def commit_drift_disarm(
         event=event, tolerate=tolerate, target=target,
         dest_touched=dest_touched,
     )
-    corrected = _scope_corrected_dest(request, record_id, dest)
-    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
+    known = _scope_and_topic(request, record_id)  # one read for both uses
+    corrected = _scope_corrected_dest(request, record_id, dest, known=known)
+    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **known, dest_touched=dest_touched)
     ctx["error"] = error_text or "commit-drift refused"
     ctx["commit_drift"] = _commit_drift_ctx(
         record_id=record_id, kind=kind, error_text=error_text, retry=retry, armed=None
@@ -2862,16 +2924,23 @@ async def commit_drift_confirm(
         commit_argv += ["--dest", dest]
     commit_result = await runner.run(commit_argv)
     if not commit_result.ok:
-        corrected = _scope_corrected_dest(request, record_id, dest)
-        ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
-        ctx["error"] = commit_result.stderr or "self-learn host commit-drift failed"
-        return _render(request, "partials/action_bar.html", ctx)
+        return await _failed_verb_bar(
+            request, home, kind=kind, record_id=record_id, dest=dest, event=event,
+            target=target, dest_touched=dest_touched,
+            error_text=commit_result.stderr or "self-learn host commit-drift failed")
 
     # Commit landed — auto-retry the original route confirm, same argv,
     # same interrupt-first / contradicts-capture discipline as a normal
     # confirm (action_confirm's own sequence, mirrored here because this
     # is a SECOND verb dispatch inside one request, not a client re-post).
-    contradicts_pre = _capture_contradicts(home, record_id)
+    # A read that could not be made stops the retry (MINOR-3): the commit
+    # stays, the approval is the person's to make again.
+    try:
+        contradicts_pre = await asyncio.to_thread(_capture_contradicts, home, record_id)
+    except ledger.ReadFailed:
+        return _read_failed_bar(request, kind, record_id, target, (
+            f"The changes were committed, but the approval was not retried: the ledger could "
+            f"not be read just now ({record_id}). Reload the page and approve again."))
     manager = _pane_manager(request)
     if manager is not None:
         await manager.interrupt_active_session(record_id)
@@ -2910,40 +2979,32 @@ async def commit_drift_confirm(
 
     if not retry.ok:
         _force_refresh(request, f"record:{record_id}")
-        corrected = _scope_corrected_dest(request, record_id, dest)
-        ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
-        ctx["error"] = retry.stderr or f"self-learn {' '.join(route_argv)} failed"
-        return _render(request, "partials/action_bar.html", ctx)
+        return await _failed_verb_bar(
+            request, home, kind=kind, record_id=record_id, dest=dest, event=event,
+            target=target, dest_touched=dest_touched,
+            error_text=retry.stderr or f"self-learn {' '.join(route_argv)} failed")
 
     _force_refresh(request, f"record:{record_id}")
     slot = _proposal_slot(request)
     if slot is not None:
         slot.clear_for_record(record_id)
     if collapse:
-        _sweep_stale_proposal(request)
+        await asyncio.to_thread(_sweep_stale_proposal, request)
 
-    # §2 (mirrors action_confirm's :1354-1384 evidence block): built
-    # ONCE here so the offer branches below and the plain success leg
-    # both use it — an offer COMPOSES with the evidence, never hiding
-    # it (§3.4 ruling, carried by this spec). `next_url` is built from
-    # the raw next-pending id, never `next_record_url` — that helper
-    # always returns SOME string (a bucket-clear front-page URL when
-    # nothing remains), and the evidence leg's "next pending record"
-    # link must stay ABSENT rather than point at that URL under a
-    # misleading label. The single `locate_record` call below replaces
-    # the old `_bucket_name_for` lookup — it already yields
-    # `bucket_scope` for `bucket_url`, so two lookups where the mirror
-    # needs one is how they would drift.
-    location = ledger.locate_record(home, record_id)
+    # §2 (mirrors action_confirm's evidence block): built ONCE here so
+    # the offer branches below and the plain success leg both use it —
+    # an offer COMPOSES with the evidence, never hiding it (§3.4 ruling,
+    # carried by this spec). `next_url` is built from the raw
+    # next-pending id, never a bucket-clear front-page URL under a
+    # misleading label. ONE read after the verb (`_after_verb`) gives
+    # where the lesson lives, the next pick in that (scope, name)
+    # bucket, and the scope/topic for the bar, so the mirror needs no
+    # second lookup that could drift.
+    after = await asyncio.to_thread(_after_verb, home, record_id)
+    location = after.location
     bucket_name = location.bucket_name if location is not None else None
     bucket_scope = location.scope if location is not None else None
-    # Both halves of the pair are required — see action_confirm's mirror
-    # of this block for why bucket_name alone cannot identify a bucket.
-    _next_id = (
-        _next_pending_id(home, bucket_scope, bucket_name, record_id)
-        if bucket_name and bucket_scope
-        else None
-    )
+    _next_id = after.next_id
     next_url = f"/record/{_next_id}" if _next_id else None
     bucket_url = (
         f"/bucket/{bucket_scope}/{bucket_name}"
@@ -2972,9 +3033,28 @@ async def commit_drift_confirm(
         dest=None,
         event=event,
         target=target,
-        **_scope_and_topic(request, record_id),
+        **_known_of(after.entry),
         evidence=evidence,
     )
+    return _render(request, "partials/action_bar.html", ctx)
+
+
+async def _failed_verb_bar(
+    request: Request, home: Path, *, kind: str, record_id: str, dest: str | None,
+    event: str | None, target: str | None, dest_touched: bool, error_text: str,
+) -> HTMLResponse:
+    """A failed verb's unarmed bar with its error, armable again (the
+    echoed dest goes back through the scope rule, as on disarm), from ONE
+    read after the verb, made off the event loop."""
+    try:
+        known = _known_of(await asyncio.to_thread(ledger.lesson, home, record_id, proposals=True))
+    except ledger.ReadFailed:
+        return _read_failed_bar(request, kind, record_id, target,
+                                _verb_failed_unread_text(error_text, record_id))
+    corrected = _scope_corrected_dest(request, record_id, dest, known=known)
+    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event,
+                           target=target, **known, dest_touched=dest_touched)
+    ctx["error"] = error_text
     return _render(request, "partials/action_bar.html", ctx)
 
 
@@ -3084,13 +3164,17 @@ def _host_add_ctx(
 
 
 def _host_add_target(request: Request, scope: str, name: str) -> tuple["ledger.Bucket", str] | Response:
-    """Resolve bucket + server-derived project path, or an error Response."""
+    """Resolve bucket + server-derived project path, or an error Response.
+    One `bucket` read without its clusters (blocking; the ``async``
+    confirm runs this through :func:`asyncio.to_thread`); a read that
+    could not be made raises :class:`ledger.ReadFailed`, which the app
+    answers with "could not be read" and nothing is registered."""
     if scope != "project":
         # Y-11 scope limitation, checked EXPLICITLY — not just via the
         # path being underivable (a stray meta.yaml in a skill bucket
         # must not arm registration; review 2026-07-17 host-add, F5).
         return HTMLResponse("registration arms for project buckets only", status_code=400)
-    bucket = _find_bucket(_home(request), scope, name)
+    bucket = ledger.find_bucket(_home(request), scope, name, clusters=False)
     if bucket is None:
         return HTMLResponse("bucket not found", status_code=404)
     path = bucket.project_path
@@ -3148,7 +3232,7 @@ async def host_add_confirm(
     init_disclosed: str | None = Form(None),
     mode: str | None = Form(None),
 ) -> Response:
-    resolved = _host_add_target(request, scope, name)
+    resolved = await asyncio.to_thread(_host_add_target, request, scope, name)
     if isinstance(resolved, Response):
         return resolved
     _bucket, path = resolved
@@ -3224,19 +3308,31 @@ def _proposal_ctx(prop: "proposals.VerbProposal", kind: str, *, error: str | Non
     }
 
 
-def _proposal_gone(request: Request, kind: str, record_id: str, *, error: str | None = None) -> HTMLResponse:
+def _proposal_gone(
+    request: Request, kind: str, record_id: str, *, error: str | None = None,
+    known: dict[str, Any] | None = None,
+) -> HTMLResponse:
     """The slot no longer holds this record's proposal (stale POST, or a
     just-cleared confirm): render the region's unarmed replacement —
     Detail gets its standing unarmed action bar back, Bucket gets an
-    empty proposal region."""
+    empty proposal region. Detail's bar needs the lesson's scope and rules
+    topic: *known* when the handler already read them (:func:`_known_of`),
+    else one read here. Blocking: an ``async`` handler that may reach the
+    read runs this through :func:`_proposal_gone_off_loop`."""
     if kind == "detail":
+        try:
+            known = known if known is not None else _scope_and_topic(request, record_id)
+        except ledger.ReadFailed:
+            message = _not_read_text("The actions could not be shown", record_id)
+            return _read_failed_bar(request, kind, record_id, None,
+                                    f"{error} ({message})" if error else message)
         ctx = _unarmed_context(
             kind="detail",
             record_id=record_id,
             dest=None,
             event=None,
             target=None,
-            **_scope_and_topic(request, record_id),
+            **known,
         )
         if error:
             ctx["error"] = error
@@ -3248,6 +3344,29 @@ def _proposal_gone(request: Request, kind: str, record_id: str, *, error: str | 
         "partials/proposal_bar.html",
         {"proposal": None, "kind": kind, "error": error},
     )
+
+
+async def _proposal_gone_off_loop(
+    request: Request, kind: str, record_id: str, *, error: str | None = None,
+    known: dict[str, Any] | None = None,
+) -> HTMLResponse:
+    """:func:`_proposal_gone` from an ``async`` handler: its read (Detail
+    only, and only without *known*) runs off the event loop."""
+    if kind != "detail" or known is not None:
+        return _proposal_gone(request, kind, record_id, error=error, known=known)
+    return await asyncio.to_thread(_proposal_gone, request, kind, record_id, error=error)
+
+
+def _proposal_not_checked(request: Request, kind: str, record_id: str, what: str) -> HTMLResponse:
+    """MINOR-3: the lesson could not be read to check a pane proposal
+    before arming or confirming it. Nothing runs and the proposal STAYS
+    in the slot (its words are not discarded on a guess); the region says
+    the ledger could not be read."""
+    message = _not_read_text(what, record_id)
+    if kind == "detail":
+        return _read_failed_bar(request, kind, record_id, None, message)
+    return _render(request, "partials/proposal_bar.html",
+                   {"proposal": None, "kind": kind, "error": message})
 
 
 @router.post("/proposal/arm", response_class=HTMLResponse)
@@ -3266,12 +3385,21 @@ async def proposal_arm(
     # pending/.
     current = slot.current
     if current is not None and current.record_id == record_id:
-        entry = ledger.lessons(_home(request), [record_id], records=True).get(record_id)
+        # One read, off the event loop, with the proposal too so an
+        # unarmed bar below needs no second read. A read that could not be
+        # made arms nothing and discards nothing (MINOR-3).
+        try:
+            entry = await asyncio.to_thread(
+                ledger.lesson, _home(request), record_id, records=True, proposals=True)
+        except ledger.ReadFailed:
+            return _proposal_not_checked(request, kind, record_id, "Not armed")
+        known = _known_of(entry)
         location = entry.location if entry is not None else None
         record = entry.record if entry is not None else None
         if record is None or record.status not in ("pending", "deferred"):
-            slot.clear_for_record(record_id)
-            return _proposal_gone(request, kind, record_id, error="that record was resolved elsewhere")
+            slot.clear_if_current(current.nonce)
+            return _proposal_gone(request, kind, record_id, error="that record was resolved elsewhere",
+                                  known=known)
         # Y-18 bucket-change leg (09 §4.5 as extended 2026-07-18, folds
         # F2/F5/F10): rehome made a pending record's bucket facts
         # mutable — compare the slot's captured bucket against the
@@ -3283,13 +3411,13 @@ async def proposal_arm(
             location.scope,
             location.bucket_name,
         ) != (current.bucket_scope, current.bucket_name):
-            slot.clear_for_record(record_id)
+            slot.clear_if_current(current.nonce)
             return _proposal_gone(
-                request, kind, record_id, error=NOTICE_PROPOSAL_MOVED
+                request, kind, record_id, error=NOTICE_PROPOSAL_MOVED, known=known
             )
     prop = slot.arm(record_id, nonce)
     if prop is None:
-        return _proposal_gone(request, kind, record_id)
+        return await _proposal_gone_off_loop(request, kind, record_id)
     return _render(request, "partials/proposal_bar.html", _proposal_ctx(prop, kind))
 
 
@@ -3305,7 +3433,7 @@ async def proposal_disarm(
         return _pane_not_wired()
     prop = slot.disarm(record_id, nonce)
     if prop is None:
-        return _proposal_gone(request, kind, record_id)
+        return await _proposal_gone_off_loop(request, kind, record_id)
     return _render(request, "partials/proposal_bar.html", _proposal_ctx(prop, kind))
 
 
@@ -3322,7 +3450,7 @@ async def proposal_dismiss(
     current = slot.current
     if current is not None and current.record_id == record_id and current.nonce == nonce:
         slot.clear_for_record(record_id)
-    return _proposal_gone(request, kind, record_id)
+    return await _proposal_gone_off_loop(request, kind, record_id)
 
 
 @router.post("/proposal/confirm", response_class=HTMLResponse)
@@ -3344,10 +3472,25 @@ async def proposal_confirm(
     ):
         # Stale confirm (slot cleared/changed since the bar rendered) —
         # never execute anything the human isn't looking at.
-        return _proposal_gone(request, kind, record_id)
+        return await _proposal_gone_off_loop(request, kind, record_id)
 
     home = _home(request)
     runner = request.app.state.runner
+
+    # ONE read before the verb, off the event loop: where the lesson lives
+    # (the guard below), its proposal (the contradicts offer, below) and
+    # its scope and rules topic (any bar this handler draws). A read that
+    # could not be made runs nothing and keeps the proposal (MINOR-3):
+    # the guard must not fail open.
+    try:
+        before = await asyncio.to_thread(ledger.lesson, home, record_id, proposals=True)
+    except ledger.ReadFailed:
+        return _proposal_not_checked(request, kind, record_id, "Not done")
+    known = _known_of(before)
+    # The slot may have changed while the read ran (dismissed, or cleared
+    # and offered again with a new nonce): the same stale rule as above.
+    if slot.current is None or slot.current.nonce != prop.nonce or not slot.current.armed:
+        return _proposal_gone(request, kind, record_id, known=known)
 
     # Y-18 bucket-change leg, the CONFIRM side — load-bearing, not belt
     # (09 §4.5 as extended 2026-07-18): the CLI verbs locate records
@@ -3358,13 +3501,13 @@ async def proposal_confirm(
     # resolved-elsewhere shape), never the verb and never a waiting bar.
     # A missing/unlocatable record deliberately falls through: the
     # stale-record confirm keeps taking the verb's own refusal path.
-    location = ledger.locate_record(home, record_id)
+    location = before.location if before is not None else None
     if location is not None and (
         location.scope,
         location.bucket_name,
     ) != (prop.bucket_scope, prop.bucket_name):
-        slot.clear_for_record(record_id)
-        return _proposal_gone(request, kind, record_id, error=NOTICE_PROPOSAL_MOVED)
+        slot.clear_if_current(prop.nonce)
+        return _proposal_gone(request, kind, record_id, error=NOTICE_PROPOSAL_MOVED, known=known)
 
     # Capture argv from the SLOT before anything can clear it (the
     # interrupt below tears down the proposing session, whose teardown
@@ -3395,11 +3538,15 @@ async def proposal_confirm(
     # U-C3 fix: same pre-verb capture as action_confirm (see
     # _capture_contradicts) — `route`'s CLI success path deletes the
     # proposal sibling as part of resolving the record, so this MUST be
-    # read before runner.run(), not after.
+    # read before runner.run(), not after. From the read above.
+    stored = before.proposal if before is not None else None
     contradicts_pre: tuple[str, ...] = (
-        _capture_contradicts(home, record_id) if prop.verb == "route" else ()
+        tuple((stored or {}).get("contradicts") or []) if prop.verb == "route" else ()
     )
-    slot.clear()  # Y-13 clear-set: human confirm
+    # Y-13 clear-set: human confirm. Only THIS proposal (its nonce): the
+    # handler lets go of the event loop below, and a proposal a pane
+    # offers meanwhile is not the one the person confirmed.
+    slot.clear_if_current(prop.nonce)
 
     # Interrupt-first (09 §3 P1-4): a confirmed resolution on the record
     # under active iteration interrupts that session before the verb runs.
@@ -3417,32 +3564,29 @@ async def proposal_confirm(
     if not result.ok:
         # The verb's own refusal path (09 §4.5: stderr verbatim, slot
         # stays cleared — the agent can re-propose after the human reads).
+        # The bar from the read before the verb: a failed verb moved
+        # nothing.
         return _proposal_gone(
             request, kind, record_id,
             error=result.stderr or f"self-learn {' '.join(argv)} failed",
+            known=known,
         )
 
     # §3.4: the pane-proposal confirm path is its OWN site — fixing only
     # action_confirm's redirects would leave THIS one silently
     # teleporting the user while the DoD's other three sites pass. A
-    # FRESH locate_record (not `prop.bucket_scope`/`prop.bucket_name`,
+    # FRESH read after the verb (not `prop.bucket_scope`/`prop.bucket_name`,
     # captured before the verb ran) — a route can rehome the record
     # into a different bucket, and this must reflect where it landed.
-    next_location = None if kind == "bucket" else ledger.locate_record(home, record_id)
-    bucket_name = next_location.bucket_name if next_location is not None else None
-    bucket_scope = next_location.scope if next_location is not None else None
+    # ONE read (`_after_verb`): where it lives, the next pick in that
+    # (scope, name) bucket, and the scope/topic for the bar.
+    after = await asyncio.to_thread(_after_verb, home, record_id)
     bucket_url = f"/bucket/{prop.bucket_scope}/{prop.bucket_name}"
     # Same convention as action_confirm: the evidence leg's "next
     # pending record" link is ABSENT (not pointed at a bucket-clear
-    # notice under a misleading label) when nothing remains. Both
-    # halves of the pair are required — bucket_name alone cannot
-    # identify a bucket (fourth instance of tonight's (scope, name)
-    # defect family).
-    _next_id = (
-        _next_pending_id(home, bucket_scope, bucket_name, record_id)
-        if bucket_name and bucket_scope
-        else None
-    )
+    # notice under a misleading label) when nothing remains. A bucket
+    # page's proposal has no next hop.
+    _next_id = None if kind == "bucket" else after.next_id
     evidence_next_url = f"/record/{_next_id}" if _next_id else None
     evidence = (
         _evidence_ctx(
@@ -3467,7 +3611,7 @@ async def proposal_confirm(
             dest=None,
             event=None,
             target=None,
-            **_scope_and_topic(request, record_id),
+            **_known_of(after.entry),
             evidence=evidence,
         )
         return _render(request, "partials/action_bar.html", ctx)
@@ -3476,12 +3620,8 @@ async def proposal_confirm(
         url = bucket_url
     else:
         # Non-evidence verbs keep the PRE-EXISTING auto-redirect
-        # byte-for-byte — `next_record_url`'s own bucket-clear fallback.
-        url = (
-            next_record_url(home, bucket_scope, bucket_name, record_id)
-            if bucket_name and bucket_scope
-            else f"/?notice={NOTICE_BUCKET_CLEAR}"
-        )
+        # byte-for-byte — `_hop_url`'s own bucket-clear fallback.
+        url = _after_verb_url(after, record_id)
     resp = Response(status_code=200)
     resp.headers["HX-Redirect"] = url
     return resp
@@ -3557,7 +3697,8 @@ async def bucket_pane_resume(
             },
         )
     if outcome == "not-resumable":
-        snapshot = manager.snapshot(key)
+        # No live session: the idle snapshot reads the bucket, off the loop.
+        snapshot = await asyncio.to_thread(manager.snapshot, key)
         return _render(request, "partials/pane_idle.html", _bucket_pane_ctx(scope, name, snapshot))
     snapshot = manager.snapshot(key)
     return _render(request, "partials/pane.html", _bucket_pane_ctx(scope, name, snapshot))
@@ -3708,7 +3849,7 @@ async def retire_bulk(
         # user is waiting through, so the strip stays up for it (R2).
         await hub.publish(envelope_bulk_progress(done, total))
     _force_refresh(request, f"bucket:{name}")
-    _sweep_stale_proposal(request)  # review F3: bulk-retired records
+    await asyncio.to_thread(_sweep_stale_proposal, request)  # review F3: bulk-retired records
 
     if failed_id is not None:
         return _render(

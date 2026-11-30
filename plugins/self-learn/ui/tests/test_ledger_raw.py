@@ -45,10 +45,21 @@ class TestLocateRecord:
 
     def test_many_at_once(self, sandbox):
         seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000001"))
-        found = ledger.locate_records(sandbox.ledger, ["lrn-aa000001", "lrn-ffffffff"])
-        assert found["lrn-aa000001"] == ledger.locate_record(sandbox.ledger, "lrn-aa000001")
+        found = ledger.lessons(sandbox.ledger, ["lrn-aa000001", "lrn-ffffffff"])
+        entry = found["lrn-aa000001"]
+        assert entry is not None and entry.location == ledger.locate_record(sandbox.ledger, "lrn-aa000001")
         assert found["lrn-ffffffff"] is None
-        assert ledger.locate_records(sandbox.ledger, []) == {}
+        assert ledger.lessons(sandbox.ledger, []) == {}
+
+    def test_the_next_lesson_in_its_bucket_comes_with_it(self, sandbox):
+        """The next pick after a verb, in the same read (`next_in`).
+        Mutation: leave `next` out of the read's arguments -> red."""
+        seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000001", created_at="2026-01-01T00:00:00Z"))
+        seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000002", created_at="2026-01-02T00:00:00Z"))
+        entry = ledger.lesson(sandbox.ledger, "lrn-aa000001", next_in=True)
+        assert entry is not None and entry.next_id == "lrn-aa000002" and entry.queue_error is None
+        bare = ledger.lesson(sandbox.ledger, "lrn-aa000001")
+        assert bare is not None and bare.next_id is None  # control: only when asked
 
 
 class TestRecordPage:

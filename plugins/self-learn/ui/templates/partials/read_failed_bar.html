@@ -1,0 +1,8 @@
+{# An action bar's place when the lesson could not be read before acting
+   (routes._read_failed_bar): nothing ran, so no controls are offered from
+   a guess. [data-verb-error] keeps a broadcast reload from wiping the
+   message before it is read (the same marker as action_bar.html's error
+   strip); the person reloads the page. #}
+<div id="{{ dom_id }}" class="action-bar" data-armed="false">
+  <p class="error-strip" role="alert" data-verb-error="true">{{ error }}</p>
+</div>

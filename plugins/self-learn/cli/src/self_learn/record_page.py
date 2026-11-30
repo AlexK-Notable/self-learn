@@ -29,6 +29,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ruamel.yaml.constructor import SafeConstructor
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarbool import ScalarBoolean
 
@@ -141,6 +142,30 @@ def fields(record: Any) -> dict:
     return out
 
 
+class _LastKeyWins(SafeConstructor):
+    """A repeated mapping key keeps its LAST value. ruamel's own
+    ``allow_duplicate_keys`` keeps the first (measured, ruamel.yaml
+    0.19.1), where PyYAML, which the web UI used to read these files
+    with, keeps the last."""
+
+    def check_mapping_key(self, node: Any, key_node: Any, mapping: Any, key: Any, value: Any) -> bool:
+        return True  # "unique": the caller stores the value, over any earlier one
+
+
+def _forgiving_yaml():
+    """ruamel's safe loader with a repeated key allowed, the last value
+    winning as in PyYAML (:class:`_LastKeyWins`). A repeated key is the
+    likeliest reason a lesson's header fails the record parser, which
+    refuses it; the degraded page still shows that header's fields, and a
+    merge proposal with one is still read."""
+    from ruamel.yaml import YAML
+
+    loader = YAML(typ="safe", pure=True)
+    loader.Constructor = _LastKeyWins
+    loader.allow_duplicate_keys = True
+    return loader
+
+
 def _split_salvage(text: str) -> tuple[dict | None, str]:
     """Split readable lesson text into (header mapping or ``None``, body).
     Never validates and never splits the body into sections; the header
@@ -155,9 +180,7 @@ def _split_salvage(text: str) -> tuple[dict | None, str]:
     header = "\n".join(lines[1:close])
     body = "\n".join(lines[close + 1 :])
     try:
-        from ruamel.yaml import YAML
-
-        loaded = YAML(typ="safe", pure=True).load(header)
+        loaded = _forgiving_yaml().load(header)
     except Exception:  # noqa: BLE001 - salvage never raises
         loaded = None
     return (plain(loaded) if isinstance(loaded, dict) else None), body
@@ -233,8 +256,6 @@ def clusters(bucket_dir: Path) -> list[dict]:
     """Every merge proposal (``proposals/merge-*.yaml``) in the bucket that
     parses and passes its schema, in file-name order. One that does not is
     skipped: a damaged file never hides the others."""
-    from ruamel.yaml import YAML
-
     from .ledger_ops import ProposalError, validate_merge_proposal
 
     folder = Path(bucket_dir) / "proposals"
@@ -243,7 +264,7 @@ def clusters(bucket_dir: Path) -> list[dict]:
     out: list[dict] = []
     for path in sorted(folder.glob("merge-*.yaml")):
         try:
-            data = YAML(typ="safe", pure=True).load(path.read_text(encoding="utf-8"))
+            data = _forgiving_yaml().load(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - unreadable or not YAML: skipped
             continue
         if not isinstance(data, dict):
@@ -298,19 +319,59 @@ def bucket_rows(home: Path) -> list[dict]:
     return [_bucket_row(b, places) for b in buckets]
 
 
-def bucket_page(home: Path, scope: str, name: str) -> dict | None:
+def bucket_page(home: Path, scope: str, name: str, *, with_clusters: bool = True,
+                queue: bool = False, lesson_ids: list[str] | None = None) -> dict | None:
     """One bucket, named by ``(scope, name)`` (a name alone does not name a
-    bucket: a skill may be called ``user``), with its valid merge
-    clusters; ``None`` when there is no such bucket."""
+    bucket: a skill may be called ``user``), or ``None`` when there is no
+    such bucket. ``{path, scope, name, project_path, place}`` plus, as
+    asked:
+
+    - *with_clusters*: ``clusters``, its valid merge proposals;
+    - *queue*: ``queue``, what the bucket page lists, from the rows of
+      ``list --json --include-deferred`` (:func:`_bucket_queue`);
+    - *lesson_ids*: ``lessons``, those lessons as :func:`lessons` gives
+      them with their records (the page checks which live here)."""
     from .ledger import discover_buckets
 
-    buckets = discover_buckets(Path(home))
+    home = Path(home)
+    buckets = discover_buckets(home)
     found = next((b for b in buckets if b.scope == scope and b.name == name), None)
     if found is None:
         return None
     row = _bucket_row(found, _places(buckets))
-    row["clusters"] = clusters(found.path)
+    if with_clusters:
+        row["clusters"] = clusters(found.path)
+    if queue:
+        row["queue"] = _bucket_queue(home, scope, name, found.path)
+    if lesson_ids is not None:
+        row["lessons"] = lessons(home, lesson_ids, records=True)
     return row
+
+
+def _bucket_queue(home: Path, scope: str, name: str, bucket_dir: Path) -> dict:
+    """``{"rows": [...], "members": [...], "proposals": {...}}``: the rows of
+    ``list --json --include-deferred`` whose bucket has this name (what the
+    bucket pane lists), the ids of those that live in THIS bucket (what the
+    page lists; a same-named bucket in another scope is not this one), and
+    the proposal of each member whose row says it has one. ``{"error":
+    ...}`` where that command would have failed."""
+    rows, error = _list_rows(home, include_deferred=True)
+    if rows is None:
+        return {"error": error}
+    named = [r for r in rows if isinstance(r, dict) and r.get("bucket") == name]
+    members: list[str] = []
+    found_proposals: dict[str, dict | None] = {}
+    for row in named:
+        rid = row.get("id")
+        if not isinstance(rid, str):
+            continue
+        where = location(home, rid)
+        if where is None or (where["scope"], where["bucket_name"]) != (scope, name):
+            continue
+        members.append(rid)
+        if row.get("has_proposal"):
+            found_proposals[rid] = proposal(bucket_dir, rid)[0]
+    return {"rows": named, "members": members, "proposals": found_proposals}
 
 
 def _place_of(home: Path, scope: str, name: str) -> dict | None:
@@ -323,32 +384,62 @@ def _place_of(home: Path, scope: str, name: str) -> dict | None:
 # ------------------------------------------------------------- the reads
 
 
-def _queue(home: Path, record_id: str, bucket_name: str) -> dict:
-    """The queue rows the lesson page used to get from ``list --json
-    --include-deferred --surface-fill-id <id>``: ``{"rows": [...],
-    "locations": {...}}``, or ``{"error": ...}`` where that command would
-    have failed (a ledger folder that is missing or not a repository).
-
-    ``locations`` places every row whose bucket has this lesson's bucket
-    name (:func:`location`): the page picks the next lesson to get ready
-    from those rows, and a bucket is named by its scope as well as its
-    name, so it has to know where each one lives."""
+def _list_rows(home: Path, **options: Any) -> tuple[list | None, str | None]:
+    """``list --json``'s rows with *options*, or ``(None, error)`` where that
+    command would have failed (a ledger folder that is missing or not a
+    repository: its own words) or the list could not be made."""
     from . import cli
     from .ledger import home_state, home_state_message
 
     state = home_state(home)
     if state not in ("ok", "uninitialized"):
-        return {"error": f"self-learn: {home_state_message(state, home)}"}
+        return None, f"self-learn: {home_state_message(state, home)}"
     try:
-        rows = plain(cli.list_json(home, include_deferred=True, surface_fill_id=record_id))
-    except Exception as exc:  # noqa: BLE001 - the page then builds the row from the lesson
-        return {"error": f"the lesson list could not be read: {type(exc).__name__}: {exc}"[:500]}
-    locations = {
-        row["id"]: location(home, row["id"])
-        for row in rows
-        if isinstance(row, dict) and row.get("bucket") == bucket_name and isinstance(row.get("id"), str)
-    }
-    return {"rows": rows, "locations": locations}
+        rows = plain(cli.list_json(home, **options))
+    except Exception as exc:  # noqa: BLE001 - the caller says the list could not be read
+        return None, f"the lesson list could not be read: {type(exc).__name__}: {exc}"[:500]
+    return (rows if isinstance(rows, list) else []), None
+
+
+def next_in_bucket(home: Path, rows: list, *, scope: str, bucket_name: str, exclude_id: str,
+                   queued_only: bool) -> str | None:
+    """The next lesson to review in the ``(scope, bucket_name)`` bucket: the
+    first of *rows* (the queue's own order, oldest first) in a bucket of
+    that name, not *exclude_id*, and (with *queued_only*, for rows that
+    include deferred ones) waiting now. A row is placed only when its name
+    matches, and the search stops at the first that lives in this very
+    bucket: a skill and a project can share a name, and a bucket is named
+    by both (the web UI's former ``_next_pending_id``)."""
+    from datetime import datetime, timezone
+
+    from . import domain
+
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("id")
+        if not isinstance(rid, str) or rid == exclude_id or row.get("bucket") != bucket_name:
+            continue
+        if queued_only and not domain.is_queued(row, now):
+            continue
+        where = location(home, rid)
+        if where is not None and (where["scope"], where["bucket_name"]) == (scope, bucket_name):
+            return rid
+    return None
+
+
+def _queue(home: Path, record_id: str, scope: str, bucket_name: str) -> dict:
+    """The queue rows the lesson page used to get from ``list --json
+    --include-deferred --surface-fill-id <id>`` and the next lesson the
+    page gets ready (:func:`next_in_bucket`, waiting ones only):
+    ``{"rows": [...], "next_id": ...}``, or ``{"error": ...}`` where that
+    command would have failed."""
+    rows, error = _list_rows(home, include_deferred=True, surface_fill_id=record_id)
+    if rows is None:
+        return {"error": error}
+    return {"rows": rows, "next_id": next_in_bucket(
+        home, rows, scope=scope, bucket_name=bucket_name, exclude_id=record_id, queued_only=True)}
 
 
 def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | None:
@@ -358,9 +449,10 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
     ``location`` (:func:`location`) and ``place`` (the bucket's plain name
     and folder) always. A lesson that reads: ``record`` (:func:`fields`),
     ``proposal``, ``proposal_error``, ``proposal_text``, ``diff``, the
-    bucket's ``clusters``, its ``project_path``, and with *queue* the
-    ``queue`` (:func:`_queue`). A lesson that does not read: ``record`` is
-    ``None`` and ``salvage`` (:func:`salvage`) says what can be shown."""
+    bucket's ``project_path``, and with *queue* the ``queue``
+    (:func:`_queue`). A lesson that does not read: ``record`` is ``None``
+    and ``salvage`` (:func:`salvage`) says what can be shown. No merge
+    clusters: a lesson page shows none."""
     home = Path(home)
     where = location(home, record_id)
     if where is None:
@@ -383,23 +475,27 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
         "proposal_error": error,
         "proposal_text": proposal_text(bucket_dir, record_id),
         "diff": diff_text(bucket_dir, record_id),
-        "clusters": clusters(bucket_dir),
         "project_path": project_path(bucket_dir),
     })
     if queue:
-        out["queue"] = _queue(home, record_id, where["bucket_name"])
+        out["queue"] = _queue(home, record_id, where["scope"], where["bucket_name"])
     return out
 
 
 def lessons(home: Path, record_ids: list[str], *, records: bool = False,
-            proposals: bool = False) -> dict[str, dict | None]:
-    """Many lessons at once, for pages that list them: for each id,
-    ``None`` when no bucket holds it, else ``{location}`` plus, with
-    *records*, ``record`` (:func:`fields`, or ``None`` when the file does
-    not read) and, with *proposals*, ``proposal`` and ``proposal_error``
-    (:func:`proposal`)."""
+            proposals: bool = False, next_in: bool = False) -> dict[str, dict | None]:
+    """Many lessons at once, for pages that list them and for an action on
+    one lesson: for each id, ``None`` when no bucket holds it, else
+    ``{location}`` plus, with *records*, ``record`` (:func:`fields`, or
+    ``None`` when the file does not read), with *proposals*, ``proposal``
+    and ``proposal_error`` (:func:`proposal`), and with *next_in*,
+    ``next_id``: the next lesson to review in the bucket it lives in, from
+    ``list --json`` (:func:`next_in_bucket`), or ``queue_error`` when that
+    list could not be read. One list serves every id."""
     home = Path(home)
     out: dict[str, dict | None] = {}
+    rows: list | None = None
+    list_error: str | None = None
     for record_id in record_ids:
         if record_id in out:
             continue
@@ -413,5 +509,14 @@ def lessons(home: Path, record_ids: list[str], *, records: bool = False,
             entry["record"] = fields(record) if record is not None else None
         if proposals:
             entry["proposal"], entry["proposal_error"] = proposal(Path(where["bucket_dir"]), record_id)
+        if next_in:
+            if rows is None and list_error is None:
+                rows, list_error = _list_rows(home)
+            if rows is None:
+                entry["queue_error"] = list_error
+            else:
+                entry["next_id"] = next_in_bucket(
+                    home, rows, scope=where["scope"], bucket_name=where["bucket_name"],
+                    exclude_id=record_id, queued_only=False)
         out[record_id] = entry
     return out

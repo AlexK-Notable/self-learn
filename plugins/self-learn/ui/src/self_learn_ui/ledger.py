@@ -16,7 +16,9 @@ Every function here is a thin, individually-testable wrapper: CLI failures
 come back as an explicit :class:`self_learn_ui.models.CliRead` with
 ``error`` set (never a silently-empty success), and lesson reads that
 find nothing return ``None`` / ``[]`` rather than raising — a Detail page
-for a record with no proposal yet is an ordinary state, not an error.
+for a record with no proposal yet is an ordinary state, not an error. A
+lesson read that could not be made raises :class:`ReadFailed` instead,
+so "could not read" is never mistaken for "not there".
 
 Also owns the refresh watcher (09 §3 "Refresh" bullet): ``watchfiles``
 over every bucket's ``pending/`` + ``proposals/`` dirs and
@@ -34,7 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -67,11 +69,14 @@ __all__ = [
     "SalvageRecord",
     "commit_drift_dry_run",
     "discover_buckets",
+    "BucketPage",
+    "BucketQueue",
+    "bucket_page",
     "find_bucket",
+    "lesson",
     "lessons",
     "list_items",
     "locate_record",
-    "locate_records",
     "mine_status",
     "record_page",
     "record_title",
@@ -129,17 +134,18 @@ def _self_learn_bin() -> str:
 
 
 def _invoke_json(
-    args: list[str], *, home: Path, env: dict[str, str] | None = None
+    args: list[str], *, home: Path, env: dict[str, str] | None = None, stdin: str | None = None
 ) -> CliRead:
-    """Run ``self-learn <args>``, ``SELF_LEARN_HOME`` pinned to *home*.
-    Never raises: every failure mode (spawn error, timeout, non-zero
-    exit, unparseable stdout) becomes ``CliRead(data=None, error=...)``
-    (task pin: CLI invocation failures are explicit model states)."""
+    """Run ``self-learn <args>``, ``SELF_LEARN_HOME`` pinned to *home*,
+    with *stdin* as its standard input when given. Never raises: every
+    failure mode (spawn error, timeout, non-zero exit, unparseable stdout)
+    becomes ``CliRead(data=None, error=...)`` (task pin: CLI invocation
+    failures are explicit model states)."""
     full_env = dict(env if env is not None else os.environ)
     full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
     if os.name == "nt":
-        return _windows_json(args, full_env=full_env, label=label)
+        return _windows_json(args, full_env=full_env, label=label, stdin=stdin)
     try:
         proc = subprocess.run(
             [_self_learn_bin(), *args],
@@ -147,6 +153,7 @@ def _invoke_json(
             text=True,
             env=full_env,
             timeout=_CLI_TIMEOUT_SECS,
+            input=stdin,
         )
     except OSError as exc:
         return CliRead(data=None, error=f"{label} failed to start: {exc}")
@@ -162,10 +169,10 @@ def _invoke_json(
 
 
 def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, label: str,
-                 timed_out: str) -> tuple[int | None, str, str]:
+                 timed_out: str, stdin: str | None = None) -> tuple[int | None, str, str]:
     """Windows: one read through ``procs.run_bounded`` (the child and every
     process it starts run in a job that is killed whole on the timeout; stdin
-    is the null device), resolved by the same rules as the verb runner
+    is the null device unless *stdin* is given), resolved by the same rules as the verb runner
     (:func:`self_learn_ui.runner.resolve_self_learn_argv_prefix`), applied
     to the environment the child gets, so a read and a verb given the same
     environment run the same program. ``(None, "", reason)`` when it could
@@ -176,7 +183,8 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
 
     try:
         proc = procs.run_bounded([*resolve_self_learn_argv_prefix(full_env), *args], timeout=timeout,
-                                 env=full_env, binary=True)
+                                 env=full_env, binary=True,
+                                 input=stdin.encode("utf-8") if stdin is not None else None)
     except subprocess.TimeoutExpired:
         return None, "", timed_out
     except (OSError, ValueError) as exc:  # ValueError: a refused SELF_LEARN_UI_CLI_BIN
@@ -188,11 +196,12 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
     return proc.returncode, text(proc.stdout), text(proc.stderr)
 
 
-def _windows_json(args: list[str], *, full_env: dict[str, str], label: str) -> CliRead:
+def _windows_json(args: list[str], *, full_env: dict[str, str], label: str,
+                  stdin: str | None = None) -> CliRead:
     """Windows: :func:`_invoke_json`'s outcome from :func:`_windows_cli`."""
     code, stdout, stderr = _windows_cli(
         args, full_env=full_env, timeout=_CLI_TIMEOUT_SECS, label=label,
-        timed_out=f"{label} timed out after {_CLI_TIMEOUT_SECS}s")
+        timed_out=f"{label} timed out after {_CLI_TIMEOUT_SECS}s", stdin=stdin)
     if code is None:
         return CliRead(data=None, error=stderr)
     if code != 0:
@@ -547,16 +556,40 @@ def scheduler_next(home: Path) -> str | None:
 
 class ReadFailed(RuntimeError):
     """A read that neither the host service nor the command could make
-    (the command failed to start, timed out, or refused). Raised only
-    where the page has nothing to show without the answer."""
+    (the command failed to start, timed out, or refused, or its answer
+    was not the shape asked for). Every lesson read below raises it
+    rather than answer "no such lesson" or "nothing there": a page may
+    then say it could not read the ledger, and an action refuses instead
+    of going ahead on a guess."""
+
+
+#: Arguments longer than this go to ``self-learn read`` on its standard
+#: input (``--args -``) instead of its command line: a list of lesson ids
+#: can outgrow a command line (Windows caps one at 32,767 characters).
+_ARGS_ON_STDIN_OVER = 8000
 
 
 def _read(home: Path, read: str, args: dict | None = None) -> CliRead:
     """One of the lesson reads: the host service's answer, else
-    ``self-learn read <read> --args <json>``."""
+    ``self-learn read <read> --args <json>`` (``--args -`` with the JSON
+    on standard input when it is long)."""
     plain_args = dict(args or {})
-    argv = ["read", read, "--args", json.dumps(plain_args, ensure_ascii=False)]
-    return _asked(home, None, read, plain_args, argv)
+    answer = _ask_host(home, None, read, plain_args, timeout=_CLI_TIMEOUT_SECS)
+    if answer is not None:
+        return CliRead(data=answer.data, error=answer.error)
+    text = json.dumps(plain_args, ensure_ascii=False)
+    if len(text) > _ARGS_ON_STDIN_OVER:
+        return _invoke_json(["read", read, "--args", "-"], home=home, stdin=text)
+    return _invoke_json(["read", read, "--args", text], home=home)
+
+
+def _answer(home: Path, read: str, args: dict, what: str) -> object:
+    """:func:`_read`'s value, or :class:`ReadFailed` naming *what* when
+    the read could not be made."""
+    found = _read(home, read, args)
+    if not found.ok:
+        raise ReadFailed(found.error or f"{what} could not be read")
+    return found.data
 
 
 @dataclass(frozen=True)
@@ -802,19 +835,16 @@ class RecordPage:
     proposal_error: str | None = None
     proposal_text: str | None = None
     diff_text: str | None = None
-    clusters: tuple[dict, ...] = ()
     project_path: str | None = None
     queue: CliRead | None = None
-    #: Where each queue row in a bucket of this lesson's bucket name lives
-    #: (the next-lesson pick needs it; `routes._next_pending_id`).
-    queue_locations: dict[str, RecordLocation | None] | None = None
+    #: The next waiting lesson in this lesson's own ``(scope, name)``
+    #: bucket, which the page gets ready in the background; ``None`` when
+    #: there is none or the queue was not read.
+    next_id: str | None = None
 
 
-def _queue_locations(data: object) -> dict[str, RecordLocation | None] | None:
-    found = data.get("locations") if isinstance(data, dict) else None
-    if not isinstance(found, dict):
-        return None
-    return {str(rid): RecordLocation.from_plain(where) for rid, where in found.items()}
+def _text_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _queue_read(data: object) -> CliRead | None:
@@ -836,10 +866,7 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> RecordPage
     args: dict[str, Any] = {"record_id": record_id}
     if not queue:
         args["queue"] = False
-    read = _read(home, "record", args)
-    if not read.ok:
-        raise ReadFailed(read.error or f"the {record_id} page could not be read")
-    data = read.data
+    data = _answer(home, "record", args, f"the {record_id} page")
     if data is None:
         return None
     if not isinstance(data, dict):
@@ -848,9 +875,8 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> RecordPage
     if location is None:
         raise ReadFailed(f"the {record_id} page read gave no location")
     salvage = data.get("salvage")
-    clusters = data.get("clusters")
-    project_path = data.get("project_path")
     proposal = data.get("proposal")
+    queue_data = data.get("queue")
     return RecordPage(
         location=location,
         place=data.get("place") if isinstance(data.get("place"), dict) else None,
@@ -861,66 +887,86 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> RecordPage
         proposal_error=data.get("proposal_error"),
         proposal_text=data.get("proposal_text"),
         diff_text=data.get("diff"),
-        clusters=tuple(c for c in clusters or () if isinstance(c, dict)) if isinstance(clusters, list) else (),
-        project_path=project_path if isinstance(project_path, str) else None,
-        queue=_queue_read(data.get("queue")),
-        queue_locations=_queue_locations(data.get("queue")),
+        project_path=_text_or_none(data.get("project_path")),
+        queue=_queue_read(queue_data),
+        next_id=_text_or_none(queue_data.get("next_id")) if isinstance(queue_data, dict) else None,
     )
 
 
 def locate_record(home: Path, record_id: str) -> RecordLocation | None:
-    """Where lesson *record_id* lives, or ``None``: no bucket holds it, the
-    id is not a lesson id, or the read could not be made (every caller
-    treats a lesson it cannot place as one that is not there)."""
-    read = _read(home, "locate", {"record_id": record_id})
-    return RecordLocation.from_plain(read.data) if read.ok else None
+    """Where lesson *record_id* lives, or ``None`` when no bucket holds it
+    (or the id is not a lesson id). A read that could not be made raises
+    :class:`ReadFailed`: "not there" would be a guess."""
+    data = _answer(home, "locate", {"record_id": record_id}, f"where {record_id} lives")
+    if data is None:
+        return None
+    found = RecordLocation.from_plain(data)
+    if found is None:
+        raise ReadFailed(f"the read of where {record_id} lives gave no location")
+    return found
 
 
 @dataclass(frozen=True)
 class LessonEntry:
     """One lesson in a :func:`lessons` answer: where it lives, and what
     was asked for besides (``record`` is ``None`` when it was not asked
-    for or the file does not read)."""
+    for or the file does not read). With ``next_in``: ``next_id``, the
+    next lesson to review in its bucket (``None`` when none waits), or
+    ``queue_error`` when the queue could not be read."""
 
     location: RecordLocation
     record: LessonView | None = None
     proposal: dict | None = None
     proposal_error: str | None = None
+    next_id: str | None = None
+    queue_error: str | None = None
 
 
-def lessons(home: Path, record_ids: list[str], *, records: bool = False,
-            proposals: bool = False) -> dict[str, LessonEntry | None]:
-    """Many lessons in ONE read, for pages that list them: each id maps to
-    ``None`` when no bucket holds it. An id that is missing from the
-    answer (the read could not be made) is a lesson that cannot be
-    placed, which every caller already handles. No read at all for no
-    ids."""
-    ids = [i for i in dict.fromkeys(record_ids) if isinstance(i, str)]
-    if not ids:
-        return {}
-    read = _read(home, "lessons", {"record_ids": ids, "records": records, "proposals": proposals})
-    if not read.ok or not isinstance(read.data, dict):
-        return {}
+def _entries(data: object, what: str) -> dict[str, LessonEntry | None]:
+    if not isinstance(data, dict):
+        raise ReadFailed(f"{what} gave {type(data).__name__}, expected an object")
     out: dict[str, LessonEntry | None] = {}
-    for record_id, entry in read.data.items():
-        location = RecordLocation.from_plain(entry.get("location")) if isinstance(entry, dict) else None
-        if location is None or not isinstance(entry, dict):
+    for record_id, entry in data.items():
+        if entry is None:
             out[record_id] = None
             continue
+        location = RecordLocation.from_plain(entry.get("location")) if isinstance(entry, dict) else None
+        if location is None or not isinstance(entry, dict):
+            raise ReadFailed(f"{what} gave no location for {record_id}")
         proposal = entry.get("proposal")
         out[record_id] = LessonEntry(
             location=location,
             record=_lesson(entry.get("record")),
             proposal=proposal if isinstance(proposal, dict) else None,
             proposal_error=entry.get("proposal_error"),
+            next_id=_text_or_none(entry.get("next_id")),
+            queue_error=_text_or_none(entry.get("queue_error")),
         )
     return out
 
 
-def locate_records(home: Path, record_ids: list[str]) -> dict[str, RecordLocation | None]:
-    """:func:`locate_record` for many lessons in one read."""
-    found = lessons(home, record_ids)
-    return {rid: (entry.location if entry is not None else None) for rid, entry in found.items()}
+def lessons(home: Path, record_ids: list[str], *, records: bool = False,
+            proposals: bool = False, next_in: bool = False) -> dict[str, LessonEntry | None]:
+    """Many lessons in ONE read, for pages that list them and for an
+    action on one lesson: each id maps to ``None`` when no bucket holds
+    it. A read that could not be made raises :class:`ReadFailed` (a page
+    that only lists may catch it and say so; an action refuses). No read
+    at all for no ids."""
+    ids = [i for i in dict.fromkeys(record_ids) if isinstance(i, str)]
+    if not ids:
+        return {}
+    args: dict[str, Any] = {"record_ids": ids, "records": records, "proposals": proposals}
+    if next_in:
+        args["next"] = True
+    return _entries(_answer(home, "lessons", args, "the lessons"), "the lessons read")
+
+
+def lesson(home: Path, record_id: str, *, records: bool = False, proposals: bool = False,
+           next_in: bool = False) -> LessonEntry | None:
+    """:func:`lessons` for one lesson: ``None`` when no bucket holds it,
+    :class:`ReadFailed` when the read could not be made."""
+    return lessons(home, [record_id], records=records, proposals=proposals,
+                   next_in=next_in).get(record_id)
 
 
 @dataclass(frozen=True)
@@ -960,19 +1006,99 @@ class Bucket:
 
 def discover_buckets(home: Path) -> list[Bucket]:
     """Every bucket (skills, then projects, then the user bucket), as the
-    host service finds them; ``[]`` when the read could not be made."""
-    read = _read(home, "buckets")
-    if not read.ok or not isinstance(read.data, list):
-        return []
-    return [b for b in (Bucket.from_plain(row) for row in read.data) if b is not None]
+    host service finds them; :class:`ReadFailed` when the read could not
+    be made."""
+    data = _answer(home, "buckets", {}, "the buckets")
+    if not isinstance(data, list):
+        raise ReadFailed(f"the buckets read gave {type(data).__name__}, expected a list")
+    return [b for b in (Bucket.from_plain(row) for row in data) if b is not None]
 
 
-def find_bucket(home: Path, scope: str, name: str) -> Bucket | None:
-    """The bucket named by ``(scope, name)``, with its merge clusters, or
-    ``None`` (also when the read could not be made). A bucket is named by
-    both: a skill may be called ``user``."""
-    read = _read(home, "bucket", {"scope": scope, "name": name})
-    return Bucket.from_plain(read.data) if read.ok else None
+def _bucket(data: object, scope: str, name: str) -> Bucket | None:
+    if data is None:
+        return None
+    found = Bucket.from_plain(data)
+    if found is None:
+        raise ReadFailed(f"the read of bucket {scope}/{name} gave no bucket")
+    return found
+
+
+def find_bucket(home: Path, scope: str, name: str, *, clusters: bool = True) -> Bucket | None:
+    """The bucket named by ``(scope, name)``, with its merge clusters
+    unless *clusters* is false, or ``None`` when there is no such bucket;
+    :class:`ReadFailed` when the read could not be made. A bucket is named
+    by both: a skill may be called ``user``."""
+    args: dict[str, Any] = {"scope": scope, "name": name}
+    if not clusters:
+        args["clusters"] = False
+    return _bucket(_answer(home, "bucket", args, f"bucket {scope}/{name}"), scope, name)
+
+
+@dataclass(frozen=True)
+class BucketQueue:
+    """What a bucket's page lists, from the same read as the bucket
+    (:func:`bucket_page`). ``rows`` is ``list --json --include-deferred``
+    cut to rows whose bucket has this name (or that command's error);
+    ``members`` the ids among them that live in THIS ``(scope, name)``
+    bucket; ``proposals`` the proposal of each member whose row says it
+    has one (``None`` when its file does not parse)."""
+
+    rows: CliRead
+    members: tuple[str, ...] = ()
+    proposals: dict[str, dict | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BucketPage:
+    bucket: Bucket
+    queue: BucketQueue | None = None
+    #: With *lesson_ids*: those lessons and their records (``None`` for
+    #: one no bucket holds).
+    lessons: dict[str, LessonEntry | None] = field(default_factory=dict)
+
+
+def _bucket_queue(data: object) -> BucketQueue | None:
+    if not isinstance(data, dict):
+        return None
+    if "rows" not in data:
+        error = _text_or_none(data.get("error")) or "the lesson list could not be read"
+        return BucketQueue(rows=CliRead(data=None, error=error))
+    rows = data.get("rows")
+    members = data.get("members")
+    found = data.get("proposals")
+    return BucketQueue(
+        rows=CliRead(data=rows if isinstance(rows, list) else [], error=None),
+        members=tuple(m for m in members if isinstance(m, str)) if isinstance(members, list) else (),
+        proposals={str(k): (v if isinstance(v, dict) else None) for k, v in found.items()}
+        if isinstance(found, dict) else {},
+    )
+
+
+def bucket_page(home: Path, scope: str, name: str, *, clusters: bool = True, queue: bool = False,
+                lesson_ids: list[str] | None = None) -> BucketPage | None:
+    """One bucket and, in the same read, what its page needs: its merge
+    clusters (unless *clusters* is false), with *queue* the rows it lists
+    (:class:`BucketQueue`), with *lesson_ids* those lessons and their
+    records. ``None`` when there is no such bucket; :class:`ReadFailed`
+    when the read could not be made."""
+    args: dict[str, Any] = {"scope": scope, "name": name}
+    if not clusters:
+        args["clusters"] = False
+    if queue:
+        args["queue"] = True
+    ids = [i for i in dict.fromkeys(lesson_ids or ()) if isinstance(i, str)]
+    if lesson_ids is not None:
+        args["lesson_ids"] = ids
+    data = _answer(home, "bucket", args, f"bucket {scope}/{name}")
+    found = _bucket(data, scope, name)
+    if found is None:
+        return None
+    assert isinstance(data, dict)
+    return BucketPage(
+        bucket=found,
+        queue=_bucket_queue(data.get("queue")) if queue else None,
+        lessons=_entries(data.get("lessons"), "the bucket read's lessons") if lesson_ids is not None else {},
+    )
 
 
 def record_title(record: Any) -> str:
@@ -1032,7 +1158,11 @@ def watch_paths(home: Path) -> list[Path]:
     ``events.jsonl`` (a wake-up signal only — never read for content
     here or anywhere in this module)."""
     paths: list[Path] = []
-    for bucket in discover_buckets(home):
+    try:
+        buckets = discover_buckets(home)
+    except ReadFailed:
+        buckets = []  # the ledger's own event log still wakes the pages
+    for bucket in buckets:
         paths.append(bucket.path / "pending")
         paths.append(bucket.path / "proposals")
     paths.append(home / "events.jsonl")

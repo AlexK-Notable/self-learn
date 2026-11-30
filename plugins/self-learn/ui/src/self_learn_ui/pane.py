@@ -465,13 +465,15 @@ def build_bucket_pane_context(
     first-message context, ``session_kind="bucket"`` (zero write
     allowance — the charter variant), and a bucket-scoped
     ``propose_verb`` handler."""
-    bucket = ledger.find_bucket(home, scope, name)
-    if bucket is None:
+    # One read (the host service's `bucket` read with its queue: the
+    # clusters and the `list --json --include-deferred` rows with this
+    # bucket's name, as this message has always listed them).
+    found = ledger.bucket_page(home, scope, name, queue=True)
+    if found is None:
         raise LookupError(f"pane: bucket {scope}/{name} not found under {home}")
-    list_read = ledger.list_items(home, include_deferred=True)
-    items = [
-        item for item in (list_read.data or []) if item.get("bucket") == name
-    ] if list_read.ok else []
+    bucket = found.bucket
+    list_read = found.queue.rows if found.queue is not None else ledger.CliRead(data=None, error="")
+    items = list(list_read.data or []) if list_read.ok else []
     clusters = list(bucket.clusters)
     host_registered = bool(items[0].get("host_registered", True)) if items else True
 
@@ -655,11 +657,15 @@ class _Live:
     #: (append to the SAME file) instead of store.start_new() (archive +
     #: fresh header).
     is_resume: bool = False
-    #: U22: resume()'s pre-built PaneContext (resume_session_id set for
-    #: Tier 2, or a reinjected first_message for Tier 1.5) —
-    #: _run_first_turn uses this in place of calling context_builder
-    #: again when set.
+    #: U22: a resumed session's PaneContext (resume_session_id set for
+    #: Tier 2, or a reinjected first_message for Tier 1.5), when one was
+    #: built ahead — _run_first_turn uses this in place of calling
+    #: context_builder when set.
     resume_ctx_override: PaneContext | None = None
+    #: U22: the persisted snapshot resume() continues; _run_first_turn
+    #: builds the resumed context from it (the context read runs there,
+    #: off the event loop, S-209).
+    resume_stored: "StoredSnapshot | None" = None
     #: U22: "resumed" (Tier 2 SDK-resume) | "reinjected" (Tier 1.5) |
     #: None (an ordinary fresh session) — the honest lifecycle line
     #: (§5) reads this; never claims a tier that did not actually fire.
@@ -769,9 +775,15 @@ class PaneManager:
         proposal_slot: ProposalSlot | None = None,
         store: PaneTranscriptStore | None = None,
         home: Path | None = None,
+        context_builder_blocks: bool = False,
     ) -> None:
         self._engine_factory = engine_factory
         self._context_builder = context_builder
+        # S-209: the production builder reads the lesson (a child process
+        # when the host service does not answer), so the first turn runs
+        # it on a worker thread rather than block the event loop. A test's
+        # in-memory builder runs inline, keeping its tick-exact timing.
+        self._context_builder_blocks = context_builder_blocks
         self._app_hub = app_hub
         self._refresh_hub = refresh_hub
         self._runner = runner
@@ -919,11 +931,16 @@ class PaneManager:
         except OSError:
             return False
         parsed = parse_bucket_session_key(session_key)
-        if parsed is not None:
-            scope, name = parsed
-            bucket = ledger.find_bucket(self._home, scope, name)
-            return bucket is not None and Path(bucket.path).resolve() == recorded_dir
-        entry = ledger.lessons(self._home, [session_key], records=True).get(session_key)
+        # One read; a read that could not be made offers no Resume (the
+        # Start control still works, and a reload asks again).
+        try:
+            if parsed is not None:
+                scope, name = parsed
+                bucket = ledger.find_bucket(self._home, scope, name, clusters=False)
+                return bucket is not None and Path(bucket.path).resolve() == recorded_dir
+            entry = ledger.lesson(self._home, session_key, records=True)
+        except ledger.ReadFailed:
+            return False
         if entry is None:
             return False
         record = entry.record
@@ -1041,29 +1058,37 @@ class PaneManager:
         if self._store is None:
             return "not-resumable"
         stored = self._store.read_snapshot(record_id)
-        if stored is None or not self._is_resumable(record_id, stored):
+        # The predicate reads the lesson (or bucket): off the event loop.
+        if stored is None or not await asyncio.to_thread(self._is_resumable, record_id, stored):
             return "not-resumable"
         claim = await self._claim_live_slot(record_id, force=force)
         if isinstance(claim, str):
             return claim
         live = claim
         live.is_resume = True
-        base_ctx = self._context_builder(record_id)
+        # The context (a read) is built in the background first turn, off
+        # the event loop, like start()'s; a failed read there ends the
+        # session with its error, as any first-turn failure does.
+        live.resume_stored = stored
+        live.resumed_note = "resumed" if stored.sdk_session_id else "reinjected"
+        live.drain_task = asyncio.create_task(self._run_first_turn(live))
+        return "started"
+
+    @staticmethod
+    def _resumed_ctx(base_ctx: PaneContext, stored: StoredSnapshot) -> PaneContext:
+        """A resumed session's context: Tier 2 (SDK-resume) when the
+        sidecar captured an ``sdk_session_id``, else Tier 1.5 (first-
+        message reinjection)."""
         if stored.sdk_session_id:
-            live.resume_ctx_override = replace(
+            return replace(
                 base_ctx,
                 resume_session_id=stored.sdk_session_id,
                 first_message=_RESUME_NUDGE_MESSAGE,
             )
-            live.resumed_note = "resumed"
-        else:
-            live.resume_ctx_override = replace(
-                base_ctx,
-                first_message=_compose_reinjected_first_message(stored, base_ctx.first_message),
-            )
-            live.resumed_note = "reinjected"
-        live.drain_task = asyncio.create_task(self._run_first_turn(live))
-        return "started"
+        return replace(
+            base_ctx,
+            first_message=_compose_reinjected_first_message(stored, base_ctx.first_message),
+        )
 
     async def _claim_live_slot(self, record_id: str, *, force: bool) -> "_Live | str":
         """The one-live-session guard shared by :meth:`start` and
@@ -1306,11 +1331,20 @@ class PaneManager:
                 # Context before engine — the factory/builder pair is a
                 # closure convention shared with the test harnesses
                 # (build_pane_manager's production closures are
-                # order-independent). U22: resume() pre-builds its own
-                # ctx (resume_session_id set, or first_message
-                # reinjected) — use it in place of a fresh
-                # context_builder call when present.
-                ctx = live.resume_ctx_override if live.resume_ctx_override is not None else self._context_builder(live.record_id)
+                # order-independent). U22: a resumed session's ctx
+                # (resume_session_id set, or first_message reinjected)
+                # is built from the base ctx here. The builder reads the
+                # lesson (S-209): off the event loop.
+                if live.resume_ctx_override is not None:
+                    ctx = live.resume_ctx_override
+                else:
+                    if self._context_builder_blocks:
+                        ctx = await asyncio.to_thread(self._context_builder, live.record_id)
+                    else:
+                        ctx = self._context_builder(live.record_id)
+                    if live.resume_stored is not None:
+                        ctx = self._resumed_ctx(ctx, live.resume_stored)
+                        live.resume_ctx_override = ctx
                 if self._store is not None:
                     if live.is_resume:
                         # Y-28 §4/§6: Resume continues the SAME file —
@@ -1629,4 +1663,5 @@ def build_pane_manager(
         proposal_slot=slot,
         store=store,
         home=env.self_learn_home,
+        context_builder_blocks=True,
     )

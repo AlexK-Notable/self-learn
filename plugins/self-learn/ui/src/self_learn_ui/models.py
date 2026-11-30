@@ -422,9 +422,8 @@ def _proposal_rules_topic(proposal: dict | None) -> str | None:
     cycle in :func:`build_bucket_model`, so the two can never drift
     apart. ``None`` unless the proposal names ``destination: claude-md``,
     ``variant: rules``, and a non-empty ``rules_topic`` — mirrors
-    :func:`~self_learn_ui.routes._record_rules_topic`'s ledger-sourced
-    gate exactly, just from an already-loaded dict rather than a fresh
-    read."""
+    :func:`~self_learn_ui.routes._rules_topic_of`'s ledger-sourced
+    gate exactly."""
     proposal = proposal or {}
     if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
         return None
@@ -1772,7 +1771,7 @@ class ArchiveRow:
     """B1 (U-grad-ui spec §4) / M4's target: one row of the Bucket page's
     collapsed "Routed here" archive section — INDEX-SET (§2.2), already
     scope-confirmed and raw-read-hydrated by the caller (routes.py's
-    ``_gather_archive_entries``).
+    ``_archive_entries``).
 
     Y-9: ``leading_text`` is the record's OWN title (raw read, never a
     second title definition — :func:`build_archive_rows`'s docstring),
@@ -1811,7 +1810,7 @@ def _archive_fact_text(entry: dict, scope: str) -> str:
 
 def build_archive_rows(entries: list[dict], scope: str) -> tuple[ArchiveRow, ...]:
     """B1 (§4): format the Bucket page's routed-record archive section.
-    ``entries`` is caller-hydrated (``routes._gather_archive_entries``) —
+    ``entries`` is caller-hydrated (``routes._archive_entries``) —
     each dict already carries ``id``, ``title`` (a raw
     ``ledger.record_title()`` read — the same raw-read path Detail
     already uses, never a second title definition, §5), ``routed_days_ago``,
