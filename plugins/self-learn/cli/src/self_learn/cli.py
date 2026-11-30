@@ -2056,6 +2056,24 @@ def _cmd_mine_backfill_tasks(home: Path, args: argparse.Namespace) -> int:
     return EXIT_OK if report.get("status") in ("ok", "stopped-ceiling") else EXIT_HELD
 
 
+def mine_status_json() -> dict:
+    """What ``mine status --json`` prints, as a value (S-208), for the
+    ledger this process's environment names (the miner's journal lives in
+    this process's own cache folder). Read-only."""
+    payload = {
+        "last_run": miner.last_run_iso(),
+        "stale": miner.stale(),
+        "runs": miner.read_journal(),
+    }
+    # FW-34 §4: absent/empty when no canary has ever been planted
+    # — the one-liner appends "· canaries K/N caught" only when
+    # planted > 0.
+    canaries = miner.read_canaries_summary()
+    if canaries is not None:
+        payload["canaries"] = canaries
+    return payload
+
+
 def _cmd_mine(args: argparse.Namespace) -> int:
     home = resolve_home()
     if args.mine_command == "run":
@@ -2156,21 +2174,10 @@ def _cmd_mine(args: argparse.Namespace) -> int:
     if args.mine_command == "backfill-tasks":
         return _cmd_mine_backfill_tasks(home, args)
     if args.mine_command == "status":
-        entries = miner.read_journal()
         if args.as_json:
-            payload = {
-                "last_run": miner.last_run_iso(),
-                "stale": miner.stale(),
-                "runs": entries,
-            }
-            # FW-34 §4: absent/empty when no canary has ever been planted
-            # — the one-liner appends "· canaries K/N caught" only when
-            # planted > 0.
-            canaries = miner.read_canaries_summary()
-            if canaries is not None:
-                payload["canaries"] = canaries
-            print(json.dumps(payload))
+            print(json.dumps(mine_status_json()))
             return EXIT_OK
+        entries = miner.read_journal()
         last = miner.last_run_iso() or "never (on this machine)"
         print(f"miner last run: {last}" + ("  ⚠ STALE (>36h)" if miner.stale() else ""))
         if not entries:
@@ -2585,6 +2592,13 @@ def _print_setting_row(row: dict, *, prefix: str = "") -> None:
         print(f"self-learn: settings — {row['warn']}", file=sys.stderr)
 
 
+def config_rows(home: Path) -> list[dict]:
+    """What ``config get --json`` prints, as a value (S-208): one row per
+    setting, with the value in effect and where it comes from, as THIS
+    process's environment and *home*'s ``config.yaml`` give it."""
+    return [settings.setting_row(home, s) for s in settings.REGISTRY]
+
+
 def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
     if args.name is not None:
         try:
@@ -2594,7 +2608,7 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
             return EXIT_USAGE
         rows = [settings.setting_row(home, target)]
     else:
-        rows = [settings.setting_row(home, s) for s in settings.REGISTRY]
+        rows = config_rows(home)
     if args.as_json:
         print(json.dumps(rows))
         return EXIT_OK
@@ -2788,56 +2802,70 @@ def _kick_after_capture(*, no_push: bool = False) -> None:
             )
 
 
+def status_json(home: Path) -> dict:
+    """What ``status --json`` prints, as a value (S-208): ``_cmd_status``
+    prints it after the home gate and its warnings, and the host service's
+    read listener hands it to the web UI (`reads`), so the two cannot
+    differ. Read-only. ``worker.last_run_iso`` reads this process's own
+    cache folder, so a caller serving another ledger than its environment
+    names must not use this."""
+    infos = status_infos(home)
+    total_pending = sum(i["pending"] for i in infos)
+    # 11 §2.1: one line on the FULL status paths only — the future
+    # `--json --fast` path stays a pending/-only scan (08 §7.1).
+    followups = len(open_followups(home))
+    payload = {
+        "buckets": infos,
+        "total_pending": total_pending,
+        # 09 §5 unreadable-record row (FW-18): per-bucket `unreadable`
+        # rides each buckets[] entry (from status_infos); the top-level
+        # total is the Front consumer's datum. Fast status shares
+        # the pending parser and reports the same unreadable count.
+        "total_unreadable": sum(i["unreadable"] for i in infos),
+        "open_followups": followups,
+        # 08 §7.1 amendment: iso8601 | null (null = never ran here)
+        "worker_last_run": worker.last_run_iso(),
+        "steward_last_run_at": steward.last_run_iso(home),
+        "steward_cases_since_overseer": steward.cases_since_overseer(home),
+        "overseer_last_run": overseer_run.last_run_iso(home),
+        "overseer_next": serve.overseer_next_iso(home),
+        # T19 (08 §8.1 O-3/O-7-revisit row): supply mix + the 04
+        # success-metrics counters — FULL status only; the --fast
+        # SessionStart path stays a pending/-only scan, no git.
+        "supply_mix": report_mod.supply_mix(home),
+        "metrics": report_mod.ledger_metrics(home),
+    }
+    # S-136 (gate r1 MINOR-3): the steward's own verdicts,
+    # the SAME `nudge_fields` `status --fast` carries (`steward_enabled`,
+    # `steward_stale`, `steward_stale_hours`, `steward_hold`, ...), so the
+    # UI's header can name a nightly review that is held or behind.
+    # Additive: no existing key changes. The queued ids come from the
+    # same pending-only scan `--fast` makes, so a lesson the overseer
+    # holds does not count as the steward's backlog.
+    queued_ids: list[str] = []
+    worker.fast_status(home, queued_ids)
+    payload.update(
+        steward.nudge_fields(
+            home, serve.cache_dir_readonly(home), total_pending, queued_ids=queued_ids
+        )
+    )
+    return payload
+
+
 def _cmd_status(as_json: bool) -> int:
     home = resolve_home()
     if (code := _home_gate(home)) is not None:
         return code
     _warn_unparseable(home)
     _warn_intents_in_flight(home)
+    if as_json:
+        print(json.dumps(status_json(home)))
+        return EXIT_OK
     infos = status_infos(home)
     total_pending = sum(i["pending"] for i in infos)
     # 11 §2.1: one line on the FULL status paths only — the future
     # `--json --fast` path stays a pending/-only scan (08 §7.1).
     followups = len(open_followups(home))
-
-    if as_json:
-        payload = {
-            "buckets": infos,
-            "total_pending": total_pending,
-            # 09 §5 unreadable-record row (FW-18): per-bucket `unreadable`
-            # rides each buckets[] entry (from status_infos); the top-level
-            # total is the Front consumer's datum. Fast status shares
-            # the pending parser and reports the same unreadable count.
-            "total_unreadable": sum(i["unreadable"] for i in infos),
-            "open_followups": followups,
-            # 08 §7.1 amendment: iso8601 | null (null = never ran here)
-            "worker_last_run": worker.last_run_iso(),
-            "steward_last_run_at": steward.last_run_iso(home),
-            "steward_cases_since_overseer": steward.cases_since_overseer(home),
-            "overseer_last_run": overseer_run.last_run_iso(home),
-            "overseer_next": serve.overseer_next_iso(home),
-            # T19 (08 §8.1 O-3/O-7-revisit row): supply mix + the 04
-            # success-metrics counters — FULL status only; the --fast
-            # SessionStart path stays a pending/-only scan, no git.
-            "supply_mix": report_mod.supply_mix(home),
-            "metrics": report_mod.ledger_metrics(home),
-        }
-        # S-136 (gate r1 MINOR-3): the steward's own verdicts,
-        # the SAME `nudge_fields` `status --fast` carries (`steward_enabled`,
-        # `steward_stale`, `steward_stale_hours`, `steward_hold`, ...), so the
-        # UI's header can name a nightly review that is held or behind.
-        # Additive: no existing key changes. The queued ids come from the
-        # same pending-only scan `--fast` makes, so a lesson the overseer
-        # holds does not count as the steward's backlog.
-        queued_ids: list[str] = []
-        worker.fast_status(home, queued_ids)
-        payload.update(
-            steward.nudge_fields(
-                home, serve.cache_dir_readonly(home), total_pending, queued_ids=queued_ids
-            )
-        )
-        print(json.dumps(payload))
-        return EXIT_OK
 
     if not infos:
         print("self-learn: no buckets, 0 pending")

@@ -247,14 +247,24 @@ def list_items(
     return _invoke_json(args, home=home, env=env)
 
 
+def _asked(home: Path, env: dict[str, str] | None, read: str, args: dict | None,
+           argv: list[str]) -> CliRead:
+    """One of the plain JSON reads: the host service's answer when it
+    gives one (:func:`_ask_host`), else the command *argv*."""
+    answer = _ask_host(home, env, read, args, timeout=_CLI_TIMEOUT_SECS)
+    if answer is not None:
+        return CliRead(data=answer.data, error=answer.error)
+    return _invoke_json(argv, home=home, env=env)
+
+
 def status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
-    return _invoke_json(["status", "--json"], home=home, env=env)
+    return _asked(home, env, "status", None, ["status", "--json"])
 
 
 def status_fast(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     # Both CLI paths succeed for an uninitialized git home, and fail for
     # missing/non-repo homes. Preserve the real CLI result in either case.
-    return _invoke_json(["status", "--json", "--fast"], home=home, env=env)
+    return _asked(home, env, "status", {"fast": True}, ["status", "--json", "--fast"])
 
 
 def report(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
@@ -262,36 +272,15 @@ def report(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     ``--no-flush`` the command first files waiting usage events into the
     ledger, commits and pushes (about 2 s whenever events wait), and the
     commit made every page forget what it had read. The pages say how
-    current the counts are (``telemetry_filing``), and the server files
-    what waits in the background (`routes._file_usage_if_due`)."""
-    return _invoke_json(["report", "--json", "--no-flush"], home=home, env=env)
-
-
-#: A flush commits and then pushes; the push is the slow part when the
-#: network is down. The commit is made before the push starts.
-_FILE_USAGE_TIMEOUT_SECS = 120.0
-
-
-def file_usage(home: Path, *, env: dict[str, str] | None = None) -> str | None:
-    """``self-learn telemetry flush``: file waiting usage events into the
-    ledger, as `report` without ``--no-flush`` did on every page read.
-    Returns ``None`` when it worked, else one line saying what went wrong.
-
-    A child process of its own, NOT a verb through the runner: the runner
-    tells every open page to reload after a verb, and holds the one verb
-    lock while the flush pushes, which would make a person's own decision
-    wait behind it. The CLI's own commit lock is what keeps the flush and
-    a verb apart, as it always did for `report`."""
-    code, _out, err = _run_cli(["telemetry", "flush"], home=home, env=env,
-                               timeout=_FILE_USAGE_TIMEOUT_SECS)
-    if code == 0:
-        return None
-    last = (err or "").strip().splitlines()[-1:] or [""]
-    return f"self-learn telemetry flush: exit {code}: {last[0]}"[:300]
+    current the counts are (``telemetry_filing``). Filing what waits is
+    the host service's work, done when it answers this read
+    (`self_learn.reads`); with no service running the events are filed by
+    the next command that changes the ledger, as they always were."""
+    return _asked(home, env, "report", None, ["report", "--json", "--no-flush"])
 
 
 def mine_status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
-    return _invoke_json(["mine", "status", "--json"], home=home, env=env)
+    return _asked(home, env, "mine-status", None, ["mine", "status", "--json"])
 
 
 def settings(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
@@ -299,9 +288,11 @@ def settings(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     resolved value/source/tier, verbatim from ``self-learn config get
     --json`` -- the CLI's own computed shape (09 §3's rule for this
     module: never re-derived here). ``data`` is a list of row dicts
-    (``settings.setting_row``'s shape); a CLI failure comes back as
-    ``CliRead(data=None, error=...)``, same as every other read here."""
-    return _invoke_json(["config", "get", "--json"], home=home, env=env)
+    (``settings.setting_row``'s shape); a failed read comes back as
+    ``CliRead(data=None, error=...)``, same as every other read here.
+    Asked of the host service, the rows are the settings as the service's
+    own environment gives them: it is the service that runs the jobs."""
+    return _asked(home, env, "config", None, ["config", "get", "--json"])
 
 
 def commit_drift_dry_run(

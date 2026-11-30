@@ -12,15 +12,25 @@ this user can open (:mod:`reads_wire`).
 Each read here is the value its command prints as JSON, made by the same
 function, so the two cannot answer differently:
 
-========== =====================================================
-read       the command
-========== =====================================================
-attention  ``self-learn attention --json``
-list       ``self-learn list --json`` and its flags
-========== =====================================================
+=========== ====================================================
+read        the command
+=========== ====================================================
+attention   ``self-learn attention --json``
+list        ``self-learn list --json`` and its flags
+status      ``self-learn status --json`` (``fast``: ``--fast``)
+report      ``self-learn report --json --no-flush``
+mine-status ``self-learn mine status --json``
+config      ``self-learn config get --json``
+=========== ====================================================
 
-Reads only. Nothing here writes to the ledger, takes the commit lock,
-starts a job or a model call. Requests are answered on their own threads,
+Reads only. No read writes to the ledger, takes the commit lock, starts a
+job or a model call. One piece of upkeep rides on the ``report`` read,
+because it used to ride on the ``report`` command: usage events that wait
+in the spool are filed (:func:`_file_usage_if_due`), by a
+``telemetry flush`` command of its own, at most once every ten minutes
+and only while someone is reading the report.
+
+Requests are answered on their own threads,
 a few at a time, beside whatever job the service is running; a read that
 raises is that request's failed answer and nothing more. The listener is
 gone for a moment whenever the service restarts itself on new code; a
@@ -37,8 +47,10 @@ import json
 import os
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -120,10 +132,145 @@ def _read_list(home: Path, args: dict) -> Any:
     return cli.list_json(home, **options)
 
 
+def _own_ledger(home: Path) -> None:
+    """Refuse a read that uses this process's own cache folder (the
+    worker's and the miner's journals are found through the environment,
+    not through *home*) when the environment names another ledger than
+    the one served. The command, started with the right environment,
+    answers instead."""
+    from .ledger import resolve_home
+
+    if Path(resolve_home()).expanduser().resolve() != Path(home).expanduser().resolve():
+        raise ReadRefused(wire.KIND_WRONG_HOME, "this process's environment names another ledger")
+
+
+def _read_status(home: Path, args: dict) -> Any:
+    """``status --json``, or with ``fast`` ``status --json --fast``."""
+    _only(args, "fast")
+    from . import cli
+
+    if _flag(args, "fast"):
+        # The fast form prints its payload whatever the folder's state and
+        # exits non-zero on a folder nobody can use; a caller of the
+        # command then has only the error.
+        data = cli.status_fast_data(home)
+        if data.get("home_state") not in ("ok", "uninitialized"):
+            _gate(home)
+        return data
+    _gate(home)
+    _own_ledger(home)
+    return cli.status_json(home)
+
+
+def _read_report(home: Path, args: dict) -> Any:
+    """``report --json --no-flush``: what is already filed, counted, with
+    ``telemetry_filing`` saying what waits."""
+    _only(args)
+    _gate(home)
+    _own_ledger(home)
+    from . import report
+
+    data = json.loads(report.render_json(report.gather(home, flush_state="not-attempted")))
+    _file_usage_if_due(home, data)
+    return data
+
+
+def _read_mine_status(home: Path, args: dict) -> Any:
+    """``mine status --json``."""
+    _only(args)
+    _own_ledger(home)
+    from . import cli
+
+    return cli.mine_status_json()
+
+
+def _read_config(home: Path, args: dict) -> Any:
+    """``config get --json``: every setting, as this service sees it."""
+    _only(args)
+    _own_ledger(home)
+    from . import cli
+
+    return cli.config_rows(home)
+
+
 READS: dict[str, Callable[[Path, dict], Any]] = {
     "attention": _read_attention,
     "list": _read_list,
+    "status": _read_status,
+    "report": _read_report,
+    "mine-status": _read_mine_status,
+    "config": _read_config,
 }
+
+
+# ------------------------------------------------------- filing usage events
+#
+# `report` is a flushing verb (11 §4.2): run as a command it files the usage
+# events that wait in the spool before it counts them. The read above does
+# not, so that reading never writes; this is where the filing went. It is a
+# `telemetry flush` command, not a call: the flush commits to the ledger
+# under the commit lock and pushes, and a command does that exactly as it
+# always has, beside whatever job this process is running, and can be
+# stopped if the push hangs.
+
+USAGE_FILING_EVERY_SECS = 600.0
+_USAGE_FILING_TIMEOUT_SECS = 120.0
+_usage_clock = time.monotonic
+_USAGE_DUE_LOCK = threading.Lock()
+_USAGE_FILING_LOCK = threading.Lock()
+_usage_last_started: dict[str, float] = {}
+
+
+def _run_flush(home: Path) -> str | None:
+    """One ``telemetry flush`` for *home*; ``None`` when it worked, else
+    one line. The one call the tests stub."""
+    env = dict(os.environ, SELF_LEARN_HOME=str(home))
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "self_learn.cli", "telemetry", "flush"],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=_USAGE_FILING_TIMEOUT_SECS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"{type(exc).__name__}: {exc}"[:300]
+    if done.returncode == 0:
+        return None
+    last = (done.stderr or "").strip().splitlines()[-1:] or [""]
+    return f"exit {done.returncode}: {last[0]}"[:300]
+
+
+def _file_usage(home: Path) -> None:
+    if not _USAGE_FILING_LOCK.acquire(blocking=False):
+        return  # one is running
+    try:
+        problem = _run_flush(home)
+        if problem:
+            print(f"serve: usage events were not filed: {problem}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - upkeep never takes a thread down loudly
+        print(f"serve: usage events were not filed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    finally:
+        _USAGE_FILING_LOCK.release()
+
+
+def _file_usage_if_due(home: Path, report_data: object) -> bool:
+    """Start filing, on a thread of its own, when *report_data* says events
+    wait and the last attempt for *home* is old enough. True when started.
+    Never raises, and never delays the answer."""
+    try:
+        filing = report_data.get("telemetry_filing") if isinstance(report_data, dict) else None
+        if not isinstance(filing, dict) or not filing.get("waiting"):
+            return False
+        key = str(home)
+        with _USAGE_DUE_LOCK:
+            now = _usage_clock()
+            last = _usage_last_started.get(key)
+            if last is not None and now - last < USAGE_FILING_EVERY_SECS:
+                return False
+            _usage_last_started[key] = now
+        threading.Thread(target=_file_usage, args=(home,), name="self-learn-file-usage", daemon=True).start()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def answer(home: Path, request: object) -> dict:

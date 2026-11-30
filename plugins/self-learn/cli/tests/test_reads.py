@@ -102,7 +102,9 @@ def test_a_ledger_folder_that_is_gone_refuses_in_the_command_s_words(tmp_path, m
     ({"v": 1, "home": "HOME", "read": "list", "args": {"record_id": 7}}, "bad-request"),
     ({"v": 1, "home": "HOME", "read": "list", "args": {"brand_new_flag": True}}, "bad-request"),
     ({"v": 1, "home": "HOME", "read": "attention", "args": {"x": 1}}, "bad-request"),
-    ({"v": 1, "home": "HOME", "read": "report", "args": {}}, "unknown-read"),
+    ({"v": 1, "home": "HOME", "read": "packet", "args": {}}, "unknown-read"),
+    ({"v": 1, "home": "HOME", "read": "status", "args": {"fast": 1}}, "bad-request"),
+    ({"v": 1, "home": "HOME", "read": "report", "args": {"flush": True}}, "bad-request"),
     ({"v": 1, "home": "ELSEWHERE", "read": "list", "args": {}}, "wrong-home"),
 ])
 def test_a_request_it_cannot_serve_says_which_kind(home, tmp_path, request_, kind):
@@ -129,7 +131,7 @@ def test_a_read_that_raises_is_that_request_s_failure(home, monkeypatch):
 def test_only_reads_are_offered():
     """The listener answers what the pages show and nothing that changes
     the ledger. Adding a read is a deliberate edit of this list."""
-    assert sorted(reads.READS) == ["attention", "list"]
+    assert sorted(reads.READS) == ["attention", "config", "list", "mine-status", "report", "status"]
 
 
 # --------------------------------------------------------------- the listener
@@ -154,7 +156,7 @@ def test_asking_over_the_socket_gets_what_the_command_prints(home, listener, cap
 
 def test_the_kinds_that_mean_ask_the_command_come_back_as_no_answer(home, listener, tmp_path):
     """Mutation: turn any refusal into an error for the page -> red."""
-    assert wire.ask(home, "report") is None  # a read this listener does not know
+    assert wire.ask(home, "packet") is None  # a read this listener does not know
     assert wire.ask(home, "list", {"brand_new_flag": True}) is None
 
 
@@ -250,3 +252,159 @@ def test_the_service_listens_while_it_runs_and_stops_when_it_stops(home, tmp_pat
     assert serve.run_forever(home, cache_dir=tmp_path / "serve-cache", tick_secs=0.01, max_ticks=1) == 0
     assert len(seen) == 1 and seen[0] is not None and len(seen[0].data) == 2
     assert not wire.socket_path(home).exists()
+
+
+# ------------------------------------------- status, report, mining, settings
+
+
+@pytest.fixture(autouse=True)
+def _no_filing_carried_over(monkeypatch):
+    """Each test starts with no filing remembered and files nothing for
+    real unless it says so."""
+    monkeypatch.setattr(reads, "_usage_last_started", {})
+    monkeypatch.setattr(reads, "_run_flush", lambda home: None)
+
+
+def _settled(value):
+    """*value* without the fields that name the instant it was made."""
+    if isinstance(value, dict):
+        return {k: _settled(v) for k, v in value.items() if k not in ("generated_at", "generated")}
+    if isinstance(value, list):
+        return [_settled(v) for v in value]
+    return value
+
+
+@pytest.mark.parametrize("read, args, argv", [
+    ("status", {}, ["status", "--json"]),
+    ("status", {"fast": True}, ["status", "--json", "--fast"]),
+    ("report", {}, ["report", "--json", "--no-flush"]),
+    ("mine-status", {}, ["mine", "status", "--json"]),
+    ("config", {}, ["config", "get", "--json"]),
+])
+def test_each_read_is_what_its_command_prints(home, capsys, read, args, argv):
+    """Mutations: answer `status` with the fast payload -> red; let the
+    report read flush -> `flush_state` differs, red; drop a key from any
+    payload -> red."""
+    code, out, _err = _printed(capsys, *argv)
+    assert code == 0
+    printed = json.loads(out)
+    assert printed  # control: the command printed something
+    got = reads.answer(home, _request(home, read, args))
+    assert got["ok"] is True, got
+    assert _settled(got["data"]) == _settled(printed)
+
+
+def test_the_report_read_never_files_by_itself(home, capsys):
+    """It is the read-only form: the spool and the ledger are as they
+    were. Mutation: gather with a flush -> red."""
+    from self_learn import telemetry
+
+    telemetry.spool_event("offer-made")
+    spooled = {p.name: p.read_text() for p in telemetry.spool_dir().glob("*.jsonl")}
+    got = reads.answer(home, _request(home, "report"))
+    assert got["data"]["telemetry_filing"]["waiting"] == 1
+    assert got["data"]["telemetry_filing"]["flush_state"] == "not-attempted"
+    assert {p.name: p.read_text() for p in telemetry.spool_dir().glob("*.jsonl")} == spooled
+
+
+@pytest.mark.parametrize("read, args", [("status", {}), ("report", {}), ("mine-status", {}), ("config", {})])
+def test_a_read_that_uses_this_process_s_own_cache_refuses_another_ledger(
+    home, tmp_path, monkeypatch, read, args
+):
+    """The worker's and the miner's journals are found through the
+    environment: when it names another ledger than the one served, the
+    command answers instead. Mutation: drop `_own_ledger` -> red."""
+    monkeypatch.setenv("SELF_LEARN_HOME", str(tmp_path / "another-ledger"))
+    got = reads.answer(home, _request(home, read, args))
+    assert got["ok"] is False and got["kind"] == "wrong-home"
+
+
+def test_fast_status_on_a_folder_nobody_can_use_is_the_command_s_error(tmp_path, monkeypatch, capsys):
+    """Mutation: answer with the payload anyway -> red."""
+    gone = tmp_path / "no-ledger-here"
+    monkeypatch.setenv("SELF_LEARN_HOME", str(gone))
+    code, _out, err = _printed(capsys, "status", "--json", "--fast")
+    assert code != 0
+    got = reads.answer(gone, _request(gone, "status", {"fast": True}))
+    assert got == {"v": 1, "ok": False, "kind": "no-home", "error": err.strip()}
+
+
+# ----------------------------------------------------------- filing usage
+
+
+def _wait_for(predicate, secs=10.0):
+    import time
+
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_reading_the_report_files_what_waits_once_in_ten_minutes(home, monkeypatch):
+    """Events wait and someone reads the report: one filing is started,
+    after the answer, and no second one for ten minutes however often the
+    report is read. Mutations: drop the interval -> two filings; never
+    start -> none."""
+    from self_learn import telemetry
+
+    filed: list = []
+    clock = [1000.0]
+    monkeypatch.setattr(reads, "_run_flush", lambda h: filed.append(h))
+    monkeypatch.setattr(reads, "_usage_clock", lambda: clock[0])
+    telemetry.spool_event("offer-made")
+    assert reads.answer(home, _request(home, "report"))["ok"] is True
+    assert _wait_for(lambda: filed == [home])
+    clock[0] += reads.USAGE_FILING_EVERY_SECS - 1
+    reads.answer(home, _request(home, "report"))
+    assert not _wait_for(lambda: len(filed) > 1, 0.3)
+    clock[0] += 2
+    reads.answer(home, _request(home, "report"))
+    assert _wait_for(lambda: filed == [home, home])
+
+
+def test_nothing_waiting_files_nothing_and_no_other_read_files(home, monkeypatch):
+    """Mutation: file on every report read -> red."""
+    from self_learn import telemetry
+
+    filed: list = []
+    monkeypatch.setattr(reads, "_run_flush", lambda h: filed.append(h))
+    reads.answer(home, _request(home, "report"))
+    telemetry.spool_event("offer-made")
+    for read in ("status", "list", "attention", "config", "mine-status"):
+        assert reads.answer(home, _request(home, read))["ok"] is True
+    assert not _wait_for(lambda: filed, 0.3)
+
+
+def test_a_filing_that_fails_is_said_once_and_harms_nothing(home, monkeypatch, capsys):
+    """Mutation: let a failing flush raise out of its thread, or say
+    nothing -> red."""
+    from self_learn import telemetry
+
+    def refuse(_home):
+        return "exit 4: self-learn: telemetry flush refused"
+
+    monkeypatch.setattr(reads, "_run_flush", refuse)
+    telemetry.spool_event("offer-made")
+    capsys.readouterr()
+    assert reads.answer(home, _request(home, "report"))["ok"] is True
+    assert _wait_for(lambda: not reads._USAGE_FILING_LOCK.locked() and "not filed" in capsys.readouterr().err)  # noqa: SLF001
+
+
+def test_the_filing_is_a_real_telemetry_flush(home, monkeypatch):
+    """The command itself, once: the spool is emptied into the ledger.
+    Mutation: run any other command -> red."""
+    import importlib
+
+    from self_learn import telemetry
+
+    monkeypatch.undo()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    real = importlib.reload(importlib.import_module("self_learn.reads"))._run_flush  # noqa: SLF001
+    telemetry.spool_event("offer-made")
+    assert telemetry.filing_state(home)["waiting"] == 1
+    assert real(home) is None
+    state = telemetry.filing_state(home)
+    assert state["waiting"] == 0 and state["filed_at"] is not None

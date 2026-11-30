@@ -125,6 +125,32 @@ def test_asking_that_blows_up_starts_the_command(sandbox, monkeypatch, children)
     assert children == [["list", "--json"]]
 
 
+@pytest.mark.parametrize("call, read, args, argv", [
+    (lambda h: ledger.status(h), "status", None, ["status", "--json"]),
+    (lambda h: ledger.status_fast(h), "status", {"fast": True}, ["status", "--json", "--fast"]),
+    (lambda h: ledger.report(h), "report", None, ["report", "--json", "--no-flush"]),
+    (lambda h: ledger.mine_status(h), "mine-status", None, ["mine", "status", "--json"]),
+    (lambda h: ledger.settings(h), "config", None, ["config", "get", "--json"]),
+])
+def test_the_plain_reads_are_asked_for_and_fall_back_to_their_command(
+    sandbox, monkeypatch, call, read, args, argv
+):
+    """Mutations: start the command without asking -> the first half red;
+    ask under another name, or fall back to another command -> red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data={"from": "the service"}))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_invoke_json",
+                        lambda a, **kw: calls.append(list(a)) or ledger.CliRead(data={"from": "the command"}))
+    assert call(sandbox.ledger) == ledger.CliRead(data={"from": "the service"}, error=None)
+    assert stand_in.asked == [(sandbox.ledger, read, args)] and calls == []
+    stand_in.answer = wire.Answer(error="the read failed: OSError: gone")
+    assert call(sandbox.ledger) == ledger.CliRead(data=None, error="the read failed: OSError: gone")
+    assert calls == []
+    stand_in.answer = None
+    assert call(sandbox.ledger) == ledger.CliRead(data={"from": "the command"}, error=None)
+    assert calls == [argv]
+
+
 @pytest.mark.parametrize("why", ["override", "env-passed", "windows"])
 def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
     sandbox, monkeypatch, why

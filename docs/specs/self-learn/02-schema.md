@@ -4985,8 +4985,15 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   "ok": false, "kind": <why>, "error": <one line>}`.
 - **The reads.** Each is the value its command prints as JSON, made by the
   function the command calls, so the two cannot differ: `attention`
-  (`attention --json`, no arguments) and `list` (`list --json`; arguments
-  `include_deferred`, `surface_fill`, `record_id`, `surface_fill_id`).
+  (`attention --json`, no arguments), `list` (`list --json`; arguments
+  `include_deferred`, `surface_fill`, `record_id`, `surface_fill_id`),
+  and, *(S-NEXT-host-reads-2)*, `status` (`status --json`; `fast` for
+  `--fast`), `report` (`report --json --no-flush`), `mine-status`
+  (`mine status --json`) and `config` (`config get --json`). The last
+  four use the service's own cache folder and environment, and refuse
+  with `wrong-home` when the service's environment names another ledger
+  than the one it serves. `config` rows are the settings as the service
+  sees them, which is what its jobs run with.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is not
   offered: it can sweep every transcript on the machine, and stays a
@@ -5009,6 +5016,16 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   the service's process, while a tick's job may be running. A read that
   raises is that request's failed answer and nothing more; the listener
   failing to start is one line on stderr and the service runs the same.
+- **Filing usage events** *(S-NEXT-host-reads-2)*. One piece of upkeep
+  rides on the `report` read, because it rode on the `report` command
+  (11 §4.2): when the answer says usage events wait in the spool, the
+  service starts one `telemetry flush` command, after answering, at most
+  once every ten minutes per ledger and never two at once. It is a
+  command of its own, so it commits and pushes exactly as a flush always
+  has, beside whatever job is running, and is stopped after 120 s. A
+  failure is one line on the service's stderr. The web UI starts no
+  flush; with no service running, waiting events are filed by the next
+  command that changes the ledger.
 - **The switch.** `serve.reads` (bool, default on;
   `SELF_LEARN_SERVE_READS`), read when the service starts: off, it never
   listens and every read is a command again.

@@ -212,7 +212,9 @@ and read it again.
   events are being counted now; the counts here were last brought up to
   date 14 minutes ago", or "All usage so far is counted"
   (`partials/usage_as_of.html`, from the report's `telemetry_filing`).
-- **The server files what waits after the page has been sent**
+- *(Replaced the same day: see "the UI asks, the host service gathers"
+  below. The host service files now, and the UI starts nothing.)*
+  **The server files what waits after the page has been sent**
   (`routes._file_usage_if_due`, `ledger.file_usage`): when a page that
   shows the counts finds events waiting, it starts one
   `self-learn telemetry flush` in a process of its own, at most once every
@@ -255,18 +257,24 @@ Measured against the live ledger with a listener started by hand:
 | The lesson list (`list --json --include-deferred`) | 0.24 s | 0.02 s |
 | The inbox's list (`attention --json`) | 0.35 s | 0.08 s |
 
+**Home, Health, the header and Settings are asked for too.** `status`,
+`status --fast`, `report`, `mine status` and `config get` are reads the
+service answers. Filing waiting usage events moved with `report`: the
+service starts the `telemetry flush` when it answers a report read and
+events wait, at most once every ten minutes; the UI starts none, and its
+usage line reads "12 recent usage events are not counted yet; the counts
+here were last brought up to date 14 minutes ago". Settings shows the
+settings as the service sees them.
+
 **Still gathered by the UI itself, and to move the same way.** The UI's
 data module (`ledger.py`) was written as "the one I/O module" and reads a
 good deal directly. In the order they will move:
 
-1. `status`, `report`, `mine status` and `config get`: commands the UI
-   starts. The usage filing the UI starts (the entry above) moves with
-   `report`.
-2. A lesson page's own files: the lesson, its proposal, its diff, its
+1. A lesson page's own files: the lesson, its proposal, its diff, its
    cluster, read by the UI from the ledger folder.
-3. An inbox item's conversation rows and answer previews, read by the UI
+2. An inbox item's conversation rows and answer previews, read by the UI
    through the command's own functions.
-4. The weekly report's text, the bucket folders, the host service's
+3. The weekly report's text, the bucket folders, the host service's
    heartbeat.
 
 ### Still slow, in order of what it costs
