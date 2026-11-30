@@ -228,3 +228,159 @@ def test_with_the_service_listening_a_lesson_page_starts_no_command_for_its_list
         assert [call for call in children if call[0] in ("list", "attention")] == []
     finally:
         listener.close()
+
+
+# --------------------------------------- a lesson's page (S-NEXT-host-reads-3)
+
+
+_WHERE = {"path": "/l/skills/s/pending/lrn-aa000001.md", "bucket_dir": "/l/skills/s",
+          "bucket_name": "s", "scope": "skill", "resolved": False}
+_BUCKET = {"path": "/l/skills/s", "scope": "skill", "name": "s", "project_path": None,
+           "place": {"label": "s", "path": None}, "clusters": [{"cluster_id": "merge-aa000001"}]}
+
+
+@pytest.mark.parametrize("call, read, args, answer, expected", [
+    (lambda h: ledger.locate_record(h, "lrn-aa000001"), "locate", {"record_id": "lrn-aa000001"},
+     _WHERE, ledger.RecordLocation.from_plain(_WHERE)),
+    (lambda h: ledger.record_page(h, "lrn-aa000001"), "record", {"record_id": "lrn-aa000001"},
+     None, None),
+    (lambda h: ledger.record_page(h, "lrn-aa000001", queue=False), "record",
+     {"record_id": "lrn-aa000001", "queue": False}, None, None),
+    (lambda h: ledger.lessons(h, ["lrn-aa000001", "lrn-aa000002"], records=True), "lessons",
+     {"record_ids": ["lrn-aa000001", "lrn-aa000002"], "records": True, "proposals": False},
+     {"lrn-aa000001": {"location": _WHERE, "record": {"id": "lrn-aa000001", "title": "T"}},
+      "lrn-aa000002": None},
+     {"lrn-aa000001": ledger.LessonEntry(location=ledger.RecordLocation.from_plain(_WHERE),  # type: ignore[arg-type]
+                                         record=ledger.LessonView({"id": "lrn-aa000001", "title": "T"})),
+      "lrn-aa000002": None}),
+    (lambda h: ledger.discover_buckets(h), "buckets", {}, [_BUCKET],
+     [ledger.Bucket.from_plain(_BUCKET)]),
+    (lambda h: ledger.find_bucket(h, "skill", "s"), "bucket", {"scope": "skill", "name": "s"},
+     _BUCKET, ledger.Bucket.from_plain(_BUCKET)),
+])
+def test_the_lesson_reads_are_asked_for_and_fall_back_to_the_read_command(
+    sandbox, monkeypatch, call, read, args, answer, expected
+):
+    """Each lesson read asks the service under its name and, with no
+    answer, starts `self-learn read <name> --args <json>`. Mutations: start
+    the command without asking -> red; ask under another name or with other
+    arguments -> red; fall back to another command -> red."""
+    import json
+
+    stand_in = _Wire(monkeypatch, wire.Answer(data=answer))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_invoke_json",
+                        lambda a, **kw: calls.append(list(a)) or ledger.CliRead(data=answer))
+    assert call(sandbox.ledger) == expected
+    assert stand_in.asked == [(sandbox.ledger, read, args)] and calls == []
+    stand_in.answer = None
+    assert call(sandbox.ledger) == expected
+    assert calls == [["read", read, "--args", json.dumps(args)]]
+
+
+def test_a_lesson_page_s_answer_becomes_the_page_objects(sandbox, monkeypatch):
+    """The plain answer is turned into the objects the pages read, under
+    the names they already use. Mutations: drop a part on the way -> red;
+    hand the page the service's own mapping for the lesson -> red."""
+    answer = {
+        "location": _WHERE, "place": {"label": "s", "path": None},
+        "record": {"id": "lrn-aa000001", "status": "pending", "sightings": 3, "title": "T",
+                   "body": "B", "routing": {"destination": "claude-md"},
+                   "evidence": [{"quote": "q"}], "created_at": "2026-01-01 00:00:00+00:00"},
+        "salvage": None, "proposal": {"destination": "claude-md"}, "proposal_error": None,
+        "proposal_text": "destination: claude-md\n", "diff": "--- a\n", "clusters": [],
+        "project_path": None,
+        "queue": {"rows": [{"id": "lrn-aa000001"}], "locations": {"lrn-aa000001": _WHERE}},
+    }
+    _Wire(monkeypatch, wire.Answer(data=answer))
+    page = ledger.record_page(sandbox.ledger, "lrn-aa000001")
+    assert page is not None and page.record is not None
+    assert page.location == ledger.RecordLocation.from_plain(_WHERE)
+    assert page.location.path.name == "lrn-aa000001.md"
+    record = page.record
+    assert (record.id, record.status, record.sightings, record.body) == ("lrn-aa000001", "pending", 3, "B")
+    assert ledger.record_title(record) == "T"
+    assert record.routing == {"destination": "claude-md"} and record.evidence == ({"quote": "q"},)
+    assert str(record.created_at) == "2026-01-01 00:00:00+00:00"
+    assert record.follow_up is None and record.recurrences == () and record.kind is None
+    record.routing["destination"] = "changed"  # type: ignore[index]
+    assert record.routing == {"destination": "claude-md"}  # a copy each time
+    assert (page.proposal, page.proposal_text, page.diff_text) == (
+        {"destination": "claude-md"}, "destination: claude-md\n", "--- a\n")
+    assert page.queue == ledger.CliRead(data=[{"id": "lrn-aa000001"}], error=None)
+    assert page.queue_locations == {"lrn-aa000001": page.location}
+    assert page.place == {"label": "s", "path": None}
+
+    _Wire(monkeypatch, wire.Answer(data={**answer, "queue": {"error": "self-learn: not a repo"}}))
+    page = ledger.record_page(sandbox.ledger, "lrn-aa000001")
+    assert page is not None and page.queue == ledger.CliRead(data=None, error="self-learn: not a repo")
+
+
+def test_a_lesson_page_read_that_fails_is_loud_and_a_locate_that_fails_is_no_lesson(sandbox, monkeypatch):
+    """"Not found" would be a wrong answer for a page; a handler that only
+    asks where a lesson lives treats every miss alike. Mutation: return
+    None from `record_page` on a failed read -> red."""
+    _Wire(monkeypatch, wire.Answer(error="the read failed: OSError: gone"))
+    with pytest.raises(ledger.ReadFailed, match="OSError: gone"):
+        ledger.record_page(sandbox.ledger, "lrn-aa000001")
+    assert ledger.locate_record(sandbox.ledger, "lrn-aa000001") is None
+    assert ledger.lessons(sandbox.ledger, ["lrn-aa000001"]) == {}
+    assert ledger.discover_buckets(sandbox.ledger) == []
+    assert ledger.find_bucket(sandbox.ledger, "skill", "s") is None
+
+
+def test_no_ids_is_no_read(sandbox, monkeypatch, children):
+    """Mutation: ask for an empty list -> a command starts, red."""
+    stand_in = _Wire(monkeypatch, None)
+    assert ledger.lessons(sandbox.ledger, []) == {}
+    assert ledger.locate_records(sandbox.ledger, []) == {}
+    assert stand_in.asked == [] and children == []
+
+
+def test_the_lesson_page_renders_the_same_from_the_service_and_from_the_command(sandbox, children):
+    """The real listener, then none: the same page, byte for byte, with
+    one read each time and no `list` command. Mutations: build any part of
+    the page from another read -> the command half starts more than one
+    child, red; drop a part from the plain answer -> the pages differ."""
+    from test_humane_home import _client
+
+    seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000003", scope="skill:s"))
+    proposals = sandbox.ledger / "skills" / "s" / "proposals"
+    proposals.mkdir(exist_ok=True)
+    (proposals / "lrn-aa000001.yaml").write_text(
+        "destination: claude-md\nrecommendation: route\ncard:\n  headline: Stop it first\n",
+        encoding="utf-8")
+    with _client(sandbox) as client:
+        listener = reads.start(sandbox.ledger)
+        assert listener is not None
+        try:
+            asked = client.get("/record/lrn-aa000001")
+        finally:
+            listener.close()
+        assert children == []
+        started = client.get("/record/lrn-aa000001")
+    assert asked.status_code == started.status_code == 200
+    assert "Stop it first" in asked.text  # control: the proposal's card rendered
+    assert asked.text == started.text
+    # The page's own read, then the next lesson's, got ready after the
+    # page was sent: one `record` read each, nothing else.
+    assert [c[:2] for c in children] == [["read", "record"], ["read", "record"]]
+    assert '"lrn-aa000001"' in children[0][3] and '"lrn-aa000002"' in children[1][3]
+
+
+def test_this_server_opens_no_lesson_file():
+    """The lesson page's gathering lives in the CLI package
+    (`self_learn.record_page`); `ledger.py` asks for it. Mutation: import
+    the record, proposal or bucket readers here again -> red."""
+    import inspect
+    import re
+
+    source = inspect.getsource(ledger)
+    assert '_read(home, "record"' in source  # control: the asking is there
+    for reader in (r"from self_learn\.records import", r"from self_learn\.ledger_ops import",
+                   r"from self_learn\.ledger import", r"\bRecord\.from_path\b", r"find_record_path",
+                   r"bucket_project_path", r"validate_merge_proposal",
+                   # a file inside a bucket's proposals folder (the watcher
+                   # watches the folder itself, which opens nothing)
+                   r'"proposals"\s*/', r"merge-\*"):
+        assert not re.search(reader, source), reader

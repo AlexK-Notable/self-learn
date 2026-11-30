@@ -68,7 +68,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from self_learn.records import Record
 from self_learn.worker import cache_dir, canon_blocks
 
 from . import ledger
@@ -272,19 +271,21 @@ def _terminal_status_words(terminal_status: str | None) -> str | None:
 # function's delegation target moved with it — still ONE implementation.
 
 
-def target_canon_excerpt(home: Path, record: Record, bucket_dir: Path) -> str:
+def target_canon_excerpt(home: Path, record: "ledger.LessonView", bucket_dir: Path) -> str:
     """The candidate target's canon ingredient — the SAME
     :func:`self_learn.worker.canon_blocks` the worker's own
     routing-analyst prompt uses (see module section docstring above);
-    this is a direct delegation, not a second implementation (ANC6)."""
-    return canon_blocks(home, record, bucket_dir)
+    this is a direct delegation, not a second implementation (ANC6).
+    It reads the record's ``scope`` and ``id`` only, which the lesson
+    object the host service's read gives carries under the same names."""
+    return canon_blocks(home, record, bucket_dir)  # type: ignore[arg-type]
 
 
 def compose_first_message(
     *,
     home: Path,
     location: ledger.RecordLocation,
-    record: Record,
+    record: "ledger.LessonView",
     proposal: dict | None,
     diff_text: str | None,
     proposal_raw_text: str | None,
@@ -351,22 +352,20 @@ def build_pane_context(
     output). ``slot``/``publish`` (Y-13) wire the session's
     ``propose_verb`` handler; both-or-neither — without them the session
     simply has no proposal tool (the pre-Y-13 shape, kept for tests)."""
-    location = ledger.locate_record(home, record_id)
-    if location is None:
+    # One read (the host service's `record`, without the queue rows).
+    page = ledger.record_page(home, record_id, queue=False)
+    if page is None:
         raise LookupError(f"pane: record {record_id} not found under {home}")
-    record = ledger.read_record(location.path)
+    location, record = page.location, page.record
     if record is None:
         raise LookupError(f"pane: record {record_id} unparseable at {location.path}")
-    proposal, _err = ledger.read_proposal_raw(location.bucket_dir, record_id)
-    diff_text = ledger.read_diff(location.bucket_dir, record_id)
-    proposal_raw_text = ledger.read_proposal_text(location.bucket_dir, record_id)
     first_message = compose_first_message(
         home=home,
         location=location,
         record=record,
-        proposal=proposal,
-        diff_text=diff_text,
-        proposal_raw_text=proposal_raw_text,
+        proposal=page.proposal,
+        diff_text=page.diff_text,
+        proposal_raw_text=page.proposal_text,
     )
     return PaneContext(
         record_id=record_id,
@@ -466,17 +465,14 @@ def build_bucket_pane_context(
     first-message context, ``session_kind="bucket"`` (zero write
     allowance — the charter variant), and a bucket-scoped
     ``propose_verb`` handler."""
-    bucket = next(
-        (b for b in ledger.discover_buckets(home) if b.scope == scope and b.name == name),
-        None,
-    )
+    bucket = ledger.find_bucket(home, scope, name)
     if bucket is None:
         raise LookupError(f"pane: bucket {scope}/{name} not found under {home}")
     list_read = ledger.list_items(home, include_deferred=True)
     items = [
         item for item in (list_read.data or []) if item.get("bucket") == name
     ] if list_read.ok else []
-    clusters = ledger.read_clusters(bucket.path)
+    clusters = list(bucket.clusters)
     host_registered = bool(items[0].get("host_registered", True)) if items else True
 
     key = bucket_session_key(scope, name)
@@ -925,18 +921,15 @@ class PaneManager:
         parsed = parse_bucket_session_key(session_key)
         if parsed is not None:
             scope, name = parsed
-            bucket = next(
-                (b for b in ledger.discover_buckets(self._home) if b.scope == scope and b.name == name),
-                None,
-            )
+            bucket = ledger.find_bucket(self._home, scope, name)
             return bucket is not None and Path(bucket.path).resolve() == recorded_dir
-        location = ledger.locate_record(self._home, session_key)
-        if location is None:
+        entry = ledger.lessons(self._home, [session_key], records=True).get(session_key)
+        if entry is None:
             return False
-        record = ledger.read_record(location.path)
+        record = entry.record
         if record is None or record.status not in ("pending", "deferred"):
             return False
-        return Path(location.bucket_dir).resolve() == recorded_dir
+        return Path(entry.location.bucket_dir).resolve() == recorded_dir
 
     def view_snapshot(self, record_id: str) -> PaneSnapshot | None:
         """The View control (§5): a read-only reconstruction straight

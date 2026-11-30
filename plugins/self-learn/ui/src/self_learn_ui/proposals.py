@@ -41,7 +41,6 @@ from typing import Any
 
 from self_learn.primitives import names
 from self_learn.hosts import HostsError, load_hosts, slug_for
-from self_learn.ledger_ops import record_title
 from self_learn.records import ValidationError as RecordValidationError
 from self_learn.records import build_covered_by
 
@@ -287,13 +286,15 @@ def validate_proposal(
                 f"this session is bound to {scope.record_id} and may only "
                 "propose on that record"
             )
-    location = ledger.locate_record(home, record_id)
-    if location is None:
+    # Where it lives and what it says, in one read.
+    entry = ledger.lessons(home, [record_id], records=True).get(record_id)
+    if entry is None:
         return _refuse(f"{record_id} is not a pending record")
+    location = entry.location
     # Review F1: "resolves to a PENDING record" means STATUS, not mere
-    # existence — locate_record also finds resolved/ records, and a
+    # existence — a lesson is found in resolved/ too, and a
     # consent bar must never advertise an impossible action.
-    record = ledger.read_record(location.path)
+    record = entry.record
     if record is None or record.status not in ("pending", "deferred"):
         return _refuse(f"{record_id} is not a pending record (already resolved?)")
     if scope.kind == "bucket":
@@ -435,7 +436,7 @@ def validate_proposal(
         bucket_scope=location.scope,
         bucket_name=location.bucket_name,
         session_key=scope.session_key,
-        title=record_title(record),
+        title=ledger.record_title(record),
         dest=dest,
         note=note,
         until=until,

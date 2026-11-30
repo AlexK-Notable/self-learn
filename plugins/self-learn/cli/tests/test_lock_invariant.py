@@ -1114,6 +1114,8 @@ _ARGV_FOR = {
     "_cmd_reconcile": [["reconcile"]],
     "_cmd_recompile": [["recompile"]],
     "_cmd_report": [["report"]],
+    # S-NEXT-host-reads-3: a pure read; takes no lock, writes nothing.
+    "_cmd_read": [["read", "record", "--args", '{{"record_id": "lrn-eeee0001"}}']],  # braces doubled: filled by str.format
     "_cmd_batch": [["batch", "{sheet}"]],
     "_cmd_show": [["show", "lrn-eeee0001"]],
     "_cmd_serve": [["serve", "--max-ticks", "1"]],  # U-engine Phase 2:

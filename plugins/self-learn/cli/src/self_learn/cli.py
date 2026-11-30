@@ -1110,6 +1110,17 @@ def _build_parser() -> argparse.ArgumentParser:
              "`telemetry_filing` in the `--json` output says how many wait and when events were last filed",
     )
 
+    read_p = sub.add_parser(
+        "read",
+        help="one of the host service's reads (02 §3a.10b), printed as JSON: what the web UI "
+             "starts when the service gives no answer; reads only, writes nothing",
+    )
+    read_p.add_argument("read_name", metavar="NAME", help="the read, e.g. record, locate, buckets")
+    read_p.add_argument(
+        "--args", dest="read_args", default=None, metavar="JSON",
+        help="the read's arguments as one JSON object, e.g. '{\"record_id\": \"lrn-1a2b3c4d\"}'",
+    )
+
     worker_p = sub.add_parser(
         "worker", help="background pre-analysis worker: kick | run (08 §7.1)"
     )
@@ -4635,6 +4646,47 @@ def _cmd_report(as_json: bool, *, flush: bool = True) -> int:
     return EXIT_OK
 
 
+def _cmd_read(name: str, raw_args: str | None) -> int:
+    """``self-learn read NAME [--args JSON]`` (02 §3a.10b): what the host
+    service's listener answers for the read *NAME*, made by the same
+    :func:`reads.answer`, printed as JSON. The web UI starts this when the
+    service gives no answer, so the command and the listener cannot
+    answer differently. Exit 0 with the value; otherwise the one-line
+    error on stderr: a read this code does not know, or arguments it
+    refuses, is a usage error; a ledger folder that is missing or is not a
+    repository is :data:`EXIT_NO_HOME`; anything else 1.
+
+    Writes nothing: no flush, no commit, no heartbeat, no mining tick
+    (``_main``), and the upkeep the listener runs beside the ``report``
+    read (filing waiting usage events) is switched off for this process,
+    which ends as soon as it has printed."""
+    from . import reads
+    from . import reads_wire as wire
+
+    try:
+        args = json.loads(raw_args) if raw_args is not None else {}
+    except ValueError as exc:
+        print(f"self-learn read: --args is not JSON: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not isinstance(args, dict):
+        print("self-learn read: --args must be one JSON object", file=sys.stderr)
+        return EXIT_USAGE
+    home = resolve_home()
+    request = {"v": wire.VERSION, "home": str(Path(home).expanduser().resolve()),
+               "read": name, "args": args}
+    reply = reads.answer_without_upkeep(home, request)
+    if reply.get("ok") is True:
+        print(json.dumps(reply.get("data"), ensure_ascii=False))
+        return EXIT_OK
+    kind = reply.get("kind")
+    print(reply.get("error") or f"self-learn read {name}: the read failed", file=sys.stderr)
+    if kind in (wire.KIND_UNKNOWN_READ, wire.KIND_BAD_REQUEST):
+        return EXIT_USAGE
+    if kind == wire.KIND_NO_HOME:
+        return EXIT_NO_HOME
+    return 1
+
+
 def _flush_spool_best_effort(home=None, *, no_push: bool = False) -> str:
     """11 §4.2: teach/import/resolution verbs flush the spool after their
     own work. Best-effort — a flush problem is loud but never changes the
@@ -5530,7 +5582,9 @@ def _main(argv: list[str] | None = None) -> int:
     # polls it) and `ask` (the inbox's agent) never tick it either, so
     # neither ever starts a mining run.
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select"):
+    # `read` (02 §3a.10b) is a pure read, answered exactly as the host
+    # service's listener answers it, and the listener starts no mining run.
+    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used
@@ -5636,6 +5690,11 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "report":
         return _cmd_report(as_json=args.as_json, flush=not args.no_flush)
+
+    if args.command == "read":
+        # Read-only: deliberately outside VERB_COMMANDS and the heartbeat
+        # list above, so nothing is flushed, committed or touched.
+        return _cmd_read(args.read_name, args.read_args)
 
     if args.command == "push":
         return _cmd_push()

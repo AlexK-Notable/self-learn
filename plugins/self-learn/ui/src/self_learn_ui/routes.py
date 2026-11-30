@@ -33,9 +33,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.responses import StreamingResponse
 
 from self_learn import domain as sl_domain
-from self_learn import places as sl_places
 from self_learn.hosts import HOST_MODES, effective_default_mode, is_repo_root
-from self_learn.records import Record
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
 from . import health, ledger, models, pane, proposals, readcache, rendering, runner, settings_view
@@ -351,6 +349,7 @@ def cycle_destination(
 def _next_pending_id(
     home: Path, scope: str, bucket_name: str, exclude_id: str,
     *, list_read: ledger.CliRead | None = None,
+    where: "dict[str, ledger.RecordLocation | None] | None" = None,
 ) -> str | None:
     """The next pending record in the SAME ``(scope, bucket_name)`` bucket
     (any destination group, oldest-first per the CLI's own list order),
@@ -374,21 +373,32 @@ def _next_pending_id(
     pending/archive lists use, and for the same reason: asking where a
     record LIVES sidesteps the vocabulary mismatch between a bucket's
     bare scope and a record's own (``skill:<name>``-qualified) one, so
-    there is no second scope-comparison rule to get wrong here."""
+    there is no second scope-comparison rule to get wrong here. Every
+    candidate is placed in ONE read (`ledger.locate_records`), not one
+    read per row; *where*, when the caller already has the candidates'
+    locations (the lesson page's own read carries them), saves even that."""
     read = list_read if list_read is not None else ledger.list_items(home, include_deferred=False)
     if not read.ok or not read.data:
         return None
     # The retained --include-deferred rows can contain a non-draft record
     # still in pending/; use the CLI's full queue-membership predicate.
     now = datetime.now(timezone.utc)
-    for item in read.data:
-        item_id = item.get("id")
-        if (
-            item.get("bucket") == bucket_name
-            and item_id != exclude_id
-            and (list_read is None or sl_domain.is_queued(item, now))
-            and _belongs_to_bucket(home, item_id, scope, bucket_name)
-        ):
+    candidates = [
+        item.get("id")
+        for item in read.data
+        if item.get("bucket") == bucket_name
+        and item.get("id") != exclude_id
+        and (list_read is None or sl_domain.is_queued(item, now))
+    ]
+    if not candidates:
+        return None
+    known = dict(where or {})
+    missing = [c for c in candidates if isinstance(c, str) and c not in known]
+    if missing:
+        known.update(ledger.locate_records(home, missing))
+    where = known
+    for item_id in candidates:
+        if _belongs_to_bucket(home, item_id, scope, bucket_name, where=where):
             return item_id
     return None
 
@@ -421,13 +431,17 @@ class DetailReadBundle:
     excludes anything live/in-memory (pane snapshot, proposal slot) —
     those are never cached, always read fresh at render time, per
     09 §3's "no state that isn't a file" posture: this bundle is a memo
-    of FILE reads only."""
+    of ledger reads only.
+
+    ``record`` is ``None`` exactly when the lesson's file could not be
+    read; ``salvage`` then holds what the degraded page shows (09 §5),
+    and the proposal parts are empty."""
 
     location: ledger.RecordLocation
-    record: Record
+    record: ledger.LessonView | None
     item: dict
     proposal: dict | None
-    #: M-F4 (B-11, I): the parse error `ledger.read_proposal_raw` returns
+    #: M-F4 (B-11, I): the parse error the `record` read (`ledger.record_page`) gives
     #: when a proposal sibling EXISTS but fails to parse — carried
     #: through so Detail can render that state distinctly from "no
     #: proposal at all" (`proposal is None and proposal_error is None`).
@@ -439,26 +453,39 @@ class DetailReadBundle:
     host_registered: bool
     host_add_command: str | None
     queue_read: ledger.CliRead | None = None
+    #: Where each queue row of a same-named bucket lives, from the same
+    #: read (`_next_pending_id`'s *where*).
+    queue_locations: "dict[str, ledger.RecordLocation | None] | None" = None
+    #: The bucket's plain name and folder (`_place`).
+    place: dict | None = None
+    salvage: ledger.SalvageRecord | None = None
 
 
 def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None:
-    """The full CLI-read set Detail needs, assembled ONCE (P2-4) and
-    shared by two callers: the fresh-render path in :func:`detail_page`
-    on a cache miss, and the Y-19 item 1 background prefetch task
+    """Everything Detail needs, from ONE read (`ledger.record_page`: the
+    lesson, its proposal and diff, its bucket's place, and the queue rows
+    `list --json --include-deferred --surface-fill-id <id>` gave), shared
+    by two callers: the fresh-render path in :func:`detail_page` on a
+    cache miss, and the Y-19 item 1 background prefetch task
     (:func:`_warm_detail_prefetch`). ``None`` when the record can't be
     resolved at all (unknown id) — callers branch on that exactly as the
-    former ``_load_detail`` did."""
-    location = ledger.locate_record(home, record_id)
-    if location is None:
+    former ``_load_detail`` did. A lesson whose file does not read gives a
+    bundle with ``record=None`` and its ``salvage``."""
+    page = ledger.record_page(home, record_id)
+    if page is None:
         return None
-    record = ledger.read_record(location.path)
+    location, record = page.location, page.record
     if record is None:
-        return None
+        return DetailReadBundle(
+            location=location, record=None, item={}, proposal=None, proposal_error=None,
+            diff_text=None, proposal_raw_text=None, registry=[], host_registered=True,
+            host_add_command=None, place=page.place,
+            salvage=page.salvage or ledger.SalvageRecord(record_id, location.path, None, None),
+        )
     # Retain the queue rows for prefetch, but probe fill ONLY for the
     # displayed record's targets (Y-20 / delta F9).
-    list_read = ledger.list_items(
-        home, include_deferred=True, surface_fill_id=record_id
-    )
+    list_read = page.queue if page.queue is not None else ledger.CliRead(
+        data=None, error="the lesson list was not read")
     item = None
     if list_read.ok:
         item = next((i for i in (list_read.data or []) if i.get("id") == record_id), None)
@@ -484,26 +511,23 @@ def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None
             "host_registered": True,
             "title": ledger.record_title(record),
         }
-    proposal, proposal_error = ledger.read_proposal_raw(location.bucket_dir, record_id)
-    diff_text = ledger.read_diff(location.bucket_dir, record_id)
-    proposal_raw_text = ledger.read_proposal_text(location.bucket_dir, record_id)
     registry = ledger.read_registry()
     host_registered = item.get("host_registered", True)
-    host_add_command = models.host_add_command(
-        location.scope, ledger.project_path_for(location.bucket_dir)
-    )
+    host_add_command = models.host_add_command(location.scope, page.project_path)
     return DetailReadBundle(
         location=location,
         record=record,
         item=item,
-        proposal=proposal,
-        proposal_error=proposal_error,
-        diff_text=diff_text,
-        proposal_raw_text=proposal_raw_text,
+        proposal=page.proposal,
+        proposal_error=page.proposal_error,
+        diff_text=page.diff_text,
+        proposal_raw_text=page.proposal_text,
         registry=registry,
         host_registered=host_registered,
         host_add_command=host_add_command,
         queue_read=list_read,
+        queue_locations=page.queue_locations,
+        place=page.place,
     )
 
 
@@ -528,7 +552,10 @@ def _warm_detail_prefetch(
     reads), never a model call (zero token cost, per the survey's own
     framing)."""
     generation = hub.generation
-    bundle = _gather_detail_bundle(home, record_id)
+    try:
+        bundle = _gather_detail_bundle(home, record_id)
+    except ledger.ReadFailed:
+        return  # stores nothing: the next navigation reads afresh
     if bundle is not None:
         cache.put(record_id, generation, bundle)
 
@@ -656,21 +683,21 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
 
 def _home_proposals(home: Path, list_read: ledger.CliRead) -> dict[str, dict | None]:
     """Gate r1 NIT-3: each waiting lesson's own proposal, read the way the
-    bucket page reads it (`ledger.read_proposal_raw`), so Home words its
+    bucket page reads it (`ledger.lessons` with the proposal), so Home words its
     suggested destination exactly as that lesson's bucket row arms it.
-    Only lessons with a proposal; a failed read is simply absent."""
+    Only lessons with a proposal, all in ONE read (`ledger.lessons`); a
+    failed read is simply absent."""
     if not list_read.ok:
         return {}
-    paths = {(b.scope, b.name): b.path for b in ledger.discover_buckets(home)}
+    wanted = [
+        str(item.get("id"))
+        for item in list_read.data or []
+        if isinstance(item, dict) and item.get("has_proposal")
+    ]
     out: dict[str, dict | None] = {}
-    for item in list_read.data or []:
-        if not isinstance(item, dict) or not item.get("has_proposal"):
-            continue
-        path = paths.get((str(item.get("scope") or "").split(":", 1)[0], str(item.get("bucket"))))
-        if path is None:
-            continue
-        proposal, _err = ledger.read_proposal_raw(path, str(item.get("id")))
-        out[str(item.get("id"))] = proposal
+    for record_id, entry in ledger.lessons(home, wanted, proposals=True).items():
+        if entry is not None:
+            out[record_id] = entry.proposal
     return out
 
 
@@ -842,27 +869,23 @@ async def home_needs_you(request: Request) -> HTMLResponse:
 
 
 def _find_bucket(home: Path, scope: str, name: str) -> ledger.Bucket | None:
-    for bucket in ledger.discover_buckets(home):
-        if bucket.scope == scope and bucket.name == name:
-            return bucket
-    return None
+    """The ``(scope, name)`` bucket with its merge clusters, place and
+    project folder, from one read (`ledger.find_bucket`)."""
+    return ledger.find_bucket(home, scope, name)
 
 
-def _place(home: Path, scope: str, name: str) -> dict[str, Any]:
+def _place(info: dict | None, name: str) -> dict[str, Any]:
     """Humane lane 1 (proposal §2/§10): a bucket's plain name and folder,
     from lane 0's `self_learn.places` (the same words `status --json`
     carries), for the page heading and the detail pages' "where you are"
-    line. Display only: a failed read falls back to the bucket name and
-    never breaks the page."""
-    try:
-        # Gate r1 NIT-2: resolved over EVERY bucket at once, as `status
-        # --json` resolves them, so two projects sharing a folder name get
-        # the same path-labels here as on Home.
-        info = sl_places.bucket_places(ledger.discover_buckets(home)).get((scope, name)) or {}
-        if info.get("label"):
-            return {"label": info["label"], "path": info.get("path")}
-    except Exception:  # noqa: BLE001 -- display words only
-        pass
+    line. *info* is the place the host service worked out within the read
+    the page already made (a bucket's or a lesson's), over EVERY bucket at
+    once as `status --json` resolves them (gate r1 NIT-2: two projects
+    sharing a folder name get the same path-labels here as on Home).
+    Display only: a place that could not be worked out falls back to the
+    bucket name and never breaks the page."""
+    if isinstance(info, dict) and info.get("label"):
+        return {"label": info["label"], "path": info.get("path")}
     return {"label": name, "path": None}
 
 
@@ -881,7 +904,10 @@ def _replaced_here(report_read: "ledger.CliRead", scope: str, name: str) -> int 
     return 0
 
 
-def _belongs_to_bucket(home: Path, record_id: object, scope: str, name: str) -> bool:
+def _belongs_to_bucket(
+    home: Path, record_id: object, scope: str, name: str,
+    *, where: "dict[str, ledger.RecordLocation | None] | None" = None,
+) -> bool:
     """Does ``record_id`` actually live in the ``(scope, name)`` bucket?
 
     Bucket NAME alone does not identify a bucket: a skill and a project can
@@ -905,10 +931,13 @@ def _belongs_to_bucket(home: Path, record_id: object, scope: str, name: str) -> 
     bucket. Asking where the record LIVES sidesteps the mismatch, and is
     the right question anyway: page membership is a fact about location,
     not about what a record's frontmatter claims.
+
+    *where*: the locations a caller already read for many lessons at once
+    (`ledger.locate_records`); without it, one ``locate`` read.
     """
     if not isinstance(record_id, str):
         return False
-    location = ledger.locate_record(home, record_id)
+    location = where.get(record_id) if where is not None else ledger.locate_record(home, record_id)
     return location is not None and (location.scope, location.bucket_name) == (scope, name)
 
 
@@ -928,7 +957,7 @@ def _gather_archive_entries(
     shape this matters for; every other bucket name is unique across
     scopes. A record that fails to locate or read (corruption, a race
     with an external resolution) is silently skipped — the "corruption
-    never blocks the rest" posture :func:`ledger.read_clusters` already
+    never blocks the rest" posture the `bucket` read's clusters already
     uses, not a new one.
 
     Returns ``(entries, error)`` — code-gate finding 6 / user ruling
@@ -970,16 +999,17 @@ def _gather_archive_entries(
             f"self-learn report --json returned {type(data).__name__}, expected an object"
         )
     entries: list[dict] = []
-    for row in (data or {}).get("routed_live") or []:
-        if row.get("bucket") != name:
-            continue
+    rows = [row for row in (data or {}).get("routed_live") or [] if row.get("bucket") == name]
+    # Every survivor placed and read in ONE read, not one per row.
+    found = ledger.lessons(home, [r.get("id") for r in rows if isinstance(r.get("id"), str)],
+                           records=True)
+    where = {rid: (entry.location if entry is not None else None) for rid, entry in found.items()}
+    for row in rows:
         record_id = row.get("id")
-        if not _belongs_to_bucket(home, record_id, scope, name):
+        if not _belongs_to_bucket(home, record_id, scope, name, where=where):
             continue
-        location = ledger.locate_record(home, record_id)
-        if location is None:  # pragma: no cover - _belongs_to_bucket proved it
-            continue
-        record = ledger.read_record(location.path)
+        entry = found.get(record_id) if isinstance(record_id, str) else None
+        record = entry.record if entry is not None else None
         if record is None:
             continue
         entries.append(
@@ -998,31 +1028,41 @@ def _gather_archive_entries(
 def bucket_page(request: Request, scope: str, name: str, notice: str | None = None) -> Response:
     _note_reload(request)
     home = _home(request)
-    bucket = _find_bucket(home, scope, name)
+    # The bucket (with its clusters, place and project folder) and the
+    # lesson list are independent reads: made at the same time.
+    first = _gather(
+        request,
+        bucket=lambda: _find_bucket(home, scope, name),
+        list=lambda: _list_read(request),
+    )
+    bucket, list_read = first["bucket"], first["list"]
     if bucket is None:
         return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
 
-    list_read = _list_read(request)
+    named =[item for item in (list_read.data or []) if item.get("bucket") == name] if list_read.ok else []
+    # Every same-named row placed, and its proposal read, in ONE read.
+    found = ledger.lessons(home, [i.get("id") for i in named if isinstance(i.get("id"), str)],
+                           proposals=True)
+    where = {rid: (entry.location if entry is not None else None) for rid, entry in found.items()}
     items = [
         item
-        for item in (list_read.data or [])
+        for item in named
         # Name first (cheap), then confirm the scope — see
         # `_belongs_to_bucket`. Filtering on name alone rendered another
         # scope's records on this page.
-        if item.get("bucket") == name
-        and _belongs_to_bucket(home, item.get("id"), scope, name)
-    ] if list_read.ok else []
+        if _belongs_to_bucket(home, item.get("id"), scope, name, where=where)
+    ]
 
     proposals_by_id: dict[str, dict | None] = {}
     for item in items:
         if item.get("has_proposal"):
-            proposal, _err = ledger.read_proposal_raw(bucket.path, item["id"])
-            proposals_by_id[item["id"]] = proposal
+            entry = found.get(item["id"])
+            proposals_by_id[item["id"]] = entry.proposal if entry is not None else None
 
-    clusters_raw = ledger.read_clusters(bucket.path)
+    clusters_raw = list(bucket.clusters)
     registry = ledger.read_registry()
     host_registered = items[0].get("host_registered", True) if items else True
-    host_add_command = models.host_add_command(scope, ledger.project_path_for(bucket.path))
+    host_add_command = models.host_add_command(scope, bucket.project_path)
     # The routed-here archive, the replaced-rule count and the unreadable
     # line need `report --json` and `status --json` (seconds on a large
     # ledger): they load after the page appears (`bucket_later`, below).
@@ -1058,7 +1098,7 @@ def bucket_page(request: Request, scope: str, name: str, notice: str | None = No
         "bucket.html",
         {
             "model": model,
-            "place": _place(home, scope, name),
+            "place": _place(bucket.place, name),
             "later_url": f"/bucket/{quote(scope)}/{quote(name)}/later"
             + ("?empty=1" if not model.groups and not model.clusters else ""),
             "notice": notice,
@@ -1156,28 +1196,25 @@ def detail_page(
     if bundle is None:
         bundle = _gather_detail_bundle(home, record_id)
     if bundle is None:
-        # _gather_detail_bundle returns None for TWO cases: an unknown id
-        # (locate_record found nothing) OR a located-but-unreadable record
-        # (read_record failed — any of the 09 §5 failure classes). Re-locate
-        # to tell them apart: a genuine miss redirects to Front; a file that
-        # exists on disk but can't be read renders the degraded salvage view
-        # (never a 500, never a silent "not found" — 09 §5 unreadable row).
-        location = ledger.locate_record(home, record_id)
-        if location is None:
-            return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
-        salvage = ledger.salvage_record(location.path, record_id)
+        # An unknown id: no bucket holds it.
+        return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
+    location, record, item = bundle.location, bundle.record, bundle.item
+    if record is None:
+        # A located-but-unreadable record (any of the 09 §5 failure
+        # classes): the same read gave its salvage layers, and the page is
+        # the degraded salvage view (never a 500, never a silent "not
+        # found" — 09 §5 unreadable row).
         return _render(
             request,
             "detail_degraded.html",
             {
-                "salvage": salvage,
+                "salvage": bundle.salvage or ledger.SalvageRecord(record_id, location.path, None, None),
                 "record_id": record_id,
                 "bucket": location.bucket_name,
                 "scope": location.scope,
-                "place": _place(home, location.scope, location.bucket_name),
+                "place": _place(bundle.place, location.bucket_name),
             },
         )
-    location, record, item = bundle.location, bundle.record, bundle.item
 
     if record.status not in ("pending", "deferred"):
         # U-grad-ui §2.1 VIEWABLE: a resolved record renders — the old
@@ -1221,7 +1258,7 @@ def detail_page(
             "detail_resolved.html",
             {
                 "model": resolved_model,
-                "place": _place(home, location.scope, location.bucket_name),
+                "place": _place(bundle.place, location.bucket_name),
                 "record_id": record_id,
                 "record_proposal": record_proposal,
                 "proposal_verb_label": (
@@ -1279,7 +1316,7 @@ def detail_page(
         "detail.html",
         {
             "model": model,
-            "place": _place(home, location.scope, location.bucket_name),
+            "place": _place(bundle.place, location.bucket_name),
             "armed": None,
             "record_id": record_id,
             # FW-64 × the pane_close carry-forward. `?dest=` can ONLY be on
@@ -1314,7 +1351,8 @@ def detail_page(
     # auto-attaches BackgroundTasks when it builds the Response itself).
     if cache is not None and hub is not None:
         next_id = _next_pending_id(
-            home, location.scope, location.bucket_name, record_id, list_read=bundle.queue_read
+            home, location.scope, location.bucket_name, record_id, list_read=bundle.queue_read,
+            where=bundle.queue_locations,
         )
         if next_id is not None:
             background_tasks.add_task(_warm_detail_prefetch, cache, hub, home, next_id)
@@ -1635,19 +1673,15 @@ _REPORT_CACHE_TTL = 300.0
 
 def _deferred_titles(home: Path, report: Any) -> dict[str, str]:
     """Each deferred lesson's own words (`report --json`'s `deferred[]`
-    carries only its id): the first line of its Trigger or Fact."""
-    from self_learn.ledger_ops import record_title
-
+    carries only its id): the first line of its Trigger or Fact, every
+    lesson read in ONE read."""
     titles: dict[str, str] = {}
     rows = report.get("deferred") if isinstance(report, dict) else None
-    for row in rows if isinstance(rows, list) else []:
-        rid = row.get("id") if isinstance(row, dict) else None
-        if not isinstance(rid, str):
-            continue
-        loc = ledger.locate_record(home, rid)
-        record = ledger.read_record(loc.path) if loc is not None else None
+    ids = [row.get("id") for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+    for rid, entry in ledger.lessons(home, [i for i in ids if isinstance(i, str)], records=True).items():
+        record = entry.record if entry is not None else None
         if record is not None:
-            titles[rid] = record_title(record)
+            titles[rid] = ledger.record_title(record)
     return titles
 
 
@@ -1878,7 +1912,7 @@ def cluster_expand(request: Request, scope: str, name: str, cluster_id: str) -> 
     bucket = _find_bucket(home, scope, name)
     if bucket is None:
         return HTMLResponse("<p>bucket not found</p>", status_code=404)
-    clusters = ledger.read_clusters(bucket.path)
+    clusters = bucket.clusters
     cluster = next((c for c in clusters if c.get("cluster_id") == cluster_id), None)
     if cluster is None:
         return HTMLResponse("<p>cluster not found</p>", status_code=404)
@@ -2194,17 +2228,28 @@ def _record_rules_topic(request: Request, record_id: str) -> str | None:
     unarmed action bar (§3.4's blocker fix) — without this the cycle
     reverts to the scope-level set on every re-render, stranding a human
     who cycled onto the pathed dest with the bar lying about why."""
-    home = _home(request)
-    location = ledger.locate_record(home, record_id)
-    if location is None:
-        return None
-    proposal, _error = ledger.read_proposal_raw(location.bucket_dir, record_id)
+    return _scope_and_topic(request, record_id)["rules_topic"]
+
+
+def _rules_topic_of(proposal: dict | None) -> str | None:
     if proposal is None:
         return None
     if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
         return None
     topic = proposal.get("rules_topic")
     return topic if isinstance(topic, str) and topic else None
+
+
+def _scope_and_topic(request: Request, record_id: str) -> dict[str, Any]:
+    """:func:`_record_scope` and :func:`_record_rules_topic` together, from
+    ONE read (`ledger.lessons` with the proposal): ``{"scope": ...,
+    "rules_topic": ...}``, the two keyword arguments every unarmed action
+    bar takes. Same fallbacks: an unlocatable record is "user" with no
+    topic."""
+    entry = ledger.lessons(_home(request), [record_id], proposals=True).get(record_id)
+    if entry is None:
+        return {"scope": "user", "rules_topic": None}
+    return {"scope": entry.location.scope, "rules_topic": _rules_topic_of(entry.proposal)}
 
 
 def _scope_corrected_dest(request: Request, record_id: str, dest: str | None) -> str | None:
@@ -2222,10 +2267,11 @@ def _scope_corrected_dest(request: Request, record_id: str, dest: str | None) ->
     back to the scope's cycle[0], exactly like any other scope-invalid
     suggestion, rather than reaching the route verb and creating a
     topic file the record never proposed."""
-    scope = _record_scope(request, record_id)
+    known = _scope_and_topic(request, record_id)
+    scope = known["scope"]
     corrected, _note = models.correct_destination(scope, dest or None)
     variant, rules_topic = models.parse_variant_qualifier(corrected)
-    if variant == "rules" and rules_topic != _record_rules_topic(request, record_id):
+    if variant == "rules" and rules_topic != known["rules_topic"]:
         return models.destinations_for_scope(scope)[0]
     return corrected
 
@@ -2286,8 +2332,7 @@ def action_disarm(
         dest=dest,
         event=event,
         target=target,
-        scope=_record_scope(request, record_id),
-        rules_topic=_record_rules_topic(request, record_id),
+        **_scope_and_topic(request, record_id),
         dest_touched=dest_touched,
     )
     return _render(request, "partials/action_bar.html", ctx)
@@ -2322,8 +2367,8 @@ def action_cycle_destination(
     # regardless of which value the cycle lands on (even the analyst's
     # own original suggestion, reached by cycling all the way around: an
     # explicit pick is a human choice even when it echoes the proposal).
-    scope = _record_scope(request, record_id)
-    rules_topic = _record_rules_topic(request, record_id)
+    known = _scope_and_topic(request, record_id)
+    scope, rules_topic = known["scope"], known["rules_topic"]
     new_dest = cycle_destination(dest or None, scope, rules_topic)
     ctx = _unarmed_context(
         kind="detail",
@@ -2353,8 +2398,8 @@ def _sweep_stale_proposal(request: Request) -> None:
     if slot is None or slot.current is None:
         return
     rid = slot.current.record_id
-    location = ledger.locate_record(_home(request), rid)
-    record = ledger.read_record(location.path) if location is not None else None
+    entry = ledger.lessons(_home(request), [rid], records=True).get(rid)
+    record = entry.record if entry is not None else None
     if record is None or record.status not in ("pending", "deferred"):
         slot.clear_for_record(rid)
 
@@ -2467,8 +2512,7 @@ async def action_confirm(
             dest=corrected,
             event=event,
             target=target,
-            scope=_record_scope(request, record_id),
-            rules_topic=_record_rules_topic(request, record_id),
+            **_scope_and_topic(request, record_id),
             dest_touched=dest_touched,
         )
         error_text = (
@@ -2558,8 +2602,7 @@ async def action_confirm(
             dest=None,
             event=event,
             target=target,
-            scope=_record_scope(request, record_id),
-            rules_topic=_record_rules_topic(request, record_id),
+            **_scope_and_topic(request, record_id),
             evidence=evidence,
         )
         return _render(request, "partials/action_bar.html", ctx)
@@ -2578,15 +2621,6 @@ async def action_confirm(
     return resp
 
 
-def _bucket_dir_for(home: Path, record_id: str) -> Path:
-    """Best-effort bucket dir for *record_id* regardless of which side of
-    resolution it's on — ``locate_record`` finds it in ``pending/`` (the
-    pre-verb :func:`_capture_contradicts` call) exactly as it finds it in
-    ``resolved/`` afterward (every other caller here)."""
-    loc = ledger.locate_record(home, record_id)
-    return loc.bucket_dir if loc else home
-
-
 def _capture_contradicts(home: Path, record_id: str) -> tuple[str, ...]:
     """U-C3 fix: read a PENDING record's proposal ``contradicts:`` list
     — this MUST run before the verb's own subprocess executes. `route`'s
@@ -2599,9 +2633,11 @@ def _capture_contradicts(home: Path, record_id: str) -> tuple[str, ...]:
     FakeRunner records argv without executing it, leaving the seeded
     proposal file untouched: mock theater). Capturing this tuple BEFORE
     dispatch and rendering the Y-8 offer from it afterward is the fix."""
-    proposal, _err = ledger.read_proposal_raw(
-        _bucket_dir_for(home, record_id), record_id
-    )
+    # Located on either side of resolution (`pending/` here, before the
+    # verb runs), with its proposal, in one read; an unlocatable record
+    # has none.
+    entry = ledger.lessons(home, [record_id], proposals=True).get(record_id)
+    proposal = entry.proposal if entry is not None else None
     return tuple((proposal or {}).get("contradicts") or [])
 
 
@@ -2745,7 +2781,7 @@ def commit_drift_arm(
         dest_touched=dest_touched,
     )
     corrected = _scope_corrected_dest(request, record_id, dest)
-    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, scope=_record_scope(request, record_id), rules_topic=_record_rules_topic(request, record_id), dest_touched=dest_touched)
+    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
     if not read.ok:
         ctx["error"] = read.error or "commit-drift dry-run failed"
         ctx["commit_drift"] = None
@@ -2785,7 +2821,7 @@ def commit_drift_disarm(
         dest_touched=dest_touched,
     )
     corrected = _scope_corrected_dest(request, record_id, dest)
-    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, scope=_record_scope(request, record_id), rules_topic=_record_rules_topic(request, record_id), dest_touched=dest_touched)
+    ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
     ctx["error"] = error_text or "commit-drift refused"
     ctx["commit_drift"] = _commit_drift_ctx(
         record_id=record_id, kind=kind, error_text=error_text, retry=retry, armed=None
@@ -2827,7 +2863,7 @@ async def commit_drift_confirm(
     commit_result = await runner.run(commit_argv)
     if not commit_result.ok:
         corrected = _scope_corrected_dest(request, record_id, dest)
-        ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, scope=_record_scope(request, record_id), rules_topic=_record_rules_topic(request, record_id), dest_touched=dest_touched)
+        ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
         ctx["error"] = commit_result.stderr or "self-learn host commit-drift failed"
         return _render(request, "partials/action_bar.html", ctx)
 
@@ -2875,7 +2911,7 @@ async def commit_drift_confirm(
     if not retry.ok:
         _force_refresh(request, f"record:{record_id}")
         corrected = _scope_corrected_dest(request, record_id, dest)
-        ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, scope=_record_scope(request, record_id), rules_topic=_record_rules_topic(request, record_id), dest_touched=dest_touched)
+        ctx = _unarmed_context(kind=kind, record_id=record_id, dest=corrected, event=event, target=target, **_scope_and_topic(request, record_id), dest_touched=dest_touched)
         ctx["error"] = retry.stderr or f"self-learn {' '.join(route_argv)} failed"
         return _render(request, "partials/action_bar.html", ctx)
 
@@ -2936,8 +2972,7 @@ async def commit_drift_confirm(
         dest=None,
         event=event,
         target=target,
-        scope=_record_scope(request, record_id),
-        rules_topic=_record_rules_topic(request, record_id),
+        **_scope_and_topic(request, record_id),
         evidence=evidence,
     )
     return _render(request, "partials/action_bar.html", ctx)
@@ -2952,7 +2987,7 @@ async def commit_drift_confirm(
 # triple, because the record-scoped arm machine has nothing to hang a
 # path-parameter verb on. Build pins honored here:
 #   - the path is SERVER-derived from the bucket's meta.yaml
-#     (ledger.project_path_for) — a client field never supplies it;
+#     (the host service's `bucket` read: `ledger.find_bucket`) — a client field never supplies it;
 #   - the only client-influenced value is which page confirm returns
 #     to, constrained to a record-id shape (else the bucket page),
 #     PLUS — on disclosure arms only — the Y-17 one-bit marker below;
@@ -3058,7 +3093,7 @@ def _host_add_target(request: Request, scope: str, name: str) -> tuple["ledger.B
     bucket = _find_bucket(_home(request), scope, name)
     if bucket is None:
         return HTMLResponse("bucket not found", status_code=404)
-    path = ledger.project_path_for(bucket.path)
+    path = bucket.project_path
     if not path:
         return HTMLResponse("no registration candidate for this bucket", status_code=400)
     return bucket, path
@@ -3201,8 +3236,7 @@ def _proposal_gone(request: Request, kind: str, record_id: str, *, error: str | 
             dest=None,
             event=None,
             target=None,
-            scope=_record_scope(request, record_id),
-            rules_topic=_record_rules_topic(request, record_id),
+            **_scope_and_topic(request, record_id),
         )
         if error:
             ctx["error"] = error
@@ -3228,12 +3262,13 @@ async def proposal_arm(
         return _pane_not_wired()
     # Slot validity re-check at arm (09 §4.5 clear-set: the record leaving
     # pending clears) — a stale proposal never arms. STATUS is the check,
-    # not mere existence: locate_record also finds resolved/ records (the
-    # _bucket_dir_for note).
+    # not mere existence: a lesson is found in resolved/ as well as in
+    # pending/.
     current = slot.current
     if current is not None and current.record_id == record_id:
-        location = ledger.locate_record(_home(request), record_id)
-        record = ledger.read_record(location.path) if location is not None else None
+        entry = ledger.lessons(_home(request), [record_id], records=True).get(record_id)
+        location = entry.location if entry is not None else None
+        record = entry.record if entry is not None else None
         if record is None or record.status not in ("pending", "deferred"):
             slot.clear_for_record(record_id)
             return _proposal_gone(request, kind, record_id, error="that record was resolved elsewhere")
@@ -3432,8 +3467,7 @@ async def proposal_confirm(
             dest=None,
             event=None,
             target=None,
-            scope=_record_scope(request, record_id),
-            rules_topic=_record_rules_topic(request, record_id),
+            **_scope_and_topic(request, record_id),
             evidence=evidence,
         )
         return _render(request, "partials/action_bar.html", ctx)

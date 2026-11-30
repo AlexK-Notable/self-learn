@@ -41,7 +41,7 @@ REQUIRES = {
     **dict.fromkeys((
         "bucket canary case config confirm-held confirm-recurrence defer "
         "dismiss-suspect followup grant index link note notice proposal push "
-        "reclassify reconcile reconsider rehome reject reopen report rescope "
+        "read reclassify reconcile reconsider rehome reject reopen report rescope "
         "revise select sentinel statement status supersede telemetry undefer user-model"
     ).split(), _L),
     **dict.fromkeys("batch import prune-memory recompile replace reroute retire route skill".split(), _LC),

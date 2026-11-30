@@ -21,7 +21,15 @@ status      ``self-learn status --json`` (``fast``: ``--fast``)
 report      ``self-learn report --json --no-flush``
 mine-status ``self-learn mine status --json``
 config      ``self-learn config get --json``
+locate      ``self-learn read locate`` (where one lesson lives)
+record      ``self-learn read record`` (one lesson's whole page)
+lessons     ``self-learn read lessons`` (many lessons at once)
+buckets     ``self-learn read buckets`` (every bucket)
+bucket      ``self-learn read bucket`` (one bucket and its clusters)
 =========== ====================================================
+
+``self-learn read NAME --args JSON`` prints any read above, made by
+:func:`answer_without_upkeep`; the last five have no other command.
 
 Reads only. No read writes to the ledger, takes the commit lock, starts a
 job or a model call. One piece of upkeep rides on the ``report`` read,
@@ -43,6 +51,7 @@ listens, and every read is a command again.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import os
 import socket
@@ -193,6 +202,81 @@ def _read_config(home: Path, args: dict) -> Any:
     return cli.config_rows(home)
 
 
+# ----------------------------------------------- the lesson page's reads
+#
+# What the web UI used to read out of the ledger folder itself to show a
+# lesson (S-NEXT-host-reads-3; `record_page`). Unlike the reads above, these
+# have no older command of their own: `self-learn read <name>` prints them.
+#
+# None of them applies `_gate`: the UI code they replace answered "no such
+# lesson" (or no buckets) for a ledger folder that is missing or is not a
+# repository, and so do they. The one part that is a command's answer, the
+# queue rows inside `record`, carries that command's own refusal instead
+# (`record_page._queue`). None applies `_own_ledger` either: they read only
+# under *home* (and, inside the queue rows, what the `list` read reads,
+# which does not apply it), never this process's cache folder.
+
+
+def _record_id(args: dict) -> str:
+    value = _text(args, "record_id")
+    if value is None:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "record_id is required")
+    return value
+
+
+def _record_ids(args: dict) -> list[str]:
+    value = args.get("record_ids")
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "record_ids must be a list of text")
+    return value
+
+
+def _read_locate(home: Path, args: dict) -> Any:
+    """Where one lesson lives, or null."""
+    _only(args, "record_id")
+    from . import record_page
+
+    return record_page.location(home, _record_id(args))
+
+
+def _read_record(home: Path, args: dict) -> Any:
+    """Everything one lesson's page shows, or null (`record_page.
+    record_page`); ``queue: false`` leaves out the queue rows."""
+    _only(args, "record_id", "queue")
+    queue = _flag(args, "queue") if "queue" in args else True
+    from . import record_page
+
+    return record_page.record_page(home, _record_id(args), queue=queue)
+
+
+def _read_lessons(home: Path, args: dict) -> Any:
+    """Many lessons at once (`record_page.lessons`)."""
+    _only(args, "record_ids", "records", "proposals")
+    from . import record_page
+
+    return record_page.lessons(home, _record_ids(args), records=_flag(args, "records"),
+                               proposals=_flag(args, "proposals"))
+
+
+def _read_buckets(home: Path, args: dict) -> Any:
+    """Every bucket (`record_page.bucket_rows`)."""
+    _only(args)
+    from . import record_page
+
+    return record_page.bucket_rows(home)
+
+
+def _read_bucket(home: Path, args: dict) -> Any:
+    """One bucket with its merge clusters, or null."""
+    _only(args, "scope", "name")
+    scope, name = _text(args, "scope"), _text(args, "name")
+    if scope is None or name is None:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "scope and name are required")
+    from . import record_page
+
+    return record_page.bucket_page(home, scope, name)
+
+
 READS: dict[str, Callable[[Path, dict], Any]] = {
     "attention": _read_attention,
     "list": _read_list,
@@ -200,6 +284,11 @@ READS: dict[str, Callable[[Path, dict], Any]] = {
     "report": _read_report,
     "mine-status": _read_mine_status,
     "config": _read_config,
+    "locate": _read_locate,
+    "record": _read_record,
+    "lessons": _read_lessons,
+    "buckets": _read_buckets,
+    "bucket": _read_bucket,
 }
 
 
@@ -219,6 +308,10 @@ _usage_clock = time.monotonic
 _USAGE_DUE_LOCK = threading.Lock()
 _USAGE_FILING_LOCK = threading.Lock()
 _usage_last_started: dict[str, float] = {}
+#: Off inside ``self-learn read``: a command that only reads must not file
+#: anything, and a process that ends as soon as it has printed is no place
+#: to start a filing that commits and pushes.
+_UPKEEP: contextvars.ContextVar[bool] = contextvars.ContextVar("self_learn_reads_upkeep", default=True)
 
 
 def _run_flush(home: Path) -> str | None:
@@ -255,9 +348,12 @@ def _file_usage(home: Path) -> None:
 def _file_usage_if_due(home: Path, report_data: object) -> bool:
     """Start filing, on a thread of its own, when *report_data* says events
     wait and the last attempt for *home* is old enough. True when started.
-    Never raises, and never delays the answer."""
+    Never raises, and never delays the answer. Never in ``self-learn
+    read`` (:func:`answer_without_upkeep`)."""
+    if not _UPKEEP.get():
+        return False
     try:
-        filing = report_data.get("telemetry_filing") if isinstance(report_data, dict) else None
+        filing =report_data.get("telemetry_filing") if isinstance(report_data, dict) else None
         if not isinstance(filing, dict) or not filing.get("waiting"):
             return False
         key = str(home)
@@ -294,6 +390,17 @@ def answer(home: Path, request: object) -> dict:
     except Exception as exc:  # noqa: BLE001 - one request's failure, never the service's
         return {"v": wire.VERSION, "ok": False, "kind": wire.KIND_FAILED,
                 "error": f"the read failed: {type(exc).__name__}: {exc}"[:500]}
+
+
+def answer_without_upkeep(home: Path, request: object) -> dict:
+    """:func:`answer`, made exactly as the listener makes it, but with no
+    upkeep beside it (no usage filing after a ``report`` read): what
+    ``self-learn read`` prints. Never raises."""
+    token = _UPKEEP.set(False)
+    try:
+        return answer(home, request)
+    finally:
+        _UPKEEP.reset(token)
 
 
 # --------------------------------------------------------------- the listener

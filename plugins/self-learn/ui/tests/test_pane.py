@@ -30,7 +30,7 @@ from self_learn_ui.engine.base import (
     TextDelta,
     ToolUse,
 )
-from self_learn_ui.ledger import RefreshHub, locate_record, read_diff, read_proposal_raw, read_record
+from self_learn_ui.ledger import RefreshHub, record_page
 from self_learn_ui.proposals import PROPOSAL_TOOL_QUALIFIED_NAME, VerbProposal
 from self_learn_ui.runner import FakeRunner, RunResult
 from self_learn_ui.sse import AppEventHub
@@ -772,8 +772,9 @@ class TestComposeFirstMessage:
         sb = make_env(tmp_path, skills=("s",))
         record = make_behavior(scope="skill:s", record_id="lrn-aa000011")
         seed_record(sb.ledger, record)
-        location = locate_record(sb.ledger, record.id)
-        loaded = read_record(location.path)
+        page = record_page(sb.ledger, record.id, queue=False)
+        assert page is not None and page.record is not None
+        location, loaded = page.location, page.record
         msg = pane.compose_first_message(
             home=sb.ledger,
             location=location,
@@ -792,12 +793,13 @@ class TestComposeFirstMessage:
         record = make_behavior(scope="skill:s", record_id="lrn-aa000012")
         seed_record(sb.ledger, record)
         seed_proposal(sb.ledger, record.id)
-        location = locate_record(sb.ledger, record.id)
-        loaded = read_record(location.path)
-        proposal, _err = read_proposal_raw(location.bucket_dir, record.id)
-        diff_path = location.bucket_dir / "proposals" / f"{record.id}.diff"
+        bucket_dir = sb.ledger / "skills" / "s"
+        diff_path = bucket_dir / "proposals" / f"{record.id}.diff"
         diff_path.write_text("--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n", encoding="utf-8")
-        diff_text = read_diff(location.bucket_dir, record.id)
+        page = record_page(sb.ledger, record.id, queue=False)
+        assert page is not None and page.record is not None
+        location, loaded = page.location, page.record
+        proposal, diff_text = page.proposal, page.diff_text
 
         msg = pane.compose_first_message(
             home=sb.ledger,

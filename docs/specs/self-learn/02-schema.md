@@ -4993,7 +4993,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   four use the service's own cache folder and environment, and refuse
   with `wrong-home` when the service's environment names another ledger
   than the one it serves. `config` rows are the settings as the service
-  sees them, which is what its jobs run with.
+  sees them, which is what its jobs run with. A lesson's page reads
+  (`locate`, `record`, `lessons`, `buckets`, `bucket`) are below.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is not
   offered: it can sweep every transcript on the machine, and stays a
@@ -5029,6 +5030,57 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
 - **The switch.** `serve.reads` (bool, default on;
   `SELF_LEARN_SERVE_READS`), read when the service starts: off, it never
   listens and every read is a command again.
+- **A lesson's page** *(S-NEXT-host-reads-3)*. The web UI opens no lesson,
+  proposal, diff or cluster file. Five reads, made by `record_page`, give
+  what its pages showed from those files. They have no older command;
+  `self-learn read` prints them (next item).
+  - `locate` (`record_id`): where the lesson lives, or null:
+    `{path, bucket_dir, bucket_name, scope, resolved}`; `scope` is the
+    bucket's (`user`, `skill`, `project`, `unknown`). A malformed id is
+    null, not a refusal.
+  - `record` (`record_id`; `queue`, default true): the lesson's whole
+    page in one answer, or null when no bucket holds it. Always
+    `location` and `place` (the bucket's plain name and folder, as
+    `status --json` works them out). A lesson that reads: `record` (its
+    fields under the names of `Record`'s read-only properties, plus `body`
+    and `title`, the first line of its Trigger or Fact section),
+    `proposal` (parsed, not checked against its schema), `proposal_error`
+    (when the file exists but does not parse), `proposal_text` (the file
+    as it is), `diff`, the bucket's `clusters` (every
+    `proposals/merge-*.yaml` that parses and passes its schema; any other
+    is skipped), `project_path` (the bucket's `meta.yaml` folder), and,
+    unless `queue` is false, `queue`: the rows of `list --json
+    --include-deferred --surface-fill-id <id>` with `locations` (where
+    each row in a bucket of the same name lives), or that command's error
+    when the ledger folder is missing or not a repository. A lesson file
+    that does not read (an I/O error, bytes that are not UTF-8, a header or
+    body the parser refuses): `record` is null and `salvage` is
+    `{record_id, path, frontmatter, raw_body}`, with `frontmatter` only
+    when the header parses to a mapping and never the body's sections
+    (09 §5). Never an error for an unreadable lesson.
+  - `lessons` (`record_ids`; `records`, `proposals`): many lessons at
+    once, each null or `{location}` plus, as asked, `record` (null when
+    it does not read) and `proposal`, `proposal_error`. For pages that
+    list lessons, so they make one read, not one per lesson.
+  - `buckets`: every bucket, `{path, scope, name, project_path, place}`.
+  - `bucket` (`scope`, `name`): one bucket with its `clusters`, or null.
+    A bucket is named by both: a skill may be called `user`.
+
+  Values are plain JSON: a YAML date or timestamp arrives as its `str()`,
+  the text the pages showed for it. These reads apply no folder check: as
+  the UI code they replace, a missing ledger folder simply holds no
+  lessons; the queue rows inside `record` carry the `list` command's own
+  refusal instead. They read only under the ledger folder (the queue rows
+  read what the `list` read reads), so they do not refuse `wrong-home`.
+- **The command** *(S-NEXT-host-reads-3)*. `self-learn read NAME [--args
+  JSON]` prints, as JSON, what the listener answers for any read above,
+  made by the same `reads.answer`, so the two cannot differ. The web UI
+  starts it for the five reads above when the listener gives no answer.
+  A read it does not know, or arguments it refuses: the usage code (64);
+  a ledger folder missing or not a repository: 5; any other failure: 1;
+  the one-line error goes to stderr. It is a pure read: no telemetry
+  flush, no heartbeat, no mining tick, and the `report` read's upkeep
+  (filing usage events) is off in it.
 
 ### 3a.11 The inbox: items, the kind table, the packet, the workspace transcript *(S-121)*
 

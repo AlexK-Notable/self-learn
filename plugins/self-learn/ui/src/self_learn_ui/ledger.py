@@ -2,18 +2,19 @@
 "Screen-state derivation" pin: no route handler reads ledger files
 directly or shells the CLI directly — everything funnels through here).
 
-Two read paths, both pinned in 09 §3:
-
-- ``self-learn <cmd> --json`` subprocess invocations for list/status/
-  report/mine-status — the CLI's own computed shapes, never re-derived.
-- Raw file reads for Detail (record markdown, proposal YAML + diff
-  sibling) and Bucket cluster groups (``proposals/merge-*.yaml``) —
-  structured YAML / the record's own frontmatter+body parser, never
-  text-parsing.
+Every read is gathered by the host service (S-207, `self_learn.reads`)
+and asked of it; when it gives no usable answer the equivalent command
+is started (``self-learn <cmd> --json`` for list/status/report/mine-
+status/settings, ``self-learn read <name>`` for a lesson's page, its
+bucket and the bucket list) — the CLI's own computed shapes, never
+re-derived here. This module opens no lesson, proposal, diff or cluster
+file (S-NEXT-host-reads-3); it turns the plain answers into small
+read-only objects (:class:`RecordPage`, :class:`LessonView`,
+:class:`RecordLocation`, :class:`Bucket`).
 
 Every function here is a thin, individually-testable wrapper: CLI failures
 come back as an explicit :class:`self_learn_ui.models.CliRead` with
-``error`` set (never a silently-empty success), and raw-file reads that
+``error`` set (never a silently-empty success), and lesson reads that
 find nothing return ``None`` / ``[]`` rather than raising — a Detail page
 for a record with no proposal yet is an ordinary state, not an error.
 
@@ -26,6 +27,7 @@ runner (U4) calls after every verb completes.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
 import re
@@ -41,18 +43,6 @@ import watchfiles
 
 from self_learn import sentinel as sl_sentinel
 from self_learn import worker as sl_worker
-from self_learn.ledger import Bucket, discover_buckets as _discover_buckets
-from self_learn.ledger_ops import (
-    LedgerOpsError,
-    ProposalError,
-    bucket_project_path,
-    find_record_path,
-    read_proposal as _read_proposal_dict,
-    record_title as _record_title,
-    validate_merge_proposal,
-)
-from ruamel.yaml.error import YAMLError
-from self_learn.records import Record, RecordError
 
 from .models import CliRead
 from .runner import SELF_LEARN_BIN_ENV
@@ -66,23 +56,25 @@ __all__ = [
     "overseer_report_dates",
     "workspace_rows",
     "POLL_FALLBACK_SECONDS",
+    "Bucket",
+    "LessonEntry",
+    "LessonView",
+    "ReadFailed",
     "RecordLocation",
+    "RecordPage",
     "RefreshEvent",
     "RefreshHub",
     "SalvageRecord",
     "commit_drift_dry_run",
     "discover_buckets",
+    "find_bucket",
+    "lessons",
     "list_items",
     "locate_record",
+    "locate_records",
     "mine_status",
-    "project_path_for",
-    "read_clusters",
-    "read_diff",
-    "read_proposal_raw",
-    "read_proposal_text",
-    "read_record",
+    "record_page",
     "record_title",
-    "salvage_record",
     "read_registry",
     "report",
     "sentinel_mtime",
@@ -541,22 +533,30 @@ def scheduler_next(home: Path) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-# ------------------------------------------------------------ raw reads
+# ------------------------------------------------------ lessons and buckets
+#
+# S-NEXT-host-reads-3: what a lesson's page shows is gathered by the host
+# service (`self_learn.record_page`, the `locate`, `record`, `lessons`,
+# `bucket` and `buckets` reads); this server asks for it (`_ask_host`) and,
+# when there is no usable answer, starts `self-learn read <name> --args
+# <json>`, which prints the same answer. It opens no lesson, proposal,
+# diff or cluster file itself. What comes back is plain data; the small
+# read-only objects below give it the attribute names the pages already
+# use.
 
 
-def discover_buckets(home: Path) -> list[Bucket]:
-    """Re-exported, never reimplemented (P2-4)."""
-    return _discover_buckets(home)
+class ReadFailed(RuntimeError):
+    """A read that neither the host service nor the command could make
+    (the command failed to start, timed out, or refused). Raised only
+    where the page has nothing to show without the answer."""
 
 
-def record_title(record: Record) -> str:
-    """Re-exported, never reimplemented (P2-4) — U-grad-ui §5: "the same
-    raw-read path Detail already uses, never a second title definition."
-    A pure string function on an already-loaded :class:`Record` (no I/O
-    of its own), re-exported here rather than imported directly by
-    routes.py so every CLI-package touch point still funnels through
-    this one module (module docstring pin)."""
-    return _record_title(record)
+def _read(home: Path, read: str, args: dict | None = None) -> CliRead:
+    """One of the lesson reads: the host service's answer, else
+    ``self-learn read <read> --args <json>``."""
+    plain_args = dict(args or {})
+    argv = ["read", read, "--args", json.dumps(plain_args, ensure_ascii=False)]
+    return _asked(home, None, read, plain_args, argv)
 
 
 @dataclass(frozen=True)
@@ -569,41 +569,192 @@ class RecordLocation:
     scope: str
     resolved: bool
 
-
-def locate_record(home: Path, record_id: str) -> RecordLocation | None:
-    try:
-        path = find_record_path(home, record_id)
-    except LedgerOpsError:
-        return None
-    bucket_dir = path.parent.parent
-    if bucket_dir == home / "user":
-        scope = "user"
-    elif bucket_dir.parent.name == "skills":
-        scope = "skill"
-    elif bucket_dir.parent.name == "projects":
-        scope = "project"
-    else:
-        scope = "unknown"
-    return RecordLocation(
-        path=path,
-        bucket_dir=bucket_dir,
-        bucket_name=bucket_dir.name,
-        scope=scope,
-        resolved=(path.parent.name == "resolved"),
-    )
+    @classmethod
+    def from_plain(cls, data: object) -> "RecordLocation | None":
+        if not isinstance(data, dict):
+            return None
+        try:
+            return cls(
+                path=Path(data["path"]),
+                bucket_dir=Path(data["bucket_dir"]),
+                bucket_name=str(data["bucket_name"]),
+                scope=str(data["scope"]),
+                resolved=bool(data["resolved"]),
+            )
+        except (KeyError, TypeError):
+            return None
 
 
-def read_record(path: Path) -> Record | None:
-    # 09 §5 unreadable-record row (FW-18): the catch set is EVERY
-    # read/parse failure class — an I/O error (vanished mid-render,
-    # permissions), undecodable bytes, or a ruamel YAML parse error — not
-    # RecordError alone. A None result routes the Detail page into the
-    # degraded salvage view (:func:`salvage_record`) instead of a 500;
-    # Front/Bucket skip the record and count it from `status --json`.
-    try:
-        return Record.from_path(path)
-    except (RecordError, OSError, UnicodeDecodeError, YAMLError):
-        return None
+class LessonView:
+    """A lesson's fields as the host service read them (`record_page.
+    fields`): the same names as the CLI's own record object, read-only.
+    The mutable ones (lists, mappings) come back as copies, so a page can
+    never change what another page reads."""
+
+    __slots__ = ("_fields",)
+
+    def __init__(self, fields: dict) -> None:
+        self._fields = dict(fields)
+
+    def _get(self, name: str, default: Any = None) -> Any:
+        return self._fields.get(name, default)
+
+    def _copy(self, name: str) -> Any:
+        return copy.deepcopy(self._fields.get(name))
+
+    def _many(self, name: str) -> tuple:
+        return tuple(copy.deepcopy(v) for v in self._fields.get(name) or ())
+
+    def __repr__(self) -> str:
+        return f"LessonView(id={self.id!r}, status={self.status!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, LessonView) and other._fields == self._fields
+
+    __hash__ = None  # type: ignore[assignment]
+
+    @property
+    def id(self) -> str:
+        return self._get("id")
+
+    @property
+    def type(self) -> str:
+        return self._get("type")
+
+    @property
+    def scope(self) -> str:
+        return self._get("scope")
+
+    @property
+    def kind(self) -> str | None:
+        return self._get("kind")
+
+    @property
+    def source(self) -> str:
+        return self._get("source")
+
+    @property
+    def status(self) -> str:
+        return self._get("status")
+
+    @property
+    def created_at(self) -> str | None:
+        return self._get("created_at")
+
+    @property
+    def sightings(self) -> int:
+        return self._get("sightings", 1)
+
+    @property
+    def evidence(self) -> tuple:
+        return self._many("evidence")
+
+    @property
+    def routing(self) -> dict | None:
+        return self._copy("routing")
+
+    @property
+    def verified(self) -> bool | None:
+        return self._get("verified")
+
+    @property
+    def verified_how(self) -> str | None:
+        return self._get("verified_how")
+
+    @property
+    def incident_cost(self) -> str | None:
+        return self._get("incident_cost")
+
+    @property
+    def generality(self) -> str | None:
+        return self._get("generality")
+
+    @property
+    def env(self) -> dict | None:
+        return self._copy("env")
+
+    @property
+    def premises(self) -> list | None:
+        return self._copy("premises")
+
+    @property
+    def follow_up(self) -> dict | None:
+        return self._copy("follow_up")
+
+    @property
+    def follow_up_done(self) -> dict | None:
+        return self._copy("follow_up_done")
+
+    @property
+    def recurrences(self) -> tuple:
+        return self._many("recurrences")
+
+    @property
+    def dismissed_suspects(self) -> tuple:
+        return self._many("dismissed_suspects")
+
+    @property
+    def history(self) -> tuple:
+        return self._many("history")
+
+    @property
+    def notes(self) -> tuple:
+        return self._many("notes")
+
+    @property
+    def last_confirmed(self) -> str | None:
+        return self._get("last_confirmed")
+
+    @property
+    def contradicts(self) -> tuple:
+        return self._many("contradicts")
+
+    @property
+    def supersedes(self) -> str | None:
+        return self._get("supersedes")
+
+    @property
+    def superseded_by(self) -> str | None:
+        return self._get("superseded_by")
+
+    @property
+    def resolution_note(self) -> str | None:
+        return self._get("resolution_note")
+
+    @property
+    def resolution_by(self) -> str | None:
+        return self._get("resolution_by")
+
+    @property
+    def redacted(self) -> bool:
+        return self._get("redacted") is True
+
+    @property
+    def deferred_until(self) -> str | None:
+        return self._get("deferred_until")
+
+    @property
+    def deferred_count(self) -> int | None:
+        return self._get("deferred_count")
+
+    @property
+    def substance_frozen(self) -> bool:
+        return bool(self._get("substance_frozen"))
+
+    @property
+    def body(self) -> str:
+        return self._get("body") or ""
+
+    @property
+    def title(self) -> str:
+        """The first line of the lesson's Trigger (behavior) or Fact
+        (knowledge) section, ``""`` when it has none: the CLI's own
+        ``record_title``, worked out where the lesson was read."""
+        return self._get("title") or ""
+
+
+def _lesson(data: object) -> LessonView | None:
+    return LessonView(data) if isinstance(data, dict) else None
 
 
 @dataclass(frozen=True)
@@ -612,123 +763,223 @@ class SalvageRecord:
     09 §5 degraded Detail view. Pinned salvage layers: ``record_id`` and
     ``path`` ALWAYS; ``frontmatter`` fields ONLY when the frontmatter block
     parses to a mapping; ``raw_body`` = the body text verbatim (best-effort
-    on undecodable bytes); NEVER section-parsed decision content."""
+    on undecodable bytes); NEVER section-parsed decision content. Made by
+    the host service (`record_page.salvage`), which never fails to give
+    one."""
 
     record_id: str
     path: Path
     frontmatter: dict | None
     raw_body: str | None
 
-
-def _split_salvage(text: str) -> tuple[dict | None, str]:
-    """Split decodable record text into (frontmatter-map-or-None, body).
-    Never validates, never section-parses; frontmatter is surfaced ONLY
-    when the block parses to a mapping (09 §5)."""
-    lines = text.split("\n")
-    if not lines or lines[0] != "---":
-        return None, text  # no frontmatter block → whole text is the body
-    try:
-        close = lines[1:].index("---") + 1
-    except ValueError:
-        return None, text  # unterminated frontmatter → whole text as body
-    fm_text = "\n".join(lines[1:close])
-    body = "\n".join(lines[close + 1 :])
-    try:
-        loaded = pyyaml.safe_load(fm_text)
-    except pyyaml.YAMLError:
-        loaded = None
-    frontmatter = loaded if isinstance(loaded, dict) else None
-    return frontmatter, body
+    @classmethod
+    def from_plain(cls, data: dict, record_id: str, path: Path) -> "SalvageRecord":
+        frontmatter = data.get("frontmatter")
+        raw_body = data.get("raw_body")
+        return cls(
+            record_id=str(data.get("record_id") or record_id),
+            path=Path(data["path"]) if isinstance(data.get("path"), str) else path,
+            frontmatter=frontmatter if isinstance(frontmatter, dict) else None,
+            raw_body=raw_body if isinstance(raw_body, str) else None,
+        )
 
 
-def salvage_record(path: Path, record_id: str) -> SalvageRecord:
-    """Assemble the 09 §5 degraded-view salvage layers. NEVER raises: the
-    Detail route calls this exactly when :func:`read_record` already
-    failed, and the whole point is that it always yields a renderable
-    view (id + path at minimum)."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        # Undecodable bytes: a clean frontmatter/body split is impossible;
-        # salvage a best-effort body, never a (garbled) frontmatter map.
-        try:
-            replaced = path.read_bytes().decode("utf-8", errors="replace")
-        except OSError:
-            return SalvageRecord(record_id, path, None, None)
-        return SalvageRecord(record_id, path, None, replaced)
-    except OSError:
-        # Vanished / permissions: id + path only.
-        return SalvageRecord(record_id, path, None, None)
-    frontmatter, raw_body = _split_salvage(text)
-    return SalvageRecord(record_id, path, frontmatter, raw_body)
+@dataclass(frozen=True)
+class RecordPage:
+    """Everything one lesson's page shows, from ONE read (the host
+    service's ``record``). ``record`` is ``None`` exactly when the lesson's
+    file could not be read, and ``salvage`` then says what can be shown;
+    the proposal parts and the queue are read only for a lesson that
+    reads. ``queue`` is what ``list --json --include-deferred
+    --surface-fill-id <id>`` gave the page before: the rows, or that
+    command's error."""
+
+    location: RecordLocation
+    place: dict | None
+    record: LessonView | None
+    salvage: SalvageRecord | None
+    proposal: dict | None = None
+    proposal_error: str | None = None
+    proposal_text: str | None = None
+    diff_text: str | None = None
+    clusters: tuple[dict, ...] = ()
+    project_path: str | None = None
+    queue: CliRead | None = None
+    #: Where each queue row in a bucket of this lesson's bucket name lives
+    #: (the next-lesson pick needs it; `routes._next_pending_id`).
+    queue_locations: dict[str, RecordLocation | None] | None = None
 
 
-def read_proposal_raw(bucket_dir: Path, record_id: str) -> tuple[dict | None, str | None]:
-    """Parsed proposal dict (no schema validation — Detail renders
-    whatever exists) + an error string when the sibling exists but is
-    unparseable. ``(None, None)`` means no proposal sibling at all."""
-    path = bucket_dir / "proposals" / f"{record_id}.yaml"
-    if not path.is_file():
-        return None, None
-    try:
-        return _read_proposal_dict(path), None
-    except ProposalError as exc:
-        return None, str(exc)
-
-
-def read_proposal_text(bucket_dir: Path, record_id: str) -> str | None:
-    """The proposal sibling's raw file text (Pygments YAML-lexer render
-    fallback per 09 §2.3 when no ``.diff`` sibling exists)."""
-    path = bucket_dir / "proposals" / f"{record_id}.yaml"
-    if not path.is_file():
+def _queue_locations(data: object) -> dict[str, RecordLocation | None] | None:
+    found = data.get("locations") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
         return None
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
+    return {str(rid): RecordLocation.from_plain(where) for rid, where in found.items()}
+
+
+def _queue_read(data: object) -> CliRead | None:
+    if not isinstance(data, dict):
         return None
+    if "rows" in data:
+        return CliRead(data=data["rows"], error=None)
+    error = data.get("error")
+    return CliRead(data=None, error=error if isinstance(error, str) and error else "the lesson list could not be read")
 
 
-def read_diff(bucket_dir: Path, record_id: str) -> str | None:
-    path = bucket_dir / "proposals" / f"{record_id}.diff"
-    if not path.is_file():
+def record_page(home: Path, record_id: str, *, queue: bool = True) -> RecordPage | None:
+    """One lesson's whole page, or ``None`` when no bucket holds it. A read
+    that could not be made at all raises :class:`ReadFailed`: there is no
+    page to show without it, and "not found" would be a wrong answer.
+
+    ``queue=False`` leaves out the queue rows (the Iterate pane's first
+    message needs the lesson, not the queue)."""
+    args: dict[str, Any] = {"record_id": record_id}
+    if not queue:
+        args["queue"] = False
+    read = _read(home, "record", args)
+    if not read.ok:
+        raise ReadFailed(read.error or f"the {record_id} page could not be read")
+    data = read.data
+    if data is None:
         return None
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
-        return None
+    if not isinstance(data, dict):
+        raise ReadFailed(f"the {record_id} page read gave {type(data).__name__}, expected an object")
+    location = RecordLocation.from_plain(data.get("location"))
+    if location is None:
+        raise ReadFailed(f"the {record_id} page read gave no location")
+    salvage = data.get("salvage")
+    clusters = data.get("clusters")
+    project_path = data.get("project_path")
+    proposal = data.get("proposal")
+    return RecordPage(
+        location=location,
+        place=data.get("place") if isinstance(data.get("place"), dict) else None,
+        record=_lesson(data.get("record")),
+        salvage=(SalvageRecord.from_plain(salvage, record_id, location.path)
+                 if isinstance(salvage, dict) else None),
+        proposal=proposal if isinstance(proposal, dict) else None,
+        proposal_error=data.get("proposal_error"),
+        proposal_text=data.get("proposal_text"),
+        diff_text=data.get("diff"),
+        clusters=tuple(c for c in clusters or () if isinstance(c, dict)) if isinstance(clusters, list) else (),
+        project_path=project_path if isinstance(project_path, str) else None,
+        queue=_queue_read(data.get("queue")),
+        queue_locations=_queue_locations(data.get("queue")),
+    )
 
 
-def read_clusters(bucket_dir: Path) -> list[dict]:
-    """Every schema-valid ``merge-*.yaml`` in this bucket's proposals/
-    dir (structured YAML — files-as-truth, never text-parsing, 09 §3).
-    An unparseable or schema-invalid cluster file is skipped, not raised
-    — the same "corruption never blocks the rest" posture as
-    ``unparseable_pending``."""
-    pdir = bucket_dir / "proposals"
-    if not pdir.is_dir():
-        return []
-    out: list[dict] = []
-    for path in sorted(pdir.glob("merge-*.yaml")):
-        try:
-            data = pyyaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, pyyaml.YAMLError):
+def locate_record(home: Path, record_id: str) -> RecordLocation | None:
+    """Where lesson *record_id* lives, or ``None``: no bucket holds it, the
+    id is not a lesson id, or the read could not be made (every caller
+    treats a lesson it cannot place as one that is not there)."""
+    read = _read(home, "locate", {"record_id": record_id})
+    return RecordLocation.from_plain(read.data) if read.ok else None
+
+
+@dataclass(frozen=True)
+class LessonEntry:
+    """One lesson in a :func:`lessons` answer: where it lives, and what
+    was asked for besides (``record`` is ``None`` when it was not asked
+    for or the file does not read)."""
+
+    location: RecordLocation
+    record: LessonView | None = None
+    proposal: dict | None = None
+    proposal_error: str | None = None
+
+
+def lessons(home: Path, record_ids: list[str], *, records: bool = False,
+            proposals: bool = False) -> dict[str, LessonEntry | None]:
+    """Many lessons in ONE read, for pages that list them: each id maps to
+    ``None`` when no bucket holds it. An id that is missing from the
+    answer (the read could not be made) is a lesson that cannot be
+    placed, which every caller already handles. No read at all for no
+    ids."""
+    ids = [i for i in dict.fromkeys(record_ids) if isinstance(i, str)]
+    if not ids:
+        return {}
+    read = _read(home, "lessons", {"record_ids": ids, "records": records, "proposals": proposals})
+    if not read.ok or not isinstance(read.data, dict):
+        return {}
+    out: dict[str, LessonEntry | None] = {}
+    for record_id, entry in read.data.items():
+        location = RecordLocation.from_plain(entry.get("location")) if isinstance(entry, dict) else None
+        if location is None or not isinstance(entry, dict):
+            out[record_id] = None
             continue
-        if not isinstance(data, dict):
-            continue
-        try:
-            validate_merge_proposal(data)
-        except ProposalError:
-            continue
-        out.append(data)
+        proposal = entry.get("proposal")
+        out[record_id] = LessonEntry(
+            location=location,
+            record=_lesson(entry.get("record")),
+            proposal=proposal if isinstance(proposal, dict) else None,
+            proposal_error=entry.get("proposal_error"),
+        )
     return out
 
 
-def project_path_for(bucket_dir: Path) -> str | None:
-    """A project bucket's recorded absolute path (``meta.yaml``), for
-    the Y-11 copyable ``host add`` command. ``None`` for non-project
-    buckets or a bucket with no/unreadable ``meta.yaml``."""
-    p = bucket_project_path(bucket_dir)
-    return str(p) if p is not None else None
+def locate_records(home: Path, record_ids: list[str]) -> dict[str, RecordLocation | None]:
+    """:func:`locate_record` for many lessons in one read."""
+    found = lessons(home, record_ids)
+    return {rid: (entry.location if entry is not None else None) for rid, entry in found.items()}
+
+
+@dataclass(frozen=True)
+class Bucket:
+    """One ledger bucket: its folder, scope and name, the project folder
+    its ``meta.yaml`` records (``None`` for a bucket with none), its plain
+    name and folder for the pages (``place``, ``None`` when it could not
+    be worked out), and, from :func:`find_bucket` only, its valid merge
+    clusters."""
+
+    path: Path
+    scope: str
+    name: str
+    project_path: str | None = None
+    place: dict | None = None
+    clusters: tuple[dict, ...] = ()
+
+    @classmethod
+    def from_plain(cls, data: object) -> "Bucket | None":
+        if not isinstance(data, dict):
+            return None
+        try:
+            clusters = data.get("clusters") or ()
+            place = data.get("place")
+            project_path = data.get("project_path")
+            return cls(
+                path=Path(data["path"]),
+                scope=str(data["scope"]),
+                name=str(data["name"]),
+                project_path=project_path if isinstance(project_path, str) else None,
+                place=place if isinstance(place, dict) else None,
+                clusters=tuple(c for c in clusters if isinstance(c, dict)),
+            )
+        except (KeyError, TypeError):
+            return None
+
+
+def discover_buckets(home: Path) -> list[Bucket]:
+    """Every bucket (skills, then projects, then the user bucket), as the
+    host service finds them; ``[]`` when the read could not be made."""
+    read = _read(home, "buckets")
+    if not read.ok or not isinstance(read.data, list):
+        return []
+    return [b for b in (Bucket.from_plain(row) for row in read.data) if b is not None]
+
+
+def find_bucket(home: Path, scope: str, name: str) -> Bucket | None:
+    """The bucket named by ``(scope, name)``, with its merge clusters, or
+    ``None`` (also when the read could not be made). A bucket is named by
+    both: a skill may be called ``user``."""
+    read = _read(home, "bucket", {"scope": scope, "name": name})
+    return Bucket.from_plain(read.data) if read.ok else None
+
+
+def record_title(record: Any) -> str:
+    """A lesson's title as the host service worked it out (the CLI's own
+    ``record_title``: the first line of its Trigger or Fact section),
+    never derived a second time here."""
+    return getattr(record, "title", "") or ""
 
 
 def read_registry() -> list[dict]:
@@ -879,7 +1130,8 @@ async def watch_ledger(
     for that case AND for a bucket that appears after the watcher
     started (bucket-set re-discovery happens on the next Front request,
     per 09 §3 — this coroutine does not re-scan mid-run)."""
-    paths = [p for p in watch_paths(home) if p.exists()]
+    # The bucket list is a read (it may start a command): off the loop.
+    paths = [p for p in await asyncio.to_thread(watch_paths, home) if p.exists()]
     if not paths:
         return
     async for changes in watchfiles.awatch(

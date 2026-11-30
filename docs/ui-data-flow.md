@@ -266,16 +266,34 @@ usage line reads "12 recent usage events are not counted yet; the counts
 here were last brought up to date 14 minutes ago". Settings shows the
 settings as the service sees them.
 
-**Still gathered by the UI itself, and to move the same way.** The UI's
-data module (`ledger.py`) was written as "the one I/O module" and reads a
-good deal directly. In the order they will move:
+**A lesson's page is asked for too** *(S-NEXT-host-reads-3)*. The UI no
+longer opens a lesson, its proposal, its diff or its bucket's merge
+clusters, and no longer lists the bucket folders itself. The service
+answers five more reads (`locate`, `record`, `lessons`, `buckets`,
+`bucket`; 02 §3a.10b), and when it gives no answer the UI starts
+`self-learn read <name> --args <json>`, which prints the same answer.
 
-1. A lesson page's own files: the lesson, its proposal, its diff, its
-   cluster, read by the UI from the ledger folder.
-2. An inbox item's conversation rows and answer previews, read by the UI
+- **The lesson page makes one read**, `record`: the lesson, its proposal
+  parts, its bucket's place and the queue rows the page used to get from
+  `list --json`, with where each same-named row lives, so the next lesson
+  can be got ready without another read. Before, it was one `list`
+  command and six file reads.
+- **Pages that list lessons make one read for all of them**, `lessons`:
+  the bucket page (which lesson belongs to this bucket, and each
+  proposal), Home's suggestions, Health's deferred titles, the "Routed
+  here" section, and the action bars (the lesson's scope and its proposed
+  rules topic together).
+- **With no service running** each of these is one `self-learn` process
+  (about 0.2 s), so the lesson page costs the same as before, and the
+  bucket page starts two processes more than before (the bucket, read at
+  the same time as the lesson list, then its lessons).
+
+**Still gathered by the UI itself, and to move the same way.** In the
+order they will move:
+
+1. An inbox item's conversation rows and answer previews, read by the UI
    through the command's own functions.
-3. The weekly report's text, the bucket folders, the host service's
-   heartbeat.
+2. The weekly report's text and the host service's heartbeat.
 
 ### Still slow, in order of what it costs
 
