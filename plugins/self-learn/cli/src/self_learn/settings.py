@@ -1087,6 +1087,22 @@ REGISTRY: tuple[Setting, ...] = (
         default=True,
         description="reuse the last sweep of the agent transcripts from a file; off parses them all again every time (slow, and the inbox may time out)",
     ),
+    # ---------------------------------------------------- records (S-205)
+    Setting(
+        name="records.disk_cache",
+        env_var="SELF_LEARN_RECORDS_DISK_CACHE",
+        config_section="records",
+        config_key="disk_cache",
+        kind="bool",
+        # On: a command reads each lesson's header from a plain copy kept
+        # under the cache root, keyed on the lesson file's exact text, and
+        # parses only lessons it has not seen (`record_cache`). Off: the
+        # file is neither read nor written and every process parses every
+        # lesson again, as before 2026-11-30 -- the rollback switch if the
+        # file is ever suspected of a wrong answer.
+        default=True,
+        description="reuse each lesson's parsed header from a file; off parses every lesson again in every command (slower pages and commands)",
+    ),
     # ------------------------------------------------------- analyst
     Setting(
         name="analyst.timeout_secs",
