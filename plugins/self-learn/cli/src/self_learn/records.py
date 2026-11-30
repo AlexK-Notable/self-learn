@@ -45,6 +45,7 @@ import re
 import secrets
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, cast
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
@@ -52,6 +53,7 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.timestamp import TimeStamp
 
 from . import premises as _premises
+from . import record_cache
 from .primitives import chrono, fsops, text, yamlio
 
 __all__ = [
@@ -319,9 +321,48 @@ class Record:
     goes through the explicit setters, which enforce 02 §2.
     """
 
+    #: The round-trip header, or ``None`` for a record read from
+    #: ``record_cache`` that nothing has yet needed it for.
+    _rt: CommentedMap | None = None
+    #: The plain, read-only copy of the header such a record reads from,
+    #: and the file text it was read as (parsed in full on first need).
+    _view: dict | None = None
+    _text: str | None = None
+
     def __init__(self, frontmatter: CommentedMap, body: str) -> None:
-        self._fm = frontmatter
+        self._rt = frontmatter
         self._body = body
+
+    @property
+    def _fm(self) -> CommentedMap:
+        """The round-trip header: what every setter changes, ``validate``
+        checks and ``to_text`` writes. A record read from ``record_cache``
+        parses its text in full here, once, and from then on is the same as
+        any other record (S-205)."""
+        rt = self._rt
+        if rt is None:
+            assert self._text is not None  # only `from_path` builds a view
+            full: Record = pickle.loads(_cached_parse(self._text))
+            rt = cast(CommentedMap, full._rt)
+            self._rt = rt
+            self._view = None
+            self._text = None
+        return rt
+
+    @_fm.setter
+    def _fm(self, value: CommentedMap) -> None:
+        self._rt = value
+        self._view = None
+        self._text = None
+
+    @property
+    def _read(self) -> Any:
+        """Where the read-only accessors look: the plain copy while the
+        record has only that, else the round-trip header. The two hold equal
+        values that are written out identically (``record_cache`` keeps a
+        copy only when both hold)."""
+        view = self._view
+        return view if view is not None else self._fm
 
     # ---------------------------------------------------------------- parse
 
@@ -368,7 +409,22 @@ class Record:
             # Preserve custom subclass constructors/from_text overrides; only
             # the concrete record schema has a known serializable state.
             return cls.from_text(text)
-        return pickle.loads(_cached_parse(text))
+        # S-205: a plain copy of this exact text's header, kept between
+        # processes, serves the reads; the text is parsed in full only if
+        # something needs the real header (`_fm`). A text never seen before
+        # is parsed as always, and its header offered for next time (kept
+        # only if it writes out exactly as its plain copy does, so a value
+        # read from a copy and written back is written the same).
+        view = record_cache.lookup(text)
+        if view is not None:
+            record = cls.__new__(cls)
+            record._view = view
+            record._text = text
+            record._body = body_text(text)
+            return record
+        record = pickle.loads(_cached_parse(text))
+        record_cache.offer(text, record._rt, _dump_header, _header_text(text))
+        return record
 
     # ---------------------------------------------------------------- create
 
@@ -453,44 +509,44 @@ class Record:
 
     @property
     def id(self) -> str:
-        return self._fm.get("id")
+        return self._read.get("id")
 
     @property
     def type(self) -> str:
-        return self._fm.get("type")
+        return self._read.get("type")
 
     @property
     def scope(self) -> str:
-        return self._fm.get("scope")
+        return self._read.get("scope")
 
     @property
     def kind(self) -> str | None:
-        return self._fm.get("kind")
+        return self._read.get("kind")
 
     @property
     def source(self) -> str:
-        return self._fm.get("source")
+        return self._read.get("source")
 
     @property
     def status(self) -> str:
-        return self._fm.get("status")
+        return self._read.get("status")
 
     @property
     def created_at(self):
-        return self._fm.get("created_at")
+        return self._read.get("created_at")
 
     @property
     def sightings(self) -> int:
-        return self._fm.get("sightings", 1)
+        return self._read.get("sightings", 1)
 
     @property
     def evidence(self) -> tuple:
         """Read-only view: copies, so callers cannot poke entries in place."""
-        return tuple(copy.deepcopy(dict(e)) for e in self._fm.get("evidence") or [])
+        return tuple(copy.deepcopy(dict(e)) for e in self._read.get("evidence") or [])
 
     @property
     def routing(self):
-        value = self._fm.get("routing")
+        value = self._read.get("routing")
         return copy.deepcopy(dict(value)) if value is not None else None
 
     # -- 11 §3 adjudication-plane fields (all optional; metadata class,
@@ -498,23 +554,23 @@ class Record:
 
     @property
     def verified(self) -> bool | None:
-        return self._fm.get("verified")
+        return self._read.get("verified")
 
     @property
     def verified_how(self) -> str | None:
-        return self._fm.get("verified_how")
+        return self._read.get("verified_how")
 
     @property
     def incident_cost(self) -> str | None:
-        return self._fm.get("incident_cost")
+        return self._read.get("incident_cost")
 
     @property
     def generality(self) -> str | None:
-        return self._fm.get("generality")
+        return self._read.get("generality")
 
     @property
     def env(self) -> dict | None:
-        value = self._fm.get("env")
+        value = self._read.get("env")
         return copy.deepcopy(dict(value)) if value is not None else None
 
     @property
@@ -523,7 +579,7 @@ class Record:
         plain deep copies, so callers cannot poke entries in place.
         ``None`` when the field is absent; ``[]`` when a decision recorded
         that the lesson rests on nothing checkable."""
-        value = self._fm.get("premises")
+        value = self._read.get("premises")
         if value is None:
             return None
         return _premises.plain_value(value)
@@ -531,7 +587,7 @@ class Record:
     @property
     def follow_up(self) -> dict | None:
         """The OPEN follow-up on the routing block (11 §2.1), if any."""
-        routing = self._fm.get("routing")
+        routing = self._read.get("routing")
         if routing is None:
             return None
         value = routing.get("follow_up")
@@ -539,13 +595,13 @@ class Record:
 
     @property
     def follow_up_done(self) -> dict | None:
-        value = self._fm.get("follow_up_done")
+        value = self._read.get("follow_up_done")
         return copy.deepcopy(dict(value)) if value is not None else None
 
     @property
     def recurrences(self) -> tuple:
         """Read-only view of the append-only recurrence list (11 §2.2)."""
-        return tuple(copy.deepcopy(dict(r)) for r in self._fm.get("recurrences") or [])
+        return tuple(copy.deepcopy(dict(r)) for r in self._read.get("recurrences") or [])
 
     @property
     def dismissed_suspects(self) -> tuple:
@@ -553,7 +609,7 @@ class Record:
         (11 §2.2, U-dismiss §4): a recurrence-suspect telemetry claim the
         human judged to be a matcher false-positive, never a recurrence."""
         return tuple(
-            copy.deepcopy(dict(d)) for d in self._fm.get("dismissed_suspects") or []
+            copy.deepcopy(dict(d)) for d in self._read.get("dismissed_suspects") or []
         )
 
     @property
@@ -564,7 +620,7 @@ class Record:
         displaces. Same
         metadata class as ``recurrences``: optional, verb-written,
         mutable in every status, never part of the substance freeze."""
-        return tuple(copy.deepcopy(dict(h)) for h in self._fm.get("history") or [])
+        return tuple(copy.deepcopy(dict(h)) for h in self._read.get("history") or [])
 
     @property
     def notes(self) -> tuple:
@@ -573,44 +629,44 @@ class Record:
         Distinct from ``history`` — ``notes`` records what was ADDED,
         ``history`` records what was DISPLACED; merging the two would make
         both unreadable."""
-        return tuple(copy.deepcopy(dict(n)) for n in self._fm.get("notes") or [])
+        return tuple(copy.deepcopy(dict(n)) for n in self._read.get("notes") or [])
 
     @property
     def last_confirmed(self):
-        return self._fm.get("last_confirmed")
+        return self._read.get("last_confirmed")
 
     @property
     def contradicts(self) -> tuple:
-        links = self._fm.get("links")
+        links = self._read.get("links")
         if not links:
             return ()
         return tuple(links.get("contradicts") or ())
 
     @property
     def supersedes(self) -> str | None:
-        return self._fm.get("supersedes")
+        return self._read.get("supersedes")
 
     @property
     def superseded_by(self) -> str | None:
-        return self._fm.get("superseded_by")
+        return self._read.get("superseded_by")
 
     @property
     def resolution_note(self) -> str | None:
-        return self._fm.get("resolution_note")
+        return self._read.get("resolution_note")
 
     @property
     def redacted(self) -> bool:
         """True iff the secret scan redacted spans in this record (08 §1
         Secret-scan pin: ``--redact`` sets frontmatter ``redacted: true``)."""
-        return self._fm.get("redacted") is True
+        return self._read.get("redacted") is True
 
     @property
     def deferred_until(self):
-        return self._fm.get("deferred_until")
+        return self._read.get("deferred_until")
 
     @property
     def deferred_count(self) -> int | None:
-        return self._fm.get("deferred_count")
+        return self._read.get("deferred_count")
 
     @property
     def body(self) -> str:
@@ -728,7 +784,7 @@ class Record:
         """Who made the current rejection (S-109, cures CU-5):
         ``human``/``agent`` (a shell), ``steward``/``overseer`` (a sheet
         runner). Absent on a record rejected before the field existed."""
-        return self._fm.get("resolution_by")
+        return self._read.get("resolution_by")
 
     def set_resolution_by(self, actor: str | None) -> None:
         if actor is None:
@@ -856,7 +912,7 @@ class Record:
 
     def confirmation_has_key(self, key: str) -> bool:
         """Confirmation tokens have a separate namespace from commentary tokens."""
-        return key in (self._fm.get("confirmation_keys") or [])
+        return key in (self._read.get("confirmation_keys") or [])
 
     def append_confirmation_key(self, key: str) -> None:
         """Remember a completed observation so a retry cannot refresh its date."""
@@ -1000,7 +1056,7 @@ class Record:
         already-applied state on (§3.3b row 10). The one verb whose
         effect is not derivable from record state, so it is the one verb
         that carries a key."""
-        return any(n.get("key") == key for n in self._fm.get("notes") or [])
+        return any(n.get("key") == key for n in self._read.get("notes") or [])
 
     def append_contradicts(self, target: str) -> None:
         """Append one contradiction edge (11 §2.4): a record id or a canon
@@ -1344,6 +1400,24 @@ def _cached_parse(text: str) -> bytes:
     pickler.dispatch_table = {TimeStamp: _reduce_timestamp}
     pickler.dump(record)
     return buf.getvalue()
+
+
+def _dump_header(header: object) -> str:
+    """*header* as `to_text` writes a record's header."""
+    buf = io.StringIO()
+    _make_yaml().dump(header, buf)
+    return buf.getvalue()
+
+
+def _header_text(text: str) -> str | None:
+    """The frontmatter of a record's file text as it stands in the file
+    (what `from_text` hands the parser), or ``None`` when there is none."""
+    lines = text.split("\n")
+    try:
+        close = lines[1:].index(_DELIM) + 1
+    except ValueError:
+        return None
+    return "\n".join(lines[1:close]) + "\n" if lines[0] == _DELIM else None
 
 
 def body_text(text: str) -> str:

@@ -44,7 +44,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import domain
@@ -118,6 +118,13 @@ class Instrument:
     marketplaces: dict[str, str]  # marketplace name -> installLocation (§5.1A)
     hook_registrations: tuple[tuple[str, str, str], ...]  # (event, matcher, command)
     problem: str | None
+    #: §5.1A answers already worked out in this call, by (plugin,
+    #: marketplace): every skill lesson asks about every enabled plugin, and
+    #: each answer read and parsed that marketplace's `marketplace.json`
+    #: again (measured 2026-11-30: 3,784 reads for 86 lessons, 1.4 s).
+    plugin_roots: dict[tuple[str, str], Path | None] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
 
 def read_instrument(claude_dir: Path) -> Instrument:
@@ -229,7 +236,15 @@ def _resolve_plugin_root(instrument: Instrument, plugin: str, marketplace: str) 
     """§5.1A steps 1-3: the plugin's root dir, or `None` when undecidable
     at any step (missing installLocation, non-dir installLocation,
     unreadable/unparseable marketplace.json, no matching plugin entry, or
-    a non-string `source`)."""
+    a non-string `source`). Worked out once per (plugin, marketplace) for
+    one instrument, i.e. once per :func:`reachability_rows` call."""
+    key = (plugin, marketplace)
+    if key not in instrument.plugin_roots:
+        instrument.plugin_roots[key] = _plugin_root(instrument, plugin, marketplace)
+    return instrument.plugin_roots[key]
+
+
+def _plugin_root(instrument: Instrument, plugin: str, marketplace: str) -> Path | None:
     install = instrument.marketplaces.get(marketplace)
     if install is None:
         return None

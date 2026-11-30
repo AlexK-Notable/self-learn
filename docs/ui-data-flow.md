@@ -106,7 +106,7 @@ Three causes account for nearly all of it.
    line.** The nightly run summaries name lessons, and for each name the
    inbox looked the lesson up by searching every bucket folder (489 lookups,
    about 77,000 file checks), then parsed its whole YAML header with a
-   pure-Python parser (about 10 ms a file) although it only needed the text
+   pure-Python parser (about 2 ms a file) although it only needed the text
    under one heading. That was 1.3 s of the 1.5 s.
 3. **Each CLI process starts from nothing.** A parsed lesson is remembered
    only inside the process that parsed it, so every `--json` read pays for
@@ -157,13 +157,51 @@ What changed:
   be stopped, would compete with every other page for the interpreter, and
   would keep whole transcripts in memory for as long as a window stays open.
 
+### 2026-11-30: Home and Health
+
+Measured with the commands the two pages run, against the same ledger.
+
+| Read | Before | After |
+|---|---|---|
+| `report --json` (Home, Health, a bucket's later section) | 3.7 s | 1.0 s |
+| `status --json` (the same pages) | 1.9 s | 0.6 s |
+| Home or Health, first view or after a change to the ledger | 4.1 s, 6 s CPU | about 1.1 s, 1.7 s CPU (the two reads run at once) |
+
+What changed:
+
+- **A plugin's folder is looked up once per read.** `report` works out, for
+  every lesson placed in a skill, whether Claude Code would load that skill.
+  That asked where each enabled plugin lives, and every answer read and
+  parsed the plugin catalogue's file again: 3,784 reads for 86 lessons,
+  1.4 s. One read now answers each plugin once
+  (`reachability.Instrument.plugin_roots`).
+- **A lesson's header is parsed once, not once per process.** Every command
+  that walks the ledger parsed every lesson's YAML header, about 2 ms each
+  and 1.2 s in all, in every process. `record_cache` keeps a plain,
+  read-only copy of each header in one file under the cache folder
+  (`self-learn/records/`), keyed on the lesson file's exact text. The
+  lesson file is still read every time, so an edit is always seen. Anything
+  that changes a lesson, checks it or writes it back parses its text in
+  full first, exactly as before. A copy is kept only for a header that is
+  written out byte for byte the same from the copy as from the full parse,
+  so a value read from a copy and written back is written the same; a
+  lesson with hand-made styling (a comment, an unusual quoting, a `|`
+  block: 9 of 524 here) is parsed in full every time. The setting
+  `records.disk_cache` turns it off, in running processes too. This speeds
+  up every command that reads lessons, not only the pages. The copies
+  belong to one version of the code: the first command to read the lessons
+  after any change to self-learn's own source parses them all again and is
+  slower than before for that one read (`status --json` 2.9 s against
+  2.1 s).
+
 ### Still slow, in order of what it costs
 
 1. **Home and Health, first view or after any change to the ledger: about
-   4 s and 6 s of CPU.** `report --json` parses all 512 lesson headers with
-   the pure-Python YAML parser (about 10 ms each) and works out where each
-   routed lesson is loaded; `status --json` parses them again in its own
-   process. Nothing carries a parsed lesson from one process to the next.
+   1.1 s.** Of `report --json`'s 1.0 s, 0.17 s is start-up, about 0.5 s is
+   working out how much the always-loaded files cost
+   (`report.context_budget`), and the rest is reading the lesson files.
+   `report --json` also writes: it files waiting telemetry into the ledger,
+   which changes the ledger and so makes every page read again.
 2. **The first inbox view after the server starts: about 3 s**, while the
    reader's modules load and the transcript sweep behind an item's quoted
    evidence runs for the first time.

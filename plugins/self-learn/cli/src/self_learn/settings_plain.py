@@ -203,6 +203,11 @@ _TABLE: dict[str, Plain] = {
     "provider.bedrock.models.small_fast": _p("bedrock", "Bedrock small model",
         "The Bedrock model id used for quick side tasks inside a session."),
     # ------------------------------------------------------------ advanced
+    "records.disk_cache": _p("advanced", "Remember each lesson's details",
+        "Every page and command reads the details at the top of each lesson. On, self-learn keeps a copy of what "
+        "it read and only reads a lesson again when its file has changed. Off, it works them all out again every "
+        "time, which makes pages and commands slower. Off does not delete what was kept: to start it over, delete "
+        "the files under the cache folder's self-learn/records."),
     "sdk.capture_sessions": _p("advanced", "Keep session copies",
         "Keep a copy of each model session's transcript in the cache, with summarised thinking."),
     "sdk.event_logs": _p("advanced", "Tool logs kept per job", "How many tool-event log files are kept for each kind of job."),
