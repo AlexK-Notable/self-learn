@@ -292,7 +292,9 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
     if not path.is_file():
         return Hosts()
     try:
-        data = _yaml().load(path.read_text(encoding="utf-8"))
+        # The same parse as `_yaml().load`, done once per text per process
+        # (one read command places many hosts); this function only reads it.
+        data = yamlio.load_text(path.read_text(encoding="utf-8"), kind="rt-block")
     except (YAMLError, OSError, UnicodeDecodeError) as exc:
         raise HostsError(f"unparseable hosts.yaml at {path}: {exc}") from exc
     if data is None:

@@ -328,11 +328,62 @@ def _run_cli(args: list[str], *, home: Path, env: dict[str, str] | None,
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def _reads_in_process(home: Path, env: dict[str, str] | None) -> bool:
+    """Whether the inbox's list may be read by calling the CLI's reader in
+    this process instead of starting ``self-learn`` for it
+    (`docs/ui-data-flow.md`).
+
+    A child process costs about 0.2 s before it does any work, and the list
+    is read on every inbox request and every 30 seconds. The reader is the
+    function ``self-learn attention --json`` calls, so the answer is the
+    same; it reads a bounded set of small files, never writes to the ledger
+    and never starts background work. (An item's packet is NOT read this
+    way: see :func:`attention_packet`.)
+
+    Never on Windows, where the command also passes the capability profile
+    (``primitives.capabilities``) before it runs.
+
+    Only when a child would have seen exactly what this process sees: no
+    environment was passed in, no CLI override is set
+    (:data:`runner.SELF_LEARN_BIN_ENV` names a specific program to run, and
+    is then obeyed), and this process's own ``SELF_LEARN_HOME`` already
+    names *home* (the CLI's code may resolve the ledger from the
+    environment, and must never be pointed at a different one)."""
+    if os.name == "nt" or env is not None or os.environ.get(SELF_LEARN_BIN_ENV):
+        return False
+    from self_learn.primitives import names
+
+    try:
+        return Path(names.ledger_home(os.environ)).resolve() == Path(home).resolve()
+    except Exception:  # noqa: BLE001 - an unresolvable home keeps the child process
+        return False
+
+
+def _as_json(value: object) -> object:
+    """*value* as the page would have parsed it from the command's output:
+    the same types, and nothing shared with the reader's own objects."""
+    return json.loads(json.dumps(value, ensure_ascii=False))
+
+
 def attention(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     """``self-learn attention --json`` (contract §4.1). Exit 1 still prints
     the document (``state: broken``, ``error`` set): that is DATA here, not
     a failed read, so the page can show the reader's own error text. Only a
-    spawn failure, a timeout or unparsable output is a ``CliRead`` error."""
+    spawn failure, a timeout or unparsable output is a ``CliRead`` error.
+
+    Read in this process when :func:`_reads_in_process` allows it (the
+    reader, ``attention.read``, never raises: a failed read is the same
+    ``state: broken`` document)."""
+    if _reads_in_process(home, env):
+        from self_learn import attention as sl_attention
+
+        try:
+            data = _as_json(sl_attention.read(home))
+        except Exception as exc:  # noqa: BLE001 - never an error page for a read
+            return CliRead(data=None, error=f"the inbox could not be read: {type(exc).__name__}: {exc}")
+        if not isinstance(data, dict):
+            return CliRead(data=None, error="self-learn attention --json printed no object")
+        return CliRead(data=data, error=None)
     code, out, err = _run_cli(["attention", "--json"], home=home, env=env,
                               timeout=_ATTENTION_TIMEOUT_SECS)
     if code is None:
@@ -347,7 +398,11 @@ def attention(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
 
 
 def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = None) -> PacketRead:
-    """``self-learn attention packet <id> --json`` (contract §4.3)."""
+    """``self-learn attention packet <id> --json`` (contract §4.3). Always a
+    child process, unlike :func:`attention`: a packet's evidence can sweep
+    every transcript on the machine, which must stay killable after
+    ``_ATTENTION_TIMEOUT_SECS``, off this server's interpreter, and must give
+    its memory back when it ends."""
     code, out, err = _run_cli(["attention", "packet", item_id, "--json"], home=home, env=env,
                               timeout=_ATTENTION_TIMEOUT_SECS)
     if code == 2:

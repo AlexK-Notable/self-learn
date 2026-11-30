@@ -1346,6 +1346,23 @@ def _cached_parse(text: str) -> bytes:
     return buf.getvalue()
 
 
+def body_text(text: str) -> str:
+    """The body of a record's file text (everything after the frontmatter's
+    closing ``---``), split exactly as :meth:`Record.from_text` splits it,
+    without parsing the frontmatter. For a reader that shows a lesson's own
+    words and needs none of its fields: parsing a header costs about 10 ms,
+    and the inbox names hundreds of lessons. Raises :class:`ValidationError`
+    when the text has no frontmatter block."""
+    lines = text.split("\n")
+    if not lines or lines[0] != _DELIM:
+        raise ValidationError("record must start with a '---' frontmatter line")
+    try:
+        close = lines[1:].index(_DELIM) + 1
+    except ValueError:
+        raise ValidationError("unterminated frontmatter: no closing '---'") from None
+    return "\n".join(lines[close + 1 :])
+
+
 def parse_record(text: str) -> Record:
     """Parse a record from its file text (frontmatter + body), validating it."""
     return Record.from_text(text)
