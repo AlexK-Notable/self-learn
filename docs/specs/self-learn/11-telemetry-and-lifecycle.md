@@ -250,15 +250,17 @@ plane, fixes the mechanism.
   committed). Flushing verbs: `teach`, `import`, every resolution verb,
   `report`, worker run-end (kick-chained from teach/import, so still
   inside the human-triggered class), and explicit `telemetry flush`.
-  *Amended 2026-11-30 (S-NEXT-ui-speed-3):* `report --no-flush` is the
-  read-only form: it leaves the spool alone, commits nothing, and passes
-  the flush outcome `not-attempted`. Every `report --json` carries
-  `telemetry_filing`: `waiting` (non-blank lines in the spool), `filed_at`
-  (the newest modification time among the tracked plane's files, ISO-8601
-  UTC, or null) and `flush_state`. The web UI's pages read the report with
-  `--no-flush` and file what waits with one `telemetry flush` in the
-  background, started by a page view (still the human-triggered class), at
-  most once every ten minutes per server.
+  *Amended 2026-11-30 (S-206):* `report --no-flush` is the read-only
+  form: it leaves the spool alone, commits nothing, and passes the flush
+  outcome `not-attempted` (so the lower-bound caveats that outcome gates
+  are set). Every `report --json` carries `telemetry_filing`: `waiting`
+  (non-blank lines in the spool), `filed_at` (the newest modification time
+  among the tracked plane's files, ISO-8601 UTC, or null; a pull that
+  brings another machine's events in moves it too) and `flush_state`. The
+  web UI's pages read the report with `--no-flush` and file what waits
+  with one `telemetry flush` of their own, started by a page view (still
+  the human-triggered class) after the page is sent, at most once every
+  ten minutes per server.
   **At flush, the §1 secret scan runs over every flushed line — a hit
   holds back that line** (belt-and-suspenders; payloads are ids/enums by
   schema, §4.4). *Amended 2026-09-28 (fail-state audit finding 13):* a hit

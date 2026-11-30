@@ -1107,7 +1107,7 @@ def _build_parser() -> argparse.ArgumentParser:
     report_p.add_argument(
         "--no-flush", action="store_true", dest="no_flush",
         help="read only: leave waiting telemetry events in the spool (no commit, no push); "
-             "`telemetry_filing` in the output says how many wait and when events were last filed",
+             "`telemetry_filing` in the `--json` output says how many wait and when events were last filed",
     )
 
     worker_p = sub.add_parser(

@@ -258,6 +258,29 @@ def report(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     return _invoke_json(["report", "--json", "--no-flush"], home=home, env=env)
 
 
+#: A flush commits and then pushes; the push is the slow part when the
+#: network is down. The commit is made before the push starts.
+_FILE_USAGE_TIMEOUT_SECS = 120.0
+
+
+def file_usage(home: Path, *, env: dict[str, str] | None = None) -> str | None:
+    """``self-learn telemetry flush``: file waiting usage events into the
+    ledger, as `report` without ``--no-flush`` did on every page read.
+    Returns ``None`` when it worked, else one line saying what went wrong.
+
+    A child process of its own, NOT a verb through the runner: the runner
+    tells every open page to reload after a verb, and holds the one verb
+    lock while the flush pushes, which would make a person's own decision
+    wait behind it. The CLI's own commit lock is what keeps the flush and
+    a verb apart, as it always did for `report`."""
+    code, _out, err = _run_cli(["telemetry", "flush"], home=home, env=env,
+                               timeout=_FILE_USAGE_TIMEOUT_SECS)
+    if code == 0:
+        return None
+    last = (err or "").strip().splitlines()[-1:] or [""]
+    return f"self-learn telemetry flush: exit {code}: {last[0]}"[:300]
+
+
 def mine_status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     return _invoke_json(["mine", "status", "--json"], home=home, env=env)
 

@@ -20,7 +20,9 @@ needed for T-A (09 §7 / 10 §2 T-A).
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import datetime, timezone
@@ -574,18 +576,25 @@ def _render(request: Request, name: str, ctx: dict[str, Any], status_code: int =
 #
 # The pages read `report --json --no-flush`, which leaves usage events that
 # hooks and sessions have spooled since the last filing uncounted. Each page
-# that shows the counts says when they were last filed and how many wait,
-# and asks for them to be filed in the background: one `telemetry flush`
-# through the verb runner, at most once every `_USAGE_FILING_EVERY_SECS`
-# for the whole server. The flush changes the ledger, so the open pages
-# refresh themselves when it is done, as after any other change.
+# that shows the counts says how many wait and when the counts were last
+# brought up to date, and asks for the waiting events to be filed after the
+# page has been sent: one `telemetry flush` (`ledger.file_usage`), at most
+# once every `_USAGE_FILING_EVERY_SECS` for the whole server. Nothing is
+# told to reload: the flush moves the ledger's HEAD, so the next read of
+# the report is a fresh one.
 
+_log = logging.getLogger("self_learn_ui")
 _USAGE_FILING_EVERY_SECS = 600.0
+_usage_clock = time.monotonic
+#: Guards the "is it due" check (page handlers run on worker threads).
+_USAGE_DUE_LOCK = threading.Lock()
+#: Held while a flush runs, so two never run at once from this server.
+_USAGE_FILING_LOCK = threading.Lock()
 
 
-def _usage_ctx(request: Request, report_data: object) -> dict[str, Any] | None:
-    """What the "counted up to" line needs, or ``None`` when the report
-    does not say (an older CLI, or a failed read)."""
+def _usage_ctx(report_data: object) -> dict[str, Any] | None:
+    """What the usage line needs, or ``None`` when the report does not say
+    (an older CLI, or a failed read)."""
     filing = report_data.get("telemetry_filing") if isinstance(report_data, dict) else None
     if not isinstance(filing, dict):
         return None
@@ -596,31 +605,36 @@ def _usage_ctx(request: Request, report_data: object) -> dict[str, Any] | None:
     return {
         "filed_at": filing.get("filed_at") if isinstance(filing.get("filed_at"), str) else None,
         "waiting": waiting,
-        "filing": bool(getattr(request.app.state, "usage_filing", False)),
+        "filing": False,
     }
 
 
-async def _file_usage(app) -> None:
+def _file_usage(home: Path) -> None:
+    """The background task: one flush, unless one is already running."""
+    if not _USAGE_FILING_LOCK.acquire(blocking=False):
+        return
     try:
-        await app.state.runner.run(["telemetry", "flush"])
+        problem = ledger.file_usage(home)
+        if problem:
+            _log.warning("usage events were not filed: %s", problem)
     finally:
-        app.state.usage_filing = False
+        _USAGE_FILING_LOCK.release()
 
 
 def _file_usage_if_due(request: Request, usage: dict[str, Any] | None, background_tasks: BackgroundTasks) -> None:
-    """Start the background filing when events wait and the last attempt is
-    old enough; marks *usage* as being filed so the page can say so."""
+    """Schedule the background filing when events wait and the last attempt
+    is old enough; marks *usage* as being filed so this page can say so."""
     if not usage or not usage["waiting"]:
         return
     state = request.app.state
-    now = time.monotonic()
-    last = getattr(state, "usage_filing_started", None)
-    if getattr(state, "usage_filing", False) or (last is not None and now - last < _USAGE_FILING_EVERY_SECS):
-        return
-    state.usage_filing_started = now
-    state.usage_filing = True
+    with _USAGE_DUE_LOCK:
+        now = _usage_clock()
+        last = getattr(state, "usage_filing_started", None)
+        if last is not None and now - last < _USAGE_FILING_EVERY_SECS:
+            return
+        state.usage_filing_started = now
     usage["filing"] = True
-    background_tasks.add_task(_file_usage, request.app)
+    background_tasks.add_task(_file_usage, _home(request))
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -654,7 +668,7 @@ def front(request: Request, background_tasks: BackgroundTasks, notice: str | Non
     if cache["generation"] == generation:
         cache["line"] = (time.monotonic(), home_model.jobs_line)
     report_data = report_read.data if report_read.ok and isinstance(report_read.data, dict) else {}
-    usage = _usage_ctx(request, report_data)
+    usage = _usage_ctx(report_data)
     _file_usage_if_due(request, usage, background_tasks)
     # The "Inbox (N)" link fills itself in after load (GET /inbox/count,
     # inbox_routes.py), so the front page never waits on `attention --json`.
@@ -1718,7 +1732,7 @@ def _health_ctx(
         show_all=show_all,
         titles=_deferred_titles(home, report_read.data),
     )
-    usage = _usage_ctx(request, report_read.data)
+    usage = _usage_ctx(report_read.data)
     if background_tasks is not None:
         _file_usage_if_due(request, usage, background_tasks)
     return {

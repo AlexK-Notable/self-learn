@@ -370,9 +370,11 @@ def filing_state(home: Path | str) -> dict:
     ``waiting``, the events still in the spool (lines that are not blank),
     and ``filed_at``, when events were last filed into ``<home>/telemetry``
     (the newest modification time among its files, ISO-8601 UTC; ``None``
-    when nothing has ever been filed). Takes no lock and never raises: a
-    spool file that cannot be read counts nothing, and a line being written
-    this instant may or may not be counted."""
+    when nothing has ever been filed; a pull that brings another machine's
+    events in moves it too). Takes no lock and never raises, whatever the
+    spool's path check or the file system says: a spool that cannot be read
+    counts nothing, and a line being written this instant may or may not be
+    counted."""
     waiting = 0
     try:
         for spool_path in sorted(spool_dir().glob("*.jsonl")):
@@ -381,7 +383,7 @@ def filing_state(home: Path | str) -> dict:
                     waiting += sum(1 for line in fh if line.strip())
             except OSError:
                 continue
-    except OSError:
+    except Exception:  # noqa: BLE001 - a read-only count never fails the report
         pass
     newest: float | None = None
     try:
@@ -391,7 +393,7 @@ def filing_state(home: Path | str) -> dict:
             except OSError:
                 continue
             newest = mtime if newest is None or mtime > newest else newest
-    except OSError:
+    except Exception:  # noqa: BLE001 - as above
         pass
     filed_at = None
     if newest is not None:

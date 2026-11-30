@@ -204,16 +204,24 @@ and read it again.
 
 - **The pages read `report --json --no-flush`**, which counts what is
   already filed and writes nothing (`ledger.report`).
-- **Home and Health say how current the counts are**: "Usage is counted up
-  to 14 minutes ago; 12 newer events are being counted now, and this page
-  will refresh" (`partials/usage_as_of.html`, from the report's
-  `telemetry_filing`).
-- **The server files what waits in the background**
-  (`routes._file_usage_if_due`): when a page that shows the counts finds
-  events waiting, it starts one `self-learn telemetry flush` through the
-  runner that runs every other change, after the page has been sent, and
-  at most once every ten minutes. When it finishes the open pages refresh,
-  as after any change.
+- **Home and Health say how current the counts are**: "12 recent usage
+  events are being counted now; the counts here were last brought up to
+  date 14 minutes ago", or "All usage so far is counted"
+  (`partials/usage_as_of.html`, from the report's `telemetry_filing`).
+- **The server files what waits after the page has been sent**
+  (`routes._file_usage_if_due`, `ledger.file_usage`): when a page that
+  shows the counts finds events waiting, it starts one
+  `self-learn telemetry flush` in a process of its own, at most once every
+  ten minutes and never two at once. It does not go through the runner
+  that runs a person's decisions: that would make a decision wait while
+  the flush pushes, and would tell every open page to reload when it
+  finished. Nothing reloads; the flush changes the ledger, so the next
+  view of Home or Health reads the report again and counts the events.
+- **One visible difference on Health**: the "All counters" fold lists the
+  report as the page read it, so it shows the flush as `not-attempted`
+  and the reference-read counts as a lower bound, where
+  `self-learn report --json` typed in a terminal files first and shows
+  `ok`.
 
 ### Still slow, in order of what it costs
 
