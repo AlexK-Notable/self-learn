@@ -423,7 +423,7 @@ class Record:
             record._body = body_text(text)
             return record
         record = pickle.loads(_cached_parse(text))
-        record_cache.offer(text, record._rt, _dump_header)
+        record_cache.offer(text, record._rt, _dump_header, _header_text(text))
         return record
 
     # ---------------------------------------------------------------- create
@@ -1407,6 +1407,17 @@ def _dump_header(header: object) -> str:
     buf = io.StringIO()
     _make_yaml().dump(header, buf)
     return buf.getvalue()
+
+
+def _header_text(text: str) -> str | None:
+    """The frontmatter of a record's file text as it stands in the file
+    (what `from_text` hands the parser), or ``None`` when there is none."""
+    lines = text.split("\n")
+    try:
+        close = lines[1:].index(_DELIM) + 1
+    except ValueError:
+        return None
+    return "\n".join(lines[1:close]) + "\n" if lines[0] == _DELIM else None
 
 
 def body_text(text: str) -> str:

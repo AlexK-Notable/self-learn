@@ -108,7 +108,13 @@ class NotPlain(ValueError):
     """The header holds a value the JSON copy could not give back exactly."""
 
 
-def _signature() -> str:
+def _source_files(root: Path) -> list[Path]:
+    """Every source file of the package under *root*: what a lesson parses
+    and validates as can depend on any of them."""
+    return sorted(root.rglob("*.py"))
+
+
+def _signature(root: Path | None = None) -> str:
     """What identifies the code a copy depends on: every source file of
     this package by relative path, size and modification time, the YAML
     library's version and the interpreter. Empty when it cannot be worked
@@ -116,9 +122,9 @@ def _signature() -> str:
     try:
         import ruamel.yaml
 
-        root = Path(__file__).parent
+        root = Path(__file__).parent if root is None else root
         digest = hashlib.sha256()
-        for path in sorted(root.rglob("*.py")):
+        for path in _source_files(root):
             stat = path.stat()
             digest.update(f"{path.relative_to(root).as_posix()}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode())
         digest.update(f"{ruamel.yaml.__version__}\0{sys.version}\0{_VERSION}".encode())
@@ -266,25 +272,41 @@ def lookup(text: str) -> dict | None:
     return header if isinstance(header, dict) else None
 
 
-def offer(text: str, header: object, dumps: Callable[[object], str]) -> None:
+def _examine(header: object, dumps: Callable[[object], str], written: str | None) -> str:
+    """The JSON text of *header*'s plain copy when it may be kept, else "".
+    *written* is the header as it stands in the lesson file: when the plain
+    copy writes out as exactly that, the real header does too (a lesson
+    self-learn wrote is in that form), and the real header need not be
+    written out to compare. Never raises."""
+    try:
+        plain = _plain(header)
+        encoded = json.dumps(plain, ensure_ascii=False, separators=(",", ":"))
+        if json.loads(encoded) != plain:
+            return ""
+        out = dumps(plain)
+        if out == written or out == dumps(header):
+            return encoded
+    except Exception:  # noqa: BLE001 - whatever went wrong, this text is not kept
+        pass
+    return ""
+
+
+def offer(text: str, header: object, dumps: Callable[[object], str],
+          written: str | None = None) -> None:
     """Keep a copy of *header*, the parsed and validated header of the
     lesson whose file text is *text*, when it is plain and when *dumps* (the
     function that writes a header out) writes the plain copy exactly as it
-    writes *header*. Otherwise remember that this text cannot be kept.
-    Never raises."""
+    writes *header* (:func:`_examine`). Otherwise remember that this text
+    cannot be kept. Never raises."""
     digest = _digest(text)
+    with _LOCK:
+        if digest in _entries() or not _State.enabled:
+            return
+    raw = _examine(header, dumps, written)  # outside the lock: it writes YAML out
     with _LOCK:
         entries = _entries()
         if not _State.enabled or digest in entries:
             return
-        raw = ""
-        try:
-            plain = _plain(header)
-            encoded = json.dumps(plain, ensure_ascii=False, separators=(",", ":"))
-            if json.loads(encoded) == plain and dumps(plain) == dumps(header):
-                raw = encoded
-        except Exception:  # noqa: BLE001 - whatever went wrong, this text is not kept
-            raw = ""
         entries[digest] = [_today(), raw]
         _State.dirty = True
         _arm_exit_hook()

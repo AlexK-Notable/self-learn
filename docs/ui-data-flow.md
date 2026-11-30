@@ -188,7 +188,11 @@ What changed:
   lesson with hand-made styling (a comment, an unusual quoting, a `|`
   block: 9 of 524 here) is parsed in full every time. The setting
   `records.disk_cache` turns it off, in running processes too. This speeds
-  up every command that reads lessons, not only the pages.
+  up every command that reads lessons, not only the pages. The copies
+  belong to one version of the code: the first command to read the lessons
+  after any change to self-learn's own source parses them all again and is
+  slower than before for that one read (`status --json` 2.9 s against
+  2.1 s).
 
 ### Still slow, in order of what it costs
 

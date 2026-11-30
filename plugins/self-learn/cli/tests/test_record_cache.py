@@ -72,13 +72,19 @@ def _rich_text() -> str:
     return _rich_record().to_text()
 
 
-def _styled_text() -> str:
-    """The same lesson with hand-made styling: a comment, a quoting style
-    the writer would not choose, and a `|` block."""
+STYLES = {
+    "a comment": ("source: teach", "source: teach  # where it came from"),
+    "a quoting the writer would not choose": ("source: teach", "source: 'teach'"),
+    "a block": ("    text: a note", "    text: |\n      a note\n      on two lines"),
+}
+
+
+def _styled_text(style: str) -> str:
+    """The same lesson with one piece of hand-made styling."""
+    old, new = STYLES[style]
     text = _rich_text()
-    text = text.replace("source: teach", "source: 'teach'  # where it came from")
-    text = text.replace("    text: a note", "    text: |\n      a note\n      on two lines")
-    assert "# where it came from" in text and "text: |" in text
+    assert text.count(old) == 1
+    text = text.replace(old, new)
     Record.from_text(text)  # control: it is a valid lesson
     return text
 
@@ -221,12 +227,14 @@ def test_a_value_read_from_a_copy_and_written_back_is_written_the_same(tmp_path,
     assert out[0] == out[1] and field in out[0]
 
 
-def test_a_lesson_with_hand_made_styling_is_never_read_from_a_copy(tmp_path):
+@pytest.mark.parametrize("style", sorted(STYLES))
+def test_a_lesson_with_hand_made_styling_is_never_read_from_a_copy(tmp_path, style):
     """A comment, a quoting style or a `|` block rides on the parser's own
     values and a plain copy would lose it on a write-back, so such a lesson
-    is parsed in full every time, in this process and the next. Mutation:
-    drop the `dumps` comparison in `offer` -> red (a view)."""
-    text = _styled_text()
+    is parsed in full every time, in this process and the next. Mutations:
+    drop the comparison in `_examine` -> all three red; refuse only headers
+    with a comment -> the other two red."""
+    text = _styled_text(style)
     path = _write(tmp_path, text)
     first = Record.from_path(path)
     again = Record.from_path(path)
@@ -240,6 +248,20 @@ def test_a_lesson_with_hand_made_styling_is_never_read_from_a_copy(tmp_path):
     examined = []
     record_cache.offer(text, {"a": "b"}, lambda v: examined.append(1) or "x")
     assert examined == []
+
+
+def test_a_lesson_as_self_learn_writes_it_is_examined_with_one_write_out(tmp_path, monkeypatch):
+    """The first read of a text costs a parse and one write-out of the plain
+    copy, compared with the header as it stands in the file; the real header
+    is written out only when that differs. Mutation: always write both out
+    -> red."""
+    dumped: list[type] = []
+    real = records._dump_header  # noqa: SLF001
+    monkeypatch.setattr(records, "_dump_header", lambda header: dumped.append(type(header)) or real(header))
+    path = _write(tmp_path, _rich_text())
+    Record.from_path(path)
+    assert dumped == [dict]
+    assert _is_view(Record.from_path(path))
 
 
 def test_validate_and_a_poke_at_the_header_see_the_real_one(tmp_path):
@@ -479,3 +501,32 @@ def test_a_plugin_s_root_is_worked_out_once_per_reachability_pass(tmp_path, monk
         enabled_plugins={}, skill_overrides={}, marketplaces={}, hook_registrations=(), problem=None,
     )
     assert reachability._resolve_plugin_root(other, "p", "mp") is None  # noqa: SLF001 -- no shared memo
+
+
+# ------------------------------------------------------------ the code's name
+
+
+def test_the_code_s_signature_covers_every_source_file(tmp_path):
+    """What a lesson validates as can depend on any module (the heading
+    rule lives in `primitives/text.py`), so a change to any source file
+    names another file. Mutations: sign only a fixed list of modules ->
+    red; leave the modification time out -> red."""
+    from pathlib import Path
+
+    root = Path(record_cache.__file__).parent
+    names = {p.relative_to(root).as_posix() for p in record_cache._source_files(root)}  # noqa: SLF001
+    assert {"records.py", "premises.py", "record_cache.py", "primitives/text.py",
+            "primitives/yamlio.py", "cli.py"} <= names
+
+    (tmp_path / "pkg" / "sub").mkdir(parents=True)
+    one, two = tmp_path / "pkg" / "a.py", tmp_path / "pkg" / "sub" / "b.py"
+    one.write_text("x = 1\n")
+    two.write_text("y = 2\n")
+    before = record_cache._signature(tmp_path / "pkg")  # noqa: SLF001
+    assert before and before == record_cache._signature(tmp_path / "pkg")  # noqa: SLF001
+    stat = two.stat()
+    os.utime(two, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+    touched = record_cache._signature(tmp_path / "pkg")  # noqa: SLF001
+    two.write_text("y = 22\n")
+    assert len({before, touched, record_cache._signature(tmp_path / "pkg")}) == 3  # noqa: SLF001
+    assert record_cache._SIGNATURE in record_cache.disk_path().name  # noqa: SLF001

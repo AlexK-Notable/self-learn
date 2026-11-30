@@ -4927,7 +4927,7 @@ switched off reads as `@reach` unreachable (`skill-override-off`,
 `plugin-disabled`); the method tells the steward to park rather than move
 the lesson out from under the person's switch.
 
-### 3a.10a The lesson-header copy *(S-NEXT-ui-speed-2)*
+### 3a.10a The lesson-header copy *(S-205)*
 
 Cache only, never ledger truth. `record_cache` keeps a plain, read-only copy
 of each lesson's parsed header so that a process parses only the lessons
