@@ -1099,7 +1099,9 @@ REGISTRY: tuple[Setting, ...] = (
         # parses only lessons it has not seen (`record_cache`). Off: the
         # file is neither read nor written and every process parses every
         # lesson again, as before 2026-11-30 -- the rollback switch if the
-        # file is ever suspected of a wrong answer.
+        # file is ever suspected of a wrong answer. A running process asks
+        # again every few seconds, so the host and the web UI need no
+        # restart.
         default=True,
         description="reuse each lesson's parsed header from a file; off parses every lesson again in every command (slower pages and commands)",
     ),

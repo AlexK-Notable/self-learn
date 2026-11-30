@@ -4927,6 +4927,47 @@ switched off reads as `@reach` unreachable (`skill-override-off`,
 `plugin-disabled`); the method tells the steward to park rather than move
 the lesson out from under the person's switch.
 
+### 3a.10a The lesson-header copy *(S-NEXT-ui-speed-2)*
+
+Cache only, never ledger truth. `record_cache` keeps a plain, read-only copy
+of each lesson's parsed header so that a process parses only the lessons
+whose text it has not seen; `Record.from_path` is its one caller. Deleting
+the file costs one slow read and changes no answer.
+
+- **The key** is the SHA-256 of the lesson file's exact text. The lesson
+  file is read on every `Record.from_path`; nothing looks at a lesson's
+  path, size or timestamp.
+- **What is kept.** A copy is offered only after `Record.from_text` parsed
+  and validated the text, and is kept only when (a) every value in the
+  header is a string, an `int`, a `bool`, null, a list or a mapping with
+  string keys, and (b) writing the plain copy out gives, byte for byte, what
+  writing the real header gives. Rule (b) is what makes a value read from a
+  copy through an accessor and written back by a verb come out the same as
+  it would from the real header: a comment, a quoting style or a `|` block
+  rides on the round-trip parser's own values, and a header that has one is
+  not kept. A text that cannot be kept is recorded as such, and is parsed in
+  full on every read.
+- **Reads only.** A record built on a copy serves its read-only accessors
+  from it. The first use of the real header (every setter, `validate`,
+  `to_text`, `write`, any use of `_fm`) parses the text in full and switches
+  the record to it. `Record.from_text` and `parse_record` never use a copy.
+- **The file** is `<cache root>/records/headers-<code>.json`, written 0600
+  by atomic replace, JSON and never a pickle, with a checksum of its
+  entries. `<code>` is a signature of every source file of the package
+  (relative path, size, modification time), the YAML library's version and
+  the interpreter, taken when the module is imported: other code uses
+  another file. A file that is malformed anywhere, or whose checksum does
+  not match, is ignored whole; an entry that does not decode to a mapping is
+  a miss. A command saves once as it exits and a long-lived process at most
+  every 60 s, each merging with what the file holds then. An entry nothing
+  has used for 7 days is dropped at a save, and so is another code's file
+  nothing has written for 7 days.
+- **The switch.** `records.disk_cache` (bool, default on; tier A;
+  `SELF_LEARN_RECORDS_DISK_CACHE`): off, the file is neither read nor
+  written and every process parses every lesson. A running process asks the
+  setting again every 5 s and, finding it off, forgets what it holds. Off
+  leaves the files where they are.
+
 ### 3a.11 The inbox: items, the kind table, the packet, the workspace transcript *(S-121)*
 
 *(Added by the attention round, 2026-10-31c; design

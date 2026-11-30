@@ -164,7 +164,7 @@ Measured with the commands the two pages run, against the same ledger.
 | Read | Before | After |
 |---|---|---|
 | `report --json` (Home, Health, a bucket's later section) | 3.7 s | 1.0 s |
-| `status --json` (the same pages) | 1.9 s | 0.5 s |
+| `status --json` (the same pages) | 1.9 s | 0.6 s |
 | Home or Health, first view or after a change to the ledger | 4.1 s, 6 s CPU | about 1.1 s, 1.7 s CPU (the two reads run at once) |
 
 What changed:
@@ -179,14 +179,16 @@ What changed:
   that walks the ledger parsed every lesson's YAML header, about 2 ms each
   and 1.2 s in all, in every process. `record_cache` keeps a plain,
   read-only copy of each header in one file under the cache folder
-  (`self-learn/records/headers.json`), keyed on the lesson file's exact
-  text. The lesson file is still read every time, so an edit is always
-  seen. Anything that changes a lesson, checks it or writes it back parses
-  its text in full first, exactly as before, so nothing about how a lesson
-  is written changes. Only headers made of text, whole numbers, true/false,
-  empty values, lists and maps are kept; a lesson with anything else is
-  parsed in full every time. The setting `records.disk_cache` turns it off.
-  This speeds up every command that reads lessons, not only the pages.
+  (`self-learn/records/`), keyed on the lesson file's exact text. The
+  lesson file is still read every time, so an edit is always seen. Anything
+  that changes a lesson, checks it or writes it back parses its text in
+  full first, exactly as before. A copy is kept only for a header that is
+  written out byte for byte the same from the copy as from the full parse,
+  so a value read from a copy and written back is written the same; a
+  lesson with hand-made styling (a comment, an unusual quoting, a `|`
+  block: 9 of 524 here) is parsed in full every time. The setting
+  `records.disk_cache` turns it off, in running processes too. This speeds
+  up every command that reads lessons, not only the pages.
 
 ### Still slow, in order of what it costs
 

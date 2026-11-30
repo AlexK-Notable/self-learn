@@ -153,7 +153,12 @@ NOT_REPO_TRUTH = {
     # read, kept between processes. Under $XDG_CACHE_HOME/self-learn/provenance/,
     # outside every ledger and host; rebuilt from the transcripts when absent.
     "provenance._disk_save": "XDG cache: <cache>/self-learn/provenance/sends.json and its temporary file, the sweep's disposable copy of what each transcript sent",
-    "provenance.forget": "XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
+    # S-205 (2026-11-30): the plain copies of the lesson headers, kept between
+    # processes. Under $XDG_CACHE_HOME/self-learn/records/, never in a repo;
+    # rebuildable from the lesson files, and never read as ledger truth.
+    "record_cache.save": "XDG cache: <cache>/self-learn/records/headers-<code>.json and its temporary file, the disposable plain copy of each lesson's parsed header",
+    "record_cache._drop_old_files": "XDG cache: unlinks other code versions' headers-*.json and .headers-*.tmp files a week old under <cache>/self-learn/records/",
+    "provenance.forget":"XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
     "provenance._drop_stale_temporaries": "XDG cache: unlinks .sends-*.tmp files a killed save left beside <cache>/self-learn/provenance/sends.json",
     # 2026-11-15 S-159, 02-schema skill reference: disposable HTTP status, never ledger truth.
     "skill_reference.record_status": "XDG cache: per-home skill-reference-status.json; source drift observation only",

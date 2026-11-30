@@ -359,7 +359,8 @@ class Record:
     def _read(self) -> Any:
         """Where the read-only accessors look: the plain copy while the
         record has only that, else the round-trip header. The two hold equal
-        values (``record_cache`` keeps a copy only when they must)."""
+        values that are written out identically (``record_cache`` keeps a
+        copy only when both hold)."""
         view = self._view
         return view if view is not None else self._fm
 
@@ -411,7 +412,9 @@ class Record:
         # S-205: a plain copy of this exact text's header, kept between
         # processes, serves the reads; the text is parsed in full only if
         # something needs the real header (`_fm`). A text never seen before
-        # is parsed as always, and its header offered for next time.
+        # is parsed as always, and its header offered for next time (kept
+        # only if it writes out exactly as its plain copy does, so a value
+        # read from a copy and written back is written the same).
         view = record_cache.lookup(text)
         if view is not None:
             record = cls.__new__(cls)
@@ -420,7 +423,7 @@ class Record:
             record._body = body_text(text)
             return record
         record = pickle.loads(_cached_parse(text))
-        record_cache.offer(text, record._rt)
+        record_cache.offer(text, record._rt, _dump_header)
         return record
 
     # ---------------------------------------------------------------- create
@@ -1396,6 +1399,13 @@ def _cached_parse(text: str) -> bytes:
     pickler = pickle.Pickler(buf, protocol=pickle.HIGHEST_PROTOCOL)
     pickler.dispatch_table = {TimeStamp: _reduce_timestamp}
     pickler.dump(record)
+    return buf.getvalue()
+
+
+def _dump_header(header: object) -> str:
+    """*header* as `to_text` writes a record's header."""
+    buf = io.StringIO()
+    _make_yaml().dump(header, buf)
     return buf.getvalue()
 
 
