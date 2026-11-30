@@ -130,7 +130,12 @@ def load_text(text: str, *, kind: str = "safe"):
     ``rt_yaml(default_flow_style=False)`` does (``kind="rt-block"``). A text
     seen before in this process is not parsed again; every caller gets its
     own object, so one caller's edits never reach another. Raises exactly
-    what the parser raises."""
+    what the parser raises.
+
+    For a caller that READS the result. The copy handed back is equal in
+    value, but a round-trip timestamp loses the formatting ruamel would use
+    to write it back the way it was spelled (``records._cached_parse`` keeps
+    it with its own reducer); do not dump an ``rt-block`` result."""
     try:
         blob = _parsed(kind, text)
     except (pickle.PicklingError, AttributeError, TypeError, RecursionError):

@@ -10,8 +10,9 @@ made since are in the last section.
 ## The parts
 
 - **The window.** A browser window opened on `http://127.0.0.1:<port>/`. The
-  pages are plain HTML rendered on the server. Two scripts (`static/app.js`,
-  `static/inbox.js`) and htmx handle keys, partial swaps and live refresh.
+  pages are plain HTML rendered on the server. Three scripts (`static/app.js`,
+  `static/inbox.js`, `static/settings.js`) and htmx handle keys, partial swaps
+  and live refresh.
   Rendering in the browser takes 20 to 40 ms and was never the slow part.
 - **The UI server.** One Python process (`self-learn-ui serve`, FastAPI under
   uvicorn), started by `self-learn-ui.service`. It exits after ten idle
@@ -126,29 +127,35 @@ Measured on a test server from the branch, against a copy of the same ledger.
 
 | Request | Before | After |
 |---|---|---|
-| Open an inbox item (`/inbox/<id>/workspace`) | 3.0 s, 3.0 s CPU | 0.25 to 0.3 s, same CPU |
-| The inbox page with an item open (`/inbox/<id>`) | 3.0 s | 0.3 s |
-| Inbox list refresh, and the 30-second check | 1.5 s | 0.13 s |
+| Open an inbox item (`/inbox/<id>/workspace`) | 3.0 s, 3.0 s CPU | 0.35 to 0.46 s, same CPU |
+| The inbox page with an item open (`/inbox/<id>`) | 3.0 s | 0.44 s |
+| Inbox list refresh, and the 30-second check | 1.5 s | 0.07 s |
 | `self-learn attention --json` as a command | 1.53 s | 0.35 s |
+| `self-learn attention packet <id> --json` as a command | 1.53 s | 0.35 s |
 
 What changed:
 
 - **The inbox lists the lesson files once per read** and reads only the body
   of each lesson it names, once (`attention._lesson_paths`,
-  `records.body_text`). The inbox's content is the same; the one visible
-  difference is that items from the run summaries are no longer marked as
-  coming from a source that was too slow.
+  `records.body_text`). The inbox's content is the same. Two differences:
+  the run summaries now finish inside their time budget, so their items are
+  no longer marked as coming from a slow source; and a damaged lesson file
+  named by a run summary no longer makes the whole inbox read as broken.
 - **`config.yaml` and `hosts.yaml` are parsed once per distinct text per
   process** (`primitives.yamlio.load_text`). The file is still read every
   time, so an edit is seen at once.
-- **The UI server reads the inbox itself** (`ledger.attention`,
-  `ledger.attention_packet`): it calls the same functions the `attention`
-  commands call, in its own process, instead of starting a `self-learn`
-  process for each. It does so only when its own environment names the same
-  ledger and no CLI override is set; otherwise it starts the command as
-  before. One consequence: the server runs the inbox reader's code as it was
-  when the server started, like the rest of the server's own code, until its
-  next start (it exits after ten idle minutes).
+- **The UI server reads the inbox's list itself** (`ledger.attention`): it
+  calls the function `self-learn attention --json` calls, in its own
+  process, instead of starting a process for it. It does so only on Linux,
+  when its own environment names the same ledger and no CLI override is set;
+  otherwise it starts the command as before. One consequence: the server
+  runs the list reader's code as it was when the server started, like the
+  rest of the server's own code, until its next start.
+- **An item's detail is still a separate process**
+  (`attention packet <id> --json`, stopped after 15 s). Its evidence can
+  sweep every transcript on the machine; in the server that work could not
+  be stopped, would compete with every other page for the interpreter, and
+  would keep whole transcripts in memory for as long as a window stays open.
 
 ### Still slow, in order of what it costs
 
@@ -164,4 +171,5 @@ What changed:
    whole CLI for one command. A lesson page (0.24 s) and Settings (0.28 s)
    are almost entirely this.
 4. **An inbox item still builds the inbox twice** (once for the list, once
-   inside the packet), now 0.07 s each.
+   inside the packet's process), now 0.07 s each; the packet's process is
+   most of what is left of an item's 0.4 s.

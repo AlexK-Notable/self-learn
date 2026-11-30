@@ -1314,8 +1314,11 @@ def _lesson_paths(home: Path) -> dict[str, Path]:
                         name = entry.name
                         if not name.endswith(".md") or not RECORD_ID_RE.match(name[:-3]):
                             continue
-                        if name[:-3] not in paths and entry.is_file():
-                            paths[name[:-3]] = Path(entry.path)
+                        try:
+                            if name[:-3] not in paths and entry.is_file():
+                                paths[name[:-3]] = Path(entry.path)
+                        except OSError:  # one unreadable entry loses only itself
+                            continue
             except OSError:
                 continue
     return paths
@@ -1326,7 +1329,12 @@ def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | N
     trigger, or its fact), for an item title that names no id; ``None``
     when the lesson cannot be read. Only the file's body is read (its
     frontmatter is not parsed). With *ctx*, the lesson files are listed
-    once for the whole read and each lesson's words are worked out once."""
+    once for the whole read and each lesson's words are worked out once.
+
+    A named lesson whose file is damaged never fails the read: no header
+    block gives no words, and a header that does not validate still gives
+    its words. (Until 2026-11-29 either one raised out of the whole reader
+    and the inbox read as broken.)"""
     from .primitives import text as text_mod
     from .records import RecordError, body_text
 

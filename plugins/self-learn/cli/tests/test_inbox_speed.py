@@ -89,14 +89,36 @@ def test_a_read_lists_the_lessons_once_and_reads_each_named_lesson_once(tmp_path
     assert len(reads) == 1
 
 
-def test_a_lesson_whose_file_has_no_header_block_has_no_words(tmp_path, monkeypatch):
-    """A file that is not a record gives no words (the title falls back to
-    the id), as an unreadable lesson always did. Mutation: return the whole
-    text as the body -> red."""
+def test_a_damaged_lesson_named_by_a_run_never_breaks_the_inbox(tmp_path, monkeypatch):
+    """A named lesson with no header block gives no words (its item's title
+    falls back to the id) and the inbox still reads; before 2026-11-29 the
+    record's error escaped the reader and the whole inbox read as broken.
+    Mutations: return the whole text as the body -> red (words appear);
+    catch only OSError around the read -> red (state: broken)."""
     home, lesson, _hook = _hook_world(tmp_path, monkeypatch)
     assert attention._lesson_words(home, lesson)  # noqa: SLF001 -- control
     find_record_path(home, lesson).write_text("## Trigger\n\nNo header here.\n", encoding="utf-8")
     assert attention._lesson_words(home, lesson) is None  # noqa: SLF001
+    document = attention.read(home, all_items=True)
+    assert document["state"] != "broken" and not document.get("error")
+    assert f"The overseer turned on a hook for {lesson}" in [i["title"] for i in document["items"]]
+
+
+def test_a_lesson_in_two_places_resolves_as_the_one_by_one_search_does(tmp_path, monkeypatch):
+    """Pending before resolved, across buckets: the same id in `user/resolved`
+    and in a project's `pending` is the project's pending file. Mutation:
+    loop buckets outside statuses in `_lesson_paths` -> red."""
+    home, lesson, _hook = _hook_world(tmp_path, monkeypatch)
+    here = find_record_path(home, lesson)
+    resolved = home / "user" / "resolved"
+    resolved.mkdir(parents=True, exist_ok=True)
+    here.rename(resolved / here.name)
+    pending = home / "projects" / "zz-other" / "pending"
+    pending.mkdir(parents=True)
+    (pending / here.name).write_text((resolved / here.name).read_text(encoding="utf-8"), encoding="utf-8")
+    want = find_record_path(home, lesson)
+    assert want == pending / here.name  # control: the search prefers pending
+    assert attention._lesson_paths(home)[lesson] == want  # noqa: SLF001
 
 
 def _ctx(home):
