@@ -1321,12 +1321,7 @@ class PaneManager:
                 # Esc landed before the turn ever connected (F4's
                 # pre-connect window): park ENDED without starting —
                 # nothing streamed, so nothing is discarded.
-                live.error_message = "interrupted before the conversation started — r starts a fresh one"
-                live.state = STATE_ENDED
-                if self._live is live:
-                    await self._app_hub.publish(
-                        {"type": "pane_result", "status": "interrupted", "cost": None, "turns": None}
-                    )
+                await self._park_unstarted(live)
             else:
                 # Context before engine — the factory/builder pair is a
                 # closure convention shared with the test harnesses
@@ -1345,21 +1340,28 @@ class PaneManager:
                     if live.resume_stored is not None:
                         ctx = self._resumed_ctx(ctx, live.resume_stored)
                         live.resume_ctx_override = ctx
-                if self._store is not None:
-                    if live.is_resume:
-                        # Y-28 §4/§6: Resume continues the SAME file —
-                        # never archived, never a fresh header.
-                        self._store.continue_existing(live.record_id)
-                    else:
-                        # Y-28 §6: start()/"Start fresh" — archive any
-                        # existing history, then a fresh header.
-                        self._store.start_new(
-                            live.record_id,
-                            record_id_or_bucket=live.record_id,
-                            bucket_dir=str(ctx.bucket_root),
-                        )
-                live.engine = self._engine_factory()
-                await self._drain(live, live.engine.start(ctx))
+                if live.interrupt_requested:
+                    # gate 7 N-1: an Esc that landed while the context was
+                    # read on the worker thread (production) is the same
+                    # pre-connect Esc; `_drain` clears the latch on entry,
+                    # so it must be honoured here, before any engine.
+                    await self._park_unstarted(live)
+                else:
+                    if self._store is not None:
+                        if live.is_resume:
+                            # Y-28 §4/§6: Resume continues the SAME file —
+                            # never archived, never a fresh header.
+                            self._store.continue_existing(live.record_id)
+                        else:
+                            # Y-28 §6: start()/"Start fresh" — archive any
+                            # existing history, then a fresh header.
+                            self._store.start_new(
+                                live.record_id,
+                                record_id_or_bucket=live.record_id,
+                                bucket_dir=str(ctx.bucket_root),
+                            )
+                    live.engine = self._engine_factory()
+                    await self._drain(live, live.engine.start(ctx))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a pane-visible error, not a crash
@@ -1373,6 +1375,16 @@ class PaneManager:
             # Y-13 clear-set, anchored at drain completion (Y-15: the
             # moment that used to coincide with the POST return).
             self._proposal_slot.clear_for_session(live.record_id)
+
+    async def _park_unstarted(self, live: _Live) -> None:
+        """An Esc before the turn connected: park ENDED without starting
+        an engine. Nothing streamed, so nothing is discarded."""
+        live.error_message = "interrupted before the conversation started — r starts a fresh one"
+        live.state = STATE_ENDED
+        if self._live is live:
+            await self._app_hub.publish(
+                {"type": "pane_result", "status": "interrupted", "cost": None, "turns": None}
+            )
 
     async def _drain(self, live: _Live, events: AsyncIterator[PaneEvent]) -> None:
         if live.state != STATE_INTERRUPTING:

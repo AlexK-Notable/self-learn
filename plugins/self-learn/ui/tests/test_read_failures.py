@@ -100,11 +100,40 @@ def test_the_stale_proposal_sweep_keeps_the_proposal_when_it_cannot_read(tmp_pat
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         pane_manager=manager, env=SimpleNamespace(self_learn_home=sb.ledger))))
     monkeypatch.setattr(ledger, "_read", lambda *a, **k: CliRead(data=None, error="gone"))
-    routes._sweep_stale_proposal(request)  # type: ignore[arg-type]
+    asyncio.run(routes._sweep_stale_proposal(request))  # type: ignore[arg-type]
     assert manager.proposal_slot.current is not None
     monkeypatch.setattr(ledger, "_read", lambda *a, **k: CliRead(data={rec.id: None}))
-    routes._sweep_stale_proposal(request)  # type: ignore[arg-type]
+    asyncio.run(routes._sweep_stale_proposal(request))  # type: ignore[arg-type]
     assert manager.proposal_slot.current is None  # control: a lesson no bucket holds clears
+
+
+def test_the_sweep_reads_off_the_loop_and_clears_on_it(tmp_path, monkeypatch):
+    """gate 7 N-4: only the read runs on a worker thread; the slot is
+    looked at and cleared on the event loop (it has no lock). Mutations:
+    run the whole sweep on a thread -> the clear happens off the loop,
+    red; read on the loop -> red."""
+    import threading
+
+    sb, (rec,) = _seed(tmp_path)
+    _c, _runner, manager = make_client(sb)
+    _occupy(manager, rec)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        pane_manager=manager, env=SimpleNamespace(self_learn_home=sb.ledger))))
+    threads: dict[str, int] = {}
+    monkeypatch.setattr(ledger, "_read", lambda *a, **k: threads.setdefault("read", threading.get_ident())
+                        and CliRead(data={rec.id: None}))
+    slot = manager.proposal_slot
+    real_clear = slot.clear_if_current
+    monkeypatch.setattr(slot, "clear_if_current",
+                        lambda nonce: threads.setdefault("clear", threading.get_ident()) and real_clear(nonce))
+
+    async def sweep():
+        threads["loop"] = threading.get_ident()
+        await routes._sweep_stale_proposal(request)  # type: ignore[arg-type]
+
+    asyncio.run(sweep())
+    assert slot.current is None  # control: the clear happened
+    assert threads["read"] != threads["loop"] and threads["clear"] == threads["loop"]
 
 
 def test_an_approval_is_refused_when_its_contradicts_offer_cannot_be_read(tmp_path, reads_fail):
@@ -133,6 +162,33 @@ def test_a_verb_that_ran_is_not_reported_as_a_clear_bucket_when_the_read_after_f
     assert resp.headers.get("HX-Redirect") == f"/record/{rec.id}"
 
 
+def test_a_lesson_list_that_could_not_be_read_after_a_verb_is_not_a_clear_bucket(tmp_path, monkeypatch):
+    """gate 7 N-2: the read after the verb worked but the service could
+    not read the lesson list (`queue_error`): the redirect, and
+    `next_record_url`, go to the lesson itself, never "bucket clear".
+    Mutation: ignore `queue_error` -> the bucket-clear notice, red.
+    Control: with the list read and nothing waiting, it IS bucket clear."""
+    sb, (rec,) = _seed(tmp_path)
+    c, runner, _manager = make_client(sb)
+    real = ledger._read  # noqa: SLF001
+    where = real(sb.ledger, "locate", {"record_id": rec.id}).data
+    answer: dict = {"location": where, "queue_error": "the lesson list could not be read: OSError: busy"}
+
+    def read(home, name, args=None):
+        return CliRead(data={rec.id: answer}) if name == "lessons" else real(home, name, args)
+
+    monkeypatch.setattr(ledger, "_read", read)
+    resp = c.post(f"/record/{rec.id}/action/confirm", data={"verb": "followup-done"}, headers=HX)
+    assert runner.calls  # control: the verb ran
+    assert resp.headers.get("HX-Redirect") == f"/record/{rec.id}"
+    assert routes.next_record_url(sb.ledger, "skill", "s", rec.id) == f"/record/{rec.id}"
+    answer.pop("queue_error")
+    answer["next_id"] = None
+    assert routes.next_record_url(sb.ledger, "skill", "s", rec.id) == f"/?notice={routes.NOTICE_BUCKET_CLEAR}"
+    resp = c.post(f"/record/{rec.id}/action/confirm", data={"verb": "followup-done"}, headers=HX)
+    assert resp.headers.get("HX-Redirect") == f"/?notice={routes.NOTICE_BUCKET_CLEAR}"
+
+
 @pytest.mark.parametrize("path", ["/bucket/skill/s", "/cluster/skill/s/merge-aa000001"])
 def test_a_bucket_that_cannot_be_read_is_neither_missing_nor_empty(tmp_path, reads_fail, path):
     """Mutation: redirect to "not found" or render "nothing waiting" for a
@@ -143,6 +199,42 @@ def test_a_bucket_that_cannot_be_read_is_neither_missing_nor_empty(tmp_path, rea
     assert resp.status_code == 503
     assert "could not be read" in resp.text
     assert "Nothing is waiting" not in resp.text
+
+
+@pytest.mark.parametrize("path, data, target", [
+    ("/record/{id}/action/arm", {"verb": "reject"}, "action-bar-{id}"),
+    ("/record/{id}/action/disarm", {"kind": "detail", "dest": "skill-md"}, "action-bar-{id}"),
+    ("/record/{id}/action/cycle-destination", {"dest": "skill-md"}, "action-bar-{id}"),
+    ("/record/{id}/action/commit-drift/arm", {"kind": "detail", "dest": "skill-md"}, "action-bar-{id}"),
+    ("/record/{id}/action/commit-drift/disarm", {"kind": "detail", "dest": "skill-md"}, "action-bar-{id}"),
+    ("/bucket/project/some-app/host-add/arm", {}, "host-add-bar"),
+    ("/bucket/project/some-app/host-add/disarm", {}, "host-add-bar"),
+    ("/bucket/project/some-app/host-add/confirm", {"mode": "plain"}, "host-add-bar"),
+])
+def test_an_htmx_action_that_cannot_read_shows_it_in_its_own_bar(
+    tmp_path, monkeypatch, reads_fail, path, data, target
+):
+    """gate 7 N-6: an htmx action whose read fails before it does anything
+    answers 200 with its own element replaced by a bar that says the
+    ledger could not be read and nothing was done (a 503 would swap
+    nothing, and the keypress would look ignored). Mutations: answer 503
+    for htmx actions too -> red; drop the target id -> the swap has no
+    element, red. Control: the same request naming no target element is
+    the 503 page (a POST without `HX-Request` is refused by the
+    middleware before any handler)."""
+    sb, (rec,) = _seed(tmp_path)
+    c, runner, _manager = make_client(sb)
+    monkeypatch.setattr(ledger, "commit_drift_dry_run",
+                        lambda *a, **k: CliRead(data={"repo": "r", "files": ["f"]}))
+    url, element = path.format(id=rec.id), target.format(id=rec.id)
+    resp = c.post(url, data=data, headers={**HX, "HX-Target": element})
+    assert resp.status_code == 200
+    assert f'id="{element}"' in resp.text
+    assert "could not be read" in resp.text and "nothing was done" in resp.text
+    assert 'role="alert"' in resp.text
+    assert runner.calls == []
+    plain = c.post(url, data=data, headers=HX)
+    assert plain.status_code == 503 and "could not be read" in plain.text  # control
 
 
 def test_the_archive_says_unavailable_when_the_bucket_cannot_be_read(tmp_path, monkeypatch):

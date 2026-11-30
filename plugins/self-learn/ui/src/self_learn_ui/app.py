@@ -27,7 +27,7 @@ from .env import EnvConfig
 from .idle import ActivityTracker, IdleMonitor
 from .middleware import SecurityMiddleware
 from .prefetch import DetailPrefetchCache
-from .routes import router
+from .routes import read_failed_response, router
 from .runner import RealRunner, VerbRunner
 from .sse import AppEventHub
 
@@ -211,17 +211,9 @@ def create_app(
         """A lesson read neither the host service nor the command could
         make (S-209): the page or action says the ledger could not be
         read, never "not found" or "nothing waiting", and nothing was
-        done. 503, so an htmx action swaps nothing (its bar stays as it
-        was) and a lazy section shows its own "Try again"."""
-        from fastapi.responses import HTMLResponse
-
-        text = markupsafe.escape(str(exc) or "the ledger could not be read")
-        return HTMLResponse(
-            "<!DOCTYPE html><title>Could not read the ledger</title>"
-            "<p role=\"alert\">The ledger could not be read just now, so nothing was done. "
-            f"Reload the page to try again.</p><p><small>{text}</small></p>",
-            status_code=503,
-        )
+        done (`routes.read_failed_response`: the bar itself for an htmx
+        action, a 503 page otherwise)."""
+        return read_failed_response(request, exc)
 
     app.add_middleware(SecurityMiddleware, port=env.ui_port, token=token, tracker=tracker)
     app.include_router(router)

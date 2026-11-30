@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Form, Request
+from markupsafe import escape as markupsafe_escape
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.responses import StreamingResponse
 
@@ -375,6 +376,9 @@ def next_record_url(home: Path, scope: str, bucket_name: str, resolved_id: str) 
     entry = ledger.lesson(home, resolved_id, next_in=True)
     if entry is None or (entry.location.scope, entry.location.bucket_name) != (scope, bucket_name):
         return _hop_url(None)
+    if entry.queue_error is not None:
+        # The lesson list could not be read: not "bucket clear" (gate 7 N-2).
+        return f"/record/{resolved_id}"
     return _hop_url(entry.next_id)
 
 
@@ -2363,7 +2367,7 @@ async def _publish_applying(request: Request, verb: str, record_id: str, state: 
         await hub.publish(envelope_applying(verb, record_id, state))
 
 
-def _sweep_stale_proposal(request: Request) -> None:
+async def _sweep_stale_proposal(request: Request) -> None:
     """Review F3/F4: after any verb execution that can resolve records
     this handler didn't name (bulk loops, collapse members), re-check the
     slot's record — if it no longer reads as pending/deferred, clear
@@ -2371,21 +2375,54 @@ def _sweep_stale_proposal(request: Request) -> None:
     could not be made clears nothing: the proposal stays, and its own
     arm and confirm check the record again before anything runs.
 
-    Blocking (one read); an ``async`` handler runs it through
-    :func:`asyncio.to_thread`. Only the proposal seen before the read is
-    cleared (its nonce), never one a pane offered meanwhile."""
+    Only the read runs on a worker thread; the slot is looked at and
+    cleared here, on the event loop, like every other slot change (the
+    slot has no lock; gate 7 N-4). Only the proposal seen before the read
+    is cleared (its nonce), never one a pane offered meanwhile."""
     slot = _proposal_slot(request)
     if slot is None or slot.current is None:
         return
     current = slot.current
     rid = current.record_id
     try:
-        entry = ledger.lesson(_home(request), rid, records=True)
+        entry = await asyncio.to_thread(ledger.lesson, _home(request), rid, records=True)
     except ledger.ReadFailed:
         return
     record = entry.record if entry is not None else None
     if record is None or record.status not in ("pending", "deferred"):
         slot.clear_if_current(current.nonce)
+
+
+#: An element id htmx names in ``HX-Target`` that this server will echo
+#: back as the id of a replacement bar.
+_HX_TARGET_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,199}")
+
+_NOT_READ_SENTENCE = ("The ledger could not be read just now, so nothing was done. "
+                      "Reload the page and try again.")
+
+
+def read_failed_response(request: Request, exc: Exception) -> Response:
+    """The app's answer to a :class:`ledger.ReadFailed` no handler caught
+    (`app.py`'s exception handler; gate 7 N-6).
+
+    An htmx action (a POST carrying ``HX-Request`` and naming its target
+    element in ``HX-Target``: arm, disarm, change destination, the
+    commit-drift and host-add bars) gets 200 with that element replaced by
+    :func:`_read_failed_bar`'s bar, so the person SEES that nothing was
+    done: every action bar swaps its own element by id (``outerHTML``),
+    and a 503 would swap nothing. Everything else (a full page, a lazy
+    section, a request naming no target) gets a 503 page; a lazy section
+    shows its own "Try again" for it."""
+    target = request.headers.get("HX-Target") or ""
+    if (request.method != "GET" and request.headers.get("HX-Request") == "true"
+            and _HX_TARGET_RE.fullmatch(target)):
+        return _render(request, "partials/read_failed_bar.html", {"dom_id": target, "error": _NOT_READ_SENTENCE})
+    text = markupsafe_escape(str(exc) or "the ledger could not be read")
+    return HTMLResponse(
+        "<!DOCTYPE html><title>Could not read the ledger</title>"
+        f"<p role=\"alert\">{_NOT_READ_SENTENCE}</p><p><small>{text}</small></p>",
+        status_code=503,
+    )
 
 
 def _read_failed_bar(request: Request, kind: str, record_id: str, target: str | None,
@@ -2558,7 +2595,7 @@ async def action_confirm(
             slot.clear_for_record(record_id)
     # A collapse resolves cluster MEMBERS beyond record_id (review F4).
     if collapse:
-        await asyncio.to_thread(_sweep_stale_proposal, request)
+        await _sweep_stale_proposal(request)
 
     # §3.4: the four verbs the evidence surface covers build their
     # evidence context ONCE here — the offer branches below and the
@@ -2656,8 +2693,10 @@ def _after_verb(home: Path, record_id: str) -> _AfterVerb:
 def _after_verb_url(after: _AfterVerb, record_id: str) -> str:
     """The auto-redirect after a non-evidence verb: the next lesson in the
     same bucket, the bucket-clear notice when none waits, or (the read
-    could not be made) this lesson's own page."""
-    if after.unread:
+    could not be made, or it could not read the lesson list: the
+    service's ``queue_error``) this lesson's own page: an unread list is
+    never "bucket clear" (gate 7 N-2)."""
+    if after.unread or (after.entry is not None and after.entry.queue_error is not None):
         return f"/record/{record_id}"
     return _hop_url(after.next_id)
 
@@ -2989,7 +3028,7 @@ async def commit_drift_confirm(
     if slot is not None:
         slot.clear_for_record(record_id)
     if collapse:
-        await asyncio.to_thread(_sweep_stale_proposal, request)
+        await _sweep_stale_proposal(request)
 
     # §2 (mirrors action_confirm's evidence block): built ONCE here so
     # the offer branches below and the plain success leg both use it —
@@ -3849,7 +3888,7 @@ async def retire_bulk(
         # user is waiting through, so the strip stays up for it (R2).
         await hub.publish(envelope_bulk_progress(done, total))
     _force_refresh(request, f"bucket:{name}")
-    await asyncio.to_thread(_sweep_stale_proposal, request)  # review F3: bulk-retired records
+    await _sweep_stale_proposal(request)  # review F3: bulk-retired records
 
     if failed_id is not None:
         return _render(

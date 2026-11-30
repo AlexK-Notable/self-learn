@@ -520,9 +520,15 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     if not setting.override_channel:
         return None
     override_var = _override_env_var(setting.name)
-    if _SKIP_OWN_OVERRIDES.get() and _OWN_OVERRIDES.get(override_var, 0) > 0:
-        return None  # this process's own span, asked to be left out
-    result = config.read_override(setting.name)
+    if _SKIP_OWN_OVERRIDES.get():
+        # One look, under the lock the span changes both under: the count
+        # and the variable are seen together or not at all.
+        with _OWN_OVERRIDES_LOCK:
+            if _OWN_OVERRIDES.get(override_var, 0) > 0:
+                return None  # this process's own span, asked to be left out
+            result = config.read_override(setting.name)
+    else:
+        result = config.read_override(setting.name)
     if result is None:
         return None
     override_raw, is_none = result
@@ -2205,23 +2211,23 @@ def override(name: str, value: SettingValue) -> Iterator[None]:
     prior = os.environ.get(env_var)
     # Only a span that put the override there counts as this process's
     # own: one already in the environment was somebody's, and stays shown.
-    # The count is raised BEFORE the variable is set and lowered AFTER it
-    # is taken back, so a reader on another thread never sees the variable
-    # without the count (`without_own_overrides`).
+    # The count and the variable change together under one lock, which
+    # `without_own_overrides`'s reader takes for its one look, so a reader
+    # on another thread never sees the variable without the count.
     own = prior is None
-    if own:
-        with _OWN_OVERRIDES_LOCK:
+    with _OWN_OVERRIDES_LOCK:
+        if own:
             _OWN_OVERRIDES[env_var] = _OWN_OVERRIDES.get(env_var, 0) + 1
-    os.environ[env_var] = encoded
+        os.environ[env_var] = encoded
     try:
         yield
     finally:
-        if prior is None:
-            os.environ.pop(env_var, None)
-        else:
-            os.environ[env_var] = prior
-        if own:
-            with _OWN_OVERRIDES_LOCK:
+        with _OWN_OVERRIDES_LOCK:
+            if prior is None:
+                os.environ.pop(env_var, None)
+            else:
+                os.environ[env_var] = prior
+            if own:
                 left = _OWN_OVERRIDES.get(env_var, 0) - 1
                 if left > 0:
                     _OWN_OVERRIDES[env_var] = left

@@ -1123,6 +1123,63 @@ class TestNonBlockingStart:
         await manager.wait_for_turn()
         assert engine.interrupt_calls == calls_at_esc + 1  # replayed once post-connect
 
+    @staticmethod
+    def _blocking_manager(engine: PaneEngine):
+        """A manager built as production builds it (`context_builder_blocks=
+        True`: the context read runs on a worker thread), with a builder
+        that waits until the test lets it go."""
+        import threading
+
+        entered, release = threading.Event(), threading.Event()
+        made: list[PaneEngine] = []
+
+        def context_builder(record_id: str) -> PaneContext:
+            entered.set()
+            assert release.wait(10), "the test never released the context read"
+            return _ctx(record_id)
+
+        def engine_factory() -> PaneEngine:
+            made.append(engine)
+            return engine
+
+        manager = pane.PaneManager(
+            engine_factory=engine_factory, context_builder=context_builder,
+            app_hub=AppEventHub(), refresh_hub=RefreshHub(), runner=FakeRunner(),
+            context_builder_blocks=True,
+        )
+        return manager, entered, release, made
+
+    async def test_an_esc_during_the_threaded_context_read_parks_the_turn(self) -> None:
+        """gate 7 N-1: on the production path the context is read on a
+        worker thread; an Esc landing meanwhile must park the session
+        before any engine starts, as an Esc before the turn began does.
+        Mutation: drop the latch re-check after the read -> `_drain`
+        erases the Esc and the turn runs, red. Positive control: with no
+        Esc the same manager starts the engine and finishes the turn."""
+        import asyncio
+
+        engine = FakeEngine(turns=[[Result("success", 0.0, None)]])
+        manager, entered, release, made = self._blocking_manager(engine)
+        assert await manager.start(RECORD_ID) == "started"
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()  # the read is running on its thread
+        assert await manager.interrupt(RECORD_ID) is True
+        release.set()
+        await manager.wait_for_turn()
+        snap = manager.snapshot(RECORD_ID)
+        assert made == []
+        assert snap.state == pane.STATE_ENDED
+        assert snap.error_message is not None and "interrupted before the conversation started" in snap.error_message
+
+        engine2 = FakeEngine(turns=[[Result("success", 0.0, None)]])
+        manager2, _entered2, release2, made2 = self._blocking_manager(engine2)
+        release2.set()
+        await _start_and_join(manager2, RECORD_ID)
+        assert made2 == [engine2]  # control: the threaded path does start the engine
+
     async def test_teardown_cancels_or_awaits_the_drain_before_returning(self) -> None:
         # F3, first half: by the time any teardown path returns, the
         # predecessor's drain cannot run again — a successor claims a

@@ -293,10 +293,12 @@ answers five more reads (`locate`, `record`, `lessons`, `buckets`,
   thread, so the server keeps answering other pages meanwhile.
 - **A read that could not be made is never "not there".** The reads
   raise instead of answering "no such lesson" or "no buckets": an action
-  then runs nothing and keeps any pane proposal, and a page says the
-  ledger could not be read (503) instead of "not found" or "nothing is
-  waiting". After a verb has run, a failed read only drops the next-lesson
-  link.
+  then runs nothing, keeps any pane proposal, and its bar says the
+  ledger could not be read and nothing was done; a page says the same
+  (503) instead of "not found" or "nothing is waiting". After a verb has
+  run, a failed read, or a lesson list the service could not read, only
+  drops the next-lesson link: the redirect goes to the lesson itself,
+  never to "bucket clear".
 - **With no service running** (always on Windows, where the UI does not
   ask it) each read is one `self-learn` process, about 0.2 s. Processes
   per action, against `fc360f0e` (before S-209):
@@ -308,9 +310,13 @@ answers five more reads (`locate`, `record`, `lessons`, `buckets`,
   | Bucket page's slow section | report and status at once, then 1 | report and status at once |
   | Approve (`route`) | 2 + the verb | 1 + the verb |
   | Reject, defer, retire, and the other confirms | 1 + the verb | 1 + the verb |
+  | A confirm that collapses a cluster, or a bulk retire | 1 more (the check on a waiting pane proposal) | 0 more |
   | A confirm whose verb failed | 1 (2 for `route`) | 0 |
-  | Disarm, change destination, arm, commit-drift arm or cancel | 1 each | 0 |
-  | Pane proposal: arm / confirm / cancel | 1 / 2 + the verb / 1 | 0 / 1 + the verb / 0 |
+  | Disarm, change destination, arm | 1 each | 0 |
+  | Commit-drift: arm / cancel / confirm | 2 (the dry-run, then 1) / 1 / 2 + the commit and the approval | 1 / 0 / 1 + the commit and the approval |
+  | Host add: arm / cancel / confirm | 1 / 1 / 1 + the verb | 0 / 0 / 0 + the verb |
+  | Pane proposal: arm / confirm | 1 / 2 + the verb | 0 / 1 + the verb |
+  | Pane proposal: cancel / dismiss | 0 / 1 on a lesson page, 0 on a bucket page (1 for a cancel that comes too late) | 0 / 0 |
   | Home with suggestions; Health with deferred lessons | 1 more each | 0 |
   | Iterate start; resume; the pane's propose tool | 1; 2; 1 | 0 |
 

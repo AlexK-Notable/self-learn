@@ -536,6 +536,17 @@ def test_code_put_back_is_the_running_code_again(home, listener, monkeypatch, ca
     assert "is the running code again" in capsys.readouterr().err
 
 
+def test_a_listener_that_never_took_a_fingerprint_answers_nothing(home, listener, monkeypatch):
+    """What is on disk later is not adopted as the running code: an edit
+    saved in between would be answered for by old code. Mutation: take the
+    fingerprint at the first look instead -> red."""
+    state = dict(reads._stale_state, at=None, loaded=None, seen=None, stale=True)  # noqa: SLF001
+    monkeypatch.setattr(reads, "_stale_state", state)
+    assert reads.code_is_stale() is True
+    assert wire.ask(home, "list") is None
+    assert state["loaded"] is None
+
+
 def test_code_that_cannot_be_fingerprinted_answers_nothing(home, listener, monkeypatch):
     """Mutation: treat an unknown fingerprint as unchanged -> red."""
     monkeypatch.setattr(reads, "_files_now", lambda: "")
@@ -574,8 +585,9 @@ def test_a_request_thread_that_cannot_start_does_not_end_the_listener(home, list
             return super().start()
 
     monkeypatch.setattr(reads.threading, "Thread", Scarce)
-    assert wire.ask(home, "list") is None
-    assert wire.ask(home, "list") is not None
+    assert wire.ask(home, "list", timeout=3.0) is None
+    after = wire.ask(home, "list", timeout=3.0)
+    assert after is not None and after.error is None and len(after.data) == 2
 
 
 def test_the_settings_read_leaves_out_what_the_service_set_on_itself(home):

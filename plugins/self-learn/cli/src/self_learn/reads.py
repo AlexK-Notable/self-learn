@@ -471,8 +471,9 @@ def code_is_stale() -> bool:
     """Whether the code on disk differs from the code this process runs.
     Looked at again at most every ``_STALE_CHECK_EVERY_SECS``. Not for
     good: code put back as it was is the running code again. A fingerprint
-    that cannot be worked out counts as stale (unknown code answers
-    nothing). Each change of the answer is one line on stderr."""
+    that cannot be worked out, now or when the listener started, counts as
+    stale (unknown code answers nothing; the service's own restart puts it
+    right). Each change of the answer is one line on stderr."""
     with _stale_lock:
         now = time.monotonic()
         if _stale_state["at"] is not None and now - _stale_state["at"] < _STALE_CHECK_EVERY_SECS:
@@ -480,7 +481,10 @@ def code_is_stale() -> bool:
         _stale_state["at"] = now
         try:
             if _stale_state["loaded"] is None:
-                _stale_state["loaded"] = _code_now()
+                # No fingerprint was taken when the listener started, so
+                # what this process runs is unknown: whatever is on disk
+                # now must not be adopted as "the running code".
+                raise LookupError("no fingerprint of the running code")
             seen = _files_now()
             if seen and seen == _stale_state["seen"]:
                 return bool(_stale_state["stale"])
