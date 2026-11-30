@@ -2561,6 +2561,13 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
+    # S-207: a usage filing the read listener started is a child of this
+    # process; let it finish (it is stopped after two minutes at most)
+    # before this image is replaced, so no flush is left behind unreaped.
+    with contextlib.suppress(Exception):
+        from . import reads
+
+        reads.settle_filing(150.0)
     try:
         if request_id is not None:
             env[_RESTART_ID_ENV] = request_id

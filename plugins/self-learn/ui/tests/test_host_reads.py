@@ -230,7 +230,7 @@ def test_with_the_service_listening_a_lesson_page_starts_no_command_for_its_list
         listener.close()
 
 
-# --------------------------------------- a lesson's page (S-NEXT-host-reads-3)
+# --------------------------------------- a lesson's page (S-209)
 
 
 _WHERE = {"path": "/l/skills/s/pending/lrn-aa000001.md", "bucket_dir": "/l/skills/s",

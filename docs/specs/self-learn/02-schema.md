@@ -4968,7 +4968,7 @@ the file costs one slow read and changes no answer.
   setting again every 5 s and, finding it off, forgets what it holds. Off
   leaves the files where they are.
 
-### 3a.10b The host service's read listener *(S-NEXT-host-reads)*
+### 3a.10b The host service's read listener *(S-207)*
 
 The web UI displays and parses; it does not gather (the user, 2026-11-30:
 "web ui is web ui. it handles displaying and parsing data, not gathering
@@ -4987,7 +4987,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   function the command calls, so the two cannot differ: `attention`
   (`attention --json`, no arguments), `list` (`list --json`; arguments
   `include_deferred`, `surface_fill`, `record_id`, `surface_fill_id`),
-  and, *(S-NEXT-host-reads-2)*, `status` (`status --json`; `fast` for
+  and, *(S-208)*, `status` (`status --json`; `fast` for
   `--fast`), `report` (`report --json --no-flush`), `mine-status`
   (`mine status --json`) and `config` (`config get --json`). The last
   four use the service's own cache folder and environment, and refuse
@@ -5001,9 +5001,10 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   command that can be stopped and gives its memory back.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
-  malformed request, an argument the listener does not know) and `busy`
-  (more than four requests at once, after a 5 s wait) all mean "start the
-  command instead": the client treats them as no answer. `no-home` (the
+  malformed request, an argument the listener does not know), `busy`
+  (more than four requests at once, after a 5 s wait) and `stale-code`
+  (below) all mean "start the command instead": the client treats them
+  as no answer. `no-home` (the
   ledger folder is missing or not a repository, in the command's words)
   and `failed` (the read raised) are the read's own failure and are
   reported as one; the command is not started for the same work.
@@ -5017,20 +5018,47 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   the service's process, while a tick's job may be running. A read that
   raises is that request's failed answer and nothing more; the listener
   failing to start is one line on stderr and the service runs the same.
-- **Filing usage events** *(S-NEXT-host-reads-2)*. One piece of upkeep
+- **Old code answers nothing.** The service keeps the code it started
+  with until it restarts itself between jobs, which can be hours after a
+  landing, or longer while a restart is refused. A read made by old code
+  is not the read the command would make. So the listener compares the
+  package's source files on disk (path, size and modification time of
+  each) with what it loaded, at most every 2 s, and from the first
+  difference refuses every request with `stale-code` until the process
+  is replaced. The modules the reads use are loaded when the listener
+  starts, so a request never loads a newer file into an older process.
+- **Whose environment.** A read runs in the service's process, with the
+  service's environment, not the asker's. Where an answer depends on the
+  environment (a setting's value and source in `config`, the inbox's
+  money-hold reason) it is the service's that counts: the service runs
+  the jobs. One exception is made in `config`: an override the service
+  set on itself for the length of a job (`worker.autokick`, by
+  `settings.override`) is its own working state and is left out
+  (`settings.without_own_overrides`); an override that was in its
+  environment already is shown.
+- **The socket** is bound under a name of its own, given mode 0600, moved
+  onto `reads.sock` and only then told to listen, so nobody can reach it
+  before it is private, a socket a dead process left is replaced in one
+  step, and a step that fails leaves nothing behind. Closing stops the
+  listener at once and removes the socket if it is still its own.
+- **Filing usage events** *(S-208)*. One piece of upkeep
   rides on the `report` read, because it rode on the `report` command
   (11 §4.2): when the answer says usage events wait in the spool, the
-  service starts one `telemetry flush` command, after answering, at most
-  once every ten minutes per ledger and never two at once. It is a
-  command of its own, so it commits and pushes exactly as a flush always
-  has, beside whatever job is running, and is stopped after 120 s. A
-  failure is one line on the service's stderr. The web UI starts no
+  service starts one `telemetry flush` command, on a thread of its own
+  so the answer does not wait for it, at most once every ten minutes per
+  ledger and never two at once. It is a command of its own, in a process
+  group of its own: it commits and pushes exactly as a flush always has
+  (its commit is stamped as a command's flush is, not as `serve`), beside
+  whatever job is running, and it and anything it started are stopped
+  after 120 s. The service waits for a filing in flight before it
+  replaces itself with new code, and for 5 s when it stops. A failure is
+  one line on the service's stderr. The web UI starts no
   flush; with no service running, waiting events are filed by the next
   command that changes the ledger.
 - **The switch.** `serve.reads` (bool, default on;
   `SELF_LEARN_SERVE_READS`), read when the service starts: off, it never
   listens and every read is a command again.
-- **A lesson's page** *(S-NEXT-host-reads-3)*. The web UI opens no lesson,
+- **A lesson's page** *(S-209)*. The web UI opens no lesson,
   proposal, diff or cluster file. Five reads, made by `record_page`, give
   what its pages showed from those files. They have no older command;
   `self-learn read` prints them (next item).
@@ -5072,7 +5100,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   lessons; the queue rows inside `record` carry the `list` command's own
   refusal instead. They read only under the ledger folder (the queue rows
   read what the `list` read reads), so they do not refuse `wrong-home`.
-- **The command** *(S-NEXT-host-reads-3)*. `self-learn read NAME [--args
+- **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI
   starts it for the five reads above when the listener gives no answer.

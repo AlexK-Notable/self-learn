@@ -258,7 +258,7 @@ plane, fixes the mechanism.
   among the tracked plane's files, ISO-8601 UTC, or null; a pull that
   brings another machine's events in moves it too) and `flush_state`. The
   web UI's pages read the report with `--no-flush`. *Amended again
-  (S-NEXT-host-reads-2):* what waits is filed by the host service, with
+  (S-208):* what waits is filed by the host service, with
   one `telemetry flush` command started when it answers a report read
   (still the human-triggered class: someone is looking at the counts), at
   most once every ten minutes (02 §3a.10b). The web UI starts none.

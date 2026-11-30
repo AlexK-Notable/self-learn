@@ -1,4 +1,4 @@
-"""ledger.py's lesson reads (S-NEXT-host-reads-3): where a lesson lives,
+"""ledger.py's lesson reads (S-209): where a lesson lives,
 its whole page in one read, buckets and their clusters, plus the
 registry and sentinel reads. This server opens no lesson file: with no
 host service listening (the suite pins a CLI override, so none is ever

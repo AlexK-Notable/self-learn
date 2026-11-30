@@ -22,6 +22,9 @@ from self_learn.ledger_ops import create_record
 
 from support import make_behavior, make_env
 
+#: The real filing call, taken before any test stubs it.
+_REAL_RUN_FLUSH = reads._run_flush  # noqa: SLF001
+
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
@@ -30,6 +33,23 @@ def home(tmp_path, monkeypatch):
     create_record(env.ledger, make_behavior(record_id="lrn-aa000002"))
     monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
     return env.ledger
+
+
+@pytest.fixture
+def one_put_off(home):
+    """A third lesson, put off until far ahead: only `--include-deferred`
+    lists it."""
+    from self_learn.ledger_ops import find_record_path
+    from self_learn.records import Record
+
+    create_record(home, make_behavior(record_id="lrn-aa000003"))
+    path = find_record_path(home, "lrn-aa000003")
+    record = Record.from_path(path)
+    record.set_status("deferred")
+    record.set_deferred_until("2099-01-01")
+    record.set_deferred_count(1)
+    record.write(path)
+    return "lrn-aa000003"
 
 
 @pytest.fixture
@@ -71,6 +91,16 @@ def test_the_list_read_is_what_the_command_prints(home, capsys, args, argv):
     assert [i["id"] for i in json.loads(_printed(capsys, "list", "--json")[1])] == [
         "lrn-aa000001", "lrn-aa000002"]  # control: both lessons are listed
     assert reads.answer(home, _request(home, "list", args)) == {"v": 1, "ok": True, "data": printed}
+
+
+def test_a_lesson_put_off_is_listed_only_when_asked_for(home, one_put_off, capsys):
+    """The option reaches the reader. Mutation: drop `include_deferred` in
+    `_read_list` -> red."""
+    plain = reads.answer(home, _request(home, "list"))["data"]
+    with_put_off = reads.answer(home, _request(home, "list", {"include_deferred": True}))["data"]
+    assert one_put_off not in [i["id"] for i in plain]  # control: it really is put off
+    assert one_put_off in [i["id"] for i in with_put_off]
+    assert with_put_off == json.loads(_printed(capsys, "list", "--json", "--include-deferred")[1])
 
 
 def test_the_attention_read_is_the_reader_s_document(home, monkeypatch):
@@ -264,6 +294,9 @@ def _no_filing_carried_over(monkeypatch):
     real unless it says so."""
     monkeypatch.setattr(reads, "_usage_last_started", {})
     monkeypatch.setattr(reads, "_run_flush", lambda home: None)
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False})
+    yield
+    assert reads.settle_filing(10.0)  # no filing thread outlives its test
 
 
 def _settled(value):
@@ -308,7 +341,8 @@ def test_the_report_read_never_files_by_itself(home, capsys):
     assert {p.name: p.read_text() for p in telemetry.spool_dir().glob("*.jsonl")} == spooled
 
 
-@pytest.mark.parametrize("read, args", [("status", {}), ("report", {}), ("mine-status", {}), ("config", {})])
+@pytest.mark.parametrize("read, args", [("status", {}), ("status", {"fast": True}), ("report", {}),
+                                        ("mine-status", {}), ("config", {})])
 def test_a_read_that_uses_this_process_s_own_cache_refuses_another_ledger(
     home, tmp_path, monkeypatch, read, args
 ):
@@ -380,8 +414,8 @@ def test_nothing_waiting_files_nothing_and_no_other_read_files(home, monkeypatch
 
 
 def test_a_filing_that_fails_is_said_once_and_harms_nothing(home, monkeypatch, capsys):
-    """Mutation: let a failing flush raise out of its thread, or say
-    nothing -> red."""
+    """Mutations: let a failing flush raise out of its thread -> the lock
+    stays held, red; say nothing, or say it twice -> red."""
     from self_learn import telemetry
 
     def refuse(_home):
@@ -391,21 +425,167 @@ def test_a_filing_that_fails_is_said_once_and_harms_nothing(home, monkeypatch, c
     telemetry.spool_event("offer-made")
     capsys.readouterr()
     assert reads.answer(home, _request(home, "report"))["ok"] is True
-    assert _wait_for(lambda: not reads._USAGE_FILING_LOCK.locked() and "not filed" in capsys.readouterr().err)  # noqa: SLF001
+    assert reads.settle_filing(10.0)
+    assert not reads._USAGE_FILING_LOCK.locked()  # noqa: SLF001
+    said = capsys.readouterr().err
+    assert said.count("usage events were not filed") == 1
+    assert "exit 4: self-learn: telemetry flush refused" in said
 
 
-def test_the_filing_is_a_real_telemetry_flush(home, monkeypatch):
+def test_the_filing_is_a_real_telemetry_flush(home):
     """The command itself, once: the spool is emptied into the ledger.
     Mutation: run any other command -> red."""
-    import importlib
-
     from self_learn import telemetry
 
-    monkeypatch.undo()
-    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
-    real = importlib.reload(importlib.import_module("self_learn.reads"))._run_flush  # noqa: SLF001
     telemetry.spool_event("offer-made")
     assert telemetry.filing_state(home)["waiting"] == 1
-    assert real(home) is None
+    assert _REAL_RUN_FLUSH(home) is None
     state = telemetry.filing_state(home)
     assert state["waiting"] == 0 and state["filed_at"] is not None
+
+
+def test_a_filing_that_hangs_is_stopped_with_what_it_started(home, monkeypatch, tmp_path):
+    """The flush runs in a process group of its own, so stopping it stops
+    a push under it. Mutation: stop only the command itself -> the
+    grandchild's file appears, red."""
+    import sys
+    import time
+
+    mark = tmp_path / "grandchild-finished"
+    late = tmp_path / "late.py"
+    late.write_text("import sys, time\ntime.sleep(3)\nopen(sys.argv[1], 'w').close()\n")
+    hang = tmp_path / "hang.py"
+    hang.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        "time.sleep(60)\n"
+    )
+    real_popen = reads.subprocess.Popen
+    monkeypatch.setattr(reads.subprocess, "Popen",
+                        lambda argv, **kw: real_popen([sys.executable, str(hang), str(late), str(mark)], **kw))
+    monkeypatch.setattr(reads, "_USAGE_FILING_TIMEOUT_SECS", 0.5)
+    assert _REAL_RUN_FLUSH(home) == "stopped after 0s"
+    time.sleep(4)
+    assert not mark.exists()
+
+
+def test_a_filing_in_flight_is_waited_for(home, monkeypatch):
+    """Before the service stops or replaces itself it lets a filing
+    finish. Mutation: make `settle_filing` return at once -> red."""
+    from self_learn import telemetry
+
+    go = threading.Event()
+    monkeypatch.setattr(reads, "_run_flush", lambda h: go.wait(10) and None)
+    telemetry.spool_event("offer-made")
+    reads.answer(home, _request(home, "report"))
+    assert reads.settle_filing(0.1) is False
+    go.set()
+    assert reads.settle_filing(10.0) is True
+
+
+# ------------------------------------------- old code, and the service's own state
+
+
+def test_a_service_still_on_old_code_sends_the_asker_to_the_command(home, listener, monkeypatch):
+    """After a landing the service runs its old code until it restarts
+    between jobs; until then every request is refused and the client
+    starts the command, which runs the new code. Mutations: never look at
+    the code on disk -> red; answer anyway -> red."""
+    assert wire.ask(home, "list") is not None  # control: it answers while the code is the same
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False})
+    monkeypatch.setattr(reads, "_code_now", lambda: "another-signature")
+    assert reads.code_is_stale() is True
+    assert wire.ask(home, "list") is None
+    # ... and stays so: only a restart loads the new code.
+    monkeypatch.setattr(reads, "_code_now", reads._code_loaded)  # noqa: SLF001
+    assert reads.code_is_stale() is True
+
+
+def test_the_code_on_disk_is_looked_at_again_only_every_two_seconds(monkeypatch):
+    """Mutation: stat every source file on every request -> red."""
+    looks: list = []
+    monkeypatch.setattr(reads, "_code_now", lambda: looks.append(1) or reads._code_loaded())  # noqa: SLF001
+    for _ in range(50):
+        assert reads.code_is_stale() is False
+    assert len(looks) == 1
+
+
+def test_the_settings_read_leaves_out_what_the_service_set_on_itself(home):
+    """While a job runs the service holds `worker.autokick` off on itself.
+    The Settings page must not show that as something a person set in a
+    terminal. Mutations: drop `without_own_overrides` in `_read_config` ->
+    red; make it skip an override that was already in the environment ->
+    the second half red."""
+    def row(rows, name="worker.autokick"):
+        return next(r for r in rows if r["name"] == name)
+
+    before = row(reads.answer(home, _request(home, "config"))["data"])
+    with serve._worker_autokick_disabled():  # noqa: SLF001
+        held = row(cli.config_rows(home))
+        assert held["source"].startswith("override:") and held["warn"]  # control: the span is open
+        assert row(reads.answer(home, _request(home, "config"))["data"]) == before
+    assert before["warn"] is None and not before["source"].startswith("override:")
+
+
+def test_an_override_somebody_set_is_still_shown(home, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_WORKER_AUTOKICK", "0")
+    with serve._worker_autokick_disabled():  # noqa: SLF001
+        rows = reads.answer(home, _request(home, "config"))["data"]
+    shown = next(r for r in rows if r["name"] == "worker.autokick")
+    assert shown["source"].startswith("override:") and shown["warn"]
+
+
+# ------------------------------------------------------- making the socket
+
+
+def test_closing_is_immediate(home):
+    """Mutation: wait for a poll interval at close -> red."""
+    import time
+
+    started = reads.start(home)
+    assert started is not None
+    began = time.monotonic()
+    started.close()
+    assert time.monotonic() - began < 0.3
+    assert not started.path.exists()
+    started.close()  # a second close is harmless
+
+
+def test_a_socket_that_cannot_be_made_private_leaves_nothing_behind(home, monkeypatch, capsys):
+    """Mutation: bind on the real name first, or keep the socket when the
+    mode cannot be set -> red (a file is left, or something accepts)."""
+    def refuse(*_a, **_k):
+        raise PermissionError("cannot set the mode")
+
+    monkeypatch.setattr(reads.os, "chmod", refuse)
+    assert reads.start(home) is None
+    assert "not answering reads: PermissionError" in capsys.readouterr().err
+    folder = wire.socket_path(home).parent
+    assert [p.name for p in folder.iterdir() if "reads.sock" in p.name] == []
+    assert wire.ask(home, "list") is None
+
+
+def test_starting_does_not_touch_the_process_s_file_mode_mask(home):
+    """Mutation: change the umask around the bind -> red."""
+    mask = os.umask(0o022)
+    try:
+        seen: list[int] = []
+        real_bind = socket.socket.bind
+
+        class Watching(socket.socket):
+            def bind(self, where):
+                now = os.umask(0o022)
+                seen.append(now)
+                os.umask(now)
+                return real_bind(self, where)
+
+        original = reads.socket.socket
+        reads.socket.socket = Watching
+        try:
+            started = reads.start(home)
+        finally:
+            reads.socket.socket = original
+        assert started is not None and seen == [0o022]
+        started.close()
+    finally:
+        os.umask(mask)

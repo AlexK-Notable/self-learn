@@ -1,4 +1,4 @@
-"""The lesson page's reads and the `read` command (S-NEXT-host-reads-3,
+"""The lesson page's reads and the `read` command (S-209,
 02 §3a.10b): the host service gathers what a lesson's page shows
 (`self_learn.record_page`, served as the `locate`, `record`, `lessons`,
 `buckets` and `bucket` reads), and `self-learn read NAME --args JSON`

@@ -10,7 +10,7 @@ reads), and ``self-learn read`` prints the same answers when the service
 gives none.
 
 Each function is as forgiving as the web UI code it replaced (the UI's
-``ledger.py`` before S-NEXT-host-reads-3):
+``ledger.py`` before S-209):
 
 - a lesson that cannot be found is ``None``, never an error;
 - a lesson file that cannot be read or parsed gives its salvage layers

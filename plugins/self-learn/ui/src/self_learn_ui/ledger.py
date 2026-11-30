@@ -8,7 +8,7 @@ is started (``self-learn <cmd> --json`` for list/status/report/mine-
 status/settings, ``self-learn read <name>`` for a lesson's page, its
 bucket and the bucket list) — the CLI's own computed shapes, never
 re-derived here. This module opens no lesson, proposal, diff or cluster
-file (S-NEXT-host-reads-3); it turns the plain answers into small
+file (S-209); it turns the plain answers into small
 read-only objects (:class:`RecordPage`, :class:`LessonView`,
 :class:`RecordLocation`, :class:`Bucket`).
 
@@ -535,7 +535,7 @@ def scheduler_next(home: Path) -> str | None:
 
 # ------------------------------------------------------ lessons and buckets
 #
-# S-NEXT-host-reads-3: what a lesson's page shows is gathered by the host
+# S-209: what a lesson's page shows is gathered by the host
 # service (`self_learn.record_page`, the `locate`, `record`, `lessons`,
 # `bucket` and `buckets` reads); this server asks for it (`_ask_host`) and,
 # when there is no usable answer, starts `self-learn read <name> --args

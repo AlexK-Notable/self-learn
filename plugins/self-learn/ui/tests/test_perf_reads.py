@@ -168,7 +168,7 @@ def test_inbox_reads_attention_once_and_seeds_count(tmp_path, monkeypatch):
 
 
 def test_detail_one_record_read_retains_queue_but_probes_only_current(tmp_path, monkeypatch):
-    """The lesson page makes ONE read (S-NEXT-host-reads-3): the lesson,
+    """The lesson page makes ONE read (S-209): the lesson,
     its proposal parts and the queue rows come together, and the next
     lesson to get ready is picked from those rows and the locations the
     same read carries, without another read."""

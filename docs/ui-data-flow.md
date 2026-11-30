@@ -266,7 +266,7 @@ usage line reads "12 recent usage events are not counted yet; the counts
 here were last brought up to date 14 minutes ago". Settings shows the
 settings as the service sees them.
 
-**A lesson's page is asked for too** *(S-NEXT-host-reads-3)*. The UI no
+**A lesson's page is asked for too** *(S-209)*. The UI no
 longer opens a lesson, its proposal, its diff or its bucket's merge
 clusters, and no longer lists the bucket folders itself. The service
 answers five more reads (`locate`, `record`, `lessons`, `buckets`,

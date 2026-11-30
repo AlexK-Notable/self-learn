@@ -1276,7 +1276,7 @@ class TestSurfaceFillWhyRegion:
             },
         }
         # The lesson page's queue rows ride in its one `record` read
-        # (S-NEXT-host-reads-3): inject the row there.
+        # (S-209): inject the row there.
         real_page = ledger_mod.record_page
 
         def page_with_row(*a, **kw):

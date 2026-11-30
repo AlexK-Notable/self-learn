@@ -42,9 +42,13 @@ KIND_UNKNOWN_READ = "unknown-read"
 KIND_WRONG_HOME = "wrong-home"
 KIND_BAD_REQUEST = "bad-request"
 KIND_BUSY = "busy"
+#: The listener runs older code than is on disk now (a landing it has not
+#: restarted onto yet): the command, started fresh, runs the new code.
+KIND_STALE_CODE = "stale-code"
 KIND_FAILED = "failed"
 KIND_NO_HOME = "no-home"
-_ASK_THE_COMMAND = frozenset({KIND_UNKNOWN_READ, KIND_WRONG_HOME, KIND_BAD_REQUEST, KIND_BUSY})
+_ASK_THE_COMMAND = frozenset({KIND_UNKNOWN_READ, KIND_WRONG_HOME, KIND_BAD_REQUEST, KIND_BUSY,
+                              KIND_STALE_CODE})
 
 #: A Unix socket's address holds about 108 bytes; a ledger's cache folder
 #: can be deeper than that (a test's always is).

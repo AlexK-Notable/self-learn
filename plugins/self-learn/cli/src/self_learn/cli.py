@@ -2949,8 +2949,8 @@ def list_json(
     (*surface_fill*) or to the one named (*surface_fill_id*). Read-only:
     it reads lesson files and the files lessons are placed in, writes
     nothing and starts nothing. ``_cmd_list`` prints it after the home
-    gate; the web UI's server calls it in its own process (S-207), so the
-    two can never answer differently."""
+    gate, and the host service's read listener hands it to the web UI
+    (S-207, `reads`), so the two can never answer differently."""
     items = list_items(home, include_deferred=include_deferred)
     if record_id is not None:
         items = [i for i in items if i["id"] == record_id]

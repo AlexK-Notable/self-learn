@@ -44,6 +44,19 @@ raises is that request's failed answer and nothing more. The listener is
 gone for a moment whenever the service restarts itself on new code; a
 client that finds nobody listening starts the command, as before.
 
+The service keeps running the code it started with until it restarts
+itself between jobs, which can be hours after a landing. A read made by
+old code is not the read the command would make, so from the moment the
+code on disk differs from the code this process loaded, every request is
+refused with ``stale-code`` and the client starts the command
+(:func:`code_is_stale`). The modules the reads use are loaded when the
+listener starts, so no request loads a newer file into an older process.
+
+The reads run in the SERVICE's process and environment, not the asker's.
+Where an answer depends on the environment (a setting's value and
+source, the inbox's money-hold reason) it is the service's that counts:
+the service is what runs the jobs.
+
 ``serve.reads`` (default on) is the switch: off, the service never
 listens, and every read is a command again.
 """
@@ -54,8 +67,8 @@ import contextlib
 import contextvars
 import json
 import os
+import signal
 import socket
-import socketserver
 import subprocess
 import sys
 import threading
@@ -161,7 +174,9 @@ def _read_status(home: Path, args: dict) -> Any:
     if _flag(args, "fast"):
         # The fast form prints its payload whatever the folder's state and
         # exits non-zero on a folder nobody can use; a caller of the
-        # command then has only the error.
+        # command then has only the error. It reads the miner's and the
+        # worker's journals through the environment, like the full form.
+        _own_ledger(home)
         data = cli.status_fast_data(home)
         if data.get("home_state") not in ("ok", "uninitialized"):
             _gate(home)
@@ -194,18 +209,23 @@ def _read_mine_status(home: Path, args: dict) -> Any:
 
 
 def _read_config(home: Path, args: dict) -> Any:
-    """``config get --json``: every setting, as this service sees it."""
+    """``config get --json``: every setting, as this service was started.
+    While a job runs the service holds an override on itself
+    (``serve._worker_autokick_disabled``); that is the service's own
+    working state, not something a person set in a terminal, and is left
+    out (``settings.without_own_overrides``)."""
     _only(args)
     _own_ledger(home)
-    from . import cli
+    from . import cli, settings
 
-    return cli.config_rows(home)
+    with settings.without_own_overrides():
+        return cli.config_rows(home)
 
 
 # ----------------------------------------------- the lesson page's reads
 #
 # What the web UI used to read out of the ledger folder itself to show a
-# lesson (S-NEXT-host-reads-3; `record_page`). Unlike the reads above, these
+# lesson (S-209; `record_page`). Unlike the reads above, these
 # have no older command of their own: `self-learn read <name>` prints them.
 #
 # None of them applies `_gate`: the UI code they replace answered "no such
@@ -300,7 +320,8 @@ READS: dict[str, Callable[[Path, dict], Any]] = {
 # `telemetry flush` command, not a call: the flush commits to the ledger
 # under the commit lock and pushes, and a command does that exactly as it
 # always has, beside whatever job this process is running, and can be
-# stopped if the push hangs.
+# stopped if the push hangs. Its commit is stamped as every flush a
+# command starts is stamped (11 §4.2).
 
 USAGE_FILING_EVERY_SECS = 600.0
 _USAGE_FILING_TIMEOUT_SECS = 120.0
@@ -314,22 +335,55 @@ _usage_last_started: dict[str, float] = {}
 _UPKEEP: contextvars.ContextVar[bool] = contextvars.ContextVar("self_learn_reads_upkeep", default=True)
 
 
+_filing_thread: threading.Thread | None = None
+
+
+def _stop_group(proc: "subprocess.Popen[str]") -> None:
+    """Stop *proc* and whatever it started (a `git push` under the flush)."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, AttributeError):
+        with contextlib.suppress(OSError):
+            proc.terminate()
+
+
 def _run_flush(home: Path) -> str | None:
     """One ``telemetry flush`` for *home*; ``None`` when it worked, else
-    one line. The one call the tests stub."""
+    one line. The one call the tests stub. The command runs in a process
+    group of its own so that stopping it after
+    ``_USAGE_FILING_TIMEOUT_SECS`` stops its push too."""
     env = dict(os.environ, SELF_LEARN_HOME=str(home))
     try:
-        done = subprocess.run(
+        proc = subprocess.Popen(
             [sys.executable, "-m", "self_learn.cli", "telemetry", "flush"],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=_USAGE_FILING_TIMEOUT_SECS,
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            text=True, start_new_session=True,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         return f"{type(exc).__name__}: {exc}"[:300]
-    if done.returncode == 0:
+    try:
+        _out, err = proc.communicate(timeout=_USAGE_FILING_TIMEOUT_SECS)
+    except subprocess.TimeoutExpired:
+        _stop_group(proc)
+        with contextlib.suppress(Exception):
+            proc.communicate(timeout=10)
+        return f"stopped after {_USAGE_FILING_TIMEOUT_SECS:.0f}s"
+    if proc.returncode == 0:
         return None
-    last = (done.stderr or "").strip().splitlines()[-1:] or [""]
-    return f"exit {done.returncode}: {last[0]}"[:300]
+    last = (err or "").strip().splitlines()[-1:] or [""]
+    return f"exit {proc.returncode}: {last[0]}"[:300]
+
+
+def settle_filing(timeout: float) -> bool:
+    """Wait up to *timeout* seconds for a filing in flight to finish, so
+    that the process can end or replace itself without leaving a flush
+    behind it. True when none is running at the end. Never raises."""
+    thread = _filing_thread
+    if thread is None or not thread.is_alive():
+        return True
+    with contextlib.suppress(Exception):
+        thread.join(max(0.0, timeout))
+    return not thread.is_alive()
 
 
 def _file_usage(home: Path) -> None:
@@ -363,10 +417,56 @@ def _file_usage_if_due(home: Path, report_data: object) -> bool:
             if last is not None and now - last < USAGE_FILING_EVERY_SECS:
                 return False
             _usage_last_started[key] = now
-        threading.Thread(target=_file_usage, args=(home,), name="self-learn-file-usage", daemon=True).start()
+        global _filing_thread
+        thread = threading.Thread(target=_file_usage, args=(home,), name="self-learn-file-usage", daemon=True)
+        _filing_thread = thread
+        thread.start()
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+# ------------------------------------------------------------- stale code
+
+_STALE_CHECK_EVERY_SECS = 2.0
+_stale_lock = threading.Lock()
+_stale_state: dict[str, Any] = {"at": None, "stale": False}
+
+
+def _code_now() -> str:
+    """The signature of the package's source files as they are on disk now
+    (every file's path, size and modification time: `record_cache`)."""
+    from . import record_cache
+
+    return record_cache._signature()  # noqa: SLF001
+
+
+def _code_loaded() -> str:
+    """The same signature as it was when this process loaded the package."""
+    from . import record_cache
+
+    return record_cache._SIGNATURE  # noqa: SLF001
+
+
+def code_is_stale() -> bool:
+    """Whether the code on disk differs from the code this process loaded.
+    Looked at again at most every ``_STALE_CHECK_EVERY_SECS``; once stale,
+    stale for good (only a restart loads the new code). A signature that
+    cannot be worked out counts as stale: unknown code answers nothing."""
+    with _stale_lock:
+        if _stale_state["stale"]:
+            return True
+        now = time.monotonic()
+        if _stale_state["at"] is not None and now - _stale_state["at"] < _STALE_CHECK_EVERY_SECS:
+            return False
+        _stale_state["at"] = now
+        try:
+            loaded, on_disk = _code_loaded(), _code_now()
+            stale = not loaded or loaded != on_disk
+        except Exception:  # noqa: BLE001
+            stale = True
+        _stale_state["stale"] = stale
+        return stale
 
 
 def answer(home: Path, request: object) -> dict:
@@ -406,62 +506,89 @@ def answer_without_upkeep(home: Path, request: object) -> dict:
 # --------------------------------------------------------------- the listener
 
 
-class _Handler(socketserver.BaseRequestHandler):
-    def handle(self) -> None:
-        server: _Server = self.server  # type: ignore[assignment]
-        sock: socket.socket = self.request
+class Listener:
+    """A running listener: one thread accepts, each request is answered on
+    a thread of its own, at most ``MAX_AT_ONCE`` at a time.
+    :meth:`close` stops it at once and removes its socket."""
+
+    def __init__(self, sock: socket.socket, path: Path, home: Path) -> None:
+        self._sock = sock
+        self.path = path
+        self.home = home
+        self.turns = threading.BoundedSemaphore(MAX_AT_ONCE)
+        self._closed = threading.Event()
         try:
-            sock.settimeout(_REQUEST_TIMEOUT_SECS)
-            line = wire.read_line(sock, wire.MAX_REQUEST_BYTES)
+            self._inode: int | None = os.stat(path).st_ino
+        except OSError:
+            self._inode = None
+        self._thread = threading.Thread(target=self._accept, name="self-learn-reads", daemon=True)
+        self._thread.start()
+
+    def _accept(self) -> None:
+        while not self._closed.is_set():
+            try:
+                conn, _addr = self._sock.accept()
+            except OSError:
+                if self._closed.is_set():
+                    return
+                time.sleep(0.05)  # out of file handles for a moment: try again
+                continue
+            if self._closed.is_set():
+                with contextlib.suppress(OSError):
+                    conn.close()
+                return
+            threading.Thread(target=self._serve, args=(conn,), name="self-learn-read", daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(_REQUEST_TIMEOUT_SECS)
+            line = wire.read_line(conn, wire.MAX_REQUEST_BYTES)
             if line is None:
                 return
             try:
                 request = json.loads(line)
             except ValueError:
                 request = None
-            if not server.turns.acquire(timeout=_TURN_WAIT_SECS):
+            if code_is_stale():
+                reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_STALE_CODE,
+                         "error": "this service has not restarted onto the code now on disk"}
+            elif not self.turns.acquire(timeout=_TURN_WAIT_SECS):
                 reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
             else:
                 try:
-                    reply = answer(server.home, request)
+                    reply = answer(self.home, request)
                 finally:
-                    server.turns.release()
-            sock.settimeout(30.0)
-            sock.sendall(wire.encode(reply))
+                    self.turns.release()
+            conn.settimeout(30.0)
+            conn.sendall(wire.encode(reply))
         except Exception:  # noqa: BLE001 - a client that went away is not news
             pass
-
-
-class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-    request_queue_size = 16
-
-    def __init__(self, where: str, home: Path) -> None:
-        self.home = home
-        self.turns = threading.BoundedSemaphore(MAX_AT_ONCE)
-        super().__init__(where, _Handler)
-
-    def handle_error(self, request: Any, client_address: Any) -> None:  # noqa: ARG002
-        pass  # `_Handler.handle` already swallowed everything it could
-
-
-class Listener:
-    """A running listener. :meth:`close` stops it and removes its socket."""
-
-    def __init__(self, server: _Server, path: Path) -> None:
-        self._server = server
-        self.path = path
-        self._thread = threading.Thread(target=server.serve_forever, name="self-learn-reads",
-                                        kwargs={"poll_interval": 0.5}, daemon=True)
-        self._thread.start()
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._server.shutdown()
-        with contextlib.suppress(Exception):
-            self._server.server_close()
+        """Stop accepting now, remove the socket if it is still this
+        listener's, and give a filing in flight a moment to finish."""
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        # Wake the accepting thread: a shutdown does that on Linux, and a
+        # connection does it anywhere.
         with contextlib.suppress(OSError):
-            self.path.unlink()
+            self._sock.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(Exception):
+            with wire.address(self.path) as where:
+                if where is not None:
+                    _someone_listens(where)
+        with contextlib.suppress(OSError):
+            self._sock.close()
+        with contextlib.suppress(Exception):
+            self._thread.join(1.0)
+        with contextlib.suppress(OSError):
+            if self._inode is not None and os.stat(self.path).st_ino == self._inode:
+                self.path.unlink()
+        settle_filing(5.0)
 
 
 def _switch_on(home: Path) -> bool:
@@ -488,38 +615,63 @@ def _someone_listens(where: str) -> bool:
         probe.close()
 
 
+def _load_readers() -> None:
+    """Load every module a read uses, now, from the code this process
+    started with: a request must never be the first to import one, after
+    the files on disk have changed."""
+    from . import attention, cli, record_cache, record_page, report, settings  # noqa: F401
+
+
 def start(home: Path | str) -> Listener | None:
     """Start listening for *home*, or return ``None`` and say why on
     stderr: the setting is off, the platform has no Unix sockets, another
     process already listens there, or the socket could not be made. The
-    service runs the same either way. Never raises."""
+    service runs the same either way. Never raises.
+
+    The socket is made under a name of its own, given its mode, and only
+    then moved onto the name clients use and told to listen: nobody can
+    reach it before it is private, a socket a dead process left behind is
+    replaced in one step, and a step that fails leaves nothing behind."""
     home = Path(home)
     if os.name == "nt" or not hasattr(socket, "AF_UNIX"):
         return None
+    sock: socket.socket | None = None
+    making: Path | None = None
     try:
         if not _switch_on(home):
             return None
+        _load_readers()
         path = wire.socket_path(home)
         path.parent.mkdir(parents=True, exist_ok=True)
         with wire.address(path) as where:
             if where is None:
                 print(f"serve: not answering reads: no socket address for {path}", file=sys.stderr)
                 return None
-            if path.exists() or path.is_symlink():
-                if _someone_listens(where):
-                    print(f"serve: not answering reads: another process listens on {path}", file=sys.stderr)
-                    return None
-                path.unlink()  # left by a process that is gone
-            # Made private from its first instant: the folder's other
-            # entries are this user's already, and the mask covers the gap
-            # between bind and chmod.
-            mask = os.umask(0o177)
-            try:
-                server = _Server(where, home)
-            finally:
-                os.umask(mask)
-        os.chmod(path, 0o600)
-        return Listener(server, path)
+            if (path.exists() or path.is_symlink()) and _someone_listens(where):
+                print(f"serve: not answering reads: another process listens on {path}", file=sys.stderr)
+                return None
+        making = path.with_name(f".{wire.SOCKET_NAME}.{os.getpid()}.making")
+        with contextlib.suppress(FileNotFoundError):
+            making.unlink()
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with wire.address(making) as making_where:
+            if making_where is None:
+                raise OSError(f"no socket address for {making}")
+            sock.bind(making_where)
+        os.chmod(making, 0o600)
+        os.replace(making, path)
+        making = None
+        sock.listen(16)
+        listener = Listener(sock, path, home)
+        sock = None
+        return listener
     except Exception as exc:  # noqa: BLE001 - the scheduler matters more than the listener
         print(f"serve: not answering reads: {type(exc).__name__}: {exc}", file=sys.stderr)
         return None
+    finally:
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.close()
+        if making is not None:
+            with contextlib.suppress(OSError):
+                making.unlink()

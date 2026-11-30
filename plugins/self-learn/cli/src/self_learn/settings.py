@@ -118,11 +118,13 @@ defaults into this table now would let the two drift.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import re
 import shlex
 import socket
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -518,6 +520,8 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     if not setting.override_channel:
         return None
     override_var = _override_env_var(setting.name)
+    if _SKIP_OWN_OVERRIDES.get() and _OWN_OVERRIDES.get(override_var, 0) > 0:
+        return None  # this process's own span, asked to be left out
     result = config.read_override(setting.name)
     if result is None:
         return None
@@ -2199,13 +2203,52 @@ def override(name: str, value: SettingValue) -> Iterator[None]:
     env_var = _override_env_var(name)
     prior = os.environ.get(env_var)
     os.environ[env_var] = _encode_override_value(value, setting.kind)
+    # Only a span that put the override there counts as this process's
+    # own: one already in the environment was somebody's, and stays shown.
+    own = prior is None
+    if own:
+        with _OWN_OVERRIDES_LOCK:
+            _OWN_OVERRIDES[env_var] = _OWN_OVERRIDES.get(env_var, 0) + 1
     try:
         yield
     finally:
+        if own:
+            with _OWN_OVERRIDES_LOCK:
+                left = _OWN_OVERRIDES.get(env_var, 0) - 1
+                if left > 0:
+                    _OWN_OVERRIDES[env_var] = left
+                else:
+                    _OWN_OVERRIDES.pop(env_var, None)
         if prior is None:
             os.environ.pop(env_var, None)
         else:
             os.environ[env_var] = prior
+
+
+#: Override variables this process set on itself with :func:`override` and
+#: has not yet taken back, with how many open spans hold each.
+_OWN_OVERRIDES: dict[str, int] = {}
+_OWN_OVERRIDES_LOCK = threading.Lock()
+_SKIP_OWN_OVERRIDES: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "self_learn_skip_own_overrides", default=False
+)
+
+
+@contextlib.contextmanager
+def without_own_overrides() -> Iterator[None]:
+    """Resolve settings, inside this span and in this thread only, as if
+    this process's own :func:`override` spans were not open (S-207). For a
+    reader that reports the settings to a person from inside a process
+    that is holding an override on itself: the host service answering the
+    Settings page while a job runs would otherwise show
+    ``worker.autokick`` as overridden "for this terminal only", which
+    nobody did. An override that was already in the environment when the
+    span opened is not this process's own and is still reported."""
+    token = _SKIP_OWN_OVERRIDES.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_OWN_OVERRIDES.reset(token)
 
 
 def retired_keys(home: Path | str) -> list[str]:
