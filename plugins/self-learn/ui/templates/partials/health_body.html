@@ -12,6 +12,7 @@
 <div class="health-page">
 <h1>Health</h1>
 <p class="health-sub">How the lessons system is doing over time. Every number here is counted from the ledger; nothing is estimated.{% if health.generated %} Counted on {{ health.generated }}.{% endif %}</p>
+{% include "partials/usage_as_of.html" %}
 
 <div class="health-tiles" role="list">
   {% for t in health.tiles %}

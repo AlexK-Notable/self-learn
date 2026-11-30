@@ -365,6 +365,42 @@ def _hold_back(spool_path: Path, fh: BinaryIO, kept: list[str], refused: list[st
     fh.flush()
 
 
+def filing_state(home: Path | str) -> dict:
+    """How current the tracked plane is, without touching it (S-206):
+    ``waiting``, the events still in the spool (lines that are not blank),
+    and ``filed_at``, when events were last filed into ``<home>/telemetry``
+    (the newest modification time among its files, ISO-8601 UTC; ``None``
+    when nothing has ever been filed; a pull that brings another machine's
+    events in moves it too). Takes no lock and never raises, whatever the
+    spool's path check or the file system says: a spool that cannot be read
+    counts nothing, and a line being written this instant may or may not be
+    counted."""
+    waiting = 0
+    try:
+        for spool_path in sorted(spool_dir().glob("*.jsonl")):
+            try:
+                with open(spool_path, "rb") as fh:
+                    waiting += sum(1 for line in fh if line.strip())
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001 - a read-only count never fails the report
+        pass
+    newest: float | None = None
+    try:
+        for tracked in telemetry_dir(home).glob("*.jsonl"):
+            try:
+                mtime = tracked.stat().st_mtime
+            except OSError:
+                continue
+            newest = mtime if newest is None or mtime > newest else newest
+    except Exception:  # noqa: BLE001 - as above
+        pass
+    filed_at = None
+    if newest is not None:
+        filed_at = datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"waiting": waiting, "filed_at": filed_at}
+
+
 def flush(home: Path | str, *, push: bool = True) -> FlushReport:
     """Move every spooled event into the tracked plane (11 §4.2).
 
