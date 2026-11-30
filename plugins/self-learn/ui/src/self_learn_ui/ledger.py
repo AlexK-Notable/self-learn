@@ -249,7 +249,13 @@ def status_fast(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
 
 
 def report(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
-    return _invoke_json(["report", "--json"], home=home, env=env)
+    """``self-learn report --json --no-flush``: the read-only form. Without
+    ``--no-flush`` the command first files waiting usage events into the
+    ledger, commits and pushes (about 2 s whenever events wait), and the
+    commit made every page forget what it had read. The pages say how
+    current the counts are (``telemetry_filing``), and the server files
+    what waits in the background (`routes._file_usage_if_due`)."""
+    return _invoke_json(["report", "--json", "--no-flush"], home=home, env=env)
 
 
 def mine_status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:

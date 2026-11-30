@@ -44,7 +44,7 @@ from .ledger_ops import open_followups
 from .reachability import reachability_rows
 from .records import Record, RecordError, is_retirement
 from .refread import resolve_ref_target
-from .telemetry import read_events
+from .telemetry import filing_state, read_events
 from . import series as series_mod
 
 #: Answer 9 (attention round, 2026-10-31): lesson capture became silent --
@@ -2304,6 +2304,9 @@ def gather(
             "declined_logged": declined,
             "capture_rate_ceiling": capture_ceiling,
         },
+        # S-206: how current the counts above are. With `--no-flush` (the
+        # web UI's read) events may wait in the spool, uncounted here.
+        "telemetry_filing": {**filing_state(home), "flush_state": flush_state},
         "reference_shelf": _reference_shelf(home, today, flush_state=flush_state),
         "context_budget": context_budget(home, today, flush_state=flush_state),
         "surface_reach": _surface_reach(home, claude_dir, reach_rows),

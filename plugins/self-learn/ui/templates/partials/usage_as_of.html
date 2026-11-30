@@ -1,0 +1,10 @@
+{# S-206: how current the usage counts on this page are. The page's own
+   read never files waiting events; the server files them in the background
+   and the page refreshes when that is done. #}
+{% if usage %}
+<p class="usage-as-of" data-usage-as-of data-usage-waiting="{{ usage.waiting }}">
+  {%- if usage.filed_at %}Usage is counted up to {{ usage.filed_at | humanize_ts }}{% else %}No usage has been counted yet{% endif -%}
+  {%- if usage.waiting %}; {{ usage.waiting }} newer event{{ "s" if usage.waiting != 1 else "" }} {{ "are" if usage.waiting != 1 else "is" }}
+  {%- if usage.filing %} being counted now, and this page will refresh{% else %} not counted yet{% endif %}{% endif %}.
+</p>
+{% endif %}

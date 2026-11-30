@@ -570,8 +570,61 @@ def _render(request: Request, name: str, ctx: dict[str, Any], status_code: int =
 # --------------------------------------------------------------------- Front
 
 
+# ------------------------------------------------- usage counts (S-206)
+#
+# The pages read `report --json --no-flush`, which leaves usage events that
+# hooks and sessions have spooled since the last filing uncounted. Each page
+# that shows the counts says when they were last filed and how many wait,
+# and asks for them to be filed in the background: one `telemetry flush`
+# through the verb runner, at most once every `_USAGE_FILING_EVERY_SECS`
+# for the whole server. The flush changes the ledger, so the open pages
+# refresh themselves when it is done, as after any other change.
+
+_USAGE_FILING_EVERY_SECS = 600.0
+
+
+def _usage_ctx(request: Request, report_data: object) -> dict[str, Any] | None:
+    """What the "counted up to" line needs, or ``None`` when the report
+    does not say (an older CLI, or a failed read)."""
+    filing = report_data.get("telemetry_filing") if isinstance(report_data, dict) else None
+    if not isinstance(filing, dict):
+        return None
+    try:
+        waiting = max(0, int(filing.get("waiting") or 0))
+    except (TypeError, ValueError):
+        waiting = 0
+    return {
+        "filed_at": filing.get("filed_at") if isinstance(filing.get("filed_at"), str) else None,
+        "waiting": waiting,
+        "filing": bool(getattr(request.app.state, "usage_filing", False)),
+    }
+
+
+async def _file_usage(app) -> None:
+    try:
+        await app.state.runner.run(["telemetry", "flush"])
+    finally:
+        app.state.usage_filing = False
+
+
+def _file_usage_if_due(request: Request, usage: dict[str, Any] | None, background_tasks: BackgroundTasks) -> None:
+    """Start the background filing when events wait and the last attempt is
+    old enough; marks *usage* as being filed so the page can say so."""
+    if not usage or not usage["waiting"]:
+        return
+    state = request.app.state
+    now = time.monotonic()
+    last = getattr(state, "usage_filing_started", None)
+    if getattr(state, "usage_filing", False) or (last is not None and now - last < _USAGE_FILING_EVERY_SECS):
+        return
+    state.usage_filing_started = now
+    state.usage_filing = True
+    usage["filing"] = True
+    background_tasks.add_task(_file_usage, request.app)
+
+
 @router.get("/", response_class=HTMLResponse)
-def front(request: Request, notice: str | None = None) -> HTMLResponse:
+def front(request: Request, background_tasks: BackgroundTasks, notice: str | None = None) -> HTMLResponse:
     _note_reload(request)
     generation = _jobs_line_cache(request)["generation"]
     home = _home(request)
@@ -601,6 +654,8 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
     if cache["generation"] == generation:
         cache["line"] = (time.monotonic(), home_model.jobs_line)
     report_data = report_read.data if report_read.ok and isinstance(report_read.data, dict) else {}
+    usage = _usage_ctx(request, report_data)
+    _file_usage_if_due(request, usage, background_tasks)
     # The "Inbox (N)" link fills itself in after load (GET /inbox/count,
     # inbox_routes.py), so the front page never waits on `attention --json`.
     # So does the "Needs your answer" tile (GET /home/needs-you, below).
@@ -614,6 +669,8 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
             # Lane 0's per-day counts, for lane 2's two Home charts
             # (`partials/home_charts.html`); None when the report failed.
             "series": report_data.get("series"),
+            # S-206: how current the usage counts are (`partials/usage_as_of.html`).
+            "usage": usage,
             # The shared header's jobs line, already known here, so the
             # front page does not fetch it a second time.
             "jobs_line": home_model.jobs_line,
@@ -1631,7 +1688,9 @@ def _report_url(q: str, show_all: bool) -> str:
     return "/report" + ("?" + "&".join(params) if params else "")
 
 
-def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
+def _health_ctx(
+    request: Request, *, ttl: float | None, background_tasks: BackgroundTasks | None = None
+) -> dict[str, Any]:
     """The Health page's body context: `report --json` and `status --json`
     (read at the same time, through the shared cache) arranged by
     :func:`health.build_health`. *ttl* overrides the cache's expiry for the
@@ -1659,16 +1718,20 @@ def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
         show_all=show_all,
         titles=_deferred_titles(home, report_read.data),
     )
+    usage = _usage_ctx(request, report_read.data)
+    if background_tasks is not None:
+        _file_usage_if_due(request, usage, background_tasks)
     return {
         "report": report_read.data,
         "report_error": report_read.error,
         "health": model,
         "status_error": status_read.error,
+        "usage": usage,
     }
 
 
 @router.get("/report", response_class=HTMLResponse)
-def report_page(request: Request) -> HTMLResponse:
+def report_page(request: Request, background_tasks: BackgroundTasks) -> HTMLResponse:
     """The Health page (humane lane 2, 09 §2.7): `report --json` and
     `status --json`'s counted facts, arranged in a person's words by
     :func:`health.build_health` -- tiles, three charts, a table of the
@@ -1685,7 +1748,10 @@ def report_page(request: Request) -> HTMLResponse:
     if not is_htmx:
         query = request.url.query
         return _render(request, "report.html", {"lazy": True, "lazy_query": f"?{query}" if query else ""})
-    response = _render(request, "report.html", _health_ctx(request, ttl=_REPORT_CACHE_TTL))
+    response = _render(
+        request, "report.html",
+        _health_ctx(request, ttl=_REPORT_CACHE_TTL, background_tasks=background_tasks),
+    )
     if not restoring:
         q = request.query_params.get("q", "").strip()
         show_all = request.query_params.get("all", "") not in ("", "0")
@@ -1695,12 +1761,15 @@ def report_page(request: Request) -> HTMLResponse:
 
 
 @router.get("/report/body", response_class=HTMLResponse)
-def report_body(request: Request) -> HTMLResponse:
+def report_body(request: Request, background_tasks: BackgroundTasks) -> HTMLResponse:
     """The Health page's body, fetched by the shell after it appeared. A
     failed read comes back as the body's own error strip (nothing else
     about the page is affected); the shell's script shows its own error and
     a retry for a request that fails outright."""
-    return _render(request, "partials/health_body.html", _health_ctx(request, ttl=None))
+    return _render(
+        request, "partials/health_body.html",
+        _health_ctx(request, ttl=None, background_tasks=background_tasks),
+    )
 
 
 # ---------------------------------------------------------------- settings

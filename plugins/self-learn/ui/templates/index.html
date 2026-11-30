@@ -64,6 +64,7 @@
    threaded in by routes.front). Until that partial exists this renders
    nothing. #}
 {% include "partials/home_charts.html" ignore missing %}
+{% include "partials/usage_as_of.html" %}
 
 <section id="lessons" class="home-section" aria-labelledby="lessons-h">
   <h2 id="lessons-h" class="home-h">Lessons to decide ({{ home.lessons | length }})</h2>

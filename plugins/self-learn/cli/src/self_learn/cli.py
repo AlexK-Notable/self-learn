@@ -1100,9 +1100,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="present iff the PostToolUse payload carried an agent_id key",
     )
 
-    sub.add_parser(
+    report_p = sub.add_parser(
         "report", help="facts layer v1 (11 §5): lifecycle + telemetry counts"
-    ).add_argument("--json", action="store_true", dest="as_json")
+    )
+    report_p.add_argument("--json", action="store_true", dest="as_json")
+    report_p.add_argument(
+        "--no-flush", action="store_true", dest="no_flush",
+        help="read only: leave waiting telemetry events in the spool (no commit, no push); "
+             "`telemetry_filing` in the output says how many wait and when events were last filed",
+    )
 
     worker_p = sub.add_parser(
         "worker", help="background pre-analysis worker: kick | run (08 §7.1)"
@@ -4559,7 +4565,7 @@ def _cmd_telemetry_read_observed(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _cmd_report(as_json: bool) -> int:
+def _cmd_report(as_json: bool, *, flush: bool = True) -> int:
     home = resolve_home()
     if (code := _home_gate(home)) is not None:
         return code
@@ -4567,7 +4573,12 @@ def _cmd_report(as_json: bool) -> int:
     # U-readref §6.7/§10.2: the flush outcome is PASSED IN, never inferred
     # from the spool at gather time — a concurrent session's spool write
     # would misreport a healthy run as `refused`.
-    flush_state = _mutating_epilogue(home)
+    # `--no-flush` (S-206) is the read-only form the web UI's pages use: a
+    # flush commits to the ledger and pushes, about 2 s whenever events
+    # wait, and the commit made every page forget what it had read. The
+    # outcome is then the existing "not-attempted", and `telemetry_filing`
+    # says what waits and when events were last filed.
+    flush_state = _mutating_epilogue(home) if flush else "not-attempted"
     facts = report_mod.gather(home, flush_state=flush_state)
     print(report_mod.render_json(facts) if as_json else report_mod.render_text(facts))
     return EXIT_OK
@@ -5573,7 +5584,7 @@ def _main(argv: list[str] | None = None) -> int:
         return _cmd_notice(args)
 
     if args.command == "report":
-        return _cmd_report(as_json=args.as_json)
+        return _cmd_report(as_json=args.as_json, flush=not args.no_flush)
 
     if args.command == "push":
         return _cmd_push()

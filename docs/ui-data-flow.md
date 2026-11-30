@@ -194,14 +194,33 @@ What changed:
   slower than before for that one read (`status --json` 2.9 s against
   2.1 s).
 
+### 2026-11-30: a page view no longer writes to the ledger
+
+`report --json` filed waiting usage events (telemetry) into the ledger
+before counting them: a commit and a push, about 2 s more whenever events
+waited, which is most of the time while sessions are running. The commit
+also changed the ledger, so every open page threw away what it had read
+and read it again.
+
+- **The pages read `report --json --no-flush`**, which counts what is
+  already filed and writes nothing (`ledger.report`).
+- **Home and Health say how current the counts are**: "Usage is counted up
+  to 14 minutes ago; 12 newer events are being counted now, and this page
+  will refresh" (`partials/usage_as_of.html`, from the report's
+  `telemetry_filing`).
+- **The server files what waits in the background**
+  (`routes._file_usage_if_due`): when a page that shows the counts finds
+  events waiting, it starts one `self-learn telemetry flush` through the
+  runner that runs every other change, after the page has been sent, and
+  at most once every ten minutes. When it finishes the open pages refresh,
+  as after any change.
+
 ### Still slow, in order of what it costs
 
 1. **Home and Health, first view or after any change to the ledger: about
    1.1 s.** Of `report --json`'s 1.0 s, 0.17 s is start-up, about 0.5 s is
    working out how much the always-loaded files cost
    (`report.context_budget`), and the rest is reading the lesson files.
-   `report --json` also writes: it files waiting telemetry into the ledger,
-   which changes the ledger and so makes every page read again.
 2. **The first inbox view after the server starts: about 3 s**, while the
    reader's modules load and the transcript sweep behind an item's quoted
    evidence runs for the first time.
