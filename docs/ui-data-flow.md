@@ -1,0 +1,167 @@
+# How the web UI loads its pages
+
+This describes where every page of the web UI gets its data, what each step
+costs, and what is remembered between page views. The numbers were measured on
+2026-11-29 against a ledger of 512 lessons and 99 inbox items, by requesting
+each page from the running service twice and reading the CPU time the service
+and its child processes used. "Before" is the state at `11ffa6fd`; the changes
+made since are in the last section.
+
+## The parts
+
+- **The window.** A browser window opened on `http://127.0.0.1:<port>/`. The
+  pages are plain HTML rendered on the server. Two scripts (`static/app.js`,
+  `static/inbox.js`) and htmx handle keys, partial swaps and live refresh.
+  Rendering in the browser takes 20 to 40 ms and was never the slow part.
+- **The UI server.** One Python process (`self-learn-ui serve`, FastAPI under
+  uvicorn), started by `self-learn-ui.service`. It exits after ten idle
+  minutes and is started again when the window is next opened, so anything it
+  remembers is lost at that point.
+- **The ledger.** The lesson files and everything else under
+  `$SELF_LEARN_HOME`, plus a cache directory beside it. The UI server never
+  writes to the ledger itself.
+- **The CLI.** The `self-learn` command. Every change the UI makes is a
+  `self-learn` verb run as a child process, one at a time. Most reads were
+  also child processes: `self-learn <command> --json`, with the UI parsing
+  the JSON that comes back.
+
+## What a page view does
+
+1. The window asks the UI server for a page (a full page, or with htmx one
+   part of it).
+2. The handler in `routes.py` or `inbox_routes.py` collects the page's data.
+   There are three kinds of read:
+   - **A CLI read**: start `self-learn … --json`, wait, parse the JSON
+     (`ledger.py`, `_invoke_json` and `_run_cli`). Starting the process and
+     importing the CLI costs about 0.2 s before any work is done.
+   - **A direct file read**: the UI opens ledger files itself (a lesson's
+     file, its proposal, its diff, the weekly report's text) or calls a CLI
+     reader function in its own process (the conversation rows of an inbox
+     item).
+   - **A remembered read**: an earlier CLI read served again from the UI
+     server's memory (see "What is remembered").
+3. The handler turns the data into a view model (`models.py`, `health.py`,
+   `settings_view.py`) and renders a Jinja template. This takes a few
+   milliseconds.
+4. Once the page is on screen it fetches the pieces that were left out so the
+   page would not wait for them: the header's "Inbox (N)" link
+   (`/inbox/count`), the header's line about the jobs (`/header/jobs`), and on
+   some pages a slow section (`/report/body`, `/bucket/…/later`,
+   `/inbox/<id>/evidence`, `/home/needs-you`).
+
+## What each page reads
+
+"Cold" is the first view, "again" is the same page requested straight after.
+Time is until the server starts answering; CPU is what the server and its
+child processes used.
+
+| Page | Reads | Cold | Again |
+|---|---|---|---|
+| Inbox (`/inbox`) | `attention --json`, then `attention packet <id> --json` for the item opened first | 3.0 s, 3.0 to 4.5 s CPU | 3.0 s, 3.0 s CPU |
+| Open an inbox item (`/inbox/<id>/workspace`) | `attention --json`, then `attention packet <id> --json` | 3.0 s, 3.0 s CPU | 3.0 s, 3.0 s CPU |
+| An item's evidence, when the first answer came without it (`/inbox/<id>/evidence`) | both again | 3.0 s, 3.0 s CPU | 3.0 s, 3.0 s CPU |
+| Inbox list refresh (`/inbox/list`) | `attention --json` | 1.5 s, 1.5 s CPU | 1.5 s, 1.5 s CPU |
+| Home (`/`) | `list`, `status`, `report`, `mine status`, all at once | 4.1 s, 6.0 s CPU | 0.04 s |
+| Health (`/report`, then `/report/body`) | `report`, `status`, at once | as Home | 0.03 s |
+| A lesson (`/record/<id>`) | the lesson's files directly, plus `list --json` | 0.24 s | 0.23 s |
+| A bucket (`/bucket/…`) | `list`, files directly; then `report` and `status` for `/later` | 0.05 s, then 0.5 s | 0.03 s, 0.17 s |
+| Settings (`/settings`) | `config get --json` | 0.28 s | 0.27 s |
+| Weekly report (`/overseer-report`) | the report's file directly | 0.02 s | 0.01 s |
+| Header pieces (`/inbox/count`, `/header/jobs`) | `attention`; `status --fast` and `mine status` | 0 to 0.2 s | 0 s |
+
+Two things also run without a click while a window is open:
+
+- every 30 seconds the server runs `attention --json` to keep the inbox count
+  and list current (`attention_ticker`), which was 1.5 s of CPU each time;
+- when a file in the ledger changes, the server tells the window, and the
+  window reloads the page it is on (the inbox refreshes its list instead).
+
+## What is remembered
+
+- **`report`, `status`, `list`, `mine status`** are kept in the UI server's
+  memory (`readcache.py`) and shared by Home, Health and the bucket pages. A
+  copy is used only while the ledger has not changed (its git HEAD and the
+  server's own change counter) and for at most 30 seconds. A second request
+  for a read that is already running waits for it rather than starting
+  another.
+- **The header's two pieces** are kept for 30 seconds the same way.
+- **The next lesson in the queue** is read ahead while a lesson page is open
+  (`prefetch.py`), so confirming a decision lands on a page that is ready.
+- **The inbox was never remembered.** `attention --json` was run again on
+  every inbox request, because its answer also depends on files outside the
+  ledger's git history (which items were seen, what a running job is doing).
+
+## Where the time went
+
+Three causes account for nearly all of it.
+
+1. **Opening an inbox item built the whole inbox twice.** The handler ran
+   `attention --json` to find the item, then `attention packet <id> --json`
+   for its detail, one after the other, and the second command builds the
+   whole inbox again before picking out one item. If the detail took longer
+   than 1.5 s the page was sent without it and then asked for it again, which
+   ran both commands a third and fourth time.
+2. **Building the inbox parsed about 300 lesson files to show their first
+   line.** The nightly run summaries name lessons, and for each name the
+   inbox looked the lesson up by searching every bucket folder (489 lookups,
+   about 77,000 file checks), then parsed its whole YAML header with a
+   pure-Python parser (about 10 ms a file) although it only needed the text
+   under one heading. That was 1.3 s of the 1.5 s.
+3. **Each CLI process starts from nothing.** A parsed lesson is remembered
+   only inside the process that parsed it, so every `--json` read pays for
+   the same parsing again. `report` parses all 512 lessons and re-reads the
+   host list 156 times and the settings file 158 times; it takes about 4 s.
+   `status` takes about 1.7 s for the same reason.
+
+Not causes: the browser, the templates, git, and `uv`.
+
+## Changes
+
+The entries below are added as the optimisation work lands; each gives the
+measured result.
+
+### 2026-11-29: the inbox
+
+Measured on a test server from the branch, against a copy of the same ledger.
+
+| Request | Before | After |
+|---|---|---|
+| Open an inbox item (`/inbox/<id>/workspace`) | 3.0 s, 3.0 s CPU | 0.25 to 0.3 s, same CPU |
+| The inbox page with an item open (`/inbox/<id>`) | 3.0 s | 0.3 s |
+| Inbox list refresh, and the 30-second check | 1.5 s | 0.13 s |
+| `self-learn attention --json` as a command | 1.53 s | 0.35 s |
+
+What changed:
+
+- **The inbox lists the lesson files once per read** and reads only the body
+  of each lesson it names, once (`attention._lesson_paths`,
+  `records.body_text`). The inbox's content is the same; the one visible
+  difference is that items from the run summaries are no longer marked as
+  coming from a source that was too slow.
+- **`config.yaml` and `hosts.yaml` are parsed once per distinct text per
+  process** (`primitives.yamlio.load_text`). The file is still read every
+  time, so an edit is seen at once.
+- **The UI server reads the inbox itself** (`ledger.attention`,
+  `ledger.attention_packet`): it calls the same functions the `attention`
+  commands call, in its own process, instead of starting a `self-learn`
+  process for each. It does so only when its own environment names the same
+  ledger and no CLI override is set; otherwise it starts the command as
+  before. One consequence: the server runs the inbox reader's code as it was
+  when the server started, like the rest of the server's own code, until its
+  next start (it exits after ten idle minutes).
+
+### Still slow, in order of what it costs
+
+1. **Home and Health, first view or after any change to the ledger: about
+   4 s and 6 s of CPU.** `report --json` parses all 512 lesson headers with
+   the pure-Python YAML parser (about 10 ms each) and works out where each
+   routed lesson is loaded; `status --json` parses them again in its own
+   process. Nothing carries a parsed lesson from one process to the next.
+2. **The first inbox view after the server starts: about 3 s**, while the
+   reader's modules load and the transcript sweep behind an item's quoted
+   evidence runs for the first time.
+3. **Every CLI read still pays 0.17 s to start**, most of it importing the
+   whole CLI for one command. A lesson page (0.24 s) and Settings (0.28 s)
+   are almost entirely this.
+4. **An inbox item still builds the inbox twice** (once for the list, once
+   inside the packet), now 0.07 s each.

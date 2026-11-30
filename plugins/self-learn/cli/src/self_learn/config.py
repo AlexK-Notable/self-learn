@@ -209,7 +209,7 @@ def provider_unknown_keys(home: Path | str) -> list[str]:
     if not path.is_file():
         return []
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        data = yamlio.load_text(path.read_text(encoding="utf-8"))
     except (YAMLError, OSError, UnicodeDecodeError):
         return []
     if data is None or not isinstance(data, dict):
@@ -253,7 +253,7 @@ def settings_leaf(home: Path | str, section: str, key: str) -> tuple[str, object
     if not path.is_file():
         return None
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        data = yamlio.load_text(path.read_text(encoding="utf-8"))
     except (YAMLError, OSError, UnicodeDecodeError) as exc:
         _warn(f"unparseable ({exc}); {section}.{key} ignored")
         return None
@@ -299,7 +299,7 @@ def settings_unknown_keys(home: Path | str, section: str, known_keys: frozenset)
     if not path.is_file():
         return []
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        data = yamlio.load_text(path.read_text(encoding="utf-8"))
     except (YAMLError, OSError, UnicodeDecodeError):
         return []
     if data is None or not isinstance(data, dict):
@@ -321,7 +321,7 @@ def one_motion_enabled(home: Path | str, destination: str) -> bool:
     if not path.is_file():
         return False  # no config = the default posture; silent
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        data = yamlio.load_text(path.read_text(encoding="utf-8"))
     except (YAMLError, OSError, UnicodeDecodeError) as exc:
         _warn(f"unparseable ({exc}); one-motion routes stay review-gated")
         return False
@@ -369,7 +369,7 @@ def effective_default_mode(home: Path | str) -> str:
     if not path.is_file():
         return "git"
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        data = yamlio.load_text(path.read_text(encoding="utf-8"))
     except (YAMLError, OSError, UnicodeDecodeError) as exc:
         _warn(f"unparseable ({exc}); hosts default to git mode")
         return "git"
@@ -428,7 +428,7 @@ def hook_activation_enabled(home: Path | str) -> bool:
     if not path.is_file():
         return False
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        data = yamlio.load_text(path.read_text(encoding="utf-8"))
     except (YAMLError, OSError, UnicodeDecodeError) as exc:
         _warn(f"unparseable ({exc}); overseer.hook_activation stays disabled")
         return False

@@ -328,11 +328,56 @@ def _run_cli(args: list[str], *, home: Path, env: dict[str, str] | None,
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def _reads_in_process(home: Path, env: dict[str, str] | None) -> bool:
+    """Whether an inbox read may call the CLI's reader in this process
+    instead of starting ``self-learn`` for it (`docs/ui-data-flow.md`).
+
+    A child process costs about 0.2 s before it does any work, and opening
+    one inbox item needed two of them. The reader functions are the ones the
+    CLI's own ``attention`` commands call, so the answer is the same; they
+    never write to the ledger and never start background work.
+
+    Only when a child would have seen exactly what this process sees: no
+    environment was passed in, no CLI override is set
+    (:data:`runner.SELF_LEARN_BIN_ENV` names a specific program to run, and
+    is then obeyed), and this process's own ``SELF_LEARN_HOME`` already
+    names *home* (the CLI's code may resolve the ledger from the
+    environment, and must never be pointed at a different one)."""
+    if env is not None or os.environ.get(SELF_LEARN_BIN_ENV):
+        return False
+    from self_learn.primitives import names
+
+    try:
+        return Path(names.ledger_home(os.environ)).resolve() == Path(home).resolve()
+    except Exception:  # noqa: BLE001 - an unresolvable home keeps the child process
+        return False
+
+
+def _as_json(value: object) -> object:
+    """*value* as the page would have parsed it from the command's output:
+    the same types, and nothing shared with the reader's own objects."""
+    return json.loads(json.dumps(value, ensure_ascii=False))
+
+
 def attention(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     """``self-learn attention --json`` (contract §4.1). Exit 1 still prints
     the document (``state: broken``, ``error`` set): that is DATA here, not
     a failed read, so the page can show the reader's own error text. Only a
-    spawn failure, a timeout or unparsable output is a ``CliRead`` error."""
+    spawn failure, a timeout or unparsable output is a ``CliRead`` error.
+
+    Read in this process when :func:`_reads_in_process` allows it (the
+    reader, ``attention.read``, never raises: a failed read is the same
+    ``state: broken`` document)."""
+    if _reads_in_process(home, env):
+        from self_learn import attention as sl_attention
+
+        try:
+            data = _as_json(sl_attention.read(home))
+        except Exception as exc:  # noqa: BLE001 - never an error page for a read
+            return CliRead(data=None, error=f"the inbox could not be read: {type(exc).__name__}: {exc}")
+        if not isinstance(data, dict):
+            return CliRead(data=None, error="self-learn attention --json printed no object")
+        return CliRead(data=data, error=None)
     code, out, err = _run_cli(["attention", "--json"], home=home, env=env,
                               timeout=_ATTENTION_TIMEOUT_SECS)
     if code is None:
@@ -347,7 +392,24 @@ def attention(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
 
 
 def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = None) -> PacketRead:
-    """``self-learn attention packet <id> --json`` (contract §4.3)."""
+    """``self-learn attention packet <id> --json`` (contract §4.3). Built in
+    this process when :func:`_reads_in_process` allows it, by the function
+    the command itself calls and with the command's own outcomes: an unknown
+    id, a build that failed, or the packet."""
+    if _reads_in_process(home, env):
+        from self_learn import attention_packet as sl_packet
+        from self_learn import cases as sl_cases
+
+        try:
+            data = _as_json(sl_packet.build(home, item_id, decided_reader=sl_cases.decided_text))
+        except sl_packet.UnknownItem:
+            return PacketRead(data=None, unknown=True,
+                              error=f"self-learn attention packet: unknown or expired item {item_id}")
+        except Exception as exc:  # noqa: BLE001 - the page falls back to the list JSON
+            return PacketRead(data=None, error="self-learn attention packet: the packet could not "
+                                               f"be built: {type(exc).__name__}: {exc}")
+        return PacketRead(data=data if isinstance(data, dict) else None,
+                          error=None if isinstance(data, dict) else "the packet was not an object")
     code, out, err = _run_cli(["attention", "packet", item_id, "--json"], home=home, env=env,
                               timeout=_ATTENTION_TIMEOUT_SECS)
     if code == 2:
