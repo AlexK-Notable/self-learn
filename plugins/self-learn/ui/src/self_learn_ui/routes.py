@@ -842,10 +842,18 @@ def _kept(_value: object) -> bool:
     return True
 
 
+def _bucket_kept(found: ledger.BucketPage | None) -> bool:
+    """A bucket page's answer is kept unless its queue's list read failed
+    inside it (the `bucket` read gives that failure as data, not as a
+    raise): a failed read is never kept."""
+    return found is None or found.queue is None or found.queue.rows.ok
+
+
 def _bucket_page_read(request: Request, scope: str, name: str, **parts: Any) -> ledger.BucketPage | None:
     home = _home(request)
     key = ("bucket", scope, name, tuple(sorted((k, _hashable(v)) for k, v in parts.items())))
-    return _read(request, key, lambda: ledger.bucket_page(home, scope, name, **parts), keep=_kept)
+    return _read(request, key, lambda: ledger.bucket_page(home, scope, name, **parts),
+                 keep=_bucket_kept)
 
 
 def _lessons_read(request: Request, record_ids: list[str], **parts: Any) -> dict:

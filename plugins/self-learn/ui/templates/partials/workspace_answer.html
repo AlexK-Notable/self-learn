@@ -118,7 +118,12 @@
   <p class="ws-last-answer">Your last answer{% if item.answer.at %}, {{ item.answer.at | humanize_ts }}{% endif %}: {{ item.answer.summary }} <span class="ws-meta">(recorded {{ how_words.get(item.answer.how, item.answer.how) }})</span></p>
   {% endif %}
 
-  {% if item.class == "needs-you" and item.state == "awaiting-sudo" %}
+  {# After a verb whose read after it failed (`r.unread`), the item as it
+     was before the verb is all the page has: none of its controls is drawn
+     again (one more click on an ask would record a second answer), except
+     an undo's own redo. The receipt says where it stands was not read. #}
+  {% set stale = r and r.unread and r.state != "undone" %}
+  {% if item.class == "needs-you" and item.state == "awaiting-sudo" and not stale %}
   <div class="ws-sudo" data-awaiting-sudo>
     <p>You approved it. These steps need sudo, so only you can run them. Run them in your own terminal, then click <strong>I ran it</strong>; an agent does the rest in a terminal you can see.</p>
     {% for step in sudo_steps %}
@@ -133,7 +138,7 @@
   </div>
   {% endif %}
 
-  {% if item.class == "approved" %}
+  {% if item.class == "approved" and not stale %}
   {# Follow-ups 2 (gap 2): what a change of mind does now, said plainly:
      before a session claims the work the other options are one click;
      once one has, they are off and Stop it (when this page opened that
@@ -178,7 +183,7 @@
   </div>
   {% endif %}
 
-  {% if item.class == "decided" and item.undo and not (r and r.closed) %}
+  {% if item.class == "decided" and item.undo and not (r and r.closed) and not stale %}
   {# Redo is what comes next after an undo: in the same response, or on a
      later load, from the item's own record (`undo.redo`, or the
      transcript's last undo/redo row; gate r1 finding 4). #}
@@ -228,7 +233,7 @@
     <p class="ws-meta" data-armed-how>{{ armed_how }} Number keys do nothing here.</p>
     {% if r.text %}<p class="ws-meta" data-armed-provenance>{{ provenance.line }}</p>{% endif %}
   </div>
-  {% elif item.state != "awaiting-sudo" and not (r and r.closed) %}
+  {% elif item.state != "awaiting-sudo" and not (r and (r.closed or r.unread)) %}
   <form id="ws-answer-form" class="ws-answer-form" hx-post="/inbox/{{ item.id }}/answer" hx-target="#ws-answer" hx-swap="outerHTML">
     {% if sent_t is not none %}<input type="hidden" name="sent_t" value="{{ sent_t }}" data-sent-t>{% endif %}
     {% if options %}

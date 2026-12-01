@@ -367,14 +367,16 @@ def _lesson(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | N
 
 def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float) -> tuple[str | None, str | None]:
     """The role-labelled lines around a statement's ref, or why not."""
-    if time.monotonic() > deadline:
-        return None, "not read (time budget)"
     if limits.ledger_only and ref.startswith("transcript:"):
         # The one place a packet reaches the agent transcripts: `refs.resolve`
         # and `refs.excerpt` below read the transcript file whole and sweep
         # every harness store for its turns' roles. Outside the `try`, so
-        # nothing turns this into "the conversation could not be read".
+        # nothing turns this into "the conversation could not be read", and
+        # before the time budget, so a late statement is never served as
+        # "not read (time budget)" when the command would have read it.
         raise OutsideLedger("a quoted statement's conversation is in an agent transcript")
+    if time.monotonic() > deadline:
+        return None, "not read (time budget)"
     try:
         if ref.startswith("workspace:"):
             from . import workspace
@@ -635,11 +637,22 @@ def _edited_case(home: Path, case_id: str, limits: _Limits, where: str, fact_whe
     return [entry, fact], _case_links(frontmatter, sections)
 
 
+#: A weekly report's date as its file is named (``<date>-report.md``); the
+#: same rule as the ``weekly-report`` read (``inbox_page``).
+_REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict | None:
     folder = home / "overseer"
+    if not isinstance(date, str) or not _REPORT_DATE_RE.match(date):
+        # A run manifest's `date` is data: anything but a date is no date,
+        # never part of a path.
+        date = None
     path = folder / f"{date}-report.md" if date else folder / "latest-report.md"
     if not path.is_file():
         path = folder / "latest-report.md"
+        if not path.is_file():
+            return None
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -698,6 +711,36 @@ def _file(path: str, limits: _Limits, where: str) -> dict:
             "excerpt": excerpt, "truncated": bool(truncated or (excerpt or "").endswith("…"))}
 
 
+#: The most of a hook script read (the packet shows an excerpt of it).
+MAX_HOOK_SCRIPT_BYTES = MAX_TEXT_CHARS * 2
+
+
+def _hook_script(root: Path, rel: str) -> str | None:
+    """The start of the hook script at *rel* under the skills root *root*,
+    or ``None`` when it cannot be read here: a path that, with its links
+    resolved, is not inside the skills root (an absolute ``script_path``,
+    a ``..``, a link pointing out), is not a regular file, or has a deny
+    name. At most :data:`MAX_HOOK_SCRIPT_BYTES` are read. ``None`` makes
+    the packet show the script text the record itself carries, as it does
+    for a script that could not be read. The same for the command and the
+    host service (02 §3a.10b)."""
+    try:
+        base = root.expanduser().resolve()
+        path = (root.expanduser() / rel).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if path == base or not path.is_relative_to(base):
+        return None
+    if not path.is_file() or denied_name(path.name):
+        return None
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_HOOK_SCRIPT_BYTES)
+    except OSError:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | None:
     """The hook a lesson compiled to: its script (an excerpt, read from the
     skills root where ``routing.hook.script_path`` points) and its
@@ -720,12 +763,7 @@ def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | Non
     except Exception:  # noqa: BLE001
         root = None
     if isinstance(rel, str) and root is not None:
-        path = Path(root).expanduser() / rel
-        if path.is_file() and not denied_name(path.name):
-            try:
-                script = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                script = None
+        script = _hook_script(Path(root), rel)
     registration = {k: v for k, v in meta.items() if k not in ("script", "script_path")}
     sections = _sections(record.body)
     return {

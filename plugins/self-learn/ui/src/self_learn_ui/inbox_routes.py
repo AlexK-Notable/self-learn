@@ -1193,34 +1193,45 @@ async def _workspace_for(
     request: Request, item_id: str, *, budget: float | None, read: ledger.CliRead | None = None,
     full: bool = True,
 ):
-    """``(list, item, packet, deferred, data)`` for an item's workspace,
-    from ONE ``inbox-item`` read (the list, the item's conversation, its
-    packet when the service can build it, and with *full* the weekly
-    report an overseer run's "In short" box needs). *read*: the list,
+    """``(list, item, packet, deferred, data)`` for an item's workspace:
+    ONE ``inbox-item`` read (the list, the item's conversation, and with
+    *full* the weekly report an overseer run's "In short" box needs) and
+    the item's packet as a read of its own (``packet``: the host service's,
+    when it builds it from the ledger and the cache, else the ``attention
+    packet`` command), started beside the item's. *read*: the list,
     already read by the caller, which then is not read again (the item's
-    weekly report is then asked for by its date). A packet the service
-    leaves to the command is the ``attention packet`` command, given
-    *budget* seconds before the page is drawn without it (``deferred``: the
-    page fetches its evidence afterwards). Raises
-    :class:`ledger.ReadFailed` when the read could not be made."""
-    if read is None:
-        data = await _item_data(request, item_id, rows=True, packet=True, report=full)
-        read = data.list
-        item = _find(read, item_id)
-        if item is None:
-            return read, None, None, False, data
-    else:
-        item = _find(read, item_id)
-        if item is None:
-            return read, None, None, False, ledger.InboxItem(list=read)
-        from self_learn.inbox_page import report_date
+    weekly report is then asked for by its date).
 
-        date = report_date(item) if full else None
-        data = await _item_data(request, item_id, with_list=False, rows=True, packet=True,
-                                report_date=date)
-    if not data.packet_by_command:
-        return read, item, data.packet, False, data
-    task = asyncio.ensure_future(_packet(request, item_id, command=True))
+    With a *budget* (the item's page and its workspace) the page waits for
+    the packet at most *budget* seconds after the item's read is back, and
+    is drawn without it when it is late (``deferred``: the page fetches
+    its evidence afterwards, `/inbox/<id>/evidence`), as it always was. A
+    packet the service builds is bound by that budget exactly like one the
+    command builds. Without a budget (that late evidence) it is waited for.
+    A packet that timed out or failed is the packet's own error block,
+    never a page that could not be read. Raises :class:`ledger.ReadFailed`
+    only when the item's read could not be made."""
+    given = read
+    if given is not None and _find(given, item_id) is None:
+        return given, None, None, False, ledger.InboxItem(list=given)
+    task = asyncio.ensure_future(_packet(request, item_id))
+    try:
+        if given is None:
+            data = await _item_data(request, item_id, rows=True, report=full)
+            read = data.list
+        else:
+            from self_learn.inbox_page import report_date
+
+            date = report_date(_find(given, item_id)) if full else None
+            data = await _item_data(request, item_id, with_list=False, rows=True,
+                                    report_date=date)
+    except BaseException:
+        task.cancel()
+        raise
+    item = _find(read, item_id)
+    if item is None:
+        task.cancel()  # a gone item's packet is not waited for
+        return read, None, None, False, data
     try:
         packet_read = await (asyncio.wait_for(asyncio.shield(task), timeout=budget)
                              if budget is not None else task)
@@ -1353,13 +1364,16 @@ async def overseer_report(request: Request, date: str | None = None) -> HTMLResp
     # ONE read (the host service's `weekly-report`): the report's text and
     # the dates of the others, off the event loop. Remembered while the
     # ledger is unchanged (the reports are committed to it); a read that
-    # could not be made is never kept.
+    # could not be made, or a report file that could not be read, is never
+    # kept (only a text, or "there is no such report", is).
+    from self_learn.inbox_page import NO_REPORT
+
     from .routes import _read
 
     home = _home(request)
     found = await asyncio.to_thread(
         _read, request, ("weekly-report", date), lambda: ledger.weekly_report(home, date),
-        keep=lambda r: r.read)
+        keep=lambda r: r.read and (r.text is not None or r.error in NO_REPORT))
     text = found.text
     # The run's facts beside the report (`report_view.build` still reads
     # them from the ledger in this process; docs/ui-data-flow.md lists it),

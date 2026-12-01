@@ -160,18 +160,26 @@ def report_date(item: object) -> str | None:
 _report_date_of = report_date
 
 
+#: A weekly report's ``error`` when there is none to show (an answer, not a
+#: failure: a page may remember it). Any other error is a read that failed.
+NO_REPORT_YET = "no weekly report has been written yet"
+NO_SUCH_REPORT = "no such report"
+NO_REPORT = (NO_REPORT_YET, NO_SUCH_REPORT)
+
+
 def weekly_report(home: Path, date: str | None = None) -> dict:
     """The overseer's weekly report as markdown: ``latest-report.md``, or
     ``<date>-report.md`` for a ``YYYY-MM-DD`` date (anything else reads as
-    absent, never as a path). ``{"text", "error"}``, exactly one set."""
+    absent, never as a path). ``{"text", "error"}``, exactly one set; an
+    ``error`` in :data:`NO_REPORT` means there is no such report, any other
+    that it could not be read."""
     if date is not None and (not isinstance(date, str) or not _DATE_RE.match(date)):
-        return {"text": None, "error": "no such report"}
+        return {"text": None, "error": NO_SUCH_REPORT}
     path = Path(home) / "overseer" / (f"{date}-report.md" if date else "latest-report.md")
     try:
         return {"text": path.read_text(encoding="utf-8"), "error": None}
     except FileNotFoundError:
-        return {"text": None,
-                "error": "no weekly report has been written yet" if date is None else "no such report"}
+        return {"text": None, "error": NO_REPORT_YET if date is None else NO_SUCH_REPORT}
     except (OSError, UnicodeDecodeError) as exc:
         return {"text": None, "error": f"the report could not be read: {exc}"}
 

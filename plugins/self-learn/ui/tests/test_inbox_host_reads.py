@@ -12,7 +12,6 @@ checked against.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 
 from self_learn_ui import ledger
 from self_learn_ui.runner import FakeRunner, RunResult
@@ -48,31 +47,12 @@ def _failing_on(monkeypatch, reads: Reads, *calls: int):
     monkeypatch.setattr(ledger, "inbox_item", inbox_item)
 
 
-def test_an_item_page_is_one_read_and_a_served_packet_starts_nothing_more(tmp_path, monkeypatch):
-    """Mutation: fetch the packet separately even when the read carried it
-    -> a second request, red."""
-    reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
-    client, *_ = make_client(tmp_path, monkeypatch, reads)
-    inner = fake_inbox_item(reads)
-
-    def served(home, item_id, **parts):
-        got = inner(home, item_id, **parts)
-        if parts.get("packet"):
-            return dataclasses.replace(got, packet=ledger.PacketRead(data=OO7_PACKET), packet_by_command=False)
-        return got
-
-    monkeypatch.setattr(ledger, "inbox_item", served)
-    page = client.get(f"/inbox/{ID_OO7}")
-    assert page.status_code == 200 and 'id="ws-evidence-h"' in page.text  # control: the packet rendered
-    assert [i for i, _ in reads.item_calls] == [ID_OO7]
-    assert reads.packet_calls == []
-
-
-def test_a_packet_left_to_the_command_starts_it_once(tmp_path, monkeypatch):
-    """The harness's read leaves every packet to the command (as the
-    service leaves one that quotes a transcript). Mutation: ask the
-    service for it again before the command -> the stand-in sees
-    `command=False`, red."""
+def test_an_item_page_is_one_item_read_and_one_packet_read(tmp_path, monkeypatch):
+    """The packet is its own read (gate 8 MINOR 6: bound by the page's
+    budget), asked of the service first (`ledger.attention_packet`, which
+    starts the command itself when the service leaves it). Mutations: put
+    the packet back into the item's read -> `packet` asked there, red; ask
+    the packet twice -> red."""
     reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
     client, *_ = make_client(tmp_path, monkeypatch, reads)
     asked: list[bool] = []
@@ -81,8 +61,48 @@ def test_a_packet_left_to_the_command_starts_it_once(tmp_path, monkeypatch):
                         lambda home, item_id, env=None, command=False: asked.append(command)
                         or real(home, item_id, env=env, command=command))
     page = client.get(f"/inbox/{ID_OO7}")
-    assert 'id="ws-evidence-h"' in page.text  # control
-    assert asked == [True] and len(reads.item_calls) == 1
+    assert page.status_code == 200 and 'id="ws-evidence-h"' in page.text  # control: the packet rendered
+    assert [(i, p["packet"]) for i, p in reads.item_calls] == [(ID_OO7, False)]
+    assert asked == [False]
+
+
+def test_a_slow_packet_never_holds_the_page_past_its_budget(tmp_path, monkeypatch):
+    """Gate 8 MINOR 6: a packet the service builds is bound by the 1.5 s
+    budget as the command's always was: the page is drawn with "Evidence:
+    assembling…" and fetches it afterwards; and a packet whose ask timed
+    out is the packet's error block, never a page that could not be read.
+    Mutation: wait for the packet without the budget -> the page takes
+    the packet's 3 s, red."""
+    import time
+
+    reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
+    # Entered: one event loop for every request, as under uvicorn. (A
+    # client that is not entered runs each request on a loop of its own,
+    # whose shutdown waits for the packet's worker thread.)
+    client, *_ = make_client(tmp_path, monkeypatch, reads, enter=True)
+    slow = threading_event()
+
+    def packet(home, item_id, env=None, command=False):
+        slow.wait(3.0)
+        return ledger.PacketRead(data=None, error="the host service did not answer the packet read within 15s")
+
+    monkeypatch.setattr(ledger, "attention_packet", packet)
+    started = time.monotonic()
+    page = client.get(f"/inbox/{ID_OO7}")
+    took = time.monotonic() - started
+    slow.set()
+    assert page.status_code == 200 and "Evidence: assembling" in page.text
+    assert took < 2.8, took
+    late = client.get(f"/inbox/{ID_OO7}/evidence", headers=HX)
+    assert late.status_code == 200
+    assert "data-packet-error" in late.text and "did not answer the packet read" in late.text
+    assert "data-item-unread" not in late.text
+
+
+def threading_event():
+    import threading
+
+    return threading.Event()
 
 
 def test_reads_are_made_off_the_event_loop(tmp_path, monkeypatch):
@@ -144,18 +164,45 @@ def test_an_answer_whose_read_failed_runs_nothing(tmp_path, monkeypatch):
 
 
 def test_an_answer_recorded_then_unreadable_is_still_recorded(tmp_path, monkeypatch):
-    """Mutation: let the failed read after the verb become the error bar ->
-    "data-answer-error" and no receipt, red."""
+    """Mutations: let the failed read after the verb become the error bar
+    -> "data-answer-error" and no receipt, red; gate 8 MINOR 5: draw the
+    item's old options under the receipt (one more click would record a
+    second answer) -> red."""
     reads = Reads(_doc(OO7))
     runner = FakeRunner(RunResult(0, stdout=_RECORDED))
     client, *_ = make_client(tmp_path, monkeypatch, reads, runner=runner)
+    # Control: with the read made, an answer that leaves the item open
+    # draws its options again under the receipt.
+    shown = client.post(f"/inbox/{ID_OO7}/answer", data={"option": "opt-no", "confirm": "1"},
+                        headers=HX)
+    assert "Recorded as your choice" in shown.text and "data-option-index" in shown.text
     _failing_on(monkeypatch, reads, 2)
     resp = client.post(f"/inbox/{ID_OO7}/answer", data={"option": "opt-no", "confirm": "1"}, headers=HX)
     assert resp.status_code == 200
     assert "Recorded as your choice of the offered option" in resp.text  # the verb's own receipt
     assert "data-after-unread" in resp.text
     assert "data-answer-error" not in resp.text and "data-verb-error" not in resp.text
-    assert len(runner.calls) == 1
+    assert "data-option-index" not in resp.text and 'id="ws-answer-form"' not in resp.text
+    assert len(runner.calls) == 2
+
+
+def test_a_stop_recorded_then_unreadable_offers_no_stop_again(tmp_path, monkeypatch):
+    """Gate 8 MINOR 5, the stop side. Mutation: draw the approved block's
+    controls when the read after the stop failed -> "Stop it" again, red."""
+    from test_inbox_followups2 import _CLAIMED
+
+    from test_inbox import ID_APPROVED
+
+    reads = Reads(_doc(_CLAIMED))
+    runner = FakeRunner(RunResult(0, stdout="Stopped. The terminal opened for this work is closed."))
+    client, *_ = make_client(tmp_path, monkeypatch, reads, runner=runner)
+    assert "data-stop" in client.get(f"/inbox/{ID_APPROVED}").text  # control: offered before
+    _failing_on(monkeypatch, reads, 2)
+    resp = client.post(f"/inbox/{ID_APPROVED}/stop", data={"confirm": "1"}, headers=HX)
+    assert runner.calls == [["attention", "stop", ID_APPROVED]]
+    assert "data-stopped" in resp.text and "data-after-unread" in resp.text
+    assert "data-stop " not in resp.text and "data-stop>" not in resp.text
+    assert "data-option-index" not in resp.text and "data-approved" not in resp.text
 
 
 def test_one_action_is_one_read_before_and_one_after(tmp_path, monkeypatch):

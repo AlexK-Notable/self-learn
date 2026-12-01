@@ -335,12 +335,23 @@ opens the weekly report, the autosync-pause sentinel or the service's
 heartbeat. The service answers four more reads (`inbox-item`, `packet`,
 `weekly-report`, `host-state`; 02 §3a.10b).
 
-- **An item's page, or one action on it, is one read**, `inbox-item`,
-  asking only for the parts it needs: the list, the conversation, the
-  packet, the answered ask, how a reply would be recorded, the weekly
-  report. The list and the packet come from one reading of the inbox.
-  After a verb, the same read's list is what the `attention` envelope to
-  the other tabs is made from, so the inbox is not gathered again for it.
+- **An action on an item is one read before its verb and one after**,
+  `inbox-item`, asking only for the parts it needs: the list, the
+  conversation, the packet, the answered ask, how a reply would be
+  recorded, the weekly report. When one read asks for the list and the
+  packet, both come from one reading of the inbox. After a verb, the same
+  read's list is what the `attention` envelope to the other tabs is made
+  from, so the inbox is not gathered again for it.
+- **An item's page is the item's read and the packet's, side by side.**
+  The packet is a read of its own (`packet`), started beside the item's,
+  so the page keeps its old promise: it is drawn within 1.5 s of the
+  item's read, and when the packet is late the page says "Evidence:
+  assembling…" and fetches it afterwards. A packet the service builds is
+  held to that budget like one the command builds (review fold: a slow
+  ledger-only packet, a hand-edited case's git history or a nightly
+  review with many cases, could otherwise hold the page). A packet whose
+  ask timed out shows in the packet's own error block, never as a page
+  that could not be read.
 - **The packet comes from the service only when it stays inside the
   ledger.** A packet that quotes a conversation from an agent
   transcript, or that names files to look at, is refused by the service
@@ -355,22 +366,24 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   could not be read, with a link to try again (503), never "this item is
   no longer open"; an action whose read failed puts a bar in the answer
   bar's place saying nothing was done, and runs nothing; after a verb has
-  run, a failed read leaves the receipt as the verb gave it and the page
-  says where the item stands now was not read. Home says "Whether
+  run, a failed read leaves the receipt as the verb gave it, the page
+  says where the item stands now was not read, and none of the item's old
+  controls is drawn again (one more click on an ask would record a second
+  answer; an undo's own redo stays). Home says "Whether
   background syncing is running could not be read just now" when the
   host-state read fails; the weekly report page answers 503.
 - **Every read runs on a worker thread**, never on the server's event
   loop.
 - **With no service running**, processes per inbox action, against
   `c079205f` (before this change). "Packet" is the `attention packet`
-  command, started only for a packet that quotes a transcript or names
-  files:
+  command; where it is marked "+1" it is started only for a packet that
+  quotes a transcript or names files:
 
   | Action | Now | Before |
   |---|---|---|
-  | Open an item (`/inbox/<id>`, `/inbox/<id>/workspace`) | 1 (+1 packet) | 2 |
-  | The inbox page with the first item open (`/inbox`) | 2 (+1 packet) | 2 |
-  | An item's evidence, when it came late (`/inbox/<id>/evidence`) | 1 (+1 packet) | 2 |
+  | Open an item (`/inbox/<id>`, `/inbox/<id>/workspace`) | 2 (the item, the packet) | 2 |
+  | The inbox page with the first item open (`/inbox`) | 3 (the list, the item, the packet) | 2 |
+  | An item's evidence, when it came late (`/inbox/<id>/evidence`) | 2 | 2 |
   | The conversation, refreshed (`/inbox/<id>/conversation`) | 1 | 1 |
   | Answer, confirmed | 2 + the verb | 3 + the verb |
   | Answer that arms first (approve, register) | 1 (+1 for the packet's question or sudo steps, asked of the service first) | 1 (+1, always the command) |
@@ -385,7 +398,9 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   | Home | 1 more (host-state), remembered like `status` | 0 |
 
   The ones that went up are what the UI used to work out in its own
-  process; with the service running each is one question on its socket.
+  process (the `/inbox` page's third is the item's conversation, which
+  the UI read itself); with the service running each is one question on
+  its socket.
   Not measured against the real ledger for this change (a builder may not
   run `self-learn` against it); the counts above are from the code and
   the tests (`test_inbox_host_reads.py` counts reads per action).
@@ -400,7 +415,11 @@ the weekly report page. Not kept: a lesson page's `record` read (its
 surface fill reads the host's files, outside the ledger), the settings
 (the service's environment) and anything of the inbox (which items were
 seen, what a job or a terminal is doing). A read that could not be made
-is never kept.
+is never kept, and neither is an answer that carries a failure inside
+it: a bucket page whose lesson list could not be read, or a weekly report
+whose file could not be read (a report that is not there, "no weekly
+report has been written yet" or "no such report", is an answer and is
+kept).
 
 **Still gathered by the UI itself, and to move the same way:**
 
@@ -433,7 +452,10 @@ is never kept.
 3. **Every CLI read still pays 0.17 s to start**, most of it importing the
    whole CLI for one command. A lesson page (0.24 s) and Settings (0.28 s)
    are almost entirely this.
-4. **An inbox item whose packet quotes a transcript still builds the inbox
-   twice** (once for the list, once inside the packet's process), now
-   0.07 s each; the packet's process is most of what is left of such an
-   item's 0.4 s. One whose packet stays inside the ledger is one read.
+4. **An inbox item's page still builds the inbox twice** (once for the
+   list, once for the packet), now 0.07 s each, because the packet is a
+   read of its own so the page can be drawn without it when it is late.
+   With the service running, a packet that stays inside the ledger is a
+   second question on its socket, made at the same time as the item's;
+   one that quotes a transcript is the `attention packet` process, most
+   of what is left of such an item's 0.4 s.

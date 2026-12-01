@@ -413,6 +413,55 @@ def test_a_bucket_read_that_could_not_be_made_is_not_kept(tmp_path, reads, monke
         assert len(bucket.calls) == 2
 
 
+def test_a_bucket_page_whose_list_failed_inside_is_not_kept(tmp_path, reads, monkeypatch):
+    """Gate 8 MINOR 7: the `bucket` read gives a failed queue list as data,
+    not as a raise. Mutation: keep every answer -> the second view repeats
+    the failure without reading, red."""
+    import dataclasses
+
+    sb = _bucket_env(tmp_path)
+    calls: list[int] = []
+    real = ledger.bucket_page
+
+    def bucket_page(*args, **kw):
+        calls.append(1)
+        found = real(*args, **kw)
+        if len(calls) == 1 and found is not None and found.queue is not None:
+            return dataclasses.replace(found, queue=dataclasses.replace(
+                found.queue, rows=CliRead(data=None, error="the lesson list could not be read")))
+        return found
+
+    monkeypatch.setattr(ledger, "bucket_page", bucket_page)
+    with _client(sb) as client:
+        first = client.get("/bucket/skill/s")
+        assert "the lesson list could not be read" in first.text  # control: the failure was shown
+        client.get("/bucket/skill/s")
+        assert len(calls) == 2
+        client.get("/bucket/skill/s")
+        assert len(calls) == 2  # the good answer is kept
+
+
+def test_a_weekly_report_that_could_not_be_read_from_its_file_is_not_kept(tmp_path, reads, monkeypatch):
+    """Gate 8 MINOR 7: the read was made, but the report file could not be
+    read (an OSError in the service). Mutation: keep any `read=True`
+    answer -> the second view repeats the error without reading, red."""
+    sb = _bucket_env(tmp_path)
+    found = [ledger.WeeklyReport(text=None, error="the report could not be read: OSError: busy")]
+    calls: list = []
+
+    def weekly(home, date=None):
+        calls.append(date)
+        return found.pop(0) if found else ledger.WeeklyReport(text=None, error="no weekly report has been written yet")
+
+    monkeypatch.setattr(ledger, "weekly_report", weekly)
+    with _client(sb) as client:
+        assert "OSError: busy" in client.get("/overseer-report").text  # control
+        client.get("/overseer-report")
+        assert len(calls) == 2
+        client.get("/overseer-report")
+        assert len(calls) == 2  # "no report yet" is an answer, and is kept
+
+
 def test_the_bucket_s_archive_is_read_once_per_ledger_state(tmp_path, reads, monkeypatch):
     """The later-loading section's bucket read with the archive's lessons.
     Mutations: read it directly -> 2 calls, red; key it without the lesson

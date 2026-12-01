@@ -72,15 +72,21 @@ def run_home(tmp_path, monkeypatch):
 
 
 class _Swept:
-    """Stands in for everything that reads an agent transcript: the sweep
-    of every harness store, and `refs`' resolving and excerpting. Records
-    each use."""
+    """Stands in for the LOWEST-level readers every transcript read goes
+    through (gate 8 MINOR 8), so any path above them is covered: in `refs`,
+    the transcript file's lines (`_lines_cached`) and the search for a
+    session's files (`_session_files`, `_subagent_files`); in
+    `provenance`, a transcript's sends (`_file_sends`) and the sweep's own
+    file (`_disk_entries`, `_disk_read`). Records each use."""
 
     def __init__(self, monkeypatch):
         from self_learn import provenance, refs
 
         self.uses: list[str] = []
-        for module, name in ((provenance, "sweep"), (refs, "resolve"), (refs, "excerpt")):
+        for module, name in ((refs, "_lines_cached"), (refs, "_session_files"),
+                             (refs, "_subagent_files"), (provenance, "_file_sends"),
+                             (provenance, "_disk_entries"), (provenance, "_disk_read")):
+            assert callable(getattr(module, name)), name  # control: still the reader's name
             monkeypatch.setattr(module, name, self._use(name))
 
     def _use(self, name):
@@ -118,6 +124,199 @@ def test_a_packet_that_quotes_a_transcript_is_left_to_the_command(tmp_path, monk
     page = inbox_page.item_page(ledger, item["id"], with_list=False, with_packet=True)
     assert (page["packet_state"], page["packet"]) == (inbox_page.PACKET_BY_COMMAND, None)
     assert swept.uses == []
+
+
+def test_a_statement_answering_the_ask_is_left_to_the_command_too(tmp_path, monkeypatch):
+    """The packet's second statement path (gate 8 MINOR 8): a statement
+    that answers one of the item's asks (`answers.ref`), not named by its
+    refs or a case. Mutation: build that path's statements without
+    `_context` -> the service serves it, red."""
+    from self_learn import statements
+    from support import make_env
+    from test_attention_packet import _now
+    from test_grants import _transcript, _typed
+
+    env = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    session = _transcript(env.ledger, tmp_path, [_typed("bind it, yes")], session="sess-answer")
+    stmt = statements.add(env.ledger, verbatim="bind it, yes",
+                          source={"message_ref": f"transcript:{session}#L1", "surface": "conversation"},
+                          recorded_by="human", answers={"kind": "proposition", "ref": "q-oo7-answer"})
+    item = attention._new_item(  # noqa: SLF001
+        "ask.system-change", "q-oo7-answer", title="Bind it?", since=_now(), by="overseer",
+        refs=["q-oo7-answer"], question="Bind oo7-daemon to the session bus?")
+    monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
+    swept = _Swept(monkeypatch)
+    built = attention_packet.build(env.ledger, item["id"])  # control: the command reads it
+    assert [e.get("id") for e in built["evidence"] if e["kind"] == "statement"] == [stmt]
+    assert swept.uses
+    swept.uses.clear()
+    got = reads.answer(env.ledger, _request(env.ledger, "packet", {"item_id": item["id"]}))
+    assert got["ok"] is False and got["kind"] == wire.KIND_COMMAND_ONLY
+    assert swept.uses == []
+
+
+def test_the_transcript_guard_comes_before_the_time_budget(tmp_path):
+    """Gate 8 MINOR 3: a statement reached after the time budget ran out is
+    still handed to the command, never served as "not read (time budget)".
+    Mutation: put the budget check first -> red."""
+    import time as _time
+
+    home = make_home(tmp_path)
+    expired = _time.monotonic() - 1
+    limits = attention_packet._Limits(ledger_only=True)  # noqa: SLF001
+    with pytest.raises(attention_packet.OutsideLedger):
+        attention_packet._context(home, "transcript:s#L1", limits, "evidence[0]", expired)  # noqa: SLF001
+    # Control: the command's own build, past its budget, says so.
+    assert attention_packet._context(  # noqa: SLF001
+        home, "transcript:s#L1", attention_packet._Limits(), "evidence[0]", expired  # noqa: SLF001
+    ) == (None, "not read (time budget)")
+    # A workspace statement is the ledger's own and is still served.
+    assert attention_packet._context(  # noqa: SLF001
+        home, "workspace:att-000000000000#t1", limits, "evidence[0]", expired
+    ) == (None, "not read (time budget)")
+
+
+# ------------------------------------------------------------ the hook script
+
+
+@pytest.fixture
+def skills_root(tmp_path):
+    root = tmp_path / "skills-root"
+    (root / "hooks").mkdir(parents=True)
+    (root / "hooks" / "guard.sh").write_text("#!/bin/sh\n# guard\nexit 2\n", encoding="utf-8")
+    outside = tmp_path / "outside.sh"
+    outside.write_text("#!/bin/sh\n# not under the skills root\n", encoding="utf-8")
+    return root
+
+
+def test_a_hook_script_under_the_skills_root_is_read(skills_root):
+    assert attention_packet._hook_script(skills_root, "hooks/guard.sh") == "#!/bin/sh\n# guard\nexit 2\n"  # noqa: SLF001
+
+
+@pytest.mark.parametrize("rel", ["ABSOLUTE", "../outside.sh", "hooks/../../outside.sh", "LINK", ".", ""])
+def test_a_hook_script_outside_the_skills_root_is_not_read(skills_root, rel):
+    """Gate 8 MINOR 1: confined to the skills root with its links resolved.
+    Mutation: drop the `is_relative_to` check -> the outside file is read,
+    red."""
+    outside = skills_root.parent / "outside.sh"
+    if rel == "ABSOLUTE":
+        rel = str(outside)
+    elif rel == "LINK":
+        (skills_root / "hooks" / "link.sh").symlink_to(outside)
+        rel = "hooks/link.sh"
+    assert attention_packet._hook_script(skills_root, rel) is None  # noqa: SLF001
+    assert attention_packet._hook_script(skills_root, "hooks/guard.sh")  # noqa: SLF001  (control)
+
+
+def test_a_hook_script_is_read_only_to_its_cap(skills_root):
+    """Mutation: read the whole file -> the excerpt is longer than the cap,
+    red."""
+    big = skills_root / "hooks" / "big.sh"
+    big.write_bytes(b"x" * (attention_packet.MAX_HOOK_SCRIPT_BYTES * 3))
+    got = attention_packet._hook_script(skills_root, "hooks/big.sh")  # noqa: SLF001
+    assert got is not None and len(got) == attention_packet.MAX_HOOK_SCRIPT_BYTES
+
+
+def test_the_service_serves_a_hook_packet_without_reading_outside_the_skills_root(
+    tmp_path, monkeypatch
+):
+    """The hook path through the `packet` read (gate 8 MINOR 8): an
+    absolute `script_path` is not opened by the service; the packet shows
+    the record's own copy of the script instead, as the command does for a
+    script it cannot read. Mutation: open the absolute path -> its text is
+    served, red."""
+    from self_learn import ledger_ops, records
+    from support import make_env
+    from test_attention_packet import _now
+
+    env = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    outside = tmp_path / "elsewhere.sh"
+    outside.write_text("#!/bin/sh\n# OUTSIDE THE ROOT\n", encoding="utf-8")
+
+    class _Fake:
+        body = "## Trigger\nAbout to run it.\n"
+        status = "resolved"
+        routing = {"destination": "hook", "hook": {
+            "script_path": str(outside), "script": "#!/bin/sh\n# the record's copy\n",
+            "event": "PreToolUse", "matcher": "Bash"}}
+
+    monkeypatch.setattr(ledger_ops, "find_record_path", lambda home, rid: tmp_path / f"{rid}.md")
+    monkeypatch.setattr(records.Record, "from_path", classmethod(lambda cls, path: _Fake()))
+    runs = env.ledger / "cases" / "runs"
+    runs.mkdir(parents=True)
+    at = _now()
+    (runs / "run-aaaaaaaaaaaa.json").write_text(json.dumps({
+        "actor": "steward", "run_id": "run-aaaaaaaaaaaa", "completed_at": at, "decided": [],
+        "attention_effects": [{"lesson": "lrn-0000aaaa", "verb": "route", "destination": "hook",
+                               "always_loaded": False, "hook_activated": True, "at": at}],
+    }), encoding="utf-8")
+    item_id = attention.item_id("decided.hook-activated", f"lrn-0000aaaa@{at}")
+    got = reads.answer(env.ledger, _request(env.ledger, "packet", {"item_id": item_id}))
+    assert got["ok"] is True, got
+    hooks = [e for e in got["data"]["evidence"] if e["kind"] == "hook"]
+    assert len(hooks) == 1  # control: the hook entry was built
+    assert "the record's copy" in hooks[0]["script_excerpt"]
+    assert "OUTSIDE THE ROOT" not in json.dumps(got["data"])
+
+
+# ----------------------------------------------------- the weekly report entry
+
+
+@pytest.mark.parametrize("date", ["../../secret", "2026-10-1", "x/../../secret"])
+def test_the_packet_s_report_excerpt_builds_no_path_from_a_bad_date(tmp_path, date):
+    """Gate 8 MINOR 2: a run manifest's date is data. Mutation: build the
+    path from it unchecked -> the file outside the folder is read, red."""
+    home = make_home(tmp_path)
+    folder = home / "overseer"
+    folder.mkdir(parents=True)
+    (folder / "latest-report.md").write_text("# latest\n\n## Hooks\n- latest\n", encoding="utf-8")
+    (home / "secret-report.md").write_text("## Hooks\n- SECRET\n", encoding="utf-8")
+    (tmp_path / "secret-report.md").write_text("## Hooks\n- SECRET\n", encoding="utf-8")
+    entry = attention_packet._report(home, date, attention_packet._Limits(), "evidence[0]")  # noqa: SLF001
+    assert entry is not None and "latest" in entry["excerpt"]  # control: the latest was read
+    assert "SECRET" not in entry["excerpt"] and entry["date"] == "latest"
+
+
+def test_the_packet_s_report_excerpt_reads_only_a_regular_file(tmp_path):
+    """A folder in the latest report's place is no report. (This pins the
+    outcome only: without the fallback's `is_file()` a folder fails to
+    read and gives the same answer; the check is there for a pipe, which a
+    test must not open, since opening one would hang.)"""
+    home = make_home(tmp_path)
+    (home / "overseer" / "latest-report.md").mkdir(parents=True)
+    assert attention_packet._report(home, None, attention_packet._Limits(), "e") is None  # noqa: SLF001
+    (home / "overseer" / "2026-10-25-report.md").write_text("## Hooks\n- dated\n", encoding="utf-8")
+    dated = attention_packet._report(home, "2026-10-25", attention_packet._Limits(), "e")  # noqa: SLF001
+    assert dated is not None and "dated" in dated["excerpt"]  # control
+
+
+def test_the_listener_loads_what_a_packet_imports_before_any_request(monkeypatch):
+    """Gate 8 MINOR 4: a request is never the first to import a module (the
+    packet's billing line imports `self_learn.ask`). Mutation: drop a
+    module from `_load_readers` -> it is not imported by it, red."""
+    import builtins
+
+    # `from . import (...)` passes each name through `__import__`'s fromlist
+    # whether or not it was imported already, so nothing is unloaded here.
+    wanted = ("self_learn.ask", "self_learn.inbox_page", "self_learn.attention_packet",
+              "self_learn.refs", "self_learn.workspace", "self_learn.attention_answers")
+    imported: list[str] = []
+    real_import = builtins.__import__
+
+    def watch(name, globals=None, locals=None, fromlist=(), level=0):
+        module = real_import(name, globals, locals, fromlist, level)
+        for part in fromlist or ():
+            full = f"{module.__name__}.{part}"
+            if full in wanted:
+                imported.append(full)
+        return module
+
+    monkeypatch.setattr(builtins, "__import__", watch)
+    monkeypatch.setattr(reads, "remember_loaded_code", lambda: None)
+    reads._load_readers()  # noqa: SLF001
+    assert sorted(set(imported)) == sorted(wanted)
 
 
 def test_command_only_sends_the_client_to_the_command(tmp_path, monkeypatch):

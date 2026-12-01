@@ -788,7 +788,9 @@ def _load_readers() -> None:
     started with: a request must never be the first to import one, after
     the files on disk have changed."""
     from . import (  # noqa: F401
-        attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
+        # `ask`: a packet's "can the ask agent run" line asks it whether a
+        # turn would bill money (`attention._billing_reason`).
+        ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
         ledger, ledger_ops, places, record_cache, record_page, records, refs, report, sentinel,
         series, serve, settings, statements, telemetry, workspace,
     )
