@@ -272,7 +272,7 @@ def test_e1_the_shared_instructions_are_method_passage_and_schema_byte_identical
     texts = {Path(s.append_system_prompt_file).read_bytes() for s in backend.specs}
     assert len(texts) == 1
     text = texts.pop().decode()
-    method = (Path(miner.worker.package_skill_refs()) / "miner-method.md").read_text()
+    method = (Path(miner.worker.package_skill_refs()) / "miner-method.md").read_text(encoding="utf-8")
     # S-155: the unfinished-work section is sent without its two markers
     method = re.sub(r"<!-- tasks:(?:begin|end) -->\n?", "", method)
     assert text.startswith(method.rstrip("\n"))
@@ -724,7 +724,7 @@ def test_e14_spine_tools_and_method_agree_on_every_label(home, root, tmp_path):
     found = asyncio.run(tool["search_subagent"].handler({"subagent": "abc123", "query": "found"})).text
     assert "SUBAGENT abc123 / SUBAGENT" in found
     assert set(LABELS) <= set(tools.ROLE_LABELS.values())
-    method = (Path(miner.worker.package_skill_refs()) / "miner-method.md").read_text()
+    method = (Path(miner.worker.package_skill_refs()) / "miner-method.md").read_text(encoding="utf-8")
     for label in LABELS:
         assert f"`{label}`" in method, label
 
@@ -1769,7 +1769,7 @@ def test_newline_cursor_continues_the_session_engine(home, root, backend, tmp_pa
     rows[0]["message"]["content"][0]["text"] += separator + "previously processed"
     path = write_session(root, sid, [])
     prefix = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows[:2])
-    path.write_text(prefix)
+    path.write_text(prefix, encoding="utf-8")
     cursors = miner._load_cursors()
     cursors[str(path)] = {"lines": len(prefix.splitlines()), "size": path.stat().st_size}
     miner._save_cursors(cursors)
