@@ -1110,6 +1110,18 @@ def _build_parser() -> argparse.ArgumentParser:
              "`telemetry_filing` in the `--json` output says how many wait and when events were last filed",
     )
 
+    read_p = sub.add_parser(
+        "read",
+        help="one of the host service's reads (02 §3a.10b), printed as JSON: what the web UI "
+             "starts when the service gives no answer; reads only, writes nothing",
+    )
+    read_p.add_argument("read_name", metavar="NAME", help="the read, e.g. record, locate, buckets")
+    read_p.add_argument(
+        "--args", dest="read_args", default=None, metavar="JSON",
+        help="the read's arguments as one JSON object, e.g. '{\"record_id\": \"lrn-1a2b3c4d\"}'; "
+             "'-' reads the object from standard input (for arguments too long for a command line)",
+    )
+
     worker_p = sub.add_parser(
         "worker", help="background pre-analysis worker: kick | run (08 §7.1)"
     )
@@ -2056,6 +2068,24 @@ def _cmd_mine_backfill_tasks(home: Path, args: argparse.Namespace) -> int:
     return EXIT_OK if report.get("status") in ("ok", "stopped-ceiling") else EXIT_HELD
 
 
+def mine_status_json() -> dict:
+    """What ``mine status --json`` prints, as a value (S-208), for the
+    ledger this process's environment names (the miner's journal lives in
+    this process's own cache folder). Read-only."""
+    payload = {
+        "last_run": miner.last_run_iso(),
+        "stale": miner.stale(),
+        "runs": miner.read_journal(),
+    }
+    # FW-34 §4: absent/empty when no canary has ever been planted
+    # — the one-liner appends "· canaries K/N caught" only when
+    # planted > 0.
+    canaries = miner.read_canaries_summary()
+    if canaries is not None:
+        payload["canaries"] = canaries
+    return payload
+
+
 def _cmd_mine(args: argparse.Namespace) -> int:
     home = resolve_home()
     if args.mine_command == "run":
@@ -2156,21 +2186,10 @@ def _cmd_mine(args: argparse.Namespace) -> int:
     if args.mine_command == "backfill-tasks":
         return _cmd_mine_backfill_tasks(home, args)
     if args.mine_command == "status":
-        entries = miner.read_journal()
         if args.as_json:
-            payload = {
-                "last_run": miner.last_run_iso(),
-                "stale": miner.stale(),
-                "runs": entries,
-            }
-            # FW-34 §4: absent/empty when no canary has ever been planted
-            # — the one-liner appends "· canaries K/N caught" only when
-            # planted > 0.
-            canaries = miner.read_canaries_summary()
-            if canaries is not None:
-                payload["canaries"] = canaries
-            print(json.dumps(payload))
+            print(json.dumps(mine_status_json()))
             return EXIT_OK
+        entries = miner.read_journal()
         last = miner.last_run_iso() or "never (on this machine)"
         print(f"miner last run: {last}" + ("  ⚠ STALE (>36h)" if miner.stale() else ""))
         if not entries:
@@ -2585,6 +2604,13 @@ def _print_setting_row(row: dict, *, prefix: str = "") -> None:
         print(f"self-learn: settings — {row['warn']}", file=sys.stderr)
 
 
+def config_rows(home: Path) -> list[dict]:
+    """What ``config get --json`` prints, as a value (S-208): one row per
+    setting, with the value in effect and where it comes from, as THIS
+    process's environment and *home*'s ``config.yaml`` give it."""
+    return [settings.setting_row(home, s) for s in settings.REGISTRY]
+
+
 def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
     if args.name is not None:
         try:
@@ -2594,7 +2620,7 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
             return EXIT_USAGE
         rows = [settings.setting_row(home, target)]
     else:
-        rows = [settings.setting_row(home, s) for s in settings.REGISTRY]
+        rows = config_rows(home)
     if args.as_json:
         print(json.dumps(rows))
         return EXIT_OK
@@ -2788,56 +2814,70 @@ def _kick_after_capture(*, no_push: bool = False) -> None:
             )
 
 
+def status_json(home: Path) -> dict:
+    """What ``status --json`` prints, as a value (S-208): ``_cmd_status``
+    prints it after the home gate and its warnings, and the host service's
+    read listener hands it to the web UI (`reads`), so the two cannot
+    differ. Read-only. ``worker.last_run_iso`` reads this process's own
+    cache folder, so a caller serving another ledger than its environment
+    names must not use this."""
+    infos = status_infos(home)
+    total_pending = sum(i["pending"] for i in infos)
+    # 11 §2.1: one line on the FULL status paths only — the future
+    # `--json --fast` path stays a pending/-only scan (08 §7.1).
+    followups = len(open_followups(home))
+    payload = {
+        "buckets": infos,
+        "total_pending": total_pending,
+        # 09 §5 unreadable-record row (FW-18): per-bucket `unreadable`
+        # rides each buckets[] entry (from status_infos); the top-level
+        # total is the Front consumer's datum. Fast status shares
+        # the pending parser and reports the same unreadable count.
+        "total_unreadable": sum(i["unreadable"] for i in infos),
+        "open_followups": followups,
+        # 08 §7.1 amendment: iso8601 | null (null = never ran here)
+        "worker_last_run": worker.last_run_iso(),
+        "steward_last_run_at": steward.last_run_iso(home),
+        "steward_cases_since_overseer": steward.cases_since_overseer(home),
+        "overseer_last_run": overseer_run.last_run_iso(home),
+        "overseer_next": serve.overseer_next_iso(home),
+        # T19 (08 §8.1 O-3/O-7-revisit row): supply mix + the 04
+        # success-metrics counters — FULL status only; the --fast
+        # SessionStart path stays a pending/-only scan, no git.
+        "supply_mix": report_mod.supply_mix(home),
+        "metrics": report_mod.ledger_metrics(home),
+    }
+    # S-136 (gate r1 MINOR-3): the steward's own verdicts,
+    # the SAME `nudge_fields` `status --fast` carries (`steward_enabled`,
+    # `steward_stale`, `steward_stale_hours`, `steward_hold`, ...), so the
+    # UI's header can name a nightly review that is held or behind.
+    # Additive: no existing key changes. The queued ids come from the
+    # same pending-only scan `--fast` makes, so a lesson the overseer
+    # holds does not count as the steward's backlog.
+    queued_ids: list[str] = []
+    worker.fast_status(home, queued_ids)
+    payload.update(
+        steward.nudge_fields(
+            home, serve.cache_dir_readonly(home), total_pending, queued_ids=queued_ids
+        )
+    )
+    return payload
+
+
 def _cmd_status(as_json: bool) -> int:
     home = resolve_home()
     if (code := _home_gate(home)) is not None:
         return code
     _warn_unparseable(home)
     _warn_intents_in_flight(home)
+    if as_json:
+        print(json.dumps(status_json(home)))
+        return EXIT_OK
     infos = status_infos(home)
     total_pending = sum(i["pending"] for i in infos)
     # 11 §2.1: one line on the FULL status paths only — the future
     # `--json --fast` path stays a pending/-only scan (08 §7.1).
     followups = len(open_followups(home))
-
-    if as_json:
-        payload = {
-            "buckets": infos,
-            "total_pending": total_pending,
-            # 09 §5 unreadable-record row (FW-18): per-bucket `unreadable`
-            # rides each buckets[] entry (from status_infos); the top-level
-            # total is the Front consumer's datum. Fast status shares
-            # the pending parser and reports the same unreadable count.
-            "total_unreadable": sum(i["unreadable"] for i in infos),
-            "open_followups": followups,
-            # 08 §7.1 amendment: iso8601 | null (null = never ran here)
-            "worker_last_run": worker.last_run_iso(),
-            "steward_last_run_at": steward.last_run_iso(home),
-            "steward_cases_since_overseer": steward.cases_since_overseer(home),
-            "overseer_last_run": overseer_run.last_run_iso(home),
-            "overseer_next": serve.overseer_next_iso(home),
-            # T19 (08 §8.1 O-3/O-7-revisit row): supply mix + the 04
-            # success-metrics counters — FULL status only; the --fast
-            # SessionStart path stays a pending/-only scan, no git.
-            "supply_mix": report_mod.supply_mix(home),
-            "metrics": report_mod.ledger_metrics(home),
-        }
-        # S-136 (gate r1 MINOR-3): the steward's own verdicts,
-        # the SAME `nudge_fields` `status --fast` carries (`steward_enabled`,
-        # `steward_stale`, `steward_stale_hours`, `steward_hold`, ...), so the
-        # UI's header can name a nightly review that is held or behind.
-        # Additive: no existing key changes. The queued ids come from the
-        # same pending-only scan `--fast` makes, so a lesson the overseer
-        # holds does not count as the steward's backlog.
-        queued_ids: list[str] = []
-        worker.fast_status(home, queued_ids)
-        payload.update(
-            steward.nudge_fields(
-                home, serve.cache_dir_readonly(home), total_pending, queued_ids=queued_ids
-            )
-        )
-        print(json.dumps(payload))
-        return EXIT_OK
 
     if not infos:
         print("self-learn: no buckets, 0 pending")
@@ -2897,6 +2937,33 @@ def _add_surface_fill(
         )
 
 
+def list_json(
+    home: Path,
+    *,
+    include_deferred: bool = False,
+    surface_fill: bool = False,
+    record_id: str | None = None,
+    surface_fill_id: str | None = None,
+) -> list[dict]:
+    """What ``list --json`` prints, as a value: the queue's items, cut to
+    *record_id* when given, with ``surface_fill`` added to every item
+    (*surface_fill*) or to the one named (*surface_fill_id*). Read-only:
+    it reads lesson files and the files lessons are placed in, writes
+    nothing to the ledger (it may add to the lesson-header copy under the
+    cache folder, as any command may) and starts nothing. ``_cmd_list`` prints it after the home
+    gate, and the host service's read listener hands it to the web UI
+    (S-207, `reads`), so the two can never answer differently."""
+    items = list_items(home, include_deferred=include_deferred)
+    if record_id is not None:
+        items = [i for i in items if i["id"] == record_id]
+    if surface_fill or surface_fill_id is not None:
+        fill_items = items if surface_fill_id is None else [
+            i for i in items if i["id"] == surface_fill_id
+        ]
+        _add_surface_fill(home, fill_items)
+    return items
+
+
 def _cmd_list(
     as_json: bool,
     include_deferred: bool,
@@ -2908,18 +2975,15 @@ def _cmd_list(
     if (code := _home_gate(home)) is not None:
         return code
     _warn_unparseable(home)
+    if as_json:
+        print(json.dumps(list_json(
+            home, include_deferred=include_deferred, surface_fill=surface_fill,
+            record_id=record_id, surface_fill_id=surface_fill_id,
+        )))
+        return EXIT_OK
     items = list_items(home, include_deferred=include_deferred)
     if record_id is not None:
         items = [i for i in items if i["id"] == record_id]
-
-    if as_json:
-        if surface_fill or surface_fill_id is not None:
-            fill_items = items if surface_fill_id is None else [
-                i for i in items if i["id"] == surface_fill_id
-            ]
-            _add_surface_fill(home, fill_items)
-        print(json.dumps(items))
-        return EXIT_OK
 
     if not items:
         print("self-learn: 0 records")
@@ -4584,6 +4648,53 @@ def _cmd_report(as_json: bool, *, flush: bool = True) -> int:
     return EXIT_OK
 
 
+def _cmd_read(name: str, raw_args: str | None) -> int:
+    """``self-learn read NAME [--args JSON]`` (02 §3a.10b): what the host
+    service's listener answers for the read *NAME*, made by the same
+    :func:`reads.answer`, printed as JSON. The web UI starts this when the
+    service gives no answer, so the command and the listener cannot
+    answer differently. Exit 0 with the value; otherwise the one-line
+    error on stderr: a read this code does not know, or arguments it
+    refuses, is a usage error; a ledger folder that is missing or is not a
+    repository is :data:`EXIT_NO_HOME`; anything else 1.
+
+    Writes nothing: no flush, no commit, no heartbeat, no mining tick
+    (``_main``), and the upkeep the listener runs beside the ``report``
+    read (filing waiting usage events) is switched off for this process,
+    which ends as soon as it has printed.
+
+    ``--args -`` reads the JSON object from standard input: a list of
+    lesson ids can outgrow a command line (Windows caps one at 32,767
+    characters)."""
+    from . import reads
+    from . import reads_wire as wire
+
+    if raw_args == "-":
+        raw_args = sys.stdin.read()
+    try:
+        args = json.loads(raw_args) if raw_args is not None else {}
+    except ValueError as exc:
+        print(f"self-learn read: --args is not JSON: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not isinstance(args, dict):
+        print("self-learn read: --args must be one JSON object", file=sys.stderr)
+        return EXIT_USAGE
+    home = resolve_home()
+    request = {"v": wire.VERSION, "home": str(Path(home).expanduser().resolve()),
+               "read": name, "args": args}
+    reply = reads.answer_without_upkeep(home, request)
+    if reply.get("ok") is True:
+        print(json.dumps(reply.get("data"), ensure_ascii=False))
+        return EXIT_OK
+    kind = reply.get("kind")
+    print(reply.get("error") or f"self-learn read {name}: the read failed", file=sys.stderr)
+    if kind in (wire.KIND_UNKNOWN_READ, wire.KIND_BAD_REQUEST):
+        return EXIT_USAGE
+    if kind == wire.KIND_NO_HOME:
+        return EXIT_NO_HOME
+    return 1
+
+
 def _flush_spool_best_effort(home=None, *, no_push: bool = False) -> str:
     """11 §4.2: teach/import/resolution verbs flush the spool after their
     own work. Best-effort — a flush problem is loud but never changes the
@@ -5479,7 +5590,9 @@ def _main(argv: list[str] | None = None) -> int:
     # polls it) and `ask` (the inbox's agent) never tick it either, so
     # neither ever starts a mining run.
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select"):
+    # `read` (02 §3a.10b) is a pure read, answered exactly as the host
+    # service's listener answers it, and the listener starts no mining run.
+    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used
@@ -5585,6 +5698,11 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "report":
         return _cmd_report(as_json=args.as_json, flush=not args.no_flush)
+
+    if args.command == "read":
+        # Read-only: deliberately outside VERB_COMMANDS and the heartbeat
+        # list above, so nothing is flushed, committed or touched.
+        return _cmd_read(args.read_name, args.read_args)
 
     if args.command == "push":
         return _cmd_push()

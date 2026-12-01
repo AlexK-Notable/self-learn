@@ -1,11 +1,10 @@
-{# S-206: how current the usage counts on this page are. The page's own
-   read never files waiting events; the server files them after the page
-   has been sent, and the next view counts them. #}
+{# S-206: how current the usage counts on this page are. The page's read
+   never files waiting events; the host service files them when it answers
+   the read (S-208), and the next view counts them. #}
 {% if usage %}
 <p class="usage-as-of" data-usage-as-of data-usage-waiting="{{ usage.waiting }}">
   {%- if not usage.waiting %}All usage so far is counted.
-  {%- else %}{{ usage.waiting }} recent usage event{{ "s are" if usage.waiting != 1 else " is" }}
-    {%- if usage.filing %} being counted now{% else %} not counted yet{% endif %}
+  {%- else %}{{ usage.waiting }} recent usage event{{ "s are" if usage.waiting != 1 else " is" }} not counted yet
     {%- if usage.filed_at %}; the counts here were last brought up to date {{ usage.filed_at | humanize_ts }}{% endif %}.
   {%- endif %}
 </p>

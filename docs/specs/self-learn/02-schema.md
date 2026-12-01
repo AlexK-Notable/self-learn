@@ -4968,6 +4968,176 @@ the file costs one slow read and changes no answer.
   setting again every 5 s and, finding it off, forgets what it holds. Off
   leaves the files where they are.
 
+### 3a.10b The host service's read listener *(S-207)*
+
+The web UI displays and parses; it does not gather (the user, 2026-11-30:
+"web ui is web ui. it handles displaying and parsing data, not gathering
+it."). What a page shows is gathered by the host service (`self-learn
+serve`), which is already running with the code loaded, and handed over on
+request. `reads` is the listener, `reads_wire` the wire and the client.
+
+- **Where.** A Unix stream socket, `reads.sock`, in the ledger's own cache
+  folder (`<cache root>/home-<fingerprint>/`, beside the service's
+  heartbeat), mode 0600. No listener on Windows.
+- **The wire.** One request and one answer per connection, each one line
+  of JSON. Request: `{"v": 1, "home": <ledger folder>, "read": <name>,
+  "args": {...}}`. Answer: `{"v": 1, "ok": true, "data": ...}` or `{"v": 1,
+  "ok": false, "kind": <why>, "error": <one line>}`.
+- **The reads.** Each is the value its command prints as JSON, made by the
+  function the command calls, so the two cannot differ: `attention`
+  (`attention --json`, no arguments), `list` (`list --json`; arguments
+  `include_deferred`, `surface_fill`, `record_id`, `surface_fill_id`),
+  and, *(S-208)*, `status` (`status --json`; `fast` for
+  `--fast`), `report` (`report --json --no-flush`), `mine-status`
+  (`mine status --json`) and `config` (`config get --json`). The last
+  four use the service's own cache folder and environment, and refuse
+  with `wrong-home` when the service's environment names another ledger
+  than the one it serves. `config` rows are the settings as the service
+  sees them, which is what its jobs run with. A lesson's page reads
+  (`locate`, `record`, `lessons`, `buckets`, `bucket`) are below.
+  Nothing that writes to the ledger, takes the commit lock, or starts a
+  job or a model call is ever offered. An inbox item's packet is not
+  offered: it can sweep every transcript on the machine, and stays a
+  command that can be stopped and gives its memory back.
+- **Refusals.** `unknown-read`, `wrong-home` (the request names another
+  ledger than the service serves), `bad-request` (another version, a
+  malformed request, an argument the listener does not know), `busy`
+  (more than four requests at once, after a 5 s wait) and `stale-code`
+  (below) all mean "start the command instead": the client treats them
+  as no answer. `no-home` (the
+  ledger folder is missing or not a repository, in the command's words)
+  and `failed` (the read raised) are the read's own failure and are
+  reported as one; the command is not started for the same work.
+- **The client** (`reads_wire.ask`) returns no answer, never an error,
+  when nobody listens: the service is stopped, is between two images of
+  itself after a landing, or has the setting off. Whoever asked then
+  starts the command, exactly as before there was a listener. The UI does
+  not ask at all when it was told to run a specific program
+  (`SELF_LEARN_UI_CLI_BIN`) or handed an environment for the command.
+- **Beside the jobs.** Requests are answered on threads of their own in
+  the service's process, while a tick's job may be running. A read that
+  raises is that request's failed answer and nothing more; the listener
+  failing to start is one line on stderr and the service runs the same.
+- **Old code answers nothing.** The service keeps the code it started
+  with until it restarts itself between jobs, which can be hours after a
+  landing, or longer while a restart is refused. A read made by old code
+  is not the read the command would make. So the listener compares the
+  content of the package's source files on disk with what it started on
+  (`serve.code_fingerprint`, the same fingerprint the restart is decided
+  by), looking at most every 2 s and reading the content only when a
+  file's size or time has moved. While they differ it refuses every
+  request with `stale-code`, and says so once on stderr. A file that was
+  only touched, or rewritten with the same bytes, is the same code; code
+  put back as it was is answered for again. A fingerprint that cannot be
+  worked out counts as different. The modules the reads use are loaded
+  when the listener starts, so that a request is not the first to import
+  one after the files changed.
+- **Whose environment.** A read runs in the service's process, with the
+  service's environment, not the asker's. Where an answer depends on the
+  environment (a setting's value and source in `config`, the inbox's
+  money-hold reason) it is the service's that counts: the service runs
+  the jobs. One exception is made in `config`: an override the service
+  set on itself for the length of a job (`worker.autokick`, by
+  `settings.override`) is its own working state and is left out
+  (`settings.without_own_overrides`); an override that was in its
+  environment already is shown.
+- **The socket** is bound under a name of its own, given mode 0600, moved
+  onto `reads.sock` and only then told to listen, so nobody can reach it
+  before it is private, a socket a dead process left is replaced in one
+  step, and a step that fails leaves nothing behind. Closing stops the
+  listener at once and removes the socket if it is still its own.
+- **Filing usage events** *(S-208)*. One piece of upkeep
+  rides on the `report` read, because it rode on the `report` command
+  (11 §4.2): when the answer says usage events wait in the spool, the
+  service starts one `telemetry flush` command, on a thread of its own
+  so the answer does not wait for it, at most once every ten minutes per
+  ledger and never two at once. It is a command of its own, in a process
+  group of its own: it commits and pushes exactly as a flush always has
+  (its commit is stamped as a command's flush is, not as `serve`), beside
+  whatever job is running, and it and anything it started are stopped
+  after 120 s. The service waits for a filing in flight before it
+  replaces itself with new code, and for 5 s when it stops. A failure is
+  one line on the service's stderr. The web UI starts no
+  flush; with no service running, waiting events are filed by the next
+  command that changes the ledger.
+- **The switch.** `serve.reads` (bool, default on;
+  `SELF_LEARN_SERVE_READS`), read when the service starts: off, it never
+  listens and every read is a command again.
+- **A lesson's page** *(S-209)*. The web UI opens no lesson,
+  proposal, diff or cluster file. Five reads, made by `record_page`, give
+  what its pages showed from those files. They have no older command;
+  `self-learn read` prints them (next item).
+  - `locate` (`record_id`): where the lesson lives, or null:
+    `{path, bucket_dir, bucket_name, scope, resolved}`; `scope` is the
+    bucket's (`user`, `skill`, `project`, `unknown`). A malformed id is
+    null, not a refusal.
+  - `record` (`record_id`; `queue`, default true): the lesson's whole
+    page in one answer, or null when no bucket holds it. Always
+    `location` and `place` (the bucket's plain name and folder, as
+    `status --json` works them out). A lesson that reads: `record` (its
+    fields under the names of `Record`'s read-only properties, plus `body`
+    and `title`, the first line of its Trigger or Fact section),
+    `proposal` (parsed, not checked against its schema), `proposal_error`
+    (when the file exists but does not parse), `proposal_text` (the file
+    as it is), `diff`, `project_path` (the bucket's `meta.yaml` folder),
+    and, unless `queue` is false, `queue`: the rows of `list --json
+    --include-deferred --surface-fill-id <id>` with `next_id`, the next
+    lesson to review (below), or that command's error when the ledger
+    folder is missing or not a repository. No merge clusters: a lesson
+    page shows none. A lesson file that does not read (an I/O error,
+    bytes that are not UTF-8, a header or body the parser refuses):
+    `record` is null and `salvage` is `{record_id, path, frontmatter,
+    raw_body}`, with `frontmatter` only when the header parses to a
+    mapping (a repeated key keeps its last value, as the record parser
+    would not) and never the body's sections (09 §5). Never an error for
+    an unreadable lesson.
+  - `lessons` (`record_ids`; `records`, `proposals`, `next`): many
+    lessons at once, each null or `{location}` plus, as asked, `record`
+    (null when it does not read), `proposal`, `proposal_error`, and with
+    `next` the `next_id` in its bucket (from `list --json`, deferred
+    rows left out) or `queue_error` when that list could not be read.
+    For pages that list lessons, so they make one read, not one per
+    lesson, and for an action on one lesson (one read before its verb,
+    one after).
+  - `buckets`: every bucket, `{path, scope, name, project_path, place}`.
+  - `bucket` (`scope`, `name`; `clusters` default true, `queue`,
+    `lesson_ids`): one bucket, or null, with as asked its `clusters`
+    (every `proposals/merge-*.yaml` that parses and passes its schema; any
+    other is skipped; a repeated key keeps its last value), its `queue`
+    (`{rows, members, proposals}`: the rows of `list --json
+    --include-deferred` whose bucket has this name, the ids among them
+    that live in this bucket, and each member's proposal when its row says
+    it has one; or that command's error), and `lessons` (the ids in
+    `lesson_ids` as `lessons` with `records` gives them). A bucket is
+    named by both: a skill may be called `user`.
+
+  The next lesson to review (`next_id`) is the first row, in the list's
+  own order, in a bucket of this lesson's bucket name, not this lesson,
+  waiting now (`domain.is_queued`, for rows that include deferred ones),
+  and living in this very `(scope, name)` bucket: rows are placed one at a
+  time and the search stops at the first match.
+
+  Values are plain JSON: a YAML date or timestamp arrives as its `str()`,
+  the text the pages showed for it. These reads apply no folder check: as
+  the UI code they replace, a missing ledger folder simply holds no
+  lessons; the queue rows inside `record` carry the `list` command's own
+  refusal instead. They read only under the ledger folder (the queue rows
+  read what the `list` read reads), so they do not refuse `wrong-home`.
+- **The command** *(S-209)*. `self-learn read NAME [--args
+  JSON]` prints, as JSON, what the listener answers for any read above,
+  made by the same `reads.answer`, so the two cannot differ. The web UI
+  starts it for the five reads above when the listener gives no answer.
+  `--args -` reads the JSON object from standard input; the web UI uses
+  it for arguments over 8,000 characters (a command line on Windows holds
+  at most 32,767). The web UI tells a read it could not make from "not
+  there" and acts on neither as the other: an action runs nothing and a
+  page says the ledger could not be read.
+  A read it does not know, or arguments it refuses: the usage code (64);
+  a ledger folder missing or not a repository: 5; any other failure: 1;
+  the one-line error goes to stderr. It is a pure read: no telemetry
+  flush, no heartbeat, no mining tick, and the `report` read's upkeep
+  (filing usage events) is off in it.
+
 ### 3a.11 The inbox: items, the kind table, the packet, the workspace transcript *(S-121)*
 
 *(Added by the attention round, 2026-10-31c; design

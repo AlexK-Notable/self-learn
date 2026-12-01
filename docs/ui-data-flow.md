@@ -25,6 +25,10 @@ made since are in the last section.
   `self-learn` verb run as a child process, one at a time. Most reads were
   also child processes: `self-learn <command> --json`, with the UI parsing
   the JSON that comes back.
+- **The host service.** `self-learn serve`, started by
+  `self-learn-host.service` and always running: it runs the nightly jobs,
+  and since 2026-11-30 it answers the UI's reads (see "The UI asks, the
+  host service gathers" below).
 
 ## What a page view does
 
@@ -208,7 +212,9 @@ and read it again.
   events are being counted now; the counts here were last brought up to
   date 14 minutes ago", or "All usage so far is counted"
   (`partials/usage_as_of.html`, from the report's `telemetry_filing`).
-- **The server files what waits after the page has been sent**
+- *(Replaced the same day: see "the UI asks, the host service gathers"
+  below. The host service files now, and the UI starts nothing.)*
+  **The server files what waits after the page has been sent**
   (`routes._file_usage_if_due`, `ledger.file_usage`): when a page that
   shows the counts finds events waiting, it starts one
   `self-learn telemetry flush` in a process of its own, at most once every
@@ -222,6 +228,108 @@ and read it again.
   and the reference-read counts as a lower bound, where
   `self-learn report --json` typed in a terminal files first and shows
   `ok`.
+
+### 2026-11-30: the UI asks, the host service gathers
+
+The rule, in the user's words: "web ui is web ui. it handles displaying
+and parsing data, not gathering it." Two earlier changes had crossed it:
+the UI server had been calling the inbox's reader inside its own process,
+and was about to do the same for the lesson list. Both were ways around
+the 0.2 s a new `self-learn` process needs before it does any work.
+
+- **The host service answers reads** (`self_learn.reads`, 02 §3a.10b). It
+  listens on a socket only this user can open, in the ledger's cache
+  folder. A request names a read; the answer is the value the command
+  would print as JSON, made by the same function. It offers the inbox's
+  list and the lesson list so far.
+- **The UI asks it** (`ledger._ask_host`) and holds no reader of its own.
+  The in-process inbox read is gone.
+- **When nobody answers, the UI starts the command**, as it always did:
+  the service is stopped, is restarting itself after new code landed, or
+  has `serve.reads` off. Pages are slower then, never broken.
+- **An inbox item's detail is still the command**
+  (`attention packet <id> --json`), for the reasons given above.
+
+Measured against the live ledger with a listener started by hand:
+
+| Read | As a command | Asked of the listener |
+|---|---|---|
+| The lesson list (`list --json --include-deferred`) | 0.24 s | 0.02 s |
+| The inbox's list (`attention --json`) | 0.35 s | 0.08 s |
+
+**Home, Health, the header and Settings are asked for too.** `status`,
+`status --fast`, `report`, `mine status` and `config get` are reads the
+service answers. Filing waiting usage events moved with `report`: the
+service starts the `telemetry flush` when it answers a report read and
+events wait, at most once every ten minutes; the UI starts none, and its
+usage line reads "12 recent usage events are not counted yet; the counts
+here were last brought up to date 14 minutes ago". Settings shows the
+settings as the service sees them.
+
+**A lesson's page is asked for too** *(S-209)*. The UI no
+longer opens a lesson, its proposal, its diff or its bucket's merge
+clusters, and no longer lists the bucket folders itself. The service
+answers five more reads (`locate`, `record`, `lessons`, `buckets`,
+`bucket`; 02 §3a.10b), and when it gives no answer the UI starts
+`self-learn read <name> --args <json>`, which prints the same answer.
+
+- **The lesson page makes one read**, `record`: the lesson, its proposal
+  parts, its bucket's place, the queue rows the page used to get from
+  `list --json`, and the next lesson to get ready, picked by the service
+  (it places same-named rows in queue order and stops at the first that
+  lives in this bucket). Before, it was one `list` command and six file
+  reads.
+- **The bucket page makes one read**, `bucket` with its queue: the
+  bucket, its merge clusters, the lesson rows with its name, which of
+  them live in this bucket, and each one's proposal. Its slow section
+  adds one more `bucket` read (no clusters) for the "Routed here" lessons.
+- **Home's suggestions and Health's deferred titles** are one `lessons`
+  read each, for all the lessons they show.
+- **An action reads the lesson once before its verb, where it needs to,
+  and once after.** Approving (`route`) reads the lesson's proposal
+  before (for the contradicts offer); every confirm reads once after, for
+  where the lesson is now, the next lesson in its bucket, and its scope
+  and rules topic. The `async` handlers make these reads on a worker
+  thread, so the server keeps answering other pages meanwhile.
+- **A read that could not be made is never "not there".** The reads
+  raise instead of answering "no such lesson" or "no buckets": an action
+  then runs nothing, keeps any pane proposal, and its bar says the
+  ledger could not be read and nothing was done; a page says the same
+  (503) instead of "not found" or "nothing is waiting". After a verb has
+  run, a failed read, or a lesson list the service could not read, only
+  drops the next-lesson link: the redirect goes to the lesson itself,
+  never to "bucket clear".
+- **With no service running** (always on Windows, where the UI does not
+  ask it) each read is one `self-learn` process, about 0.2 s. Processes
+  per action, against `fc360f0e` (before S-209):
+
+  | Action | Now | Before |
+  |---|---|---|
+  | Lesson page | 1 (+1 for the next lesson, after the page is sent; +1 when an Iterate conversation is kept for it) | 1 (+1) |
+  | Bucket page | 1 | 1 |
+  | Bucket page's slow section | report and status at once, then 1 | report and status at once |
+  | Approve (`route`) | 2 + the verb | 1 + the verb |
+  | Reject, defer, retire, and the other confirms | 1 + the verb | 1 + the verb |
+  | A confirm that collapses a cluster, or a bulk retire | 1 more (the check on a waiting pane proposal) | 0 more |
+  | A confirm whose verb failed | 1 (2 for `route`) | 0 |
+  | Disarm, change destination, arm | 1 each | 0 |
+  | Commit-drift: arm / cancel / confirm | 2 (the dry-run, then 1) / 1 / 2 + the commit and the approval | 1 / 0 / 1 + the commit and the approval |
+  | Host add: arm / cancel / confirm | 1 / 1 / 1 + the verb | 0 / 0 / 0 + the verb |
+  | Pane proposal: arm / confirm | 1 / 2 + the verb | 0 / 1 + the verb |
+  | Pane proposal: cancel / dismiss | 0 / 1 on a lesson page, 0 on a bucket page (1 for a cancel that comes too late) | 0 / 0 |
+  | Home with suggestions; Health with deferred lessons | 1 more each | 0 |
+  | Iterate start; resume; the pane's propose tool | 1; 2; 1 | 0 |
+
+  Arguments longer than 8,000 characters (a long list of lesson ids) go to
+  the command on its standard input (`--args -`), since Windows caps a
+  command line at 32,767 characters.
+
+**Still gathered by the UI itself, and to move the same way.** In the
+order they will move:
+
+1. An inbox item's conversation rows and answer previews, read by the UI
+   through the command's own functions.
+2. The weekly report's text and the host service's heartbeat.
 
 ### Still slow, in order of what it costs
 

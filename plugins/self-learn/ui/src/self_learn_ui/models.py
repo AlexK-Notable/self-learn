@@ -4,7 +4,7 @@ status --json, merge-yaml set, sentinel mtime) → screen model``.
 
 Nothing in this module does I/O. Every function takes already-loaded data
 (CLI JSON as plain dicts wrapped in :class:`CliRead`, parsed proposal/merge
-YAML as plain dicts, a parsed :class:`self_learn.records.Record`, the
+YAML as plain dicts, a lesson as :class:`self_learn_ui.ledger.LessonView`, the
 card-sections registry as a plain list) and returns frozen dataclasses.
 :mod:`self_learn_ui.ledger` is the ONLY module that touches a filesystem or
 spawns a subprocess; it constructs the inputs these functions consume.
@@ -33,16 +33,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import self_learn.domain as sl_domain
 import self_learn.primitives.text as sl_text
 from self_learn import sentinel as sl_sentinel
 from self_learn import worker as sl_worker
-from self_learn.records import Record
 from self_learn.records import ValidationError as _RecordValidationError
 from self_learn.records import build_covered_by
 from self_learn.records import supersession_display
+
+if TYPE_CHECKING:
+    from .ledger import LessonView
 
 __all__ = [
     "HOOK_VERBATIM_CAPTION",
@@ -420,9 +422,8 @@ def _proposal_rules_topic(proposal: dict | None) -> str | None:
     cycle in :func:`build_bucket_model`, so the two can never drift
     apart. ``None`` unless the proposal names ``destination: claude-md``,
     ``variant: rules``, and a non-empty ``rules_topic`` — mirrors
-    :func:`~self_learn_ui.routes._record_rules_topic`'s ledger-sourced
-    gate exactly, just from an already-loaded dict rather than a fresh
-    read."""
+    :func:`~self_learn_ui.routes._rules_topic_of`'s ledger-sourced
+    gate exactly."""
     proposal = proposal or {}
     if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
         return None
@@ -1770,7 +1771,7 @@ class ArchiveRow:
     """B1 (U-grad-ui spec §4) / M4's target: one row of the Bucket page's
     collapsed "Routed here" archive section — INDEX-SET (§2.2), already
     scope-confirmed and raw-read-hydrated by the caller (routes.py's
-    ``_gather_archive_entries``).
+    ``_archive_entries``).
 
     Y-9: ``leading_text`` is the record's OWN title (raw read, never a
     second title definition — :func:`build_archive_rows`'s docstring),
@@ -1809,7 +1810,7 @@ def _archive_fact_text(entry: dict, scope: str) -> str:
 
 def build_archive_rows(entries: list[dict], scope: str) -> tuple[ArchiveRow, ...]:
     """B1 (§4): format the Bucket page's routed-record archive section.
-    ``entries`` is caller-hydrated (``routes._gather_archive_entries``) —
+    ``entries`` is caller-hydrated (``routes._archive_entries``) —
     each dict already carries ``id``, ``title`` (a raw
     ``ledger.record_title()`` read — the same raw-read path Detail
     already uses, never a second title definition, §5), ``routed_days_ago``,
@@ -2167,7 +2168,7 @@ def _split_episode_brief(body: str) -> tuple[str, str | None]:
     return (prefix + kept_text).rstrip("\n") + "\n", brief
 
 
-def _build_finding(record: Record, title: str) -> FindingRegion:
+def _build_finding(record: LessonView, title: str) -> FindingRegion:
     # F5-6 (feedback round 5, U19 §1.4 gate M4): the raw "created ...Z"
     # ISO stamp used to be baked into this pre-joined string, which no
     # Jinja filter could reach — it is dropped here and rendered from the
@@ -2199,11 +2200,11 @@ _UNRENDERABLE_EXCERPT_CHARS = 120
 
 
 def _unrenderable_message(error: str, proposal_raw_text: str | None) -> str:
-    """The parse error alone (`ledger.read_proposal_raw`'s error string —
+    """The parse error alone (the `record` read's `proposal_error` —
     the file path + the YAML library's own complaint) never shows the
     operator WHAT actually failed to parse. The raw sibling text is
     already available regardless of parse success
-    (`ledger.read_proposal_text` reads the file directly, no YAML
+    (the `record` read's `proposal_text`, the file as it is, no YAML
     involved) and was being discarded here — appends a bounded excerpt
     of its FIRST LINE. Plain text, never HTML-escaped here: `detail.html`
     renders `model.change.message` through a bare `{{ }}` under the
@@ -2227,7 +2228,7 @@ def _build_change(
 ) -> ChangeRegion:
     if proposal is None:
         # M-F4 (B-11, I): a proposal sibling that EXISTS but fails to
-        # parse (`ledger.read_proposal_raw`'s second return value) is a
+        # parse (the `record` read's `proposal_error`) is a
         # DIFFERENT state from no proposal at all — this used to render
         # the identical NO_ANALYSIS_MESSAGE either way (the parse error
         # was discarded at the read site, routes.py's old `_err`).
@@ -2426,7 +2427,7 @@ def _build_why(item: dict, proposal: dict | None, scope: str) -> WhyRegion:
 
 def build_detail_model(
     item: dict,
-    record: Record,
+    record: LessonView,
     proposal: dict | None,
     diff_text: str | None,
     proposal_raw_text: str | None,
@@ -2549,7 +2550,7 @@ def body_without_title_section(body: str, title: str) -> str | None:
 
 
 def build_resolved_detail_model(
-    record: Record,
+    record: LessonView,
     *,
     title: str,
     bucket: str,
@@ -2592,7 +2593,9 @@ def build_resolved_detail_model(
         host_registered=host_registered,
         host_add_command=host_add_command,
         supersession=(
-            supersession_display(record) if record.status == "superseded" else None
+            # It reads `superseded_by` only, which the lesson object the
+            # host service's read gives carries under the same name.
+            supersession_display(record) if record.status == "superseded" else None  # type: ignore[arg-type]
         ),
         body_rest=body_without_title_section(finding.body, finding.title),
     )

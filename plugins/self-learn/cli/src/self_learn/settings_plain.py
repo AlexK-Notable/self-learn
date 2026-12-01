@@ -118,6 +118,10 @@ _TABLE: dict[str, Plain] = {
         "One model call per session, with tools to read it. The older all-sessions-in-one-digest way was retired on 2026-11-12; an old setting naming it reads as this."),
     "serve.restart_on_new_code": _p("runs", "Restart on new code",
         "Restart the background service between jobs when the self-learn code on disk has changed."),
+    "serve.reads": _p("advanced", "Background service answers the pages",
+        "On, the background service hands these pages what they show, which is quick because it is already "
+        "running. Off, each page starts a self-learn command for everything it shows, which is slower. Takes "
+        "effect when the background service next starts."),
     # -------------------------------------------------------------- limits
     "miner.max_run_usd": _p("limits", "Most one overnight read may use",
         "No new session is started once the read reaches this, in notional dollars. The rest wait for the next night."),

@@ -78,7 +78,7 @@ def _write_schema_invalid(pending_dir, rid="lrn-deadbe03"):
 
 class TestDetailDegradedRender:
     """Every failure class renders the degraded Detail view, never a 500,
-    never a redirect-as-not-found. Kill: revert read_record's catch set to
+    never a redirect-as-not-found. Kill: revert `self_learn.record_page._read_record`'s catch set to
     `except RecordError:` and the decode/YAML/OSError navigations 500;
     revert the detail_page degraded branch and they redirect (303) to
     Front, dropping the salvage view — either way these redden."""
@@ -210,19 +210,27 @@ class TestFrontBucketSkipAndCount:
         assert "could not be read" not in late.text
 
 
-# ------------------------------------------------- salvage_record layers
+# ------------------------------------------------- the salvage layers
 
 
 class TestSalvageRecordLayers:
-    """The pinned 09 §5 salvage layers, unit-tested against
-    :func:`ledger.salvage_record` directly (no subprocess): id + path
+    """The pinned 09 §5 salvage layers, unit-tested against the host
+    service's salvage (`self_learn.record_page.salvage`, which the
+    `record` read gives for a lesson that does not read) and the page
+    object made from it (`ledger.SalvageRecord.from_plain`): id + path
     always; frontmatter ONLY when the block parses to a mapping; body
     verbatim; NEVER section-parsed."""
+
+    @staticmethod
+    def _salvage(path, record_id):
+        from self_learn import record_page
+
+        return ledger.SalvageRecord.from_plain(record_page.salvage(path, record_id), record_id, path)
 
     def test_yaml_error_yields_body_but_no_frontmatter(self, tmp_path):
         p = tmp_path / "lrn-deadbe01.md"
         p.write_text("---\nfoo: [unclosed\n---\nBODY-TEXT\n", encoding="utf-8")
-        sr = ledger.salvage_record(p, "lrn-deadbe01")
+        sr = self._salvage(p, "lrn-deadbe01")
         assert sr.record_id == "lrn-deadbe01"
         assert sr.path == p
         assert sr.frontmatter is None  # unparseable block → no fields shown
@@ -233,31 +241,37 @@ class TestSalvageRecordLayers:
         p.write_text(
             "---\nid: lrn-deadbe03\ntype: BOGUSTYPE\n---\nBODY\n", encoding="utf-8"
         )
-        sr = ledger.salvage_record(p, "lrn-deadbe03")
+        sr = self._salvage(p, "lrn-deadbe03")
         assert sr.frontmatter == {"id": "lrn-deadbe03", "type": "BOGUSTYPE"}
         assert sr.raw_body == "BODY\n"
 
     def test_undecodable_bytes_yields_no_frontmatter_never_raises(self, tmp_path):
         p = tmp_path / "lrn-deadbe02.md"
         p.write_bytes(b"---\nid: \xff\xfe\n---\nbody\n")
-        sr = ledger.salvage_record(p, "lrn-deadbe02")
+        sr = self._salvage(p, "lrn-deadbe02")
         assert sr.record_id == "lrn-deadbe02"
         assert sr.frontmatter is None
 
     def test_missing_file_yields_id_and_path_only(self, tmp_path):
         p = tmp_path / "lrn-deadbe05.md"  # never created
-        sr = ledger.salvage_record(p, "lrn-deadbe05")
+        sr = self._salvage(p, "lrn-deadbe05")
         assert sr.record_id == "lrn-deadbe05"
         assert sr.path == p
         assert sr.frontmatter is None
         assert sr.raw_body is None
 
-    def test_read_record_returns_none_on_every_failure_class(self, tmp_path):
+    def test_the_lesson_read_fails_on_every_failure_class(self, tmp_path):
+        from self_learn import record_page
+
+        good = tmp_path / "lrn-deadbe04.md"
+        make_behavior(record_id="lrn-deadbe04").write(good)
+        assert record_page._read_record(good) is not None  # positive control
         yaml_bad = tmp_path / "lrn-deadbe01.md"
         yaml_bad.write_text("---\nfoo: [unclosed\n---\nb\n", encoding="utf-8")
         decode_bad = tmp_path / "lrn-deadbe02.md"
         decode_bad.write_bytes(b"---\n\xff\xfe\n---\nb\n")
         schema_bad = tmp_path / "lrn-deadbe03.md"
         schema_bad.write_text("---\nid: lrn-deadbe03\ntype: X\n---\nb\n", encoding="utf-8")
-        for bad in (yaml_bad, decode_bad, schema_bad):
-            assert ledger.read_record(bad) is None
+        gone = tmp_path / "lrn-deadbe06.md"
+        for bad in (yaml_bad, decode_bad, schema_bad, gone):
+            assert record_page._read_record(bad) is None

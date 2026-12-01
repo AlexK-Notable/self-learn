@@ -158,6 +158,10 @@ NOT_REPO_TRUTH = {
     # rebuildable from the lesson files, and never read as ledger truth.
     "record_cache.save": "XDG cache: <cache>/self-learn/records/headers-<code>.json and its temporary file, the disposable plain copy of each lesson's parsed header",
     "record_cache._drop_old_files": "XDG cache: unlinks other code versions' headers-*.json and .headers-*.tmp files a week old under <cache>/self-learn/records/",
+    # S-207: the host service's read listener. Its socket lives in the
+    # ledger's cache folder, never in a repo.
+    "reads.start": "XDG cache: unlinks a dead process's <cache>/self-learn/home-<fp>/reads.sock before binding its own",
+    "reads.Listener.close": "XDG cache: unlinks this process's own <cache>/self-learn/home-<fp>/reads.sock",
     "provenance.forget":"XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
     "provenance._drop_stale_temporaries": "XDG cache: unlinks .sends-*.tmp files a killed save left beside <cache>/self-learn/provenance/sends.json",
     # 2026-11-15 S-159, 02-schema skill reference: disposable HTTP status, never ledger truth.
@@ -1110,6 +1114,8 @@ _ARGV_FOR = {
     "_cmd_reconcile": [["reconcile"]],
     "_cmd_recompile": [["recompile"]],
     "_cmd_report": [["report"]],
+    # S-209: a pure read; takes no lock, writes nothing.
+    "_cmd_read": [["read", "record", "--args", '{{"record_id": "lrn-eeee0001"}}']],  # braces doubled: filled by str.format
     "_cmd_batch": [["batch", "{sheet}"]],
     "_cmd_show": [["show", "lrn-eeee0001"]],
     "_cmd_serve": [["serve", "--max-ticks", "1"]],  # U-engine Phase 2:

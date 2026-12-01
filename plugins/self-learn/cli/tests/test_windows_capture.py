@@ -16,7 +16,7 @@ linux = pytest.mark.skipif(os.name == "nt", reason="Linux capture contract")
 BASIC = {"init", "list", "show", "teach", "host"}
 LEDGER = set("""
 bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
-followup grant index link note notice proposal push reclassify reconcile reconsider rehome
+followup grant index link note notice proposal push read reclassify reconcile reconsider rehome
 reject reopen report rescope revise select sentinel statement status supersede telemetry undefer user-model
 """.split())
 CANON = set("batch import prune-memory recompile replace reroute retire route skill".split())
@@ -284,7 +284,8 @@ telemetry:
 telemetry note: --reason
 telemetry flush:
 telemetry read-observed: --path --session --subagent
-report: --json
+report: --json --no-flush
+read: --args
 worker:
 worker kick: --json
 worker run: --coalesce --json

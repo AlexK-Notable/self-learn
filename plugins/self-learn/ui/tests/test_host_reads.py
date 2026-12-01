@@ -1,0 +1,469 @@
+"""The web UI asks the host service for what it shows (S-207,
+docs/ui-data-flow.md): `ledger.attention` and `ledger.list_items` ask the
+service's read listener (`self_learn.reads`) and start `self-learn` only
+when it gives no usable answer. This server holds no reader of its own.
+An inbox item's packet (`ledger.attention_packet`) is always the command.
+
+Each test names the mutation it was checked against.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from self_learn import reads
+from self_learn import reads_wire as wire
+from self_learn_ui import ledger
+from support import make_behavior, make_env, seed_record
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    """A ledger with two waiting lessons, in the service's own
+    configuration: no CLI override (the suite's conftest pins one for
+    every other test, so no other test ever asks a listener)."""
+    sb = make_env(tmp_path, skills=("s",))
+    seed_record(sb.ledger, make_behavior(record_id="lrn-aa000001", scope="skill:s"))
+    seed_record(sb.ledger, make_behavior(record_id="lrn-aa000002", scope="skill:s"))
+    sb.child_env = dict(os.environ, **sb.env)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(sb.ledger))
+    monkeypatch.delenv("SELF_LEARN_UI_CLI_BIN", raising=False)
+    return sb
+
+
+class _Wire:
+    """Stands in for the listener: records what was asked, answers from a
+    script (``None``: nobody listening)."""
+
+    def __init__(self, monkeypatch, answer):
+        self.asked: list[tuple] = []
+        self.answer = answer
+        monkeypatch.setattr(wire, "ask", self._ask)
+
+    def _ask(self, home, read, args=None, *, timeout):
+        self.asked.append((home, read, args))
+        return self.answer
+
+
+@pytest.fixture
+def children(monkeypatch):
+    """Every command this server starts for a read."""
+    calls: list[list[str]] = []
+    real_json, real_cli = ledger._invoke_json, ledger._run_cli  # noqa: SLF001
+
+    def invoke(args, **kw):
+        calls.append(list(args))
+        return real_json(args, **kw)
+
+    def run_cli(args, **kw):
+        calls.append(list(args))
+        return real_cli(args, **kw)
+
+    monkeypatch.setattr(ledger, "_invoke_json", invoke)
+    monkeypatch.setattr(ledger, "_run_cli", run_cli)
+    return calls
+
+
+# ------------------------------------------------------------- asking
+
+
+def test_the_lesson_list_comes_from_the_service_with_the_page_s_options(sandbox, monkeypatch, children):
+    """Mutations: start the command without asking -> red; drop an option
+    on the way -> red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data=[{"id": "lrn-aa000001"}]))
+    read = ledger.list_items(sandbox.ledger, include_deferred=True, surface_fill_id="lrn-aa000001")
+    assert read == ledger.CliRead(data=[{"id": "lrn-aa000001"}], error=None)
+    assert stand_in.asked == [(sandbox.ledger, "list", {
+        "include_deferred": True, "surface_fill": False, "surface_fill_id": "lrn-aa000001"})]
+    ledger.list_items(sandbox.ledger, surface_fill=True, record_id="lrn-aa000002")
+    assert stand_in.asked[1][2] == {"include_deferred": False, "surface_fill": True,
+                                    "record_id": "lrn-aa000002"}
+    assert children == []
+
+
+def test_the_inbox_comes_from_the_service(sandbox, monkeypatch, children):
+    """Mutation: start the command without asking -> red."""
+    document = {"state": "ok", "counts": {"new": 2}, "items": []}
+    stand_in = _Wire(monkeypatch, wire.Answer(data=document))
+    assert ledger.attention(sandbox.ledger) == ledger.CliRead(data=document, error=None)
+    assert stand_in.asked == [(sandbox.ledger, "attention", None)]
+    assert children == []
+
+
+def test_a_read_the_service_could_not_make_is_a_failed_read(sandbox, monkeypatch, children):
+    """The command would have failed the same way: no second attempt.
+    Mutation: fall back to the command on an error -> red."""
+    _Wire(monkeypatch, wire.Answer(error="the read failed: OSError: disk went away"))
+    assert ledger.list_items(sandbox.ledger) == ledger.CliRead(
+        data=None, error="the read failed: OSError: disk went away")
+    assert ledger.attention(sandbox.ledger).error == "the read failed: OSError: disk went away"
+    _Wire(monkeypatch, wire.Answer(data=["not", "a", "document"]))
+    assert ledger.attention(sandbox.ledger) == ledger.CliRead(
+        data=None, error="self-learn attention --json printed no object")
+    assert children == []
+
+
+def test_nobody_listening_starts_the_command_as_before(sandbox, monkeypatch, children):
+    """Mutation: treat no answer as an empty or failed read -> red."""
+    _Wire(monkeypatch, None)
+    listed = ledger.list_items(sandbox.ledger, include_deferred=True)
+    assert [item["id"] for item in listed.data] == ["lrn-aa000001", "lrn-aa000002"]
+    inbox = ledger.attention(sandbox.ledger)
+    assert inbox.error is None and "items" in inbox.data and "state" in inbox.data
+    assert children == [["list", "--json", "--include-deferred"], ["attention", "--json"]]
+
+
+def test_asking_that_blows_up_starts_the_command(sandbox, monkeypatch, children):
+    """Mutation: remove the `except` in `_ask_host` -> red."""
+    def boom(*_a, **_k):
+        raise RuntimeError("wire fell over")
+
+    monkeypatch.setattr(wire, "ask", boom)
+    assert ledger.list_items(sandbox.ledger).error is None
+    assert children == [["list", "--json"]]
+
+
+@pytest.mark.parametrize("call, read, args, argv", [
+    (lambda h: ledger.status(h), "status", None, ["status", "--json"]),
+    (lambda h: ledger.status_fast(h), "status", {"fast": True}, ["status", "--json", "--fast"]),
+    (lambda h: ledger.report(h), "report", None, ["report", "--json", "--no-flush"]),
+    (lambda h: ledger.mine_status(h), "mine-status", None, ["mine", "status", "--json"]),
+    (lambda h: ledger.settings(h), "config", None, ["config", "get", "--json"]),
+])
+def test_the_plain_reads_are_asked_for_and_fall_back_to_their_command(
+    sandbox, monkeypatch, call, read, args, argv
+):
+    """Mutations: start the command without asking -> the first half red;
+    ask under another name, or fall back to another command -> red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data={"from": "the service"}))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_invoke_json",
+                        lambda a, **kw: calls.append(list(a)) or ledger.CliRead(data={"from": "the command"}))
+    assert call(sandbox.ledger) == ledger.CliRead(data={"from": "the service"}, error=None)
+    assert stand_in.asked == [(sandbox.ledger, read, args)] and calls == []
+    stand_in.answer = wire.Answer(error="the read failed: OSError: gone")
+    assert call(sandbox.ledger) == ledger.CliRead(data=None, error="the read failed: OSError: gone")
+    assert calls == []
+    stand_in.answer = None
+    assert call(sandbox.ledger) == ledger.CliRead(data={"from": "the command"}, error=None)
+    assert calls == [argv]
+
+
+@pytest.mark.parametrize("why", ["override", "env-passed", "windows"])
+def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
+    sandbox, monkeypatch, why
+):
+    """Mutation: drop any one of the three conditions -> that case red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data=[]))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_invoke_json",
+                        lambda args, **kw: calls.append(list(args)) or ledger.CliRead(data=[]))
+    monkeypatch.setattr(ledger, "_run_cli",
+                        lambda args, **kw: calls.append(list(args)) or (0, '{"state": "ok"}', ""))
+    env = None
+    if why == "override":
+        monkeypatch.setenv("SELF_LEARN_UI_CLI_BIN", "/nonexistent/self-learn")
+    elif why == "windows":
+        monkeypatch.setattr(ledger.os, "name", "nt")
+    else:
+        env = {"PATH": "/usr/bin"}
+    ledger.list_items(sandbox.ledger, env=env)
+    ledger.attention(sandbox.ledger, env=env)
+    assert stand_in.asked == []
+    assert calls == [["list", "--json"], ["attention", "--json"]]
+
+
+def test_a_packet_is_always_the_command(sandbox, monkeypatch):
+    """An item's packet can sweep every transcript: it stays a separate,
+    time-limited process. Mutation: ask the service for it -> red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data={}))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_run_cli", lambda args, **kw: calls.append(list(args)) or (0, "{}", ""))
+    ledger.attention_packet(sandbox.ledger, "att-1")
+    assert stand_in.asked == []
+    assert calls == [["attention", "packet", "att-1", "--json"]]
+
+
+def test_this_server_no_longer_gathers_the_two_lists_itself():
+    """The UI displays and parses; it does not gather. The inbox's list
+    and the lesson list are asked for, never worked out here. (Other
+    reads this module still makes itself are listed in
+    docs/ui-data-flow.md as still to move.) Mutation: call the inbox's
+    reader or `list_json` from `ledger.py` again -> red."""
+    import inspect
+    import re
+
+    source = inspect.getsource(ledger)
+    assert "reads_wire.ask(" in source  # control: the asking is there
+    for reader in (r"attention\.read\(", r"\blist_json\(", r"import cli\b", r"_reads_in_process"):
+        assert not re.search(reader, source), reader
+
+
+# ------------------------------------------------- with a real listener
+
+
+def test_with_the_service_listening_a_lesson_page_starts_no_command_for_its_list(sandbox, children):
+    """The real listener on the same ledger: what it hands the page is
+    what the command prints, and the lesson page's route starts no `list`
+    command. Mutation: make `_ask_host` return None -> red."""
+    from test_humane_home import _client
+
+    listener = reads.start(sandbox.ledger)
+    assert listener is not None
+    try:
+        options = {"include_deferred": True, "surface_fill_id": "lrn-aa000001"}
+        asked = ledger.list_items(sandbox.ledger, **options)
+        assert children == []
+        printed = ledger.list_items(sandbox.ledger, env=sandbox.child_env, **options)
+        assert len(children) == 1 and printed.error is None
+        assert asked == printed and len(asked.data) == 2
+        del children[:]
+        with _client(sandbox) as client:
+            page = client.get("/record/lrn-aa000001")
+            inbox = client.get("/inbox/list")
+        assert page.status_code == 200 and "lrn-aa000001" in page.text
+        assert inbox.status_code == 200 and 'id="inbox-list"' in inbox.text
+        assert [call for call in children if call[0] in ("list", "attention")] == []
+    finally:
+        listener.close()
+
+
+# --------------------------------------- a lesson's page (S-209)
+
+
+_WHERE = {"path": "/l/skills/s/pending/lrn-aa000001.md", "bucket_dir": "/l/skills/s",
+          "bucket_name": "s", "scope": "skill", "resolved": False}
+_BUCKET = {"path": "/l/skills/s", "scope": "skill", "name": "s", "project_path": None,
+           "place": {"label": "s", "path": None}, "clusters": [{"cluster_id": "merge-aa000001"}]}
+
+
+@pytest.mark.parametrize("call, read, args, answer, expected", [
+    (lambda h: ledger.locate_record(h, "lrn-aa000001"), "locate", {"record_id": "lrn-aa000001"},
+     _WHERE, ledger.RecordLocation.from_plain(_WHERE)),
+    (lambda h: ledger.record_page(h, "lrn-aa000001"), "record", {"record_id": "lrn-aa000001"},
+     None, None),
+    (lambda h: ledger.record_page(h, "lrn-aa000001", queue=False), "record",
+     {"record_id": "lrn-aa000001", "queue": False}, None, None),
+    (lambda h: ledger.lessons(h, ["lrn-aa000001", "lrn-aa000002"], records=True), "lessons",
+     {"record_ids": ["lrn-aa000001", "lrn-aa000002"], "records": True, "proposals": False},
+     {"lrn-aa000001": {"location": _WHERE, "record": {"id": "lrn-aa000001", "title": "T"}},
+      "lrn-aa000002": None},
+     {"lrn-aa000001": ledger.LessonEntry(location=ledger.RecordLocation.from_plain(_WHERE),  # type: ignore[arg-type]
+                                         record=ledger.LessonView({"id": "lrn-aa000001", "title": "T"})),
+      "lrn-aa000002": None}),
+    (lambda h: ledger.lesson(h, "lrn-aa000001", proposals=True, next_in=True), "lessons",
+     {"record_ids": ["lrn-aa000001"], "records": False, "proposals": True, "next": True},
+     {"lrn-aa000001": {"location": _WHERE, "proposal": None, "proposal_error": None,
+                       "next_id": "lrn-aa000002"}},
+     ledger.LessonEntry(location=ledger.RecordLocation.from_plain(_WHERE),  # type: ignore[arg-type]
+                        next_id="lrn-aa000002")),
+    (lambda h: ledger.discover_buckets(h), "buckets", {}, [_BUCKET],
+     [ledger.Bucket.from_plain(_BUCKET)]),
+    (lambda h: ledger.find_bucket(h, "skill", "s"), "bucket", {"scope": "skill", "name": "s"},
+     _BUCKET, ledger.Bucket.from_plain(_BUCKET)),
+    (lambda h: ledger.find_bucket(h, "skill", "s", clusters=False), "bucket",
+     {"scope": "skill", "name": "s", "clusters": False},
+     {**_BUCKET, "clusters": None}, ledger.Bucket.from_plain({**_BUCKET, "clusters": []})),
+    (lambda h: ledger.bucket_page(h, "skill", "s", clusters=False, lesson_ids=["lrn-aa000001"]),
+     "bucket", {"scope": "skill", "name": "s", "clusters": False, "lesson_ids": ["lrn-aa000001"]},
+     {**_BUCKET, "lessons": {"lrn-aa000001": None}},
+     ledger.BucketPage(bucket=ledger.Bucket.from_plain(_BUCKET),  # type: ignore[arg-type]
+                       lessons={"lrn-aa000001": None})),
+])
+def test_the_lesson_reads_are_asked_for_and_fall_back_to_the_read_command(
+    sandbox, monkeypatch, call, read, args, answer, expected
+):
+    """Each lesson read asks the service under its name and, with no
+    answer, starts `self-learn read <name> --args <json>`. Mutations: start
+    the command without asking -> red; ask under another name or with other
+    arguments -> red; fall back to another command -> red."""
+    import json
+
+    stand_in = _Wire(monkeypatch, wire.Answer(data=answer))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_invoke_json",
+                        lambda a, **kw: calls.append(list(a)) or ledger.CliRead(data=answer))
+    assert call(sandbox.ledger) == expected
+    assert stand_in.asked == [(sandbox.ledger, read, args)] and calls == []
+    stand_in.answer = None
+    assert call(sandbox.ledger) == expected
+    assert calls == [["read", read, "--args", json.dumps(args)]]
+
+
+def test_a_lesson_page_s_answer_becomes_the_page_objects(sandbox, monkeypatch):
+    """The plain answer is turned into the objects the pages read, under
+    the names they already use. Mutations: drop a part on the way -> red;
+    hand the page the service's own mapping for the lesson -> red."""
+    answer = {
+        "location": _WHERE, "place": {"label": "s", "path": None},
+        "record": {"id": "lrn-aa000001", "status": "pending", "sightings": 3, "title": "T",
+                   "body": "B", "routing": {"destination": "claude-md"},
+                   "evidence": [{"quote": "q"}], "created_at": "2026-01-01 00:00:00+00:00"},
+        "salvage": None, "proposal": {"destination": "claude-md"}, "proposal_error": None,
+        "proposal_text": "destination: claude-md\n", "diff": "--- a\n",
+        "project_path": None,
+        "queue": {"rows": [{"id": "lrn-aa000001"}], "next_id": "lrn-aa000002"},
+    }
+    _Wire(monkeypatch, wire.Answer(data=answer))
+    page = ledger.record_page(sandbox.ledger, "lrn-aa000001")
+    assert page is not None and page.record is not None
+    assert page.location == ledger.RecordLocation.from_plain(_WHERE)
+    assert page.location.path.name == "lrn-aa000001.md"
+    record = page.record
+    assert (record.id, record.status, record.sightings, record.body) == ("lrn-aa000001", "pending", 3, "B")
+    assert ledger.record_title(record) == "T"
+    assert record.routing == {"destination": "claude-md"} and record.evidence == ({"quote": "q"},)
+    assert str(record.created_at) == "2026-01-01 00:00:00+00:00"
+    assert record.follow_up is None and record.recurrences == () and record.kind is None
+    record.routing["destination"] = "changed"  # type: ignore[index]
+    assert record.routing == {"destination": "claude-md"}  # a copy each time
+    assert (page.proposal, page.proposal_text, page.diff_text) == (
+        {"destination": "claude-md"}, "destination: claude-md\n", "--- a\n")
+    assert page.queue == ledger.CliRead(data=[{"id": "lrn-aa000001"}], error=None)
+    assert page.next_id == "lrn-aa000002"
+    assert page.place == {"label": "s", "path": None}
+
+    _Wire(monkeypatch, wire.Answer(data={**answer, "queue": {"error": "self-learn: not a repo"}}))
+    page = ledger.record_page(sandbox.ledger, "lrn-aa000001")
+    assert page is not None and page.queue == ledger.CliRead(data=None, error="self-learn: not a repo")
+    assert page.next_id is None
+
+
+_READS = [
+    lambda h: ledger.record_page(h, "lrn-aa000001"),
+    lambda h: ledger.locate_record(h, "lrn-aa000001"),
+    lambda h: ledger.lessons(h, ["lrn-aa000001"]),
+    lambda h: ledger.lesson(h, "lrn-aa000001", next_in=True),
+    lambda h: ledger.discover_buckets(h),
+    lambda h: ledger.find_bucket(h, "skill", "s"),
+    lambda h: ledger.bucket_page(h, "skill", "s", queue=True),
+]
+
+
+@pytest.mark.parametrize("call", _READS)
+def test_a_read_that_could_not_be_made_is_never_not_there(sandbox, monkeypatch, call):
+    """MINOR-3: every lesson read tells "could not be read" from "no such
+    lesson" or "no buckets" by raising, so no page says nothing is there
+    and no action goes ahead on a guess. Mutation: return None / {} / []
+    for a failed read -> red. (The match on the read's own error is the
+    control: the raise comes from the failed answer, nothing else.)"""
+    _Wire(monkeypatch, wire.Answer(error="the read failed: OSError: gone"))
+    with pytest.raises(ledger.ReadFailed, match="OSError: gone"):
+        call(sandbox.ledger)
+
+
+@pytest.mark.parametrize("call, answer", [
+    (lambda h: ledger.locate_record(h, "lrn-aa000001"), {"no": "location"}),
+    (lambda h: ledger.lessons(h, ["lrn-aa000001"]), ["not", "a", "mapping"]),
+    (lambda h: ledger.lessons(h, ["lrn-aa000001"]), {"lrn-aa000001": {"no": "location"}}),
+    (lambda h: ledger.discover_buckets(h), {"not": "a list"}),
+    (lambda h: ledger.find_bucket(h, "skill", "s"), {"no": "path"}),
+])
+def test_an_answer_of_the_wrong_shape_is_a_failed_read(sandbox, monkeypatch, call, answer):
+    """A newer or older service answering another shape is not "not
+    there" either. Mutation: read a shapeless answer as None -> red."""
+    _Wire(monkeypatch, wire.Answer(data=answer))
+    with pytest.raises(ledger.ReadFailed):
+        call(sandbox.ledger)
+
+
+def test_long_arguments_go_to_the_command_on_standard_input(sandbox, monkeypatch):
+    """A list of ids can outgrow a command line (Windows: 32,767
+    characters): past `_ARGS_ON_STDIN_OVER` the command gets `--args -`
+    and the JSON on its standard input. Mutations: always use argv -> red;
+    lose the JSON on the way -> red."""
+    import json
+
+    _Wire(monkeypatch, None)
+    calls: list[tuple[list[str], str | None]] = []
+    monkeypatch.setattr(ledger, "_invoke_json", lambda a, **kw: calls.append((list(a), kw.get("stdin")))
+                        or ledger.CliRead(data={}))
+    ids = [f"lrn-{i:08x}" for i in range(2000)]
+    ledger.lessons(sandbox.ledger, ids)
+    (argv, stdin), = calls
+    assert argv == ["read", "lessons", "--args", "-"]
+    assert stdin is not None and json.loads(stdin)["record_ids"] == ids
+    calls.clear()
+    ledger.lessons(sandbox.ledger, ids[:2])  # control: a short list stays on the command line
+    assert calls[0][0][:3] == ["read", "lessons", "--args"] and calls[0][0][3] != "-" and calls[0][1] is None
+
+
+def test_the_command_takes_long_arguments_from_standard_input(sandbox, monkeypatch):
+    """The real child process, end to end: `--args -` with the JSON on
+    standard input answers like the short form. Mutation: drop `input=`
+    from the child's start -> the command reads nothing, red."""
+    seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000003", scope="skill:s"))
+    _Wire(monkeypatch, None)
+    monkeypatch.setattr(ledger, "_ARGS_ON_STDIN_OVER", 10)
+    started: list[list[str]] = []
+    real = ledger._invoke_json
+    monkeypatch.setattr(ledger, "_invoke_json", lambda a, **kw: started.append(list(a)) or real(a, **kw))
+    found = ledger.lessons(sandbox.ledger, ["lrn-aa000003", "lrn-ffffffff"], records=True)
+    assert found["lrn-ffffffff"] is None
+    entry = found["lrn-aa000003"]
+    assert entry is not None and entry.record is not None and entry.record.id == "lrn-aa000003"
+    assert started == [["read", "lessons", "--args", "-"]]  # control: the stdin form ran
+
+
+def test_no_ids_is_no_read(sandbox, monkeypatch, children):
+    """Mutation: ask for an empty list -> a command starts, red."""
+    stand_in = _Wire(monkeypatch, None)
+    assert ledger.lessons(sandbox.ledger, []) == {}
+    assert stand_in.asked == [] and children == []
+
+
+def test_the_lesson_page_renders_the_same_from_the_service_and_from_the_command(
+    sandbox, children, monkeypatch
+):
+    """The real listener, then none: the same page, byte for byte, with
+    one read each time and no `list` command. Mutations: build any part of
+    the page from another read -> the command half starts more than one
+    child, red; drop a part from the plain answer -> the pages differ.
+    Independent of whether this checkout's code changed since the session
+    imported it (the listener refuses on stale code): the stale-code
+    state is pinned fresh."""
+    from test_humane_home import _client
+
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
+    seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000003", scope="skill:s"))
+    proposals = sandbox.ledger / "skills" / "s" / "proposals"
+    proposals.mkdir(exist_ok=True)
+    (proposals / "lrn-aa000001.yaml").write_text(
+        "destination: claude-md\nrecommendation: route\ncard:\n  headline: Stop it first\n",
+        encoding="utf-8")
+    with _client(sandbox) as client:
+        listener = reads.start(sandbox.ledger)
+        assert listener is not None
+        try:
+            asked = client.get("/record/lrn-aa000001")
+        finally:
+            listener.close()
+        assert children == []
+        started = client.get("/record/lrn-aa000001")
+    assert asked.status_code == started.status_code == 200
+    assert "Stop it first" in asked.text  # control: the proposal's card rendered
+    assert asked.text == started.text
+    # The page's own read, then the next lesson's, got ready after the
+    # page was sent: one `record` read each, nothing else.
+    assert [c[:2] for c in children] == [["read", "record"], ["read", "record"]]
+    assert '"lrn-aa000001"' in children[0][3] and '"lrn-aa000002"' in children[1][3]
+
+
+def test_this_server_opens_no_lesson_file():
+    """The lesson page's gathering lives in the CLI package
+    (`self_learn.record_page`); `ledger.py` asks for it. Mutation: import
+    the record, proposal or bucket readers here again -> red."""
+    import inspect
+    import re
+
+    source = inspect.getsource(ledger)
+    assert '_answer(home, "record"' in source  # control: the asking is there
+    for reader in (r"from self_learn\.records import", r"from self_learn\.ledger_ops import",
+                   r"from self_learn\.ledger import", r"\bRecord\.from_path\b", r"find_record_path",
+                   r"bucket_project_path", r"validate_merge_proposal",
+                   # a file inside a bucket's proposals folder (the watcher
+                   # watches the folder itself, which opens nothing)
+                   r'"proposals"\s*/', r"merge-\*"):
+        assert not re.search(reader, source), reader

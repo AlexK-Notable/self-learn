@@ -2561,6 +2561,13 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
+    # S-207: a usage filing the read listener started is a child of this
+    # process; let it finish (it is stopped after two minutes at most)
+    # before this image is replaced, so no flush is left behind unreaped.
+    with contextlib.suppress(Exception):
+        from . import reads
+
+        reads.settle_filing(150.0)
     try:
         if request_id is not None:
             env[_RESTART_ID_ENV] = request_id
@@ -2680,6 +2687,11 @@ def run_forever(
         from . import _serve_windows
 
         _serve_windows.host_start(home, cd, stop, _handler, tick_secs=secs)
+    # S-207: answer the web UI's reads for as long as this process runs,
+    # on threads of their own beside the ticks (`reads`; `serve.reads`).
+    from . import reads
+
+    listener = reads.start(home)
     # S-109: outside a job the daemon is `serve`, never the
     # `human` its command line would otherwise stamp.
     actor = attribution.process("serve")
@@ -2724,6 +2736,8 @@ def run_forever(
                           file=sys.stderr)
             _wait_between_ticks(stop, secs, home, cd, watch, pid=pid)
     finally:
+        if listener is not None:
+            listener.close()
         actor.__exit__(None, None, None)
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)

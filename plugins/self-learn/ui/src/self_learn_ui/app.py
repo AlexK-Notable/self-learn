@@ -27,7 +27,7 @@ from .env import EnvConfig
 from .idle import ActivityTracker, IdleMonitor
 from .middleware import SecurityMiddleware
 from .prefetch import DetailPrefetchCache
-from .routes import router
+from .routes import read_failed_response, router
 from .runner import RealRunner, VerbRunner
 from .sse import AppEventHub
 
@@ -205,6 +205,15 @@ def create_app(
     # against — self_learn_ui.prefetch's module docstring has the full
     # staleness contract).
     app.state.detail_prefetch = DetailPrefetchCache()
+
+    @app.exception_handler(ledger.ReadFailed)
+    async def _read_failed(request, exc: ledger.ReadFailed):
+        """A lesson read neither the host service nor the command could
+        make (S-209): the page or action says the ledger could not be
+        read, never "not found" or "nothing waiting", and nothing was
+        done (`routes.read_failed_response`: the bar itself for an htmx
+        action, a 503 page otherwise)."""
+        return read_failed_response(request, exc)
 
     app.add_middleware(SecurityMiddleware, port=env.ui_port, token=token, tracker=tracker)
     app.include_router(router)

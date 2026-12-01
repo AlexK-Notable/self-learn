@@ -257,10 +257,11 @@ plane, fixes the mechanism.
   (non-blank lines in the spool), `filed_at` (the newest modification time
   among the tracked plane's files, ISO-8601 UTC, or null; a pull that
   brings another machine's events in moves it too) and `flush_state`. The
-  web UI's pages read the report with `--no-flush` and file what waits
-  with one `telemetry flush` of their own, started by a page view (still
-  the human-triggered class) after the page is sent, at most once every
-  ten minutes per server.
+  web UI's pages read the report with `--no-flush`. *Amended again
+  (S-208):* what waits is filed by the host service, with
+  one `telemetry flush` command started when it answers a report read
+  (still the human-triggered class: someone is looking at the counts), at
+  most once every ten minutes (02 §3a.10b). The web UI starts none.
   **At flush, the §1 secret scan runs over every flushed line — a hit
   holds back that line** (belt-and-suspenders; payloads are ids/enums by
   schema, §4.4). *Amended 2026-09-28 (fail-state audit finding 13):* a hit
