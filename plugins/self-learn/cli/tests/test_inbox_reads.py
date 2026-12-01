@@ -1,4 +1,4 @@
-"""The inbox's reads (S-NEXT-host-reads-4, 02 §3a.10b): the host service
+"""The inbox's reads (S-210, 02 §3a.10b): the host service
 gathers what an inbox item's page shows (`inbox-item`, `packet`,
 `weekly-report`, `host-state`), and the web UI only asks. The packet is
 served only when it can be built from the ledger and the cache: one that

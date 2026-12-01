@@ -42,7 +42,7 @@ made since are in the last section.
    - **A direct file read**: the UI opens ledger files itself (a lesson's
      file, its proposal, its diff, the weekly report's text) or calls a CLI
      reader function in its own process (the conversation rows of an inbox
-     item). *(Since S-209 and S-NEXT-host-reads-4 these are reads the host
+     item). *(Since S-209 and S-210 these are reads the host
      service answers; what is still read this way is listed under "Still
      gathered by the UI itself" below.)*
    - **A remembered read**: an earlier CLI read served again from the UI
@@ -251,7 +251,7 @@ the 0.2 s a new `self-learn` process needs before it does any work.
   has `serve.reads` off. Pages are slower then, never broken.
 - **An inbox item's detail is still the command**
   (`attention packet <id> --json`), for the reasons given above.
-  *(Since S-NEXT-host-reads-4 the service builds the ones that stay
+  *(Since S-210 the service builds the ones that stay
   inside the ledger: see below.)*
 
 Measured against the live ledger with a listener started by hand:
@@ -328,7 +328,7 @@ answers five more reads (`locate`, `record`, `lessons`, `buckets`,
   the command on its standard input (`--args -`), since Windows caps a
   command line at 32,767 characters.
 
-**An inbox item's page is asked for too** *(S-NEXT-host-reads-4)*. The UI
+**An inbox item's page is asked for too** *(S-210)*. The UI
 no longer reads an item's conversation, works out how a reply would be
 recorded, looks up an answered ask or the item that took one over, or
 opens the weekly report, the autosync-pause sentinel or the service's
@@ -405,7 +405,7 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   run `self-learn` against it); the counts above are from the code and
   the tests (`test_inbox_host_reads.py` counts reads per action).
 
-**Remembered between views of an unchanged page** *(S-NEXT-host-reads-4)*.
+**Remembered between views of an unchanged page** *(S-210)*.
 These reads are now kept by the same rule as `report` and `status` (the
 ledger's git HEAD and the server's change counter unchanged, and at most
 30 seconds): the bucket page's `bucket` read with its queue, its slow

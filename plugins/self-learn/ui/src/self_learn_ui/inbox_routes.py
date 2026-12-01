@@ -1670,7 +1670,7 @@ async def inbox_answer(
     option = (option or "").strip() or None
     draft_id = (draft_id or "").strip() or None
     text = text if text is not None and text.strip() else None
-    # ONE read before anything is decided (S-NEXT-host-reads-4): the list,
+    # ONE read before anything is decided (S-210): the list,
     # the answered ask an unlisted id names (or the item that took it
     # over), the item's conversation (the draft's option, words reused or
     # last sent) and how the box's text would be recorded. A read that

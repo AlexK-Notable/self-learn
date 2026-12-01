@@ -355,7 +355,7 @@ def test_health_filter_reuses_the_page_reads_but_not_across_a_change(tmp_path, r
         assert reads.calls["report"] == 2
 
 
-# ------------------------------------------- lesson reads (S-NEXT-host-reads-4)
+# ------------------------------------------- lesson reads (S-210)
 
 
 class Counted:

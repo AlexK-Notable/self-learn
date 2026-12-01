@@ -1,4 +1,4 @@
-"""The inbox pages under the host service's reads (S-NEXT-host-reads-4):
+"""The inbox pages under the host service's reads (S-210):
 each page and each action makes ONE `inbox-item` read, off the event loop;
 a read that could not be made is said, never "gone" or "empty"; an action
 whose read failed runs nothing; and after a verb ran, a failed read never

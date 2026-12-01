@@ -209,8 +209,8 @@ class TestReadRegistry:
 
 
 class TestHostState:
-    """The sentinel's time now comes from the `host-state` read (S-NEXT-
-    host-reads-4): here `self-learn read host-state`, run for real."""
+    """The sentinel's time now comes from the `host-state` read (S-210):
+    here `self-learn read host-state`, run for real."""
 
     def test_no_sentinel_file_is_none(self, sandbox, monkeypatch):
         monkeypatch.setenv("XDG_CACHE_HOME", sandbox.env["XDG_CACHE_HOME"])

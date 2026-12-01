@@ -2,7 +2,7 @@
 docs/ui-data-flow.md): `ledger.attention` and `ledger.list_items` ask the
 service's read listener (`self_learn.reads`) and start `self-learn` only
 when it gives no usable answer. This server holds no reader of its own.
-An inbox item's page is one `inbox-item` read (S-NEXT-host-reads-4); its
+An inbox item's page is one `inbox-item` read (S-210); its
 packet comes from the service when it is built from the ledger and the
 cache, else from the `attention packet` command.
 
@@ -178,7 +178,7 @@ def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
 
 
 def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):
-    """S-NEXT-host-reads-4: the service answers a packet it builds from the
+    """S-210: the service answers a packet it builds from the
     ledger and the cache; one that reads a transcript it refuses
     (`command-only`, no answer here) and the command builds it, as before.
     Mutations: start the command without asking -> red; read a null
@@ -335,7 +335,7 @@ def test_this_server_no_longer_gathers_the_two_lists_itself():
 
 
 def test_this_server_gathers_nothing_for_the_inbox_itself():
-    """S-NEXT-host-reads-4: an item's conversation, how a reply would be
+    """S-210: an item's conversation, how a reply would be
     recorded, an answered ask and its successor, the weekly report, the
     sentinel and the heartbeat are all asked for. Mutation: import any of
     their readers into `ledger.py` again, or open one of their files

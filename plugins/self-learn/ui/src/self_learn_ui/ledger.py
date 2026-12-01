@@ -10,7 +10,7 @@ a lesson's page, its bucket, the bucket list, an inbox item's page, the
 weekly report and the host's state) — the CLI's own computed shapes, never
 re-derived here. This module opens no lesson, proposal, diff or cluster
 file (S-209), no inbox conversation, weekly report, heartbeat or sentinel,
-and calls no CLI reader in its own process (S-NEXT-host-reads-4); it turns
+and calls no CLI reader in its own process (S-210); it turns
 the plain answers into small read-only objects (:class:`RecordPage`,
 :class:`LessonView`, :class:`RecordLocation`, :class:`Bucket`,
 :class:`InboxItem`).
@@ -517,7 +517,7 @@ def inbox_item(home: Path, item_id: str, *, with_list: bool = True, rows: bool =
                reply: dict | None = None, report: bool = False,
                report_date: str | None = None) -> InboxItem:
     """One inbox item's page, or what one action on it needs, in ONE read
-    (S-NEXT-host-reads-4): the host service's ``inbox-item`` answer, else
+    (S-210): the host service's ``inbox-item`` answer, else
     ``self-learn read inbox-item``, which prints the same. This server
     opens no conversation file and calls no CLI reader in its own process.
 

@@ -347,7 +347,7 @@ def _wait_for(predicate, timeout: float = 10.0) -> None:
 
 
 def test_an_item_that_could_not_be_read_says_so_in_its_place(page, server):
-    """S-NEXT-host-reads-4: opening an item whose read failed answers 503
+    """S-210: opening an item whose read failed answers 503
     with the [data-item-unread] section, and the page shows it (never a
     blank workspace, never "no longer open"). Mutation: drop inbox.js's
     swap of that 503 -> the old workspace stays, red."""

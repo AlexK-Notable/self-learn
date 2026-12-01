@@ -5006,7 +5006,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
   (more than four requests at once, after a 5 s wait), `stale-code`
-  (below) and *(S-NEXT-host-reads-4)* `command-only` (the answer is the
+  (below) and *(S-210)* `command-only` (the answer is the
   command's to make, never the service's: an inbox item's packet that
   would read an agent transcript or a file the item points at) all mean
   "start the command instead": the client treats them as no answer. A
@@ -5048,7 +5048,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   set on itself for the length of a job (`worker.autokick`, by
   `settings.override`) is its own working state and is left out
   (`settings.without_own_overrides`); an override that was in its
-  environment already is shown. *(S-NEXT-host-reads-4)* An inbox item's
+  environment already is shown. *(S-210)* An inbox item's
   packet says whether the ask agent can run, and "it would bill money" is
   decided over the environment of the process that built the packet
   (`attention._billing_reason`): the service's for a packet the service
@@ -5139,7 +5139,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   lessons; the queue rows inside `record` carry the `list` command's own
   refusal instead. They read only under the ledger folder (the queue rows
   read what the `list` read reads), so they do not refuse `wrong-home`.
-- **An inbox item's page** *(S-NEXT-host-reads-4)*. The web UI
+- **An inbox item's page** *(S-210)*. The web UI
   opens no conversation file and calls no inbox reader in its own
   process. `inbox_page` makes four reads:
   - `inbox-item` (`item_id`; `list` default true, `rows`, `packet`,
@@ -5202,7 +5202,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
 
   Two files the packet opens are found through ledger data, and both are
   checked the same way in the command and in the service
-  *(S-NEXT-host-reads-4, review fold)*. A hook's script
+  *(S-210, review fold)*. A hook's script
   (`routing.hook.script_path` in the lesson's record) is read only when,
   with its links resolved, it is a regular file inside the skills root,
   and at most `MAX_HOOK_SCRIPT_BYTES` (8,000) of it; otherwise the packet

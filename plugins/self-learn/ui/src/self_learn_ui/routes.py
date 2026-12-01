@@ -823,7 +823,7 @@ def _mine_read(request: Request) -> ledger.CliRead:
     return _read(request, "mine-status", lambda: ledger.mine_status(home))
 
 
-# S-NEXT-host-reads-4: the lesson reads every view of an unchanged page
+# S-210: the lesson reads every view of an unchanged page
 # repeats (a bucket page's bucket and queue, its archive's lessons, Home's
 # proposals, Health's deferred lessons' words), remembered by the same rule
 # as the reads above. What they hold is the ledger's own files (records,
