@@ -1,7 +1,18 @@
 {# An item that is no longer in the inbox (answered elsewhere, withdrawn,
-   its condition cleared, or an old link). #}
+   its condition cleared, or an old link). With `unread`, the item is not
+   shown because the inbox could not be read: that is said, never "it is no
+   longer open" ([data-item-unread]; inbox.js swaps this 503 in). #}
+{% if unread %}
+<section class="ws-empty" aria-labelledby="ws-unread-h" data-item-unread>
+  <h1 id="ws-unread-h">This item could not be read</h1>
+  <p role="alert">{{ unread_line }}</p>
+  <pre class="ws-pre">{{ unread }}</pre>
+  <p><a class="btn" href="/inbox/{{ gone }}">Try again</a></p>
+</section>
+{% else %}
 <section class="ws-empty" aria-labelledby="ws-gone-h" data-item-gone>
   <h1 id="ws-gone-h">This item is no longer open</h1>
   <p>It was answered, withdrawn, or the condition behind it cleared. Pick another item from the list.</p>
   <p><a class="btn" href="/inbox">Go to the most pressing item</a></p>
 </section>
+{% endif %}

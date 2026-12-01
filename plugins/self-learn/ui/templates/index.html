@@ -281,6 +281,6 @@
     </div>
     {% endfor %}
   </div>
-  <p class="home-note" title="Whether background syncing of the lesson ledger is running normally. It pauses only while a change is being written.">{% if model.status.sentinel_live %}Background syncing is paused while a change is being written.{% else %}Background syncing is running normally.{% endif %}</p>
+  <p class="home-note" title="Whether background syncing of the lesson ledger is running normally. It pauses only while a change is being written.">{% if not model.status.sentinel_known %}Whether background syncing is running could not be read just now.{% elif model.status.sentinel_live %}Background syncing is paused while a change is being written.{% else %}Background syncing is running normally.{% endif %}</p>
 </section>
 {% endblock %}

@@ -71,6 +71,16 @@ class UnknownItem(LookupError):
     """No item has that id (the CLI's exit 2)."""
 
 
+class OutsideLedger(Exception):
+    """Raised by :func:`build` with ``ledger_only``: the packet would read
+    an agent transcript (a statement's conversation, whose roles need the
+    sweep of every harness store, :mod:`provenance`) or a file the item
+    points at (``look_at``). Raised before either is opened, so a build
+    that raises it has read only the ledger and the cache. Only the
+    ``attention packet`` command, a process that can be stopped and gives
+    its memory back, reads those (02 §3a.10b)."""
+
+
 @dataclass(frozen=True)
 class DenyList:
     """Paths (templates: ``~``, ``<cache>``, ``$XDG_RUNTIME_DIR``) and
@@ -270,8 +280,11 @@ def redact_text(text: str) -> str:
 
 
 class _Limits:
-    def __init__(self) -> None:
+    def __init__(self, *, ledger_only: bool = False) -> None:
         self.truncated: list[str] = []
+        #: :func:`build`'s ``ledger_only``: stop (:class:`OutsideLedger`)
+        #: before reading a transcript or a ``look_at`` file.
+        self.ledger_only = ledger_only
 
     def clip(self, text: object, where: str, limit: int = MAX_TEXT_CHARS) -> str | None:
         if text is None:
@@ -354,6 +367,14 @@ def _lesson(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | N
 
 def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float) -> tuple[str | None, str | None]:
     """The role-labelled lines around a statement's ref, or why not."""
+    if limits.ledger_only and ref.startswith("transcript:"):
+        # The one place a packet reaches the agent transcripts: `refs.resolve`
+        # and `refs.excerpt` below read the transcript file whole and sweep
+        # every harness store for its turns' roles. Outside the `try`, so
+        # nothing turns this into "the conversation could not be read", and
+        # before the time budget, so a late statement is never served as
+        # "not read (time budget)" when the command would have read it.
+        raise OutsideLedger("a quoted statement's conversation is in an agent transcript")
     if time.monotonic() > deadline:
         return None, "not read (time budget)"
     try:
@@ -616,11 +637,22 @@ def _edited_case(home: Path, case_id: str, limits: _Limits, where: str, fact_whe
     return [entry, fact], _case_links(frontmatter, sections)
 
 
+#: A weekly report's date as its file is named (``<date>-report.md``); the
+#: same rule as the ``weekly-report`` read (``inbox_page``).
+_REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict | None:
     folder = home / "overseer"
+    if not isinstance(date, str) or not _REPORT_DATE_RE.match(date):
+        # A run manifest's `date` is data: anything but a date is no date,
+        # never part of a path.
+        date = None
     path = folder / f"{date}-report.md" if date else folder / "latest-report.md"
     if not path.is_file():
         path = folder / "latest-report.md"
+        if not path.is_file():
+            return None
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -679,6 +711,36 @@ def _file(path: str, limits: _Limits, where: str) -> dict:
             "excerpt": excerpt, "truncated": bool(truncated or (excerpt or "").endswith("…"))}
 
 
+#: The most of a hook script read (the packet shows an excerpt of it).
+MAX_HOOK_SCRIPT_BYTES = MAX_TEXT_CHARS * 2
+
+
+def _hook_script(root: Path, rel: str) -> str | None:
+    """The start of the hook script at *rel* under the skills root *root*,
+    or ``None`` when it cannot be read here: a path that, with its links
+    resolved, is not inside the skills root (an absolute ``script_path``,
+    a ``..``, a link pointing out), is not a regular file, or has a deny
+    name. At most :data:`MAX_HOOK_SCRIPT_BYTES` are read. ``None`` makes
+    the packet show the script text the record itself carries, as it does
+    for a script that could not be read. The same for the command and the
+    host service (02 §3a.10b)."""
+    try:
+        base = root.expanduser().resolve()
+        path = (root.expanduser() / rel).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if path == base or not path.is_relative_to(base):
+        return None
+    if not path.is_file() or denied_name(path.name):
+        return None
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_HOOK_SCRIPT_BYTES)
+    except OSError:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | None:
     """The hook a lesson compiled to: its script (an excerpt, read from the
     skills root where ``routing.hook.script_path`` points) and its
@@ -701,12 +763,7 @@ def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | Non
     except Exception:  # noqa: BLE001
         root = None
     if isinstance(rel, str) and root is not None:
-        path = Path(root).expanduser() / rel
-        if path.is_file() and not denied_name(path.name):
-            try:
-                script = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                script = None
+        script = _hook_script(Path(root), rel)
     registration = {k: v for k, v in meta.items() if k not in ("script", "script_path")}
     sections = _sections(record.body)
     return {
@@ -957,28 +1014,52 @@ def _why_you(item: dict) -> str | None:
 
 
 def build(home: Path | str, item_id: str, *,
-          decided_reader: DecidedReader | None = None) -> dict:
+          decided_reader: DecidedReader | None = None,
+          items: list[dict] | None = None, ledger_only: bool = False) -> dict:
     """The packet of item *item_id* (contract §4.3). Raises
     :class:`UnknownItem` for an id no item has. *decided_reader*
     (``cases.decided_text``, passed by the ``attention packet`` and ``ask``
     verbs) fills ``case_edit.decided`` on a ``conflict.case-tampered`` item;
-    this function itself never runs git (follow-ups 2, gap 1)."""
+    this function itself never runs git (follow-ups 2, gap 1).
+
+    *items*: the inbox's items with their private fields, when the caller
+    collected them already (``attention.read_with_items``); otherwise they
+    are collected here, every item of any age. A caller passes them only
+    when they hold *item_id*: the packet then reads the inbox once with the
+    list beside it.
+
+    *ledger_only* (the host service, 02 §3a.10b): read only the ledger and
+    the cache. :class:`OutsideLedger` is raised before anything else would
+    be read: an agent transcript (a quoted statement's conversation) or a
+    file the item points at (``look_at``). No sweep of the transcripts
+    starts, and the sweep's file (:func:`provenance.saving`) is not
+    touched."""
     home = Path(home)
-    items = attention.collect(home, all_items=True)
+    if items is None:
+        items = attention.collect(home, all_items=True)
     item = next((i for i in items if i["id"] == item_id), None)
     if item is None:
         raise UnknownItem(item_id)
-    limits = _Limits()
-    look_at, dropped = filter_look_at(home, list(item.get("_look_at") or []))
+    limits = _Limits(ledger_only=ledger_only)
+    named = list(item.get("_look_at") or [])
+    if ledger_only and named:
+        # Before `filter_look_at`, which stats each path: the paths are the
+        # overseer's (a model's) words, and any of them may be a device, a
+        # pipe or a huge file that `_file` would read whole.
+        raise OutsideLedger("the item names files to look at")
+    look_at, dropped = filter_look_at(home, named)
     limits.truncated.extend(f"look_at: {d}" for d in dropped)
     tampered = {str(i.get("subject")): str(i["id"]) for i in items
                 if i.get("kind") == "conflict.case-tampered"}
-    from . import provenance
-    # The evidence quotes transcript turns, and telling a typed turn from a
-    # sent one sweeps every harness store: this is the read the inbox page
-    # waits on, so it is one of the two that keep the sweep's file (S-163).
-    with provenance.saving():
+    if ledger_only:
         evidence = _evidence(home, item, limits, look_at, tampered)
+    else:
+        from . import provenance
+        # The evidence quotes transcript turns, and telling a typed turn from a
+        # sent one sweeps every harness store: this is the read the inbox page
+        # waits on, so it is one of the two that keep the sweep's file (S-163).
+        with provenance.saving():
+            evidence = _evidence(home, item, limits, look_at, tampered)
     more: list[dict] = []
     if len(evidence) > MAX_EVIDENCE:
         more = [_evidence_ref(e) for e in evidence[MAX_EVIDENCE:]]

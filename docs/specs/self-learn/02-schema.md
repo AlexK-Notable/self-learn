@@ -4994,17 +4994,24 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   with `wrong-home` when the service's environment names another ledger
   than the one it serves. `config` rows are the settings as the service
   sees them, which is what its jobs run with. A lesson's page reads
-  (`locate`, `record`, `lessons`, `buckets`, `bucket`) are below.
+  (`locate`, `record`, `lessons`, `buckets`, `bucket`) and an inbox
+  item's page reads (`inbox-item`, `packet`, `weekly-report`,
+  `host-state`) are below.
   Nothing that writes to the ledger, takes the commit lock, or starts a
-  job or a model call is ever offered. An inbox item's packet is not
-  offered: it can sweep every transcript on the machine, and stays a
-  command that can be stopped and gives its memory back.
+  job or a model call is ever offered. An inbox item's packet is offered
+  only when it can be built from the ledger and the cache (below): one
+  that would sweep the transcripts stays a command that can be stopped
+  and gives its memory back.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
-  (more than four requests at once, after a 5 s wait) and `stale-code`
-  (below) all mean "start the command instead": the client treats them
-  as no answer. `no-home` (the
+  (more than four requests at once, after a 5 s wait), `stale-code`
+  (below) and *(S-210)* `command-only` (the answer is the
+  command's to make, never the service's: an inbox item's packet that
+  would read an agent transcript or a file the item points at) all mean
+  "start the command instead": the client treats them as no answer. A
+  client older than a kind treats it the same way: only `no-home` and
+  `failed` are errors to it. `no-home` (the
   ledger folder is missing or not a repository, in the command's words)
   and `failed` (the read raised) are the read's own failure and are
   reported as one; the command is not started for the same work.
@@ -5031,7 +5038,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   put back as it was is answered for again. A fingerprint that cannot be
   worked out counts as different. The modules the reads use are loaded
   when the listener starts, so that a request is not the first to import
-  one after the files changed.
+  one after the files changed (`ask` among them: a packet's billing line
+  imports it).
 - **Whose environment.** A read runs in the service's process, with the
   service's environment, not the asker's. Where an answer depends on the
   environment (a setting's value and source in `config`, the inbox's
@@ -5040,7 +5048,15 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   set on itself for the length of a job (`worker.autokick`, by
   `settings.override`) is its own working state and is left out
   (`settings.without_own_overrides`); an override that was in its
-  environment already is shown.
+  environment already is shown. *(S-210)* An inbox item's
+  packet says whether the ask agent can run, and "it would bill money" is
+  decided over the environment of the process that built the packet
+  (`attention._billing_reason`): the service's for a packet the service
+  builds, the `attention packet` command's (started by the web UI, with
+  the UI's environment) for one left to the command. When the two
+  environments differ, the ask panel can say the agent is unavailable on
+  one item and not on another. Both are normally user units with the same
+  environment.
 - **The socket** is bound under a name of its own, given mode 0600, moved
   onto `reads.sock` and only then told to listen, so nobody can reach it
   before it is private, a socket a dead process left is replaced in one
@@ -5123,10 +5139,90 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   lessons; the queue rows inside `record` carry the `list` command's own
   refusal instead. They read only under the ledger folder (the queue rows
   read what the `list` read reads), so they do not refuse `wrong-home`.
+- **An inbox item's page** *(S-210)*. The web UI
+  opens no conversation file and calls no inbox reader in its own
+  process. `inbox_page` makes four reads:
+  - `inbox-item` (`item_id`; `list` default true, `rows`, `packet`,
+    `answered`, `subject`, `preview`, `report`, `report_date`): what one
+    item's page, or one action on it, needs, in one answer. As asked:
+    `list` (the `attention --json` document); `rows` (the item's
+    workspace conversation: sealed rows, then rows kept on this machine
+    while the ledger is stopped, `t: null`; a malformed id or a file that
+    does not read is an empty conversation); `packet`, `packet_state` and
+    `packet_error` (the item's packet, below; `packet_state` is `ok`,
+    `unknown`, `failed` with the command's words, or `command`, which
+    sends the client to `attention packet`); `answered` and `successor`
+    (for an item the list does not hold, the answered ask whose answer
+    can still change, else the listed item that took that ask over; null
+    for a listed item or a malformed id; `answered` needs the list);
+    `answered_for_subject` (the answered ask under `subject`); `preview`
+    (`{text, draft_id, option}` in, how the answer verb would record that
+    reply out: `{origin, recorded_as, matched, problem}`, read-only, a
+    preview that cannot be read says so in `problem`); `report` (needs the
+    list: for a listed overseer run, `{date, text, error}` of the weekly
+    report it names, else null) or `report_date` (that report by its
+    `YYYY-MM-DD` date, for a client that read the list already; both at
+    once is refused). The list and the packet are made from one reading
+    of the inbox when the list holds the item (`attention.read_with_items`).
+    An answered ask or its successor that cannot be read is null: it
+    offers no change.
+  - `packet` (`item_id`): the packet `attention packet <id> --json`
+    prints, or null for an item nobody has (the command's exit 2; a
+    malformed id is null before any lookup), or `failed` in the command's
+    words (its exit 1), or `command-only`.
+  - `weekly-report` (`date`, default the latest): `{text, error, dates}`;
+    a `date` that is not `YYYY-MM-DD` is "no such report", never a path;
+    `dates` are the dated reports, newest first.
+  - `host-state`: `{sentinel_mtime, next_job}`: the autosync-pause
+    sentinel's modification time (one per machine, under the cache root)
+    and the heartbeat's `next_job`, only while the heartbeat is no older
+    than one tick (a service that stopped leaves its last heartbeat
+    behind).
+
+  **The packet stays out of the transcripts.** Building a packet can
+  quote a statement's conversation from an agent transcript, and telling
+  a typed turn from a sent one sweeps every harness store on the machine
+  (`provenance`): a stat of every transcript, the whole of each changed
+  one read, and a sweep file that one process loads once and never sees
+  another update. A service that did that for a page would hold the
+  memory and the time, in the process that runs the nightly jobs. No
+  cheap test can say the sweep is current (an active session's transcript
+  always changes, and the test itself is the stat of every file). So the
+  service builds a packet only when it needs neither: with
+  `attention_packet.build(..., ledger_only=True)`, a statement whose
+  conversation is in an agent transcript (`transcript:` ref), or an item
+  that names files to look at (`look_at`, the overseer's words: any may
+  be a pipe, a device or a large file), stops the build before either is
+  opened, and the read answers `command-only`. That check comes before
+  the statements' time budget, so a statement reached late is still sent
+  to the command, never served as "not read (time budget)". A statement in
+  the workspace's own conversation, a case, a lesson, a hook and its
+  script, a weekly report, a run's record: all of these are served. The
+  sweep's file is not touched.
+
+  Two files the packet opens are found through ledger data, and both are
+  checked the same way in the command and in the service
+  *(S-210, review fold)*. A hook's script
+  (`routing.hook.script_path` in the lesson's record) is read only when,
+  with its links resolved, it is a regular file inside the skills root,
+  and at most `MAX_HOOK_SCRIPT_BYTES` (8,000) of it; otherwise the packet
+  shows the copy of the script the record itself carries, as for a script
+  that could not be read. A weekly report's excerpt is read by its run's
+  date only when that date is `YYYY-MM-DD` (anything else is the latest
+  report, never part of a path), and only from a regular file.
+
+  These reads take no lock, write nothing and start nothing. Two things
+  may run, as in the command: the inbox reader's one bounded `systemctl
+  --user is-active` check, and for a hand-edited case only, `git log` and
+  `git show` of that case file (`cases.decided_text`). There is no
+  `wrong-home` check: everything is found through the ledger folder and
+  its cache folder, and the sentinel is per machine under the same cache
+  root the client reached the socket through.
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI
-  starts it for the five reads above when the listener gives no answer.
+  starts it for the lesson and inbox reads above when the listener gives
+  no answer (the packet's fallback is `attention packet`, as before).
   `--args -` reads the JSON object from standard input; the web UI uses
   it for arguments over 8,000 characters (a command line on Windows holds
   at most 32,767). The web UI tells a read it could not make from "not

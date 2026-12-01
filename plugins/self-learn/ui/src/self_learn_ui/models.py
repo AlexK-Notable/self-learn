@@ -725,6 +725,9 @@ class StatusStrip:
     #: sourced from `status --json`'s top-level `total_unreadable` — never
     #: a server-side ledger derivation. 0 renders no count line on Front.
     total_unreadable: int = 0
+    #: False when the sentinel could not be read (the host-state read
+    #: failed): Home then says neither "paused" nor "running normally".
+    sentinel_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -1116,6 +1119,7 @@ def build_front_model(
     mine_read: CliRead,
     *,
     sentinel_mtime: float | None,
+    sentinel_known: bool = True,
     now: datetime | None = None,
 ) -> FrontModel:
     """09 §2.1: the bucket walk + status strip + Y-4/Y-5/Y-6 sections.
@@ -1206,12 +1210,15 @@ def build_front_model(
     else:
         worker_label = "worker current"
 
-    sentinel_live = _sentinel_live(sentinel_mtime, now)
-    sentinel_label = (
-        "autosync paused — a canon apply is in flight"
-        if sentinel_live
-        else "autosync live"
-    )
+    sentinel_live = sentinel_known and _sentinel_live(sentinel_mtime, now)
+    if not sentinel_known:
+        sentinel_label = "autosync state not read"
+    else:
+        sentinel_label = (
+            "autosync paused — a canon apply is in flight"
+            if sentinel_live
+            else "autosync live"
+        )
 
     status_strip = StatusStrip(
         worker_last_run=worker_last_run,
@@ -1222,6 +1229,7 @@ def build_front_model(
         sentinel_live=sentinel_live,
         sentinel_label=sentinel_label,
         total_unreadable=status_data.get("total_unreadable", 0),
+        sentinel_known=sentinel_known,
     )
 
     report_data = report_read.data if report_read.ok else None

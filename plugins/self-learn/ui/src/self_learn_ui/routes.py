@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Hashable
 from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from typing import Any
@@ -597,21 +598,26 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
         status=lambda: _status_read(request),
         report=lambda: _report_read(request),
         mine=lambda: _mine_read(request),
+        # The autosync-pause sentinel, gathered by the host service beside
+        # the others (remembered as `status` is: `_host_state_read`).
+        host=lambda: _host_state_read(request),
     )
     list_read, status_read = reads["list"], reads["status"]
     report_read, mine_read = reads["report"], reads["mine"]
+    host = reads["host"]
     model = models.build_front_model(
         list_read,
         status_read,
         report_read,
         mine_read,
-        sentinel_mtime=ledger.sentinel_mtime(),
+        sentinel_mtime=host.sentinel_mtime,
+        sentinel_known=host.ok,
     )
     # Humane lane 1 (proposal §3): the Home page's own model, built beside
     # the front model from the SAME four reads -- no extra CLI call.
     home_model = models.build_home_model(
         model, list_read, status_read, report_read, mine_read,
-        proposals=_home_proposals(home, list_read),
+        proposals=_home_proposals(request, list_read),
     )
     cache = _jobs_line_cache(request)
     if cache["generation"] == generation:
@@ -644,13 +650,14 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
     )
 
 
-def _home_proposals(home: Path, list_read: ledger.CliRead) -> dict[str, dict | None]:
+def _home_proposals(request: Request, list_read: ledger.CliRead) -> dict[str, dict | None]:
     """Gate r1 NIT-3: each waiting lesson's own proposal, read the way the
     bucket page reads it (`ledger.lessons` with the proposal), so Home words its
     suggested destination exactly as that lesson's bucket row arms it.
-    Only lessons with a proposal, all in ONE read (`ledger.lessons`); a
-    failed read is simply absent (Home then words no destination; it
-    acts on nothing)."""
+    Only lessons with a proposal, all in ONE read (`ledger.lessons`,
+    remembered while the ledger is unchanged: `_lessons_read`); a failed
+    read is simply absent (Home then words no destination; it acts on
+    nothing)."""
     if not list_read.ok:
         return {}
     wanted = [
@@ -660,7 +667,7 @@ def _home_proposals(home: Path, list_read: ledger.CliRead) -> dict[str, dict | N
     ]
     out: dict[str, dict | None] = {}
     try:
-        found = ledger.lessons(home, wanted, proposals=True)
+        found = _lessons_read(request, wanted, proposals=True)
     except ledger.ReadFailed:
         return {}
     for record_id, entry in found.items():
@@ -758,9 +765,11 @@ def _note_reload(request: Request) -> None:
 
 
 def _read(
-    request: Request, name: str, produce, *, keep=None, ttl: float | None = None, ran: list | None = None
-) -> ledger.CliRead:
+    request: Request, name: Hashable, produce, *, keep=None, ttl: float | None = None,
+    ran: list | None = None,
+) -> Any:
     """One page read through the shared cache (see the block comment above).
+    *name* is the read's key (a string, or a tuple naming its arguments).
     ``ran``, when given, gets an item if THIS call ran the CLI (rather than
     being served a remembered or in-flight answer): only a read made now may
     seed the header's status line (`_seed_header_status`)."""
@@ -812,6 +821,59 @@ def _report_read(request: Request) -> ledger.CliRead:
 def _mine_read(request: Request) -> ledger.CliRead:
     home = _home(request)
     return _read(request, "mine-status", lambda: ledger.mine_status(home))
+
+
+# S-210: the lesson reads every view of an unchanged page
+# repeats (a bucket page's bucket and queue, its archive's lessons, Home's
+# proposals, Health's deferred lessons' words), remembered by the same rule
+# as the reads above. What they hold is the ledger's own files (records,
+# proposals, merge clusters) plus the same `list --json` rows and bucket
+# places `list` and `status` give, which this cache already keeps; a
+# lesson page's `record` read is NOT remembered (its surface fill reads
+# the host's files, outside the ledger), nor are the settings (the
+# service's environment) or the inbox (its jobs and terminals).
+#
+# These reads raise `ledger.ReadFailed` when they cannot be made, which is
+# never kept; whatever they return is a real answer and is kept (a bucket
+# that is not there included: the ledger state it was read under says so).
+
+
+def _kept(_value: object) -> bool:
+    return True
+
+
+def _bucket_kept(found: ledger.BucketPage | None) -> bool:
+    """A bucket page's answer is kept unless its queue's list read failed
+    inside it (the `bucket` read gives that failure as data, not as a
+    raise): a failed read is never kept."""
+    return found is None or found.queue is None or found.queue.rows.ok
+
+
+def _bucket_page_read(request: Request, scope: str, name: str, **parts: Any) -> ledger.BucketPage | None:
+    home = _home(request)
+    key = ("bucket", scope, name, tuple(sorted((k, _hashable(v)) for k, v in parts.items())))
+    return _read(request, key, lambda: ledger.bucket_page(home, scope, name, **parts),
+                 keep=_bucket_kept)
+
+
+def _lessons_read(request: Request, record_ids: list[str], **parts: Any) -> dict:
+    if not record_ids:
+        return {}
+    home = _home(request)
+    key = ("lessons", tuple(record_ids), tuple(sorted(parts.items())))
+    return _read(request, key, lambda: ledger.lessons(home, list(record_ids), **parts), keep=_kept)
+
+
+def _host_state_read(request: Request) -> ledger.HostState:
+    """The sentinel and the heartbeat's next job, remembered like `status`
+    (which carries the same kind of job facts from the cache folder): a
+    failed read is never kept."""
+    home = _home(request)
+    return _read(request, "host-state", lambda: ledger.host_state(home), keep=lambda s: s.ok)
+
+
+def _hashable(value: Any) -> Hashable:
+    return tuple(value) if isinstance(value, list) else value
 
 
 @router.get("/home/needs-you", response_class=HTMLResponse)
@@ -991,8 +1053,9 @@ def bucket_page(request: Request, scope: str, name: str, notice: str | None = No
     # another scope is not this one; see `_lives_in`); and the proposal of
     # each that has one. A read that could not be made raises
     # `ReadFailed` (the app answers "could not be read; try again"):
-    # never "not found", never "nothing is waiting".
-    found = ledger.bucket_page(home, scope, name, queue=True)
+    # never "not found", never "nothing is waiting". Remembered while the
+    # ledger is unchanged (`_bucket_page_read`).
+    found = _bucket_page_read(request, scope, name, queue=True)
     if found is None:
         return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
     bucket, queue = found.bucket, found.queue
@@ -1089,8 +1152,8 @@ def bucket_later(request: Request, scope: str, name: str, empty: int = 0) -> Res
     rows, archive_error = _archive_rows(report_read, name)
     archive_entries: list[dict] = []
     try:
-        found = ledger.bucket_page(
-            home, scope, name, clusters=False,
+        found = _bucket_page_read(
+            request, scope, name, clusters=False,
             lesson_ids=[r["id"] for r in rows if isinstance(r.get("id"), str)])
     except ledger.ReadFailed as exc:
         archive_error = archive_error or str(exc) or "this bucket could not be read"
@@ -1633,17 +1696,17 @@ async def mine_near_miss_promote(
 _REPORT_CACHE_TTL = 300.0
 
 
-def _deferred_titles(home: Path, report: Any) -> dict[str, str]:
+def _deferred_titles(request: Request, report: Any) -> dict[str, str]:
     """Each deferred lesson's own words (`report --json`'s `deferred[]`
     carries only its id): the first line of its Trigger or Fact, every
-    lesson read in ONE read. A read that could not be made gives no
-    titles (each row then says its text could not be read; the page acts
-    on nothing)."""
+    lesson read in ONE read (remembered while the ledger is unchanged:
+    `_lessons_read`). A read that could not be made gives no titles (each
+    row then says its text could not be read; the page acts on nothing)."""
     titles: dict[str, str] = {}
     rows = report.get("deferred") if isinstance(report, dict) else None
     ids = [row.get("id") for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
     try:
-        found = ledger.lessons(home, [i for i in ids if isinstance(i, str)], records=True)
+        found = _lessons_read(request, [i for i in ids if isinstance(i, str)], records=True)
     except ledger.ReadFailed:
         return titles
     for rid, entry in found.items():
@@ -1688,7 +1751,7 @@ def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
         status_data.get("buckets"),
         query=q,
         show_all=show_all,
-        titles=_deferred_titles(home, report_read.data),
+        titles=_deferred_titles(request, report_read.data),
     )
     return {
         "report": report_read.data,

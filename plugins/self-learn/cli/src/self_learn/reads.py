@@ -26,15 +26,27 @@ record      ``self-learn read record`` (one lesson's whole page)
 lessons     ``self-learn read lessons`` (many lessons at once)
 buckets     ``self-learn read buckets`` (every bucket)
 bucket      ``self-learn read bucket`` (one bucket and its clusters)
+packet      ``self-learn attention packet <id> --json``, only when
+            it reads nothing outside the ledger and the cache
+inbox-item  ``self-learn read inbox-item`` (one inbox item's page)
+weekly-     ``self-learn read weekly-report`` (the overseer's
+report      weekly report and the dates of the others)
+host-state  ``self-learn read host-state`` (the autosync-pause
+            sentinel and the heartbeat's next job)
 =========== ====================================================
 
 ``self-learn read NAME --args JSON`` prints any read above, made by
-:func:`answer_without_upkeep`; the last five have no other command.
+:func:`answer_without_upkeep`; ``locate`` to ``bucket`` and the last three
+have no other command.
 
 Reads only. No read writes to the ledger, holds the commit lock, starts a
 job or a model call (fast ``status`` tries the lock for an instant to
 say whether a stopped change waits, as the command does; a read may add
-to the lesson-header copy under the cache folder, as any command may). One piece of upkeep rides on the ``report`` read,
+to the lesson-header copy under the cache folder, as any command may;
+the packet of a hand-edited case reads that one case's history with
+``git log`` and ``git show``, as ``attention packet`` does). No read
+sweeps the agent transcripts: a packet that would is the command's
+(``command-only``). One piece of upkeep rides on the ``report`` read,
 because it used to ride on the ``report`` command: usage events that wait
 in the spool are filed (:func:`_file_usage_if_due`), by a
 ``telemetry flush`` command of its own, at most once every ten minutes
@@ -306,6 +318,117 @@ def _read_bucket(home: Path, args: dict) -> Any:
                                    queue=_flag(args, "queue"), lesson_ids=lesson_ids)
 
 
+# ------------------------------------------------- the inbox page's reads
+#
+# What the web UI used to gather itself for the inbox (`inbox_page`): an
+# item's conversation, how a reply would be recorded, an answered ask, the
+# weekly report, the host's heartbeat and the autosync-pause sentinel; and
+# an item's packet, which it used to start `attention packet` for every
+# time.
+#
+# None applies `_gate`, as neither `attention --json` nor `attention packet`
+# does: the inbox reader's failure is its own `state: broken` document, and
+# the rest answered "nothing there" for a missing folder in the UI code
+# they replace. None applies `_own_ledger`: everything they read is found
+# through *home* (the ledger folder, and its cache folder,
+# `attention.cache_dir(home)`, where the heartbeat and the kept
+# conversation rows live), except the autosync-pause sentinel, which is one
+# per machine under the cache root; a client that reached this listener
+# found its socket under that same cache root, so the sentinel it would
+# have read is this one. The environment's ledger plays no part.
+
+
+def _item_id(args: dict) -> str:
+    value = _text(args, "item_id")
+    if value is None:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "item_id is required")
+    return value
+
+
+def _read_packet(home: Path, args: dict) -> Any:
+    """``attention packet <id> --json``, or null for an item nobody has (the
+    command's exit 2). Only when it can be built from the ledger and the
+    cache: a packet that would quote a conversation from an agent
+    transcript (whose roles need a sweep of every harness store) or read a
+    file the item points at is refused with ``command-only``, and the
+    client starts the command, which can be stopped and gives its memory
+    back. The service never sweeps the transcripts for a page."""
+    _only(args, "item_id")
+    item_id = _item_id(args)
+    from . import inbox_page
+
+    state, packet, error = inbox_page.packet(home, item_id)
+    if state == inbox_page.PACKET_BY_COMMAND:
+        raise ReadRefused(wire.KIND_COMMAND_ONLY,
+                          "this packet reads an agent transcript or a named file: "
+                          f"`self-learn attention packet {item_id} --json` builds it")
+    if state == inbox_page.PACKET_FAILED:
+        raise ReadRefused(wire.KIND_FAILED, error or "the packet could not be built")
+    return packet if state == inbox_page.PACKET_OK else None
+
+
+def _reply(args: dict) -> dict | None:
+    value = args.get("preview")
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {"text", "draft_id", "option"}:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "preview must be an object of text, draft_id and option")
+    for name in ("text", "draft_id", "option"):
+        _text(value, name)
+    return value
+
+
+def _read_inbox_item(home: Path, args: dict) -> Any:
+    """What one inbox item's page, or one action on it, needs, in one read
+    (`inbox_page.item_page`): ``list`` (default true), ``rows``,
+    ``packet``, ``answered`` (needs the list), ``subject``, ``preview``
+    (``{text, draft_id, option}``), and ``report`` (needs the list) or
+    ``report_date`` (a ``YYYY-MM-DD``; anything else is no report). The
+    packet is never built past the ledger and the cache: ``packet_state:
+    "command"`` sends the client to ``attention packet``."""
+    _only(args, "item_id", "list", "rows", "packet", "answered", "subject", "preview", "report",
+          "report_date")
+    item_id = _item_id(args)
+    with_list = _flag(args, "list") if "list" in args else True
+    with_answered, with_report = _flag(args, "answered"), _flag(args, "report")
+    if (with_answered or with_report) and not with_list:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "answered and report need the list")
+    report_date = _text(args, "report_date")
+    if with_report and report_date is not None:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "ask for report or report_date, not both")
+    reply = _reply(args)
+    from . import inbox_page
+
+    return inbox_page.item_page(
+        home, item_id, with_list=with_list, with_rows=_flag(args, "rows"),
+        with_packet=_flag(args, "packet"), with_answered=with_answered,
+        subject=_text(args, "subject"), reply=reply, with_report=with_report,
+        report_date=report_date)
+
+
+def _read_weekly_report(home: Path, args: dict) -> Any:
+    """The overseer's weekly report (``date``, default the latest):
+    ``{text, error, dates}``, ``dates`` the dated reports present, newest
+    first."""
+    _only(args, "date")
+    date = _text(args, "date")
+    from . import inbox_page
+
+    return {**inbox_page.weekly_report(home, date), "dates": inbox_page.report_dates(home)}
+
+
+def _read_host_state(home: Path, args: dict) -> Any:
+    """``{sentinel_mtime, next_job}`` (`inbox_page.host_state`): the
+    autosync-pause sentinel and the heartbeat's next job, read from the
+    cache, never from this process's memory: a service that stopped
+    leaves its last heartbeat behind, and the page says what the file
+    says."""
+    _only(args)
+    from . import inbox_page
+
+    return inbox_page.host_state(home)
+
+
 READS: dict[str, Callable[[Path, dict], Any]] = {
     "attention": _read_attention,
     "list": _read_list,
@@ -318,6 +441,10 @@ READS: dict[str, Callable[[Path, dict], Any]] = {
     "lessons": _read_lessons,
     "buckets": _read_buckets,
     "bucket": _read_bucket,
+    "packet": _read_packet,
+    "inbox-item": _read_inbox_item,
+    "weekly-report": _read_weekly_report,
+    "host-state": _read_host_state,
 }
 
 
@@ -661,9 +788,13 @@ def _load_readers() -> None:
     started with: a request must never be the first to import one, after
     the files on disk have changed."""
     from . import (  # noqa: F401
-        attention, cli, ledger, ledger_ops, places, record_cache, record_page, records, report,
-        serve, settings, telemetry,
+        # `ask`: a packet's "can the ask agent run" line asks it whether a
+        # turn would bill money (`attention._billing_reason`).
+        ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
+        ledger, ledger_ops, places, record_cache, record_page, records, refs, report, sentinel,
+        series, serve, settings, statements, telemetry, workspace,
     )
+    from .overseer import conversation  # noqa: F401
 
     remember_loaded_code()
 

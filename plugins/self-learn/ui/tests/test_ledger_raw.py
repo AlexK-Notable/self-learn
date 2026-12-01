@@ -1,6 +1,6 @@
 """ledger.py's lesson reads (S-209): where a lesson lives,
 its whole page in one read, buckets and their clusters, plus the
-registry and sentinel reads. This server opens no lesson file: with no
+registry and the host-state read (the sentinel's time). This server opens no lesson file: with no
 host service listening (the suite pins a CLI override, so none is ever
 asked), each read is `self-learn read <name>`, run against real
 throwaway repos.
@@ -208,18 +208,31 @@ class TestReadRegistry:
             assert banned not in by_key["conflict"]["label"].lower()
 
 
-class TestSentinelMtime:
+class TestHostState:
+    """The sentinel's time now comes from the `host-state` read (S-210):
+    here `self-learn read host-state`, run for real."""
+
     def test_no_sentinel_file_is_none(self, sandbox, monkeypatch):
         monkeypatch.setenv("XDG_CACHE_HOME", sandbox.env["XDG_CACHE_HOME"])
-        assert ledger.sentinel_mtime() is None
+        state = ledger.host_state(sandbox.ledger)
+        assert state.ok  # control: the read was made
+        assert state.sentinel_mtime is None
 
     def test_existing_sentinel_returns_its_mtime(self, sandbox, monkeypatch, tmp_path):
+        """Mutation: `host_state` drops the read's `sentinel_mtime` -> red."""
         monkeypatch.setenv("XDG_CACHE_HOME", sandbox.env["XDG_CACHE_HOME"])
         from self_learn import sentinel as sl_sentinel
 
         path = sl_sentinel.sentinel_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(sl_sentinel.sentinel_line(), encoding="utf-8")
-        mtime = ledger.sentinel_mtime()
+        mtime = ledger.host_state(sandbox.ledger).sentinel_mtime
         assert mtime is not None
         assert mtime == pytest.approx(path.stat().st_mtime)
+
+    def test_a_read_that_could_not_be_made_is_not_ok(self, sandbox, monkeypatch):
+        """Mutation: a failed read answers `ok=True` (the page would then say
+        syncing is off when it was never read) -> red."""
+        monkeypatch.setattr(ledger, "_read", lambda *a, **k: ledger.CliRead(data=None, error="down"))
+        state = ledger.host_state(sandbox.ledger)
+        assert state == ledger.HostState(ok=False)
