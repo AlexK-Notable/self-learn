@@ -2,7 +2,9 @@
 docs/ui-data-flow.md): `ledger.attention` and `ledger.list_items` ask the
 service's read listener (`self_learn.reads`) and start `self-learn` only
 when it gives no usable answer. This server holds no reader of its own.
-An inbox item's packet (`ledger.attention_packet`) is always the command.
+An inbox item's page is one `inbox-item` read (S-NEXT-host-reads-4); its
+packet comes from the service when it is built from the ledger and the
+cache, else from the `attention packet` command.
 
 Each test names the mutation it was checked against.
 """
@@ -175,15 +177,146 @@ def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
     assert calls == [["list", "--json"], ["attention", "--json"]]
 
 
-def test_a_packet_is_always_the_command(sandbox, monkeypatch):
-    """An item's packet can sweep every transcript: it stays a separate,
-    time-limited process. Mutation: ask the service for it -> red."""
-    stand_in = _Wire(monkeypatch, wire.Answer(data={}))
+def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):
+    """S-NEXT-host-reads-4: the service answers a packet it builds from the
+    ledger and the cache; one that reads a transcript it refuses
+    (`command-only`, no answer here) and the command builds it, as before.
+    Mutations: start the command without asking -> red; read a null
+    answer as a failure instead of "no such item" -> red; ask again when
+    the caller already knows it is the command's -> red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data={"item": {"id": "att-000000000001"}}))
     calls: list[list[str]] = []
-    monkeypatch.setattr(ledger, "_run_cli", lambda args, **kw: calls.append(list(args)) or (0, "{}", ""))
-    ledger.attention_packet(sandbox.ledger, "att-1")
-    assert stand_in.asked == []
-    assert calls == [["attention", "packet", "att-1", "--json"]]
+    monkeypatch.setattr(ledger, "_run_cli",
+                        lambda args, **kw: calls.append(list(args)) or (0, '{"from": "the command"}', ""))
+    got = ledger.attention_packet(sandbox.ledger, "att-000000000001")
+    assert got == ledger.PacketRead(data={"item": {"id": "att-000000000001"}})
+    assert stand_in.asked == [(sandbox.ledger, "packet", {"item_id": "att-000000000001"})] and calls == []
+    stand_in.answer = wire.Answer(data=None)
+    gone = ledger.attention_packet(sandbox.ledger, "att-000000000001")
+    assert gone.unknown and gone.data is None and calls == []
+    stand_in.answer = wire.Answer(error="self-learn attention packet: the packet could not be built: KeyError")
+    failed = ledger.attention_packet(sandbox.ledger, "att-000000000001")
+    assert not failed.unknown and failed.error and "KeyError" in failed.error and calls == []
+    stand_in.answer = None  # `command-only`, or nobody listening
+    assert ledger.attention_packet(sandbox.ledger, "att-000000000001").data == {"from": "the command"}
+    assert calls == [["attention", "packet", "att-000000000001", "--json"]]
+    stand_in.asked.clear()
+    ledger.attention_packet(sandbox.ledger, "att-000000000001", command=True)
+    assert stand_in.asked == [] and len(calls) == 2
+
+
+def test_a_packet_that_reads_a_transcript_is_built_by_the_command_with_a_real_listener(
+    sandbox, monkeypatch
+):
+    """The whole way: the real listener refuses it, and the page's packet
+    comes from `attention packet` (stood in here). Mutation: drop
+    `command-only` from the kinds that mean "start the command" -> the
+    page shows a failed packet, red."""
+    def refuse(_home, _args):
+        raise reads.ReadRefused(wire.KIND_COMMAND_ONLY, "the command builds it")
+
+    monkeypatch.setitem(reads.READS, "packet", refuse)
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_run_cli",
+                        lambda args, **kw: calls.append(list(args)) or (0, '{"from": "the command"}', ""))
+    listener = reads.start(sandbox.ledger)
+    assert listener is not None
+    try:
+        got = ledger.attention_packet(sandbox.ledger, "att-000000000001")
+        # Control: the listener answers this server's reads.
+        assert ledger.host_state(sandbox.ledger).ok
+    finally:
+        listener.close()
+    assert got == ledger.PacketRead(data={"from": "the command"})
+    assert calls == [["attention", "packet", "att-000000000001", "--json"]]
+
+
+# ---------------------------------------------------- one inbox item's read
+
+
+_ITEM = {"id": "att-000000000001", "title": "Bind it?"}
+
+
+@pytest.mark.parametrize("packet_state, expect", [
+    ({"packet_state": "ok", "packet": {"item": _ITEM}, "packet_error": None},
+     (ledger.PacketRead(data={"item": _ITEM}), False)),
+    ({"packet_state": "unknown", "packet": None, "packet_error": "unknown or expired item"},
+     (ledger.PacketRead(data=None, unknown=True, error="unknown or expired item"), False)),
+    ({"packet_state": "failed", "packet": None, "packet_error": "KeyError: 'plan'"},
+     (ledger.PacketRead(data=None, error="KeyError: 'plan'"), False)),
+    ({"packet_state": "command", "packet": None, "packet_error": None}, (None, True)),
+])
+def test_the_inbox_item_read_becomes_the_page_s_parts(sandbox, monkeypatch, packet_state, expect):
+    """Mutations: read `command` as "no packet" -> red; drop a part on the
+    way -> red; ask for parts the caller did not -> red."""
+    answer = {"list": {"items": [_ITEM], "error": None}, "rows": [{"t": 1, "role": "user"}, "junk"],
+              "answered": None, "successor": {"id": "att-000000000002"},
+              "answered_for_subject": None, "preview": {"origin": "own", "recorded_as": "as your words"},
+              "report": {"date": "2026-10-25", "text": "# r", "error": None}, **packet_state}
+    stand_in = _Wire(monkeypatch, wire.Answer(data=answer))
+    got = ledger.inbox_item(sandbox.ledger, _ITEM["id"], rows=True, packet=True, answered=True,
+                            reply={"text": "hi", "draft_id": None, "option": None, "extra": "dropped"},
+                            report=True)
+    assert stand_in.asked == [(sandbox.ledger, "inbox-item", {
+        "item_id": _ITEM["id"], "rows": True, "packet": True, "answered": True, "report": True,
+        "preview": {"text": "hi", "draft_id": None, "option": None}})]
+    assert got.list == ledger.CliRead(data=answer["list"])
+    assert got.rows == ({"t": 1, "role": "user"},)
+    assert (got.packet, got.packet_by_command) == expect
+    assert got.successor == {"id": "att-000000000002"} and got.answered is None
+    assert got.preview == {"origin": "own", "recorded_as": "as your words"}
+    assert got.report == ("# r", None)
+    stand_in.asked.clear()
+    ledger.inbox_item(sandbox.ledger, _ITEM["id"], with_list=False, report_date="2026-10-25")
+    assert stand_in.asked == [(sandbox.ledger, "inbox-item", {
+        "item_id": _ITEM["id"], "list": False, "report_date": "2026-10-25"})]
+
+
+@pytest.mark.parametrize("answer", [
+    wire.Answer(error="the read failed: OSError: gone"),
+    wire.Answer(data=["not", "an", "object"]),
+    wire.Answer(data={"rows": [], "packet_state": "command"}),  # no list, though one was asked for
+    wire.Answer(data={"list": {"items": []}, "packet_state": "command"}),  # no conversation
+    wire.Answer(data={"list": {"items": []}, "rows": [], "packet_state": "brand new"}),
+])
+def test_an_inbox_item_read_that_could_not_be_made_raises(sandbox, monkeypatch, answer):
+    """An item that could not be read is never "gone" or "an empty
+    conversation". Mutation: return an empty part for a missing one ->
+    red."""
+    _Wire(monkeypatch, answer)
+    with pytest.raises(ledger.ReadFailed):
+        ledger.inbox_item(sandbox.ledger, _ITEM["id"], rows=True, packet=True)
+
+
+def test_the_inbox_item_read_falls_back_to_the_read_command(sandbox, monkeypatch, children):
+    """With nobody listening, ONE `self-learn read inbox-item` (real) gives
+    the same parts. Mutation: gather a part with a second command -> red."""
+    _Wire(monkeypatch, None)
+    got = ledger.inbox_item(sandbox.ledger, "att-000000000001", rows=True, packet=True, answered=True)
+    assert isinstance(got.list.data, dict) and "items" in got.list.data  # control: the list came back
+    assert got.rows == () and got.packet == ledger.PacketRead(
+        data=None, unknown=True, error="self-learn attention packet: unknown or expired item att-000000000001")
+    assert [c[:2] for c in children] == [["read", "inbox-item"]]
+
+
+def test_the_weekly_report_and_host_state_reads(sandbox, monkeypatch):
+    """Mutations: read a failed weekly report as "no report" -> red (the
+    page would say 404 for a report it never read); read a failed host
+    state as known -> red."""
+    stand_in = _Wire(monkeypatch, wire.Answer(data={"text": "# r", "error": None,
+                                                    "dates": ["2026-10-25", 7]}))
+    assert ledger.weekly_report(sandbox.ledger, "2026-10-25") == ledger.WeeklyReport(
+        text="# r", error=None, dates=("2026-10-25",))
+    assert stand_in.asked == [(sandbox.ledger, "weekly-report", {"date": "2026-10-25"})]
+    stand_in.answer = wire.Answer(error="the read failed: OSError: gone")
+    failed = ledger.weekly_report(sandbox.ledger)
+    assert failed.read is False and failed.text is None and "OSError: gone" in (failed.error or "")
+    stand_in.answer = wire.Answer(data={"sentinel_mtime": 12.5, "next_job": "mine at 03:31"})
+    assert ledger.host_state(sandbox.ledger) == ledger.HostState(ok=True, sentinel_mtime=12.5,
+                                                                 next_job="mine at 03:31")
+    stand_in.answer = wire.Answer(error="the read failed: OSError: gone")
+    assert ledger.host_state(sandbox.ledger) == ledger.HostState(ok=False)
 
 
 def test_this_server_no_longer_gathers_the_two_lists_itself():
@@ -198,6 +331,23 @@ def test_this_server_no_longer_gathers_the_two_lists_itself():
     source = inspect.getsource(ledger)
     assert "reads_wire.ask(" in source  # control: the asking is there
     for reader in (r"attention\.read\(", r"\blist_json\(", r"import cli\b", r"_reads_in_process"):
+        assert not re.search(reader, source), reader
+
+
+def test_this_server_gathers_nothing_for_the_inbox_itself():
+    """S-NEXT-host-reads-4: an item's conversation, how a reply would be
+    recorded, an answered ask and its successor, the weekly report, the
+    sentinel and the heartbeat are all asked for. Mutation: import any of
+    their readers into `ledger.py` again, or open one of their files
+    here -> red."""
+    import inspect
+    import re
+
+    source = inspect.getsource(ledger)
+    assert '_read(home, "inbox-item"' in source  # control: the asking is there
+    for reader in (r"self_learn\.workspace\b", r"import workspace\b", r"attention_answers",
+                   r"self_learn import sentinel", r"sentinel_path", r"read_heartbeat",
+                   r"heartbeat_is_fresh", r'"latest-report\.md"', r'"overseer"', r"inbox_page"):
         assert not re.search(reader, source), reader
 
 

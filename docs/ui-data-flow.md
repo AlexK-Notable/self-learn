@@ -42,7 +42,9 @@ made since are in the last section.
    - **A direct file read**: the UI opens ledger files itself (a lesson's
      file, its proposal, its diff, the weekly report's text) or calls a CLI
      reader function in its own process (the conversation rows of an inbox
-     item).
+     item). *(Since S-209 and S-NEXT-host-reads-4 these are reads the host
+     service answers; what is still read this way is listed under "Still
+     gathered by the UI itself" below.)*
    - **A remembered read**: an earlier CLI read served again from the UI
      server's memory (see "What is remembered").
 3. The handler turns the data into a view model (`models.py`, `health.py`,
@@ -249,6 +251,8 @@ the 0.2 s a new `self-learn` process needs before it does any work.
   has `serve.reads` off. Pages are slower then, never broken.
 - **An inbox item's detail is still the command**
   (`attention packet <id> --json`), for the reasons given above.
+  *(Since S-NEXT-host-reads-4 the service builds the ones that stay
+  inside the ledger: see below.)*
 
 Measured against the live ledger with a listener started by hand:
 
@@ -324,12 +328,98 @@ answers five more reads (`locate`, `record`, `lessons`, `buckets`,
   the command on its standard input (`--args -`), since Windows caps a
   command line at 32,767 characters.
 
-**Still gathered by the UI itself, and to move the same way.** In the
-order they will move:
+**An inbox item's page is asked for too** *(S-NEXT-host-reads-4)*. The UI
+no longer reads an item's conversation, works out how a reply would be
+recorded, looks up an answered ask or the item that took one over, or
+opens the weekly report, the autosync-pause sentinel or the service's
+heartbeat. The service answers four more reads (`inbox-item`, `packet`,
+`weekly-report`, `host-state`; 02 §3a.10b).
 
-1. An inbox item's conversation rows and answer previews, read by the UI
-   through the command's own functions.
-2. The weekly report's text and the host service's heartbeat.
+- **An item's page, or one action on it, is one read**, `inbox-item`,
+  asking only for the parts it needs: the list, the conversation, the
+  packet, the answered ask, how a reply would be recorded, the weekly
+  report. The list and the packet come from one reading of the inbox.
+  After a verb, the same read's list is what the `attention` envelope to
+  the other tabs is made from, so the inbox is not gathered again for it.
+- **The packet comes from the service only when it stays inside the
+  ledger.** A packet that quotes a conversation from an agent
+  transcript, or that names files to look at, is refused by the service
+  (`command-only`) before it reads either, and the UI starts
+  `attention packet <id> --json` as before. Telling who wrote a turn
+  sweeps every transcript on the machine; in the service that would run
+  in the process that runs the nightly jobs, could not be stopped after
+  15 s, and would keep what it read in memory. No cheap test says the
+  sweep's file is current (an active session's transcript always
+  changes), so the service never tries.
+- **A read that could not be made is said.** The item's place says it
+  could not be read, with a link to try again (503), never "this item is
+  no longer open"; an action whose read failed puts a bar in the answer
+  bar's place saying nothing was done, and runs nothing; after a verb has
+  run, a failed read leaves the receipt as the verb gave it and the page
+  says where the item stands now was not read. Home says "Whether
+  background syncing is running could not be read just now" when the
+  host-state read fails; the weekly report page answers 503.
+- **Every read runs on a worker thread**, never on the server's event
+  loop.
+- **With no service running**, processes per inbox action, against
+  `c079205f` (before this change). "Packet" is the `attention packet`
+  command, started only for a packet that quotes a transcript or names
+  files:
+
+  | Action | Now | Before |
+  |---|---|---|
+  | Open an item (`/inbox/<id>`, `/inbox/<id>/workspace`) | 1 (+1 packet) | 2 |
+  | The inbox page with the first item open (`/inbox`) | 2 (+1 packet) | 2 |
+  | An item's evidence, when it came late (`/inbox/<id>/evidence`) | 1 (+1 packet) | 2 |
+  | The conversation, refreshed (`/inbox/<id>/conversation`) | 1 | 1 |
+  | Answer, confirmed | 2 + the verb | 3 + the verb |
+  | Answer that arms first (approve, register) | 1 (+1 for the packet's question or sudo steps, asked of the service first) | 1 (+1, always the command) |
+  | Answer on a question that has moved on | 1 more | 0 more |
+  | Answer whose verb failed | 2 + the verb | 2 + the verb |
+  | Change the answer (`/inbox/<id>/change`) | 1 (+1 when it moved on) | 1 |
+  | Undo or redo, confirmed | 2 + the verb (+1 packet) | 4 + the verb |
+  | Stop it, confirmed | 2 + the verb | 3 + the verb |
+  | How a reply would be recorded (each check as the box changes) | 1 | 0 |
+  | Weekly report page | 1 | 0 |
+  | Check the login | 2 + the check (the list, once now where it was read twice, and host-state) | 2 + the check |
+  | Home | 1 more (host-state), remembered like `status` | 0 |
+
+  The ones that went up are what the UI used to work out in its own
+  process; with the service running each is one question on its socket.
+  Not measured against the real ledger for this change (a builder may not
+  run `self-learn` against it); the counts above are from the code and
+  the tests (`test_inbox_host_reads.py` counts reads per action).
+
+**Remembered between views of an unchanged page** *(S-NEXT-host-reads-4)*.
+These reads are now kept by the same rule as `report` and `status` (the
+ledger's git HEAD and the server's change counter unchanged, and at most
+30 seconds): the bucket page's `bucket` read with its queue, its slow
+section's `bucket` read with the "Routed here" lessons, Home's suggestions
+and Health's deferred lessons' words (`lessons`), Home's `host-state`, and
+the weekly report page. Not kept: a lesson page's `record` read (its
+surface fill reads the host's files, outside the ledger), the settings
+(the service's environment) and anything of the inbox (which items were
+seen, what a job or a terminal is doing). A read that could not be made
+is never kept.
+
+**Still gathered by the UI itself, and to move the same way:**
+
+1. A nightly review's "Why?" (`/inbox/case/<id>`) reads the case file in
+   the UI's process (`cases.show`).
+2. The weekly report page's run facts beside the report
+   (`report_view.build`: `weekly_facts.run_facts` and
+   `question_states`) read the run's record and the questions' state in
+   the UI's process.
+3. `ledger.read_registry` reads the card-sections table shipped with the
+   CLI package (not the ledger; left as it is).
+4. `ledger.watch_ledger` and `watch_paths` watch the ledger folder for
+   changes. For the service to tell the UI instead, it would need a
+   second kind of socket message that stays open (a stream of "the
+   ledger changed" events, sent from the service's own watcher or after
+   each job's commit), and the UI would subscribe to it, falling back to
+   its own watcher when nobody answers, as reads fall back to commands.
+   The service has no watcher of its own today, so it would see only its
+   own commits, not a person's edit or another machine's push.
 
 ### Still slow, in order of what it costs
 
@@ -343,6 +433,7 @@ order they will move:
 3. **Every CLI read still pays 0.17 s to start**, most of it importing the
    whole CLI for one command. A lesson page (0.24 s) and Settings (0.28 s)
    are almost entirely this.
-4. **An inbox item still builds the inbox twice** (once for the list, once
-   inside the packet's process), now 0.07 s each; the packet's process is
-   most of what is left of an item's 0.4 s.
+4. **An inbox item whose packet quotes a transcript still builds the inbox
+   twice** (once for the list, once inside the packet's process), now
+   0.07 s each; the packet's process is most of what is left of such an
+   item's 0.4 s. One whose packet stays inside the ledger is one read.

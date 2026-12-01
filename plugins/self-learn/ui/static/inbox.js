@@ -590,6 +590,15 @@
 
   document.addEventListener("htmx:beforeSwap", function (e) {
     var status = e.detail.xhr ? e.detail.xhr.status : 200;
+    // An item that could not be read says so in its place (a 503 carrying
+    // the [data-item-unread] section); any other 503 swaps nothing.
+    var unread = status === 503 && e.detail.xhr &&
+      /data-item-unread/.test(e.detail.xhr.responseText || "");
+    if (unread) {
+      e.detail.shouldSwap = true;
+      e.detail.isError = false;
+      return;
+    }
     if (status === 400 || status === 404 || status === 409) {
       e.detail.shouldSwap = true;
       e.detail.isError = false;

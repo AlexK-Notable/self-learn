@@ -142,18 +142,22 @@ def test_page_passes_status_to_background_header(tmp_path, monkeypatch, path):
 
 
 def test_inbox_reads_attention_once_and_seeds_count(tmp_path, monkeypatch):
-    from test_inbox import OO7, OO7_PACKET, _doc
+    from test_inbox import OO7, OO7_PACKET, Reads, _doc, fake_inbox_item
     sb = make_env(tmp_path)
     calls = []
     def attention(home):
         calls.append(home)
         return models.CliRead(data=_doc(OO7))
     monkeypatch.setattr(ledger, "attention", attention)
-    monkeypatch.setattr(ledger, "attention_packet", lambda *a: ledger.PacketRead(data=OO7_PACKET))
+    monkeypatch.setattr(ledger, "attention_packet", lambda *a, **k: ledger.PacketRead(data=OO7_PACKET))
+    reads = Reads(_doc(OO7))
+    monkeypatch.setattr(ledger, "inbox_item", fake_inbox_item(reads))
     with _client(sb) as client:
         page = client.get("/inbox")
         assert page.status_code == 200 and OO7["title"] in page.text
         assert len(calls) == 1
+        # The opened item's one read does not gather the list again.
+        assert [(i, p["list"]) for i, p in reads.item_calls] == [(OO7["id"], False)]
         count = client.get("/inbox/count")
         assert count.status_code == 200 and "Inbox (1)" in count.text
         assert len(calls) == 1

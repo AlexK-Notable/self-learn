@@ -155,21 +155,30 @@ def box_for_report(request: Request, report_text: str | None, date: str | None) 
 
 
 def box_for_item(request: Request, item: dict, packet: dict | None, *,
-                 deferred: bool = False) -> dict | None:
+                 deferred: bool = False,
+                 report: tuple[str | None, str | None] | None = None) -> dict | None:
     """A report item's box: a nightly review's counts and its on-demand
-    summary; an overseer run's weekly report box. ``lazy`` when the packet
-    has not arrived yet (the box then loads itself)."""
+    summary; an overseer run's weekly report box, from *report*, the
+    ``(text, error)`` of the weekly report it names, already read by the
+    caller (``ledger.inbox_item``'s ``report``; this reads no report, so it
+    never blocks the event loop). ``lazy`` when the packet has not arrived
+    yet (the box then loads itself)."""
+    from self_learn.inbox_page import report_date
+
     kind = item.get("kind")
     item_id = str(item.get("id") or "")
     if kind not in REPORT_ITEM_KINDS or not _ITEM_RE.match(item_id):
         return None
     if kind == "decided.overseer-run":
-        date = (item.get("source") or {}).get("report") if isinstance(item.get("source"), dict) else None
-        date = date or item.get("report")
-        if not isinstance(date, str) or not _DATE_RE.match(date):
+        # The date rule is the CLI's (`inbox_page.report_date`), the one the
+        # host service picked the report by.
+        date = report_date(item)
+        if date is None:
             return None
-        text, _error = ledger.overseer_report(_home(request), date)
-        return box_for_report(request, text, date)
+        if report is None:
+            # Not read for this view: the box loads itself.
+            return {"lazy": True, "url": f"/summary/inbox-item/{item_id}"}
+        return box_for_report(request, report[0], date)
     if packet is None:
         if deferred:
             return {"lazy": True, "url": f"/summary/inbox-item/{item_id}"}
@@ -190,26 +199,49 @@ def _render(request: Request, box: dict | None, status_code: int = 200) -> HTMLR
 
 
 async def _full_box(request: Request, kind: str, ref: str) -> dict | None:
+    """The box, read in full: every read on a worker thread. An inbox item's
+    is ONE ``inbox-item`` read (the list, the packet and an overseer run's
+    weekly report), plus the ``attention packet`` command when the service
+    leaves the packet to it, and a report read for an overseer run older
+    than the list's window. Raises :class:`ledger.ReadFailed` when the item
+    could not be read (the app's 503: the box's own "Try again")."""
     home = _home(request)
     if kind == "overseer-report":
-        text, _error = ledger.overseer_report(home, None if ref == "latest" else ref)
+        date = None if ref == "latest" else ref
+        text = (await asyncio.to_thread(ledger.weekly_report, home, date)).text
         if text is None and ref != "latest":
             # The page drew the latest report, named by the date in its
             # first line; read it back the same way.
-            latest, _error = ledger.overseer_report(home, None)
+            latest = (await asyncio.to_thread(ledger.weekly_report, home, None)).text
             from self_learn import summarise
 
             if latest is not None and summarise.report_date(latest) == ref:
                 text = latest
-        return box_for_report(request, text, None if ref == "latest" else ref)
-    item = await _listed_item(home, ref)
-    packet_read = await asyncio.to_thread(ledger.attention_packet, home, ref)
-    packet = packet_read.data
+        return box_for_report(request, text, date)
+    data = await asyncio.to_thread(
+        lambda: ledger.inbox_item(home, ref, packet=True, report=True))
+    item = _found_in(data.list, ref)
+    packet_read = (await asyncio.to_thread(lambda: ledger.attention_packet(home, ref, command=True))
+                   if data.packet_by_command else data.packet)
+    packet = packet_read.data if packet_read is not None else None
+    report = data.report
     if item is None and isinstance(packet, dict) and isinstance(packet.get("item"), dict):
         item = packet["item"]  # an older item, out of the list's window
+        from self_learn.inbox_page import report_date
+
+        date = report_date(item)
+        if date is not None:
+            found = await asyncio.to_thread(ledger.weekly_report, home, date)
+            report = (found.text, found.error)
     if item is None:
         return None
-    return box_for_item(request, item, packet)
+    return box_for_item(request, item, packet, report=report)
+
+
+def _found_in(read: ledger.CliRead | None, ref: str) -> dict | None:
+    data = read.data if read is not None and isinstance(read.data, dict) else {}
+    return next((i for i in data.get("items") or [] if isinstance(i, dict) and i.get("id") == ref),
+                None)
 
 
 async def _listed_item(home: Path, ref: str) -> dict | None:

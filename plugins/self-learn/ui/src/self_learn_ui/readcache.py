@@ -21,6 +21,10 @@ one place those reads are remembered between pages, under four rules:
 * **One read in flight per key and state.** A second request that needs the
   same read while it runs waits for it instead of starting another one.
 
+An entry older than the longest expiry any caller asked for is dropped the
+next time anything is stored, so keys that name a set of lessons (which
+change as the lessons do) do not pile up.
+
 Callers get an independent copy of a cached value, so a page that edits what
 it was given cannot change what the next page sees. Thread-based on purpose:
 the sync routes run in a worker thread pool, and async code calls in through
@@ -88,6 +92,11 @@ class ReadCache:
         self._lock = threading.Lock()
         self._entries: dict[Hashable, _Entry] = {}
         self._inflight: dict[tuple[Hashable, Hashable], Future] = {}
+        #: The longest expiry any caller has asked for: an entry older than
+        #: this can never be served again, so a store drops it (keys that
+        #: name a set of lessons change as the lessons do, and an old key is
+        #: otherwise never looked up again).
+        self._longest = ttl
 
     def get(
         self,
@@ -129,7 +138,11 @@ class ReadCache:
         with self._lock:
             self._inflight.pop(flight_key, None)
             if limit > 0 and worth_keeping(value):
-                self._entries[key] = _Entry(state, self._clock(), copy.deepcopy(value))
+                now = self._clock()
+                self._longest = max(self._longest, limit)
+                for old in [k for k, e in self._entries.items() if now - e.stamp >= self._longest]:
+                    del self._entries[old]
+                self._entries[key] = _Entry(state, now, copy.deepcopy(value))
         future.set_result(value)
         return copy.deepcopy(value)
 

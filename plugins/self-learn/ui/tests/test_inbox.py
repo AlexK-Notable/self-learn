@@ -2,7 +2,7 @@
 design r2 §5.5 tests 1-5, 8, 10, 11, 13-15; §2, §3.6, §3.7, §4.7).
 
 Page reads (`ledger.attention`, `ledger.attention_packet`,
-`ledger.workspace_rows`) are monkeypatched with the §4.1/§4.3 shapes —
+`ledger.inbox_item`) are monkeypatched with the §4.1/§4.3 shapes —
 `FakeRunner` carries verb invocations only (this package's own trap:
 `ui-test-fixtures-that-control-nothing`). Every absence assertion is
 preceded by a positive control that the region it looks in rendered.
@@ -165,19 +165,85 @@ def person(monkeypatch):
 
 
 class Reads:
-    """The monkeypatched page reads, editable per test."""
+    """The monkeypatched page reads, editable per test.
+
+    ``rows`` are each item's conversation; ``answered``, ``successor`` and
+    ``preview`` stand in for the CLI's readers the host service runs for
+    the ``inbox-item`` read (default: those readers themselves, over this
+    test's empty ledger, as the service would run them: `inbox_page`). A
+    test replaces one for every instance with
+    ``monkeypatch.setattr(Reads, "preview", staticmethod(...))``."""
 
     def __init__(self, doc, packets=None, rows=None):
         self.doc = doc
         self.packets = dict(packets or {})
         self.rows = dict(rows or {})
         self.packet_calls: list[str] = []
+        #: Every `ledger.inbox_item` call: (item_id, the parts asked for).
+        self.item_calls: list[tuple[str, dict]] = []
+
+    @staticmethod
+    def answered(home, *, item_id=None, subject=None):
+        from self_learn import inbox_page
+
+        return inbox_page.answered(home, item_id=item_id, subject=subject)
+
+    @staticmethod
+    def successor(home, item_id):
+        from self_learn import inbox_page
+
+        return inbox_page.successor(home, item_id)
+
+    @staticmethod
+    def preview(home, item_id, *, text=None, draft_id=None, option=None):
+        from self_learn import inbox_page
+
+        return inbox_page.preview(home, item_id, text=text, draft_id=draft_id, option=option)
+
+
+def fake_inbox_item(reads: Reads):
+    """`ledger.inbox_item` as the host service answers it, from this
+    fixture: the list is `ledger.attention` (looked up at each call, so a
+    test that patches it later is obeyed), the conversation is
+    ``reads.rows``, the answered ask, its successor and the preview are
+    ``reads``'s readers, and the packet is always left to the command
+    (`ledger.attention_packet`, which the fixture patches), as the service
+    leaves every packet that quotes a transcript. The real read is tested
+    in `test_host_reads.py`."""
+    from self_learn import inbox_page
+
+    def inbox_item(home, item_id, *, with_list=True, rows=False, packet=False, answered=False,
+                   subject=None, reply=None, report=False, report_date=None):
+        reads.item_calls.append((item_id, {
+            "list": with_list, "rows": rows, "packet": packet, "answered": answered,
+            "subject": subject, "reply": reply, "report": report, "report_date": report_date}))
+        listed = ledger.attention(home) if with_list else None
+        data = listed.data if listed is not None and isinstance(listed.data, dict) else {}
+        found = next((i for i in data.get("items") or [] if i.get("id") == item_id), None)
+        got_answered = got_successor = None
+        if answered and found is None and re.fullmatch(r"att-[0-9a-f]{12}", item_id):
+            got_answered = reads.answered(home, item_id=item_id)
+            got_successor = reads.successor(home, item_id) if got_answered is None else None
+        date = report_date if report_date is not None else (
+            inbox_page.report_date(found) if report else None)
+        weekly = inbox_page.weekly_report(home, date) if date is not None else None
+        return ledger.InboxItem(
+            list=listed,
+            rows=tuple(reads.rows.get(item_id, ())) if rows else (),
+            packet=None, packet_by_command=packet,
+            answered=got_answered, successor=got_successor,
+            answered_for_subject=reads.answered(home, subject=subject) if subject is not None else None,
+            preview=reads.preview(home, item_id, **reply) if reply is not None else None,
+            report=(weekly["text"], weekly["error"]) if weekly is not None else None,
+        )
+
+    return inbox_item
 
 
 def make_client(tmp_path, monkeypatch, reads: Reads, *, runner=None, ask=None, enter=False):
     monkeypatch.setattr(ledger, "attention", lambda home, env=None: CliRead(data=reads.doc))
 
-    def packet(home, item_id, env=None):
+    def packet(home, item_id, env=None, command=False):
         reads.packet_calls.append(item_id)
         value = reads.packets.get(item_id)
         if isinstance(value, ledger.PacketRead):
@@ -187,7 +253,7 @@ def make_client(tmp_path, monkeypatch, reads: Reads, *, runner=None, ask=None, e
         return ledger.PacketRead(data=value)
 
     monkeypatch.setattr(ledger, "attention_packet", packet)
-    monkeypatch.setattr(ledger, "workspace_rows", lambda home, item_id: list(reads.rows.get(item_id, [])))
+    monkeypatch.setattr(ledger, "inbox_item", fake_inbox_item(reads))
     hub = AppEventHub()
     runner = runner if runner is not None else FakeRunner()
     if callable(ask) and not hasattr(ask, "start"):
@@ -842,35 +908,13 @@ def test_the_register_confirm_quotes_the_full_question_not_the_cut_title(tmp_pat
     assert "Register ~/repos/far/away/x as a git-mode host?" in armed
 
 
-def test_a_stale_heartbeat_names_no_next_run(tmp_path, monkeypatch):
-    """Gate r2 NIT B: a host that stopped leaves its heartbeat file; its
-    next_job is no longer a promise. Mutation: drop the freshness check in
-    ledger.scheduler_next -> red."""
-    import json as _json
-    import time as _time
-
-    from self_learn import attention as sl_attention
-    from self_learn import serve as sl_serve
-
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    monkeypatch.setattr(sl_attention, "cache_dir", lambda home: cache)
-
-    def beat(age: float) -> None:
-        sl_serve.heartbeat_path(cache).write_text(_json.dumps(
-            {"ts": _time.time() - age, "tick_secs": 60, "next_job": "mine at 2026-11-02T03:31:00"}),
-            encoding="utf-8")
-
-    beat(5)
-    assert ledger.scheduler_next(tmp_path) == "mine at 2026-11-02T03:31:00"  # control: fresh
-    beat(3600)
-    assert ledger.scheduler_next(tmp_path) is None
-
-
 def test_a_working_login_says_when_the_held_jobs_run_again(tmp_path, monkeypatch):
     """Gate r1 NIT 3 (§2.3 d): the page says when held jobs retry, in the
-    host's own words from serve.heartbeat. Mutation: drop the line -> red."""
-    monkeypatch.setattr(ledger, "scheduler_next", lambda home: "mine at 2026-11-02T03:31:00")
+    host's own words from serve.heartbeat (the `host-state` read; a stale
+    heartbeat names nothing: `cli/tests/test_inbox_reads.py`). Mutation:
+    drop the line -> red."""
+    monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(
+        ok=True, next_job="mine at 2026-11-02T03:31:00"))
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(LOGIN)))
     resp = client.post(f"/inbox/{ID_LOGIN}/check-login", headers=HX)
     assert "The login works." in resp.text and "data-item-resolved" in resp.text
@@ -893,7 +937,7 @@ def test_the_apps_idle_monitor_waits_for_an_ask_turn(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app_module, "IdleMonitor", Recording)
     monkeypatch.setattr(ledger, "attention", lambda home, env=None: CliRead(data=_doc(OO7)))
-    monkeypatch.setattr(ledger, "workspace_rows", lambda home, item_id: [])
+    monkeypatch.setattr(ledger, "inbox_item", fake_inbox_item(Reads(_doc(OO7))))
     hub = AppEventHub()
     ask = FakeAskRunner(publish=hub.publish_nowait, hold=True,
                         script=[{"ev": "start"}, {"ev": "done", "text": "x"}])

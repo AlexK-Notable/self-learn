@@ -5,12 +5,15 @@ directly or shells the CLI directly — everything funnels through here).
 Every read is gathered by the host service (S-207, `self_learn.reads`)
 and asked of it; when it gives no usable answer the equivalent command
 is started (``self-learn <cmd> --json`` for list/status/report/mine-
-status/settings, ``self-learn read <name>`` for a lesson's page, its
-bucket and the bucket list) — the CLI's own computed shapes, never
+status/settings/the inbox/an item's packet, ``self-learn read <name>`` for
+a lesson's page, its bucket, the bucket list, an inbox item's page, the
+weekly report and the host's state) — the CLI's own computed shapes, never
 re-derived here. This module opens no lesson, proposal, diff or cluster
-file (S-209); it turns the plain answers into small
-read-only objects (:class:`RecordPage`, :class:`LessonView`,
-:class:`RecordLocation`, :class:`Bucket`).
+file (S-209), no inbox conversation, weekly report, heartbeat or sentinel,
+and calls no CLI reader in its own process (S-NEXT-host-reads-4); it turns
+the plain answers into small read-only objects (:class:`RecordPage`,
+:class:`LessonView`, :class:`RecordLocation`, :class:`Bucket`,
+:class:`InboxItem`).
 
 Every function here is a thin, individually-testable wrapper: CLI failures
 come back as an explicit :class:`self_learn_ui.models.CliRead` with
@@ -32,7 +35,6 @@ import asyncio
 import copy
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -43,7 +45,6 @@ from typing import Any
 import yaml as pyyaml
 import watchfiles
 
-from self_learn import sentinel as sl_sentinel
 from self_learn import worker as sl_worker
 
 from .models import CliRead
@@ -51,12 +52,15 @@ from .runner import SELF_LEARN_BIN_ENV
 
 __all__ = [
     "DEBOUNCE_MS",
+    "HostState",
+    "InboxItem",
     "PacketRead",
     "attention",
     "attention_packet",
-    "overseer_report",
-    "overseer_report_dates",
-    "workspace_rows",
+    "host_state",
+    "inbox_item",
+    "WeeklyReport",
+    "weekly_report",
     "POLL_FALLBACK_SECONDS",
     "Bucket",
     "LessonEntry",
@@ -82,7 +86,6 @@ __all__ = [
     "record_title",
     "read_registry",
     "report",
-    "sentinel_mtime",
     "settings",
     "status",
     "watch_ledger",
@@ -134,31 +137,33 @@ def _self_learn_bin() -> str:
 
 
 def _invoke_json(
-    args: list[str], *, home: Path, env: dict[str, str] | None = None, stdin: str | None = None
+    args: list[str], *, home: Path, env: dict[str, str] | None = None, stdin: str | None = None,
+    timeout: float = _CLI_TIMEOUT_SECS,
 ) -> CliRead:
     """Run ``self-learn <args>``, ``SELF_LEARN_HOME`` pinned to *home*,
-    with *stdin* as its standard input when given. Never raises: every
-    failure mode (spawn error, timeout, non-zero exit, unparseable stdout)
-    becomes ``CliRead(data=None, error=...)`` (task pin: CLI invocation
-    failures are explicit model states)."""
+    with *stdin* as its standard input when given, stopped after *timeout*
+    seconds. Never raises: every failure mode (spawn error, timeout,
+    non-zero exit, unparseable stdout) becomes ``CliRead(data=None,
+    error=...)`` (task pin: CLI invocation failures are explicit model
+    states)."""
     full_env = dict(env if env is not None else os.environ)
     full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
     if os.name == "nt":
-        return _windows_json(args, full_env=full_env, label=label, stdin=stdin)
+        return _windows_json(args, full_env=full_env, label=label, stdin=stdin, timeout=timeout)
     try:
         proc = subprocess.run(
             [_self_learn_bin(), *args],
             capture_output=True,
             text=True,
             env=full_env,
-            timeout=_CLI_TIMEOUT_SECS,
+            timeout=timeout,
             input=stdin,
         )
     except OSError as exc:
         return CliRead(data=None, error=f"{label} failed to start: {exc}")
     except subprocess.TimeoutExpired:
-        return CliRead(data=None, error=f"{label} timed out after {_CLI_TIMEOUT_SECS}s")
+        return CliRead(data=None, error=f"{label} timed out after {timeout:.0f}s")
     if proc.returncode != 0:
         message = proc.stderr.strip() or f"{label} exited {proc.returncode}"
         return CliRead(data=None, error=message)
@@ -197,11 +202,11 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
 
 
 def _windows_json(args: list[str], *, full_env: dict[str, str], label: str,
-                  stdin: str | None = None) -> CliRead:
+                  stdin: str | None = None, timeout: float = _CLI_TIMEOUT_SECS) -> CliRead:
     """Windows: :func:`_invoke_json`'s outcome from :func:`_windows_cli`."""
     code, stdout, stderr = _windows_cli(
-        args, full_env=full_env, timeout=_CLI_TIMEOUT_SECS, label=label,
-        timed_out=f"{label} timed out after {_CLI_TIMEOUT_SECS}s", stdin=stdin)
+        args, full_env=full_env, timeout=timeout, label=label,
+        timed_out=f"{label} timed out after {timeout:.0f}s", stdin=stdin)
     if code is None:
         return CliRead(data=None, error=stderr)
     if code != 0:
@@ -413,13 +418,32 @@ def attention(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     return CliRead(data=data, error=None)
 
 
-def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = None) -> PacketRead:
-    """``self-learn attention packet <id> --json`` (contract §4.3). Always
-    the command, unlike :func:`attention`: a packet's evidence can sweep
-    every transcript on the machine, which must stay killable after
-    ``_ATTENTION_TIMEOUT_SECS`` and must give its memory back when it
-    ends, so neither this server nor the host service does it in its own
-    process."""
+def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = None,
+                     command: bool = False) -> PacketRead:
+    """``self-learn attention packet <id> --json`` (contract §4.3).
+
+    The host service is asked first (the ``packet`` read), and answers only
+    a packet it can build from the ledger and the cache. A packet whose
+    evidence quotes a conversation from an agent transcript, or reads a
+    file the item points at, is refused there (``command-only``): telling
+    who wrote a turn sweeps every transcript on the machine, which must
+    stay killable after ``_ATTENTION_TIMEOUT_SECS`` and must give its
+    memory back when it ends, so neither this server nor the host service
+    does it in its own process. Then, and whenever the service gives no
+    answer, the command is started, as it always was. *command*: the
+    caller already knows the service left this packet to the command (an
+    ``inbox-item`` read said so), so it is not asked again."""
+    if not command:
+        answer = _ask_host(home, env, "packet", {"item_id": item_id}, timeout=_ATTENTION_TIMEOUT_SECS)
+        if answer is not None:
+            if answer.error is not None:
+                return PacketRead(data=None, error=answer.error)
+            if answer.data is None:
+                return PacketRead(data=None, unknown=True,
+                                  error=f"self-learn attention packet: unknown or expired item {item_id}")
+            if not isinstance(answer.data, dict):
+                return PacketRead(data=None, error="the packet was not an object")
+            return PacketRead(data=answer.data)
     code, out, err = _run_cli(["attention", "packet", item_id, "--json"], home=home, env=env,
                               timeout=_ATTENTION_TIMEOUT_SECS)
     if code == 2:
@@ -434,112 +458,193 @@ def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = N
                       error=None if isinstance(data, dict) else "the packet was not an object")
 
 
-def workspace_rows(home: Path, item_id: str) -> list[dict]:
-    """The item's workspace transcript rows (sealed, then pending ones kept
-    while the ledger is STOPPED, ``t: null``): a raw read through the CLI's
-    own reader, never re-parsed here. A malformed id or an unreadable file
-    is an empty conversation, never an error page."""
-    from self_learn import workspace as sl_workspace
+@dataclass(frozen=True)
+class InboxItem:
+    """What one inbox item's page, or one action on it, needs, from ONE
+    read (the host service's ``inbox-item``; :func:`inbox_item`). Each part
+    is there only when it was asked for.
 
-    try:
-        return list(sl_workspace.rows(home, item_id))
-    except (ValueError, OSError):
-        return []
+    - ``list``: the inbox (``attention --json``'s document; a reader that
+      failed is its ``state: broken`` document, which is data, as in
+      :func:`attention`).
+    - ``rows``: the item's conversation (sealed rows, then rows kept on
+      this machine while the ledger is STOPPED, ``t: null``).
+    - ``packet``: its packet; ``None`` with ``packet_by_command`` when it
+      quotes an agent transcript or reads a file the item points at, which
+      only the ``attention packet`` command builds
+      (:func:`attention_packet` with ``command=True``).
+    - ``answered`` / ``successor``: for an item the list does not hold, the
+      answered ask it names whose answer can still change, or the listed
+      item that took that ask over.
+    - ``answered_for_subject``: the answered ask under the subject asked for.
+    - ``preview``: how the reply asked about would be recorded
+      (``{origin, recorded_as, matched, problem}``).
+    - ``report``: for an overseer run's item, its weekly report's
+      ``(text, error)``."""
 
-
-def answer_preview(home: Path, item_id: str, *, text: str | None, draft_id: str | None,
-                   option: str | None = None) -> dict:
-    """Walk fixes, item 2: how the answer verb would record this reply,
-    from the CLI's own rule (``attention_answers.preview``: the draft id,
-    then the 40-character match against the agent's text), read-only. The
-    page shows it under the reply box before anything is sent, so it can
-    never say more than the record does. A read that fails says so and
-    claims nothing."""
-    from self_learn import attention_answers as sl_answers
-
-    try:
-        return dict(sl_answers.preview(home, item_id, text=text, draft_id=draft_id, option=option))
-    except (ValueError, OSError) as exc:
-        return {"origin": None, "recorded_as": None, "matched": None,
-                "problem": f"how it would be recorded could not be read ({exc})"}
-
-
-def answered_item(home: Path, *, item_id: str | None = None,
-                  subject: str | None = None) -> dict | None:
-    """Walk 2 (D3): an ask already answered whose answer can still be
-    changed (the CLI's ``attention_answers.answered_item``: still in the
-    overseer's index, latest answer wins), by item id or by the ask's
-    subject; ``None`` when there is none or it cannot be read. Read-only."""
-    from self_learn import attention_answers as sl_answers
-
-    try:
-        found = sl_answers.answered_item(home, item_id=item_id, subject=subject)
-    except Exception:  # noqa: BLE001 - an unreadable index offers no change
-        return None
-    return dict(found) if isinstance(found, dict) else None
+    list: CliRead | None = None
+    rows: tuple[dict, ...] = ()
+    packet: PacketRead | None = None
+    packet_by_command: bool = False
+    answered: dict | None = None
+    successor: dict | None = None
+    answered_for_subject: dict | None = None
+    preview: dict | None = None
+    report: tuple[str | None, str | None] | None = None
 
 
-def ask_successor(home: Path, item_id: str) -> dict | None:
-    """Walk 2 gate r1 F1: the listed item that took over the answered ask
-    *item_id* (its approved item, the work being carried out, or what was
-    carried out; the CLI's ``attention_answers.ask_successor``), or
-    ``None``. Read-only."""
-    from self_learn import attention_answers as sl_answers
-
-    try:
-        found = sl_answers.ask_successor(home, item_id)
-    except Exception:  # noqa: BLE001 - an unreadable index names nothing
-        return None
-    return dict(found) if isinstance(found, dict) else None
-
-
-_REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+def _packet_of(data: dict) -> tuple[PacketRead | None, bool]:
+    state = data.get("packet_state")
+    error = data.get("packet_error") if isinstance(data.get("packet_error"), str) else None
+    packet = data.get("packet")
+    if state == "ok" and isinstance(packet, dict):
+        return PacketRead(data=packet), False
+    if state == "unknown":
+        return PacketRead(data=None, unknown=True, error=error or "unknown item"), False
+    if state == "failed":
+        return PacketRead(data=None, error=error or "the packet could not be built"), False
+    if state == "command":
+        return None, True
+    raise ReadFailed(f"the inbox item read gave the packet as {state!r}")
 
 
-def overseer_report(home: Path, date: str | None = None) -> tuple[str | None, str | None]:
+def _dict_or_none(value: object) -> dict | None:
+    return dict(value) if isinstance(value, dict) else None
+
+
+def inbox_item(home: Path, item_id: str, *, with_list: bool = True, rows: bool = False,
+               packet: bool = False, answered: bool = False, subject: str | None = None,
+               reply: dict | None = None, report: bool = False,
+               report_date: str | None = None) -> InboxItem:
+    """One inbox item's page, or what one action on it needs, in ONE read
+    (S-NEXT-host-reads-4): the host service's ``inbox-item`` answer, else
+    ``self-learn read inbox-item``, which prints the same. This server
+    opens no conversation file and calls no CLI reader in its own process.
+
+    The parts (:class:`InboxItem`): *with_list*, *rows*, *packet*,
+    *answered* (needs the list), *subject* (the answered ask under it),
+    *reply* (``{text, draft_id, option}``: how it would be recorded),
+    *report* (needs the list: the weekly report of a listed overseer run)
+    and *report_date* (that weekly report by its date, for a caller that
+    read the list already). The list and the packet come from one reading
+    of the inbox.
+
+    A read that could not be made raises :class:`ReadFailed`: the item is
+    then neither "gone" nor "an empty conversation", and an action refuses
+    instead of going ahead on a guess."""
+    args: dict[str, Any] = {"item_id": item_id}
+    if not with_list:
+        args["list"] = False
+    for name, wanted in (("rows", rows), ("packet", packet), ("answered", answered),
+                         ("report", report)):
+        if wanted:
+            args[name] = True
+    if subject is not None:
+        args["subject"] = subject
+    if report_date is not None:
+        args["report_date"] = report_date
+    if reply is not None:
+        args["preview"] = {k: reply.get(k) for k in ("text", "draft_id", "option")}
+    found = _read(home, "inbox-item", args, timeout=_ATTENTION_TIMEOUT_SECS)
+    if not found.ok:
+        raise ReadFailed(found.error or f"inbox item {item_id} could not be read")
+    data = found.data
+    if not isinstance(data, dict):
+        raise ReadFailed(f"the inbox item read gave {type(data).__name__}, expected an object")
+    listed: CliRead | None = None
+    if with_list:
+        document = data.get("list")
+        if not isinstance(document, dict):
+            raise ReadFailed("the inbox item read gave no list")
+        listed = CliRead(data=document, error=None)
+    got_rows: tuple[dict, ...] = ()
+    if rows:
+        raw = data.get("rows")
+        if not isinstance(raw, list):
+            raise ReadFailed("the inbox item read gave no conversation")
+        got_rows = tuple(r for r in raw if isinstance(r, dict))
+    got_packet, by_command = _packet_of(data) if packet else (None, False)
+    preview = data.get("preview") if reply is not None else None
+    if reply is not None and not isinstance(preview, dict):
+        raise ReadFailed("the inbox item read gave no preview")
+    weekly = data.get("report") if (report or report_date is not None) else None
+    return InboxItem(
+        list=listed,
+        rows=got_rows,
+        packet=got_packet,
+        packet_by_command=by_command,
+        answered=_dict_or_none(data.get("answered")),
+        successor=_dict_or_none(data.get("successor")),
+        answered_for_subject=_dict_or_none(data.get("answered_for_subject")),
+        preview=dict(preview) if isinstance(preview, dict) else None,
+        report=((_text_or_none(weekly.get("text")), _text_or_none(weekly.get("error")))
+                if isinstance(weekly, dict) else None),
+    )
+
+
+@dataclass(frozen=True)
+class WeeklyReport:
+    """The overseer's weekly report (:func:`weekly_report`): its ``text``,
+    or why there is none (``error``), and the dates of every dated report,
+    newest first. ``read`` is false when the read itself could not be made:
+    the page then says so (503), never "no such report"."""
+
+    text: str | None
+    error: str | None
+    dates: tuple[str, ...] = ()
+    read: bool = True
+
+
+def weekly_report(home: Path, date: str | None = None) -> WeeklyReport:
     """The overseer's weekly report as markdown: ``latest-report.md``, or
     ``<date>-report.md`` for a ``YYYY-MM-DD`` date (anything else reads as
-    absent, never as a path). Returns ``(text, error)``."""
-    if date is not None and not _REPORT_DATE_RE.match(date):
-        return None, "no such report"
-    path = Path(home) / "overseer" / (f"{date}-report.md" if date else "latest-report.md")
+    absent, never as a path), and the dates of every dated report. Gathered
+    by the host service (the ``weekly-report`` read), else ``self-learn
+    read weekly-report``. Never raises."""
+    args = {"date": date} if date is not None else {}
     try:
-        return path.read_text(encoding="utf-8"), None
-    except FileNotFoundError:
-        return None, "no weekly report has been written yet" if date is None else "no such report"
-    except (OSError, UnicodeDecodeError) as exc:
-        return None, f"the report could not be read: {exc}"
+        found = _read(home, "weekly-report", args)
+    except Exception as exc:  # noqa: BLE001 - said on the page, never a crash
+        found = CliRead(data=None, error=f"{type(exc).__name__}: {exc}")
+    data = found.data if found.ok and isinstance(found.data, dict) else None
+    if data is None:
+        return WeeklyReport(text=None, read=False,
+                            error=f"the report could not be read: {found.error or 'no answer'}")
+    dates = tuple(d for d in data.get("dates") or [] if isinstance(d, str))
+    return WeeklyReport(text=_text_or_none(data.get("text")), error=_text_or_none(data.get("error")),
+                        dates=dates)
 
 
-def overseer_report_dates(home: Path) -> list[str]:
-    """The dated reports present, newest first."""
-    folder = Path(home) / "overseer"
+@dataclass(frozen=True)
+class HostState:
+    """What the cache holds about the jobs and the ledger's syncing
+    (:func:`host_state`). ``ok`` is false when the read could not be made:
+    the page then says nothing about either rather than guess."""
+
+    ok: bool
+    sentinel_mtime: float | None = None
+    next_job: str | None = None
+
+
+def host_state(home: Path) -> HostState:
+    """The autosync-pause sentinel's modification time (one per machine)
+    and the host service's own words for when its jobs next run (its
+    heartbeat's ``next_job``, only while the heartbeat is fresh), gathered
+    by the host service (the ``host-state`` read), else ``self-learn read
+    host-state``. Never raises."""
     try:
-        names = [p.name[: -len("-report.md")] for p in folder.glob("*-report.md")]
-    except OSError:
-        return []
-    return sorted((n for n in names if _REPORT_DATE_RE.match(n)), reverse=True)
-
-
-def scheduler_next(home: Path) -> str | None:
-    """The host's own words for when its jobs next run: ``serve.heartbeat``'s
-    ``next_job`` (design r2 §2.3 d, "the page says when each held job
-    retries"). ``None`` when there is no heartbeat, when it is stale (older
-    than one tick, ``serve.heartbeat_is_fresh``: a host that stopped leaves
-    its last file behind, and its ``next_job`` is no longer a promise; gate
-    r2 NIT B), or when it names nothing. A cache read only; never raises."""
-    try:
-        from self_learn import attention as sl_attention
-        from self_learn import serve as sl_serve
-
-        cache = sl_attention.cache_dir(home)
-        if not sl_serve.heartbeat_is_fresh(cache):
-            return None
-        beat = sl_serve.read_heartbeat(cache)
+        found = _read(home, "host-state", {})
     except Exception:  # noqa: BLE001 - a missing line, never a failed page
-        return None
-    value = (beat or {}).get("next_job")
-    return value.strip() if isinstance(value, str) and value.strip() else None
+        return HostState(ok=False)
+    data = found.data if found.ok and isinstance(found.data, dict) else None
+    if data is None:
+        return HostState(ok=False)
+    mtime = data.get("sentinel_mtime")
+    return HostState(
+        ok=True,
+        sentinel_mtime=float(mtime) if isinstance(mtime, (int, float)) and not isinstance(mtime, bool) else None,
+        next_job=_text_or_none(data.get("next_job")),
+    )
 
 
 # ------------------------------------------------------ lessons and buckets
@@ -569,18 +674,20 @@ class ReadFailed(RuntimeError):
 _ARGS_ON_STDIN_OVER = 8000
 
 
-def _read(home: Path, read: str, args: dict | None = None) -> CliRead:
-    """One of the lesson reads: the host service's answer, else
-    ``self-learn read <read> --args <json>`` (``--args -`` with the JSON
-    on standard input when it is long)."""
+def _read(home: Path, read: str, args: dict | None = None, *,
+          timeout: float = _CLI_TIMEOUT_SECS) -> CliRead:
+    """One of the reads that have no older command of their own: the host
+    service's answer, else ``self-learn read <read> --args <json>``
+    (``--args -`` with the JSON on standard input when it is long), each
+    given *timeout* seconds."""
     plain_args = dict(args or {})
-    answer = _ask_host(home, None, read, plain_args, timeout=_CLI_TIMEOUT_SECS)
+    answer = _ask_host(home, None, read, plain_args, timeout=timeout)
     if answer is not None:
         return CliRead(data=answer.data, error=answer.error)
     text = json.dumps(plain_args, ensure_ascii=False)
     if len(text) > _ARGS_ON_STDIN_OVER:
-        return _invoke_json(["read", read, "--args", "-"], home=home, stdin=text)
-    return _invoke_json(["read", read, "--args", text], home=home)
+        return _invoke_json(["read", read, "--args", "-"], home=home, stdin=text, timeout=timeout)
+    return _invoke_json(["read", read, "--args", text], home=home, timeout=timeout)
 
 
 def _answer(home: Path, read: str, args: dict, what: str) -> object:
@@ -1137,17 +1244,6 @@ def read_registry() -> list[dict]:
             }
         )
     return sorted(out, key=lambda r: r["order"])
-
-
-def sentinel_mtime() -> float | None:
-    """Raw mtime of the autosync-pause sentinel (path owned by
-    :mod:`self_learn.sentinel`, never re-pinned here). Liveness (TTL
-    comparison) is a pure computation in ``models.py`` — this function
-    does the one bit of I/O, nothing else."""
-    try:
-        return sl_sentinel.sentinel_path().stat().st_mtime
-    except OSError:
-        return None
 
 
 # ---------------------------------------------------------------- watch

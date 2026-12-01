@@ -1892,6 +1892,18 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
     """The ``self-learn attention --json`` document (contract §4.1). Never
     raises: a failed reader gives ``state: broken``, ``error`` set and no
     items."""
+    return read_with_items(home, all_items=all_items)[0]
+
+
+def read_with_items(home: Path | str, *, all_items: bool = False) -> tuple[dict, list[dict]]:
+    """:func:`read`'s document and the items it was made from, as
+    :func:`collect` gave them (private fields kept, before the list's own
+    window and order; ``[]`` when the reader failed). For the host
+    service's ``inbox-item`` read (02 §3a.10b), which builds an item's
+    packet from the same items instead of reading the inbox a second time:
+    a packet's item, the open ``conflict.case-tampered`` items and the
+    holds come from sources that apply no window, so they are the same
+    here as in ``collect(all_items=True)``. Never raises."""
     home = Path(home)
     generated = _iso(_now())
     try:
@@ -1899,7 +1911,7 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
     except Exception:  # noqa: BLE001
         directory = None
     try:
-        items = collect(home, all_items=all_items)
+        collected = collect(home, all_items=all_items)
     except Exception as exc:  # noqa: BLE001 -- the reader's failure is the broken state
         return {
             "version": VERSION, "generated_at": generated, "cache_dir": directory,
@@ -1907,7 +1919,8 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
             "counts": {"needs_you": 0, "new": 0, "decided_unseen": 0, "approved": 0},
             "tooltip": f"self-learn: the inbox could not be read ({type(exc).__name__})",
             "error": f"{type(exc).__name__}: {exc}", "items": [],
-        }
+        }, []
+    items = list(collected)
     now = _now()
     if not all_items:
         items = [
@@ -1933,7 +1946,7 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
         "version": VERSION, "generated_at": generated, "cache_dir": directory,
         "state": state, "counts": counts, "tooltip": _tooltip(items, counts), "error": None,
         "items": [public(i) for i in items],
-    }
+    }, collected
 
 
 def find(home: Path | str, wanted: str) -> dict | None:

@@ -132,7 +132,8 @@ def test_a_ledger_folder_that_is_gone_refuses_in_the_command_s_words(tmp_path, m
     ({"v": 1, "home": "HOME", "read": "list", "args": {"record_id": 7}}, "bad-request"),
     ({"v": 1, "home": "HOME", "read": "list", "args": {"brand_new_flag": True}}, "bad-request"),
     ({"v": 1, "home": "HOME", "read": "attention", "args": {"x": 1}}, "bad-request"),
-    ({"v": 1, "home": "HOME", "read": "packet", "args": {}}, "unknown-read"),
+    ({"v": 1, "home": "HOME", "read": "not-a-read", "args": {}}, "unknown-read"),
+    ({"v": 1, "home": "HOME", "read": "packet", "args": {}}, "bad-request"),
     ({"v": 1, "home": "HOME", "read": "status", "args": {"fast": 1}}, "bad-request"),
     ({"v": 1, "home": "HOME", "read": "report", "args": {"flush": True}}, "bad-request"),
     ({"v": 1, "home": "ELSEWHERE", "read": "list", "args": {}}, "wrong-home"),
@@ -161,8 +162,9 @@ def test_a_read_that_raises_is_that_request_s_failure(home, monkeypatch):
 def test_only_reads_are_offered():
     """The listener answers what the pages show and nothing that changes
     the ledger. Adding a read is a deliberate edit of this list."""
-    assert sorted(reads.READS) == ["attention", "bucket", "buckets", "config", "lessons", "list",
-                                   "locate", "mine-status", "record", "report", "status"]
+    assert sorted(reads.READS) == ["attention", "bucket", "buckets", "config", "host-state",
+                                   "inbox-item", "lessons", "list", "locate", "mine-status",
+                                   "packet", "record", "report", "status", "weekly-report"]
 
 
 # --------------------------------------------------------------- the listener
@@ -187,7 +189,7 @@ def test_asking_over_the_socket_gets_what_the_command_prints(home, listener, cap
 
 def test_the_kinds_that_mean_ask_the_command_come_back_as_no_answer(home, listener, tmp_path):
     """Mutation: turn any refusal into an error for the page -> red."""
-    assert wire.ask(home, "packet") is None  # a read this listener does not know
+    assert wire.ask(home, "not-a-read") is None  # a read this listener does not know
     assert wire.ask(home, "list", {"brand_new_flag": True}) is None
 
 

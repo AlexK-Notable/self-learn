@@ -71,6 +71,16 @@ class UnknownItem(LookupError):
     """No item has that id (the CLI's exit 2)."""
 
 
+class OutsideLedger(Exception):
+    """Raised by :func:`build` with ``ledger_only``: the packet would read
+    an agent transcript (a statement's conversation, whose roles need the
+    sweep of every harness store, :mod:`provenance`) or a file the item
+    points at (``look_at``). Raised before either is opened, so a build
+    that raises it has read only the ledger and the cache. Only the
+    ``attention packet`` command, a process that can be stopped and gives
+    its memory back, reads those (02 §3a.10b)."""
+
+
 @dataclass(frozen=True)
 class DenyList:
     """Paths (templates: ``~``, ``<cache>``, ``$XDG_RUNTIME_DIR``) and
@@ -270,8 +280,11 @@ def redact_text(text: str) -> str:
 
 
 class _Limits:
-    def __init__(self) -> None:
+    def __init__(self, *, ledger_only: bool = False) -> None:
         self.truncated: list[str] = []
+        #: :func:`build`'s ``ledger_only``: stop (:class:`OutsideLedger`)
+        #: before reading a transcript or a ``look_at`` file.
+        self.ledger_only = ledger_only
 
     def clip(self, text: object, where: str, limit: int = MAX_TEXT_CHARS) -> str | None:
         if text is None:
@@ -356,6 +369,12 @@ def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float)
     """The role-labelled lines around a statement's ref, or why not."""
     if time.monotonic() > deadline:
         return None, "not read (time budget)"
+    if limits.ledger_only and ref.startswith("transcript:"):
+        # The one place a packet reaches the agent transcripts: `refs.resolve`
+        # and `refs.excerpt` below read the transcript file whole and sweep
+        # every harness store for its turns' roles. Outside the `try`, so
+        # nothing turns this into "the conversation could not be read".
+        raise OutsideLedger("a quoted statement's conversation is in an agent transcript")
     try:
         if ref.startswith("workspace:"):
             from . import workspace
@@ -957,28 +976,52 @@ def _why_you(item: dict) -> str | None:
 
 
 def build(home: Path | str, item_id: str, *,
-          decided_reader: DecidedReader | None = None) -> dict:
+          decided_reader: DecidedReader | None = None,
+          items: list[dict] | None = None, ledger_only: bool = False) -> dict:
     """The packet of item *item_id* (contract §4.3). Raises
     :class:`UnknownItem` for an id no item has. *decided_reader*
     (``cases.decided_text``, passed by the ``attention packet`` and ``ask``
     verbs) fills ``case_edit.decided`` on a ``conflict.case-tampered`` item;
-    this function itself never runs git (follow-ups 2, gap 1)."""
+    this function itself never runs git (follow-ups 2, gap 1).
+
+    *items*: the inbox's items with their private fields, when the caller
+    collected them already (``attention.read_with_items``); otherwise they
+    are collected here, every item of any age. A caller passes them only
+    when they hold *item_id*: the packet then reads the inbox once with the
+    list beside it.
+
+    *ledger_only* (the host service, 02 §3a.10b): read only the ledger and
+    the cache. :class:`OutsideLedger` is raised before anything else would
+    be read: an agent transcript (a quoted statement's conversation) or a
+    file the item points at (``look_at``). No sweep of the transcripts
+    starts, and the sweep's file (:func:`provenance.saving`) is not
+    touched."""
     home = Path(home)
-    items = attention.collect(home, all_items=True)
+    if items is None:
+        items = attention.collect(home, all_items=True)
     item = next((i for i in items if i["id"] == item_id), None)
     if item is None:
         raise UnknownItem(item_id)
-    limits = _Limits()
-    look_at, dropped = filter_look_at(home, list(item.get("_look_at") or []))
+    limits = _Limits(ledger_only=ledger_only)
+    named = list(item.get("_look_at") or [])
+    if ledger_only and named:
+        # Before `filter_look_at`, which stats each path: the paths are the
+        # overseer's (a model's) words, and any of them may be a device, a
+        # pipe or a huge file that `_file` would read whole.
+        raise OutsideLedger("the item names files to look at")
+    look_at, dropped = filter_look_at(home, named)
     limits.truncated.extend(f"look_at: {d}" for d in dropped)
     tampered = {str(i.get("subject")): str(i["id"]) for i in items
                 if i.get("kind") == "conflict.case-tampered"}
-    from . import provenance
-    # The evidence quotes transcript turns, and telling a typed turn from a
-    # sent one sweeps every harness store: this is the read the inbox page
-    # waits on, so it is one of the two that keep the sweep's file (S-163).
-    with provenance.saving():
+    if ledger_only:
         evidence = _evidence(home, item, limits, look_at, tampered)
+    else:
+        from . import provenance
+        # The evidence quotes transcript turns, and telling a typed turn from a
+        # sent one sweeps every harness store: this is the read the inbox page
+        # waits on, so it is one of the two that keep the sweep's file (S-163).
+        with provenance.saving():
+            evidence = _evidence(home, item, limits, look_at, tampered)
     more: list[dict] = []
     if len(evidence) > MAX_EVIDENCE:
         more = [_evidence_ref(e) for e in evidence[MAX_EVIDENCE:]]
