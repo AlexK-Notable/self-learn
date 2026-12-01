@@ -41,6 +41,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, Response
 
 import self_learn.primitives.chrono as chrono
+import self_learn.primitives.fsops as fsops
 
 from . import ledger, report_view, summary_routes, uilog
 from .ask_runner import AskRunner, build_ask_runner
@@ -203,7 +204,8 @@ def _run_json(result: RunResult) -> dict | None:
 def provenance_line(preview: dict) -> dict[str, Any]:
     """Walk fixes, item 2: the ONE line under the reply box saying how the
     box's text would be recorded, from the answer verb's own rule
-    (``ledger.answer_preview``). ``{line, origin, matched}``."""
+    (the ``preview`` of the item's ``inbox-item`` read, made by
+    ``attention_answers.preview``). ``{line, origin, matched}``."""
     problem = preview.get("problem")
     origin = preview.get("origin")
     matched = preview.get("matched")
@@ -874,20 +876,79 @@ async def _doc(request: Request) -> ledger.CliRead:
     return read
 
 
-async def _packet(request: Request, item_id: str) -> ledger.PacketRead:
-    return await asyncio.to_thread(ledger.attention_packet, _home(request), item_id)
+async def _packet(request: Request, item_id: str, *, command: bool = False) -> ledger.PacketRead:
+    """The item's packet: the host service's, when it builds it from the
+    ledger and the cache, else the ``attention packet`` command
+    (*command*: the service already said it leaves this one to the
+    command)."""
+    home = _home(request)
+    if command:
+        return await asyncio.to_thread(lambda: ledger.attention_packet(home, item_id, command=True))
+    return await asyncio.to_thread(ledger.attention_packet, home, item_id)
 
 
-def _items(read: ledger.CliRead) -> list[dict]:
-    data = read.data if isinstance(read.data, dict) else {}
+async def _item_data(request: Request, item_id: str, **parts: Any) -> ledger.InboxItem:
+    """ONE read of what an item's page or an action on it needs
+    (:func:`ledger.inbox_item`; *parts* are its keywords), on a worker
+    thread. Raises :class:`ledger.ReadFailed` when it could not be made.
+    The list, when asked for, seeds the header's inbox count as
+    :func:`_doc` does."""
+    generation = _count_cache(request)["generation"]
+    home = _home(request)
+    data = await asyncio.to_thread(lambda: ledger.inbox_item(home, item_id, **parts))
+    if data.list is not None and _count_cache(request)["generation"] == generation:
+        _seed_count(request, data.list)
+    return data
+
+
+def _items(read: ledger.CliRead | None) -> list[dict]:
+    data = read.data if read is not None and isinstance(read.data, dict) else {}
     return [i for i in data.get("items") or [] if isinstance(i, dict)]
 
 
-def _find(read: ledger.CliRead, item_id: str) -> dict | None:
+def _find(read: ledger.CliRead | None, item_id: str) -> dict | None:
     return next((i for i in _items(read) if i.get("id") == item_id), None)
 
 
-def _list_ctx(read: ledger.CliRead, selected: str | None) -> dict[str, Any]:
+def _unread(read: ledger.CliRead | None) -> str | None:
+    """Why the inbox could not be read (the read failed, or the reader
+    itself is broken), or ``None`` when it was read: an item missing from
+    an inbox that was not read is never "gone"."""
+    if read is None:
+        return "the inbox was not read"
+    data = read.data if isinstance(read.data, dict) else None
+    if read.error or data is None:
+        return read.error or "the inbox could not be read"
+    error = data.get("error")
+    return str(error) if error else None
+
+
+#: What an inbox page says when the item could not be read (never "it is
+#: no longer open").
+UNREAD_LINE = "The inbox could not be read just now, so this item is not shown and nothing was done."
+#: The answer bar's place when the item could not be read before an action
+#: (the same words as the lesson pages' bar, `routes._NOT_READ_SENTENCE`).
+UNREAD_BAR = ("The ledger could not be read just now, so nothing was done. "
+              "Reload the page and try again.")
+
+
+def _unread_bar(request: Request) -> HTMLResponse:
+    """The answer bar's place when the item could not be read before an
+    action: nothing ran, so no controls are offered from a guess (the
+    lesson pages' `read_failed_bar`, in ``#ws-answer``'s place)."""
+    return _render(request, "partials/read_failed_bar.html", {"dom_id": "ws-answer", "error": UNREAD_BAR})
+
+
+def _unread_response(request: Request, item_id: str, reason: str) -> HTMLResponse:
+    """The workspace's place when the item could not be read: said so, with
+    the reason, and a way to try again (503: never "gone")."""
+    return _render(request, "partials/workspace_gone.html",
+                   {"gone": item_id, "unread": reason, "unread_line": UNREAD_LINE}, status_code=503)
+
+
+def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, Any]:
+    if read is None:
+        read = ledger.CliRead(data=None, error="the inbox was not read")
     data = read.data if isinstance(read.data, dict) else {}
     items = [_view_item(i) for i in _items(read)]
     groups = _group(items)
@@ -902,8 +963,10 @@ def _list_ctx(read: ledger.CliRead, selected: str | None) -> dict[str, Any]:
     }
 
 
-def _conversation_ctx(request: Request, item: dict) -> dict[str, Any]:
-    rows = ledger.workspace_rows(_home(request), str(item.get("id")))
+def _conversation_ctx(request: Request, item: dict, rows: tuple[dict, ...] | list[dict]) -> dict[str, Any]:
+    """The conversation's view, from *rows* already read (the item's
+    ``inbox-item`` read): this builds, it reads nothing."""
+    rows = list(rows)
     visible = [r for r in rows if r.get("kind") != "header"]
     return {
         "rows": visible,
@@ -921,8 +984,12 @@ def _ask_state(packet: dict | None) -> dict[str, Any]:
 
 def _workspace_ctx(
     request: Request, item: dict, packet_read: ledger.PacketRead | None, *, deferred: bool,
-    answer: dict | None = None,
+    data: ledger.InboxItem, answer: dict | None = None, full: bool = False,
 ) -> dict[str, Any]:
+    """The workspace's view of *item*, built from what was already read
+    (*data*, the item's ``inbox-item`` read, and *packet_read*): this
+    reads nothing, so it never blocks the event loop. *full*: the whole
+    workspace is drawn, with its "In short" box."""
     packet = packet_read.data if packet_read is not None else None
     options = item.get("options") or []
     packet_options = {o.get("id"): o for o in (packet or {}).get("options") or []}
@@ -931,13 +998,14 @@ def _workspace_ctx(
     has_plan = bool((packet or {}).get("plan")) or any(o.get("effect") == "approve" for o in options)
     # Walk fixes, item 2: a bar drawn with text in the box (a refused send,
     # an armed option) says how that text would be recorded, by the verb's
-    # own rule; an empty box gets the general line, and the page asks again
-    # as the person types.
+    # own rule (the preview the handler's one read asked for, with this
+    # same text and draft); an empty box gets the general line, and the
+    # page asks again as the person types.
     kept_text = (answer or {}).get("text") if isinstance((answer or {}).get("text"), str) else None
     kept_draft = (answer or {}).get("draft_id") or None
     if kept_text or kept_draft:
-        provenance = provenance_line(ledger.answer_preview(
-            _home(request), str(item.get("id")), text=kept_text, draft_id=kept_draft))
+        provenance = (provenance_line(data.preview) if data.preview is not None
+                      else {"line": PROVENANCE_CHECKING, "origin": None, "matched": None})
     else:
         provenance = provenance_line({})
     return {
@@ -947,8 +1015,10 @@ def _workspace_ctx(
         "launch_unclaimed": launch_unclaimed(item),
         "packet": packet,
         "run": run_view(packet),
-        # Humane UI lane 5: the "In short" box of a report item (read only).
-        "in_short": summary_routes.box_for_item(request, item, packet, deferred=deferred),
+        # Humane UI lane 5: the "In short" box of a report item (read only),
+        # drawn only with the whole workspace (partials/workspace.html).
+        "in_short": (summary_routes.box_for_item(request, item, packet, deferred=deferred,
+                                                 report=data.report) if full else None),
         "packet_error": None if packet_read is None or packet_read.data is not None else packet_read.error,
         "deferred": deferred,
         "options": view_options,
@@ -958,14 +1028,18 @@ def _workspace_ctx(
         "chips": starter_chips(item),
         "ask": _ask_state(packet),
         "answer_result": answer,
-        **_conversation_ctx(request, item),
+        **_conversation_ctx(request, item, data.rows),
     }
 
 
-async def publish_attention(request: Request) -> None:
+async def publish_attention(request: Request, read: ledger.CliRead | None = None) -> None:
     """§4.8: an ``attention`` envelope after any attention verb (the page
-    refreshes its list from it; the tray reads the same state itself)."""
-    read = await _doc(request)
+    refreshes its list from it; the tray reads the same state itself).
+    *read*: the list as the action's own read after the verb gave it, so
+    the inbox is not gathered a second time for the envelope; without one,
+    it is read here."""
+    if read is None:
+        read = await _doc(request)
     data = read.data if isinstance(read.data, dict) else {}
     request.app.state.app_hub.publish_nowait({
         "type": "attention", "state": data.get("state", "broken"),
@@ -993,13 +1067,25 @@ async def attention_ticker(app, *, interval: float = 30.0) -> None:
                             "ids": [i.get("id") for i in _items(read)]})
 
 
-async def _run_verb(request: Request, argv: list[str]) -> RunResult:
+async def _run_verb(request: Request, argv: list[str], *, publish: bool = True) -> RunResult:
+    """Run an attention verb, then publish the ``attention`` envelope.
+    *publish* false: the caller reads the item again after the verb and
+    publishes from that read (:func:`_publish_after`), one read for both."""
     result = await request.app.state.runner.run(argv)
+    if publish:
+        await _publish_after(request, None)
+    return result
+
+
+async def _publish_after(request: Request, after: ledger.InboxItem | None) -> None:
+    """The envelope after a verb, from the list *after* holds when its read
+    was made, else from a read of its own. Never raises: the verb's outcome
+    stands regardless."""
+    listed = after.list if after is not None else None
     try:
-        await publish_attention(request)
+        await publish_attention(request, listed)
     except Exception as exc:  # noqa: BLE001 - the verb's outcome stands regardless
         uilog.log(f"inbox: attention envelope not published: {exc}")
-    return result
 
 
 def _reply_file(request: Request, text: str) -> Path:
@@ -1008,11 +1094,26 @@ def _reply_file(request: Request, text: str) -> Path:
     from self_learn import attention as sl_attention
 
     folder = Path(sl_attention.cache_dir(_home(request))) / "ui"
+    if os.name == "nt":
+        # A private file there needs a private folder (a protected access
+        # list); a plain one is refused by open_private_new.
+        fsops.ensure_private_parent(folder)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"reply-{secrets.token_hex(8)}.txt"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = fsops.open_private_new(path)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(text)
+    if os.name == "nt":
+        # The folder was checked by name before the file was made in it;
+        # check the file's own access list now, and never hand on a file
+        # others could open.
+        from .middleware import verify_private_file_windows
+
+        try:
+            verify_private_file_windows(path)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     return path
 
 
@@ -1036,13 +1137,20 @@ async def inbox(request: Request) -> Response:
         # address stays /inbox, so a reload opens whatever is most pressing
         # then.
         first = sorted(items, key=inbox_order)[0]
-        read2, item, packet_read, deferred = await _workspace_for(
-            request, first["id"], budget=1.5, read=read
-        )
+        try:
+            read2, item, packet_read, deferred, data = await _workspace_for(
+                request, first["id"], budget=1.5, read=read
+            )
+        except ledger.ReadFailed as exc:
+            return _render(request, "inbox.html", {
+                **_list_ctx(read, first["id"]), "item": None, "gone": first["id"],
+                "unread": str(exc) or "the item could not be read", "unread_line": UNREAD_LINE,
+            }, status_code=503)
         if item is not None:
             ctx = _list_ctx(read2, item["id"])
             return _render(request, "inbox.html", {
-                **ctx, **_workspace_ctx(request, item, packet_read, deferred=deferred),
+                **ctx, **_workspace_ctx(request, item, packet_read, deferred=deferred, data=data,
+                                        full=True),
                 "opened_first": True,
             })
     return _render(request, "inbox.html", {**ctx, "item": None})
@@ -1082,58 +1190,120 @@ async def inbox_count(request: Request) -> HTMLResponse:
 
 
 async def _workspace_for(
-    request: Request, item_id: str, *, budget: float | None, read: ledger.CliRead | None = None
+    request: Request, item_id: str, *, budget: float | None, read: ledger.CliRead | None = None,
+    full: bool = True,
 ):
-    if read is None:
-        read = await _doc(request)
+    """``(list, item, packet, deferred, data)`` for an item's workspace:
+    ONE ``inbox-item`` read (the list, the item's conversation, and with
+    *full* the weekly report an overseer run's "In short" box needs) and
+    the item's packet as a read of its own (``packet``: the host service's,
+    when it builds it from the ledger and the cache, else the ``attention
+    packet`` command), started beside the item's. *read*: the list,
+    already read by the caller, which then is not read again (the item's
+    weekly report is then asked for by its date).
+
+    With a *budget* (the item's page and its workspace) the page waits for
+    the packet at most *budget* seconds after the item's read is back, and
+    is drawn without it when it is late (``deferred``: the page fetches
+    its evidence afterwards, `/inbox/<id>/evidence`), as it always was. A
+    packet the service builds is bound by that budget exactly like one the
+    command builds. Without a budget (that late evidence) it is waited for.
+    A packet that timed out or failed is the packet's own error block,
+    never a page that could not be read. Raises :class:`ledger.ReadFailed`
+    only when the item's read could not be made."""
+    given = read
+    if given is not None and _find(given, item_id) is None:
+        return given, None, None, False, ledger.InboxItem(list=given)
+    task = asyncio.ensure_future(_packet(request, item_id))
+    try:
+        if given is None:
+            data = await _item_data(request, item_id, rows=True, report=full)
+            read = data.list
+        else:
+            from self_learn.inbox_page import report_date
+
+            date = report_date(_find(given, item_id)) if full else None
+            data = await _item_data(request, item_id, with_list=False, rows=True,
+                                    report_date=date)
+    except BaseException:
+        task.cancel()
+        raise
     item = _find(read, item_id)
     if item is None:
-        return read, None, None, False
-    task = asyncio.ensure_future(_packet(request, item_id))
+        task.cancel()  # a gone item's packet is not waited for
+        return read, None, None, False, data
     try:
         packet_read = await (asyncio.wait_for(asyncio.shield(task), timeout=budget)
                              if budget is not None else task)
         deferred = False
     except TimeoutError:
         packet_read, deferred = None, True
-    return read, item, packet_read, deferred
+    return read, item, packet_read, deferred, data
 
 
 @router.get("/inbox/{item_id}", response_class=HTMLResponse)
 async def inbox_item(request: Request, item_id: str) -> HTMLResponse:
-    read, item, packet_read, deferred = await _workspace_for(request, item_id, budget=1.5)
+    try:
+        read, item, packet_read, deferred, data = await _workspace_for(request, item_id, budget=1.5)
+    except ledger.ReadFailed as exc:
+        return _render(request, "inbox.html", {
+            **_list_ctx(ledger.CliRead(data=None, error=str(exc)), item_id), "item": None,
+            "gone": item_id, "unread": str(exc) or "the item could not be read",
+            "unread_line": UNREAD_LINE,
+        }, status_code=503)
     ctx = _list_ctx(read, item_id)
     if item is None:
-        return _render(request, "inbox.html", {**ctx, "item": None, "gone": item_id},
-                       status_code=404)
+        unread = _unread(read)
+        return _render(request, "inbox.html",
+                       {**ctx, "item": None, "gone": item_id, "unread": unread,
+                        "unread_line": UNREAD_LINE},
+                       status_code=503 if unread else 404)
     return _render(request, "inbox.html",
-                   {**ctx, **_workspace_ctx(request, item, packet_read, deferred=deferred)})
+                   {**ctx, **_workspace_ctx(request, item, packet_read, deferred=deferred, data=data,
+                                            full=True)})
 
 
 @router.get("/inbox/{item_id}/workspace", response_class=HTMLResponse)
 async def inbox_workspace(request: Request, item_id: str) -> HTMLResponse:
-    read, item, packet_read, deferred = await _workspace_for(request, item_id, budget=1.5)
+    try:
+        read, item, packet_read, deferred, data = await _workspace_for(request, item_id, budget=1.5)
+    except ledger.ReadFailed as exc:
+        return _unread_response(request, item_id, str(exc))
     if item is None:
+        if (unread := _unread(read)) is not None:
+            return _unread_response(request, item_id, unread)
         return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
     return _render(request, "partials/workspace.html",
-                   _workspace_ctx(request, item, packet_read, deferred=deferred))
+                   _workspace_ctx(request, item, packet_read, deferred=deferred, data=data, full=True))
 
 
 @router.get("/inbox/{item_id}/evidence", response_class=HTMLResponse)
 async def inbox_evidence(request: Request, item_id: str) -> HTMLResponse:
-    read, item, packet_read, _deferred = await _workspace_for(request, item_id, budget=None)
+    try:
+        read, item, packet_read, _deferred, data = await _workspace_for(
+            request, item_id, budget=None, full=False)
+    except ledger.ReadFailed as exc:
+        return _unread_response(request, item_id, str(exc))
     if item is None:
+        if (unread := _unread(read)) is not None:
+            return _unread_response(request, item_id, unread)
         return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
     return _render(request, "partials/workspace_packet.html",
-                   _workspace_ctx(request, item, packet_read, deferred=False))
+                   _workspace_ctx(request, item, packet_read, deferred=False, data=data))
 
 
 @router.get("/inbox/{item_id}/conversation", response_class=HTMLResponse)
-async def inbox_conversation(request: Request, item_id: str) -> HTMLResponse:
-    read = await _doc(request)
-    item = _find(read, item_id) or {"id": item_id, "options": []}
+async def inbox_conversation(request: Request, item_id: str) -> Response:
+    try:
+        data = await _item_data(request, item_id, rows=True)
+    except ledger.ReadFailed as exc:
+        # A refresh of a conversation already on screen: a 503 swaps
+        # nothing, so what is shown stays, never an empty conversation.
+        return Response(f"the conversation could not be read: {exc}", status_code=503,
+                        media_type="text/plain")
+    item = _find(data.list, item_id) or {"id": item_id, "options": []}
     return _render(request, "partials/workspace_conversation.html",
-                   {"item": _view_item(item), **_conversation_ctx(request, item)})
+                   {"item": _view_item(item), **_conversation_ctx(request, item, data.rows)})
 
 
 _CASE_ID_RE = re.compile(r"case-[0-9a-f]{8}")
@@ -1191,14 +1361,34 @@ async def inbox_case(request: Request, case_id: str, not_done: str | None = None
 @router.get("/overseer-report", response_class=HTMLResponse)
 @router.get("/overseer-report/{date}", response_class=HTMLResponse)
 async def overseer_report(request: Request, date: str | None = None) -> HTMLResponse:
-    text, error = ledger.overseer_report(_home(request), date)
-    view = report_view.build(text, _home(request)) if text is not None else None
+    # ONE read (the host service's `weekly-report`): the report's text and
+    # the dates of the others, off the event loop. Remembered while the
+    # ledger is unchanged (the reports are committed to it); a read that
+    # could not be made, or a report file that could not be read, is never
+    # kept (only a text, or "there is no such report", is).
+    from self_learn.inbox_page import NO_REPORT
+
+    from .routes import _read
+
+    home = _home(request)
+    found = await asyncio.to_thread(
+        _read, request, ("weekly-report", date), lambda: ledger.weekly_report(home, date),
+        keep=lambda r: r.read and (r.text is not None or r.error in NO_REPORT))
+    text = found.text
+    # The run's facts beside the report (`report_view.build` still reads
+    # them from the ledger in this process; docs/ui-data-flow.md lists it),
+    # off the event loop too.
+    view = await asyncio.to_thread(report_view.build, text, home) if text is not None else None
+    if not found.read:
+        status = 503  # could not be read: never "no such report"
+    else:
+        status = 200 if text is not None or date is None else 404
     return _render(request, "overseer_report.html", {
-        "report_text": text, "report_error": error, "date": date, "view": view,
+        "report_text": text, "report_error": found.error, "date": date, "view": view,
         # Humane UI lane 5: the "In short" box (read only).
         "in_short": summary_routes.box_for_report(request, text, date),
-        "dates": ledger.overseer_report_dates(_home(request)),
-    }, status_code=200 if text is not None or date is None else 404)
+        "dates": list(found.dates),
+    }, status_code=status)
 
 
 # ------------------------------------------------------------------ mutations
@@ -1220,13 +1410,17 @@ async def inbox_seen(request: Request, item_id: str) -> Response:
 
 
 def _answer_partial(request: Request, item: dict, packet_read: ledger.PacketRead | None,
-                    answer: dict, *, list_read: ledger.CliRead | None = None,
+                    answer: dict, *, data: ledger.InboxItem, list_read: ledger.CliRead | None = None,
                     status_code: int = 200) -> HTMLResponse:
-    ctx = _workspace_ctx(request, item, packet_read, deferred=False, answer=answer)
+    """The answer bar after an action, built from what the handler's read
+    gave (*data*): reads nothing."""
+    ctx = _workspace_ctx(request, item, packet_read, deferred=False, data=data, answer=answer)
     # Walk fixes, item 5: after an undo or a redo, "What it changes now"
-    # is drawn again (out of band) from the fresh read.
-    ctx["oob_meanwhile"] = answer.get("state") == "undone" and not answer.get("closed")
-    if answer.get("state") == "recorded":
+    # is drawn again (out of band) from the fresh read; not when that read
+    # could not be made (`unread`): the old words would be drawn as new.
+    ctx["oob_meanwhile"] = (answer.get("state") == "undone" and not answer.get("closed")
+                            and not answer.get("unread"))
+    if answer.get("state") == "recorded" and not answer.get("unread"):
         # Walk 2 (D3): the top of the page re-reads after an answer: the
         # chip says where the item is now, and an item the answer moved on
         # says so under "Meanwhile" too, so nothing at the top still shows
@@ -1279,13 +1473,14 @@ def _reusable(row: dict | None) -> dict | None:
     return {"t": row["t"], "text": words, "origin": row.get("origin"), "draft_id": draft}
 
 
-def _sent_words(request: Request, item_id: str, t: int | None) -> str | None:
+def _sent_words(rows: tuple[dict, ...], t: int | None) -> str | None:
     """Walk fixes, item 3: the words the person typed and sent on this item
-    as transcript row *t* (a reply with no option), or ``None``. The same
-    test the answer verb's ``--words-from`` applies."""
+    as transcript row *t* (a reply with no option), or ``None``, from the
+    item's *rows* (already read). The same test the answer verb's
+    ``--words-from`` applies."""
     if t is None:
         return None
-    row = next((r for r in ledger.workspace_rows(_home(request), item_id) if r.get("t") == t), None)
+    row = next((r for r in rows if r.get("t") == t), None)
     if (row is None or row.get("role") != "user" or row.get("origin") != "typed"
             or row.get("kind") != "reply"):
         return None
@@ -1293,13 +1488,14 @@ def _sent_words(request: Request, item_id: str, t: int | None) -> str | None:
     return words if isinstance(words, str) and words.strip() else None
 
 
-def _last_sent(request: Request, item_id: str, t: int | None) -> dict | None:
+def _last_sent(rows: tuple[dict, ...] | list[dict], t: int | None) -> dict | None:
     """Walk 2 (D6): the words last sent alone on this item, whatever sent
     them (Send, Ctrl+Enter, a draft card, a visit before a reload): row *t*
     when the bar carried it, else the item's newest answer row when it
     holds words (gate r1 F4: with an option too, e.g. before "Change my
-    answer"). ``{t, text, origin, draft_id}`` or ``None``."""
-    rows = ledger.workspace_rows(_home(request), item_id)
+    answer"). From the item's *rows* (already read). ``{t, text, origin,
+    draft_id}`` or ``None``."""
+    rows = list(rows)
     if t is not None:
         hit = _reusable(next((r for r in rows if r.get("t") == t), None))
         if hit is not None:
@@ -1326,15 +1522,15 @@ def _cited(rows: list[dict], row: dict | None) -> dict | None:
     return next((r for r in rows if r.get("t") == cited), None)
 
 
-def _draft_option(request: Request, item: dict, draft_id: str | None) -> dict | None:
+def _draft_option(rows: tuple[dict, ...], item: dict, draft_id: str | None) -> dict | None:
     """Walk fixes gate r2 N1: the offered option the agent's draft
-    *draft_id* carries, read from the item's own transcript on the server,
-    so a page that forgot it (blocked browser storage) still arms an
-    approval that comes with the draft. ``None`` when the draft carries no
-    offered option."""
+    *draft_id* carries, from the item's own transcript (*rows*, read on the
+    server), so a page that forgot it (blocked browser storage) still arms
+    an approval that comes with the draft. ``None`` when the draft carries
+    no offered option."""
     if draft_id is None:
         return None
-    row = next((r for r in ledger.workspace_rows(_home(request), item["id"])
+    row = next((r for r in rows
                 if r.get("kind") == "draft" and r.get("draft_id") == draft_id), None)
     wanted = (row or {}).get("option")
     return next((o for o in item.get("options") or [] if o.get("id") == wanted), None) if wanted else None
@@ -1419,22 +1615,43 @@ MOVED_DONE_VIEW = ("This change was already carried out by an agent. A new answe
                    "it over; to overturn it, say so in your own words below.")
 
 
-async def _item_or_answered(request: Request, read: ledger.CliRead, item_id: str) -> dict | None:
+def _item_or_answered(data: ledger.InboxItem, item_id: str) -> dict | None:
     """The listed item, or (walk 2, D3, "Change my answer") the answered
-    ask whose answer can still change, read through the CLI's own rule.
-    Walk 2 gate r1 F1: an answered ask whose subject moved on to a listed
-    item (approved, being carried out, carried out) is that item, marked
-    `moved_from`, so its own rules answer: never the ask's old options."""
+    ask whose answer can still change, by the CLI's own rule, from the
+    item's ``inbox-item`` read with ``answered``. Walk 2 gate r1 F1: an
+    answered ask whose subject moved on to a listed item (approved, being
+    carried out, carried out) is that item, marked `moved_from`, so its
+    own rules answer: never the ask's old options."""
+    read = data.list
     found = _find(read, item_id)
     if found is not None or not _ITEM_ID_RE.match(item_id):
         return found
-    answered = await asyncio.to_thread(ledger.answered_item, _home(request), item_id=item_id)
-    if answered is not None:
-        return answered
-    moved = await asyncio.to_thread(ledger.ask_successor, _home(request), item_id)
+    if data.answered is not None:
+        return data.answered
+    moved = data.successor
     if moved is None:
         return None
     return {**(_find(read, str(moved.get("id"))) or moved), "moved_from": item_id}
+
+
+def _reply_of(text: str | None, draft_id: str | None) -> dict | None:
+    """The reply whose recording the item's read previews: the box's text
+    and draft, or ``None`` when there is neither (the general line needs
+    no read)."""
+    if text is None and draft_id is None:
+        return None
+    return {"text": text, "draft_id": draft_id}
+
+
+def _gone_or_unread(request: Request, data: ledger.InboxItem, item_id: str) -> HTMLResponse:
+    """An item an action could not find. When the inbox itself could not
+    be read (its reader is broken) that is said and nothing is done
+    (:class:`ledger.ReadFailed`, the app's read-failed bar in the answer
+    bar's place); otherwise the item is gone."""
+    unread = _unread(data.list)
+    if unread is not None:
+        raise ledger.ReadFailed(unread)
+    return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
 
 
 @router.post("/inbox/{item_id}/answer", response_class=HTMLResponse)
@@ -1450,13 +1667,23 @@ async def inbox_answer(
     words_from: str | None = Form(None),
     sent_t: str | None = Form(None),
 ) -> HTMLResponse:
-    read = await _doc(request)
-    item = await _item_or_answered(request, read, item_id)
-    if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
     option = (option or "").strip() or None
     draft_id = (draft_id or "").strip() or None
     text = text if text is not None and text.strip() else None
+    # ONE read before anything is decided (S-210): the list,
+    # the answered ask an unlisted id names (or the item that took it
+    # over), the item's conversation (the draft's option, words reused or
+    # last sent) and how the box's text would be recorded. A read that
+    # could not be made puts its bar in the answer bar's place, and
+    # nothing is sent.
+    try:
+        data = await _item_data(request, item_id, rows=True, answered=True,
+                                reply=_reply_of(text, draft_id))
+        item = _item_or_answered(data, item_id)
+        if item is None:
+            return _gone_or_unread(request, data, item_id)
+    except ledger.ReadFailed:
+        return _unread_bar(request)
     reuse_t = _row_t(words_from)
     # Walk fixes, item 3: the row of words sent alone earlier in this visit
     # (the bar carries it after a words-only send), kept across a refusal.
@@ -1468,7 +1695,7 @@ async def inbox_answer(
         return _answer_partial(request, item, packet_read,
                                {"state": "error", "message": message, "text": text,
                                 "draft_id": draft_id, "sent_t": last_sent, **extra},
-                               status_code=status)
+                               data=data, status_code=status)
 
     if item.get("moved_from"):
         # Walk 2 gate r1 F1: the page showed a question that has moved on;
@@ -1479,12 +1706,22 @@ async def inbox_answer(
         # took it over numbers its own rows, so they are never read there.
         moved_words = reuse_t is not None or draft_id is not None
         last_sent = None
+        offered = option is None or any(o.get("id") == option for o in item.get("options") or [])
+        keeps_draft = item.get("class") == "decided" or not offered
+        if not keeps_draft and moved_words:
+            draft_id = None
+        # That item's own conversation and preview (a second read, only for
+        # a page that showed a question which has moved on).
+        try:
+            data = await _item_data(request, item_id, with_list=False, rows=True,
+                                    reply=_reply_of(text, draft_id))
+        except ledger.ReadFailed:
+            return _unread_bar(request)
         if item.get("class") == "decided":
             return fail(MOVED_DONE)
-        if option is not None and not any(o.get("id") == option for o in item.get("options") or []):
+        if not offered:
             return fail(MOVED_APPROVED)
         if moved_words:
-            draft_id = None
             return fail(MOVED_WORDS)
     if option is not None and not _OPTION_ID_RE.match(option):
         return fail("That option is not one this item offers.", 400)
@@ -1498,7 +1735,7 @@ async def inbox_answer(
     # Walk 2 gate r1 F2: the option the agent's draft carries, read from
     # the server's transcript whatever its effect, so a keyed send whose
     # page lost the draft's option is still armed by what it would settle.
-    carried = _draft_option(request, item, draft_id) if option is None else None
+    carried = _draft_option(data.rows, item, draft_id) if option is None else None
     if carried is not None and consequential(item, carried):
         # Gate r2 N1: an approval or register the draft carries arms like
         # any other (walk 2, D1: so does any option that withdraws
@@ -1510,7 +1747,7 @@ async def inbox_answer(
         return fail(f"“{chosen.get('label')}” is off: {chosen.get('disabled')}.")
     reused: str | None = None
     if reuse_t is not None:
-        reused = _sent_words(request, item_id, reuse_t)
+        reused = _sent_words(data.rows, reuse_t)
         if chosen is None or text is not None or draft_id is not None or reused is None:
             return fail("Those words are not ones you sent on this item; write the note in the "
                         "box instead.", 400)
@@ -1518,7 +1755,7 @@ async def inbox_answer(
         # Walk fixes, item 3; walk 2 (D6): the words last sent alone on this
         # item, by any send path, are offered as the note in one click, so
         # the person never types them twice.
-        offer = _last_sent(request, item_id, last_sent)
+        offer = _last_sent(data.rows, last_sent)
         return fail(f"“{chosen.get('label')}” needs a note: write it in the box, then click it "
                     "again.", reuse={**offer, "option": chosen} if offer is not None else None)
     armed = confirm == "1"
@@ -1537,7 +1774,7 @@ async def inbox_answer(
         return _answer_partial(request, item, packet_read, {
             "state": "armed", "option": shown_option, "text": text, "draft_id": draft_id,
             "words_from": reuse_t, "sent_t": last_sent, "message": message, **extra,
-        })
+        }, data=data)
 
     if not armed:
         if chosen is not None and (chosen.get("confirm") or chosen.get("effect") == "register"):
@@ -1570,12 +1807,12 @@ async def inbox_answer(
             # item, are armed; only the panel's Confirm sends. Gate r1 F2: an
             # approval carried by the agent's draft says so.
             note = text if text is not None else reused
-            # Gate r1 F3: whose words the box holds, by the verb's own rule.
+            # Gate r1 F3: whose words the box holds, by the verb's own rule
+            # (the read's preview of this text, with no draft).
             if draft_id is not None:
                 words = AGENT_DRAFT
             elif text is not None:
-                words = whose_words(ledger.answer_preview(
-                    _home(request), item_id, text=text, draft_id=None).get("origin"))
+                words = whose_words((data.preview or {}).get("origin"))
             else:
                 words = YOUR_WORDS
             return arm(arm_line(item, chosen if chosen is not None else shown_option,
@@ -1598,7 +1835,7 @@ async def inbox_answer(
                 or (draft_id is not None and chosen.get("effect") == "approve")):
             argv.append("--confirm")
         argv.append("--json")
-        result = await _run_verb(request, argv)
+        result = await _run_verb(request, argv, publish=False)
     finally:
         if reply_path is not None:
             try:
@@ -1606,6 +1843,7 @@ async def inbox_answer(
             except OSError:
                 pass
     if not result.ok:
+        await _publish_after(request, None)
         message = _verb_message(result)
         if _needs_draft_confirm(message):
             # Gate r2 N1: the verb asked for the confirmation the page
@@ -1618,8 +1856,24 @@ async def inbox_answer(
     # No option chosen (typed words, or an agent draft sent without one):
     # on an item with a plan that decides nothing (§1.3), and the page says so.
     no_option = option is None
-    list_read = await _doc(request)
-    fresh = _find(list_read, item_id)
+    # ONE read after the verb: the list as it is now, the item's
+    # conversation, and the answered ask whose answer can still change (by
+    # its id, or, for approved work, by its subject). A read that could not
+    # be made never turns the recorded answer into an error: the receipt
+    # comes from the verb's own evidence, and nothing is claimed about
+    # where the item is now (`unread`).
+    subject = item.get("subject") if item.get("class") == "approved" else None
+    try:
+        after: ledger.InboxItem | None = await _item_data(
+            request, item_id, rows=True, answered=True,
+            subject=subject if isinstance(subject, str) else None)
+    except ledger.ReadFailed as exc:
+        uilog.log(f"inbox: the read after an answer failed: {exc}")
+        after = None
+    await _publish_after(request, after)
+    unread = after is None or _unread(after.list) is not None
+    list_read = None if unread or after is None else after.list
+    fresh = item if unread else _find(list_read, item_id)
     # The answer can move the item on: an approval becomes a "Being carried
     # out" item with its own id, an answered ask leaves the list. Its old
     # options are then not offered again on this page.
@@ -1631,25 +1885,26 @@ async def inbox_answer(
                    and evidence.get("recorded_as") == "as your words" and isinstance(row_t, int))
     recorded_as = str(evidence.get("recorded_as") or "")
     # Walk 2 (D3): the receipt names the decision and what happens next;
-    # the option is the one the record took (named, or the draft's own).
+    # the option is the one the record took (named, or the draft's own,
+    # from the conversation read before the verb: a draft is never changed
+    # by an answer).
     took = shown_option
     if took is None and draft_id is not None:
-        took = _draft_option(request, item, draft_id)
+        took = _draft_option(data.rows, item, draft_id)
     receipt = answer_receipt(item, took, has_plan=has_plan, state=state, recorded_as=recorded_as)
     # Walk 2 (D3): while the answer can still change, one click goes back
     # to the options: approved work's own options (until a session claims
     # it), or the answered ask's, which a later answer replaces.
     change: dict | None = None
-    if fresh is None:
+    if fresh is None and after is not None:
         if successor is not None and successor.get("class") == "approved":
             if any(not o.get("disabled") and o.get("via", "answer") == "answer"
                    for o in successor.get("options") or []):
                 change = {"id": successor["id"], "where": "successor"}
         else:
-            again = await asyncio.to_thread(ledger.answered_item, _home(request), item_id=item_id)
+            again = after.answered
             if again is None and item.get("class") == "approved":
-                again = await asyncio.to_thread(ledger.answered_item, _home(request),
-                                                subject=item.get("subject"))
+                again = after.answered_for_subject
             if again is not None and again.get("options"):
                 change = {"id": again["id"], "where": "answered"}
     return _answer_partial(request, fresh or item, packet_read, {
@@ -1659,6 +1914,7 @@ async def inbox_answer(
         "sent_text": text if text is not None else None,
         "item_state": state,
         "closed": fresh is None,
+        "unread": unread,
         "successor": successor,
         "change": change,
         "words_alone_on_plan": no_option and state == "open" and (
@@ -1668,7 +1924,7 @@ async def inbox_answer(
         "warnings": evidence.get("warnings") or [],
         "registration": evidence.get("registration"),
         "sent_t": row_t if words_alone else (None if option is not None else last_sent),
-    }, list_read=list_read)
+    }, data=after if after is not None else data, list_read=list_read)
 
 
 @router.get("/inbox/{item_id}/change", response_class=HTMLResponse)
@@ -1677,27 +1933,43 @@ async def inbox_change(request: Request, item_id: str) -> HTMLResponse:
     item's options, for an answer that can still change (an answered ask
     stays answerable until the overseer's next weekly run; the newest
     answer counts)."""
-    read = await _doc(request)
-    item = await _item_or_answered(request, read, item_id)
-    if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
-    if item.get("moved_from"):
+    # ONE read: the list, the answered ask (or the item that took it over)
+    # and the conversation the bar's undo/redo offer reads. A read that
+    # could not be made says so in the answer bar's place (a GET, so the
+    # app's own handler would answer a 503 that swaps nothing).
+    try:
+        data = await _item_data(request, item_id, rows=True, answered=True)
+        item = _item_or_answered(data, item_id)
+        if item is None:
+            return _gone_or_unread(request, data, item_id)
+        moved = (await _item_data(request, str(item["id"]), with_list=False, rows=True)
+                 if item.get("moved_from") else None)
+    except ledger.ReadFailed:
+        return _unread_bar(request)
+    if moved is not None:
         # Walk 2 gate r1 F1: never the answered ask's old options once its
-        # subject moved on; the item that took it over, by its own rules.
+        # subject moved on; the item that took it over, by its own rules
+        # (and its own conversation: a second read, only here).
         return _answer_partial(request, item, None, {
             "state": "error",
-            "message": MOVED_DONE_VIEW if item.get("class") == "decided" else MOVED_APPROVED_VIEW})
-    return _answer_partial(request, item, None, {"state": "changing"})
+            "message": MOVED_DONE_VIEW if item.get("class") == "decided" else MOVED_APPROVED_VIEW},
+            data=moved)
+    return _answer_partial(request, item, None, {"state": "changing"}, data=data)
 
 
 @router.post("/inbox/{item_id}/undo", response_class=HTMLResponse)
 async def inbox_undo(request: Request, item_id: str, redo: str | None = Form(None),
                      confirm: str | None = Form(None),
                      keyed: str | None = Form(None)) -> HTMLResponse:
-    read = await _doc(request)
-    item = _find(read, item_id)
-    if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+    # ONE read before the verb: the item, and the conversation its undo or
+    # redo offer reads. One that could not be made runs nothing.
+    try:
+        data = await _item_data(request, item_id, rows=True)
+        item = _find(data.list, item_id)
+        if item is None:
+            return _gone_or_unread(request, data, item_id)
+    except ledger.ReadFailed:
+        return _unread_bar(request)
     again = redo == "1"
     label = (item.get("undo") or {}).get("redo_label" if again else "label")
     if confirm != "1" and (undo_arms(item.get("kind")) or keyed == "1"):
@@ -1708,17 +1980,29 @@ async def inbox_undo(request: Request, item_id: str, redo: str | None = Form(Non
             "state": "armed-undo", "redo": again, "label": label,
             "message": undo_arm_line(item.get("kind"), redo=again, label=label,
                                      keyed=keyed == "1"),
-        })
+        }, data=data)
     argv = ["attention", "undo", item_id] + (["--redo"] if again else [])
-    result = await _run_verb(request, argv)
+    result = await _run_verb(request, argv, publish=False)
     if not result.ok:
+        await _publish_after(request, None)
         return _answer_partial(request, item, None,
-                               {"state": "error", "message": _verb_message(result)})
+                               {"state": "error", "message": _verb_message(result)}, data=data)
+    # ONE read after the verb: the list, the conversation and the packet
+    # ("What it changes now" is drawn again from it). One that could not be
+    # made never turns the undo into an error: the page says what was done
+    # and claims nothing about where the item is now.
+    try:
+        after: ledger.InboxItem | None = await _item_data(request, item_id, rows=True, packet=True)
+    except ledger.ReadFailed as exc:
+        uilog.log(f"inbox: the read after an undo failed: {exc}")
+        after = None
+    await _publish_after(request, after)
+    unread = after is None or _unread(after.list) is not None
+    list_read = None if unread or after is None else after.list
     # An undo can move the item on (reopening a withdrawn ask makes it a
     # needs-you item again, under its own id): the page then says so, so
     # its own click is never reported as "resolved elsewhere".
-    list_read = await _doc(request)
-    fresh = _find(list_read, item_id)
+    fresh = item if unread else _find(list_read, item_id)
     successor = None if fresh is not None else next(
         (_view_item(i) for i in _items(list_read)
          if i.get("subject") == item.get("subject") and i.get("id") != item_id), None)
@@ -1728,9 +2012,13 @@ async def inbox_undo(request: Request, item_id: str, redo: str | None = Form(Non
     answer = {"state": "undone", "redo": again,
               "words": undo_words(item.get("kind"), redo=again, label=label),
               "message": (result.stdout or "").strip(),
-              "closed": fresh is None, "successor": successor}
-    packet_read = await _packet(request, item_id) if fresh is not None else None
-    return _answer_partial(request, fresh or item, packet_read, answer, list_read=list_read)
+              "closed": fresh is None, "successor": successor, "unread": unread}
+    packet_read: ledger.PacketRead | None = None
+    if after is not None and not unread and fresh is not None:
+        packet_read = (await _packet(request, item_id, command=True) if after.packet_by_command
+                       else after.packet)
+    return _answer_partial(request, fresh or item, packet_read, answer,
+                           data=after if after is not None else data, list_read=list_read)
 
 
 @router.post("/inbox/{item_id}/feedback", response_class=HTMLResponse)
@@ -1761,9 +2049,14 @@ async def inbox_provenance(request: Request, item_id: str, text: str = Form(""),
     if draft is not None and not _DRAFT_ID_RE.match(draft):
         line = provenance_line({'problem': 'that draft is not one this item holds'})
         return Response(json.dumps(line), media_type='application/json')
-    preview = await asyncio.to_thread(
-        ledger.answer_preview, _home(request), item_id,
-        text=text if text.strip() else None, draft_id=draft)
+    try:
+        data = await _item_data(request, item_id, with_list=False,
+                                reply={"text": text if text.strip() else None, "draft_id": draft})
+    except ledger.ReadFailed as exc:
+        # Claims nothing: the line says it could not be checked.
+        preview: dict = {"problem": f"how it would be recorded could not be read ({exc})"}
+    else:
+        preview = data.preview or {}
     return Response(json.dumps(provenance_line(preview)), media_type="application/json")
 
 
@@ -1804,28 +2097,44 @@ async def inbox_stop(request: Request, item_id: str, confirm: str | None = Form(
     does and does not do, in words); the confirm runs ``attention stop``.
     Afterwards the answer bar is drawn again from a fresh read, so the
     person's other options are clickable at once."""
-    read = await _doc(request)
-    item = _find(read, item_id)
-    if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+    # ONE read before the verb (the item, and the conversation its bar
+    # reads); one that could not be made runs nothing.
+    try:
+        data = await _item_data(request, item_id, rows=True)
+        item = _find(data.list, item_id)
+        if item is None:
+            return _gone_or_unread(request, data, item_id)
+    except ledger.ReadFailed:
+        return _unread_bar(request)
     offered = any(o.get("via") == "stop" for o in item.get("options") or [])
     if not offered:
         return _answer_partial(request, item, None, {
             "state": "stop-error",
             "message": "There is nothing this page can stop on this item now.",
-        }, status_code=400)
+        }, data=data, status_code=400)
     if confirm != "1":
         return _answer_partial(request, item, None, {"state": "armed-stop",
-                                                     "message": STOP_ARMED_LINE})
-    result = await _run_verb(request, ["attention", "stop", item_id])
+                                                     "message": STOP_ARMED_LINE}, data=data)
+    result = await _run_verb(request, ["attention", "stop", item_id], publish=False)
     if not result.ok:
+        await _publish_after(request, None)
         return _answer_partial(request, item, None,
-                               {"state": "stop-error", "message": _verb_message(result)})
-    list_read = await _doc(request)
-    fresh = _find(list_read, item_id)
+                               {"state": "stop-error", "message": _verb_message(result)}, data=data)
+    # ONE read after the verb; one that could not be made never turns the
+    # stop into an error (the page claims nothing about the item now).
+    try:
+        after: ledger.InboxItem | None = await _item_data(request, item_id, rows=True)
+    except ledger.ReadFailed as exc:
+        uilog.log(f"inbox: the read after a stop failed: {exc}")
+        after = None
+    await _publish_after(request, after)
+    unread = after is None or _unread(after.list) is not None
+    list_read = None if unread or after is None else after.list
+    fresh = item if unread else _find(list_read, item_id)
     return _answer_partial(request, fresh or item, None, {
         "state": "stopped", "message": (result.stdout or "").strip(), "closed": fresh is None,
-    }, list_read=list_read)
+        "unread": unread,
+    }, data=after if after is not None else data, list_read=list_read)
 
 
 @router.post("/inbox/{item_id}/fix", response_class=HTMLResponse)
@@ -1851,11 +2160,14 @@ async def inbox_fix(request: Request, item_id: str, option: str = Form(...)) -> 
 @router.post("/inbox/{item_id}/check-login", response_class=HTMLResponse)
 async def inbox_check_login(request: Request, item_id: str) -> HTMLResponse:
     outcome = await ask_runner(request).check_login()
+    # One read of the list after the check: the envelope to the other tabs
+    # and, when the login works, the list redrawn below.
+    list_read = await _doc(request)
     try:
-        await publish_attention(request)
+        await publish_attention(request, list_read)
     except Exception as exc:  # noqa: BLE001
         uilog.log(f"inbox: attention envelope not published: {exc}")
-    next_jobs = (await asyncio.to_thread(ledger.scheduler_next, _home(request))
+    next_jobs = ((await asyncio.to_thread(ledger.host_state, _home(request))).next_job
                  if outcome.ok else None)
     ctx: dict[str, Any] = {
         "ok": outcome.ok, "exit": outcome.exit_code, "message": outcome.message,
@@ -1866,7 +2178,6 @@ async def inbox_check_login(request: Request, item_id: str) -> HTMLResponse:
         # plain words (out of band), the list is redrawn with it (so the
         # item leaving it is the click's own, explained result), and the
         # ask panel's "login is broken" note is replaced.
-        list_read = await _doc(request)
         remaining = [i for i in _items(list_read) if i.get("class") == "needs-you"]
         ctx.update({"oob_list": True, **_list_ctx(list_read, item_id),
                     "still_open": _find(list_read, item_id) is not None,

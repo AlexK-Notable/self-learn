@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import attribution, gitops, intents
 from .hosts import is_repo_root
+from .primitives import names, procs
 
 DEFAULT_HOME = "~/.self-learn"
 
@@ -61,8 +62,9 @@ EXIT_NO_HOME = 5
 
 def resolve_home() -> Path:
     """Resolve the ledger home: $SELF_LEARN_HOME, else the default, expanded."""
-    raw = os.environ.get("SELF_LEARN_HOME") or DEFAULT_HOME
-    return Path(raw).expanduser()
+    if os.name == "nt":
+        return names.ledger_home(default=DEFAULT_HOME).absolute()
+    return names.ledger_home(default=DEFAULT_HOME)
 
 
 def home_state(home: Path | str | None = None) -> str:
@@ -107,10 +109,8 @@ def home_state_message(state: str, home: Path | str) -> str:
         )
     if state == "not-a-repo":
         try:
-            proc = subprocess.run(
+            proc = procs.run_command(
                 ["git", "-C", str(home), "rev-parse", "--show-toplevel"],
-                capture_output=True,
-                text=True,
                 timeout=gitops.GIT_LOCAL_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
@@ -205,6 +205,8 @@ class InitResult:
     added_dirs: tuple[str, ...]  # `_LAYOUT` dirs newly created (any step)
     made_head: bool  # an `--allow-empty` commit was made
     already_complete: bool  # step 6, nothing missing, HEAD already existed
+    if os.name == "nt":
+        repaired_config: bool = False
 
 
 def _is_empty_dir(path: Path) -> bool:
@@ -231,10 +233,8 @@ def _git_init(target: Path) -> None:
     # repo does not exist yet, so `-C` cannot address it) — the one call
     # here that cannot go through gitops._git. Bounded explicitly.
     try:
-        proc = subprocess.run(
+        proc = procs.run_command(
             ["git", "init", str(target)],
-            capture_output=True,
-            text=True,
             timeout=gitops.GIT_LOCAL_TIMEOUT,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -251,17 +251,34 @@ def _has_head(target: Path) -> bool:
     return gitops._git(target, "rev-parse", "--verify", "-q", "HEAD").returncode == 0
 
 
+def identity_missing_message() -> str:
+    """``self-learn init``'s refusal when Git has no name or email; the
+    CLI prefixes ``self-learn init: ``."""
+    return (
+        "Git has no name or email set, so nothing can be committed to the "
+        "ledger.\nself-learn leaves that choice to you. Set them once, then "
+        "run self-learn init again:\n" + gitops.identity_commands_text()
+    )
+
+
 def _commit_allow_empty(target: Path) -> None:
     # Via gitops._git — this is THE call the lock invariant cares about
     # (step 6 commits a pre-existing repo). Raw subprocess made it
     # invisible to the structural analysis (delta code gate).
     # S-109: the ledger's first commit says who made it too.
+    # S-203: with no Git name or email, say so in our own words
+    # (asked first, and again after a failed commit: config can change in
+    # between); never set one, and never pass Git's own block through.
+    if gitops.identity_missing(target):
+        raise InitError(identity_missing_message())
     by = attribution.stamp(None)
     proc = gitops._git(
         target, "commit", "--allow-empty", "-m", INIT_COMMIT_SUBJECT,
         *(("-m", by) if by else ()),
     )
     if proc.returncode != 0:
+        if gitops.identity_missing(target):
+            raise InitError(identity_missing_message())
         raise InitError(
             f"{target} was initialized but the empty root commit failed: "
             f"{proc.stderr.strip()} — fix your git identity (or commit in "
@@ -288,6 +305,94 @@ def _create_layout(target: Path) -> tuple[str, ...]:
                 ) from exc
             created.append(name)
     return tuple(created)
+
+
+def _verify_windows_ledger_root(root: Path) -> None:
+    """A layout-free root must be an empty unborn repo or have ledger history."""
+    from .primitives._capture_windows import git_bytes
+
+    head = gitops._git(root, "rev-parse", "--verify", "--quiet", "HEAD")
+    if head.returncode == 0:
+        history = gitops._git_ok(root, "log", "--fixed-strings",
+                                 f"--grep={INIT_COMMIT_SUBJECT}", "--format=%s")
+        if INIT_COMMIT_SUBJECT in history.stdout.splitlines():
+            return
+    elif head.returncode == 1:
+        # An orphan branch can still belong to an unrelated repository.
+        other_history = gitops._git_ok(root, "rev-list", "--all", "--max-count=1")
+        if not other_history.stdout.strip() and not git_bytes(
+            root, "status", "--porcelain=v1", "-z", "-uall", "--ignored", timeout=gitops.GIT_LOCAL_TIMEOUT
+        ):
+            return
+    else:
+        raise InitError(f"cannot check HEAD at {root}: {head.stderr.strip()}")
+    raise InitError(f"{root} has no self-learn ledger layout or initialization commit. "
+                    "Choose an empty repository or clone an existing ledger, then run self-learn init.")
+
+
+def _configure_windows_ledger(
+    root: Path, changeset: dict[Path, tuple[Path, bytes, bytes]], *, check_intents: bool = False,
+) -> bool:
+    try:
+        return _check_and_configure_windows_ledger(root, changeset, check_intents=check_intents)
+    except intents.LedgerStoppedError:
+        raise
+    except (gitops.GitOpsError, OSError, ValueError) as exc:
+        raise InitError(f"cannot configure the ledger at {root}: {exc}") from exc
+
+
+def _check_and_configure_windows_ledger(
+    root: Path, changeset: dict[Path, tuple[Path, bytes, bytes]], *, check_intents: bool = False,
+) -> bool:
+    """Called under the commit lock and before recovery can compare bytes."""
+    from .primitives._capture_windows import checked_path, git_bytes
+
+    entries = git_bytes(root, "ls-files", "--eol", "-z", timeout=gitops.GIT_LOCAL_TIMEOUT)
+    # Include prospective paths: an empty ledger can already carry a *.md
+    # eol rule, before it has a record for ls-files --eol to describe.
+    paths = [b"hosts.yaml", b"user-statements.jsonl", b"user/pending/lrn-00000000.md",
+             b"projects/project/meta.yaml", b"projects/project/pending/lrn-00000000.md",
+             b"skills/skill/pending/lrn-00000000.md", b"telemetry/month.actor.jsonl"]
+    for entry in entries.split(b"\0"):
+        if entry:
+            eol, path = entry.split(b"\t", 1)
+            paths.append(path)
+            rel = path.decode("utf-8")
+            index, worktree, attribute = eol.split(maxsplit=2)
+            if b"eol=crlf" in attribute or (index == b"i/lf" and worktree in (b"w/crlf", b"w/mixed")):
+                raise InitError(f"{rel}: Git attributes or working bytes conflict with ledger LF storage")
+
+    attrs = git_bytes(root, "check-attr", "--stdin", "-z", "text", "eol", "filter", "working-tree-encoding",
+                      "ident", timeout=gitops.GIT_LOCAL_TIMEOUT, data=b"\0".join(paths) + b"\0")
+    fields = iter(attrs.removesuffix(b"\0").split(b"\0"))
+    for path, key, value in zip(fields, fields, fields, strict=True):
+        if key == b"text" and value in (b"set", b"auto"):
+            continue  # core.eol=lf below keeps text checkouts byte-stable.
+        if value not in (b"unspecified", b"unset") and (key != b"eol" or value != b"lf"):
+            raise InitError(f"{path.decode('utf-8')}: conflicting Git attribute "
+                            f"{key.decode()}={value.decode('utf-8', errors='replace')}")
+
+    settings = (("core.autocrlf", "false"), ("core.longpaths", "true"), ("core.eol", "lf"))
+    changes = []
+    for key, value in settings:
+        current = gitops._git(root, "config", "--local", "--get", key)
+        if current.returncode not in (0, 1):
+            raise InitError(f"cannot read {key}: {current.stderr.strip()}")
+        if current.returncode or current.stdout.strip() != value:
+            changes.append((key, value))
+    if not changes:
+        return False
+    if check_intents:
+        intents.preflight_windows_intents(root)
+    common = gitops.commit_lock_path(root).parent
+    config = checked_path(common, common / "config")
+    before = config.read_bytes()
+    try:
+        for key, value in changes:
+            gitops._git_ok(root, "config", "--local", key, value)
+    finally:
+        changeset[root] = config, before, config.read_bytes()
+    return True
 
 
 def init_home(path: Path | str) -> InitResult:
@@ -326,107 +431,154 @@ def init_home(path: Path | str) -> InitResult:
 
     P-C1.9: never adds, prompts for, or infers a remote — local-only is
     the default and the whole of what this function does."""
-    target = Path(path).expanduser()
+    if os.name == "nt":
+        changeset: dict[Path, tuple[Path, bytes, bytes]] = {}
+    try:
+        target = Path(path).expanduser()
 
-    # Step 2 (P-C1.24): lexists, not exists — a dangling symlink answers
-    # exists()==False, so an exists()-keyed check would fall through to
-    # step 3 and crash on a raw `mkdir` FileExistsError.
-    if os.path.lexists(target) and not target.is_dir():
-        raise InitError(
-            f"{target} exists and is not a directory — self-learn init "
-            "initializes directories only; remove or rename it, then "
-            "re-run `self-learn init`"
-        )
+        if os.name == "nt":
+            from .primitives._capture_windows import checked_path
 
-    if not os.path.lexists(target):
-        # Step 3: absent → create everything, including a `git init` on a
-        # brand-new dir (P-C1.12: the departure from "creates nothing" —
-        # confined to the ledger home, never `host add --init`).
-        # MAJOR 1 (code gate): every mkdir is guarded — an unguarded
-        # one leaks a raw OSError traceback at the same exit code as a
-        # clean refusal, so a crash was indistinguishable from a refusal.
-        # NIT 9: no parents=True — §2.2 step 3 says "create dir", and a
-        # mistyped deep $SELF_LEARN_HOME must refuse loudly rather than
-        # silently materialize a chain of directories (P-C1.10).
+            try:
+                for name in _LAYOUT:
+                    directory = checked_path(target, target / name)
+                    if directory.exists() and not directory.is_dir():
+                        raise InitError(f"ledger directory is occupied by a file: {directory}")
+                checked_path(target, target / ".git")
+            except ValueError as exc:
+                raise InitError(str(exc)) from exc
+        # Step 2 (P-C1.24): lexists, not exists — a dangling symlink answers
+        # exists()==False, so an exists()-keyed check would fall through to
+        # step 3 and crash on a raw `mkdir` FileExistsError.
+        if os.path.lexists(target) and not target.is_dir():
+            raise InitError(
+                f"{target} exists and is not a directory — self-learn init "
+                "initializes directories only; remove or rename it, then "
+                "re-run `self-learn init`"
+            )
+
+        if not os.path.lexists(target):
+            # Step 3: absent → create everything, including a `git init` on a
+            # brand-new dir (P-C1.12: the departure from "creates nothing" —
+            # confined to the ledger home, never `host add --init`).
+            # MAJOR 1 (code gate): every mkdir is guarded — an unguarded
+            # one leaks a raw OSError traceback at the same exit code as a
+            # clean refusal, so a crash was indistinguishable from a refusal.
+            # NIT 9: no parents=True — §2.2 step 3 says "create dir", and a
+            # mistyped deep $SELF_LEARN_HOME must refuse loudly rather than
+            # silently materialize a chain of directories (P-C1.10).
+            try:
+                target.mkdir()
+            except OSError as exc:
+                raise InitError(
+                    f"cannot create {target}: {exc.strerror or exc} — check "
+                    "that its parent directory exists and is writable, then "
+                    "re-run `self-learn init`"
+                ) from exc
+            _git_init(target)
+            added = _create_layout(target)
+            # Locked even though nothing can race a repo created microseconds
+            # ago: test_lock_invariant's rule is ABSOLUTE ("no mutation may
+            # precede its commit_lock"), and buying an exemption here would
+            # weaken it for every producer. Acquisition on a fresh repo is
+            # uncontended and effectively free.
+            with gitops.commit_lock(target):
+                if os.name == "nt":
+                    _configure_windows_ledger(target, changeset)
+                _commit_allow_empty(target)
+            return InitResult(target.resolve(), True, added, True, False)
+
+        resolved = target.resolve()
+        if not is_repo_root(resolved):
+            if not _is_empty_dir(resolved):
+                # Step 4: refuse — never `git init` over foreign files.
+                raise InitError(
+                    f"{resolved} exists, is non-empty, and is not a git repo "
+                    "— self-learn init never runs `git init` over foreign "
+                    "files; point $SELF_LEARN_HOME elsewhere, or clear the "
+                    "directory yourself, then re-run"
+                )
+            # Step 5: empty non-repo dir → git init in place. Nested inside a
+            # parent work tree lands here too — doc 13 §3 blesses nested init;
+            # P-C1.21's obligation is that the PARENT stays untouched, which
+            # `git init <resolved>` (never the parent's toplevel) guarantees.
+            _git_init(resolved)
+            added = _create_layout(resolved)
+            with gitops.commit_lock(resolved):  # see step 3 — absolute rule
+                if os.name == "nt":
+                    _configure_windows_ledger(resolved, changeset)
+                _commit_allow_empty(resolved)
+            return InitResult(resolved, True, added, True, False)
+
+        # Step 6: already a repo root — top up per directory (P-C1.14).
+        if os.name == "nt":
+            with gitops.commit_lock(resolved):
+                if home_state(resolved) == "uninitialized":
+                    _verify_windows_ledger_root(resolved)
+                complete = all((resolved / name).is_dir() for name in _LAYOUT) and _has_head(resolved)
+                repaired = _configure_windows_ledger(resolved, changeset, check_intents=not complete)
+            if repaired and complete:
+                return InitResult(resolved, False, (), False, True, repaired_config=True)
+        missing_before = tuple(name for name in _LAYOUT if not (resolved / name).is_dir())
+        had_head_before = _has_head(resolved)
+        if not missing_before and had_head_before:
+            return InitResult(resolved, False, (), False, True)
+        # MAJOR 2 (code gate): step 6 is the ONLY init path that mutates a
+        # repo self-learn did not just create, so it is the only one exposed
+        # to a racing producer. `git commit --allow-empty` commits whatever
+        # is STAGED, so without this lock a concurrent producer's staged
+        # index lands under INIT_COMMIT_SUBJECT.
+        #
+        # MAJOR (delta code gate) + its own follow-on: the acquisition must be
+        # GUARDED (commit_lock does a raw mkdir + open(), so a read-only .git
+        # leaked a PermissionError traceback at rc=1 — the very signature
+        # MAJOR 1 named) AND must stay a literal `with gitops.commit_lock(...)`
+        # statement, because test_lock_invariant's structural analysis
+        # recognizes only that form. A manual __enter__/__exit__ pair guarded
+        # the acquisition and made the whole init path invisible to the
+        # invariant. try/except AROUND the `with` satisfies both. InitError is
+        # not an OSError, so the body's own guarded raises pass through.
+        made_head = False
         try:
-            target.mkdir()
+            with intents.ledger_write(resolved) as recovered:  # S-62: this take mutates an EXISTING home; converts
+                intents.announce_recovered(recovered)
+                for name in missing_before:
+                    try:
+                        (resolved / name).mkdir()
+                    except OSError as exc:  # MAJOR 1
+                        raise InitError(
+                            f"cannot create {resolved / name}: "
+                            f"{exc.strerror or exc} — the ledger home is not "
+                            "writable; fix its permissions, then re-run"
+                        ) from exc
+                if not had_head_before:
+                    _commit_allow_empty(resolved)
+                    made_head = True
         except OSError as exc:
             raise InitError(
-                f"cannot create {target}: {exc.strerror or exc} — check "
-                "that its parent directory exists and is writable, then "
-                "re-run `self-learn init`"
+                f"cannot take the commit lock for {resolved}: "
+                f"{exc.strerror or exc} — the ledger repo is not writable; "
+                "fix its permissions, then re-run `self-learn init`"
             ) from exc
-        _git_init(target)
-        added = _create_layout(target)
-        # Locked even though nothing can race a repo created microseconds
-        # ago: test_lock_invariant's rule is ABSOLUTE ("no mutation may
-        # precede its commit_lock"), and buying an exemption here would
-        # weaken it for every producer. Acquisition on a fresh repo is
-        # uncontended and effectively free.
-        with gitops.commit_lock(target):
-            _commit_allow_empty(target)
-        return InitResult(target.resolve(), True, added, True, False)
+        if os.name == "nt":
+            return InitResult(resolved, False, missing_before, made_head, False, repaired_config=repaired)
+        return InitResult(resolved, False, missing_before, made_head, False)
+    except (InitError, gitops.GitOpsError, OSError, ValueError) as exc:
+        if os.name == "nt":
+            from .primitives import fsops
 
-    resolved = target.resolve()
-    if not is_repo_root(resolved):
-        if not _is_empty_dir(resolved):
-            # Step 4: refuse — never `git init` over foreign files.
-            raise InitError(
-                f"{resolved} exists, is non-empty, and is not a git repo "
-                "— self-learn init never runs `git init` over foreign "
-                "files; point $SELF_LEARN_HOME elsewhere, or clear the "
-                "directory yourself, then re-run"
-            )
-        # Step 5: empty non-repo dir → git init in place. Nested inside a
-        # parent work tree lands here too — doc 13 §3 blesses nested init;
-        # P-C1.21's obligation is that the PARENT stays untouched, which
-        # `git init <resolved>` (never the parent's toplevel) guarantees.
-        _git_init(resolved)
-        added = _create_layout(resolved)
-        with gitops.commit_lock(resolved):  # see step 3 — absolute rule
-            _commit_allow_empty(resolved)
-        return InitResult(resolved, True, added, True, False)
-
-    # Step 6: already a repo root — top up per directory (P-C1.14).
-    missing_before = tuple(name for name in _LAYOUT if not (resolved / name).is_dir())
-    had_head_before = _has_head(resolved)
-    if not missing_before and had_head_before:
-        return InitResult(resolved, False, (), False, True)
-    # MAJOR 2 (code gate): step 6 is the ONLY init path that mutates a
-    # repo self-learn did not just create, so it is the only one exposed
-    # to a racing producer. `git commit --allow-empty` commits whatever
-    # is STAGED, so without this lock a concurrent producer's staged
-    # index lands under INIT_COMMIT_SUBJECT.
-    #
-    # MAJOR (delta code gate) + its own follow-on: the acquisition must be
-    # GUARDED (commit_lock does a raw mkdir + open(), so a read-only .git
-    # leaked a PermissionError traceback at rc=1 — the very signature
-    # MAJOR 1 named) AND must stay a literal `with gitops.commit_lock(...)`
-    # statement, because test_lock_invariant's structural analysis
-    # recognizes only that form. A manual __enter__/__exit__ pair guarded
-    # the acquisition and made the whole init path invisible to the
-    # invariant. try/except AROUND the `with` satisfies both. InitError is
-    # not an OSError, so the body's own guarded raises pass through.
-    made_head = False
-    try:
-        with intents.ledger_write(resolved) as recovered:  # S-62: this take mutates an EXISTING home; converts
-            intents.announce_recovered(recovered)
-            for name in missing_before:
-                try:
-                    (resolved / name).mkdir()
-                except OSError as exc:  # MAJOR 1
-                    raise InitError(
-                        f"cannot create {resolved / name}: "
-                        f"{exc.strerror or exc} — the ledger home is not "
-                        "writable; fix its permissions, then re-run"
-                    ) from exc
-            if not had_head_before:
-                _commit_allow_empty(resolved)
-                made_head = True
-    except OSError as exc:
-        raise InitError(
-            f"cannot take the commit lock for {resolved}: "
-            f"{exc.strerror or exc} — the ledger repo is not writable; "
-            "fix its permissions, then re-run `self-learn init`"
-        ) from exc
-    return InitResult(resolved, False, missing_before, made_head, False)
+            # A later recovery STOP or failed commit can refuse after the Git
+            # settings had to become effective. Undo our exact bytes only.
+            for root, (config, before, after) in changeset.items():
+                if before != after:
+                    try:
+                        with gitops.commit_lock(root):
+                            if config.read_bytes() != after:
+                                raise InitError(f"init refused and {config} changed concurrently: {exc}") from exc
+                            fsops.atomic_write(config, before)
+                    except (gitops.GitOpsError, OSError, ValueError) as rollback_error:
+                        raise InitError(f"init refused ({exc}). Could not restore {config}: {rollback_error}") from rollback_error
+            if isinstance(exc, (InitError, intents.LedgerStoppedError)):
+                raise
+            raise InitError(f"cannot initialize {path}: {exc}") from exc
+        raise

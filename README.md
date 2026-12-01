@@ -133,6 +133,23 @@ The ledger needs a git repo at `$SELF_LEARN_HOME` (default
 `self-learn init`; then register canon targets with `self-learn host add
 <path> [--skills-root]`.
 
+### Windows
+
+self-learn also runs natively on Windows 11. `install.sh` and the systemd
+units above are the Linux route; on Windows a two-step installer takes
+their place, and Task Scheduler runs the background host, the web UI and
+the tray icon. From the checkout's root, in PowerShell:
+
+```powershell
+uv sync --locked --project plugins\self-learn\cli --extra desktop
+uv run --no-sync --project plugins\self-learn\cli self-learn-install
+```
+
+[`docs/windows.md`](docs/windows.md) has the requirements, every installer
+option and how to undo it, a feature-by-feature comparison with Linux, and
+the known limits. [`docs/windows-tester-checklist.md`](docs/windows-tester-checklist.md)
+is a checklist for a person testing it on a real Windows 11 desktop.
+
 ## G-3 surface — web adjudication UI
 
 A localhost-only web app for reviewing and routing pending lessons — the

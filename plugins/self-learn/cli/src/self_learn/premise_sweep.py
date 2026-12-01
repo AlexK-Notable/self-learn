@@ -65,6 +65,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -462,6 +463,15 @@ def broken_tail(premise: Mapping, rows: Iterable[Mapping]) -> list[dict] | None:
     tail = _question_tail(premise, rows)
     if len(tail) < BROKEN_PROBE_SWEEPS:
         return None
+    if premises.platform_label(premise.get("probe")) is not None and any(
+        r.get("cause") == premises.CAUSE_PLATFORM for r in tail
+    ):
+        # A kind this operating system cannot run, or a path that names a
+        # file on another one, is not a broken probe (S-178; extension 1).
+        # Only such a probe: a ``platform`` row cached for one of this
+        # system's own probes (a copied cache, a corrupted line) is judged
+        # like any other row.
+        return None
     ref = _epoch(tail[-1].get("observed_at") or tail[-1].get("sweep"))
     if all(r.get("state") == premises.OBS_UNAVAILABLE and not _waiting(r, ref) for r in tail):
         return tail
@@ -795,7 +805,11 @@ def _placement_rows(
     """The derived rows of every placement premise (``@reach``,
     ``@writable``, ``@intact``) of every placed lesson."""
     try:
-        verdicts = {v.record_id: v for v in reachability.reachability_rows(home, claude_dir)}
+        reach_rows = reachability.reachability_rows(home, claude_dir)
+        verdicts = {v.record_id: v for v in reach_rows}
+        # S-203: a guard inactive on this machine because of the
+        # operating system is `unavailable` here, never failing.
+        inactive = {v.record_id: v for v in getattr(reach_rows, "inactive", ())}
     except Exception as exc:  # noqa: BLE001 -- the instrument failing is "unavailable", not a crash
         return _unavailable_placement_rows(
             placed, f"reachability could not be measured ({type(exc).__name__})", sweep
@@ -806,6 +820,10 @@ def _placement_rows(
     members_by_target: dict[Path, list[Record]] = {}
     for bucket, record in placed:
         verdict = verdicts.get(record.id)
+        if verdict is None and record.id in inactive:
+            facts.append(_Fact(record.id, REACH, "unavailable",
+                               detail=f"inactive on this machine — {inactive[record.id].detail}"))
+            continue
         if verdict is None:  # not in the reachability domain (e.g. `reference`)
             continue
         facts.append(_reach_fact(verdict, hook_gate))
@@ -1759,6 +1777,26 @@ def _ago(epoch: float | None, now: float) -> str:
     return f"{hours} hour(s) ago" if hours < 48 else f"{hours // 24} day(s) ago"
 
 
+def _platform_rows(placed: Iterable[tuple[Any, Record]]) -> list[DoctorRow]:
+    """One INFO row counting the written probes this operating system
+    cannot run (``premises.platform_label``): on Windows a kind of
+    ``premises.WINDOWS_UNAVAILABLE`` or a path from Linux (a ``git-file``'s
+    ``/x`` repository included), elsewhere a path from Windows. They are
+    never counted as broken. No such probe, no row."""
+    labels = sorted(
+        label
+        for _bucket, record in placed
+        for premise in _premise_by_id(record).values()
+        if (label := premises.platform_label(premise.get("probe"))) is not None
+    )
+    if not labels:
+        return []
+    system = "Windows" if os.name == "nt" else "Linux"
+    return [DoctorRow("INFO", "platform-unavailable",
+                      f"{len(labels)} probe(s) cannot run on {system} ({', '.join(sorted(set(labels)))}); "
+                      "they are never counted as broken")]
+
+
 def doctor_rows(
     home: Path | str, cache_dir: Path | None = None, *, now: float | None = None
 ) -> list[DoctorRow]:
@@ -1805,6 +1843,8 @@ def doctor_rows(
                       f"{mount} not mounted ({len(waiting[mount])} probe(s), since {first}); "
                       f"they count as broken after {MOUNT_WAIT_DAYS} days")
         )
+
+    rows.extend(_platform_rows(placed))
 
     failing: list[str] = []
     unavailable = 0

@@ -199,6 +199,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "miner.max_run_usd",  # new miner R2
         "refs.transcript_roots",  # U1 (checked pointer), 2026-09-26
         "provenance.disk_cache",  # S-163, 2026-11-23: the sweep's file, and its rollback switch
+        "records.disk_cache",  # S-205, 2026-11-30: the lesson headers' file, and its rollback switch
         "analyst.timeout_secs",
         "steward.timeout_secs",  # U8
         "steward.packet_size",  # U10
@@ -254,6 +255,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "sdk.max_turns.ask",  # attention round 2026-10-31c (design r2 §4.11), ask-agent lane
         "serve.tick_secs",
         "serve.restart_on_new_code",  # L6 (2026-10-31)
+        "serve.reads",  # S-207, 2026-11-30: the read listener, and its rollback switch
         "ledger.actor",
         "ledger.glob_probe_budget_s",
     ]

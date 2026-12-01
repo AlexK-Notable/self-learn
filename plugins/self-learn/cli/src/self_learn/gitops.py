@@ -73,7 +73,7 @@ owns the git mechanics.
 from __future__ import annotations
 
 import contextlib
-import fcntl
+from contextvars import ContextVar
 import os
 import subprocess
 import sys
@@ -84,7 +84,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from . import attribution
-from .primitives import fsops
+from .primitives import fsops, locks, names, procs
 
 __all__ = [
     "EXCLUDE_BEGIN",
@@ -117,6 +117,7 @@ __all__ = [
     "is_tracked",
     "known_paths",
     "paths_dirty",
+    "porcelain_paths",
     "push_if_remote",
     "push_pending",
     "push_with_retry",
@@ -226,16 +227,56 @@ class HalfWrittenError(GitOpsError):
         )
 
 
+# A hook removal must scope its rm, path-limited commit and any rollback alike.
+_literal_paths = ContextVar("git_literal_paths", default=False)
+
+
+@contextlib.contextmanager
+def literal_pathspecs() -> Iterator[None]:
+    token = _literal_paths.set(True)
+    try:
+        yield
+    finally:
+        _literal_paths.reset(token)
+
+
+def _windows_push_env(repo: Path) -> dict[str, str]:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never",
+           "GIT_ASKPASS": "true", "SSH_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}
+    if "GIT_SSH_COMMAND" not in env:
+        configured = _git(repo, "config", "--get", "core.sshCommand")
+        if configured.returncode == 1:  # no value in any config scope
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
+        elif configured.returncode:
+            raise GitOpsError(f"cannot read core.sshCommand: {configured.stderr.strip()}")
+    return env
+
+
 def _git(
-    repo: Path, *args: str, timeout: float = GIT_LOCAL_TIMEOUT
+    repo: Path, *args: str, timeout: float = GIT_LOCAL_TIMEOUT, binary: bool = False
 ) -> subprocess.CompletedProcess:
     """One git call, always bounded. ``subprocess.run`` with no timeout is
     why "blocking with a sane timeout" was fiction (audit 2026-07-16)."""
     try:
-        return subprocess.run(
+        if os.name == "nt":
+            from .primitives._capture_windows import git_argv
+
+            remote = args[:1] in (("push",), ("pull",))
+            if _literal_paths.get():
+                args = ("--literal-pathspecs", *args)
+            try:
+                argv = git_argv(repo, args)
+            except ValueError as exc:
+                raise GitOpsError(f"invalid Git arguments in {repo}: {exc}") from exc
+            if binary:
+                return procs.run_bounded(argv, timeout=timeout, binary=True)
+            if remote:
+                return procs.run_bounded(argv, timeout=timeout, env=_windows_push_env(repo))
+            return procs.run_command(argv, timeout=timeout)
+        if binary:
+            return procs.run_bounded(["git", "-C", str(repo), *args], timeout=timeout, binary=True)
+        return procs.run_command(
             ["git", "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
@@ -289,10 +330,8 @@ def _index_lock_note(repo: Path) -> str:
 def _git_nolock(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """A short git call for error-reporting only — never raises, so a
     diagnostic can never become the exception it is describing."""
-    return subprocess.run(
+    return procs.run_command(
         ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
         timeout=5,
     )
 
@@ -306,13 +345,53 @@ def _git_ok(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return proc
 
 
+#: S-203: the two commands a person runs to give Git a name and
+#: email. self-learn prints them and never runs them (or any other way of
+#: setting an identity): the choice of name and email is the person's.
+IDENTITY_COMMANDS = (
+    'git config --global user.name "Your Name"',
+    'git config --global user.email "you@example.com"',
+)
+
+
+def identity_missing(repo: Path | str) -> bool:
+    """True when Git has no author or committer identity for a commit in
+    *repo*, asked without committing: ``git var GIT_AUTHOR_IDENT`` and
+    ``GIT_COMMITTER_IDENT`` read the environment variables and the local,
+    global and system configuration exactly as ``git commit`` does, and fail
+    exactly when it would refuse for want of a name or email (git 2.56,
+    probed 2026-11-29). Through the same bounded runner as every other git
+    call here. Anything that stops the question being asked (no such
+    folder, a timeout) answers False: only a known missing identity is ever
+    named as the cause of a failure."""
+    repo = Path(repo)
+    if not repo.is_dir():
+        return False
+    try:
+        return any(
+            _git(repo, "var", name).returncode != 0
+            for name in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")
+        )
+    except (GitOpsError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def identity_commands_text(indent: str = "  ") -> str:
+    """The two commands of :data:`IDENTITY_COMMANDS`, one per line."""
+    return "\n".join(indent + cmd for cmd in IDENTITY_COMMANDS)
+
+
 def stage(repo: Path, paths: Iterable[Path | str]) -> list[Path]:
     """``git add -- <existing touched paths>`` — targeted staging, never
     ``-A``. Vanished paths (deletions pre-staged by git mv/rm, or
     untracked-and-gone) are skipped. Returns what was actually staged."""
+    if os.name == "nt":
+        from .primitives._capture_windows import git_operand
+
+        paths = [repo / git_operand(repo, path) for path in paths]
     existing = [Path(p) for p in paths if Path(p).exists()]
     if existing:
-        _git_ok(repo, "add", "--", *[str(p) for p in existing])
+        _git_ok(repo, "add", "--", *[names.git_arg(repo, p) for p in existing])
     return existing
 
 
@@ -322,7 +401,7 @@ def unstage(repo: Path, paths: Iterable[Path | str]) -> None:
     refused. Never touches the worktree. A repo with no ``HEAD`` yet falls
     back to dropping the entries (``git rm --cached``), the same "not
     staged" end state."""
-    given = [str(p) for p in paths]
+    given = [names.git_arg(repo, p) for p in paths]
     if not given:
         return
     proc = _git(repo, "reset", "-q", "--", *given)
@@ -330,12 +409,37 @@ def unstage(repo: Path, paths: Iterable[Path | str]) -> None:
         _git_ok(repo, "rm", "-q", "--cached", "--ignore-unmatch", "--", *given)
 
 
+def _git_bytes(repo: Path, *args: str) -> bytes:
+    """Read a blob or machine-delimited records without text conversion."""
+    proc = _git(repo, *args, binary=True)
+    if proc.returncode:
+        raise GitOpsError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc.stdout
+
+
+def decode_git_path(data: bytes) -> str:
+    """Decode native Git names, including POSIX bytes in a Windows clone."""
+    if os.name == "nt":
+        # Windows fsdecode uses surrogatepass. Git tree names can instead
+        # contain arbitrary POSIX bytes, even in a Windows clone.
+        return data.decode("utf-8", "surrogateescape")
+    return os.fsdecode(data)
+
+
+def git_path_list(repo: Path, *args: str) -> list[str]:
+    """Read a Git -z name list. A failed lookup yields no candidates."""
+    proc = _git(repo, *args, binary=True)
+    if proc.returncode:
+        return []
+    return [decode_git_path(name) for name in proc.stdout.split(b"\0") if name]
+
+
 def staged_diff(repo: Path, paths: Iterable[Path | str] = ()) -> str:
     """``git diff --cached [-- <paths>]`` — the pre-commit diff of what a
     verb staged. T8's ``teach --route`` prints this (08 §1 `teach --route`
     pin: prints the diff as it applies)."""
     args = ["diff", "--cached"]
-    path_args = [str(p) for p in paths]
+    path_args = [names.git_arg(repo, p) for p in paths]
     if path_args:
         args += ["--", *path_args]
     return _git_ok(repo, *args).stdout
@@ -396,7 +500,7 @@ COMMIT_LOCK_TIMEOUT = 150.0
 #: on ourselves forever; nesting is a pass-through instead (audit
 #: 2026-07-16 BLOCKER 4: verbs commit to the ledger and then to a host, and
 #: future callers must not be able to self-deadlock by composing).
-_held_locks: set[str] = set()
+_held_locks = locks._held_locks
 
 
 def commit_lock_path(repo: Path) -> Path:
@@ -428,6 +532,11 @@ def commit_lock_path(repo: Path) -> Path:
     # absolute spelling, a symlinked worktree) used to key differently,
     # so an inner acquire could read as outermost. Resolving once here
     # keeps every caller's key identical for the same real file.
+    if os.name == "nt":
+        from .primitives._capture_windows import checked_path
+
+        lock = checked_path(gitdir, gitdir / "self-learn.commit.lock")
+        checked_path(gitdir, lock.with_name(lock.name + ".lck"))
     return (gitdir / "self-learn.commit.lock").resolve()
 
 
@@ -439,51 +548,8 @@ def _flock_lock(path: Path, timeout: float, wedged_by: str) -> Iterator[None]:
     not an omission, so it shares this exactly rather than reimplementing
     it). ``wedged_by`` names what a timeout blames, in the caller's own
     words."""
-    key = str(path)
-    if key in _held_locks:  # already ours — nesting must not self-deadlock
+    with locks.repo_section(path, timeout, wedged_by, timeout_error=GitOpsError):
         yield
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(path, "w", encoding="utf-8")
-    try:
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise GitOpsError(
-                        f"{wedged_by} lock {path} still held after "
-                        f"{timeout:g}s — another self-learn producer "
-                        f"(worker/miner/verb) is wedged mid-{wedged_by}"
-                    ) from None
-                time.sleep(0.02)
-                continue
-            # S-99: `cache_gc.prune` may unlink an idle lock file.
-            # A lock taken on a file that was unlinked after we opened it
-            # excludes nobody (the next opener creates a fresh file), so
-            # confirm the file we hold is still the one at `path`, and
-            # start over on a fresh one if not.
-            try:
-                same = os.fstat(fh.fileno()).st_ino == os.stat(path).st_ino
-            except OSError:
-                same = False
-            if same:
-                break
-            fh.close()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fh = open(path, "w", encoding="utf-8")
-        _held_locks.add(key)
-        try:
-            with contextlib.suppress(OSError):
-                fh.write(f"{os.getpid()}\n")
-                fh.flush()
-            yield
-        finally:
-            _held_locks.discard(key)
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    finally:
-        fh.close()
 
 
 @contextlib.contextmanager
@@ -551,6 +617,10 @@ def host_lock_path(path: Path, mode: str) -> Path:
     (and into its one shared ``info/exclude``) shared none. The mode is
     not read from here: this only chooses where the lock FILE lives. A
     path with no ``.git`` above it never runs git at all (PLAIN4)."""
+    if os.name == "nt" and mode == "plain":
+        from .primitives._capture_windows import verify_project
+
+        verify_project(names.ledger_home(), path)
     if mode == "git":
         return commit_lock_path(Path(path))
     if mode == "plain":
@@ -567,10 +637,14 @@ def host_lock_path(path: Path, mode: str) -> Path:
         # copies of one slug, free to drift.
         from .hosts import slug_for
 
-        cache_env = os.environ.get("XDG_CACHE_HOME")
-        base = Path(cache_env).expanduser() if cache_env else Path("~/.cache").expanduser()
+        app_root = names.cache_root()
         slug = slug_for(path)
-        return base / "self-learn" / f"host-{slug}.commit.lock"
+        if os.name == "nt":
+            from .primitives._capture_windows import checked_path
+
+            metadata = checked_path(app_root, app_root / f"host-{slug}.commit.lock")
+            checked_path(app_root, metadata.with_name(metadata.name + ".lck"))
+        return app_root / f"host-{slug}.commit.lock"
     raise GitOpsError(f"unknown host mode {mode!r} — expected 'git' or 'plain'")
 
 
@@ -608,19 +682,23 @@ def known_paths(repo: Path, paths: Iterable[Path | str]) -> list[str]:
     across two commits. Conversely a pathspec naming a never-tracked absent
     path makes git fail the whole commit ("did not match any file(s) known
     to git"), so unknown paths are dropped rather than passed through."""
+    if os.name == "nt":
+        from .primitives._capture_windows import git_operand
+
+        paths = [repo / git_operand(repo, path) for path in paths]
     out: list[str] = []
     for raw in paths:
         p = Path(raw)
         if p.exists():
-            out.append(str(p))
+            out.append(names.git_arg(repo, p))
             continue
         # --with-tree=HEAD widens ls-files from the index to the index UNION
         # HEAD, which is what catches the git-mv'd / git-rm'd old path.
         probe = _git(
-            repo, "ls-files", "--error-unmatch", "--with-tree=HEAD", "--", str(p)
+            repo, "ls-files", "--error-unmatch", "--with-tree=HEAD", "--", names.git_arg(repo, p)
         )
         if probe.returncode == 0:
-            out.append(str(p))
+            out.append(names.git_arg(repo, p))
     return out
 
 
@@ -632,7 +710,10 @@ def is_tracked(repo: Path, path: Path | str) -> bool:
     still lives in HEAD until the mv is committed. :func:`known_paths` is
     the HEAD-widened variant — use that one where an old, git-mv'd path
     must still count."""
-    return _git(repo, "ls-files", "--error-unmatch", "--", str(path)).returncode == 0
+    if os.name == "nt":
+        return _git(repo, "--literal-pathspecs", "ls-files", "--error-unmatch",
+                    "--", names.git_arg(repo, path, literal=True)).returncode == 0
+    return _git(repo, "ls-files", "--error-unmatch", "--", names.git_arg(repo, path)).returncode == 0
 
 
 def remove(repo: Path, path: Path | str) -> None:
@@ -641,7 +722,7 @@ def remove(repo: Path, path: Path | str) -> None:
     *path* raises — callers guard with :func:`is_tracked` first) and no
     ``-f`` (a tracked *path* modified since its last commit also raises;
     see M-D's report for whether either caller here can reach that shape)."""
-    _git_ok(repo, "rm", "--quiet", "--", str(path))
+    _git_ok(repo, "rm", "--quiet", "--", names.git_arg(repo, path))
 
 
 def commit(
@@ -775,18 +856,62 @@ def toplevel(path: Path | str) -> Path | None:
     return Path(out) if out else None
 
 
+def porcelain_paths(repo: Path) -> list[tuple[str, Path]]:
+    """``git status --porcelain -uall`` → [(XY, path)]. ``-uall`` so a
+    wholly-untracked BUCKET reports its files rather than the directory
+    (the miner's very first landing into a new project bucket is exactly
+    that case, and a directory pathspec would over-commit)."""
+    if os.name == "nt":
+        from .primitives._capture_windows import status_paths
+
+        return status_paths(repo, timeout=GIT_LOCAL_TIMEOUT)
+    proc = _git(repo, "status", "--porcelain", "-uall")
+    if proc.returncode != 0:
+        raise GitOpsError(
+            f"git status in {repo} failed: {(proc.stderr or proc.stdout).strip()}"
+        )
+    out: list[tuple[str, Path]] = []
+    for line in proc.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        xy, rest = line[:2], line[3:]
+        if " -> " in rest:  # rename: both halves, kept whole for the report
+            rest = rest.split(" -> ", 1)[1]
+        out.append((xy, repo / rest.strip('"')))
+    return out
+
+
 def paths_dirty(repo: Path, target: Path | str) -> bool:
     """True iff ``target`` has uncommitted changes (tracked-modified OR
     untracked) — the dirty-compile-target abort predicate."""
-    proc = _git_ok(repo, "status", "--porcelain", "--", str(target))
+    if os.name == "nt":
+        return bool(dirty_paths(repo, target))
+    proc = _git_ok(repo, "status", "--porcelain", "--", names.git_arg(repo, target))
     return bool(proc.stdout.strip())
+
+
+def _dirty_path_names(data: bytes) -> list[str]:
+    """Keep the Git spelling (including a directory's trailing slash)."""
+    fields = iter(data.split(b"\0")[:-1])
+    paths = []
+    for record in fields:
+        if len(record) < 4 or record[2:3] != b" ":
+            continue
+        if (b"R" in record[:2] or b"C" in record[:2]) and not next(fields, None):
+            continue
+        paths.append(decode_git_path(record[3:]))
+    return paths
 
 
 def dirty_paths(repo: Path, target: Path | str) -> list[str]:
     """The porcelain-reported paths under ``target`` — the file-list
     companion to :func:`paths_dirty` (U20: the commit-drift verb's
     ``--dry-run --json`` mode has no other data source, gate m6)."""
-    proc = _git_ok(repo, "status", "--porcelain", "--", str(target))
+    if os.name == "nt":
+        arg = names.git_arg(repo, target, literal=True)
+        data = _git_bytes(repo, "--literal-pathspecs", "status", "--porcelain", "-z", "--", arg)
+        return _dirty_path_names(data)
+    proc = _git_ok(repo, "status", "--porcelain", "--", names.git_arg(repo, target))
     return [line[3:] for line in proc.stdout.splitlines() if line.strip()]
 
 
@@ -798,7 +923,7 @@ def check_ignore(repo: Path, target: Path | str) -> bool:
     DOES raise via :func:`_git_ok`. Deliberately not a substring scan of
     ``.gitignore`` (P-A3 mechanism pin): this honors nested
     ``.gitignore`` files, negations, and the user's global excludes."""
-    proc = _git(repo, "check-ignore", "-q", "--", str(target))
+    proc = _git(repo, "check-ignore", "-q", "--", names.git_arg(repo, target))
     if proc.returncode in (0, 1):
         return proc.returncode == 0
     raise GitOpsError(
@@ -907,15 +1032,11 @@ def ignored_with_line(repo: Path, rel: str, line: str) -> bool:
     :func:`in_index_or_head`'s question. ``-q`` without ``-v``: with
     ``-v``, a path matched only by a NEGATION also exits 0 (measured,
     git 2.56.0). Nothing in the host or the ledger is written."""
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", prefix="self-learn-exclude-probe-", suffix=".txt"
-    ) as fh:
-        fh.write(line + "\n")
-        fh.flush()
+    with fsops.reopenable_text(line + "\n", prefix="self-learn-exclude-probe-", suffix=".txt") as probe:
         # No `--literal-pathspecs` here: check-ignore refuses that magic
         # (exit 128, measured); it reads its arguments as plain names.
         proc = _git(
-            repo, "-c", f"core.excludesFile={fh.name}",
+            repo, "-c", f"core.excludesFile={probe}",
             "check-ignore", "-q", "--no-index", "--", rel,
         )
     if proc.returncode in (0, 1):
@@ -989,6 +1110,11 @@ def ensure_excluded(repo: Path, patterns: Iterable[str]) -> bool:
     if not wanted:
         return False
     with commit_lock(repo):
+        if os.name == "nt":
+            from .primitives._capture_windows import checked_path
+
+            common = commit_lock_path(repo).parent
+            checked_path(common, common / "info" / "exclude")
         exclude = git_path(repo, "info/exclude")
         try:
             text = exclude.read_text(encoding="utf-8")

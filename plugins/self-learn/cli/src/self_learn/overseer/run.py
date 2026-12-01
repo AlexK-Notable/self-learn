@@ -35,12 +35,13 @@ from ruamel.yaml import YAML, YAMLError
 
 from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, user_model, verbs, worker
 from .. import effects as effects_mod
+from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import notices as project_notices
 from .. import report as report_mod
 from ..ledger import discover_buckets, resolve_home
 from ..ledger_ops import DEFAULT_DEFER_DAYS
-from ..primitives import chrono, fsops, procs
+from ..primitives import chrono, fsops, names, procs
 from ..records import Record, build_covered_by
 from . import discovery as discovery_mod, formats, health, notify, population as population_mod, skills as skills_mod
 from . import conversation
@@ -2038,6 +2039,22 @@ def _options_problem(
     return out, None
 
 
+def _plan_problem_windows(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """:func:`_plan_problem` on Windows for a plan with a ``cwd``: the cwd
+    is one drive-rooted path (``premises.windows_drive_path_problem``; a
+    path starting with ``/`` names nothing here), and every other rule is
+    the Linux one, applied to the plan without its cwd."""
+    from ..premises import windows_drive_path_problem
+
+    cwd = raw.get("cwd")
+    if not isinstance(cwd, str) or windows_drive_path_problem(cwd) is not None:
+        return None, "plan.cwd must be one absolute path, or null", None
+    plan, problem, refile = _plan_problem({**raw, "cwd": None})
+    if plan is not None:
+        plan["cwd"] = cwd
+    return plan, problem, refile
+
+
 def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """§3.8's plan: `{summary, cwd?, checks: [{say, command?}], steps:
     [{say, command?, sudo}], files: [{path, content}]}`. Answers `(plan,
@@ -2045,6 +2062,8 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     (the ask goes in the user's stead, named), never a plan an agent could
     reach a sudo step in. `plan.sudo` is derived from the steps; a `sudo`
     key the model wrote is ignored."""
+    if os.name == "nt" and isinstance(raw, dict) and raw.get("cwd") is not None:
+        return _plan_problem_windows(raw)
     if not isinstance(raw, dict):
         return None, "plan must be a mapping", None
     unknown = set(raw) - set(PLAN_MODEL_KEYS) - {"sudo"}
@@ -2113,6 +2132,63 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     return plan, None, None
 
 
+def _r2_ask_windows(
+    item: dict[str, Any], row: dict[str, Any], *,
+    known_statements: set[str] | None, look_at_home: Path | None, now: str,
+    notes: list[str], label: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """:func:`_r2_ask` on Windows for an ask with ``look_at``, step for step
+    in the Linux order: the secret scan over every field in the same key
+    order, then ``options`` and ``recommend``, then the look_at paths (each
+    one drive-rooted path, ``premises.windows_drive_path_problem``, filtered
+    by ``attention_packet.filter_look_at``'s Windows rules, its refusals put
+    in *notes* at the point Linux puts them), then every later rule, the
+    Linux code's, applied to the ask without its look_at. The kept paths
+    take look_at's place in the row (before statements).
+    ``test_windows_paths.py`` holds the two to the same verdicts and notes."""
+    from ..premises import windows_drive_path_problem
+
+    for key in ("options", "recommend", "plan", "look_at", "statements"):
+        hits = [hit for text in _strings(item.get(key)) for hit in scan.scan(text)]
+        if hits:
+            return None, f"{key} matched the secret scan ({hits[0].rule})"
+    options: list[dict[str, Any]] | None = None
+    if item.get("options") is not None:
+        options, problem = _options_problem(item["options"], register=bool(row.get("register")))
+        if problem is not None:
+            return None, problem
+    recommend = item.get("recommend")
+    if recommend is not None:
+        if (
+            not isinstance(recommend, dict) or set(recommend) - {"option", "reasoning"}
+            or not options or recommend.get("option") not in {o["id"] for o in options}
+        ):
+            return None, "recommend must be {option, reasoning} naming one of the ask's options"
+        if _text(recommend.get("reasoning")) is None:
+            return None, "recommend needs its reasoning"
+    raw_paths = item["look_at"]
+    if not isinstance(raw_paths, list) or not all(
+        isinstance(path, str) and windows_drive_path_problem(path) is None for path in raw_paths
+    ):
+        return None, "look_at must be a list of absolute paths"
+    if look_at_home is not None:
+        from .. import attention_packet
+
+        kept, refused = attention_packet.filter_look_at(look_at_home, list(raw_paths))
+        notes.extend(f"question {label}: look_at {why}" for why in refused)
+    else:
+        kept = list(raw_paths)[:5]
+    result, problem = _r2_ask({**item, "look_at": None}, row, known_statements=known_statements,
+                              look_at_home=look_at_home, now=now, notes=notes, label=label)
+    if result is None or not kept:
+        return result, problem
+    named = result.pop("statements", None)
+    result["look_at"] = kept
+    if named is not None:
+        result["statements"] = named
+    return result, problem
+
+
 def _r2_ask(
     item: dict[str, Any], row: dict[str, Any], *,
     known_statements: set[str] | None, look_at_home: Path | None, now: str,
@@ -2123,6 +2199,9 @@ def _r2_ask(
     None)`, or `(None, problem)` to drop it. A `needs: user` ask with no
     valid `because`, or whose plan puts a sudo step after a plain one, is
     filed in the user's stead with its own default, and named in *notes*."""
+    if os.name == "nt" and item.get("look_at") is not None:
+        return _r2_ask_windows(item, row, known_statements=known_statements,
+                               look_at_home=look_at_home, now=now, notes=notes, label=label)
     for key in ("options", "recommend", "plan", "look_at", "statements"):
         hits = [hit for text in _strings(item.get(key)) for hit in scan.scan(text)]
         if hits:
@@ -3233,10 +3312,10 @@ def _registered_labels(home: Path, paths: Iterable[str]) -> dict[str, str]:
     for path in paths:
         real = os.path.realpath(path)
         if hosts_mod.is_project_host(hosts, path):
-            out[path] = hosts.project_modes.get(real, "git")
+            out[path] = hosts.project_modes.get(names.registration_key(real), "git")
         elif removed is None:
             out[path] = "unknown"
-        elif real in removed:
+        elif names.registration_key(real) in removed:
             out[path] = "removed"
         else:
             out[path] = "no"
@@ -5448,7 +5527,8 @@ def _receipt_completed(
 
 
 def _manifest_introduction(home: Path, run_id: str) -> str:
-    relpath = execution_evidence.manifest_path(home, run_id).relative_to(home.resolve())
+    manifest = execution_evidence.manifest_path(home, run_id)
+    relpath = names.relative_key(home.resolve(), manifest)
     commits = gitops._git(  # noqa: SLF001 -- first committed recipe boundary
         home, "log", "--diff-filter=A", "--format=%H", "--reverse", "--", str(relpath)
     ).stdout.splitlines()
@@ -5469,9 +5549,7 @@ _RECORD_ROOTS = ("skills", "projects", "user")
 def _record_at_commit(
     home: Path, sha: str, record_id: str
 ) -> tuple[Path, Record] | None:
-    paths = gitops._git(  # noqa: SLF001 -- immutable candidate content
-        home, "ls-tree", "-r", "--name-only", sha, "--", *_RECORD_ROOTS
-    ).stdout.splitlines()
+    paths = gitops.git_path_list(home, "ls-tree", "-r", "-z", "--name-only", sha, "--", *_RECORD_ROOTS)
     matches = [path for path in paths if Path(path).name == f"{record_id}.md"]
     if len(matches) != 1:
         return None
@@ -7933,6 +8011,10 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         prompt_b = _phase_b_prompt(
             stage, selected, tuple(row["case"] for row in parked_rows), discovery=discovery_on,
         )
+        if prompt_platform.windows():
+            from .. import prompts_windows
+
+            prompt_b = prompts_windows.overseer_phase_b(prompt_b)
         _write_stage(stage, stage / "prompt-b.md", prompt_b)
         timeout_b = phase_timeout(timeout_seconds, len(blind) + len(parked_rows))
         outcome_b = _invoke(home, stage, prompt_b, timeout_b, "phase-b", run_id, sessions)

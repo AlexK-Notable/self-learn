@@ -426,6 +426,37 @@ def _dismissed_rows(report: dict) -> list[dict]:
     return rows
 
 
+#: S-203: `report --json`'s `inactive_here` kinds, in words.
+INACTIVE_KIND_WORDS = {
+    "guard": "Warning hook",
+    "premise probe": "Premise check",
+    "skill script": "Skill script",
+    "other": "Other",
+}
+
+
+def _inactive_here(report: dict) -> list[dict]:
+    """``inactive_here``: lessons and guards inactive on this machine
+    because of the operating system (S-203), read-only. A row
+    whose id starts with a lesson id links to that lesson."""
+    titles = {_text(r.get("id")): _text(r.get("title")) for r in _list(report.get("routed_live"))}
+    rows = []
+    for r in _list(report.get("inactive_here")):
+        ident = _text(r.get("id"))
+        lesson = ident.split("/", 1)[0] if ident.startswith("lrn-") else ""
+        kind = _text(r.get("kind"))
+        rows.append(
+            {
+                "id": ident,
+                "lesson": lesson,
+                "title": titles.get(lesson) or ident,
+                "kind": INACTIVE_KIND_WORDS.get(kind, kind),
+                "reason": _text(r.get("reason")),
+            }
+        )
+    return rows
+
+
 def _reach(report: dict) -> dict | None:
     """``surface_reach``: whether a placed rule lands where the assistant
     reads it. The headline counts and the per-kind table; the per-rule rows
@@ -601,6 +632,7 @@ def build_health(
         "deferred": _deferred_rows(report, titles),
         "dismissed": _dismissed_rows(report),
         "reach": _reach(report),
+        "inactive_here": _inactive_here(report),
         "budget": _budget_rows(report),
         "bucket_counts": _bucket_counts(report),
         "reference_note": _reference_note(report),

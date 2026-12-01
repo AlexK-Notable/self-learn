@@ -39,7 +39,6 @@ Other entries are disposable cache. Script quarantine is preserved user data.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import re
@@ -51,7 +50,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .ledger import resolve_home
-from .primitives import fsops
+from .primitives import fsops, locks, names
 
 __all__ = [
     "GLOB_WITNESS_DIR",
@@ -110,14 +109,12 @@ class PruneResult:
 
 def cache_root() -> Path:
     """``${XDG_CACHE_HOME:-~/.cache}/self-learn``, with no side effects."""
-    raw = os.environ.get("XDG_CACHE_HOME")
-    base = Path(raw).expanduser() if raw else Path("~/.cache").expanduser()
-    return base / "self-learn"
+    return names.cache_root()
 
 
 def home_digest(home: Path | str) -> str:
     """The 8-hex-digit namespace key ``worker.cache_dir`` uses."""
-    return hashlib.sha256(str(Path(home).expanduser()).encode("utf-8")).hexdigest()[:8]
+    return names.home_digest(home)
 
 
 def record_home(cache: Path, home: Path | str) -> None:
@@ -125,7 +122,7 @@ def record_home(cache: Path, home: Path | str) -> None:
     raises: a cache directory that cannot be annotated is merely one the
     pruner will not touch."""
     try:
-        want = str(Path(home).expanduser())
+        want = names.home_spelling(home)
         pointer = cache / HOME_POINTER
         try:
             if pointer.read_text(encoding="utf-8").strip() == want:
@@ -166,6 +163,9 @@ def _newest_mtime(directory: Path) -> float:
     (symlinks are not followed)."""
     newest = 0.0
     for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        if os.name == "nt":
+            # os.walk's followlinks flag need not exclude Windows junctions.
+            dirnames[:] = [name for name in dirnames if not fsops.is_link(Path(dirpath) / name)]
         for name in [dirpath, *(os.path.join(dirpath, n) for n in (*dirnames, *filenames))]:
             try:
                 newest = max(newest, os.lstat(name).st_mtime)
@@ -186,21 +186,35 @@ def _prune_homes(
         if not match:
             continue
         directory = root / name
-        if directory.is_symlink() or not directory.is_dir():
-            continue
-        quarantine = directory / "script-quarantine"
-        if not _gone(quarantine) or quarantine.is_symlink():
-            continue
-        if match.group(1) in keep:
-            continue
-        home = read_home_pointer(directory)
-        if home is None or home_digest(home) != match.group(1):
-            out.unattributed += 1
-            continue
-        if not _gone(home):
-            continue
-        if now - _newest_mtime(directory) < HOME_MIN_IDLE_SECS:
-            out.too_recent += 1
+        try:
+            if fsops.is_link(directory) or not directory.is_dir():
+                continue
+            quarantine = directory / "script-quarantine"
+            if os.name == "nt":
+                if fsops.is_link(quarantine) or not _gone(quarantine):
+                    continue
+            else:
+                if not _gone(quarantine) or fsops.is_link(quarantine):
+                    continue
+            if match.group(1) in keep:
+                continue
+            home = (
+                None if os.name == "nt" and fsops.is_link(directory / HOME_POINTER)
+                else read_home_pointer(directory)
+            )
+            if home is None or home_digest(home) != match.group(1):
+                out.unattributed += 1
+                continue
+            if not _gone(home):
+                continue
+            if now - _newest_mtime(directory) < HOME_MIN_IDLE_SECS:
+                out.too_recent += 1
+                continue
+        except OSError:
+            if os.name != "nt":
+                raise
+            # An uninspectable entry can also be inside this home. Keep the
+            # whole home so rmtree cannot reach that entry later in the pass.
             continue
         if not dry_run:
             try:
@@ -217,27 +231,13 @@ def _remove_if_unheld(path: Path) -> bool:
     ``gitops._flock_lock`` re-checks the same thing after it locks, so a
     process that opened the old file just before the unlink retries on a
     fresh one instead of holding a lock nobody else can see."""
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
-    except OSError:
-        return False
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:  # held (EWOULDBLOCK) or unlockable: not ours to remove
-            return False
-        try:
-            if os.stat(path).st_ino != os.fstat(fd).st_ino:
-                return False
-            os.unlink(path)
-            return True
-        except OSError:
-            return False
-    finally:
-        os.close(fd)  # closing drops the flock
+    return locks.retire_if_idle(path)
 
 
 def _prune_locks(root: Path, now: float, dry_run: bool, out: PruneResult) -> None:
+    # Windows lock retirement needs its own protocol and entry link check.
+    if not locks.can_retire_idle():
+        return
     try:
         names = sorted(os.listdir(root))
     except OSError:
@@ -269,11 +269,14 @@ def _prune_glob_witnesses(root: Path, now: float, dry_run: bool, out: PruneResul
     swap of the cache directory from redirecting cleanup outside it.
     """
     try:
-        fd = os.open(root / GLOB_WITNESS_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if os.name == "nt":
+            # Follow the configured root, then refuse a redirecting child.
+            root = root.resolve()
+        scope = fsops.safe_directory(root / GLOB_WITNESS_DIR)
     except OSError:
         return
-    try:
-        with os.scandir(fd) as entries:
+    with scope as directory:
+        with directory.entries() as entries:
             for entry in entries:
                 if _GLOB_WITNESS_RE.fullmatch(entry.name):
                     limit = GLOB_WITNESS_MAX_AGE_SECS
@@ -281,6 +284,12 @@ def _prune_glob_witnesses(root: Path, now: float, dry_run: bool, out: PruneResul
                     limit = GLOB_WITNESS_TEMP_MAX_AGE_SECS
                 else:
                     continue
+                if os.name == "nt":
+                    try:
+                        if fsops.is_link(root / GLOB_WITNESS_DIR / entry.name):
+                            continue
+                    except OSError:
+                        continue
                 try:
                     info = entry.stat(follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode):
@@ -289,14 +298,12 @@ def _prune_glob_witnesses(root: Path, now: float, dry_run: bool, out: PruneResul
                         out.too_recent += 1
                         continue
                     if not dry_run:
-                        os.unlink(entry.name, dir_fd=fd)
+                        directory.unlink(entry.name)
                     out.removed_glob_witnesses.append(entry.name)
                 except FileNotFoundError:
                     continue  # another cleanup pass won the race
                 except OSError as exc:
                     out.errors.append(f"{GLOB_WITNESS_DIR}/{entry.name}: {exc}")
-    finally:
-        os.close(fd)
 
 
 def prune(

@@ -3,8 +3,8 @@
 decisions D1-D7, which revise design r2 §0 call 3 and S-130).
 
 As in test_inbox.py: page reads (`ledger.attention`,
-`ledger.attention_packet`, `ledger.workspace_rows`, and here
-`ledger.answered_item`) are monkeypatched; `FakeRunner` carries verb
+`ledger.attention_packet`, `ledger.inbox_item`, and here its answered
+ask, `Reads.answered`) are monkeypatched; `FakeRunner` carries verb
 invocations only. Every absence assertion is preceded by a positive
 control that the region it looks in rendered. Each test names the
 mutation it was checked against.
@@ -84,7 +84,7 @@ def _no_answered(monkeypatch, found=None):
         calls.append({"item_id": item_id, "subject": subject})
         return found(item_id, subject) if callable(found) else found
 
-    monkeypatch.setattr(ledger, "answered_item", answered)
+    monkeypatch.setattr(Reads, "answered", staticmethod(answered))
     return calls
 
 
@@ -311,7 +311,7 @@ def test_a_working_login_check_redraws_the_chip_at_the_top(tmp_path, monkeypatch
     """D3 (walk 2 #004: the closed login item still read "Needs you · log
     in"): the check that works redraws the chip out of band. Mutation:
     drop the chips from the login partial -> red."""
-    monkeypatch.setattr(ledger, "scheduler_next", lambda home: None)
+    monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(ok=True, next_job=None))
     reads = Reads(_doc(LOGIN, OO7))
     client, *_ = make_client(tmp_path, monkeypatch, reads)
     reads.doc = _doc(OO7)
@@ -495,9 +495,9 @@ _DONE = _item("att-0000000001d0", "decided.approved-done", "decided", None,
 
 
 def _moved(monkeypatch, successor):
-    monkeypatch.setattr(ledger, "answered_item", lambda home, *, item_id=None, subject=None: None)
-    monkeypatch.setattr(ledger, "ask_successor",
-                        lambda home, item_id: successor if item_id == ID_OO7 else None)
+    monkeypatch.setattr(Reads, "answered", staticmethod(lambda home, *, item_id=None, subject=None: None))
+    monkeypatch.setattr(Reads, "successor",
+                        staticmethod(lambda home, item_id: successor if item_id == ID_OO7 else None))
 
 
 def test_a_stale_tab_answers_the_approved_item_by_its_own_rules(tmp_path, monkeypatch):
@@ -694,8 +694,8 @@ def test_pasted_agent_text_sent_by_a_key_is_called_the_agents_draft(tmp_path, mo
     (`origin: draft-edited`) is "the agent's draft", typed text "your
     words". Mutation R11: `whose_words` ignores a `draft-` origin -> red."""
     origin = {"value": "draft-edited"}
-    monkeypatch.setattr(ledger, "answer_preview", lambda home, item_id, **kw: {
-        "origin": origin["value"], "recorded_as": None, "matched": None, "problem": None})
+    monkeypatch.setattr(Reads, "preview", staticmethod(lambda home, item_id, **kw: {
+        "origin": origin["value"], "recorded_as": None, "matched": None, "problem": None}))
     _no_answered(monkeypatch)
     runner = FakeRunner()
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(CONFLICT)), runner=runner)

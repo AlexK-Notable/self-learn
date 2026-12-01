@@ -143,7 +143,7 @@ from .compilers import (
     reference_target_path,
 )
 from .hosts import HostsError, host_mode, load_hosts, validate_host_path
-from .primitives import chrono, fsops, yamlio
+from .primitives import chrono, fsops, links, names, yamlio
 from .scan import scan as secret_scan
 from .skill_registry import STATUS_LIVE, STATUS_RETIRED, SkillRegistryError
 from .skill_scaffold import (
@@ -377,14 +377,14 @@ def _place_link(link: Path, target: Path) -> str:
             f"{target} has no {SKILL_ENTRY_FILE}; refusing to link {link} to a missing folder"
         )
     outcome = "created"
-    if link.is_symlink():
-        if os.readlink(link) == str(target) or (
-            link.exists() and link.resolve() == target.resolve()
+    if links.is_managed(link):
+        if links.read_target(link) == str(target) or (
+            link.exists() and links.resolve_target(link) == target.resolve()
         ):
             return "unchanged"
         if link.exists():
             raise SkillLinkError(
-                f"{link} already links to {link.resolve()}; a working link to another "
+                f"{link} already links to {links.resolve_target(link)}; a working link to another "
                 "folder is not replaced"
             )
         outcome = "replaced"  # a dangling link
@@ -394,12 +394,16 @@ def _place_link(link: Path, target: Path) -> str:
         )
     link.parent.mkdir(parents=True, exist_ok=True)
     temporary = link.parent / f".{link.name}.self-learn-{uuid.uuid4().hex[:8]}"
-    os.symlink(str(target), temporary)
+    links.create(temporary, target, directory=True)
+    published = False
     try:
-        os.replace(temporary, link)
+        links.replace_staged(temporary, link)
+        published = True
     finally:
-        if temporary.is_symlink():
-            temporary.unlink()
+        # Native publication owns cleanup once its public target has changed.
+        if os.name != "nt" or not published:
+            if links.is_managed(temporary):
+                links.remove(temporary)
     return outcome
 
 
@@ -418,7 +422,7 @@ def relink(home: Path | str, name: str) -> tuple[str | None, str | None]:
         return None, None
     try:
         return link_skill(root, name), None
-    except SkillLinkError as exc:
+    except (SkillLinkError, links.LinkRefused) as exc:
         return None, str(exc)
 
 
@@ -435,14 +439,14 @@ def unlink_skill(skills_root: Path | str, name: str) -> bool:
 
 def _drop_link(link: Path, target: Path) -> bool:
     """The locked half of :func:`unlink_skill`."""
-    if not link.is_symlink():
+    if not links.is_managed(link):
         return False
-    points_here = os.readlink(link) == str(target)
+    points_here = links.read_target(link) == str(target)
     if not points_here and link.exists():
-        points_here = link.resolve() == target.resolve()
+        points_here = links.resolve_target(link) == target.resolve()
     if not points_here:
         return False
-    link.unlink()
+    links.remove(link)
     return True
 
 
@@ -505,6 +509,9 @@ def _read_tree(directory: Path) -> dict[str, str]:
                 continue
             key = file_path.relative_to(directory).as_posix()
             files[key] = file_path.read_bytes().decode("utf-8", errors="backslashreplace")
+            if os.name == "nt":  # a CRLF checkout of an LF blob (core.autocrlf) reads as the blob;
+                # a skill write reads its draft the same way (_preflight)
+                files[key] = files[key].replace("\r\n", "\n")
     return files
 
 
@@ -1042,6 +1049,12 @@ class _Plan:
         """The writes whose bytes differ from what is on disk."""
         out: dict[Path, str] = {}
         for path, text in self.writes.items():
+            if os.name == "nt" and path == self.root / _MARKETPLACE_REL:  # its own CRLF bytes
+                from ._windows_integration import holds_bytes
+
+                if not holds_bytes(path, text):
+                    out[path] = text
+                continue
             try:
                 same = path.is_file() and path.read_text(encoding="utf-8") == text
             except (OSError, UnicodeDecodeError):
@@ -1203,7 +1216,7 @@ def _secret_problems(files: Mapping[Any, Any]) -> list[str]:
 def _dirty_under(root: Path, paths: list[Path]) -> set[str]:
     """Repo-relative paths ``git status`` reports changed or untracked under
     *paths* (every untracked file listed, not just its folder)."""
-    rels = [os.path.relpath(p, root) for p in paths]
+    rels = [names.relative_key(root, p, method="relpath") for p in paths]
     proc = gitops._git_ok(  # noqa: SLF001 -- the porcelain read this needs has no public wrapper
         root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *rels
     )
@@ -1232,7 +1245,7 @@ def _head_text(root: Path, path: Path) -> str | None:
 
 
 def _tracked_under(root: Path, directory: Path) -> list[Path]:
-    rel = os.path.relpath(directory, root)
+    rel = names.relative_key(root, directory, method="relpath")
     proc = gitops._git_ok(root, "ls-files", "-z", "--", rel)  # noqa: SLF001
     return [root / item for item in proc.stdout.split("\0") if item]
 
@@ -1258,6 +1271,18 @@ def _preflight(
         )
     if not isinstance(files, Mapping):
         raise _Refused(KIND_BAD_LINE, ["the draft must map file paths to their text"])
+    if os.name == "nt":  # a CRLF draft is its LF text, as the deployed files read (_read_tree)
+        files = {key: value.replace("\r\n", "\n") if isinstance(value, str) else value
+                 for key, value in files.items()}
+    if os.name == "nt":  # deployment and relink expose the skill's frontmatter
+        from ._windows_integration import skill_hook_refusal
+
+        exposing = files.get(SKILL_ENTRY_FILE)
+        refusal = skill_hook_refusal(
+            home, name, exposing=exposing if isinstance(exposing, str) else None, moving=False
+        )
+        if refusal is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     registry = _load_registry(home)
     root = _skills_root(home)
     owned = registry.is_owned(name)
@@ -1304,7 +1329,7 @@ def _preflight(
         if _entries_named(market_data, name):
             taken.append(f"{_MARKETPLACE_REL} already has an entry named {name}")
         link = link_path(name)
-        if link.is_symlink() or link.exists():
+        if links.is_any_link(link) or link.exists():
             taken.append(f"{link} already exists")
         held = _bucket_records(home, name)
         if held:
@@ -1411,6 +1436,12 @@ def _preflight(
     if market_base is None:
         market_base = marketplace.read_text(encoding="utf-8")
     plan.writes[marketplace] = _marketplace_with(market_base, name, description)
+    if os.name == "nt":  # the file keeps each line's own ending
+        from ._windows_integration import BARE_CR, bare_cr, marketplace_text
+
+        if bare_cr(marketplace):
+            raise _Refused(KIND_NEEDS_PERSON, [BARE_CR])
+        plan.writes[marketplace] = marketplace_text(marketplace, plan.writes[marketplace])
 
     # The authored state after the write: SKILL.md and the draft's
     # references, plus every other deployed file, which the write leaves.
@@ -1509,10 +1540,16 @@ def _preflight(
 
     # -- uncommitted changes that are not this write's own bytes
     dirty = _dirty_under(root, [plan.plugin_dir, marketplace])
-    ours = {os.path.relpath(p, root): text for p, text in plan.writes.items()}
+    ours = {names.relative_key(root, p, method="relpath"): text for p, text in plan.writes.items()}
     busy: list[str] = []
     for rel in sorted(dirty):
         intended = ours.get(rel)
+        if os.name == "nt" and root / rel == marketplace:  # its own CRLF bytes
+            from ._windows_integration import holds_bytes
+
+            if intended is None or not holds_bytes(root / rel, intended):
+                busy.append(rel)
+            continue
         try:
             disk = (root / rel).read_text(encoding="utf-8") if (root / rel).is_file() else None
         except (OSError, UnicodeDecodeError):
@@ -1649,7 +1686,7 @@ def _deploy(plan: _Plan, subject: str, body: str) -> str | None:
     # Changed files, plus this write's own bytes an interrupted run left
     # uncommitted (the preflight let only those through).
     dirty = _dirty_under(root, list(plan.writes))
-    leftovers = {p for p in plan.writes if os.path.relpath(p, root) in dirty}
+    leftovers = {p for p in plan.writes if names.relative_key(root, p, method="relpath") in dirty}
     paths = sorted(set(changed) | leftovers)
     if not paths and not plan.removals:
         return None
@@ -1858,6 +1895,11 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
     """``None`` when the skill is already retired (nothing to do)."""
     if not _valid_name(name):
         raise _Refused(KIND_BAD_LINE, [f"{name!r} is not a skill name"])
+    if os.name == "nt":  # before the global script audit and any write
+        from ._windows_integration import skill_hook_refusal
+
+        if (refusal := skill_hook_refusal(home, name)) is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     _scripts_inactive(home, name)
     registry = _load_registry(home)
     row = registry.row(name)
@@ -1889,6 +1931,11 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
             [f"uncommitted changes in the skills root: {', '.join(sorted(dirty))}; retry once they are committed"],
         )
     removals = _tracked_under(root, plugin_dir) if plugin_dir.is_dir() else []
+    if os.name == "nt":
+        from ._windows_integration import BARE_CR, bare_cr
+
+        if bare_cr(marketplace):
+            raise _Refused(KIND_NEEDS_PERSON, [BARE_CR])
     return _RetirePlan(
         name=name, root=root, row=row, removals=removals,
         marketplace_text=_marketplace_without(marketplace.read_text(encoding="utf-8"), name),
@@ -1914,6 +1961,10 @@ def _remove_plugin(plan: _RetirePlan, subject: str, body: str) -> str | None:
     marketplace = root / _MARKETPLACE_REL
     paths: list[Path] = []
     if marketplace.read_text(encoding="utf-8") != plan.marketplace_text:
+        if os.name == "nt":  # the file keeps each line's own ending
+            from ._windows_integration import marketplace_text
+
+            plan.marketplace_text = marketplace_text(marketplace, plan.marketplace_text)
         fsops.atomic_write(
             marketplace, plan.marketplace_text, preserve_mode=True, fsync=True, follow_symlinks=True
         )
@@ -2357,7 +2408,7 @@ def _holds(path: Path, text: str) -> bool:
 
 
 def _make_executable(path: Path) -> None:
-    os.chmod(path, path.stat().st_mode | 0o111)
+    fsops.finish_mode(path, path.stat().st_mode | 0o111, method="os")
 
 
 def _lessons_routed_to(home: Path, name: str) -> list[tuple[str, Path]]:
@@ -2391,7 +2442,7 @@ def _lessons_routed_to(home: Path, name: str) -> list[tuple[str, Path]]:
 def _bucket_records(home: Path, name: str) -> list[str]:
     """The ids of every record filed anywhere in the ledger bucket
     ``skills/<name>/`` (pending, resolved, or any other folder in it)."""
-    bucket = home / "skills" / name
+    bucket = names.component_path(home / "skills", name)
     if not bucket.is_dir():
         return []
     return sorted({p.stem for p in bucket.rglob("lrn-*.md") if p.is_file()})
@@ -2511,7 +2562,7 @@ def _rename_bucket_check(home: Path, plan: _RenamePlan) -> None:
     chooses another; no person is needed). Records this rename already
     carried there (an interrupted run) are its own. Run on a first run and
     on every resumed run that is not done."""
-    bucket = home / "skills" / plan.new
+    bucket = names.component_path(home / "skills", plan.new)
     if not bucket.is_dir():
         return
     others = sorted(
@@ -2554,7 +2605,7 @@ def _rename_name_check(home: Path, plan: _RenamePlan, vetoed: set[str]) -> None:
             f"({os.path.relpath(others[0], root)})"
         )
     link = link_path(new)
-    if link.is_symlink() or link.exists():
+    if links.is_any_link(link) or link.exists():
         taken.append(f"{link} already exists")
     problems += [f"name-collision: {t}" for t in taken]
     if problems:
@@ -2628,7 +2679,16 @@ def _rename_host_plan(plan: _RenamePlan) -> None:
             [f"the skills root has no committed {_MARKETPLACE_REL}"],
         )
     plan.marketplace_head = market
+    if os.name == "nt":  # the layout check reads LF text; the write restores CRLF below
+        market = market.replace("\r\n", "\n")
     plan.marketplace_text = _marketplace_renamed(market, old, new)
+    if os.name == "nt":  # each line keeps its own ending; the plan keeps its rollback bytes
+        from . import _windows_integration as _win
+
+        if _win.bare_cr(root / _MARKETPLACE_REL):
+            raise _Refused(KIND_NEEDS_PERSON, [_win.BARE_CR])
+        plan.marketplace_text = _win.marketplace_text(root / _MARKETPLACE_REL, plan.marketplace_text)
+        _win.snapshot(plan, [root / _MARKETPLACE_REL, *plan.removals])
     try:
         plan.current_sha = _authored_sha(old_skill)
         plan.new_sha = _authored_sha(new_skill)
@@ -2646,9 +2706,9 @@ def _rename_dirty_check(plan: _RenamePlan) -> None:
     dirty = _dirty_under(
         root, [root / "plugins" / plan.old, root / "plugins" / plan.new, marketplace]
     )
-    ours = {os.path.relpath(p, root): text for p, text in plan.writes.items()}
+    ours = {names.relative_key(root, p, method="relpath"): text for p, text in plan.writes.items()}
     ours[_MARKETPLACE_REL] = plan.marketplace_text
-    gone = {os.path.relpath(p, root) for p in plan.removals}
+    gone = {names.relative_key(root, p, method="relpath") for p in plan.removals}
     busy: list[str] = []
     for rel in sorted(dirty):
         path = root / rel
@@ -2686,6 +2746,11 @@ def _rename_preflight(
     no live old row is a FINISHED rename. A live old row with another
     ``created`` stamp is a skill made under the old name since, and is
     renamed only as a first run would be (refused: the new name is taken)."""
+    if os.name == "nt":  # before the global script audit and any write
+        from ._windows_integration import skill_hook_refusal
+
+        if (refusal := skill_hook_refusal(home, old)) is not None:
+            raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
     _scripts_inactive(home, old)
     for value in (old, new):
         if not _valid_name(value):
@@ -2901,6 +2966,10 @@ def _undo_move(plan: _RenamePlan) -> str:
     """Put the skills root back as HEAD has it after a failed step 2: the
     new files gone, the old ones back, the marketplace as committed, all
     of it unstaged. Returns a sentence for the report."""
+    if os.name == "nt":  # each file once, to the bytes the plan found
+        from ._windows_integration import undo_move
+
+        return undo_move(plan)
     root = plan.root
     marketplace = root / _MARKETPLACE_REL
     for path in plan.writes:
@@ -3013,7 +3082,7 @@ def _settle_section(
         )
     if not section.changed:
         return None, None
-    rel = os.path.relpath(target, root)
+    rel = names.relative_key(root, target, method="relpath")
     try:
         gitops.stage(root, [target])
         sha = gitops.commit(

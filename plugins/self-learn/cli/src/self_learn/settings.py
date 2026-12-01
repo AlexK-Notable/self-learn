@@ -118,17 +118,20 @@ defaults into this table now would let the two drift.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import re
 import shlex
 import socket
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
 from . import attribution, config, gitops, intents, ledger
+from .primitives import fsops
 
 __all__ = [
     "Kind",
@@ -517,7 +520,15 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     if not setting.override_channel:
         return None
     override_var = _override_env_var(setting.name)
-    result = config.read_override(setting.name)
+    if _SKIP_OWN_OVERRIDES.get():
+        # One look, under the lock the span changes both under: the count
+        # and the variable are seen together or not at all.
+        with _OWN_OVERRIDES_LOCK:
+            if _OWN_OVERRIDES.get(override_var, 0) > 0:
+                return None  # this process's own span, asked to be left out
+            result = config.read_override(setting.name)
+    else:
+        result = config.read_override(setting.name)
     if result is None:
         return None
     override_raw, is_none = result
@@ -1086,6 +1097,24 @@ REGISTRY: tuple[Setting, ...] = (
         default=True,
         description="reuse the last sweep of the agent transcripts from a file; off parses them all again every time (slow, and the inbox may time out)",
     ),
+    # ---------------------------------------------------- records (S-205)
+    Setting(
+        name="records.disk_cache",
+        env_var="SELF_LEARN_RECORDS_DISK_CACHE",
+        config_section="records",
+        config_key="disk_cache",
+        kind="bool",
+        # On: a command reads each lesson's header from a plain copy kept
+        # under the cache root, keyed on the lesson file's exact text, and
+        # parses only lessons it has not seen (`record_cache`). Off: the
+        # file is neither read nor written and every process parses every
+        # lesson again, as before 2026-11-30 -- the rollback switch if the
+        # file is ever suspected of a wrong answer. A running process asks
+        # again every few seconds, so the host and the web UI need no
+        # restart.
+        default=True,
+        description="reuse each lesson's parsed header from a file; off parses every lesson again in every command (slower pages and commands)",
+    ),
     # ------------------------------------------------------- analyst
     Setting(
         name="analyst.timeout_secs",
@@ -1574,6 +1603,23 @@ REGISTRY: tuple[Setting, ...] = (
         description=(
             "whether the host process restarts itself, between jobs, once the "
             "self-learn code it runs has changed on disk"
+        ),
+    ),
+    # S-207: the host process answers the web UI's reads over a socket
+    # only this user can open (`reads`), so a page does not start a
+    # command for each one. On by default; off, the process never listens
+    # and every read is a command again -- the rollback switch. Read when
+    # the process starts.
+    Setting(
+        name="serve.reads",
+        env_var="SELF_LEARN_SERVE_READS",
+        config_section="serve",
+        config_key="reads",
+        kind="bool",
+        default=True,
+        description=(
+            "whether the host process answers the web UI's reads itself; "
+            "off, each read starts a command (slower pages)"
         ),
     ),
     # -------------------------------------------------------- ledger
@@ -2161,15 +2207,58 @@ def override(name: str, value: SettingValue) -> Iterator[None]:
             f"setting whose OWN default is None accepts None here."
         )
     env_var = _override_env_var(name)
+    encoded = _encode_override_value(value, setting.kind)
     prior = os.environ.get(env_var)
-    os.environ[env_var] = _encode_override_value(value, setting.kind)
+    # Only a span that put the override there counts as this process's
+    # own: one already in the environment was somebody's, and stays shown.
+    # The count and the variable change together under one lock, which
+    # `without_own_overrides`'s reader takes for its one look, so a reader
+    # on another thread never sees the variable without the count.
+    own = prior is None
+    with _OWN_OVERRIDES_LOCK:
+        if own:
+            _OWN_OVERRIDES[env_var] = _OWN_OVERRIDES.get(env_var, 0) + 1
+        os.environ[env_var] = encoded
     try:
         yield
     finally:
-        if prior is None:
-            os.environ.pop(env_var, None)
-        else:
-            os.environ[env_var] = prior
+        with _OWN_OVERRIDES_LOCK:
+            if prior is None:
+                os.environ.pop(env_var, None)
+            else:
+                os.environ[env_var] = prior
+            if own:
+                left = _OWN_OVERRIDES.get(env_var, 0) - 1
+                if left > 0:
+                    _OWN_OVERRIDES[env_var] = left
+                else:
+                    _OWN_OVERRIDES.pop(env_var, None)
+
+
+#: Override variables this process set on itself with :func:`override` and
+#: has not yet taken back, with how many open spans hold each.
+_OWN_OVERRIDES: dict[str, int] = {}
+_OWN_OVERRIDES_LOCK = threading.Lock()
+_SKIP_OWN_OVERRIDES: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "self_learn_skip_own_overrides", default=False
+)
+
+
+@contextlib.contextmanager
+def without_own_overrides() -> Iterator[None]:
+    """Resolve settings, inside this span and in this thread only, as if
+    this process's own :func:`override` spans were not open (S-207). For a
+    reader that reports the settings to a person from inside a process
+    that is holding an override on itself: the host service answering the
+    Settings page while a job runs would otherwise show
+    ``worker.autokick`` as overridden "for this terminal only", which
+    nobody did. An override that was already in the environment when the
+    span opened is not this process's own and is still reported."""
+    token = _SKIP_OWN_OVERRIDES.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_OWN_OVERRIDES.reset(token)
 
 
 def retired_keys(home: Path | str) -> list[str]:
@@ -2506,7 +2595,16 @@ def host_extra_roots(home: Path | str) -> tuple[list[Path], list[str]]:
             bad.append(f"{text} is not an existing directory")
         elif real == Path(real.anchor):
             bad.append(f"{text} is the filesystem root, which would admit every directory")
-        elif real.stat().st_uid != os.getuid():
+        elif os.name == "nt":
+            try:
+                owned = fsops.owned_by_current_user(real)
+            except OSError:  # The directory can be visible without READ_CONTROL.
+                owned = False
+            if not owned:
+                bad.append(f"{text} is not owned by the current user")
+            elif real not in good:
+                good.append(real)
+        elif not fsops.owned_by_current_user(real):
             bad.append(f"{text} is not owned by the current user")
         elif real not in good:
             good.append(real)

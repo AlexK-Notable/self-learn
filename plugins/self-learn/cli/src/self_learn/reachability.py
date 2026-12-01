@@ -42,8 +42,9 @@ off it goes through ``getattr(..., <default>)``.
 from __future__ import annotations
 
 import json
+import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import domain
@@ -90,6 +91,9 @@ class VerdictList(list):
     (``T-ONE-PREDICATE``) or a plain ``list`` return still behaves."""
 
     unparseable_records: int = 0
+    #: S-203: hook verdicts whose state is :data:`INACTIVE`,
+    #: kept out of the list itself.
+    inactive: "tuple[Verdict, ...]" = ()
     instrument_state: str = "ok"
     claude_dir_usable: bool = True
     settings_usable: bool = True
@@ -114,6 +118,13 @@ class Instrument:
     marketplaces: dict[str, str]  # marketplace name -> installLocation (§5.1A)
     hook_registrations: tuple[tuple[str, str, str], ...]  # (event, matcher, command)
     problem: str | None
+    #: §5.1A answers already worked out in this call, by (plugin,
+    #: marketplace): every skill lesson asks about every enabled plugin, and
+    #: each answer read and parsed that marketplace's `marketplace.json`
+    #: again (measured 2026-11-30: 3,784 reads for 86 lessons, 1.4 s).
+    plugin_roots: dict[tuple[str, str], Path | None] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
 
 def read_instrument(claude_dir: Path) -> Instrument:
@@ -146,7 +157,11 @@ def read_instrument(claude_dir: Path) -> Instrument:
         state = "settings-absent"
     else:
         try:
-            data = json.loads(settings_path.read_text(encoding="utf-8"))
+            # Windows (S-201): a settings.json that starts with a UTF-8
+            # byte-order mark (PowerShell 5.1 writes one) is one guard
+            # activation accepts and keeps, so it is read here too.
+            encoding = "utf-8-sig" if os.name == "nt" else "utf-8"
+            data = json.loads(settings_path.read_text(encoding=encoding))
         except (OSError, ValueError) as exc:
             state = "settings-unparseable"
             settings_usable = False
@@ -177,6 +192,10 @@ def read_instrument(claude_dir: Path) -> Instrument:
                             cmd = hook.get("command") if isinstance(hook, dict) else None
                             if isinstance(cmd, str):
                                 hook_registrations.append((event, matcher_str, cmd))
+                                if os.name == "nt":
+                                    rule = _windows_rule_argument(hook)
+                                    if rule is not None:
+                                        hook_registrations.append((event, matcher_str, rule))
 
     # known_marketplaces.json (§5.1A) — the CLAUDE-DIR facet, not settings:
     # a read failure here leaves `marketplaces` empty and never sets
@@ -217,7 +236,15 @@ def _resolve_plugin_root(instrument: Instrument, plugin: str, marketplace: str) 
     """§5.1A steps 1-3: the plugin's root dir, or `None` when undecidable
     at any step (missing installLocation, non-dir installLocation,
     unreadable/unparseable marketplace.json, no matching plugin entry, or
-    a non-string `source`)."""
+    a non-string `source`). Worked out once per (plugin, marketplace) for
+    one instrument, i.e. once per :func:`reachability_rows` call."""
+    key = (plugin, marketplace)
+    if key not in instrument.plugin_roots:
+        instrument.plugin_roots[key] = _plugin_root(instrument, plugin, marketplace)
+    return instrument.plugin_roots[key]
+
+
+def _plugin_root(instrument: Instrument, plugin: str, marketplace: str) -> Path | None:
     install = instrument.marketplaces.get(marketplace)
     if install is None:
         return None
@@ -540,21 +567,63 @@ def _matcher_covers(matcher: str, tool: str) -> bool | None:
         return None
 
 
+def _windows_rule_argument(hook: dict) -> str | None:
+    """Windows only (S-201): a guard is registered there as a program with
+    arguments (``self-learn-hook.exe evaluate --rule <file> ...``), so the
+    entry's ``command`` names the shared program, not the guard. The rule
+    file its arguments name identifies the guard instead; ``None`` when the
+    entry names none."""
+    args = hook.get("args")
+    if not isinstance(args, list):
+        return None
+    for n, arg in enumerate(args):
+        if not isinstance(arg, str):
+            continue
+        if arg == "--rule" and n + 1 < len(args) and isinstance(args[n + 1], str):
+            return args[n + 1]
+        if arg.startswith("--rule="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+#: S-203: a guard inactive on this machine because of the
+#: operating system (`os_fit.guard_reason`). Never a row of the
+#: reachability domain: :func:`reachability_rows` keeps such verdicts aside
+#: on ``VerdictList.inactive``, so no count, no FAIL and no repair sheet
+#: ever sees them.
+INACTIVE = "inactive"
+
+
 def _rp_hook(
     claude_dir: Path,
     record: Record,
     routing: dict,
     instrument: Instrument,
     skills_root: Path | None,
+    home: Path | None = None,
 ) -> tuple[str, str, str, Path | None]:
     meta = routing.get("hook") or {}
     rel = meta.get("script_path")
+
+    def _inactive(script: Path | None) -> tuple[str, str, str, Path | None] | None:
+        if home is None:
+            return None
+        from . import os_fit
+
+        name = Path(str(rel)).name if rel else None
+        reason = os_fit.guard_reason(home, record, meta, name)
+        return None if reason is None else (INACTIVE, "os", reason, script)
+
     if rel is None or skills_root is None:
+        if (inactive := _inactive(None)) is not None:
+            return inactive
         return "unmeasurable", "target-unresolvable", (
             "no routing.hook.script_path, or no skills root registered"
         ), None
     script = (skills_root / rel).resolve()
     if not script.is_file():
+        if (inactive := _inactive(script)) is not None:
+            return inactive
         return "unmeasurable", "target-missing", (
             f"hook script {script} does not exist — run `self-learn recompile`"
         ), script
@@ -567,17 +636,26 @@ def _rp_hook(
             instrument.problem or "settings.json unparseable"
         ), script
     if instrument.state == "settings-absent":
+        if (inactive := _inactive(script)) is not None:
+            return inactive
         return "unreachable", "no-registrations", (
             f"{claude_dir / 'settings.json'} does not exist — no hooks are registered at all"
         ), script
 
     script_name = script.name
+    names = {script_name}
+    if os.name == "nt":
+        # The registration on Windows names the guard's rule file, which
+        # sits under the script's name with ``.rule.json`` (S-201).
+        names.add(script_name.removesuffix(".sh") + ".rule.json")
     matching_any = [
         (event, matcher)
         for (event, matcher, command) in instrument.hook_registrations
-        if Path(command).name == script_name
+        if Path(command).name in names
     ]
     if not matching_any:
+        if (inactive := _inactive(script)) is not None:
+            return inactive
         return "unreachable", "not-registered", (
             f"no settings.json registration names {script_name}"
         ), script
@@ -644,8 +722,16 @@ def _verdict_for(
             )
     else:  # "hook"
         state, reason, detail, target = _rp_hook(
-            claude_dir, record, routing, instrument, skills_root
+            claude_dir, record, routing, instrument, skills_root, home
         )
+    if destination != "hook" and state in ("unreachable", "unmeasurable"):
+        # S-203: a lesson whose host is a path on the other
+        # operating system is inactive here, not unreachable.
+        from . import os_fit
+
+        elsewhere = os_fit.lesson_host_reason(home, bucket, record)
+        if elsewhere is not None:
+            state, reason, detail = INACTIVE, "os", elsewhere
 
     return Verdict(
         record_id=record.id,
@@ -723,7 +809,8 @@ def reachability_rows(
                 )
             )
 
-    result = VerdictList(rows)
+    result = VerdictList(r for r in rows if r.state != INACTIVE)
+    result.inactive = tuple(r for r in rows if r.state == INACTIVE)
     result.unparseable_records = unparseable
     result.instrument_state = instrument.state
     result.claude_dir_usable = instrument.claude_dir_usable

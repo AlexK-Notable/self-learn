@@ -64,6 +64,7 @@
    threaded in by routes.front). Until that partial exists this renders
    nothing. #}
 {% include "partials/home_charts.html" ignore missing %}
+{% include "partials/usage_as_of.html" %}
 
 <section id="lessons" class="home-section" aria-labelledby="lessons-h">
   <h2 id="lessons-h" class="home-h">Lessons to decide ({{ home.lessons | length }})</h2>
@@ -280,6 +281,6 @@
     </div>
     {% endfor %}
   </div>
-  <p class="home-note" title="Whether background syncing of the lesson ledger is running normally. It pauses only while a change is being written.">{% if model.status.sentinel_live %}Background syncing is paused while a change is being written.{% else %}Background syncing is running normally.{% endif %}</p>
+  <p class="home-note" title="Whether background syncing of the lesson ledger is running normally. It pauses only while a change is being written.">{% if not model.status.sentinel_known %}Whether background syncing is running could not be read just now.{% elif model.status.sentinel_live %}Background syncing is paused while a change is being written.{% else %}Background syncing is running normally.{% endif %}</p>
 </section>
 {% endblock %}

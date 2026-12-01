@@ -125,7 +125,7 @@ def _git_show_text(rev: str, key: str) -> str:
 # anchor is byte-identical to what the spec measured at `fe5a012`
 # (`= 3b8e037`'s child). The landing chain rewrites this via
 # `--remeasure`, never a human (section 4.2).
-ANCHOR = "e6289b1"
+ANCHOR = "05cd80c"
 
 
 # ===================================================================== #
@@ -349,8 +349,11 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # `dump_sha` below is NOT yet re-measured; the landing step's --remeasure does that.
     # 2026-10-31, ANCHOR 5596021 (2026-10-31 batch landing): this row's 2 `edited` doors (the 2026-10-30 fix wave's test edits)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
+    # 2026-11-28, ANCHOR 845af53 (S-168 Windows backends landing): the two `edited` doors of the
+    # Ubuntu 26.04 test repair (KL4 reaps its exited child; KL8 runs a native sleeper named claude)
+    # were dropped as VACUOUS by this landing's own refusal; those edits are anchor-side now.
     "test_invocation_sdk.py": Behaviour(
-        nodes=139, dump_sha="972fd53200074d879f5cd4ef85282573a75e0cfca5a0deacb2c808fecc1514b7",
+        nodes=139, dump_sha="885c9e888ac8ab0a22b547352469a381bdb9e43c0ed3fc067024e5f8ea312954",
     ),
     # 2026-11-01, attention round lane `surfaces` (design r2 §3.9, answer 1;
     # 03-decisions.md S-127): the worker's popups P1 and P2 were
@@ -360,8 +363,11 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # the removal.
     # 2026-11-01, ANCHOR 208289b (um-basis landing): this row's 9 `missing` doors (the attention round's
     # removal of the worker popups, S-127) were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
+    # 2026-11-25, ANCHOR c1fc66e (S-165 processes landing): S-164's `edited` door
+    # (test_open_window_absorbed_race holds its lock through the facade) was dropped as VACUOUS
+    # by this landing's own refusal; that edit is anchor-side now.
     "test_worker.py": Behaviour(
-        nodes=75, dump_sha="1439a4394580043517841837b9640ca5621ef505feed06b539aeae9e8bcd343a",
+        nodes=75, dump_sha="feb9e42b0a252f70c06ff66323ff34a223552eae21554a6d1db15a44b6b54b78",
     ),
     # 2026-09-20, ANCHOR 1a0220b (liveness landing): H1's `edited` door (FW-85's EXIT_HELD) was dropped
     # as VACUOUS by this landing's own refusal; FW-85 is behind the anchor.
@@ -372,8 +378,11 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     ),
     # 2026-10-24, ANCHOR 9f50345 (engine-fix landing): this row's 10 `edited`/`missing` doors (the test audit's deletions and edits)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
+    # 2026-11-28, ANCHOR 8ba4ebc (S-167 names landing): S-166's `edited` door
+    # (test_hy4 asks for the staged replace by its facade spelling) was dropped as VACUOUS
+    # by this landing's own refusal; that edit is anchor-side now.
     "test_attrib.py": Behaviour(
-        nodes=61, dump_sha="d9bd2a6a44e5bc82dda2185492a2ac7cb4cd2276f76d76cf55f25ea455fd4579",
+        nodes=61, dump_sha="f36a93b6ba751affadfdc575d1ba8aeff03e3edb4ea2bb7e4560fd7d74a8cf02",
     ),
     # 2026-10-24, ANCHOR 7cb185a (stmt-role): this row's 1 `edited` doors (the retirement's deleted and edited tests)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
@@ -883,9 +892,18 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_node_counts,
     ),
     "BEH7.dump_prefixes": Measured(
-        value=('669c652c7530', '972fd5320007', '1439a4394580', '1a6ef0d78003', 'd9bd2a6a44e5', '64de0b46f124', '95bbfe93d6c0', '3002f84a40b7'),
+        value=('669c652c7530', '885c9e888ac8', 'feb9e42b0a25', '1a6ef0d78003', 'f36a93b6ba75', '64de0b46f124', '95bbfe93d6c0', '3002f84a40b7'),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-11-28, transcribed at ANCHOR 845af53 from this module's own "
+            "STALE refusal (S-168 Windows backends landing): (669c652c7530, 972fd5320007, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (669c652c7530, 885c9e888ac8, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7); test_invocation_sdk.py moved because the KL4 and KL8 edits "
+            "are anchor-side now. Previous entry: "
+            "2026-11-28, transcribed at ANCHOR 8ba4ebc from this module's own "
+            "STALE refusal (S-167 names landing): (669c652c7530, 972fd5320007, feb9e42b0a25, 1a6ef0d78003, d9bd2a6a44e5, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (669c652c7530, 972fd5320007, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7); test_attrib.py moved because S-166's HY4 edit "
+            "is anchor-side now. Previous entry: "
+            "2026-11-25, transcribed at ANCHOR c1fc66e from this module's own "
+            "STALE refusal (S-165 processes landing): (669c652c7530, 972fd5320007, 1439a4394580, 1a6ef0d78003, d9bd2a6a44e5, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (669c652c7530, 972fd5320007, feb9e42b0a25, 1a6ef0d78003, d9bd2a6a44e5, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7); S-164's absorbed-race edit to test_worker.py "
+            "is anchor-side now. Previous entry: "
             "2026-11-16, transcribed at ANCHOR 786a5d5 from this module's own "
             "STALE refusal (S-160 screen derivation landing): (20bb2a73b4de, 972fd5320007, 1439a4394580, 1a6ef0d78003, d9bd2a6a44e5, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (669c652c7530, 972fd5320007, 1439a4394580, 1a6ef0d78003, d9bd2a6a44e5, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7); S-160's test_invocation.py edit "
             "is anchor-side now. Previous entry: "
@@ -1015,6 +1033,20 @@ MEASURED: dict[str, Measured] = {
         value=0,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-11-28, transcribed at ANCHOR 845af53 from this module's own "
+            "STALE refusal (S-168 Windows backends landing): 2 -> 0; the KL4 and KL8 edits "
+            "are anchor-side now. Previous entry: "
+            "2026-11-28 U-sdk §3.7 K-2b/K-5: 0 -> 2; KL4 reaps its exited child and "
+            "KL8 uses a native interpreter for the matching orphan. Previous entry: "
+            "2026-11-28, transcribed at ANCHOR 8ba4ebc from this module's own "
+            "STALE refusal (S-167 names landing): 1 -> 0; S-166's HY4 edit "
+            "is anchor-side now. Previous entry: "
+            "2026-11-25 U-attrib §3.4 AD8/HY4 (S-166): 0 -> 1; HY4 now checks the staged "
+            "replacement facade leaf. Previous entry: "
+            "2026-11-25, transcribed at ANCHOR c1fc66e from this module's own "
+            "STALE refusal (S-165 processes landing): 1 -> 0; S-164's absorbed-race edit "
+            "is anchor-side now. Previous entry: "
+            "2026-11-25 08 §7.1 (S-164): the absorbed-race holder now uses the lock facade. Previous entry: "
             "2026-11-16, transcribed at ANCHOR 786a5d5 from this module's own "
             "STALE refusal (S-160 screen derivation landing): 1 -> 0; S-160's WR7 edit "
             "is anchor-side now. Previous entry: "
@@ -1106,9 +1138,14 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_control_missing,
     ),
     "BEH3.control_edited": Measured(
-        value=168,
+        value=170,
         scope=_SCOPE_HEAD,
         reason=(
+            "2026-11-28 U-sdk §3.7 K-2b/K-5: stays 170; both KL4 and KL8 already differ "
+            "from the retired control c3b48e7. Previous entry: "
+            "2026-11-25 U-attrib §3.4 AD8/HY4 (S-166): 169 -> 170; HY4 now checks the staged "
+            "replacement facade leaf. Previous entry: "
+            "2026-11-25 08 §7.1 (S-164): the absorbed-race holder now uses the lock facade. Previous entry: "
             "2026-11-01 attention round, lane surfaces (design r2 §3.9; S-127): 176 -> 168; "
             "eight of the nine deleted test_worker.py popup tests differed from c3b48e7 and, "
             "deleted, no longer count as edited. Measured by this module's own run. Previous entry: "
@@ -2654,7 +2691,7 @@ def test_beh2_adding_is_free():
     # dated `missing` doors (the worker popups' tests); appending must add
     # nothing beyond them.
     assert set(missing) == set(ARMOR[key].missing), missing
-    assert edited == [], edited
+    assert set(edited) == set(ARMOR[key].edited), edited
     assert "func:test_zz_probe" in h
     assert "assign:ZZ_CONST" in h
 
@@ -3481,6 +3518,7 @@ def test_anc5_remeasure_refuses_a_vacuous_exemption(capsys):
             dump_sha=ns["ARMOR"][behaviour_key].dump_sha,
             # 2026-11-01 (attention round, lane `surfaces`): the row's own
             # shipped doors stay, so only the scaffold entry is vacuous.
+            edited=ns["ARMOR"][behaviour_key].edited,
             missing={
                 **ns["ARMOR"][behaviour_key].missing,
                 live_node: "2026-08-29 §4.7 ANC5 test scaffold, 6815503.",

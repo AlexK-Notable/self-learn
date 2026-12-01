@@ -1116,6 +1116,11 @@ def _billing_reason() -> str | None:
 def _systemctl_active(unit: str) -> bool | None:
     """``systemctl --user is-active <unit>``, bounded; ``None`` when it
     cannot be asked."""
+    if os.name == "nt":
+        # Never a `systemctl` on Windows (CreateProcess would also search
+        # the current folder for it): the host check there is the
+        # supervisor's, in `_src_broken`'s Windows branch.
+        return None
     try:
         proc = subprocess.run(
             ["systemctl", "--user", "is-active", unit], capture_output=True, text=True,
@@ -1130,6 +1135,12 @@ def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
     from . import serve
 
     out: list[dict] = []
+    if os.name == "nt":
+        # Windows: the host is this ledger's Task Scheduler task, asked
+        # through the supervisor (`attention_windows.broken_host_items`).
+        from . import attention_windows
+
+        out.extend(attention_windows.broken_host_items(home, ctx))
     # broken.host: the heartbeat stale past the bound while the unit is not
     # active (systemd gave up). Asked only when the unit is installed.
     if serve.is_configured(HOST_UNIT):
@@ -1273,36 +1284,94 @@ def _src_tampered(home: Path, ctx: "_Ctx") -> list[dict]:
 # -- run manifests
 
 
-def _case_for_lesson(manifest: dict, lesson: str) -> str | None:
+def _case_texts(manifest: dict) -> list[tuple[str, str]]:
+    """A run's cases as ``(case id, its record as text)``, in the
+    manifest's order: what :func:`_case_for_lesson` searches. Worked out
+    once per run: a run names hundreds of lessons, and writing every case
+    out again for each one was over half of the inbox list's time."""
     cases = manifest.get("cases")
     if not isinstance(cases, dict):
-        return None
-    for case_id, data in cases.items():
-        text = json.dumps(data) if not isinstance(data, str) else data
+        return []
+    return [(str(case_id), data if isinstance(data, str) else json.dumps(data))
+            for case_id, data in cases.items()]
+
+
+def _case_for_lesson(manifest: dict, lesson: str,
+                     texts: list[tuple[str, str]] | None = None) -> str | None:
+    """The first case of the run whose record names *lesson*. *texts*:
+    the run's :func:`_case_texts`, when the caller already has them."""
+    for case_id, text in (_case_texts(manifest) if texts is None else texts):
         if lesson in text:
-            return str(case_id)
+            return case_id
     return None
 
 
-def _lesson_words(home: Path, lesson: str) -> str | None:
+def _lesson_paths(home: Path) -> dict[str, Path]:
+    """Every lesson's file by id, from one listing of each bucket's
+    ``pending`` and ``resolved`` folders, with the precedence of
+    ``ledger_ops.find_record_path`` (pending before resolved, buckets in
+    discovery order). The run summaries name hundreds of lessons; looking
+    each one up on its own searched every bucket again each time."""
+    from .ledger import discover_buckets
+    from .records import RECORD_ID_RE
+
+    paths: dict[str, Path] = {}
+    buckets = discover_buckets(home)
+    for sub in ("pending", "resolved"):
+        for bucket in buckets:
+            try:
+                with os.scandir(bucket.path / sub) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        if not name.endswith(".md") or not RECORD_ID_RE.match(name[:-3]):
+                            continue
+                        try:
+                            if name[:-3] not in paths and entry.is_file():
+                                paths[name[:-3]] = Path(entry.path)
+                        except OSError:  # one unreadable entry loses only itself
+                            continue
+            except OSError:
+                continue
+    return paths
+
+
+def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | None:
     """Walk fixes, item 5: what a lesson is about, in its own words (its
     trigger, or its fact), for an item title that names no id; ``None``
-    when the lesson cannot be read."""
-    from .ledger_ops import LedgerOpsError, find_record_path
-    from .primitives import text as text_mod
-    from .records import Record
+    when the lesson cannot be read. Only the file's body is read (its
+    frontmatter is not parsed). With *ctx*, the lesson files are listed
+    once for the whole read and each lesson's words are worked out once.
 
+    A named lesson whose file is damaged never fails the read: no header
+    block gives no words, and a header that does not validate still gives
+    its words. (Until 2026-11-29 either one raised out of the whole reader
+    and the inbox read as broken.)"""
+    from .primitives import text as text_mod
+    from .records import RecordError, body_text
+
+    if ctx is not None and lesson in ctx.lesson_words:
+        return ctx.lesson_words[lesson]
+    words: str | None = None
     try:
-        body = Record.from_path(find_record_path(home, lesson)).body
-    except (LedgerOpsError, OSError, ValueError):
-        return None
-    matches = list(text_mod.HEADING_RE.finditer(body))
-    for i, m in enumerate(matches):
-        if m.group(1) in ("Trigger", "Fact"):
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
-            words = " ".join(body[m.end():end].split())
-            return _first_line(words, 120) or None
-    return None
+        if ctx is None:
+            path = _lesson_paths(home).get(lesson)
+        else:
+            if ctx.lesson_paths is None:
+                ctx.lesson_paths = _lesson_paths(home)
+            path = ctx.lesson_paths.get(lesson)
+        body = body_text(path.read_text(encoding="utf-8")) if path is not None else None
+    except (RecordError, OSError, ValueError):
+        body = None
+    if body is not None:
+        matches = list(text_mod.HEADING_RE.finditer(body))
+        for i, m in enumerate(matches):
+            if m.group(1) in ("Trigger", "Fact"):
+                end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+                words = _first_line(" ".join(body[m.end():end].split()), 120) or None
+                break
+    if ctx is not None:
+        ctx.lesson_words[lesson] = words
+    return words
 
 
 def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
@@ -1376,13 +1445,16 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             manifest_path=str(path),
         ))
         effects = manifest.get("attention_effects")
+        case_texts: list[tuple[str, str]] | None = None
         for effect in effects if isinstance(effects, list) else []:
             if not isinstance(effect, dict) or not isinstance(effect.get("lesson"), str):
                 continue
             lesson = effect["lesson"]
             at = str(effect.get("at") or done_at)
-            case_id = _case_for_lesson(manifest, lesson)
-            about = _lesson_words(home, lesson)
+            if case_texts is None:
+                case_texts = _case_texts(manifest)
+            case_id = _case_for_lesson(manifest, lesson, case_texts)
+            about = _lesson_words(home, lesson, ctx)
             if effect.get("hook_activated"):
                 out.append(_new_item(
                     "decided.hook-activated", f"{lesson}@{at}",
@@ -1664,6 +1736,9 @@ class _Ctx:
     grant_uses: list[dict]
     holds: list[dict] = field(default_factory=list)
     partial: list[str] = field(default_factory=list)
+    #: Filled on first use by `_lesson_words`, for this one read.
+    lesson_paths: dict[str, Path] | None = None
+    lesson_words: dict[str, str | None] = field(default_factory=dict)
 
 
 def _timed(ctx: _Ctx, name: str, fn: Callable[[Path, _Ctx], list[dict]]) -> list[dict]:
@@ -1831,6 +1906,18 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
     """The ``self-learn attention --json`` document (contract §4.1). Never
     raises: a failed reader gives ``state: broken``, ``error`` set and no
     items."""
+    return read_with_items(home, all_items=all_items)[0]
+
+
+def read_with_items(home: Path | str, *, all_items: bool = False) -> tuple[dict, list[dict]]:
+    """:func:`read`'s document and the items it was made from, as
+    :func:`collect` gave them (private fields kept, before the list's own
+    window and order; ``[]`` when the reader failed). For the host
+    service's ``inbox-item`` read (02 §3a.10b), which builds an item's
+    packet from the same items instead of reading the inbox a second time:
+    a packet's item, the open ``conflict.case-tampered`` items and the
+    holds come from sources that apply no window, so they are the same
+    here as in ``collect(all_items=True)``. Never raises."""
     home = Path(home)
     generated = _iso(_now())
     try:
@@ -1838,7 +1925,7 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
     except Exception:  # noqa: BLE001
         directory = None
     try:
-        items = collect(home, all_items=all_items)
+        collected = collect(home, all_items=all_items)
     except Exception as exc:  # noqa: BLE001 -- the reader's failure is the broken state
         return {
             "version": VERSION, "generated_at": generated, "cache_dir": directory,
@@ -1846,7 +1933,8 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
             "counts": {"needs_you": 0, "new": 0, "decided_unseen": 0, "approved": 0},
             "tooltip": f"self-learn: the inbox could not be read ({type(exc).__name__})",
             "error": f"{type(exc).__name__}: {exc}", "items": [],
-        }
+        }, []
+    items = list(collected)
     now = _now()
     if not all_items:
         items = [
@@ -1872,7 +1960,7 @@ def read(home: Path | str, *, all_items: bool = False) -> dict:
         "version": VERSION, "generated_at": generated, "cache_dir": directory,
         "state": state, "counts": counts, "tooltip": _tooltip(items, counts), "error": None,
         "items": [public(i) for i in items],
-    }
+    }, collected
 
 
 def find(home: Path | str, wanted: str) -> dict | None:

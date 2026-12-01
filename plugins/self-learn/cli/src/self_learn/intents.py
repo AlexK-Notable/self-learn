@@ -119,7 +119,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import fcntl
 import json
 import os
 import subprocess
@@ -131,7 +130,7 @@ from pathlib import Path
 
 from . import gitops
 from .compiled import sha256_hex
-from .primitives import chrono, fsops
+from .primitives import chrono, fsops, locks, names
 
 __all__ = [
     "Intent",
@@ -168,6 +167,10 @@ ABSENT = "-"
 
 
 def intents_dir(home: Path | str) -> Path:
+    if os.name == "nt":
+        from .primitives._capture_windows import checked_path
+
+        return checked_path(Path(home), Path(home) / ".intents")
     return Path(home) / ".intents"
 
 
@@ -176,7 +179,12 @@ def _now_iso() -> str:
 
 
 def _relpath(home: Path, path: Path) -> str:
-    return str(Path(path).resolve().relative_to(Path(home).resolve()))
+    if os.name == "nt":
+        from .primitives._capture_windows import checked_path
+
+        return names.git_arg(home, checked_path(home, path))
+    target = Path(path).resolve()
+    return names.relative_key(Path(home).resolve(), target)
 
 
 def _head_show(home: Path, relpath: str) -> bytes | None:
@@ -566,6 +574,48 @@ def _recover_one(home: Path, intent: Intent, result: RecoverResult) -> None:
     result.restored.append(intent.id)
 
 
+def _windows_intent(home: Path, f: Path, data: dict) -> Intent:
+    from .primitives._capture_windows import checked_path
+
+    if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
+        raise ValueError("intent must contain a list of steps")
+    if data["id"] != f.stem:
+        raise ValueError("intent id differs from its filename")
+    for step in data["steps"]:
+        if not isinstance(step, dict) or not isinstance(step.get("path"), str):
+            raise ValueError("intent step must contain a path string")
+        relative = Path(step["path"])
+        if relative.anchor or any(part.lower() == ".git" for part in relative.parts):
+            raise ValueError("invalid ledger-relative intent step")
+        checked_path(home, home / relative)
+    return _from_dict(home, data)
+
+
+def preflight_windows_intents(home: Path) -> None:
+    """Validate journal structure and paths before init changes local Git settings."""
+    from .primitives._capture_windows import checked_path
+
+    stopped = RecoverResult()
+    for f in sorted(intents_dir(home).glob("*.json")):
+        try:
+            data = json.loads(checked_path(home, f).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            stopped._stop(f.stem, f"unreadable intent file ({exc})")
+            continue
+        try:
+            intent = _windows_intent(home, f, data)
+            if all(_step_verifies_final(home, step) for step in intent.steps):
+                continue
+            for step in intent.steps:
+                if not _resolvable_old_bytes(home, step)[0]:
+                    stopped._stop(f.stem, f"cannot restore {step['path']} from the worktree, HEAD, or intent")
+                    break
+        except (ValueError, KeyError, OSError, gitops.GitOpsError) as exc:
+            stopped._stop(f.stem, f"unresolvable intent ({exc})")
+    if stopped.stopped_detail:
+        raise LedgerStoppedError(stopped)
+
+
 def recover(home: Path | str) -> RecoverResult:
     """Find and resolve every intent left behind under *home* -- called
     from :func:`reconcile.reconcile` (before its own orphan scan: an
@@ -616,12 +666,19 @@ def recover(home: Path | str) -> RecoverResult:
             # `_mark_stopped`, and the reported "id" is the file's own
             # stem (there is no parsed intent to name one from).
             try:
+                if os.name == "nt":
+                    from .primitives._capture_windows import checked_path
+
+                    checked_path(home, f)
                 data = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 result._stop(f.stem, f"unreadable intent file ({exc})")
                 continue
             try:
-                intent = _from_dict(home, data)
+                if os.name == "nt":
+                    intent = _windows_intent(home, f, data)
+                else:
+                    intent = _from_dict(home, data)
             except (ValueError, KeyError) as exc:
                 result._stop(f.stem, f"unresolvable intent ({exc})")
                 continue
@@ -713,6 +770,11 @@ class LedgerStoppedError(gitops.GitOpsError):
                 f"--clear-intent {d.id}' to accept its current on-disk state, or "
                 f"delete <home>/.intents/{d.id}.json by hand."
             )
+        if os.name == "nt" and result.stopped_detail:
+            from .primitives.capabilities import hint
+
+            if clause := hint("reconcile"):
+                lines.append(clause.rstrip())
         super().__init__("\n".join(lines))
 
 
@@ -765,8 +827,7 @@ def ledger_write(
     behind the refusal's exit code would be the exact under-reporting
     §7.2a.5(4)(b) forbids for a single acquisition's own recoveries."""
     home = Path(home)
-    key = str(gitops.commit_lock_path(home))
-    already_held = key in gitops._held_locks  # noqa: SLF001 -- same re-entrancy test commit_lock uses
+    already_held = locks.held_here(gitops.commit_lock_path(home))
     with gitops.commit_lock(home):
         if already_held:
             yield RecoverResult()
@@ -920,12 +981,12 @@ def classify_status(home: Path | str) -> StatusClass:
     except gitops.GitOpsError as exc:
         return StatusClass(probe="error", error=str(exc))
     try:
-        fh = os.open(str(lock_path), os.O_RDONLY | os.O_CREAT)
+        fh = locks.open_lock(lock_path, purpose="probe")
     except OSError as exc:
         return StatusClass(probe="error", error=str(exc))
     try:
         try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lease = locks.acquire(fh.fileno(), path=lock_path, wait=0)
         except BlockingIOError:
             names = [f.stem for f in sorted(d.glob("*.json"))] if d.is_dir() else []
             return StatusClass(probe="busy", intents=[IntentStatus(id=n, cls="busy") for n in names])
@@ -957,6 +1018,6 @@ def classify_status(home: Path | str) -> StatusClass:
                         out.append(IntentStatus(id=data.get("id", f.stem), cls="pending"))
             return StatusClass(probe="ok", intents=out)
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            lease.release()
     finally:
-        os.close(fh)
+        fh.close()

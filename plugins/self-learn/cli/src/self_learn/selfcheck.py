@@ -121,10 +121,12 @@ import tempfile
 from pathlib import Path
 from typing import NoReturn
 
+from .primitives import names
 from . import compiled
 from . import domain
 from . import gitops
 from . import intents
+from . import os_fit
 from . import provider
 from . import scan as scan_mod
 from . import sentinel
@@ -138,7 +140,7 @@ from .compilers import (
     reference_target_path,
 )
 from .compilers import surface_names_target as _surface_names_target
-from .hook_compiler import replay_examples
+from .hook_compiler import LOCALE_PIN_LINE, locale_problem, replay_examples
 from .hosts import POLICY_RULE, HostsError, ancestors_of, host_mode, host_slug, hosts_path, load_hosts, policy_changes, skill_dir_for
 from .ledger import Bucket, discover_buckets, home_state, home_state_message
 from .ledger_ops import (
@@ -344,9 +346,10 @@ def _managed_host_for(
         host = bucket_project_path(bucket.path)
         return Path(host) if host is not None else None
     resolved_user_claude_md = (
-        Path(user_claude_md) if user_claude_md is not None else DEFAULT_USER_CLAUDE_MD
+        Path(user_claude_md).expanduser() if user_claude_md is not None
+        else names.user_claude_file(DEFAULT_USER_CLAUDE_MD)
     )
-    return resolved_user_claude_md.expanduser().parent
+    return resolved_user_claude_md.parent
 
 
 def _reference_target_for(home: Path, bucket: Bucket, record: Record) -> Path | None:
@@ -423,7 +426,7 @@ def _loaded_surface(home: Path, bucket: Bucket, record: Record) -> list[Path]:
         members.extend(a / "CLAUDE.md" for a in ancestors_of(hosts, Path(host)))
         return members
     if record.scope == "user":
-        return [DEFAULT_USER_CLAUDE_MD.expanduser()]
+        return [names.user_claude_file(DEFAULT_USER_CLAUDE_MD)]
     return []
 
 
@@ -469,6 +472,7 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
     if not hosts_path(home).is_file():
         return Verdict.UNMEASURED, "hosts.yaml absent — reachability not checked"
     failures: list[str] = []
+    inactive: list[str] = []  # S-203
     checked = 0
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
@@ -486,6 +490,9 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
             checked += 1
             target = _reference_target_for(home, bucket, record)
             if target is None:
+                if (elsewhere := os_fit.lesson_host_reason(home, bucket, record)) is not None:
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-203
+                    continue
                 failures.append(
                     f"{record.id}: reference target unresolvable via "
                     "hosts.yaml — register the host, then "
@@ -521,17 +528,29 @@ def _check_reach(home: Path) -> tuple[Verdict, str]:
                 f"{record.id}: not named by its loaded surface "
                 f"({named}) — write a resolving pointer to {target}"
             )
+    note = _inactive_note(inactive)
+    checked -= len(inactive)
     if failures:
         return Verdict.FAIL, (
             f"{len(failures)} of {checked} reference-routed record(s) "
-            "unreachable: " + "; ".join(failures)
+            "unreachable: " + "; ".join(failures) + note
         )
     if not checked:
+        if inactive:
+            return Verdict.PASS, "no other reference-routed records" + note
         return Verdict.PASS, "no reference-routed records — nothing to reach"
     return Verdict.PASS, (
         f"{checked} reference-routed record(s) reachable from their "
-        "scope's loaded surface"
+        "scope's loaded surface" + note
     )
+
+
+def _inactive_note(inactive: list[str]) -> str:
+    """S-203: lessons a row did not check because they belong to
+    the other operating system, named in the one wording."""
+    if not inactive:
+        return ""
+    return f"; {len(inactive)} inactive on this machine ({'; '.join(inactive)})"
 
 
 def _section_targets(
@@ -785,6 +804,7 @@ def _check_drift(
     if not hosts_path(home).is_file():
         return Verdict.UNMEASURED, "hosts.yaml absent — drift not checked"
     failures: list[str] = []
+    inactive: list[str] = []  # S-203
     checked = 0
     # U-hostmode PLAIN8: non-failing region-verdict notes (unknown/stale/
     # clean) for PLAIN-mode managed targets — never gate the boolean, but
@@ -818,6 +838,11 @@ def _check_drift(
 
             if destination == "reference":
                 ref_target = _reference_target_for(home, bucket, record)
+                if ref_target is None and (
+                    elsewhere := os_fit.lesson_host_reason(home, bucket, record)
+                ) is not None:
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-203
+                    continue
                 if ref_target is None:
                     failures.append(
                         f"{record.id}: references target unresolvable via "
@@ -852,6 +877,9 @@ def _check_drift(
 
             target = _target_for(home, bucket, record)
             if target is None:
+                if (elsewhere := os_fit.lesson_host_reason(home, bucket, record)) is not None:
+                    inactive.append(f"{record.id}: {elsewhere}")  # S-203
+                    continue
                 failures.append(
                     f"{record.id}: target unresolvable via hosts.yaml — "
                     "register the host, then `self-learn recompile`"
@@ -950,7 +978,7 @@ def _check_drift(
                         roots = (host,) if host is not None else None
                     else:
                         roots = _user_reachability_roots(
-                            home, DEFAULT_USER_CLAUDE_MD.expanduser()
+                            home, names.user_claude_file(DEFAULT_USER_CLAUDE_MD)
                         )
                     if roots is not None:
                         stale = [
@@ -966,11 +994,15 @@ def _check_drift(
                                 "automated repair, the human retargets the "
                                 "pattern"
                             )
+    note = _inactive_note(inactive)
+    checked -= len(inactive)
     if failures:
-        return Verdict.FAIL, "; ".join(failures)
+        return Verdict.FAIL, "; ".join(failures) + note
     if not checked:
+        if inactive:
+            return Verdict.PASS, "no other routed managed-destination records" + note
         return Verdict.PASS, "no routed managed-destination records — no drift possible"
-    ok_message = f"{checked} routed record(s) present in their compiled targets"
+    ok_message = f"{checked} routed record(s) present in their compiled targets" + note
     if unknown_targets:
         # S-102 (M2.3): `recompile --adopt` takes a TARGET (the
         # option is `--adopt TARGET`), so the old bare "run `self-learn
@@ -1003,7 +1035,25 @@ def _check_capture(home: Path) -> tuple[Verdict, str]:
         return Verdict.FAIL, f"cannot write under {home}: {exc}"
     except RecordError as exc:
         return Verdict.FAIL, f"scratch record failed round-trip: {exc}"
+    if gitops.identity_missing(home):
+        # S-203: the cause, named before any lesson is stranded;
+        # a WARN, never a FAIL (nothing is wrong with the ledger yet).
+        return Verdict.WARN, (
+            f"scratch record round-tripped under {home}, but "
+            + identity_clause()
+        )
     return Verdict.PASS, f"scratch record round-tripped under {home}"
+
+
+def identity_clause() -> str:
+    """One clause naming a missing Git identity as the cause, with the two
+    commands (S-203): for one-line rows."""
+    first, second = gitops.IDENTITY_COMMANDS
+    return (
+        "Git has no name or email set, so no lesson can be committed to the "
+        "ledger; self-learn leaves that choice to you: "
+        f"`{first}` and `{second}`, then `self-learn reconcile`"
+    )
 
 
 def _check_compiler(targets: dict[Path, list[Record]]) -> tuple[Verdict, str]:
@@ -1080,8 +1130,7 @@ def _check_markers(
 def claude_runtime_dir() -> Path:
     """Where hook symlinks + settings.json live: ``SELF_LEARN_CLAUDE_DIR``
     (tests) or ``~/.claude``. Read-only for every check here."""
-    env = os.environ.get("SELF_LEARN_CLAUDE_DIR")
-    return Path(env) if env else Path("~/.claude").expanduser()
+    return names.claude_root(use="runtime")
 
 
 def _registered_hook_commands(settings_path: Path) -> tuple[list[str], str | None]:
@@ -1127,9 +1176,20 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     Loud, never mutating. Ledger-side checks skip cleanly when hosts.yaml
     is absent (nothing registered → nothing compiled anywhere), same rule
     as the drift check."""
+    if os.name == "nt":
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["hooks"]:
+            return Verdict.UNMEASURED, (
+                "not available on this machine: hooks are not switched on for "
+                "Windows yet, so no hook was checked"
+            )
+        return _check_hooks_windows(home, claude_dir)
     failures: list[str] = []
     checked = 0
     stale = 0
+    pinned: list[str] = []
+    inactive: list[str] = []  # S-203
 
     hosts_known = hosts_path(home).is_file()
     root = None
@@ -1138,6 +1198,7 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             root = load_hosts(home).skills_root
         except HostsError as exc:
             failures.append(f"hosts.yaml unreadable: {exc}")
+    root_elsewhere = os_fit.skills_root_other_system(home) if hosts_known else None
 
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
@@ -1164,9 +1225,18 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                         "skills root) — supersede + re-route"
                     )
                 continue
+            if live and root_elsewhere is not None:
+                # S-203: a registry written on the other system;
+                # nothing here can find, let alone fix, its script.
+                inactive.append(
+                    f"{record.id}: {os_fit.inactive_text(os_fit.skills_root_reason(root_elsewhere))}"
+                )
+                continue
             script = root / rel
             if live:
                 checked += 1
+                if LOCALE_PIN_LINE in str(meta.get("script") or ""):
+                    pinned.append(record.id)
                 if not script.is_file():
                     failures.append(
                         f"{record.id}: hook script {script} missing — run "
@@ -1205,6 +1275,19 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                     "exists; remove it and retire its settings.json entry"
                 )
 
+    if pinned:
+        # Fix round 1, m2: a pinned guard on a host whose grep cannot match
+        # under the pinned locale takes its fallback on every call (a deny
+        # guard blocks, a warning is silent), examples or not.
+        unusable = locale_problem()
+        if unusable is not None:
+            failures.append(
+                f"{', '.join(pinned)}: {unusable} — every pinned guard here "
+                "fails its locale check: a deny guard blocks every call it "
+                "matches, a warning stays silent; install the C.UTF-8 locale "
+                "(or GNU grep)"
+            )
+
     settings_path = claude_dir / "settings.json"
     commands, problem = _registered_hook_commands(settings_path)
     if problem is not None:
@@ -1237,8 +1320,11 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
                 "dangling — run ./install.sh (or retire the entry)"
             )
 
+    inactive_note = ""
+    if inactive:
+        inactive_note = f"; {len(inactive)} inactive on this machine ({'; '.join(inactive)})"
     if failures:
-        return Verdict.FAIL, "; ".join(failures)
+        return Verdict.FAIL, "; ".join(failures) + inactive_note
     if not hosts_known:
         # fold r3 (2026-09-04), corrected pin — gate r1's ruling on the
         # fold r2 edge: an absent hosts.yaml means the LEDGER WALK NEVER
@@ -1269,6 +1355,8 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             f"{registrations} registration(s) resolvable"
         )
     if checked == 0 and registrations == 0:
+        if inactive:
+            return Verdict.PASS, "0 live hook script(s) checked; 0 registration(s)" + inactive_note
         return Verdict.PASS, "no hook-routed records and no self-learn registrations"
     if checked == 0:
         # fold r2 (2026-09-04), corrected pin — gate r1 Blocker 1: a
@@ -1291,12 +1379,304 @@ def _check_hooks(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
         # collide.)
         return Verdict.PASS, (
             f"0 hook-routed records; {registrations} registration(s) "
-            "resolvable"
+            "resolvable" + inactive_note
         )
     return Verdict.PASS, (
         f"{checked} live hook script(s) intact; {registrations} "
-        "registration(s) resolvable"
+        "registration(s) resolvable" + inactive_note
     )
+
+
+def _check_hooks_windows(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
+    """:func:`_check_hooks` on native Windows (lane w5-activation), read-only.
+
+    A guard runs here through its rule file and ``self-learn-hook.exe``
+    (``hook_activation``'s Windows block), never through its Bash script, so
+    the script is checked for presence and approved bytes only: no execute
+    bit, no Bash replay. Each live guard's state is decided on its own
+    (fix round 1, M4, :func:`hook_activation.record_registration`):
+    REGISTERED only when its rule file is its current rule, a regular file,
+    replays clean, and settings.json holds exactly self-learn's entry for it
+    (event, matcher, program, every argument, timeout, failure policy);
+    PLACED when the rule is there and nothing runs it (a delegated
+    activation); anything else that refers to the rule file FAILs. A guard
+    whose rule the evaluator cannot build is INACTIVE ON THIS MACHINE, with
+    the reason, never counted as broken (a guard activated on Linux in a
+    shared ledger is not a Windows failure), unless something here still
+    places or runs its rule, which FAILs. A retired guard whose rule file or
+    registration remains FAILs. Every ``self-learn-hook.exe evaluate`` entry
+    no live guard owns FAILs: a deny entry left naming a rule blocks, or
+    runs a rule nobody maintains. Shell-form ``self-learn-*`` registrations
+    are checked as on Linux. A misshapen settings.json is a FAIL naming
+    where, never a crash (m4)."""
+    from pathlib import PureWindowsPath
+
+    from . import hook_activation, hook_rules, powershell_spelling
+    from .primitives import fsops
+
+    failures: list[str] = []
+    inactive: list[str] = []
+    placed_only: list[str] = []
+    # S-193: a live guard with nothing of it on this machine (one
+    # routed or activated on another machine of a shared ledger, or routed
+    # here and not yet activated). Lane w13-prompts: a guard on Bash now
+    # registers for the PowerShell tool as well; `bash_only` holds the ones
+    # an earlier self-learn registered for Bash alone, and `unix_spelled`
+    # the registered ones whose examples show only a Unix spelling of a
+    # command PowerShell spells as a cmdlet.
+    not_active: list[str] = []
+    bash_only: list[str] = []
+    unix_spelled: list[str] = []
+    checked = 0
+    active = 0
+
+    settings_path = claude_dir / "settings.json"
+    _raw, data, problem, _bom, _crlf = hook_activation._read_settings_style(settings_path)  # noqa: SLF001
+    if problem is not None:
+        failures.append(problem)
+
+    hosts_known = hosts_path(home).is_file()
+    root = None
+    if hosts_known:
+        try:
+            root = load_hosts(home).skills_root
+        except HostsError as exc:
+            failures.append(f"hosts.yaml unreadable: {exc}")
+    root_elsewhere = os_fit.skills_root_other_system(home) if hosts_known else None
+
+    # Rule files a live guard's exact registration owns; every other
+    # `evaluate` entry is judged below.
+    owned: set[str] = set()
+
+    def _key(text: str) -> str:
+        return hook_activation._canonical(text)  # noqa: SLF001 -- one path comparison (M7)
+
+    for bucket in discover_buckets(home):
+        resolved = bucket.path / "resolved"
+        if not resolved.is_dir():
+            continue
+        for path in sorted(resolved.glob("lrn-*.md")):
+            try:
+                record = Record.from_path(path)
+            except (RecordError, UnicodeDecodeError):
+                continue
+            routing = record.routing or {}
+            if routing.get("destination") != "hook":
+                continue
+            meta = routing.get("hook") or {}
+            rel = meta.get("script_path")
+            live = domain.is_canon_live(record)
+            if not hosts_known:
+                continue
+            if rel is None or root is None:
+                if live:
+                    failures.append(
+                        f"{record.id}: hook-routed but its script is "
+                        "unresolvable (no routing.hook.script_path or no "
+                        "skills root) — supersede + re-route"
+                    )
+                continue
+            script = root / rel
+            rule_path = claude_dir / "hooks" / hook_activation.rule_file_name(script.name)
+            still_there = rule_path.exists() or fsops.is_link(rule_path)
+            runs = hook_activation._mentions(data, rule_path)  # noqa: SLF001
+            if not live:
+                if script.is_file():
+                    failures.append(
+                        f"{record.id}: INCOMPLETE SUPERSESSION — record is "
+                        f"{record.status} but its script {script} still "
+                        "exists; remove it and retire its settings.json entry"
+                    )
+                if still_there or runs:
+                    failures.append(
+                        f"{record.id}: record is {record.status} but its rule "
+                        f"{rule_path} is still " + ("registered" if runs else "placed")
+                        + " — remove the settings.json entry, then the file"
+                    )
+                continue
+            if root_elsewhere is not None and not (still_there or runs):
+                # S-203: a registry written on Linux.
+                inactive.append(
+                    f"{record.id}: {os_fit.inactive_text(os_fit.skills_root_reason(root_elsewhere))}"
+                )
+                continue
+            checked += 1
+            if not script.is_file():
+                failures.append(
+                    f"{record.id}: hook script {script} missing — run "
+                    "`self-learn recompile`"
+                )
+                continue
+            if not hook_activation._script_bytes_match(script, meta.get("script")):  # noqa: SLF001
+                failures.append(
+                    f"{record.id}: hook script {script} drifted from "
+                    "the approved bytes — never hand-edit a generated "
+                    "guard; run `self-learn recompile` (durable change "
+                    "= supersede)"
+                )
+                continue
+            examples = meta.get("examples") if isinstance(meta.get("examples"), dict) else None
+            try:
+                artifact, _note = hook_activation.rule_for_record(record, meta, script.name, examples)
+            except hook_activation.RuleUnavailable as exc:
+                if still_there or runs:
+                    failures.append(
+                        f"{record.id}: cannot run on this machine ({exc.reason}) "
+                        f"but its rule {rule_path} is still "
+                        + ("registered" if runs else "placed")
+                        + f" — `self-learn hook deactivate {record.id}`"
+                    )
+                else:
+                    inactive.append(
+                        f"{record.id}: {os_fit.inactive_text(os_fit.rule_unavailable_reason(exc.reason))}"
+                    )
+                continue
+            state, detail = hook_activation.record_registration(
+                record, meta, script.name, claude_dir, data, artifact=artifact
+            )
+            if state in ("registered", "outdated"):
+                active += 1
+                owned.add(_key(str(rule_path)))
+                if state == "outdated":
+                    bash_only.append(record.id)
+                spellings = powershell_spelling.unix_only_spellings(meta, meta.get("examples"))
+                if spellings:
+                    unix_spelled.append(f"{record.id}: {', '.join(spellings)}")
+            elif state == "placed":
+                placed_only.append(record.id)
+            elif state == "absent":
+                other = os_fit.guard_other_system(record)
+                if other is not None:  # S-203: the ledger says whose it is
+                    inactive.append(
+                        f"{record.id}: {os_fit.inactive_text(os_fit.other_system_reason(other))}"
+                    )
+                else:
+                    not_active.append(record.id)
+            elif state == "broken":
+                failures.append(f"{record.id}: {detail}")
+                owned.add(_key(str(rule_path)))  # reported once, here
+
+    registrations = 0
+    for items in (data.get("hooks") or {}).values():
+        for item in items:
+            for handler in item.get("hooks") or []:
+                cmd = handler.get("command")
+                if not isinstance(cmd, str):
+                    continue
+                args = handler.get("args")
+                if isinstance(args, list):
+                    if PureWindowsPath(cmd).name.lower() != hook_activation.HOOK_PROGRAM:
+                        continue
+                    if not args or args[0] != "evaluate":
+                        continue  # the plugin's own hooks: not a guard
+                    registrations += 1
+                    rule_arg = _rule_argument(args)
+                    if rule_arg is not None and _key(rule_arg) in owned:
+                        continue
+                    if hosts_known:
+                        failures.append(
+                            f"settings.json runs {cmd} evaluate on "
+                            f"{rule_arg or 'no rule file'}, which no live guard on this "
+                            "machine owns (a retired lesson's entry, or one written by "
+                            "hand) — remove the entry"
+                        )
+                        continue
+                    if not Path(cmd).is_file():
+                        failures.append(
+                            f"settings.json runs {cmd}, which is missing — "
+                            "reinstall self-learn (`uv sync`)"
+                        )
+                    try:
+                        hook_rules.load_rule(Path(rule_arg or "").read_bytes())
+                    except (OSError, hook_rules.RuleError) as exc:
+                        failures.append(
+                            f"settings.json runs the rule {rule_arg}, which is "
+                            f"missing or unusable ({exc}); a deny rule then "
+                            "blocks every call it matches — `self-learn hook "
+                            "deactivate` its lesson, or remove the entry"
+                        )
+                    continue
+                try:
+                    token = shlex.split(cmd)[0] if cmd.strip() else cmd
+                except ValueError:
+                    token = cmd
+                name = Path(token).name
+                if not name.startswith("self-learn-"):
+                    continue
+                registrations += 1
+                link = claude_dir / "hooks" / name
+                if not link.exists():
+                    # S-193: Linux's shell form (a script under
+                    # ~/.claude/hooks); install.sh does not exist here.
+                    failures.append(
+                        f"settings.json registers {cmd} but {link} is missing — a "
+                        "shell-form entry in Linux's form; on Windows self-learn "
+                        "registers self-learn-hook.exe instead: remove this entry "
+                        "(`self-learn hook activate <id>` registers a guard here)"
+                    )
+
+    note = ""
+    if placed_only:
+        note += f"; {len(placed_only)} placed but not registered ({', '.join(placed_only)})"
+    if inactive:
+        note += f"; {len(inactive)} inactive on this machine ({'; '.join(inactive)})"
+    if not_active:
+        note += (
+            f"; {len(not_active)} not active on this machine ({', '.join(not_active)}): "
+            "nothing of it is placed or registered here (a guard activated on another "
+            "machine stays active there) — `self-learn hook activate <id>` turns it on here"
+        )
+    if bash_only:
+        from .skill_scripts import _git_bash
+
+        note += (
+            f"; {len(bash_only)} watch only the Bash tool ({', '.join(bash_only)}), as an "
+            "earlier self-learn registered them: Claude Code on Windows may run commands "
+            "through its PowerShell tool, which they never see — `self-learn recompile` "
+            "brings them forward to watch both"
+        )
+        if _git_bash() is None:
+            note += (
+                ", and this machine has no Git for Windows bash.exe, so Claude Code offers no "
+                "Bash tool here and they never fire"
+            )
+    if unix_spelled:
+        note += (
+            f"; {len(unix_spelled)} watch Bash and PowerShell but were proven only against "
+            f"a Unix spelling ({'; '.join(unix_spelled)}): no example shows the PowerShell "
+            "cmdlet, so the pattern may only ever match the Bash spelling — a revised "
+            "guard whose pattern and examples show both spellings closes the gap"
+        )
+    if failures:
+        return Verdict.FAIL, "; ".join(failures) + note
+    if not hosts_known:
+        return Verdict.UNMEASURED, (
+            "hosts.yaml absent — hook scripts not checked; "
+            f"{registrations} registration(s) resolvable"
+        )
+    if checked == 0 and registrations == 0:
+        return Verdict.PASS, "no hook-routed records and no self-learn registrations"
+    if checked == 0:
+        return Verdict.PASS, (
+            f"0 hook-routed records; {registrations} registration(s) resolvable"
+        )
+    return Verdict.PASS, (
+        f"{checked} live hook script(s) intact; {active} rule(s) registered on this "
+        f"machine{note}; {registrations} registration(s) resolvable"
+    )
+
+
+def _rule_argument(args: list) -> str | None:
+    """The rule file an ``evaluate`` argument list names, in either spelling
+    the evaluator accepts (``--rule <file>`` or ``--rule=<file>``)."""
+    for n, arg in enumerate(args):
+        if not isinstance(arg, str):
+            continue
+        if arg == "--rule" and n + 1 < len(args) and isinstance(args[n + 1], str):
+            return args[n + 1]
+        if arg.startswith("--rule="):
+            return arg.split("=", 1)[1]
+    return None
 
 
 def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
@@ -1325,7 +1705,17 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
 
     rows = reachability_rows(home, claude_dir)
     total = len(rows)
+    # S-203: guards inactive on this machine because of the
+    # operating system are never counted, only named.
+    inactive: tuple = tuple(getattr(rows, "inactive", None) or ())
+    inactive_note = ""
+    if inactive:
+        inactive_note = f"; {len(inactive)} inactive on this machine (" + "; ".join(
+            f"{v.record_id}: {v.detail}" for v in inactive
+        ) + ")"
     if not total:
+        if inactive:
+            return Verdict.PASS, "no other records in the reachability domain" + inactive_note
         return Verdict.PASS, "no records in the reachability domain"
 
     reachable = [r for r in rows if r.state == "reachable"]
@@ -1356,6 +1746,7 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     # `unmeasurable` (total > 0, reachable == 0, unreachable == 0) is a
     # row that never certified anything, so it is UNMEASURED, never a
     # free PASS by virtue of "nothing failed".
+    msg += inactive_note
     if unreachable or fails_on_settings:
         return Verdict.FAIL, msg
     if not reachable:
@@ -1757,8 +2148,12 @@ def _check_steward_queue(home: Path) -> tuple[Verdict, str]:
         )
     if rows:
         listed = "; ".join(f"{row.record} [{row.bucket}]: {row.reason}" for row in rows)
+        cause = ""
+        if any("is not committed" in row.reason for row in rows) and gitops.identity_missing(home):
+            # S-203: the cause, not only the consequence.
+            cause = f" -- the cause: {identity_clause()}"
         return Verdict.FAIL, (
-            f"{len(rows)} queued lesson(s) the steward never selects -- {listed}"
+            f"{len(rows)} queued lesson(s) the steward never selects -- {listed}{cause}"
         )
     return Verdict.PASS, "every queued lesson is selectable or held"
 
@@ -1814,6 +2209,12 @@ def run_selftest(home: Path) -> int:
         ("premises", *_check_premises(home)),
         ("steward-queue", *_check_steward_queue(home)),
     ]
+    if os.name == "nt":
+        # The web UI's and the tray's tasks (opt-in): their real state.
+        from . import _desktop_windows
+
+        name, detail = _desktop_windows.selftest_row(home)
+        results.append(("desktop", Verdict[name], detail))
 
     passed = failed = unmeasured = warned = 0
     for name, verdict, reason in results:

@@ -8,7 +8,7 @@ page's side.
   it" (``attention stop``) is offered when the page opened that terminal.
 
 Page reads (``ledger.attention``, ``ledger.attention_packet``,
-``ledger.workspace_rows``) are monkeypatched (``test_inbox.make_client``);
+``ledger.inbox_item``) are monkeypatched (``test_inbox.make_client``);
 ``FakeRunner`` carries verb invocations only. Each test names the mutation
 it was checked against.
 """

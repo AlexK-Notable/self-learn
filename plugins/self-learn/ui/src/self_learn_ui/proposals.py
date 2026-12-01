@@ -31,6 +31,7 @@ content change between the human's read and their keystroke.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import secrets
 from collections.abc import Awaitable, Callable
@@ -39,8 +40,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from self_learn.primitives import names
 from self_learn.hosts import HostsError, load_hosts, slug_for
-from self_learn.ledger_ops import record_title
 from self_learn.records import ValidationError as RecordValidationError
 from self_learn.records import build_covered_by
 
@@ -215,6 +216,16 @@ class ProposalSlot:
     def clear(self) -> None:
         self._current = None
 
+    def clear_if_current(self, nonce: str) -> bool:
+        """Clear only the proposal minted with *nonce*: a handler that let
+        go of the event loop (a read, a verb) between seeing a proposal
+        and clearing it must never clear one a pane offered meanwhile,
+        which carries a new nonce."""
+        if self._current is not None and self._current.nonce == nonce:
+            self._current = None
+            return True
+        return False
+
     def clear_for_record(self, record_id: str) -> bool:
         """Clear-set member: the record left pending (resolved
         elsewhere, or a confirm just resolved it)."""
@@ -246,7 +257,8 @@ def _registered_project_for(home: Path, to: str) -> Path | None:
     candidate = Path(to).expanduser()
     for project in hosts.projects:
         registered = Path(project).expanduser()
-        if slug_for(registered) == to or registered.resolve() == candidate.resolve():
+        if (slug_for(registered) == to
+                or names.registration_key(registered.resolve()) == names.registration_key(candidate.resolve())):
             return registered.resolve()
     return None
 
@@ -285,13 +297,20 @@ def validate_proposal(
                 f"this session is bound to {scope.record_id} and may only "
                 "propose on that record"
             )
-    location = ledger.locate_record(home, record_id)
-    if location is None:
+    # Where it lives and what it says, in one read. A read that could not
+    # be made is said as such: "not a pending record" would be a guess.
+    try:
+        entry = ledger.lesson(home, record_id, records=True)
+    except ledger.ReadFailed:
+        return _refuse(f"{record_id} could not be checked just now (the ledger could not be "
+                       "read); try proposing again in a moment")
+    if entry is None:
         return _refuse(f"{record_id} is not a pending record")
+    location = entry.location
     # Review F1: "resolves to a PENDING record" means STATUS, not mere
-    # existence — locate_record also finds resolved/ records, and a
+    # existence — a lesson is found in resolved/ too, and a
     # consent bar must never advertise an impossible action.
-    record = ledger.read_record(location.path)
+    record = entry.record
     if record is None or record.status not in ("pending", "deferred"):
         return _refuse(f"{record_id} is not a pending record (already resolved?)")
     if scope.kind == "bucket":
@@ -433,7 +452,7 @@ def validate_proposal(
         bucket_scope=location.scope,
         bucket_name=location.bucket_name,
         session_key=scope.session_key,
-        title=record_title(record),
+        title=ledger.record_title(record),
         dest=dest,
         note=note,
         until=until,
@@ -456,7 +475,9 @@ def make_propose_handler(
     :data:`TOOL_ACCEPTED_MESSAGE` or a refusal."""
 
     async def handle(args: dict[str, Any]) -> str:
-        result = validate_proposal(home, scope, args)
+        # The validation reads the lesson (a child process when the host
+        # service does not answer): off the event loop.
+        result = await asyncio.to_thread(validate_proposal, home, scope, args)
         if isinstance(result, str):
             return result
         if not slot.occupy(result):

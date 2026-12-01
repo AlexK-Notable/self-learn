@@ -284,6 +284,12 @@ self-learn overseer respond --proposition <um-id@r | q-id> \
   [--session <session-id>]   # only in a shell without $CLAUDE_CODE_SESSION_ID, for a host-registration yes
 ```
 
+**On Windows:** under the PowerShell tool, write the call on one line, or
+end each continued line with a backtick (`` ` ``): a trailing `\` does not
+continue a PowerShell line. The session variable is
+`$env:CLAUDE_CODE_SESSION_ID` there, and text that contains a `$` goes in
+single quotes (a `'` inside is written `''`).
+
 `--proposition` takes either kind's id exactly as `overseer open` printed
 it. An answer to an ask is stored as a statement answering that question
 (`answers.kind: question`), and the overseer reads it on its next run.

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Any, Callable, Container, Iterable, Mapping, Sequence
 
 from ..invocation.contract import McpTool, McpToolset, ToolReply
-from ..primitives import fsops
+from ..primitives import fsops, names
 from .. import refs
 from ..scan import redact
 from . import spine as spine_mod
@@ -83,7 +84,7 @@ NIGHT_HOURS = 20
 def folder_slug(path: Path | str) -> str:
     """The transcript folder name Claude Code gives a session started in
     ``path`` (every character but a letter, digit or ``-`` becomes ``-``)."""
-    return re.sub(r"[^A-Za-z0-9-]", "-", str(path))
+    return names.claude_folder_hint(path, style="miner")
 _WORD_RE = re.compile(r"[\w.\-/]{3,}", re.U)
 
 
@@ -397,7 +398,16 @@ class CheckTools:
         family = _family(str(item.get("project_dir") or own.parent.name))
         rarest = max(terms, key=len).encode("utf-8")
         files: list[Path] = []
-        if self.root.is_dir():
+        if os.name == "nt":
+            # Windows: a folder's name proves nothing there (two working
+            # directories can share one); the files are chosen by the working
+            # directory each records, and `skip_prefix` is then the comparison
+            # key of self-learn's cache root (miner._own_folders_prefix).
+            from . import discovery
+
+            files = discovery.later_session_files(self.root, item, after_epoch=after_epoch,
+                                                  all_folders=all_folders, own_key=self.skip_prefix)
+        elif self.root.is_dir():
             for d in self.root.iterdir():
                 if not d.is_dir():
                     continue
@@ -857,9 +867,9 @@ def append_night(miner_dir: Path, run_id: str, rep: NightReport) -> None:
     path = Path(miner_dir) / NIGHTS_NAME
     row = {"ts": _iso(_now()), "run_id": run_id, **rep.as_dict()}
     try:
-        with open(path, "a", encoding="utf-8") as fh:
+        with fsops.open_for_mode(path, "a", mode=0o600, encoding="utf-8") as fh:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
-        path.chmod(0o600)
+        fsops.finish_mode(path, 0o600)
     except OSError:
         pass
 

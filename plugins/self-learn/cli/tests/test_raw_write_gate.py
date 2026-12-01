@@ -15,9 +15,10 @@ for the method form ``p.open("w")``, since the method form has no
 separate path argument to occupy index 0 -- or the ``mode=`` keyword,
 either form) is a string constant containing ``"w"`` or ``"a"`` -- a
 write or an append, either one bypasses this primitive's atomicity/
-durability guarantees. `primitives/fsops.py` itself is exempt by
+durability guarantees. `primitives/_fsops_posix.py` itself is exempt by
 construction (it IS the primitive; a raw write inside its own
-implementation is not a violation of a rule it defines).
+implementation is not a violation of a rule it defines). The CLI POSIX
+and Windows lock backends are also exempt because they open lock metadata in place.
 
 **Why every hit needs a name, not just the migrated sites.** M-I's own
 census (this file) found 58 distinct (file, enclosing-function) raw
@@ -55,7 +56,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import self_learn
 
@@ -129,7 +130,9 @@ def _is_write_mode(mode_val: object) -> bool:
 
 
 def _scan_module(path: Path, tree_name: str, relpath: str) -> list[Violation]:
-    if relpath in ("primitives/fsops.py", "primitives\\fsops.py"):
+    if tree_name == "cli" and relpath.replace("\\", "/") in (
+        "primitives/_fsops_posix.py", "primitives/_locks_posix.py", "primitives/_locks_windows.py",
+    ):
         return []
     src = path.read_text(encoding="utf-8")
     tree = ast.parse(src, filename=str(path))
@@ -157,13 +160,20 @@ def _scan_module(path: Path, tree_name: str, relpath: str) -> list[Violation]:
     return hits
 
 
+def _relpath(path: PurePath, root: PurePath) -> str:
+    """*path* under *root* with forward slashes on every platform, the form
+    the allowlist keys use (S-183: ``str()`` gave backslashes on
+    Windows, so no nested row matched there)."""
+    return path.relative_to(root).as_posix()
+
+
 def scan(root: Path, tree_name: str) -> list[Violation]:
     """Every violation under *root*, walked recursively -- subpackages
     (``primitives/``, ``invocation/``, ``sdksession/``, ...) included,
     matching the real tree's shape."""
     out: list[Violation] = []
     for path in sorted(root.rglob("*.py")):
-        relpath = str(path.relative_to(root))
+        relpath = _relpath(path, root)
         out.extend(_scan_module(path, tree_name, relpath))
     return out
 
@@ -321,64 +331,16 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
     ),
     # ------------------------------------------------------- "keep":
     # structurally not an atomic-replace candidate at all.
-    ("cli", "gitops.py", "_flock_lock"): (
-        "flock lock file only (open 'w' just creates/truncates it for "
-        "fcntl.flock) -- never carries content",
-        "keep",
-    ),
-    ("cli", "steward.py", "_run"): (
-        "flock lock file only (steward.lock) -- never carries content",
-        "keep",
-    ),
-    ("cli", "sentinel.py", "_lock_section"): (
-        "flock lock file only (open 'a+' so it can be created and locked) -- "
-        "never carries content",
-        "keep",
-    ),
-    ("cli", "worker.py", "_open_window"): (
-        "flock lock file only (worker.spawn.lock) -- never carries content",
-        "keep",
-    ),
-    ("cli", "cases.py", "_index_lock"): (
-        "flock lock file only (cases/index.lock, cache-dir-scoped, same "
-        "fcntl.flock pattern as gitops._flock_lock/worker._open_window) -- "
-        "never carries content; U2 fold r1, item 5 (Astra6 stale-index "
-        "rebuild)",
-        "keep",
-    ),
-    # w31b integration: the body moved from `run` into `_run_job` so
-    # `run` keeps `no_push` in its own signature; same lock file.
-    ("cli", "worker.py", "_run_job"): (
-        "flock lock file only (worker.lock) -- never carries content",
-        "keep",
-    ),
-    # w31b integration: the body moved from `run` into `_run_job` so
-    # `run` keeps `no_push` in its own signature; same lock file.
-    ("cli", "miner.py", "_run_job"): (
-        "flock lock file only (miner.lock) -- never carries content",
-        "keep",
-    ),
-    # S-155 (2026-11-12): the two unfinished-work verbs take the same lock
-    # file as a run, and the nights log is cache-only like the run journal.
-    ("cli", "miner.py", "backfill_tasks"): (
-        "flock lock file only (miner.lock) -- never carries content",
-        "keep",
-    ),
-    ("cli", "miner.py", "file_reviewed_run"): (
-        "flock lock file only (miner.lock) -- never carries content",
-        "keep",
-    ),
-    ("cli", "mining/tasks.py", "append_night"): (
-        "append-only XDG cache log (tasks-nights.jsonl); NOT_REPO_TRUTH",
-        "keep",
-    ),
-    ("cli", "miner.py", "maybe_kick"): (
-        "flock lock file only (miner.spawn.lock) -- never carries content",
-        "keep",
-    ),
     ("cli", "miner.py", "_spawn_run"): (
         "subprocess.Popen stdout redirect (miner.log), not a content write by "
         "this code",
+        "keep",
+    ),
+    # S-183: the facade's POSIX copy of the two sites above; when
+    # they switch to `procs.spawn_detached` their own entries rot and go.
+    ("cli", "primitives/_procs_posix.py", "spawn_detached"): (
+        "subprocess.Popen stdout redirect (worker.log, miner.log), copied from "
+        "worker._spawn_window and miner._spawn_run; not a content write by this code",
         "keep",
     ),
     ("cli", "worker.py", "_spawn_window"): (
@@ -493,6 +455,7 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
 
 def test_raw_write_gate_has_no_unallowed_violations():
     violations = scan(CLI_SRC, "cli") + scan(UI_SRC, "ui")
+    assert {v.tree for v in violations} == {"cli", "ui"}
     bad = unallowed(violations, RAW_WRITE_ALLOWLIST)
     assert not bad, "\n".join(
         f"{v.tree}/{v.relpath}:{v.lineno} [{v.func}] {v.kind}" for v in bad
@@ -509,15 +472,58 @@ def test_raw_write_allowlist_has_no_rotted_entries():
 
 
 def test_fsops_module_itself_is_exempt_but_not_silently_unscanned():
-    """`primitives/fsops.py` is excluded from the scan by construction
+    """`primitives/_fsops_posix.py` is excluded from the scan by construction
     (it IS the primitive) -- prove that exclusion is a deliberate,
     named skip, not the scanner failing to find the file at all."""
-    fsops_path = CLI_SRC / "primitives" / "fsops.py"
+    fsops_path = CLI_SRC / "primitives" / "_fsops_posix.py"
     assert fsops_path.is_file()
-    assert _scan_module(fsops_path, "cli", "primitives/fsops.py") == []
+    assert _scan_module(fsops_path, "cli", "primitives/_fsops_posix.py") == []
     # Sanity: the file DOES contain a raw write internally (open(...,
     # "wb")) -- the exemption is real, not a coincidence of an empty file.
     assert "open(tmp" in fsops_path.read_text(encoding="utf-8")
+    hits = _scan_module(fsops_path, "cli", "caller.py")
+    assert any(v.func == "_write_and_replace" and v.kind == "open(mode=...)" for v in hits)
+
+
+def test_posix_lock_open_is_visible_outside_its_named_cli_exemption():
+    relpath = "primitives/_locks_posix.py"
+    path = CLI_SRC / relpath
+    assert path.is_file()
+    for tree, name in [("cli", "caller.py"), ("ui", relpath)]:
+        hits = _scan_module(path, tree, name)
+        assert any(v.func == "open_lock" and v.kind == "open(mode=...)" for v in hits)
+    assert _scan_module(path, "cli", relpath) == []
+
+
+def test_windows_lock_opens_are_visible_outside_their_named_cli_exemption():
+    relpath = "primitives/_locks_windows.py"
+    path = CLI_SRC / relpath
+    assert path.is_file()
+    assert _scan_module(path, "cli", relpath) == []
+    for tree, name in [("cli", "caller.py"), ("ui", relpath)]:
+        hits = _scan_module(path, tree, name)
+        assert [(v.func, v.kind) for v in hits] == [("open_lock", "open(mode=...)")] * 3
+        assert len({v.lineno for v in hits}) == 3
+
+
+def test_relpaths_use_forward_slashes_whatever_the_platform():
+    """S-183: a Windows path under its root reads as the
+    allowlist's key."""
+    root = PureWindowsPath("C:\\src\\self_learn")
+    assert _relpath(root / "primitives" / "_procs_posix.py", root) == "primitives/_procs_posix.py"
+    assert _relpath(PurePosixPath("/src/primitives/x.py"), PurePosixPath("/src")) == "primitives/x.py"
+
+
+def test_detached_copy_row_excuses_exactly_its_one_append_open():
+    """S-183: the POSIX ``spawn_detached`` makes one raw write, the
+    log opened for appending, and its row is what excuses it: without the row
+    the same site is reported."""
+    key = ("cli", "primitives/_procs_posix.py", "spawn_detached")
+    hits = [v for v in scan(CLI_SRC, "cli") if (v.tree, v.relpath, v.func) == key]
+    assert [v.kind for v in hits] == ["open(mode=...)"], hits
+    assert unallowed(hits, RAW_WRITE_ALLOWLIST) == []
+    without = {k: entry for k, entry in RAW_WRITE_ALLOWLIST.items() if k != key}
+    assert unallowed(hits, without) == hits
 
 
 # ============================================================ synthetic

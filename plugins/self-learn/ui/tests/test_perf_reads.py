@@ -142,18 +142,22 @@ def test_page_passes_status_to_background_header(tmp_path, monkeypatch, path):
 
 
 def test_inbox_reads_attention_once_and_seeds_count(tmp_path, monkeypatch):
-    from test_inbox import OO7, OO7_PACKET, _doc
+    from test_inbox import OO7, OO7_PACKET, Reads, _doc, fake_inbox_item
     sb = make_env(tmp_path)
     calls = []
     def attention(home):
         calls.append(home)
         return models.CliRead(data=_doc(OO7))
     monkeypatch.setattr(ledger, "attention", attention)
-    monkeypatch.setattr(ledger, "attention_packet", lambda *a: ledger.PacketRead(data=OO7_PACKET))
+    monkeypatch.setattr(ledger, "attention_packet", lambda *a, **k: ledger.PacketRead(data=OO7_PACKET))
+    reads = Reads(_doc(OO7))
+    monkeypatch.setattr(ledger, "inbox_item", fake_inbox_item(reads))
     with _client(sb) as client:
         page = client.get("/inbox")
         assert page.status_code == 200 and OO7["title"] in page.text
         assert len(calls) == 1
+        # The opened item's one read does not gather the list again.
+        assert [(i, p["list"]) for i, p in reads.item_calls] == [(OO7["id"], False)]
         count = client.get("/inbox/count")
         assert count.status_code == 200 and "Inbox (1)" in count.text
         assert len(calls) == 1
@@ -167,41 +171,44 @@ def test_inbox_reads_attention_once_and_seeds_count(tmp_path, monkeypatch):
         assert len(calls) == 3
 
 
-def test_detail_one_list_read_retains_queue_but_probes_only_current(tmp_path, monkeypatch):
+def test_detail_one_record_read_retains_queue_but_probes_only_current(tmp_path, monkeypatch):
+    """The lesson page makes ONE read (S-209): the lesson,
+    its proposal parts and the queue rows come together, and the next
+    lesson to get ready is picked by the host service within the same
+    read, without another read."""
     sb = make_env(tmp_path, skills=("s",))
     current = make_behavior(scope="skill:s", record_id="lrn-aa000001")
     later = make_behavior(scope="skill:s", record_id="lrn-aa000002")
     for record in (current, later):
         seed_record(sb.ledger, record)
     calls = []
-    original = ledger.list_items
-    def read(home, **kw):
-        result = original(home, env=sb.env, **kw)
-        calls.append(result)
-        return result
-    monkeypatch.setattr(ledger, "list_items", read)
+    pages = []
+    original, original_page = ledger._invoke_json, ledger.record_page
+    def invoke(args, **kw):
+        calls.append(args)
+        return original(args, **kw)
+    def page(home, record_id, **kw):
+        found = original_page(home, record_id, **kw)
+        pages.append(found)
+        return found
+    monkeypatch.setattr(ledger, "_invoke_json", invoke)
+    monkeypatch.setattr(ledger, "record_page", page)
     warmed = []
     monkeypatch.setattr(routes, "_warm_detail_prefetch", lambda cache, hub, home, rid: warmed.append(rid))
     with _client(sb) as client:
         response = client.get(f"/record/{current.id}")
         assert response.status_code == 200 and current.id in response.text
     assert warmed == [later.id]
-    assert len(calls) == 1
-    rows = {i["id"]: i for i in calls[0].data}
+    assert [c[:2] for c in calls] == [["read", "record"]]
+    assert len(pages) == 1 and pages[0].queue is not None
+    rows = {i["id"]: i for i in pages[0].queue.data}
     assert "surface_fill" in rows[current.id]
     assert "surface_fill" not in rows[later.id]
 
 
-def test_prefetch_from_superset_skips_deferred_and_other_scope(tmp_path, monkeypatch):
-    monkeypatch.setattr(routes, "_belongs_to_bucket", lambda h, rid, s, b: rid != "other")
-    rows = models.CliRead(data=[
-        {"id": "current", "bucket": "same", "status": "pending"},
-        {"id": "deferred", "bucket": "same", "status": "pending", "deferred_until": "2099-01-01T00:00:00Z"},
-        {"id": "routed", "bucket": "same", "status": "routed"},
-        {"id": "other", "bucket": "same", "status": "pending"},
-        {"id": "next", "bucket": "same", "status": "pending"},
-    ])
-    assert routes._next_pending_id(tmp_path, "skill", "same", "current", list_read=rows) == "next"
+# The pick from a superset of rows (deferred and other-scope rows skipped)
+# moved with the pick itself to the host service: see the CLI's
+# tests/test_record_page_reads.py::test_the_next_pick_from_a_superset_skips_what_does_not_wait.
 
 
 def test_health_search_cache_cannot_extend_header_status_lifetime(tmp_path, monkeypatch):

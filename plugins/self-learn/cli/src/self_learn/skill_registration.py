@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import gitops, intents, scan, skill_registry, skill_writer
 from .hosts import HostsError, host_mode, load_hosts, validate_host_path
-from .primitives import chrono, fsops
+from .primitives import chrono, fsops, links
 from .selfcheck import claude_runtime_dir
 from .skill_scaffold import _read_frontmatter
 
@@ -46,6 +46,13 @@ def _resolve(home: Path, argument: str) -> tuple[Path, Path]:
     if hosts.skills_root is None:
         raise RegistrationError("no skills root is registered")
     root = validate_host_path(home, hosts.skills_root, "skills-root").resolve()
+    if os.name == "nt" and ("\\" in argument or ":" in argument):
+        # Windows: a backslash or a drive (C:\x, C:x) makes it a path, as
+        # "/" does below; a skill name never holds either.
+        path = Path(argument).expanduser().absolute()
+        if not path.is_dir():
+            raise RegistrationError(f"skill directory does not exist: {path}")
+        return root, path
     if "/" in argument or argument.startswith(".") or argument.startswith("~"):
         path = Path(argument).expanduser().absolute()
     else:
@@ -73,6 +80,11 @@ def _inspect(root: Path, path: Path) -> tuple[str, str, list[str]]:
     front = _read_frontmatter(text)
     if front.mapping is None or front.finding:
         raise RegistrationError("SKILL.md: " + (front.finding.rule if front.finding else "frontmatter-unparseable"))
+    if os.name == "nt":
+        from ._windows_integration import skill_hooks_refusal
+
+        if (refusal := skill_hooks_refusal(front.mapping)) is not None:
+            raise RegistrationError(refusal)
     if front.mapping.get("name") != name:
         raise RegistrationError(f"name-dir-mismatch: frontmatter name must match {name}")
     description = front.mapping.get("description")
@@ -114,10 +126,10 @@ def _inspect(root: Path, path: Path) -> tuple[str, str, list[str]]:
     target = skill_writer.skill_dir(root, name)
     if real.is_relative_to(root) and real != target:
         raise RegistrationError(f"inside skills root but not in plugins/{name}/skills/{name}")
-    if real != target and (repo is not None or path.is_symlink()):
+    if real != target and (repo is not None or links.is_any_link(path)):
         raise RegistrationError("adoption requires a loose real directory with no repository")
     # No linked descendants: copying or later writing them could escape the skill.
-    if any(p.is_symlink() for p in real.rglob("*")):
+    if any(links.is_any_link(p) for p in real.rglob("*")):
         raise RegistrationError("skill contains symlinks; cannot safely adopt or edit")
     return name, description, ["readable-frontmatter", "matching-name", "no-installer-signals", "no-upstream-marker", "repository-location", "no-linked-files"]
 
@@ -155,7 +167,7 @@ def register(home: Path | str, argument: str, *, note: str, by: str) -> dict:
                 return _register_locked(home, root, path, note=note, by=by)
             except skill_writer._Refused as exc:
                 raise RegistrationError("; ".join(exc.problems)) from exc
-            except skill_writer.SkillLinkError as exc:
+            except (skill_writer.SkillLinkError, links.LinkRefused) as exc:
                 raise RegistrationError(str(exc)) from exc
 
 
@@ -217,7 +229,7 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
     runtime = skill_writer.link_path(name)
     if plugin.exists() or plugin.is_symlink():
         raise RegistrationError(f"adoption target already exists: {plugin}")
-    if runtime != original and (runtime.exists() or runtime.is_symlink()):
+    if runtime != original and (runtime.exists() or links.is_any_link(runtime)):
         raise RegistrationError(f"runtime link already exists: {runtime}")
     if skill_writer._dirty_under(root, [market, plugin]):
         raise RegistrationError("uncommitted changes in adoption target or marketplace")
@@ -226,6 +238,13 @@ def _adopt(home: Path, root: Path, original: Path, name: str, description: str, 
     if skill_writer._entries_named(data, name):
         raise RegistrationError(f"marketplace already names {name}")
     after = skill_writer._marketplace_with(before, name, description)
+    if os.name == "nt":  # each line keeps its own ending; a rollback writes back these bytes
+        from ._windows_integration import BARE_CR, bare_cr, marketplace_text
+
+        if bare_cr(market):
+            raise RegistrationError(BARE_CR)
+        after = marketplace_text(market, after)
+        before = market.read_bytes()
     manifest, _ = skill_writer._manifest_text(None, name, description)
     # Cache backups are scoped to this ledger and retained after adoption.
     from .worker import cache_dir

@@ -9,7 +9,7 @@ Chromium running the real ``inbox.js``/``app.js``/htmx, the way
 
 The server is one in-process uvicorn running the real ``create_app``.
 Page reads (``ledger.attention``, ``ledger.attention_packet``,
-``ledger.workspace_rows``) are monkeypatched for the module with the
+``ledger.inbox_item``) are monkeypatched for the module with the
 §4.1/§4.3 shapes; verbs go to a ``FakeRunner`` whose calls are read back
 off the server (the argv the answer verb would have run). No ledger, no
 CLI, no model.
@@ -138,6 +138,9 @@ class State:
     def reset(self) -> None:
         self.doc = _doc(OO7, HOST, HOOK)
         self.remove_on_answer: str | None = None
+        #: The item's `inbox-item` read fails (the service and the command
+        #: could not read the ledger).
+        self.unreadable = False
 
 
 class Runner(FakeRunner):
@@ -194,11 +197,30 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
     patch = pytest.MonkeyPatch()
     patch.setattr(ledger, "attention", lambda home, env=None: CliRead(data=state.doc))
     patch.setattr(ledger, "attention_packet",
-                  lambda home, item_id, env=None: ledger.PacketRead(
+                  lambda home, item_id, env=None, command=False: ledger.PacketRead(
                       data=OO7_PACKET if item_id == ID_OO7 else None,
                       error=None if item_id == ID_OO7 else "no packet in this fixture"))
-    patch.setattr(ledger, "workspace_rows",
-                  lambda home, item_id: list(OO7_ROWS) if item_id == ID_OO7 else [])
+    # The item's one `inbox-item` read, as test_inbox.py's harness answers
+    # it: the list is `ledger.attention` above, the conversation these rows.
+    from test_inbox import Reads, fake_inbox_item
+
+    class _LiveRows(dict):
+        """The module's `OO7_ROWS` as it is at each read (a test may
+        monkeypatch it)."""
+
+        def get(self, key, default=None):
+            return list(OO7_ROWS) if key == ID_OO7 else default
+
+    reads = Reads(None)
+    reads.rows = _LiveRows()
+    item_read = fake_inbox_item(reads)
+
+    def inbox_item(home, item_id, **parts):
+        if state.unreadable:
+            raise ledger.ReadFailed("the read failed: OSError: the cache is gone")
+        return item_read(home, item_id, **parts)
+
+    patch.setattr(ledger, "inbox_item", inbox_item)
     # Walk fixes, item 2: the provenance line runs the CLI's real rule
     # (`attention_answers.preview`) over this fixture's rows.
     from self_learn import workspace as sl_workspace
@@ -319,6 +341,24 @@ def _wait_for(predicate, timeout: float = 10.0) -> None:
             return
         time.sleep(0.05)
     raise AssertionError("condition not met in time")
+
+
+# ------------------------------------------------ an item that could not be read
+
+
+def test_an_item_that_could_not_be_read_says_so_in_its_place(page, server):
+    """S-210: opening an item whose read failed answers 503
+    with the [data-item-unread] section, and the page shows it (never a
+    blank workspace, never "no longer open"). Mutation: drop inbox.js's
+    swap of that 503 -> the old workspace stays, red."""
+    _open(page, server, ID_OO7)
+    server.state.unreadable = True
+    page.click(f'#inbox-list a[href="/inbox/{ID_HOST}"]')
+    page.wait_for_selector("#inbox-workspace [data-item-unread]", timeout=_WAIT_MS)
+    text = page.text_content("#inbox-workspace") or ""
+    assert "This item could not be read" in text and "the cache is gone" in text
+    assert page.query_selector("#inbox-workspace [data-item-gone]") is None
+    assert page.query_selector(f'#ws[data-item-id="{ID_OO7}"]') is None  # the old item is not left
 
 
 # ------------------------------------------------------------- finding 1

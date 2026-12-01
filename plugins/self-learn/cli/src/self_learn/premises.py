@@ -142,7 +142,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import scan
-from .primitives import chrono, procs
+from .primitives import chrono, fsops, procs
 
 __all__ = [
     "ABSENT",
@@ -346,6 +346,21 @@ OUT_OF_RANGE = "out-of-range"
 #: problem, not a disk that is away).
 CAUSE_MOUNT_ABSENT = "mount-absent"
 CAUSE_MOUNT_UNKNOWN = "mount-unknown"
+#: ``platform``: the probe kind cannot run on this operating system at all
+#: (:data:`WINDOWS_UNAVAILABLE` on Windows). Never broken: no fix to the
+#: probe or the machine would make it answer (parity plan 6C).
+CAUSE_PLATFORM = "platform"
+#: The probe kinds that read Linux-only facts, and why each one cannot
+#: answer on Windows. They are ``unavailable`` there (cause
+#: :data:`CAUSE_PLATFORM`) before any command runs: a ``pacman.exe`` that
+#: an MSYS2 install puts on PATH must not answer for this machine.
+#: ``git-file`` runs on Windows (S-200, ``_premises_windows``):
+#: only a repository path of Linux (``/x``) is platform-unavailable there.
+WINDOWS_UNAVAILABLE = {
+    "systemd-show": "unavailable on Windows: systemd-show reads systemd, which Windows does not have",
+    "package": "unavailable on Windows: package asks pacman, which does not manage Windows",
+}
+__all__ += ["CAUSE_PLATFORM", "WINDOWS_UNAVAILABLE"]
 
 _PREMISE_KEYS = (
     "id", "claim", "probe", "holds_if", "match", "on_change", "source",
@@ -488,6 +503,8 @@ def credential_path_problem(path: str, *, reads_content: bool = True) -> str | N
     """
     if not isinstance(path, str) or not path:
         return "the path is empty"
+    if os.name == "nt":
+        return _windows_credential_problem(path, reads_content=reads_content)
     if path.startswith("/"):
         for root in _DENIED_ROOTS:
             if path == root or path.startswith(root + "/"):
@@ -520,10 +537,18 @@ def _path_problem(
         return f"{what} is longer than {_PATH_LIMIT} characters"
     if not value.isprintable():
         return f"{what} must be printable, with no newline or control character"
+    if os.name == "nt":
+        return _windows_probe_path_problem(
+            value, what, reads_content=reads_content, policy=policy
+        )
     if value.startswith("/"):
         rest = value[1:]
     elif value.startswith("~/"):
         rest = value[2:]
+    elif _WINDOWS_DRIVE_RE.match(value):
+        # A premise a Windows machine wrote (extension 1): judged by the
+        # string alone; its probe never runs here (`_drive_foreign_reason`).
+        return _drive_path_problem(value, what, reads_content=reads_content, policy=policy)
     else:
         return f"{what} must be absolute or start with ~/ (got {value!r})"
     segments = rest.split("/")
@@ -557,6 +582,11 @@ def _repo_relative_problem(value: object, what: str, *, policy: bool = True) -> 
         return f"{what} may not start with '-'"
     if not policy:
         return None
+    if os.name == "nt":
+        # Only a git-file probe names a repository path, and git names it
+        # with `/` on every system: Linux's rules judge it here too (the
+        # Windows gate refuses a backslash in it, `_premises_windows`).
+        return _posix_policy_problem(value, what, reads_content=True)
     problem = credential_path_problem(value, reads_content=True)
     if problem is not None:
         return f"{what} is refused: {problem}"
@@ -565,8 +595,643 @@ def _repo_relative_problem(value: object, what: str, *, policy: bool = True) -> 
     return None
 
 
+# ---------------------------------------------------------- Windows paths
+#
+# Native Windows (parity plan, lane w6-paths). Everything below is reached
+# only when ``os.name == "nt"`` at call time; the functions are pure
+# (``ntpath`` and ``PureWindowsPath``, never the filesystem) so the Linux
+# suite exercises them directly.
+#
+# A premise path on Windows is one of two shapes:
+#
+# - **native**: drive-rooted (``C:\x`` or ``C:/x``) or home-relative
+#   (``~\x`` or ``~/x``), with no empty, ``.`` or ``..`` segment, and no
+#   component Windows reads as something other than the name typed (a
+#   reserved device name, an alternate data stream, a trailing dot or
+#   space that Win32 strips, an 8.3 short name, a wildcard or a control
+#   character). Probed here.
+# - **foreign**: a path with the POSIX shape this module accepts on Linux
+#   (``/x`` or ``~/x``) that cannot name a file on this machine: anything
+#   starting with ``/``, or a ``~/`` path (no backslash) whose components
+#   Windows cannot name. A record written on Linux must still load here,
+#   so the structure accepts it; the probe answers ``unavailable`` with
+#   cause ``platform`` and never runs (S-178's rule for the Linux-only
+#   kinds, so such a row is never counted as broken).
+#
+# Network (UNC) paths are refused: opening ``\\server\share`` sends this
+# machine's sign-in to that server, so a premise could leak it. Device paths
+# (``\\?\``, ``\\.\``), drive-relative (``C:x``) and root-relative (``\x``)
+# paths are refused: the first bypass name normalisation, the other two
+# depend on a current folder or drive the sweep does not choose.
+
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_SEPARATORS_RE = re.compile(r"[\\/]")
+#: The DOS device aliases, mirroring ``primitives/_names_windows._DEVICE``
+#: (that module imports only on Windows; the Windows suite checks the two
+#: agree). Matched against a component's stem, so ``nul.txt`` counts.
+_WINDOWS_DEVICE_RE = re.compile(
+    r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", re.ASCII | re.I
+)
+_WINDOWS_FORBIDDEN_RE = re.compile(r'[<>"|?*\x00-\x1f]')
+#: ``PROGRA~1``: an 8.3 alias names a file the credential rules cannot
+#: read by its long name.
+_WINDOWS_SHORT_NAME_RE = re.compile(r"~[0-9]")
+#: Windows' credential and key stores, beside every name in
+#: :data:`_CREDENTIAL_COMPONENTS` (a profile's ``.ssh``, ``.aws``, ``.claude``'s
+#: ``.credentials.json`` keep their Linux names there). Compared
+#: case-insensitively, like the Linux names.
+_WINDOWS_CREDENTIAL_COMPONENTS = frozenset(
+    {
+        # DPAPI master keys, Credential Manager and the vaults, CryptoAPI keys.
+        "protect", "vault", "crypto", "systemcertificates",
+        # Browser profiles: Chromium-family "User Data", Firefox under Mozilla.
+        "user data", "mozilla", "chrome", "edge", "brave-browser", "opera software",
+        # GitHub CLI's login, Wi-Fi keys, OpenSSH's host keys (ProgramData\ssh).
+        "github cli", "wlansvc", "ssh",
+        # The registry hives of a profile; memory images and shadow copies.
+        "ntuser.dat", "usrclass.dat", "pagefile.sys", "hiberfil.sys", "swapfile.sys",
+        "system volume information",
+        # Stored logins of the common file-transfer tools.
+        "filezilla", "winscp.ini",
+    }
+)
+_WINDOWS_CREDENTIAL_PREFIXES = ("ntuser.",)
+_WINDOWS_CREDENTIAL_SUFFIXES = (".ppk", ".rdp", ".dmp")
+#: Windows' ``/proc`` and ``/root``: the registry hives and the service
+#: accounts' homes (``systemprofile`` lies under ``System32\config``).
+#: Matched below any drive, case-insensitively.
+_WINDOWS_DENIED_TREES = (
+    ("windows", "system32", "config"),
+    ("windows", "serviceprofiles"),
+)
+
+
+def _posix_shape_problem(value: str, what: str) -> str | None:
+    """The shape :func:`_path_problem` accepts on Linux (``/x`` or ``~/x``,
+    no empty, ``.`` or ``..`` segment), for Windows to accept a record a
+    Linux machine wrote."""
+    if value.startswith("/"):
+        rest = value[1:]
+    elif value.startswith("~/"):
+        rest = value[2:]
+    else:
+        return f"{what} must be absolute or start with ~/ (got {value!r})"
+    if any(seg in ("", ".", "..") for seg in rest.split("/")):
+        return f"{what} may not hold empty, '.' or '..' segments (got {value!r})"
+    return None
+
+
+def _posix_credential_problem(path: str, *, reads_content: bool) -> str | None:
+    """:func:`credential_path_problem`'s Linux rules, on any platform: how
+    Windows judges a path that names a file on Linux (a ``/`` path, or a
+    git-file's repository path), so a premise Linux accepted is accepted
+    here too and ``replace`` carries it. A copy of the Linux body;
+    ``test_windows_paths.py`` holds the two to the same verdicts."""
+    if not isinstance(path, str) or not path:
+        return "the path is empty"
+    if path.startswith("/"):
+        for root in _DENIED_ROOTS:
+            if path == root or path.startswith(root + "/"):
+                return f"paths under {root} are never probed"
+    for part in PurePosixPath(path).parts:
+        low = part.lower()
+        if low in ("/", "~"):
+            continue
+        if low in _CREDENTIAL_COMPONENTS:
+            return f"{part!r} names a credential or key location"
+        if low.startswith(_CREDENTIAL_PREFIXES) or low.endswith(_CREDENTIAL_SUFFIXES):
+            return f"{part!r} looks like a credential or key file"
+        for word in _CREDENTIAL_WORDS:
+            if word in low:
+                return f"{part!r} contains {word!r}, which marks a credential"
+        if reads_content and low == ".git":
+            return "a file inside a .git directory may hold a credential (a remote URL)"
+    return None
+
+
+def _posix_policy_problem(value: str, what: str, *, reads_content: bool) -> str | None:
+    """The Linux location policy and the secret scan, for a path of Linux."""
+    problem = _posix_credential_problem(value, reads_content=reads_content)
+    if problem is not None:
+        return f"{what} is refused: {problem}"
+    if scan.scan(value):
+        return f"{what} looks like it holds a secret (the secret scan matched it)"
+    return None
+
+
+def _windows_rest(value: str) -> str | None:
+    """What follows the root of a native-shaped path, or ``None``."""
+    if _WINDOWS_DRIVE_RE.match(value):
+        return value[3:]
+    if value.startswith(("~\\", "~/")):
+        return value[2:]
+    return None
+
+
+def _windows_shape_problem(value: str, what: str) -> str | None:
+    """Why *value* is not native-shaped on Windows, or ``None``."""
+    if value.startswith(("\\\\", "//")):
+        if value[2:3] in ("?", "."):
+            return (
+                f"{what} is a Windows device path (\\\\?\\ or \\\\.\\): it bypasses "
+                "the name rules, so a probe never opens one"
+            )
+        return (
+            f"{what} is a network (UNC) path: opening one sends this machine's "
+            "sign-in to the server, so a probe never does"
+        )
+    if value.startswith("~/") and "\\" in value:
+        return (
+            f"{what} mixes separators after ~/: on Linux a backslash is part of a "
+            f"file name, so write ~\\... or ~/... with one separator (got {value!r})"
+        )
+    rest = _windows_rest(value)
+    if rest is None:
+        if _WINDOWS_DRIVE_RELATIVE_RE.match(value):
+            return (
+                f"{what} is drive-relative ({value[:2]} with no backslash after it): "
+                "it depends on that drive's current folder; write "
+                f"{value[:2]}\\... (got {value!r})"
+            )
+        if value.startswith(("\\", "/")):
+            return (
+                f"{what} has no drive letter, so on Windows it depends on the current "
+                f"drive: write C:\\... or ~\\... (got {value!r})"
+            )
+        return f"{what} must start with a drive (C:\\...) or with ~\\ (got {value!r})"
+    if any(seg in ("", ".", "..") for seg in _WINDOWS_SEPARATORS_RE.split(rest)):
+        return f"{what} may not hold empty, '.' or '..' segments (got {value!r})"
+    return None
+
+
+def _windows_component_problem(part: str) -> str | None:
+    """Why Windows would not open *part* as the name typed, or ``None``."""
+    if ":" in part:
+        return f"{part!r} names an alternate data stream (a ':' in a name)"
+    if _WINDOWS_FORBIDDEN_RE.search(part):
+        return f"{part!r} holds a character Windows does not allow in a name"
+    if part.endswith((".", " ")):
+        return (
+            f"{part!r} ends in a dot or a space, which Windows strips, so it would "
+            "name a different file"
+        )
+    if _WINDOWS_DEVICE_RE.fullmatch(part.partition(".")[0].rstrip(" ")):
+        return f"{part!r} is a reserved Windows device name"
+    if _WINDOWS_SHORT_NAME_RE.search(part):
+        return f"{part!r} looks like an 8.3 short name (NAME~1): write the long name"
+    return None
+
+
+def _windows_native_problem(value: str, what: str) -> str | None:
+    """Why *value* is not a native Windows path, or ``None``."""
+    shape = _windows_shape_problem(value, what)
+    if shape is not None:
+        return shape
+    for part in _WINDOWS_SEPARATORS_RE.split(_windows_rest(value) or ""):
+        problem = _windows_component_problem(part)
+        if problem is not None:
+            return f"{what} is refused: {problem}"
+    return None
+
+
+def _windows_foreign_reason(value: object) -> str | None:
+    """The platform reason a POSIX-shaped *value* is never probed on
+    Windows (it names a file on another system), or ``None`` (native,
+    malformed, or not a string)."""
+    if not isinstance(value, str) or _posix_shape_problem(value, "the path") is not None:
+        return None
+    if value.startswith("/"):
+        return "unavailable on Windows: the path names a file on Linux (it starts with /)"
+    if "\\" in value:
+        # ~/a\b: Windows never stores this spelling (it writes ~/a/b), so
+        # Linux wrote it, and there the backslash is part of a name.
+        return "unavailable on Windows: the path names a file on Linux (a backslash after ~/ is part of a Linux name)"
+    problem = _windows_native_problem(value, "the path")
+    if problem is not None:
+        return f"unavailable on Windows: {problem}"
+    return None
+
+
+def _windows_probe_reason(probe: object) -> str | None:
+    """:func:`_windows_foreign_reason` for the field of a probe that names
+    a file of this machine (:data:`_PATH_FIELDS`: a ``path``, or a
+    ``git-file``'s ``repo``)."""
+    if not isinstance(probe, Mapping):
+        return None
+    for name in _PATH_FIELDS.get(str(probe.get("kind")), ()):
+        reason = _windows_foreign_reason(probe.get(name))
+        if reason is not None:
+            return reason
+    return None
+
+
+def _windows_canonical_name(low: str) -> str:
+    """The file a lower-cased component opens on NTFS: the name before a
+    stream suffix (``name:stream``, ``name::$DATA``), without the dots and
+    spaces Win32 strips from its end."""
+    return low.partition(":")[0].rstrip(". ")
+
+
+def _windows_credential_problem(path: str, *, reads_content: bool) -> str | None:
+    """:func:`credential_path_problem` on Windows: every Linux rule, with
+    the components split on both separators, plus the Windows stores, the
+    Windows system trees, and a refusal of network and device paths.
+    Case-insensitive, and compared on each component's canonical name as
+    well as the name typed: the name before any stream suffix, without
+    the dots and spaces Win32 strips from its end (``.ssh.``,
+    ``.ssh::$INDEX_ALLOCATION`` and ``server.key::$DATA`` open ``.ssh`` and
+    ``server.key``), for the stores and the system trees alike. The path
+    rules (:func:`_windows_component_problem`) refuse such a name at write;
+    this comparison is what keeps the credential rules right for every
+    other caller (a resolved path, a ``look_at`` path)."""
+    from pathlib import PureWindowsPath
+
+    if path.startswith("/"):
+        for root in _DENIED_ROOTS:
+            if path == root or path.startswith(root + "/"):
+                return f"paths under {root} are never probed"
+    pure = PureWindowsPath(path)
+    drive = pure.drive
+    if drive.startswith("\\\\") and not re.fullmatch(r"\\\\\?\\[A-Za-z]:", drive):
+        # A long-form drive path (\\?\C:\...) is a drive path; anything
+        # else that starts with two separators is a share or a device.
+        return "network (UNC) and device paths are never probed"
+    parts = pure.parts[1:] if pure.anchor else pure.parts
+    lows = [part.lower() for part in parts]
+    canon = [_windows_canonical_name(low) for low in lows]
+    if drive:
+        for tree in _WINDOWS_DENIED_TREES:
+            if tuple(canon[: len(tree)]) == tree:
+                return "paths under " + "\\".join(tree) + " are never probed"
+    components = _CREDENTIAL_COMPONENTS | _WINDOWS_CREDENTIAL_COMPONENTS
+    prefixes = _CREDENTIAL_PREFIXES + _WINDOWS_CREDENTIAL_PREFIXES
+    suffixes = _CREDENTIAL_SUFFIXES + _WINDOWS_CREDENTIAL_SUFFIXES
+    for part, low, base in zip(parts, lows, canon):
+        if low == "~":
+            continue
+        for name in {low, low.rstrip(". "), base} - {""}:
+            if name in components:
+                return f"{part!r} names a credential or key location"
+            if name.startswith(prefixes) or name.endswith(suffixes):
+                return f"{part!r} looks like a credential or key file"
+            for word in _CREDENTIAL_WORDS:
+                if word in name:
+                    return f"{part!r} contains {word!r}, which marks a credential"
+            if reads_content and name == ".git":
+                return "a file inside a .git directory may hold a credential (a remote URL)"
+    return None
+
+
+def _windows_probe_path_problem(
+    value: str, what: str, *, reads_content: bool, policy: bool
+) -> str | None:
+    """:func:`_path_problem` on Windows. The structure accepts a native
+    path and the POSIX shape (a record from Linux loads). The policy judges
+    a path by the system it belongs to: a ``/`` path names a file on Linux
+    and gets Linux's rules (:func:`_posix_policy_problem`; it never runs
+    here, and a premise Linux accepted must survive ``replace`` here); every
+    other spelling (``C:\\``, ``C:/``, ``~\\``, ``~/``) is native and goes
+    through the Windows component rules, then the Windows credential rules
+    and the secret scan.
+
+    Known limit: a ``~/`` premise written on Linux whose name Windows
+    cannot hold (a ``:``, a reserved name, a trailing dot, ``NAME~1``, a
+    backslash) loads here and answers ``unavailable`` (platform), but a
+    Windows write that carries it (``replace``) refuses it by these rules;
+    such a lesson is rewritten on Linux."""
+    if _windows_shape_problem(value, what) is not None and _posix_shape_problem(value, what) is not None:
+        return _windows_shape_problem(value, what)
+    if not policy:
+        return None
+    if value.startswith("/"):
+        return _posix_policy_problem(value, what, reads_content=reads_content)
+    native = _windows_native_problem(value, what)
+    if native is not None:
+        return native
+    problem = _windows_credential_problem(value, reads_content=reads_content)
+    if problem is not None:
+        return f"{what} is refused: {problem}"
+    if scan.scan(value):
+        return f"{what} looks like it holds a secret (the secret scan matched it)"
+    return None
+
+
+def windows_drive_path_problem(value: object, what: str = "the path") -> str | None:
+    """Why *value* is not a drive-rooted Windows path (``C:\\x`` or
+    ``C:/x``) whose every component Windows opens as typed, or ``None``.
+    Pure: a function of the string alone, the same on every platform. The
+    Windows-only checks of other modules (an overseer question's paths,
+    ``look_at``) use it for "an absolute path"."""
+    if not isinstance(value, str) or not value:
+        return f"{what} must be a non-empty path"
+    if not _WINDOWS_DRIVE_RE.match(value):
+        return f"{what} must start with a drive (C:\\...) (got {value!r})"
+    return _windows_native_problem(value, what)
+
+
+def _drive_path_problem(
+    value: str, what: str, *, reads_content: bool, policy: bool
+) -> str | None:
+    """A drive-rooted path on any platform, by the string alone (extension
+    1: a Linux machine loads a premise a Windows machine wrote, and both
+    agree on its verdict). The shape is structure; the component rules,
+    the Windows credential rules and the secret scan are policy -- exactly
+    what :func:`_windows_probe_path_problem` says of a drive path."""
+    shape = _windows_shape_problem(value, what)
+    if shape is not None:
+        return shape
+    if not policy:
+        return None
+    native = _windows_native_problem(value, what)
+    if native is not None:
+        return native
+    problem = _windows_credential_problem(value, reads_content=reads_content)
+    if problem is not None:
+        return f"{what} is refused: {problem}"
+    if scan.scan(value):
+        return f"{what} looks like it holds a secret (the secret scan matched it)"
+    return None
+
+
+#: The probe fields that name a file of this machine, by kind.
+_PATH_FIELDS = {
+    "path": ("path",), "file-match": ("path",), "json-key": ("path",),
+    "yaml-key": ("path",), "toml-key": ("path",), "git-file": ("repo",),
+}
+
+
+def _drive_foreign_reason(probe: object) -> str | None:
+    """Off Windows: the platform reason a probe naming a drive-rooted path
+    is never run (it names a file on Windows), or ``None``. Pure: no path
+    is opened, statted or expanded to decide."""
+    if not isinstance(probe, Mapping):
+        return None
+    for name in _PATH_FIELDS.get(str(probe.get("kind")), ()):
+        value = probe.get(name)
+        if isinstance(value, str) and _WINDOWS_DRIVE_RE.match(value):
+            return "unavailable on Linux: the path names a file on Windows (it starts with a drive letter)"
+    return None
+
+
+def _platform_reason(probe: object) -> str | None:
+    """Why *probe* belongs to the other system and never runs on this one,
+    or ``None``. Pure: decided from the kind and the path strings alone.
+    On Windows: a Linux-only kind (:data:`WINDOWS_UNAVAILABLE`) or a path
+    on Linux (:func:`_windows_probe_reason`); elsewhere a drive-rooted path
+    (:func:`_drive_foreign_reason`)."""
+    if not isinstance(probe, Mapping):
+        return None
+    if os.name == "nt":
+        kind = probe.get("kind")
+        if isinstance(kind, str) and kind in WINDOWS_UNAVAILABLE:
+            return WINDOWS_UNAVAILABLE[kind]
+        return _windows_probe_reason(probe)
+    return _drive_foreign_reason(probe)
+
+
+def platform_label(probe: object, *, windows: bool | None = None) -> str | None:
+    """A short label for why *probe* cannot run on this operating system
+    (``doctor premises``' platform row), or ``None`` when it can.
+    *windows* defaults to ``os.name == "nt"``; tests pass it. On Windows:
+    the kind, for :data:`WINDOWS_UNAVAILABLE`, or ``a path on Linux``;
+    elsewhere ``a path on Windows``."""
+    if windows is None:
+        windows = os.name == "nt"
+    if not isinstance(probe, Mapping):
+        return None
+    if windows:
+        kind = probe.get("kind")
+        if isinstance(kind, str) and kind in WINDOWS_UNAVAILABLE:
+            return kind
+        return "a path on Linux" if _windows_probe_reason(probe) is not None else None
+    return "a path on Windows" if _drive_foreign_reason(probe) is not None else None
+
+
+__all__ += ["platform_label", "windows_drive_path_problem"]
+
+
+def _windows_spelling(value: object) -> object:
+    """The stored spelling of a native path: a home-relative path with
+    ``/`` (``~\\a\\b`` -> ``~/a/b``, the one spelling Linux also loads and
+    resolves against its own home), a drive path with its letter upper-case
+    and ``\\`` (``c:/a/b`` -> ``C:\\a\\b``). Anything else unchanged."""
+    if not isinstance(value, str):
+        return value
+    if value.startswith(("~\\", "~/")):
+        return "~/" + "/".join(_WINDOWS_SEPARATORS_RE.split(value[2:]))
+    if _WINDOWS_DRIVE_RE.match(value):
+        return value[0].upper() + ":\\" + "\\".join(_WINDOWS_SEPARATORS_RE.split(value[3:]))
+    return value
+
+
+def _windows_respelled(premise: dict) -> dict:
+    """*premise* with the probe fields that name a file of this machine
+    (:data:`_PATH_FIELDS`) in :func:`_windows_spelling`. A ``git-file``'s
+    ``path`` is a repository path git names, never rewritten."""
+    probe = premise.get("probe")
+    if not isinstance(probe, dict):
+        return premise
+    fields = _PATH_FIELDS.get(str(probe.get("kind")), ())
+    respelled = {
+        key: _windows_spelling(item) if key in fields else item
+        for key, item in probe.items()
+    }
+    return {**premise, "probe": respelled}
+
+
+def _windows_strip_long(path: str) -> str:
+    """``\\\\?\\C:\\x`` -> ``C:\\x``: the long form realpath can return."""
+    if re.match(r"^\\\\\?\\[A-Za-z]:", path):
+        return path[4:]
+    return path
+
+
+def _windows_covers(point: str, target: str) -> bool:
+    """:func:`_covers` for Windows paths: case-insensitive, either
+    separator, ``C:\\x`` covering ``C:\\x\\a`` and ``C:\\x``, never ``C:\\xy``."""
+    import ntpath
+
+    fenced = ntpath.normcase(_windows_strip_long(point)).rstrip("\\")
+    seen = ntpath.normcase(_windows_strip_long(target))
+    return seen == fenced or seen.startswith(fenced + "\\")
+
+
+def _windows_path_entries(path_env: str) -> tuple[list[str], list[str]]:
+    """The ``PATH`` entries a Windows ``which`` probe looks in (drive-rooted
+    only: a relative entry is the current folder, which is never searched)
+    and the entries it will not look in (network and device paths)."""
+    import ntpath
+
+    usable: list[str] = []
+    skipped: list[str] = []
+    for entry in path_env.split(";"):
+        entry = entry.strip().strip('"')
+        if not entry:
+            continue
+        if entry.startswith(("\\\\", "//")):
+            skipped.append(entry)
+        elif _WINDOWS_DRIVE_RE.match(entry) and ntpath.isabs(entry):
+            usable.append(entry)
+    return usable, skipped
+
+
+def _windows_which(name: str, env: "ProbeEnv") -> str | _Unavailable:
+    """``which`` on Windows: the first ``PATH`` entry holding *name* (with
+    each ``PATHEXT`` extension unless it has one), never the current
+    folder (``shutil.which`` on Windows looks there first). An entry is
+    looked in only when :func:`_windows_local_problem` passes it (a network
+    or ``subst``-onto-a-share drive, or a link off this machine, is not), and
+    a candidate that is itself a link is judged the same way before it is
+    followed; a dangling link is not a program. ``not-found`` only when
+    every entry could be looked in."""
+    exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    low = name.lower()
+    names = [name] if any(low.endswith(e.lower()) for e in exts) else [name + e for e in exts]
+    usable, skipped = _windows_path_entries(env.path_env)
+    for entry in usable:
+        if _windows_local_problem(entry) is not None:
+            skipped.append(entry)
+            continue
+        for candidate in names:
+            full = os.path.join(entry, candidate)
+            if not os.path.lexists(full):
+                continue
+            if _windows_local_problem(full) is not None:
+                skipped.append(full)
+                continue
+            if os.path.exists(full) and not os.path.isdir(full):
+                return full
+    if skipped:
+        return _Unavailable(
+            f"{name} is not on the PATH, and the PATH directory {skipped[0]} is a network "
+            "or device path, or on a drive or behind a link a probe never looks in"
+        )
+    return NOT_FOUND
+
+
+#: ``GetDriveType``'s answers for a local disk: removable media and fixed
+#: volumes (a Dev Drive, a VHD, an encrypted volume are fixed).
+_WINDOWS_LOCAL_DRIVE_TYPES = {2: "removable", 3: "fixed"}
+_WINDOWS_DRIVE_TYPE_NAMES = {
+    0: "of an unknown type", 1: "not there", 4: "a network drive", 5: "an optical drive",
+    6: "a RAM disk",
+}
+#: What a drive letter maps to (``QueryDosDevice``) when the files behind
+#: it are on another machine: ``subst`` onto a share (``\\??\\UNC\\...``),
+#: the network redirectors (SMB, WebDAV, remote desktop, the guest-folder
+#: and WSL redirectors), and the multiple UNC provider.
+_WINDOWS_NETWORK_TARGET_RE = re.compile(
+    r"^\\\?\?\\unc\\|^\\device\\(?:mup|rdpdr|[^\\]*redirector|[^\\]*rdr)(?:\\|$)", re.I
+)
+#: A ``subst`` onto another drive (``\\??\\D:\\x``): that drive is classified too.
+_WINDOWS_SUBST_TARGET_RE = re.compile(r"^\\\?\?\\([A-Za-z]:)")
+#: How many links :func:`_windows_local_problem` follows before refusing.
+_WINDOWS_LINK_DEPTH = 8
+
+
+def _windows_drive_problem(drive: str, seen: frozenset[str] = frozenset()) -> str | None:
+    """Windows: why the files on *drive* (``C:``) may not be touched by a
+    probe, or ``None`` for a fixed or removable local drive. Asked of the
+    drive letter only (``GetDriveType`` on its root and ``QueryDosDevice``
+    on its name), which reaches no server. A network drive is refused (opening
+    a file there sends this machine's sign-in to the server, the reason a
+    UNC path is refused), so is any other drive type, and so is a letter
+    mapped onto a share (``subst Z: \\\\server\\share``, a redirector device);
+    a ``subst`` onto another drive is judged by that drive. When the drive
+    cannot be classified, it is refused."""
+    import win32file  # Windows only: pywin32
+
+    drive = drive.upper()
+    try:
+        kind = win32file.GetDriveType(drive + "\\")
+        targets = [t for t in win32file.QueryDosDevice(drive).split("\0") if t]
+    except Exception as exc:  # noqa: BLE001 -- unclassifiable is refused
+        return f"the drive {drive} cannot be classified ({type(exc).__name__}), so a probe never opens it"
+    if kind not in _WINDOWS_LOCAL_DRIVE_TYPES:
+        what = _WINDOWS_DRIVE_TYPE_NAMES.get(kind, f"of drive type {kind}")
+        if kind == 4:
+            return (
+                f"the drive {drive} is a network drive: opening a file there sends this "
+                "machine's sign-in to the server, so a probe never does"
+            )
+        return f"the drive {drive} is {what}, not a fixed or removable local drive, so a probe never opens it"
+    if not targets:
+        return f"the drive {drive} maps to no device, so a probe never opens it"
+    for target in targets:
+        if _WINDOWS_NETWORK_TARGET_RE.match(target):
+            return (
+                f"the drive {drive} is mapped onto a network folder ({target}): opening a file "
+                "there sends this machine's sign-in to the server, so a probe never does"
+            )
+        other = _WINDOWS_SUBST_TARGET_RE.match(target)
+        if other is not None:
+            letter = other.group(1).upper()
+            if letter == drive or letter in seen:
+                return f"the drive {drive} is mapped in a loop ({target}), so a probe never opens it"
+            problem = _windows_drive_problem(letter, seen | {drive})
+            if problem is not None:
+                return problem
+    return None
+
+
+def _windows_local_problem(path: str, depth: int = 0) -> str | None:
+    """Windows, before a probe or a ``look_at`` check touches *path*: why it
+    may not, or ``None``. *path* must be drive-rooted on a local drive
+    (:func:`_windows_drive_problem`), and no link on the way to it may lead
+    off this machine: each component is inspected without being followed
+    (``fsops.is_link``), and a link's target is judged by this same rule
+    before anything resolves through it. An application alias (a
+    ``WindowsApps`` launcher) redirects nothing and passes. A component that
+    cannot be inspected is refused."""
+    import ntpath
+
+    plain = _windows_strip_long(path)
+    if plain.lower().startswith("\\\\?\\unc\\") or plain.startswith(("\\\\", "//")):
+        return f"{path} is on a network share: opening it sends this machine's sign-in to the server, so a probe never does"
+    if not _WINDOWS_DRIVE_RE.match(plain):
+        return f"{path} is not on a drive letter, so a probe never opens it"
+    problem = _windows_drive_problem(plain[:2])
+    if problem is not None:
+        return problem
+    current = plain[:2] + "\\"
+    for part in _WINDOWS_SEPARATORS_RE.split(plain[3:]):
+        if not part:
+            continue
+        current = ntpath.join(current, part)
+        try:
+            linked = fsops.is_link(Path(current))
+        except OSError as exc:
+            return f"{current} cannot be checked for a link ({type(exc).__name__}), so a probe never opens it"
+        if not linked:
+            continue
+        try:
+            target = os.readlink(current)
+        except OSError:
+            try:
+                # IO_REPARSE_TAG_APPEXECLINK (``stat`` names it on Windows only).
+                alias = getattr(os.lstat(current), "st_reparse_tag", 0) == 0x8000001B
+            except (OSError, AttributeError):
+                alias = False
+            if alias:
+                continue
+            return f"the link {current} cannot be read, so a probe never follows it"
+        if target.startswith("\\??\\"):
+            target = "\\\\?\\" + target[4:]
+        if not ntpath.isabs(target) and not target.startswith(("\\", "/")):
+            target = ntpath.join(ntpath.dirname(current), target)
+        if depth >= _WINDOWS_LINK_DEPTH:
+            return f"{path} goes through more than {_WINDOWS_LINK_DEPTH} links, so a probe never follows it"
+        problem = _windows_local_problem(target, depth + 1)
+        if problem is not None:
+            return problem
+    return None
+
+
 def _expand(path: str, home: Path) -> str:
     """``~/x`` against *home*; an absolute path as it is."""
+    if os.name == "nt" and path.startswith("~\\"):
+        return str(home) + "\\" + path[2:]
     if path.startswith("~/"):
         return str(home) + "/" + path[2:]
     return path
@@ -1075,6 +1740,8 @@ def normalize_premises(value: object, *, record_id: str | None = None) -> list[d
     for premise in value:  # type: ignore[union-attr]  # validated a list above
         plain = plain_value(premise)
         out.append({k: plain[k] for k in _PREMISE_KEYS if k in plain})
+    if os.name == "nt":
+        out = [_windows_respelled(premise) for premise in out]
     return out
 
 
@@ -1218,7 +1885,12 @@ CommandRunner = Callable[[list[str], dict[str, str], float], CommandResult]
 def default_runner(argv: list[str], env: dict[str, str], timeout: float) -> CommandResult:
     """Run *argv* with stdin ``/dev/null`` (``run_bounded`` passes
     ``DEVNULL`` when there is no input), cwd ``/``, the given environment,
-    and the process group killed at *timeout*."""
+    and the process group killed at *timeout*. Windows:
+    :func:`_premises_windows.default_runner`."""
+    if os.name == "nt":
+        from . import _premises_windows
+
+        return _premises_windows.default_runner(argv, env, timeout)
     proc = procs.run_bounded(argv, timeout=timeout, cwd="/", env=env, binary=True)
     return CommandResult(proc.returncode, proc.stdout or b"", proc.stderr or b"")
 
@@ -1280,6 +1952,9 @@ def read_mount_table(
     never a write, so the "never acts on the system" rule holds. Total:
     an unreadable piece is left empty (``readable`` false for the live
     table), never an exception."""
+    if os.name == "nt":
+        # Windows has no mount table; a C:\proc or C:\etc folder is not one.
+        return MountTable(current={}, declared=frozenset(), readable=False)
     current: dict[str, str] = {}
     text = _read_text(mountinfo)
     readable = text is not None
@@ -1453,7 +2128,13 @@ def _check_argv(argv: Sequence[str]) -> None:
     above are only conveniences. Raises :class:`ProbeRefused`, so nothing
     outside the catalog -- a ``systemctl start``, a ``sudo``, a ``busctl
     call``, a ``git fetch``, a ``systemctl show`` of ``Environment`` -- can
-    reach any runner, injected or not."""
+    reach any runner, injected or not. Windows has its own gate
+    (:func:`_premises_windows.check_argv`: ``git.exe`` and a drive path)."""
+    if os.name == "nt":
+        from . import _premises_windows
+
+        _premises_windows.check_argv(argv)
+        return
     args = list(argv)
     if not args or not all(isinstance(a, str) for a in args):
         raise ProbeRefused("a probe command must be a non-empty list of strings")
@@ -1625,6 +2306,8 @@ def _home_problem(path: str, env: ProbeEnv) -> _Unavailable | None:
     """A ``~/`` path when the home directory itself is not there: a wrong
     :attr:`ProbeEnv.home` or an unmounted home must never read as "the
     file is gone" (and, for a ``path`` probe, never as ``missing``)."""
+    if os.name == "nt" and path.startswith("~\\") and not os.path.isdir(env.home):
+        return _Unavailable("the home directory does not exist")
     if path.startswith("~/") and not os.path.isdir(env.home):
         return _Unavailable("the home directory does not exist")
     return None
@@ -1636,6 +2319,15 @@ def _denied_problem(real: str, env: ProbeEnv) -> _Unavailable | None:
     the credential rules, so a link into a fenced tree is refused like the
     tree itself. A refusal says only that the path is fenced, never
     whether anything is there."""
+    if os.name == "nt":
+        for root in env.denied_roots:
+            try:
+                fenced = os.path.realpath(root)
+            except (OSError, ValueError):
+                fenced = os.path.normpath(root)
+            if _windows_covers(fenced, os.path.normpath(real)):
+                return _Unavailable("refused: the path lies in a directory this caller may not read")
+        return None
     for root in env.denied_roots:
         try:
             fenced = os.path.realpath(root)
@@ -1722,7 +2414,12 @@ def _open_regular(path: str, env: ProbeEnv) -> tuple[int, os.stat_result] | _Una
     home-directory check, the resolved-path credential and denied-root
     rules (checked BEFORE anything is opened), ``O_NOFOLLOW``, and the
     refusal of FIFOs, devices and directories without blocking. The
-    caller owns the returned descriptor."""
+    caller owns the returned descriptor.
+
+    Windows: :func:`_windows_local_problem` judges the path first, before
+    the home check or anything else touches it."""
+    if os.name == "nt" and (remote := _windows_local_problem(_expand(path, env.home))) is not None:
+        return _Unavailable(f"refused: {remote}")
     home = _home_problem(path, env)
     if home is not None:
         return home
@@ -1734,9 +2431,8 @@ def _open_regular(path: str, env: ProbeEnv) -> tuple[int, os.stat_result] | _Una
     refused = _resolved_problem(real, reads_content=True, env=env)
     if refused is not None:
         return refused
-    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC | os.O_NOFOLLOW
     try:
-        fd = os.open(real, flags)
+        fd = fsops.open_regular(real, policy="premise")
     except (FileNotFoundError, NotADirectoryError):
         absent = _absent_mount(real, env)
         return absent if absent is not None else _Unavailable("the file does not exist")
@@ -1848,8 +2544,12 @@ def _probe_path(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     credential rules, so ``~/link/config`` with ``link`` pointing into
     ``~/.ssh`` is refused rather than reporting whether that file exists.
     The last component itself is not followed: a symlink is reported as
-    one."""
+    one. Windows: :func:`_windows_local_problem` judges the folder first."""
     raw = str(probe["path"])
+    if os.name == "nt":
+        remote = _windows_local_problem(os.path.dirname(_expand(raw, env.home)))
+        if remote is not None:
+            return _Unavailable(f"refused: {remote}")
     home = _home_problem(raw, env)
     if home is not None:
         return home
@@ -1870,6 +2570,18 @@ def _probe_path(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
         return absent if absent is not None else MISSING
     except OSError as exc:
         return _Unavailable(f"cannot stat the path ({type(exc).__name__})")
+    if os.name == "nt" and not stat.S_ISLNK(st.st_mode):
+        # lstat reports a junction as a folder: a name-surrogate link is
+        # reported as a link here too, never as the folder it points at.
+        try:
+            linked = fsops.is_link(Path(target))
+        except OSError as exc:
+            return _Unavailable(f"cannot inspect the path ({type(exc).__name__})")
+        if linked:
+            try:
+                return "symlink:" + os.readlink(target)
+            except OSError:
+                return "link"
     if stat.S_ISLNK(st.st_mode):
         try:
             return "symlink:" + os.readlink(target)
@@ -1997,6 +2709,8 @@ def _probe_package(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
 
 def _probe_which(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     name = str(probe["name"])
+    if os.name == "nt":
+        return _windows_which(name, env)
     found = shutil.which(name, path=env.path_env)
     if found:
         return found
@@ -2027,7 +2741,12 @@ def _probe_git_file(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     share one probe bound: ``rev-parse`` names the object, ``cat-file -s``
     sizes it, and only an object within :data:`READ_LIMIT` is read
     (``cat-file blob`` by the same id). A path that is not in ``HEAD`` is
-    ``unavailable`` (02 §3a.10.2 rule 4), like a file that is gone."""
+    ``unavailable`` (02 §3a.10.2 rule 4), like a file that is gone.
+    Windows: :func:`_premises_windows.probe_git_file`."""
+    if os.name == "nt":
+        from . import _premises_windows
+
+        return _premises_windows.probe_git_file(probe, env)
     deadline = time.monotonic() + env.bounded_timeout()
     raw_repo = str(probe["repo"])
     home = _home_problem(raw_repo, env)
@@ -2318,7 +3037,15 @@ def run_probe(probe: Mapping, env: ProbeEnv, *, premise: Mapping | None = None) 
     run it within :data:`PROBE_TIMEOUT`, and return the observation. Every
     failure to observe -- timeout, missing program, unreadable or missing
     file, a refused argv -- is an ``unavailable`` observation, never an
-    exception."""
+    exception.
+
+    A probe of the other system (:func:`_platform_reason`) is decided
+    first: only its structure is checked, never this system's location
+    policy (it was judged by its own system's policy when written), and it
+    answers ``unavailable`` with cause ``platform`` before anything runs."""
+    if (foreign := _platform_reason(probe)) is not None:
+        validate_probe(probe, policy=False)
+        return unavailable_observation(foreign, observed_at=env.now(), cause=CAUSE_PLATFORM)
     validate_probe(probe)
     at = env.now()
     kind = str(probe["kind"])

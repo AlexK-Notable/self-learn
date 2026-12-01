@@ -394,6 +394,11 @@ DOCTOR_ROWS = (
     "serve",
     "ui",
     "sessions",
+    # S-203 (`os_fit.doctor_rows`): whether Git can commit to the
+    # ledger (its name and email), and what is inactive on this machine
+    # because of the operating system.
+    "git-identity",
+    "inactive-here",
     # S-107 amended 2026-10-31: present only when the overseer reads the
     # setting as off although nobody wrote off.
     "overseer.skill_writing",
@@ -591,7 +596,13 @@ def _installed_cli_path() -> tuple[str | None, str]:
     only -- `shutil.which` and `Path.exists`; nothing is executed here,
     and nothing may ever be (`17-invocation-runbook.md` §3d).
 
-    `(None, "")` when there is none."""
+    `(None, "")` when there is none.
+
+    S-180, Windows: :func:`_installed_cli_path_windows` instead,
+    which only ever answers a native ``claude.exe`` (never a ``.cmd`` or
+    ``.bat`` shim) and, when it finds none, says why in the second field."""
+    if os.name == "nt":
+        return _installed_cli_path_windows()
     hit = shutil.which("claude")
     if hit:
         return hit, "installed (PATH)"
@@ -599,6 +610,128 @@ def _installed_cli_path() -> tuple[str | None, str]:
         if path.exists() and path.is_file():
             return str(path), f"installed ({path})"
     return None, ""
+
+
+# S-180: the Windows installed-CLI search. MIRRORED from
+# `claude_agent_sdk/_internal/transport/subprocess_cli.py` at 0.2.134
+# (`_find_cli`'s Windows branch, `_is_windows_native_exe`,
+# `_is_windows_batch_cli`), read 2026-11-28: the SDK runs only a native
+# executable, probes `Path.home() / ".local/bin/claude.exe"` after PATH, and
+# `connect()` refuses any path with a `.bat`/`.cmd` component ("Refusing to
+# execute batch script ...: Windows runs .bat/.cmd files via cmd.exe, which can
+# execute commands injected through CLI arguments"). Stricter than the SDK in
+# two ways, both of which only make this search answer less: a bare name is
+# looked up on PATH only (never the current folder, which `shutil.which` on
+# Windows searches first, nor a relative or driveless PATH entry), and only
+# `claude.exe` counts (the SDK would also take a `claude.com`).
+
+
+def _windows_batch_path(path: str) -> bool:
+    """`claude_agent_sdk`'s `_is_windows_batch_cli` rule, copied: a path any
+    of whose components (each also split at ``:``, trailing dots and spaces
+    stripped) ends in ``.bat`` or ``.cmd``. The SDK refuses to run such a
+    path, so self-learn must never hand it one. (The SDK spells the
+    separator fold ``.replace``; this module's no-write scan,
+    `test_hy3_no_write_primitives`, refuses any ``.replace(`` call, so it is
+    a split and join here.)"""
+    return any(
+        segment.rstrip(". ").lower().endswith((".bat", ".cmd"))
+        for component in "/".join(path.split("\\")).split("/")
+        for segment in component.split(":")
+    )
+
+
+def _windows_remote(entry: str) -> bool:
+    """Whether a PATH folder is on the network (a UNC share, or a drive
+    letter Windows reports as remote). Asked of the drive type only, which
+    touches no share, so an unavailable server cannot stall the check."""
+    from pathlib import PureWindowsPath
+
+    drive = PureWindowsPath(entry).drive
+    if drive.startswith(("\\\\", "//")):
+        return True
+    try:
+        import ctypes
+
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4  # type: ignore[attr-defined]  # DRIVE_REMOTE
+    except Exception:  # noqa: BLE001 - unknown: treated as local
+        return False
+
+
+def _windows_path_dirs() -> list[str]:
+    """The PATH entries a Windows search may use: absolute with a drive, on
+    a local drive, in order, surrounding quotes removed. A relative entry, or
+    a rooted one with no drive, names a folder that depends on the current
+    folder or drive, so it is skipped. A network folder is skipped too: a
+    file check there can stall a session's start on an unavailable server
+    (an installed ``claude.exe`` on a share is then not chosen; the sdk's
+    own copy or an explicit ``sdk.cli_path`` still is)."""
+    from pathlib import PureWindowsPath
+
+    dirs = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if entry and PureWindowsPath(entry).is_absolute() and not _windows_remote(entry):
+            dirs.append(entry)
+    return dirs
+
+
+def _installed_cli_path_windows() -> tuple[str | None, str]:
+    """The first ``claude.exe`` in a PATH folder, then
+    ``%USERPROFILE%\\.local\\bin\\claude.exe`` (the native installer's place,
+    the SDK's one fallback location). ``(None, why)`` when there is none: the
+    second field names where it looked and any shim it passed over."""
+    passed_over: list[str] = []
+    for directory in _windows_path_dirs():
+        candidate = os.path.join(directory, "claude.exe")
+        if os.path.isfile(candidate):
+            if _windows_batch_path(candidate):
+                passed_over.append(f"{candidate} (a folder named like a batch file)")
+                continue
+            return candidate, "installed (PATH)"
+        for shim in ("claude.cmd", "claude.bat"):
+            shim_path = os.path.join(directory, shim)
+            if os.path.isfile(shim_path):
+                passed_over.append(f"{shim_path} (a batch shim the sdk refuses)")
+    try:
+        location: Path | None = Path.home() / ".local" / "bin" / "claude.exe"
+    except (RuntimeError, KeyError):  # no resolvable home: the sdk's own answer stands
+        location = None
+    if location is not None and location.is_file():
+        if not _windows_batch_path(str(location)):
+            return str(location), f"installed ({location})"
+        passed_over.append(f"{location} (a folder named like a batch file)")
+    where = location if location is not None else "%USERPROFILE%\\.local\\bin (no home folder resolved)"
+    why = f"no native claude.exe on PATH or at {where}"
+    if passed_over:
+        why += "; passed over " + ", ".join(passed_over)
+    return None, why
+
+
+def _windows_cli_choice(sdk_default: str | None, sdk_reason: str) -> "CliChoice":
+    """`resolve_cli_choice` on Windows, after the explicit setting and the
+    `sdk.prefer_installed_cli` opt-out (both as on POSIX): the installed
+    native ``claude.exe`` when there is one, as on POSIX; otherwise nothing,
+    and the rule names the program the SDK will run (its own resolver's
+    answer, usually the wheel's bundled ``claude.exe``) or, when that answer
+    is a batch shim the SDK refuses to run, says so and leaves no program for
+    `doctor invocation` to probe."""
+    if sdk_default is None:
+        return CliChoice(
+            None,
+            f"sdk default order (the sdk's own resolver did not answer: {sdk_reason})",
+            None,
+            sdk_reason,
+        )
+    installed, why = _installed_cli_path()
+    if installed:
+        return CliChoice(installed, why, sdk_default, sdk_reason)
+    if _windows_batch_path(sdk_default):
+        refused = f"the sdk would run {sdk_default}, a batch shim it refuses to start"
+        return CliChoice(None, f"no installed claude.exe found ({why}); {refused}", None, refused)
+    return CliChoice(
+        None, f"no installed claude.exe found ({why}); the sdk runs {sdk_default}", sdk_default, sdk_reason
+    )
 
 
 @dataclass(frozen=True)
@@ -685,9 +818,10 @@ def resolve_cli_choice(home: Path | str | None = None) -> CliChoice:
        red. That test is the mutation control for this leg: delete the
        leg and it fails.
 
-    POSIX only. On Windows the SDK's `_find_cli` has shim/`.exe`
-    handling this resolver deliberately does not reproduce, so Windows
-    keeps today's behaviour: pass nothing, let the SDK decide."""
+    Windows (S-180): the same order, through
+    :func:`_windows_cli_choice`, whose installed search mirrors the SDK's
+    own Windows rule (a native ``claude.exe`` only, never a ``.cmd`` shim
+    the SDK would refuse)."""
     if home is not None:
         explicit, _source = _resolve_registry_str(home, "sdk.cli_path")
     else:
@@ -705,12 +839,7 @@ def resolve_cli_choice(home: Path | str | None = None) -> CliChoice:
             sdk_reason,
         )
     if platform.system() == "Windows":
-        return CliChoice(
-            None,
-            "sdk default order (not POSIX — Windows keeps the sdk's own resolution)",
-            sdk_default,
-            sdk_reason,
-        )
+        return _windows_cli_choice(sdk_default, sdk_reason)
     if sdk_default is None:
         return CliChoice(
             None,
@@ -770,6 +899,11 @@ def _operative_cli_version(home: Path | str | None = None) -> tuple[str | None, 
     skip_reason = "" if cli_path else choice.sdk_reason
     if not cli_path:
         return None, skip_reason or "sdk cli path not resolved"
+    if os.name == "nt" and _windows_batch_path(cli_path):
+        # S-180: whichever rule chose it (an explicit setting, the
+        # opt-out, the sdk's own last-resort hit), the sdk refuses to start a
+        # batch script, so the doctor never runs one either.
+        return None, f"resolved cli {cli_path} is a .bat/.cmd batch script, which the sdk refuses to run"
     argv = [cli_path, "--version"]
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
@@ -1072,6 +1206,15 @@ def _serve_row(home: Path | str) -> Row:
     overseer_last_run = overseer_mod.last_run_iso_from_cache(cache_dir)
     overseer_detail = f"; overseer_last_run={overseer_last_run or 'never'}"
     run_detail = steward_detail + overseer_detail
+    if os.name == "nt":
+        windows_row = _windows_host_row("serve", "the background host", run_detail)
+        if windows_row is not None:
+            return windows_row
+        from . import _serve_windows
+
+        unread = _serve_windows.doctor_no_heartbeat(home, cache_dir)
+        if unread is not None:
+            return Row(name="serve", verdict=unread[0], detail=unread[1] + run_detail)
     both_enabled = serve_mod.is_enabled(
         "self-learn-host.service", "default.target"
     ) and serve_mod.is_enabled("self-learn-miner.timer", "timers.target")
@@ -1111,12 +1254,19 @@ def _serve_row(home: Path | str) -> Row:
     tick_secs = tick_secs if isinstance(tick_secs, (int, float)) and tick_secs > 0 else serve_mod.DEFAULT_TICK_SECS
     if age is None or age > tick_secs:
         age_detail = "unknown" if age is None else f"{age:.0f}s"
+        task_detail = ""
+        if os.name == "nt":
+            from . import _serve_windows
+
+            stale_verdict, task_detail = _serve_windows.doctor_stale(home)
+            if stale_verdict is not None:
+                return Row(name="serve", verdict=stale_verdict, detail=task_detail + run_detail)
         return Row(
             name="serve",
             verdict="FAIL",
             detail=(
                 f"heartbeat is stale (age={age_detail}, tick={tick_secs:.0f}s) "
-                f"-- serve may have died{run_detail}"
+                f"-- serve may have died{task_detail}{run_detail}"
             ),
         )
 
@@ -1139,6 +1289,45 @@ def _serve_row(home: Path | str) -> Row:
             f"heartbeat fresh (age={age:.1f}s) -- next: {next_job}{run_detail}"
         ),
     )
+
+
+def _windows_host_row(name: str, what: str, detail: str, capability: str = "supervisor") -> Row | None:
+    """Windows only: while *capability* is off nothing runs *what* here
+    (the host needs ``supervisor``, the web UI service ``desktop``), so its
+    row says it is not installed instead of reading systemd unit files that
+    never exist here; ``None`` once the capability is on (the row then does
+    its own work)."""
+    from .primitives import capabilities
+
+    if capabilities.AVAILABLE[capability]:
+        return None
+    return Row(
+        name=name,
+        verdict="SKIP",
+        detail=f"not installed: {what} is not available on this machine yet{detail}",
+    )
+
+
+def _windows_jobs_row() -> Row:
+    """Windows only: whether a program this process starts to outlive it
+    could leave its job (``procs.breakaway_allowed``). Inside a job that
+    forbids breakaway (some terminals and agent shells start commands in
+    one) a detached worker or host started from here would end with this
+    command. INFO only: nothing in a foreground command needs breakaway."""
+    from .primitives import procs
+
+    try:
+        allowed = procs.breakaway_allowed()
+    except Exception as exc:  # noqa: BLE001 -- a broken probe must not end the doctor
+        return Row(name="jobs", verdict="INFO", detail=f"could not be determined ({type(exc).__name__})")
+    if allowed is True:
+        detail = "a program started from here to outlive it would leave this process's job"
+    elif allowed is False:
+        detail = ("this process is in a job that forbids breakaway: a program started from here "
+                  "ends when this command's job ends")
+    else:
+        detail = "could not be determined"
+    return Row(name="jobs", verdict="INFO", detail=detail)
 
 
 def _orphan_report_row() -> Row:
@@ -1180,6 +1369,16 @@ def _ui_row() -> Row:
     from . import serve as serve_mod
 
     unit_name = "self-learn-ui.service"
+    if os.name == "nt":
+        windows_row = _windows_host_row("ui", "the web UI service", "", "desktop")
+        if windows_row is not None:
+            return windows_row
+        # The web UI and the tray as Task Scheduler tasks (registered by
+        # `self-learn-install --register-desktop`), never a unit file.
+        from . import _desktop_windows
+
+        verdict, detail = _desktop_windows.doctor_row()
+        return Row(name="ui", verdict=verdict, detail=detail)
     if not serve_mod.is_configured(unit_name):
         return Row(name="ui", verdict="SKIP", detail=f"{unit_name} is not linked on this machine")
     if serve_mod.is_enabled(unit_name, "default.target"):
@@ -1341,6 +1540,8 @@ def preflight(home: Path | str) -> list[Row]:
 
     # orphans
     rows.append(_orphan_report_row())
+    if os.name == "nt":
+        rows.append(_windows_jobs_row())
 
     # serve (U-engine Phase 2, Doc-g)
     rows.append(_serve_row(home))
@@ -1350,6 +1551,14 @@ def preflight(home: Path | str) -> list[Row]:
 
     # sessions (2026-09-28, follow-up 6) — the kept transcript copies
     rows.append(_sessions_row(home))
+
+    # S-203: Git's identity (its two `git var` reads are the one
+    # sanctioned addition to `Doc-a`'s single subprocess) and what is
+    # inactive on this machine because of the operating system.
+    from . import os_fit
+
+    rows.extend(Row(name=name, verdict=verdict, detail=detail)
+                for verdict, name, detail in os_fit.doctor_rows(home))
 
     # S-107 amended 2026-10-31 (S-107 part 6): an overseer.skill_writing the
     # overseer reads as off although nobody wrote off -- an unknown value

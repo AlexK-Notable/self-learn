@@ -2,8 +2,8 @@
 walk of 2026-11-01, misc/build-2026-10-31c/walk-attention.md).
 
 As in test_inbox.py: page reads (`ledger.attention`,
-`ledger.attention_packet`, `ledger.workspace_rows`, and here
-`ledger.answer_preview`) are monkeypatched; `FakeRunner` carries verb
+`ledger.attention_packet`, `ledger.inbox_item`, and here its preview,
+`Reads.preview`) are monkeypatched; `FakeRunner` carries verb
 invocations only. Every absence assertion is preceded by a positive
 control that the region it looks in rendered. Each test names the
 mutation it was checked against.
@@ -145,7 +145,7 @@ def test_the_provenance_route_reports_the_verbs_rule_in_words(tmp_path, monkeypa
                     "matched": "the agent says this long thing", "problem": None}
         return {"origin": "typed", "recorded_as": "as your words", "matched": None, "problem": None}
 
-    monkeypatch.setattr(ledger, "answer_preview", preview)
+    monkeypatch.setattr(Reads, "preview", staticmethod(preview))
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(OO7)))
     mine = client.post(f"/inbox/{ID_OO7}/provenance", data={"text": "my own words"}, headers=HX).json()
     theirs = client.post(f"/inbox/{ID_OO7}/provenance",
@@ -167,9 +167,9 @@ def test_a_refused_send_keeps_the_text_and_says_how_it_would_be_recorded(tmp_pat
     """A bar redrawn with text in the box (a refusal) carries the preview of
     that text, never the general line. Mutation: skip the server-side
     preview in `_workspace_ctx` -> red."""
-    monkeypatch.setattr(ledger, "answer_preview", lambda home, item_id, **kw: {
+    monkeypatch.setattr(Reads, "preview", staticmethod(lambda home, item_id, **kw: {
         "origin": "draft-edited", "recorded_as": "as the agent's draft, edited and sent by you",
-        "matched": "pasted words", "problem": None})
+        "matched": "pasted words", "problem": None}))
     runner = FakeRunner(RunResult(3, stderr="refused for this test"))
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(OO7)), runner=runner)
     resp = client.post(f"/inbox/{ID_OO7}/answer", data={"text": "pasted words here"}, headers=HX)
@@ -246,7 +246,7 @@ def test_a_working_login_puts_the_result_at_the_top_and_clears_the_ask_note(tmp_
     for the top of the page (closed, why it left the list, what is next),
     the redrawn list, and the ask panel's note replaced. Mutation: drop
     the out-of-band banner -> red."""
-    monkeypatch.setattr(ledger, "scheduler_next", lambda home: "mine at 2026-11-02T03:31:00")
+    monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(ok=True, next_job="mine at 2026-11-02T03:31:00"))
     login_packet = {**OO7_PACKET, "item": LOGIN, "plan": None, "conversation": {
         **OO7_PACKET["conversation"], "agent_available": False, "agent_unavailable": "login"}}
     reads = Reads(_doc(LOGIN, OO7), {ID_LOGIN: login_packet})

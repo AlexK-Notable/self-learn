@@ -19,6 +19,11 @@ job.
 Let `LEDGER = ${SELF_LEARN_HOME:-~/.self-learn}` throughout — the ledger
 home, its own git repo, independent of any code repo (doc 13).
 
+**On Windows:** under the PowerShell tool `LEDGER` is
+`$env:SELF_LEARN_HOME`, or `$HOME\.self-learn` when that is empty
+(`${...:-...}` is Bash's notation, which PowerShell does not read as a
+default value), and paths take backslashes.
+
 ## Session start
 
 1. `self-learn sentinel hold` — pause autosync for the batch. (The verbs
@@ -31,6 +36,12 @@ home, its own git repo, independent of any code repo (doc 13).
    card, in its order, under its labels. This command deliberately names
    no section keys: the registry is the only source of the section set,
    so section changes never require editing this file.
+   **On Windows:** the deployed skill is
+   `$HOME\.claude\skills\self-learn\` (under `$env:CLAUDE_CONFIG_DIR`
+   when that is set), and the doctrine's §5.1 (hook proposals) is
+   written for Linux: for §5.1 read `routing-doctrine-windows.md` in the
+   same references folder instead, the §5.1 the analyst on Windows is
+   sent. Every other section applies as it is.
 3. `self-learn list --json` — build the queue: **treat every item the
    CLI returns as queued** (it already excludes still-deferred records;
    an expired deferral resurfaces with `status: deferred` — never filter

@@ -494,8 +494,13 @@ class TestGateR1Fold:
             d = sb.ledger / "projects" / slug
             d.mkdir(parents=True)
             (d / "meta.yaml").write_text(f"path: {where}\n", encoding="utf-8")
-        a = _place(sb.ledger, "project", "a-app")
-        b = _place(sb.ledger, "project", "b-app")
+        from self_learn_ui import ledger
+
+        found_a = ledger.find_bucket(sb.ledger, "project", "a-app")
+        found_b = ledger.find_bucket(sb.ledger, "project", "b-app")
+        assert found_a is not None and found_b is not None
+        a = _place(found_a.place, "a-app")
+        b = _place(found_b.place, "b-app")
         assert a["path"] and b["path"]  # positive control: both resolved
         assert a["label"] == a["path"] and b["label"] == b["path"]
         assert a["label"] != b["label"]

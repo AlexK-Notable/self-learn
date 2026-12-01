@@ -11,6 +11,7 @@ the security matrix (Host/token/HX-Request live in test_middleware.py).
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1242,8 +1243,8 @@ class TestSurfaceFillWhyRegion:
         is required; the shared "(not instrumented)" phrasing would be
         FALSE for it. No real refread hook infrastructure exists in this
         sandbox to reach this state naturally (CLI package internals,
-        out of this lane's scope) — monkeypatches `ledger.list_items`
-        directly (this repo's own FakeRunner-trap rule: a page READ,
+        out of this lane's scope) — monkeypatches the queue rows of
+        `ledger.record_page` (this repo's own FakeRunner-trap rule: a page READ,
         controls nothing via the runner) to inject the state."""
         from self_learn_ui import ledger as ledger_mod
         from self_learn_ui.models import CliRead
@@ -1274,7 +1275,15 @@ class TestSurfaceFillWhyRegion:
                 },
             },
         }
-        monkeypatch.setattr(ledger_mod, "list_items", lambda *a, **kw: CliRead(data=[item]))
+        # The lesson page's queue rows ride in its one `record` read
+        # (S-209): inject the row there.
+        real_page = ledger_mod.record_page
+
+        def page_with_row(*a, **kw):
+            found = real_page(*a, **kw)
+            return dataclasses.replace(found, queue=CliRead(data=[item]))
+
+        monkeypatch.setattr(ledger_mod, "record_page", page_with_row)
         c, _runner = make_client(sb)
 
         r = c.get(f"/record/{rec.id}")
@@ -5010,9 +5019,9 @@ class TestA18DeferredRecordApproveRefusesEndToEnd:
 
         from self_learn_ui import ledger as ui_ledger
 
-        loc = ui_ledger.locate_record(sb.ledger, rec.id)
-        assert loc is not None
-        record = ui_ledger.read_record(loc.path)
+        page = ui_ledger.record_page(sb.ledger, rec.id, queue=False)
+        assert page is not None
+        record = page.record
         assert record is not None
         assert record.status == "pending"
         # No managed entry — the real target's bytes never moved.
@@ -5044,7 +5053,7 @@ class TestA18DeferredRecordApproveRefusesEndToEnd:
 #
 # B-11/I: the detail page used to render the identical "no analysis yet"
 # message whether a proposal sibling was absent OR present-but-unparseable
-# -- routes.py's `_gather_detail_bundle` discarded `ledger.read_proposal_raw`'s
+# -- routes.py's `_gather_detail_bundle` discarded the proposal reader's
 # parse error entirely (the old `_err`). `_seed_unparseable_proposal` below
 # writes a proposal sibling that EXISTS but is not a YAML mapping (a bare
 # flow-sequence) -- never through `support.py`'s `seed_raw_proposal` (always
@@ -5057,7 +5066,7 @@ def _seed_unparseable_proposal(ledger: Path, record_id: str, *, body: str = "[1,
     """A proposal sibling that EXISTS but fails to parse (a YAML value
     that isn't a mapping -- `self_learn.ledger_ops._load_yaml_map`'s
     "not a YAML mapping" `ProposalError` branch, the simplest
-    deterministic way to hit `ledger.read_proposal_raw`'s error leg
+    deterministic way to hit the proposal reader's error leg
     without relying on YAML syntax-error edge cases). Mirrors
     `support.py`'s own `seed_raw_proposal` path derivation. ``body``
     defaults to a bare flow-sequence; a caller can override it (n-2

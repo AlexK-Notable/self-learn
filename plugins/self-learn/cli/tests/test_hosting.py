@@ -379,8 +379,11 @@ class TestHostAddInit:
         target = tmp_path / "no-identity-project"
         target.mkdir()
         ledger_head = head(env.ledger)
-        with pytest.raises(HostsError, match="empty root"):
+        # S-203: the cause in self-learn's words, not git's.
+        with pytest.raises(HostsError, match="Git has no name or email set") as caught:
             host_add(env.ledger, target, "project", init=True)
+        assert "Please tell me who you are" not in str(caught.value)
+        assert 'git config --global user.email "you@example.com"' in str(caught.value)
         assert not is_project_host(load_hosts(env.ledger), target)
         assert head(env.ledger) == ledger_head  # no ledger commit either
         assert is_repo_root(target)  # honest half-init state

@@ -68,7 +68,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from self_learn.records import Record
 from self_learn.worker import cache_dir, canon_blocks
 
 from . import ledger
@@ -272,19 +271,21 @@ def _terminal_status_words(terminal_status: str | None) -> str | None:
 # function's delegation target moved with it — still ONE implementation.
 
 
-def target_canon_excerpt(home: Path, record: Record, bucket_dir: Path) -> str:
+def target_canon_excerpt(home: Path, record: "ledger.LessonView", bucket_dir: Path) -> str:
     """The candidate target's canon ingredient — the SAME
     :func:`self_learn.worker.canon_blocks` the worker's own
     routing-analyst prompt uses (see module section docstring above);
-    this is a direct delegation, not a second implementation (ANC6)."""
-    return canon_blocks(home, record, bucket_dir)
+    this is a direct delegation, not a second implementation (ANC6).
+    It reads the record's ``scope`` and ``id`` only, which the lesson
+    object the host service's read gives carries under the same names."""
+    return canon_blocks(home, record, bucket_dir)  # type: ignore[arg-type]
 
 
 def compose_first_message(
     *,
     home: Path,
     location: ledger.RecordLocation,
-    record: Record,
+    record: "ledger.LessonView",
     proposal: dict | None,
     diff_text: str | None,
     proposal_raw_text: str | None,
@@ -351,22 +352,20 @@ def build_pane_context(
     output). ``slot``/``publish`` (Y-13) wire the session's
     ``propose_verb`` handler; both-or-neither — without them the session
     simply has no proposal tool (the pre-Y-13 shape, kept for tests)."""
-    location = ledger.locate_record(home, record_id)
-    if location is None:
+    # One read (the host service's `record`, without the queue rows).
+    page = ledger.record_page(home, record_id, queue=False)
+    if page is None:
         raise LookupError(f"pane: record {record_id} not found under {home}")
-    record = ledger.read_record(location.path)
+    location, record = page.location, page.record
     if record is None:
         raise LookupError(f"pane: record {record_id} unparseable at {location.path}")
-    proposal, _err = ledger.read_proposal_raw(location.bucket_dir, record_id)
-    diff_text = ledger.read_diff(location.bucket_dir, record_id)
-    proposal_raw_text = ledger.read_proposal_text(location.bucket_dir, record_id)
     first_message = compose_first_message(
         home=home,
         location=location,
         record=record,
-        proposal=proposal,
-        diff_text=diff_text,
-        proposal_raw_text=proposal_raw_text,
+        proposal=page.proposal,
+        diff_text=page.diff_text,
+        proposal_raw_text=page.proposal_text,
     )
     return PaneContext(
         record_id=record_id,
@@ -466,17 +465,16 @@ def build_bucket_pane_context(
     first-message context, ``session_kind="bucket"`` (zero write
     allowance — the charter variant), and a bucket-scoped
     ``propose_verb`` handler."""
-    bucket = next(
-        (b for b in ledger.discover_buckets(home) if b.scope == scope and b.name == name),
-        None,
-    )
-    if bucket is None:
+    # One read (the host service's `bucket` read with its queue: the
+    # clusters and the `list --json --include-deferred` rows with this
+    # bucket's name, as this message has always listed them).
+    found = ledger.bucket_page(home, scope, name, queue=True)
+    if found is None:
         raise LookupError(f"pane: bucket {scope}/{name} not found under {home}")
-    list_read = ledger.list_items(home, include_deferred=True)
-    items = [
-        item for item in (list_read.data or []) if item.get("bucket") == name
-    ] if list_read.ok else []
-    clusters = ledger.read_clusters(bucket.path)
+    bucket = found.bucket
+    list_read = found.queue.rows if found.queue is not None else ledger.CliRead(data=None, error="")
+    items = list(list_read.data or []) if list_read.ok else []
+    clusters = list(bucket.clusters)
     host_registered = bool(items[0].get("host_registered", True)) if items else True
 
     key = bucket_session_key(scope, name)
@@ -659,11 +657,15 @@ class _Live:
     #: (append to the SAME file) instead of store.start_new() (archive +
     #: fresh header).
     is_resume: bool = False
-    #: U22: resume()'s pre-built PaneContext (resume_session_id set for
-    #: Tier 2, or a reinjected first_message for Tier 1.5) —
-    #: _run_first_turn uses this in place of calling context_builder
-    #: again when set.
+    #: U22: a resumed session's PaneContext (resume_session_id set for
+    #: Tier 2, or a reinjected first_message for Tier 1.5), when one was
+    #: built ahead — _run_first_turn uses this in place of calling
+    #: context_builder when set.
     resume_ctx_override: PaneContext | None = None
+    #: U22: the persisted snapshot resume() continues; _run_first_turn
+    #: builds the resumed context from it (the context read runs there,
+    #: off the event loop, S-209).
+    resume_stored: "StoredSnapshot | None" = None
     #: U22: "resumed" (Tier 2 SDK-resume) | "reinjected" (Tier 1.5) |
     #: None (an ordinary fresh session) — the honest lifecycle line
     #: (§5) reads this; never claims a tier that did not actually fire.
@@ -773,9 +775,15 @@ class PaneManager:
         proposal_slot: ProposalSlot | None = None,
         store: PaneTranscriptStore | None = None,
         home: Path | None = None,
+        context_builder_blocks: bool = False,
     ) -> None:
         self._engine_factory = engine_factory
         self._context_builder = context_builder
+        # S-209: the production builder reads the lesson (a child process
+        # when the host service does not answer), so the first turn runs
+        # it on a worker thread rather than block the event loop. A test's
+        # in-memory builder runs inline, keeping its tick-exact timing.
+        self._context_builder_blocks = context_builder_blocks
         self._app_hub = app_hub
         self._refresh_hub = refresh_hub
         self._runner = runner
@@ -923,20 +931,22 @@ class PaneManager:
         except OSError:
             return False
         parsed = parse_bucket_session_key(session_key)
-        if parsed is not None:
-            scope, name = parsed
-            bucket = next(
-                (b for b in ledger.discover_buckets(self._home) if b.scope == scope and b.name == name),
-                None,
-            )
-            return bucket is not None and Path(bucket.path).resolve() == recorded_dir
-        location = ledger.locate_record(self._home, session_key)
-        if location is None:
+        # One read; a read that could not be made offers no Resume (the
+        # Start control still works, and a reload asks again).
+        try:
+            if parsed is not None:
+                scope, name = parsed
+                bucket = ledger.find_bucket(self._home, scope, name, clusters=False)
+                return bucket is not None and Path(bucket.path).resolve() == recorded_dir
+            entry = ledger.lesson(self._home, session_key, records=True)
+        except ledger.ReadFailed:
             return False
-        record = ledger.read_record(location.path)
+        if entry is None:
+            return False
+        record = entry.record
         if record is None or record.status not in ("pending", "deferred"):
             return False
-        return Path(location.bucket_dir).resolve() == recorded_dir
+        return Path(entry.location.bucket_dir).resolve() == recorded_dir
 
     def view_snapshot(self, record_id: str) -> PaneSnapshot | None:
         """The View control (§5): a read-only reconstruction straight
@@ -1048,29 +1058,37 @@ class PaneManager:
         if self._store is None:
             return "not-resumable"
         stored = self._store.read_snapshot(record_id)
-        if stored is None or not self._is_resumable(record_id, stored):
+        # The predicate reads the lesson (or bucket): off the event loop.
+        if stored is None or not await asyncio.to_thread(self._is_resumable, record_id, stored):
             return "not-resumable"
         claim = await self._claim_live_slot(record_id, force=force)
         if isinstance(claim, str):
             return claim
         live = claim
         live.is_resume = True
-        base_ctx = self._context_builder(record_id)
+        # The context (a read) is built in the background first turn, off
+        # the event loop, like start()'s; a failed read there ends the
+        # session with its error, as any first-turn failure does.
+        live.resume_stored = stored
+        live.resumed_note = "resumed" if stored.sdk_session_id else "reinjected"
+        live.drain_task = asyncio.create_task(self._run_first_turn(live))
+        return "started"
+
+    @staticmethod
+    def _resumed_ctx(base_ctx: PaneContext, stored: StoredSnapshot) -> PaneContext:
+        """A resumed session's context: Tier 2 (SDK-resume) when the
+        sidecar captured an ``sdk_session_id``, else Tier 1.5 (first-
+        message reinjection)."""
         if stored.sdk_session_id:
-            live.resume_ctx_override = replace(
+            return replace(
                 base_ctx,
                 resume_session_id=stored.sdk_session_id,
                 first_message=_RESUME_NUDGE_MESSAGE,
             )
-            live.resumed_note = "resumed"
-        else:
-            live.resume_ctx_override = replace(
-                base_ctx,
-                first_message=_compose_reinjected_first_message(stored, base_ctx.first_message),
-            )
-            live.resumed_note = "reinjected"
-        live.drain_task = asyncio.create_task(self._run_first_turn(live))
-        return "started"
+        return replace(
+            base_ctx,
+            first_message=_compose_reinjected_first_message(stored, base_ctx.first_message),
+        )
 
     async def _claim_live_slot(self, record_id: str, *, force: bool) -> "_Live | str":
         """The one-live-session guard shared by :meth:`start` and
@@ -1303,36 +1321,47 @@ class PaneManager:
                 # Esc landed before the turn ever connected (F4's
                 # pre-connect window): park ENDED without starting —
                 # nothing streamed, so nothing is discarded.
-                live.error_message = "interrupted before the conversation started — r starts a fresh one"
-                live.state = STATE_ENDED
-                if self._live is live:
-                    await self._app_hub.publish(
-                        {"type": "pane_result", "status": "interrupted", "cost": None, "turns": None}
-                    )
+                await self._park_unstarted(live)
             else:
                 # Context before engine — the factory/builder pair is a
                 # closure convention shared with the test harnesses
                 # (build_pane_manager's production closures are
-                # order-independent). U22: resume() pre-builds its own
-                # ctx (resume_session_id set, or first_message
-                # reinjected) — use it in place of a fresh
-                # context_builder call when present.
-                ctx = live.resume_ctx_override if live.resume_ctx_override is not None else self._context_builder(live.record_id)
-                if self._store is not None:
-                    if live.is_resume:
-                        # Y-28 §4/§6: Resume continues the SAME file —
-                        # never archived, never a fresh header.
-                        self._store.continue_existing(live.record_id)
+                # order-independent). U22: a resumed session's ctx
+                # (resume_session_id set, or first_message reinjected)
+                # is built from the base ctx here. The builder reads the
+                # lesson (S-209): off the event loop.
+                if live.resume_ctx_override is not None:
+                    ctx = live.resume_ctx_override
+                else:
+                    if self._context_builder_blocks:
+                        ctx = await asyncio.to_thread(self._context_builder, live.record_id)
                     else:
-                        # Y-28 §6: start()/"Start fresh" — archive any
-                        # existing history, then a fresh header.
-                        self._store.start_new(
-                            live.record_id,
-                            record_id_or_bucket=live.record_id,
-                            bucket_dir=str(ctx.bucket_root),
-                        )
-                live.engine = self._engine_factory()
-                await self._drain(live, live.engine.start(ctx))
+                        ctx = self._context_builder(live.record_id)
+                    if live.resume_stored is not None:
+                        ctx = self._resumed_ctx(ctx, live.resume_stored)
+                        live.resume_ctx_override = ctx
+                if live.interrupt_requested:
+                    # gate 7 N-1: an Esc that landed while the context was
+                    # read on the worker thread (production) is the same
+                    # pre-connect Esc; `_drain` clears the latch on entry,
+                    # so it must be honoured here, before any engine.
+                    await self._park_unstarted(live)
+                else:
+                    if self._store is not None:
+                        if live.is_resume:
+                            # Y-28 §4/§6: Resume continues the SAME file —
+                            # never archived, never a fresh header.
+                            self._store.continue_existing(live.record_id)
+                        else:
+                            # Y-28 §6: start()/"Start fresh" — archive any
+                            # existing history, then a fresh header.
+                            self._store.start_new(
+                                live.record_id,
+                                record_id_or_bucket=live.record_id,
+                                bucket_dir=str(ctx.bucket_root),
+                            )
+                    live.engine = self._engine_factory()
+                    await self._drain(live, live.engine.start(ctx))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a pane-visible error, not a crash
@@ -1346,6 +1375,16 @@ class PaneManager:
             # Y-13 clear-set, anchored at drain completion (Y-15: the
             # moment that used to coincide with the POST return).
             self._proposal_slot.clear_for_session(live.record_id)
+
+    async def _park_unstarted(self, live: _Live) -> None:
+        """An Esc before the turn connected: park ENDED without starting
+        an engine. Nothing streamed, so nothing is discarded."""
+        live.error_message = "interrupted before the conversation started — r starts a fresh one"
+        live.state = STATE_ENDED
+        if self._live is live:
+            await self._app_hub.publish(
+                {"type": "pane_result", "status": "interrupted", "cost": None, "turns": None}
+            )
 
     async def _drain(self, live: _Live, events: AsyncIterator[PaneEvent]) -> None:
         if live.state != STATE_INTERRUPTING:
@@ -1636,4 +1675,5 @@ def build_pane_manager(
         proposal_slot=slot,
         store=store,
         home=env.self_learn_home,
+        context_builder_blocks=True,
     )

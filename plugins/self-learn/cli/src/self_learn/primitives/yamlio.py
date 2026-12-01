@@ -55,6 +55,9 @@ UNCHANGED after :func:`rt_yaml` has already been called.
 
 from __future__ import annotations
 
+import pickle
+from functools import lru_cache
+
 from ruamel.yaml import YAML
 
 
@@ -94,3 +97,49 @@ def rt_yaml(
     y.representer.yaml_representers = dict(y.representer.yaml_representers)
     y.representer.yaml_representers[type(None)] = _represent_none
     return y
+
+
+# ------------------------------------------------------------ parse once
+#
+# One read command asks for the same small file many times over:
+# `config.yaml` once per setting it resolves, `hosts.yaml` once per host it
+# places (measured 2026-11-29: `report` parsed them 158 and 156 times, the
+# inbox 20 and 14). The file is still READ every time, so a change on disk
+# is always seen; only the parse of a text this process has already parsed
+# is skipped.
+
+
+def _parse(kind: str, text: str):
+    if kind == "safe":
+        return YAML(typ="safe").load(text)
+    if kind == "rt-block":
+        return rt_yaml(default_flow_style=False).load(text)
+    raise ValueError(f"unknown YAML kind {kind!r}")
+
+
+@lru_cache(maxsize=16)
+def _parsed(kind: str, text: str) -> bytes:
+    """The pickled parse of *text*. Made only here, from our own parse, and
+    never read from disk or taken from a caller. A parse that raises is not
+    kept."""
+    return pickle.dumps(_parse(kind, text), protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def load_text(text: str, *, kind: str = "safe"):
+    """Parse YAML *text* as ``YAML(typ="safe")`` does (``kind="safe"``) or as
+    ``rt_yaml(default_flow_style=False)`` does (``kind="rt-block"``). A text
+    seen before in this process is not parsed again; every caller gets its
+    own object, so one caller's edits never reach another. Raises exactly
+    what the parser raises.
+
+    For a caller that READS the result. The copy handed back is equal in
+    value, but a round-trip timestamp loses the formatting ruamel would use
+    to write it back the way it was spelled (``records._cached_parse`` keeps
+    it with its own reducer); do not dump an ``rt-block`` result."""
+    try:
+        blob = _parsed(kind, text)
+    except (pickle.PicklingError, AttributeError, TypeError, RecursionError):
+        # A value that will not pickle is parsed the plain way (and a parse
+        # that failed with one of these raises it again from here).
+        return _parse(kind, text)
+    return pickle.loads(blob)

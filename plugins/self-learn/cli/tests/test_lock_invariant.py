@@ -129,11 +129,40 @@ _STREAMS = ("buf", "fh", "f", "sys", "stderr", "stdout", "out", "handle", "proc"
 #: :func:`test_the_exemption_list_cannot_rot`), so a rename or a deletion
 #: cannot leave a stale exemption quietly widening the hole.
 NOT_REPO_TRUTH = {
+    # S-194: the native Windows installer's writers. Each lands in
+    # the user's Claude folder (settings.json and its backups, the skill and
+    # commands junctions and the folders above them) or the installer's own
+    # state folder (%LOCALAPPDATA%\self-learn\install); never a ledger or a
+    # host. The red control is
+    # `test_the_installer_exemptions_each_cover_a_real_write`.
+    "install_windows._write_manifest": "installer state folder: %LOCALAPPDATA%/self-learn/install/checkout-<digest>.json, what the installer wrote for one checkout",
+    "install_windows._unlink_owned": "Claude folder or installer state folder: unlinks the manifest or a settings.json backup the installer wrote",
+    "install_windows._place_link": "Claude folder: the <claude>/skills/self-learn and <claude>/commands/self-learn junctions into the checkout",
+    "install_windows._drop_link": "Claude folder: removes a junction the installer made, checked on the deleting handle to be a junction to the checkout",
+    "install_windows._write_file_like": "Claude folder: the settings.json.self-learn-bak.<n> backups, published under a new name with the original's access",
+    "install_windows._replace_once": "Claude folder: <claude>/settings.json (the two observer entries, read-modify-write), one atomic replace by its staged temporary, compared again just before",
+    # S-181: the Windows launcher's own log, under the ledger's
+    # cache folder (`supervisor.state_dir`), outside every ledger and host.
+    "supervisor_launcher._Log._open": "XDG cache: opens <cache>/home-<digest>/supervisor/<name>.log for append, the launcher's log",
+    "supervisor_launcher._Log._rotate": "XDG cache: moves <cache>/home-<digest>/supervisor/<name>.log to <name>.log.1 before it passes its size cap",
+    "supervisor_launcher._note_refused": "XDG cache: writes <cache>/home-<digest>/supervisor/<name>.refused, a second launcher's one line",
+    # S-179: a Windows run executes a private copy of the verified
+    # bytes from <runtime root>/script-runs/<random>/, outside every repository.
+    "skill_scripts._private_snapshot": "runtime root: <runtime>/script-runs/<random>/<name>, the private copy of verified script bytes one Windows run executes, removed afterwards",
     # 2026-11-23 S-163, 02-schema §3a.6: what the sweep of the harness stores
     # read, kept between processes. Under $XDG_CACHE_HOME/self-learn/provenance/,
     # outside every ledger and host; rebuilt from the transcripts when absent.
     "provenance._disk_save": "XDG cache: <cache>/self-learn/provenance/sends.json and its temporary file, the sweep's disposable copy of what each transcript sent",
-    "provenance.forget": "XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
+    # S-205 (2026-11-30): the plain copies of the lesson headers, kept between
+    # processes. Under $XDG_CACHE_HOME/self-learn/records/, never in a repo;
+    # rebuildable from the lesson files, and never read as ledger truth.
+    "record_cache.save": "XDG cache: <cache>/self-learn/records/headers-<code>.json and its temporary file, the disposable plain copy of each lesson's parsed header",
+    "record_cache._drop_old_files": "XDG cache: unlinks other code versions' headers-*.json and .headers-*.tmp files a week old under <cache>/self-learn/records/",
+    # S-207: the host service's read listener. Its socket lives in the
+    # ledger's cache folder, never in a repo.
+    "reads.start": "XDG cache: unlinks a dead process's <cache>/self-learn/home-<fp>/reads.sock before binding its own",
+    "reads.Listener.close": "XDG cache: unlinks this process's own <cache>/self-learn/home-<fp>/reads.sock",
+    "provenance.forget":"XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
     "provenance._drop_stale_temporaries": "XDG cache: unlinks .sends-*.tmp files a killed save left beside <cache>/self-learn/provenance/sends.json",
     # 2026-11-15 S-159, 02-schema skill reference: disposable HTTP status, never ledger truth.
     "skill_reference.record_status": "XDG cache: per-home skill-reference-status.json; source drift observation only",
@@ -262,6 +291,13 @@ NOT_REPO_TRUTH = {
     "serve._consider_restart": "XDG cache: atomically renames serve.restart to serve.restart.claimed",
     "serve.request_poke": "XDG cache: cache_dir()/serve.poke (Sec 5.3's verb-to-daemon poke request)",
     "serve._consume_poke": "XDG cache: cache_dir()/serve.poke, unlinked once the tick has read it",
+    # S-188: Windows only. `serve --stop`'s request in the
+    # per-user control folder, the host's claim and removal of it, and the
+    # restart id a host hands to its launcher before it exits 75.
+    "_serve_windows.request_stop": "runtime root: <runtime>/self-learn/serve-control/stop-<digest>.json, one private stop request written only while a host's heartbeat is fresh; never ledger truth",
+    "_serve_windows.StopRequests.take": "runtime root: renames <runtime>/self-learn/serve-control/stop-<digest>.json to a unique claim name before reading it",
+    "_serve_windows._discard": "runtime root and launcher state: unlinks a claimed or stale stop request, or the launcher's <cache>/home-<digest>/supervisor/<name>.handoff",
+    "_serve_windows.WindowsHost.relaunch_now": "XDG cache: writes the restart request's id to the launcher's <cache>/home-<digest>/supervisor/<name>.handoff before the host exits 75",
     "serve._today_mine_target": "XDG cache: cache_dir()/serve.schedule (the day's jittered mine-pass target, Sec 5.2/5.8.1 Persistent=true parity)",
     "serve._log_job_crash": "XDG cache: cache_dir()/serve.journal.jsonl, one row per crashed job with no journal of its own (2026-09-27, fail-state audit finding 6)",
     "serve._write_holds": "XDG cache: cache_dir()/serve.holds.json (U1/A13 -- which job a failing due check is currently holding, and its cause, so the heartbeat and `doctor`'s serve row can name it and the notification fires once per cause; no ledger path, no commit)",
@@ -327,6 +363,9 @@ NOT_REPO_TRUTH = {
     # Humane UI lane 5 (S-140): the summary verb's cache files.
     "summarise._write_cache": "XDG cache: <cache>/summaries/pending/<kind>/<sha256>.json, a summary written while the ledger is STOPPED (summarise.save moves it into the ledger under the lock and removes it), and <cache>/summaries/journal.jsonl, one row per model call with its cost; never ledger truth (the saved summary is the ledger's summaries/<kind>/<sha256>.json)",
     "summarise._drop_cache": "XDG cache: unlinks <cache>/summaries/pending/<kind>/<sha256>.json once summarise.save has committed it into the ledger; never ledger truth",
+    # Parity plan 6C (Windows cancel): the stop files of `ask` and `summarise`.
+    "stop_request._write_stop": "runtime root (XDG_RUNTIME_DIR/self-learn, else the XDG cache root): stop-requests/<pid>-<creation>.{stop,watch}, a Windows request that the running ask or summarise with that process id stop, and the marker saying that process is watching for one; never ledger truth",
+    "stop_request._drop_stop": "runtime root (XDG_RUNTIME_DIR/self-learn, else the XDG cache root): unlinks stop-requests/<pid>-<creation>.{stop,watch} when the watched command ends, or a stale one named for a process that no longer runs under that creation time; never ledger truth",
     "workspace._keep_pending": "XDG cache: <cache>/workspace/<item-id>/pending.jsonl, workspace rows kept while the ledger is STOPPED; workspace.append seals them into the ledger under the lock and removes the file",
     # Attention round, answers lane (design r2 §3.4.7, §4.4): approved
     # work's cache files. The approval and its outcome are ledger rows
@@ -341,6 +380,17 @@ NOT_REPO_TRUTH = {
     "attention_answers._mark_run_stopped": "XDG cache: rewrites <cache>/attention/runs/<id>.json with stopped_at after `attention stop` closed the launched unit; never ledger truth",
     "attention_answers._write_held_approval": "XDG cache: <cache>/attention/held-approvals/<id>.json, a broken.stopped approval clicked while the ledger is STOPPED; `done` commits it under the lock once the intent is cleared",
     "attention_answers._clear_held_approval": "XDG cache: removes a held approval once `done` committed it; never ledger truth",
+    # S-190: the inbox's Windows terminal launch. Every file is
+    # under <cache>/attention/, rewritten or ignored when lost, never ledger
+    # truth -- the Windows forms of the run record and the claim above, and
+    # one launch attempt's handshake files (description, two reports, go,
+    # cancel) beside them.
+    "attention_windows.write_run_record": "XDG cache: <cache>/attention/runs/<id>.json {unit, at, job, holder, session, terminal, ledger, windows_session}, which job a Windows launch made and who is in it; never ledger truth",
+    "attention_windows.write_claim": "XDG cache: <cache>/attention/claims/<id>.json {session, at, unit, job}, the Windows claim and the launch it was made in; never ledger truth",
+    "attention_windows._write_file": "XDG cache: <cache>/attention/runs/<id>/{launch,first,second,go,cancel}-<nonce>[.json], one launch attempt's handshake files between attention run and the session holder; never ledger truth",
+    "attention_windows._remove": "XDG cache: unlinks one launch attempt's handshake file under <cache>/attention/runs/<id>/ once the attempt is recorded or abandoned; never ledger truth",
+    "attention_windows._drop_run_record": "XDG cache: unlinks <cache>/attention/runs/<id>.json when it is still the record of a launch that started nothing; never ledger truth",
+    "attention_windows._clear_claim": "XDG cache: unlinks <cache>/attention/claims/<id>.json when it is the claim made in the stopped launch; never ledger truth",
     # S-66 / 13 §7.4 (O-2a): `hook_activation._write_claude_runtime` had
     # an entry here through the build and fold r1 (its raw writes sat
     # OUTSIDE `verbs.hook_activate`/`hook_deactivate`'s ledger lock).
@@ -430,8 +480,10 @@ def _primitive(call: ast.Call) -> str | None:
     # fix, since that would need `MODULES`/`_resolve` to understand
     # dotted submodule imports generally, far more surface than this
     # migration needs.
-    if func.attr in ("atomic_write", "private_write") and _dotted(func) == f"fsops.{func.attr}":
+    if func.attr in ("atomic_write", "private_write", "replace_staged", "open_for_mode", "finish_mode") and _dotted(func) == f"fsops.{func.attr}":
         return f"fsops.{func.attr}"
+    if func.attr in ("create", "replace_staged", "remove", "remove_junction_to") and _dotted(func) == f"links.{func.attr}":
+        return f"links.{func.attr}"
     return None
 
 
@@ -766,6 +818,38 @@ def analysis() -> _Analysis:
 # ================================================================ the check
 
 
+def test_skill_installation_mutators_require_the_host_lock(analysis):
+    required = analysis.requires_lock()
+    for function, operations in (
+        ("skill_writer._place_link", {"links.create", "links.replace_staged", "links.remove"}),
+        ("skill_writer._drop_link", {"links.remove"}),
+    ):
+        assert function in required
+        assert operations <= {name for _, name in analysis.mutations(function, set())}
+
+
+def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch):
+    """Red control for the installer's NOT_REPO_TRUTH entries: without its
+    entry, each writer carries exactly the lock obligations listed (the
+    operation and how many call sites), so each entry is load-bearing, says
+    why, and covers no write it does not name."""
+    expected = {
+        "install_windows._write_manifest": ["fsops.atomic_write"],
+        "install_windows._unlink_owned": ["Path.unlink"],
+        "install_windows._place_link": ["links.create", "Path.rename", "Path.unlink"],
+        "install_windows._drop_link": ["links.remove_junction_to"],
+        "install_windows._write_file_like": ["Path.rename"],
+        "install_windows._replace_once": ["os.replace"],
+    }
+    assert sorted(k for k in NOT_REPO_TRUTH if k.startswith("install_windows.")) == sorted(expected)
+    required = set(analysis.requires_lock())
+    for function, operations in expected.items():
+        assert analysis.mutations(function, required) == []
+        monkeypatch.delitem(NOT_REPO_TRUTH, function)
+        found = sorted(name for _, name in analysis.mutations(function, required))
+        assert found == sorted(operations), (function, found)
+
+
 class TestNoMutationPrecedesItsLock:
     def test_no_entrypoint_reaches_a_mutation_without_a_lock(self, analysis):
         """THE test. A "root" is a function no other package function
@@ -1030,6 +1114,8 @@ _ARGV_FOR = {
     "_cmd_reconcile": [["reconcile"]],
     "_cmd_recompile": [["recompile"]],
     "_cmd_report": [["report"]],
+    # S-209: a pure read; takes no lock, writes nothing.
+    "_cmd_read": [["read", "record", "--args", '{{"record_id": "lrn-eeee0001"}}']],  # braces doubled: filled by str.format
     "_cmd_batch": [["batch", "{sheet}"]],
     "_cmd_show": [["show", "lrn-eeee0001"]],
     "_cmd_serve": [["serve", "--max-ticks", "1"]],  # U-engine Phase 2:

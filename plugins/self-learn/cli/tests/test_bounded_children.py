@@ -13,9 +13,7 @@ Two halves:
    `test_lock_invariant.py`'s fixpoint walker: parse the source, don't
    hand-enumerate) over `src/self_learn/**/*.py` for the three violation
    shapes P3 forbids: a `subprocess.run(` with no `timeout=` (outside
-   `primitives/procs.py`, which IS the bounded primitive and is exempt
-   by construction — see its own body, which never calls bare
-   `subprocess.run` at all); a bare `.communicate()` (no `input=`, no
+   `primitives/_procs_posix.py`, the backend exempt from this rule); a bare `.communicate()` (no `input=`, no
    `timeout=`); a `subprocess.Popen(` with no literal
    `start_new_session=True`. An allowlist entry suppresses a violation
    ONLY when it carries all three disposition fields the standing rule
@@ -42,9 +40,7 @@ from pathlib import Path
 import pytest
 
 import self_learn
-from self_learn import hook_compiler, hosts, ledger_ops, verbs, worker
 from self_learn.primitives import procs
-from support import git, init_repo, make_env
 
 SRC = Path(self_learn.__file__).parent
 
@@ -96,16 +92,101 @@ def _has_kw(call: ast.Call, name: str) -> bool:
     return any(kw.arg == name for kw in call.keywords)
 
 
+def _launch_imports(tree):
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return aliases
+
+
+def _native_launch(call, aliases):
+    func = call.func
+    if not isinstance(func, (ast.Name, ast.Attribute)):
+        return False
+    root, dot, tail = ast.unparse(func).partition(".")
+    qualified = aliases.get(root, root) + dot + tail
+    name = qualified.rsplit(".", 1)[-1]
+    if name.startswith("CreateProcess") or name in {"ShellExecute", "ShellExecuteEx"}:
+        return True
+    return (qualified == f"os.{name}" and
+            (name in {"startfile", "system"} or name.startswith(("spawn", "exec"))))
+
+
+def _own_calls(fn):
+    """The calls in *fn*'s own body, not in a function, lambda or class nested
+    inside it."""
+    pending = list(ast.iter_child_nodes(fn))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Call):
+            yield node
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _forwards_the_flags(call, fn):
+    """Whether *call* passes *fn*'s own ``flags`` parameter, unchanged, as
+    ``creationflags=`` (not another parameter, not an expression of it)."""
+    parameters = {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
+    return "flags" in parameters and isinstance(call, ast.Call) and any(
+        k.arg == "creationflags" and isinstance(k.value, ast.Name) and k.value.id == "flags"
+        for k in call.keywords)
+
+
+#: (module, top-level function) pairs whose own Popen forwards the
+#: function's ``flags`` parameter as ``creationflags=`` (Windows has no
+#: ``start_new_session``; the flags carry the process group or console).
+WINDOWS_FLAG_FORWARDERS = frozenset({
+    ("primitives/_procs_windows.py", "_popen"),
+    ("attention_windows.py", "_start"),
+})
+
+
 def _scan_module(path: Path, rel: str) -> list[Violation]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    # `primitives/procs.py` IS the bounded primitive: a bare
-    # `subprocess.run(` there would be the gate's own escape hatch, so
-    # it is the one file exempt from the run-without-timeout rule. (In
-    # this implementation it never calls `subprocess.run` at all --
-    # `run_bounded` is built on `Popen` + a bounded `communicate` -- so
-    # the exemption matches nothing today; it exists so a future
-    # rewrite of the primitive itself isn't flagged by the gate it IS.)
-    exempt_run_timeout = rel in ("primitives/procs.py", "primitives\\procs.py")
+    aliases = _launch_imports(tree)
+    # Only the backend owns the run-without-timeout exemption.
+    exempt_run_timeout = rel in ("primitives/_procs_posix.py", "primitives\\_procs_posix.py")
+    # serve._reexec replaces the service itself with one os.execve call. The
+    # exemption names the enclosing top-level function, never a line number:
+    # an unrelated edit above it must not move the call out of its exemption.
+    reexec_calls = {
+        id(call)
+        for fn in tree.body
+        if Path(rel).as_posix() == "serve.py" and isinstance(fn, ast.FunctionDef) and fn.name == "_reexec"
+        for call in ast.walk(fn)
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == "os.execve"
+    }
+    # S-183: the Windows backend's one Popen, `_popen`, starts its
+    # child with the creation flags its caller passes (`start_new_session`
+    # means nothing on Windows). The exemption names the module and its
+    # top-level function, and covers only a Popen in that function's own body
+    # (not in a function nested inside it) that forwards `_popen`'s own
+    # `flags` parameter, unchanged, as `creationflags=`. That the detached launch
+    # passes a new process group is checked at its call site
+    # (`test_windows_detached_launch_passes_a_new_process_group`).
+    # S-190: the same shape, one more owner. The inbox's
+    # Windows terminal launch (`attention_windows._start`) starts the
+    # session holder in a console of its own, and the holder starts Claude
+    # Code in that console inside the session's job; neither may redirect a
+    # standard handle or take a detached flag set, so it cannot go through
+    # `_popen`'s callers. It is exempt by module and function exactly as
+    # `_popen` is (`test_windows_attention_exemption_covers_only_its_start`).
+    windows_group_calls = {
+        id(call)
+        for fn in tree.body
+        if (Path(rel).as_posix(), getattr(fn, "name", None)) in WINDOWS_FLAG_FORWARDERS
+        and isinstance(fn, ast.FunctionDef)
+        for call in _own_calls(fn)
+        if _forwards_the_flags(call, fn)
+    }
     hits: list[Violation] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -126,8 +207,14 @@ def _scan_module(path: Path, rel: str) -> list[Violation]:
             _is_subprocess_dot(node, "Popen")
             or (isinstance(node.func, ast.Name) and node.func.id == "Popen")
         ):
-            if not _kw_true(node, "start_new_session"):
+            if not _kw_true(node, "start_new_session") and id(node) not in windows_group_calls:
                 hits.append(Violation(rel, node.lineno, "popen-no-new-session"))
+        elif _native_launch(node, aliases):
+            if Path(rel).as_posix() in {"primitives/_procs_windows.py", "primitives/_procs_posix.py"}:
+                continue
+            if id(node) in reexec_calls:
+                continue
+            hits.append(Violation(rel, node.lineno, "native-launch-outside-backend"))
         elif name == "communicate":
             bare = not node.args and not _has_kw(node, "input") and not _has_kw(node, "timeout")
             if bare:
@@ -276,13 +363,12 @@ MEASURED_CENSUS_MODULES = frozenset(
         "ask.py",  # S-124: `ask._run_probe`, `ask._git_log`
         "attention.py",  # S-121: `attention._systemctl_active`
         "attention_answers.py",  # S-123: `_launch` (systemd-run), `fix` (systemctl)
-        "gitops.py",
-        "hosts.py",
-        "ledger.py",
+        "attention_windows.py",  # S-190: `_start` (the session holder's console)
         "miner.py",
         "notices.py",  # S-106: `git status` of a notice's file
         "overseer/notify.py",
-        "primitives/procs.py",
+        "primitives/_procs_posix.py",
+        "primitives/_procs_windows.py",  # S-183: `_popen`
         "provider.py",
         "skill_writer.py",  # S-107: `git show HEAD:<file>`
         "worker.py",
@@ -308,7 +394,14 @@ MEASURED_CENSUS_MODULES = frozenset(
 # run's own `self-learn-run-<12 hex>` unit) and `attention_answers.stop`
 # (`systemctl --user stop` of that unit), the inbox's "Stop it"
 # (S-129). No new module.
-MEASURED_CENSUS_SITE_COUNT = 23
+# S-165: six Git runs now share one backend run.
+# S-183 (21): `_procs_posix.spawn_detached`'s two Popen copies (the
+# worker/miner shape with a log, the notifier's shape without) and
+# `_procs_windows._popen`. When the worker, miner and notifier switch to
+# `procs.spawn_detached`, their three sites leave and the count returns to 18.
+# S-190 (22): `attention_windows._start`, the one Popen of the
+# inbox's Windows terminal launch and its session holder.
+MEASURED_CENSUS_SITE_COUNT = 22
 
 
 def test_p3_gate_census_matches_the_measured_count():
@@ -322,6 +415,65 @@ def test_p3_gate_census_matches_the_measured_count():
     assert len(sites) == MEASURED_CENSUS_SITE_COUNT, sites
     modules = {s.path.replace("\\", "/") for s in sites}  # no POSIX-only literal
     assert modules == MEASURED_CENSUS_MODULES, sorted(modules)
+
+
+def _create_process_sites(root):
+    """``(module, qualified name of the nearest enclosing function)`` of
+    every ``CreateProcess`` call, so moving a permitted call into a nested
+    helper changes the answer."""
+    sites = []
+
+    def visit(node, rel, stack):
+        for child in ast.iter_child_nodes(node):
+            inner = stack
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = stack + [child.name]
+            if isinstance(child, ast.Call) and _callee_name(child) == "CreateProcess":
+                sites.append((rel, ".".join(stack) or "<module>"))
+            visit(child, rel, inner)
+
+    for path in root.rglob("*.py"):
+        visit(ast.parse(path.read_text(encoding="utf-8")), path.relative_to(root).as_posix(), [])
+    return sorted(sites)
+
+
+def test_native_launch_has_one_owner_and_rejects_a_second(tmp_path):
+    # Count the native API separately from the stdlib subprocess census.
+    # One owner module; inside it, each launching function is named, so a
+    # new CreateProcess there is as visible as one anywhere else.
+    sites = _create_process_sites(SRC)
+    assert sites == [("primitives/_procs_windows.py", "_launch"),
+                     ("primitives/_procs_windows.py", "start_supervised")], sites
+    # Control: the same call moved into a nested helper is a different site.
+    (tmp_path / "moved.py").write_text(
+        "def start_supervised():\n    def helper():\n        win32process.CreateProcess()\n",
+        encoding="utf-8")
+    assert _create_process_sites(tmp_path) == [("moved.py", "start_supervised.helper")]
+    (tmp_path / "moved.py").unlink()
+    assert not [v for v in scan(SRC) if v.kind == "native-launch-outside-backend"]
+    calls = [
+        "CreateProcess()", "native.CreateProcessW()", "native.CreateProcessA()",
+        "native.CreateProcessAsUser()", "shell.ShellExecute()", "shell.ShellExecuteEx()",
+        "os.startfile()", "os.system()", "os.spawnv()", "os.execve()", "replace_image()",
+    ]
+    source = ["from os import execve as replace_image", *calls]
+    (tmp_path / "offender.py").write_text("\n".join(source), encoding="utf-8")
+    assert scan(tmp_path) == [Violation("offender.py", line, "native-launch-outside-backend")
+                              for line in range(2, len(source) + 1)]
+    # The serve exemption follows `_reexec` wherever it sits in the file, and
+    # covers nothing else: not another function, not a nested one, not another
+    # module's `_reexec`.
+    (tmp_path / "offender.py").unlink()
+    body = "def _reexec(argv, env):\n    os.execve(sys.executable, argv, env)\n"
+    other = "def elsewhere(argv, env):\n    os.execve(sys.executable, argv, env)\n"
+    nested = "def outer():\n    def _reexec(argv, env):\n        os.execve(sys.executable, argv, env)\n"
+    (tmp_path / "serve.py").write_text("import os, sys\n\n\n\n" + body + other + nested, encoding="utf-8")
+    (tmp_path / "other.py").write_text("import os, sys\n" + body, encoding="utf-8")
+    assert scan(tmp_path) == [
+        Violation("other.py", 3, "native-launch-outside-backend"),
+        Violation("serve.py", 8, "native-launch-outside-backend"),
+        Violation("serve.py", 11, "native-launch-outside-backend"),
+    ]
 
 
 def test_positive_control_census_count_changes_when_a_new_site_lands(tmp_path):
@@ -440,14 +592,13 @@ def test_scanner_does_not_flag_a_non_bare_communicate_call(tmp_path):
     assert scan(tmp_path) == []
 
 
-def test_scanner_exempts_a_bare_run_call_inside_primitives_procs_py(tmp_path):
+def test_scanner_exempts_a_bare_run_call_inside_primitives_posix_backend(tmp_path):
     procs_dir = tmp_path / "primitives"
     procs_dir.mkdir()
-    (procs_dir / "procs.py").write_text(
-        "import subprocess\n\ndef f():\n    subprocess.run(['true'])\n",
-        encoding="utf-8",
-    )
-    assert scan(tmp_path) == []
+    (procs_dir / "_procs_posix.py").write_text(OFFENDING_RUN, encoding="utf-8")
+    facade = procs_dir / "procs.py"
+    facade.write_text(OFFENDING_RUN, encoding="utf-8")
+    assert scan(tmp_path) == [Violation(str(facade.relative_to(tmp_path)), 4, "run-no-timeout")]
 
 
 def test_positive_control_catches_run_imported_by_name(tmp_path):
@@ -641,12 +792,16 @@ def test_validate_ere_rejects_a_genuinely_broken_pattern():
     test at all before this fold. `[` is an unterminated bracket
     expression — grep -E always rejects it, exit 2, on every grep
     implementation on this host."""
+    from self_learn import hook_compiler
+
     problem = hook_compiler.validate_ere("[")
     assert problem is not None
     assert problem != ""
 
 
 def test_validate_ere_accepts_a_usable_pattern():
+    from self_learn import hook_compiler
+
     assert hook_compiler.validate_ere("abc") is None
 
 
@@ -681,12 +836,16 @@ def _bounded_timeout_only_for(needle: str):
 
 
 def _case_validate_ere(monkeypatch, tmp_path):
+    from self_learn import hook_compiler
+
     monkeypatch.setattr(procs, "run_bounded", _always_bounded_timeout)
     result = hook_compiler.validate_ere("a")
     assert result is not None and "did not finish" in result, result
 
 
 def _case_replay_examples(monkeypatch, tmp_path):
+    from self_learn import hook_compiler
+
     monkeypatch.setattr(procs, "run_bounded", _always_bounded_timeout)
     script = tmp_path / "guard.sh"
     script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -696,6 +855,8 @@ def _case_replay_examples(monkeypatch, tmp_path):
 
 
 def _case_hosts_init_git_init_timeout(monkeypatch, tmp_path):
+    from self_learn import hosts
+
     monkeypatch.setattr(procs, "run_bounded", _always_bounded_timeout)
     target = tmp_path / "host_init_case"
     target.mkdir()
@@ -707,6 +868,8 @@ def _case_hosts_init_git_init_timeout(monkeypatch, tmp_path):
 def _case_hosts_init_git_commit_timeout(monkeypatch, tmp_path):
     # git init runs for REAL (needs an actual repo for commit to fail
     # against); only the commit call times out.
+    from self_learn import hosts
+
     monkeypatch.setattr(procs, "run_bounded", _bounded_timeout_only_for("commit"))
     target = tmp_path / "host_commit_case"
     target.mkdir()
@@ -716,6 +879,9 @@ def _case_hosts_init_git_commit_timeout(monkeypatch, tmp_path):
 
 
 def _case_show_lifecycle(monkeypatch, tmp_path):
+    from self_learn import verbs
+    from support import init_repo
+
     repo = tmp_path / "repo"
     init_repo(repo)
     monkeypatch.setattr(procs, "run_bounded", _always_bounded_timeout)
@@ -724,6 +890,9 @@ def _case_show_lifecycle(monkeypatch, tmp_path):
 
 
 def _case_worker_digest(monkeypatch, tmp_path):
+    from self_learn import worker
+    from support import init_repo
+
     repo = tmp_path / "repo"
     init_repo(repo)
     monkeypatch.setattr(procs, "run_bounded", _always_bounded_timeout)
@@ -732,6 +901,9 @@ def _case_worker_digest(monkeypatch, tmp_path):
 
 
 def _case_ledger_ops_git_mv(monkeypatch, tmp_path):
+    from self_learn import ledger_ops
+    from support import init_repo
+
     repo = tmp_path / "repo"
     init_repo(repo)
     monkeypatch.setattr(procs, "run_bounded", _always_bounded_timeout)
@@ -744,6 +916,9 @@ def _case_hosts_capture_host_path(monkeypatch, tmp_path):
     # FW-162: a capture's git calls time out -> the path comes back
     # unchanged, never a BoundedTimeout out of the miner's landing loop
     # (which holds the ledger lock).
+    from self_learn import hosts
+    from support import git, make_env
+
     env = make_env(tmp_path)  # a registered project host
     wt = tmp_path / "wt"
     git(env.host, "worktree", "add", "-q", str(wt), "-b", "wt")
@@ -818,3 +993,120 @@ def test_lock_invariant_walker_flags_a_planted_unlocked_git_mv(tmp_path):
         "the walker did not flag a planted unlocked _git_mv call — it is "
         "blind to the exact primitive it was just taught to recognize"
     )
+
+
+def test_windows_group_exemption_covers_only_the_backend_popen_with_creationflags(tmp_path):
+    """S-183: the exemption follows `_popen` in the Windows backend
+    and nothing else: not a Popen there without `creationflags=`, not one
+    whose flags are a constant instead of `_popen`'s parameter, not one in a
+    helper nested inside `_popen`, not another function of that module, not a
+    `_popen` nested in another function, not another module's."""
+    flagged = "def _popen(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    bare = "def _popen(argv, flags):\n    return subprocess.Popen(argv)\n"
+    constant = "def _popen(argv, flags):\n    return subprocess.Popen(argv, creationflags=0)\n"
+    local = "def _popen(argv, flags):\n    other = 0\n    return subprocess.Popen(argv, creationflags=other)\n"
+    wrong = "def _popen(argv, flags, stdin):\n    return subprocess.Popen(argv, creationflags=stdin)\n"
+    masked = "def _popen(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags & 1)\n"
+    inner = ("def _popen(argv, flags):\n    def helper():\n"
+             "        return subprocess.Popen(argv, creationflags=flags)\n    return helper()\n")
+    other = "def other(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    nested = ("def outer():\n    def _popen(argv, flags):\n"
+              "        return subprocess.Popen(argv, creationflags=flags)\n")
+    backend = tmp_path / "primitives"
+    backend.mkdir()
+    module = backend / "_procs_windows.py"
+    (tmp_path / "elsewhere.py").write_text("import subprocess\n" + flagged, encoding="utf-8")
+    rel = str(Path("primitives") / "_procs_windows.py")
+    elsewhere = Violation("elsewhere.py", 3, "popen-no-new-session")
+    module.write_text("import subprocess\n" + flagged + other + nested, encoding="utf-8")
+    assert scan(tmp_path) == [elsewhere, Violation(rel, 5, "popen-no-new-session"),
+                              Violation(rel, 8, "popen-no-new-session")]
+    for body, line in ((bare, 3), (constant, 3), (local, 4), (inner, 4), (wrong, 3), (masked, 3)):
+        module.write_text("import subprocess\n" + body, encoding="utf-8")
+        assert scan(tmp_path) == [elsewhere, Violation(rel, line, "popen-no-new-session")], body
+
+
+def test_windows_attention_exemption_covers_only_its_start(tmp_path):
+    """S-190: the second owner of the flags exemption is
+    `attention_windows._start` and nothing else: not another function of that
+    module, not a `_start` in another module, not a `_start` that passes a
+    constant, not one nested elsewhere; and `_popen` named in that module is
+    not exempt there (the pairs are exact). Red control first: the real module
+    carries exactly one Popen, in `_start`, and it is not flagged."""
+    real = [v for v in scan(SRC) if v.path.replace("\\", "/") == "attention_windows.py"]
+    assert real == []
+    sites = [s for s in census(SRC) if s.path.replace("\\", "/") == "attention_windows.py"]
+    assert [s.kind for s in sites] == ["Popen"]
+    flagged = "def _start(argv, *, flags, cwd):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    constant = "def _start(argv, *, flags, cwd):\n    return subprocess.Popen(argv, creationflags=16)\n"
+    other = "def launch(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    popen = "def _popen(argv, flags):\n    return subprocess.Popen(argv, creationflags=flags)\n"
+    (tmp_path / "attention_windows.py").write_text("import subprocess\n" + flagged, encoding="utf-8")
+    (tmp_path / "attention.py").write_text("import subprocess\n" + flagged, encoding="utf-8")
+    assert scan(tmp_path) == [Violation("attention.py", 3, "popen-no-new-session")]
+    for body in (constant, other, popen):
+        (tmp_path / "attention_windows.py").write_text("import subprocess\n" + body, encoding="utf-8")
+        assert scan(tmp_path) == [Violation("attention.py", 3, "popen-no-new-session"),
+                                  Violation("attention_windows.py", 3, "popen-no-new-session")], body
+
+
+def test_windows_detached_launch_passes_a_new_process_group():
+    """S-183: `_popen` forwards whatever flags it is given, so the
+    group is checked where the detached launch chooses them: `_DETACHED_FLAGS`
+    includes `CREATE_NEW_PROCESS_GROUP`, and every flags argument
+    `spawn_detached` hands its launch is built from `_DETACHED_FLAGS`. (The
+    doctor's trial child is suspended and never runs, so it needs no group.)"""
+    tree = ast.parse((SRC / "primitives" / "_procs_windows.py").read_text(encoding="utf-8"))
+    assert _detached_group_violations(tree) == []
+
+
+def _or_of_names(node):
+    """The leaves of *node* when it is a name, an attribute, or an ``|`` of
+    them (the only forms that cannot clear a bit); otherwise ``None``."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left, right = _or_of_names(node.left), _or_of_names(node.right)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    return None
+
+
+def _detached_group_violations(tree):
+    problems = []
+    assigned = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                and [ast.unparse(t) for t in node.targets] == ["_DETACHED_FLAGS"]]
+    leaves = _or_of_names(assigned[0]) if len(assigned) == 1 else None
+    if leaves is None or "CREATE_NEW_PROCESS_GROUP" not in leaves:
+        problems.append("_DETACHED_FLAGS is not an | of flags that includes CREATE_NEW_PROCESS_GROUP")
+    spawn = [fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "spawn_detached"]
+    launches = [call for fn in spawn for call in ast.walk(fn)
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == "launch"]
+    if not launches:
+        problems.append("spawn_detached makes no launch")
+    for call in launches:
+        given = _or_of_names(call.args[0]) if len(call.args) == 1 and not call.keywords else None
+        if given is None or "_DETACHED_FLAGS" not in given:
+            problems.append(f"launch at line {call.lineno} is not given _DETACHED_FLAGS (alone or with |)")
+    return problems
+
+
+def test_detached_group_check_catches_a_missing_group():
+    """The red controls for the check above, on edited copies of the real
+    backend: the group taken out of `_DETACHED_FLAGS`, or masked out there; one
+    launch given other flags, or `_DETACHED_FLAGS` with the group bit cleared
+    or toggled."""
+    source = (SRC / "primitives" / "_procs_windows.py").read_text(encoding="utf-8")
+    group = "_DETACHED_FLAGS = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW"
+    plain = "proc, broke_away = launch(_DETACHED_FLAGS), False"
+    assert source.count(group) == 1 and source.count(plain) == 1
+    flag_problem = ["_DETACHED_FLAGS is not an | of flags that includes CREATE_NEW_PROCESS_GROUP"]
+    for edited in ("_DETACHED_FLAGS = subprocess.CREATE_NO_WINDOW",
+                   group + " & ~subprocess.CREATE_NEW_PROCESS_GROUP"):
+        assert _detached_group_violations(ast.parse(source.replace(group, edited))) == flag_problem, edited
+    for edited in ("launch(subprocess.CREATE_NO_WINDOW)",
+                   "launch(_DETACHED_FLAGS & ~subprocess.CREATE_NEW_PROCESS_GROUP)",
+                   "launch(_DETACHED_FLAGS ^ subprocess.CREATE_NEW_PROCESS_GROUP)"):
+        found = _detached_group_violations(ast.parse(source.replace(plain, f"proc, broke_away = {edited}, False")))
+        assert len(found) == 1 and "is not given _DETACHED_FLAGS" in found[0], (edited, found)

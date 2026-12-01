@@ -71,6 +71,16 @@ class UnknownItem(LookupError):
     """No item has that id (the CLI's exit 2)."""
 
 
+class OutsideLedger(Exception):
+    """Raised by :func:`build` with ``ledger_only``: the packet would read
+    an agent transcript (a statement's conversation, whose roles need the
+    sweep of every harness store, :mod:`provenance`) or a file the item
+    points at (``look_at``). Raised before either is opened, so a build
+    that raises it has read only the ledger and the cache. Only the
+    ``attention packet`` command, a process that can be stopped and gives
+    its memory back, reads those (02 §3a.10b)."""
+
+
 @dataclass(frozen=True)
 class DenyList:
     """Paths (templates: ``~``, ``<cache>``, ``$XDG_RUNTIME_DIR``) and
@@ -119,6 +129,96 @@ def _under(path: str, roots: tuple[str, ...]) -> bool:
     return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
 
 
+def _filter_look_at_windows(home: Path | str, paths: list[object]) -> tuple[list[str], list[str]]:
+    """:func:`filter_look_at` on Windows, rule for rule: an absolute path is
+    one drive-rooted path (``premises.windows_drive_path_problem``; network
+    and device paths never qualify), the drive's root or the profile is
+    "the whole of / or $HOME", paths compare case-insensitively with either
+    separator (``premises._windows_covers``), depth is counted on both
+    separators, and the Windows credential rules
+    (``premises._windows_credential_problem``) also mark a secret path.
+    Every path is judged by ``premises._windows_local_problem`` (a local
+    drive, no link off this machine) before anything resolves it. The deny
+    paths and the profile count by every spelling a path can arrive in: as
+    configured (possibly an 8.3 alias such as ``RUNNER~1``) and resolved
+    (the long name), without the ``\\\\?\\`` prefix ``realpath`` can add.
+    ``test_windows_paths.py`` runs this and :func:`filter_look_at` over one
+    table and requires the same verdicts."""
+    import ntpath
+
+    from .premises import (
+        _windows_covers,
+        _windows_credential_problem,
+        _windows_local_problem,
+        _windows_strip_long,
+        windows_drive_path_problem,
+    )
+
+    def spellings(path: str) -> tuple[str, ...]:
+        try:
+            real = os.path.realpath(path)
+        except (OSError, ValueError):
+            real = path
+        return tuple(dict.fromkeys(
+            _windows_strip_long(p).rstrip("\\/") or p for p in (ntpath.normpath(path), real)
+        ))
+
+    denied = tuple(p for root in deny_paths(home) for p in spellings(root))
+    homes = spellings(str(Path.home()))
+
+    def under(path: str, roots: tuple[str, ...]) -> bool:
+        return any(_windows_covers(root, path) for root in roots)
+
+    def whole(path: str) -> bool:
+        key = ntpath.normcase(_windows_strip_long(path)).rstrip("\\")
+        drive = ntpath.normcase(ntpath.splitdrive(_windows_strip_long(path))[0])
+        return key == drive or key in {ntpath.normcase(h).rstrip("\\") for h in homes}
+
+    kept: list[str] = []
+    dropped: list[str] = []
+    for raw in paths:
+        text = str(raw) if isinstance(raw, str) else repr(raw)
+        if isinstance(raw, str) and re.fullmatch(r"[A-Za-z]:[\\/]+", raw):
+            raw = raw[:2] + "\\"  # a drive's root, Linux's "/"
+        elif not isinstance(raw, str) or windows_drive_path_problem(raw) is not None:
+            dropped.append(f"{text}: not an absolute path")
+            continue
+        path = ntpath.normpath(raw)
+        remote = _windows_local_problem(path)
+        if remote is not None:
+            dropped.append(f"{text}: not on this machine's own disks ({remote})")
+            continue
+        real = _windows_strip_long(os.path.realpath(path))
+        if not os.path.exists(path):
+            dropped.append(f"{text}: does not exist")
+            continue
+        if whole(path) or whole(real):
+            dropped.append(f"{text}: the whole of / or $HOME")
+            continue
+        if under(path, denied) or under(real, denied):
+            dropped.append(f"{text}: under a secret path")
+            continue
+        if denied_name(ntpath.basename(path)) or denied_name(ntpath.basename(real)):
+            dropped.append(f"{text}: a secret file name")
+            continue
+        # Windows' own stores, after the Linux rules so a path both mark
+        # gets the Linux reason.
+        if (_windows_credential_problem(path, reads_content=True) is not None
+                or _windows_credential_problem(real, reads_content=True) is not None):
+            dropped.append(f"{text}: under a secret path")
+            continue
+        base = next((h for h in homes if under(path, (h,))), ntpath.splitdrive(path)[0])
+        depth_of = path[len(base):]
+        if len([part for part in re.split(r"[\\/]", depth_of) if part]) < 2:
+            dropped.append(f"{text}: too shallow (at least two components deep)")
+            continue
+        if len(kept) >= MAX_LOOK_AT:
+            dropped.append(f"{text}: over the limit of {MAX_LOOK_AT} paths")
+            continue
+        kept.append(path)
+    return kept, dropped
+
+
 def filter_look_at(home: Path | str, paths: list[object]) -> tuple[list[str], list[str]]:
     """``(kept, dropped)`` of an item's ``look_at`` paths (§3.2): a path is
     kept only when it is absolute and exists; neither it nor its resolved
@@ -126,6 +226,8 @@ def filter_look_at(home: Path | str, paths: list[object]) -> tuple[list[str], li
     ``$HOME``; and it is at least two components deep (below ``$HOME`` when
     it is under it, else from ``/``). At most :data:`MAX_LOOK_AT` are kept.
     Each dropped entry names the path and why."""
+    if os.name == "nt":
+        return _filter_look_at_windows(home, paths)
     denied = deny_paths(home)
     user_home = str(Path.home())
     kept: list[str] = []
@@ -178,8 +280,11 @@ def redact_text(text: str) -> str:
 
 
 class _Limits:
-    def __init__(self) -> None:
+    def __init__(self, *, ledger_only: bool = False) -> None:
         self.truncated: list[str] = []
+        #: :func:`build`'s ``ledger_only``: stop (:class:`OutsideLedger`)
+        #: before reading a transcript or a ``look_at`` file.
+        self.ledger_only = ledger_only
 
     def clip(self, text: object, where: str, limit: int = MAX_TEXT_CHARS) -> str | None:
         if text is None:
@@ -262,6 +367,14 @@ def _lesson(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | N
 
 def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float) -> tuple[str | None, str | None]:
     """The role-labelled lines around a statement's ref, or why not."""
+    if limits.ledger_only and ref.startswith("transcript:"):
+        # The one place a packet reaches the agent transcripts: `refs.resolve`
+        # and `refs.excerpt` below read the transcript file whole and sweep
+        # every harness store for its turns' roles. Outside the `try`, so
+        # nothing turns this into "the conversation could not be read", and
+        # before the time budget, so a late statement is never served as
+        # "not read (time budget)" when the command would have read it.
+        raise OutsideLedger("a quoted statement's conversation is in an agent transcript")
     if time.monotonic() > deadline:
         return None, "not read (time budget)"
     try:
@@ -524,11 +637,22 @@ def _edited_case(home: Path, case_id: str, limits: _Limits, where: str, fact_whe
     return [entry, fact], _case_links(frontmatter, sections)
 
 
+#: A weekly report's date as its file is named (``<date>-report.md``); the
+#: same rule as the ``weekly-report`` read (``inbox_page``).
+_REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict | None:
     folder = home / "overseer"
+    if not isinstance(date, str) or not _REPORT_DATE_RE.match(date):
+        # A run manifest's `date` is data: anything but a date is no date,
+        # never part of a path.
+        date = None
     path = folder / f"{date}-report.md" if date else folder / "latest-report.md"
     if not path.is_file():
         path = folder / "latest-report.md"
+        if not path.is_file():
+            return None
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -551,6 +675,10 @@ def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict |
 def _display_path(path: str) -> str:
     """Walk fixes, item 6: a path as a person reads it, the home folder
     written ``~``, whole (never cut)."""
+    if os.name == "nt":
+        from . import attention_windows
+
+        return attention_windows.display_path(path)
     try:
         home = str(Path.home())
     except RuntimeError:
@@ -583,6 +711,36 @@ def _file(path: str, limits: _Limits, where: str) -> dict:
             "excerpt": excerpt, "truncated": bool(truncated or (excerpt or "").endswith("…"))}
 
 
+#: The most of a hook script read (the packet shows an excerpt of it).
+MAX_HOOK_SCRIPT_BYTES = MAX_TEXT_CHARS * 2
+
+
+def _hook_script(root: Path, rel: str) -> str | None:
+    """The start of the hook script at *rel* under the skills root *root*,
+    or ``None`` when it cannot be read here: a path that, with its links
+    resolved, is not inside the skills root (an absolute ``script_path``,
+    a ``..``, a link pointing out), is not a regular file, or has a deny
+    name. At most :data:`MAX_HOOK_SCRIPT_BYTES` are read. ``None`` makes
+    the packet show the script text the record itself carries, as it does
+    for a script that could not be read. The same for the command and the
+    host service (02 §3a.10b)."""
+    try:
+        base = root.expanduser().resolve()
+        path = (root.expanduser() / rel).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if path == base or not path.is_relative_to(base):
+        return None
+    if not path.is_file() or denied_name(path.name):
+        return None
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_HOOK_SCRIPT_BYTES)
+    except OSError:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | None:
     """The hook a lesson compiled to: its script (an excerpt, read from the
     skills root where ``routing.hook.script_path`` points) and its
@@ -605,12 +763,7 @@ def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | Non
     except Exception:  # noqa: BLE001
         root = None
     if isinstance(rel, str) and root is not None:
-        path = Path(root).expanduser() / rel
-        if path.is_file() and not denied_name(path.name):
-            try:
-                script = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                script = None
+        script = _hook_script(Path(root), rel)
     registration = {k: v for k, v in meta.items() if k not in ("script", "script_path")}
     sections = _sections(record.body)
     return {
@@ -783,6 +936,10 @@ _VIA_DOES = {
 
 def _does(option: dict) -> str:
     via = option.get("via")
+    if os.name == "nt" and via == "fix":
+        from . import attention_windows
+
+        return attention_windows.FIX_DOES
     if isinstance(via, str) and via in _VIA_DOES:
         return _VIA_DOES[via]
     return _EFFECT_DOES.get(str(option.get("effect")), _EFFECT_DOES["other"])
@@ -857,28 +1014,52 @@ def _why_you(item: dict) -> str | None:
 
 
 def build(home: Path | str, item_id: str, *,
-          decided_reader: DecidedReader | None = None) -> dict:
+          decided_reader: DecidedReader | None = None,
+          items: list[dict] | None = None, ledger_only: bool = False) -> dict:
     """The packet of item *item_id* (contract §4.3). Raises
     :class:`UnknownItem` for an id no item has. *decided_reader*
     (``cases.decided_text``, passed by the ``attention packet`` and ``ask``
     verbs) fills ``case_edit.decided`` on a ``conflict.case-tampered`` item;
-    this function itself never runs git (follow-ups 2, gap 1)."""
+    this function itself never runs git (follow-ups 2, gap 1).
+
+    *items*: the inbox's items with their private fields, when the caller
+    collected them already (``attention.read_with_items``); otherwise they
+    are collected here, every item of any age. A caller passes them only
+    when they hold *item_id*: the packet then reads the inbox once with the
+    list beside it.
+
+    *ledger_only* (the host service, 02 §3a.10b): read only the ledger and
+    the cache. :class:`OutsideLedger` is raised before anything else would
+    be read: an agent transcript (a quoted statement's conversation) or a
+    file the item points at (``look_at``). No sweep of the transcripts
+    starts, and the sweep's file (:func:`provenance.saving`) is not
+    touched."""
     home = Path(home)
-    items = attention.collect(home, all_items=True)
+    if items is None:
+        items = attention.collect(home, all_items=True)
     item = next((i for i in items if i["id"] == item_id), None)
     if item is None:
         raise UnknownItem(item_id)
-    limits = _Limits()
-    look_at, dropped = filter_look_at(home, list(item.get("_look_at") or []))
+    limits = _Limits(ledger_only=ledger_only)
+    named = list(item.get("_look_at") or [])
+    if ledger_only and named:
+        # Before `filter_look_at`, which stats each path: the paths are the
+        # overseer's (a model's) words, and any of them may be a device, a
+        # pipe or a huge file that `_file` would read whole.
+        raise OutsideLedger("the item names files to look at")
+    look_at, dropped = filter_look_at(home, named)
     limits.truncated.extend(f"look_at: {d}" for d in dropped)
     tampered = {str(i.get("subject")): str(i["id"]) for i in items
                 if i.get("kind") == "conflict.case-tampered"}
-    from . import provenance
-    # The evidence quotes transcript turns, and telling a typed turn from a
-    # sent one sweeps every harness store: this is the read the inbox page
-    # waits on, so it is one of the two that keep the sweep's file (S-163).
-    with provenance.saving():
+    if ledger_only:
         evidence = _evidence(home, item, limits, look_at, tampered)
+    else:
+        from . import provenance
+        # The evidence quotes transcript turns, and telling a typed turn from a
+        # sent one sweeps every harness store: this is the read the inbox page
+        # waits on, so it is one of the two that keep the sweep's file (S-163).
+        with provenance.saving():
+            evidence = _evidence(home, item, limits, look_at, tampered)
     more: list[dict] = []
     if len(evidence) > MAX_EVIDENCE:
         more = [_evidence_ref(e) for e in evidence[MAX_EVIDENCE:]]

@@ -74,6 +74,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import re
 import shlex
 import sys
@@ -376,6 +377,23 @@ def _project_path() -> Path:
     return capture_host_path(resolve_home(), gitops.toplevel(Path.cwd()) or Path.cwd())
 
 
+def capture_identity_message(path: Path) -> str:
+    """A capture that could not be committed because Git has no name or
+    email (S-203). Measured on Linux 2026-11-29: a later capture
+    commits only its own files, so the stranded record waits for
+    ``self-learn reconcile`` (which commits every uncommitted record), or
+    for ``self-learn init`` while the ledger has no first commit yet (its
+    first commit takes in everything already staged)."""
+    return (
+        "self-learn: lesson NOT COMMITTED — Git has no name or email set.\n"
+        f"  The lesson is written: {path}\n"
+        "  self-learn leaves the choice of name and email to you. Set them once:\n"
+        + gitops.identity_commands_text("    ") + "\n"
+        "  then run `self-learn reconcile`, which commits it (or `self-learn "
+        "init`, if the ledger has no first commit yet)."
+    )
+
+
 def _capture_txn(
     home: Path,
     record: Record,
@@ -429,6 +447,11 @@ def _capture_txn(
             gitops.stage(home, touched)
             gitops.commit(home, message, body=attribution.stamp(None), paths=touched)
         except gitops.GitOpsError as exc:
+            if gitops.identity_missing(home):
+                # S-203: the cause in our words, once, without
+                # Git's block; the exit code is the same as before.
+                print(capture_identity_message(path), file=sys.stderr)
+                return path, False
             print(
                 f"self-learn: CAPTURE NOT COMMITTED ({exc})\n"
                 f"  The record IS written: {path}\n"
@@ -440,10 +463,21 @@ def _capture_txn(
                 f"-m {message!r})",
                 file=sys.stderr,
             )
+            if os.name == "nt":
+                from .primitives.capabilities import hint
+
+                sys.stderr.write(hint("reconcile"))
             return path, False
     if not no_push:
         try:
-            gitops.push_pending(home)
+            if os.name == "nt":
+                from .primitives.capabilities import hint
+
+                push = gitops.push_pending(home)
+                if not push.ok and not push.intent_stopped:
+                    sys.stderr.write(hint("push"))
+            else:
+                gitops.push_pending(home)
         except gitops.GitOpsError as exc:
             # The commit is safe; only publication failed. Loud, not fatal —
             # `self-learn push` republishes it (unlike an uncommitted record,
@@ -453,6 +487,10 @@ def _capture_txn(
                 "`self-learn push` to publish it",
                 file=sys.stderr,
             )
+            if os.name == "nt":
+                from .primitives.capabilities import hint
+
+                sys.stderr.write(hint("push"))
     return path, True
 
 
@@ -537,13 +575,32 @@ def _run_teach(args: argparse.Namespace) -> int:
     # a non-zero exit (that skips the worker kick, and a person who reads a
     # failure re-runs teach and writes the lesson twice). The statement leg
     # reports its own failure, with the command that retries it.
-    _record_statement(statement, message_ref)
+    if os.name == "nt":
+        try:
+            _record_statement(statement, message_ref)
+        except Exception as exc:
+            # This optional write runs after the capture committed. Report its
+            # failure and let the caller emit the receipt for that commit.
+            print(f"self-learn teach: the lesson was captured, but --statement failed: {exc}\n"
+                  f"{_statement_retry_hint(statement, message_ref)}", file=sys.stderr)
+    else:
+        _record_statement(statement, message_ref)
     return code
 
 
 def _statement_retry_hint(statement: str, message_ref: str) -> str:
     """The one command that records the statement alone; the lesson is
     already written, so teach must not be run again."""
+    if os.name == "nt":
+        from .primitives.capabilities import hint
+
+        clause = hint("statement").rstrip()
+        if clause:
+            return _statement_retry_text(statement, message_ref) + "\n" + clause
+    return _statement_retry_text(statement, message_ref)
+
+
+def _statement_retry_text(statement: str, message_ref: str) -> str:
     return (
         "  Do not run teach again (the lesson is already written). To record "
         "the statement alone:\n"
@@ -1027,6 +1084,13 @@ def _route_now(
         LedgerOpsError,
         CompileError,
     ) as exc:
+        if os.name == "nt":
+            from . import _windows_integration as _win
+
+            if isinstance(exc, _win.PlatformRefusal):  # refused, never captured as pending
+                _win.mark_refused(exc)
+                print(f"self-learn teach: {exc}", file=sys.stderr)
+                return exc.exit_code
         return _capture_to_pending(
             home,
             snapshot,

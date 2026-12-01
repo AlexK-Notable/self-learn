@@ -151,6 +151,12 @@ self-learn teach --skill home-assistant \
   --quote "never edit .storage while HA is running" --session <session-id>
 ```
 
+**On Windows:** under the PowerShell tool, write the call on one line, or
+end each continued line with a backtick (`` ` ``): a trailing `\` does not
+continue a PowerShell line. PowerShell expands `$` inside double quotes as
+Bash does, so put text that contains a `$` in single quotes (a `'` inside
+is written `''`).
+
 (knowledge records: `--fact` instead of `--trigger` / `--instruction`; no
 `--kind`. `--context "<background>"` goes with either type and is written
 as the record's `## Context`; it is never loaded.)

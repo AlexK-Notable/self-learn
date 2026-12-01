@@ -79,7 +79,7 @@ from . import (
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
-from .primitives import chrono, fsops, procs
+from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
 
 __all__ = [
@@ -383,7 +383,7 @@ def request_restart(cache_dir: Path) -> dict[str, Any]:
             if existing_id is not None:
                 request, joined = {"id": existing_id}, True
                 break
-            os.replace(tmp, path)  # a malformed waiting file correlates with nobody
+            fsops.replace_staged(tmp, path)  # a malformed waiting file correlates with nobody
             break
         else:
             raise OSError("the restart request file kept changing; try again")
@@ -428,6 +428,10 @@ def _finish_restart(cache_dir: Path, request_id: str | None, status: str,
 
 def _recover_restart(cache_dir: Path) -> None:
     """New-image acknowledgement, or refusal of an interrupted claimed request."""
+    if os.name == "nt":
+        from . import _serve_windows
+
+        _serve_windows.recover_restart(cache_dir)
     restarted_id = _restart_id(os.environ.pop(_RESTART_ID_ENV, None))
     if restarted_id is not None:
         _restart_result(cache_dir, restarted_id, "restarted", None)
@@ -504,6 +508,11 @@ def _wait_between_ticks(stop: threading.Event, secs: float, home: Path,
                         cache_dir: Path, watch: _CodeWatch, *, pid: int) -> None:
     deadline = time.monotonic() + secs
     while not stop.is_set():
+        if os.name == "nt":
+            from . import _serve_windows
+
+            if _serve_windows.stop_wanted(cache_dir, stop):
+                return
         if (cache_dir / "serve.restart").exists():
             try:
                 _consider_restart(home, cache_dir, watch, pid=pid, tick_secs=secs)
@@ -530,11 +539,9 @@ def cache_dir_readonly(home: Path | str | None = None) -> Path:
     missing file as `None`), which is the correct answer regardless.
     An explicit `home` selects that ledger's namespace; without one the
     ambient resolved home is preserved for existing callers."""
-    cache = os.environ.get("XDG_CACHE_HOME")
-    base = Path(cache).expanduser() if cache else Path("~/.cache").expanduser()
+    app_root = names.cache_root()
     resolved_home = Path(home).expanduser() if home is not None else resolve_home()
-    digest = hashlib.sha256(str(resolved_home).encode("utf-8")).hexdigest()[:8]
-    return base / "self-learn" / f"home-{digest}"
+    return names.home_cache_for(app_root, resolved_home)
 
 
 def unit_dir() -> Path:
@@ -1171,7 +1178,8 @@ def _eligible_input_paths(home: Path) -> list[Path]:
 
 def _input_commit_epoch(home: Path, path: Path) -> float:
     try:
-        rel = path.resolve().relative_to(home.resolve())
+        resolved_path = path.resolve()
+        rel = names.relative_key(home.resolve(), resolved_path)
     except ValueError:
         return 0.0
     proc = gitops._git(home, "log", "-1", "--format=%ct", "--", str(rel))
@@ -2266,6 +2274,10 @@ def _sync_venv(project: Path, timeout: float = 600.0) -> tuple[bool, str]:
     process (`uv run` puts its own path in `UV`), else the one on `PATH`.
     Called between jobs only, before the import check, so a failed or
     partial sync is followed by that check and never by a blind re-exec."""
+    if os.name == "nt":
+        from . import _serve_windows
+
+        return _serve_windows.sync_venv(project, timeout)
     import shutil
     import subprocess
 
@@ -2369,6 +2381,14 @@ def _exec_argv() -> list[str]:
 
 def _reexec(argv: list[str], env: dict[str, str]) -> None:
     """Replace this process with *argv*. The one call the tests stub."""
+    if os.name == "nt":
+        # No in-place exec on Windows: the host stops between jobs and
+        # exits with supervisor.RESTART_REQUESTED_EXIT; its launcher
+        # starts it again.
+        from . import _serve_windows
+
+        _serve_windows.relaunch(env)
+        return
     os.execve(sys.executable, argv, env)
 
 
@@ -2475,6 +2495,11 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     """Shared safe tail for a code change and an explicit restart request."""
     if _jobs_in_flight > 0:
         return
+    if os.name == "nt":
+        from . import _serve_windows
+
+        if _serve_windows.relaunching():
+            return
 
     def refuse(why: str) -> None:
         if request_id is not None:
@@ -2485,6 +2510,13 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             assert current is not None  # automatic code-change path requires a fingerprint
             _refuse_reexec(home, cache_dir, watch, current, why, moment)
 
+    if os.name == "nt":
+        # Before any sync: a host nobody would start again must not change
+        # the environment it keeps running from.
+        unsupervised = _serve_windows.relaunch_refusal()
+        if unsupervised is not None:
+            refuse(unsupervised)
+            return
     project = _project_root()
     synced = False
     if env_now != watch.running_env and project is not None:
@@ -2493,6 +2525,9 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             refuse(f"uv sync failed: {why}")
             return
         synced = True
+    if os.name == "nt":
+        if _serve_windows.stop_overrides(cache_dir, request_id):
+            return
     ok, why = _new_code_imports()
     if not ok and not synced and project is not None and _is_import_failure(why):
         synced_ok, sync_why = _sync_venv(project)
@@ -2503,6 +2538,9 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     if not ok:
         refuse(why)
         return
+    if os.name == "nt":
+        if _serve_windows.stop_overrides(cache_dir, request_id):
+            return
     # Fix r2 (gate NIT 5): the hold notice is not marked done here; the new
     # image marks it done as it starts (`run_forever`), so a failed exec
     # below leaves it live.
@@ -2523,6 +2561,13 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
+    # S-207: a usage filing the read listener started is a child of this
+    # process; let it finish (it is stopped after two minutes at most)
+    # before this image is replaced, so no flush is left behind unreaped.
+    with contextlib.suppress(Exception):
+        from . import reads
+
+        reads.settle_filing(150.0)
     try:
         if request_id is not None:
             env[_RESTART_ID_ENV] = request_id
@@ -2638,6 +2683,15 @@ def run_forever(
 
     prev_term = signal.signal(signal.SIGTERM, _handler)
     prev_int = signal.signal(signal.SIGINT, _handler)
+    if os.name == "nt":
+        from . import _serve_windows
+
+        _serve_windows.host_start(home, cd, stop, _handler, tick_secs=secs)
+    # S-207: answer the web UI's reads for as long as this process runs,
+    # on threads of their own beside the ticks (`reads`; `serve.reads`).
+    from . import reads
+
+    listener = reads.start(home)
     # S-109: outside a job the daemon is `serve`, never the
     # `human` its command line would otherwise stamp.
     actor = attribution.process("serve")
@@ -2670,6 +2724,9 @@ def run_forever(
                 break
             # L6: between ticks no job is running (every job ran to its end
             # inside `_run_tick`), so this is where new code is picked up.
+            if os.name == "nt":
+                # A waiting stop request wins over a restart or new code.
+                _serve_windows.stop_wanted(cd, stop)
             if not stop.is_set():
                 try:
                     _consider_restart(home, cd, watch, pid=pid, tick_secs=secs)
@@ -2679,7 +2736,13 @@ def run_forever(
                           file=sys.stderr)
             _wait_between_ticks(stop, secs, home, cd, watch, pid=pid)
     finally:
+        if listener is not None:
+            listener.close()
         actor.__exit__(None, None, None)
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)
+        if os.name == "nt":
+            _serve_windows.host_close()
+    if os.name == "nt":
+        return _serve_windows.exit_code()
     return 0

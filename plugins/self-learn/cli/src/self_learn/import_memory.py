@@ -44,6 +44,7 @@ what it did; ``dry_run`` lists without touching.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -260,6 +261,14 @@ def _drop_index_line(memory_dir: Path, filename: str) -> bool:
     # move) is False for a link whose target is missing, so this function
     # already returned False before `fsops.atomic_write` is ever called;
     # `SymlinkRefused` only fires for a symlink to an EXISTING file.
+    if os.name == "nt":  # the index keeps its own line endings
+        from .compilers import keep_line_endings
+
+        fsops.atomic_write(
+            index, keep_line_endings(index, "\n".join(kept)), follow_symlinks=False,
+            preserve_mode=True, fsync=True,
+        )
+        return True
     fsops.atomic_write(
         index, "\n".join(kept), follow_symlinks=False, preserve_mode=True, fsync=True
     )
@@ -291,6 +300,16 @@ def prune_memory(home: Path, memory_dir: Path, dry_run: bool = False) -> PruneRe
                 filename, sha = ref
                 item = (record.id, filename, record.status)
 
+                if os.name == "nt":  # one local file name, directly in the folder
+                    import sys
+
+                    from ._windows_integration import memory_child
+
+                    if memory_child(memory_dir, filename) is None:
+                        print(f"left {filename!r}: not one file in {memory_dir} ({record.id})",
+                              file=sys.stderr)
+                        report.drifted.append(item)
+                        continue
                 target = memory_dir / filename
                 if record.status not in _TERMINAL_STATUSES:
                     report.refused_in_flight.append(item)

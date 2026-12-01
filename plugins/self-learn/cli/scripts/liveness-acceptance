@@ -51,10 +51,13 @@
 # product code, and the one clean alternative — arming a one-shot failing
 # `pre-commit` hook in the scratch repo, which works because `gitops` never
 # passes `--no-verify` — could not be verified by the builder without making
-# the real model calls this script exists to make. Step 4 is therefore a
-# plain real overseer run to completion followed by a second run, which
-# proves the same-week guard rather than a retry. Arming that hook is the
-# obvious next extension once a human has watched this script run once.
+# the real model calls this script exists to make. Step 4 is therefore one
+# plain real overseer run to completion. It runs the overseer once: a run
+# started from the command line is never held by the same-week guard
+# (`overseer/run.py`: `held = (not manual and ...)`), so a second run would
+# only spend model calls and could never return `held-week-done`. Arming that
+# hook is the obvious next extension once a human has watched this script
+# run once.
 #
 # THIS SCRIPT HAS NEVER BEEN RUN END TO END. Only its refusal paths and its
 # `init` + `teach` seeding lines have ever been executed; nothing here has
@@ -106,8 +109,10 @@ What it will do, in order:
      route production uses, with no environment override — run the steward
      again, and assert the packets are re-attempted and the run completes.
                                                     (about 1-3 model calls)
-  4. Run the overseer to completion against that same config.yaml binary,
-     then again to prove the same-week guard holds. (up to 10 model calls)
+  4. Run the overseer to completion against that same config.yaml binary.
+     It runs once: a run started from the command line is never held by the
+     same-week guard (overseer/run.py: held = not manual and ...), so a
+     second run would only spend calls.            (up to 10 model calls)
   5. Print counts of PASS / FAIL / SKIPPED, the model calls made, and the
      scratch path.
 
@@ -407,6 +412,7 @@ else
     >>"$SCRATCH/stderr.log" 2>&1
   printf '  config.yaml now names: %s\n' "$WORKING"
 
+  RUNS_BEFORE=$(ls "$SELF_LEARN_HOME/cases/runs" 2>/dev/null | tr '\n' ' ')
   STEWARD_2=$(sl_json steward run --json)
   MODEL_CALLS=$((MODEL_CALLS + $(py '
 import json, sys
@@ -441,25 +447,29 @@ outcome = result.get("outcome")
 if status != "complete":
     print(f"RUN-NOT-COMPLETE (record status={status}, reported outcome={outcome})")
     raise SystemExit
-if attempts < 2:
-    print(f"NOT-RE-ATTEMPTED (highest packet attempt_count={attempts}, expected >= 2)")
+# The proof of a re-attempt is that the run step 2 left unfinished is the one
+# that completed. Its failure is an environment failure (the binary was too
+# old), which holds the packet without using up an attempt, so the count
+# alone stays 1 after a healthy recovery.
+if attempts < 2 and f"{run_id}.json" not in sys.argv[3].split():
+    print(f"NOT-RE-ATTEMPTED (a new run {run_id}; highest packet attempt_count={attempts}, "
+          "and the run from step 2 was not resumed)")
     raise SystemExit
 print(f"OK (status=complete, highest attempt_count={attempts}, reported outcome={outcome})")
-' "$STEWARD_2" "$SELF_LEARN_HOME")
+' "$STEWARD_2" "$SELF_LEARN_HOME" "$RUNS_BEFORE")
   printf '  committed truth: %s\n' "$VERDICT"
   case "$VERDICT" in OK*) ok ;; *) bad "$VERDICT" ;; esac
 fi
 
 # ===================================================================== 4
-step 4 "the overseer — one real run to completion, then the same-week guard"
+step 4 "the overseer — one real run to completion"
 if [ -z "$WORKING" ]; then
   skip "no working claude on PATH"
 else
   # Same route as step 3: the binary comes from the scratch `config.yaml`
   # step 3 committed, with no environment override.
   OVERSEER_1=$(sl_json overseer run --json)
-  OVERSEER_2=$(sl_json overseer run --json)
-  printf '  overseer run 1: %s\n  overseer run 2: %s\n' "$OVERSEER_1" "$OVERSEER_2"
+  printf '  overseer run: %s\n' "$OVERSEER_1"
   CALLS=$(py '
 import json, sys
 try:
@@ -486,12 +496,11 @@ except Exception:
   VERDICT=$(py '
 import json, pathlib, sys
 try:
-    first = json.loads(sys.argv[1]); second = json.loads(sys.argv[2])
+    first = json.loads(sys.argv[1])
 except ValueError:
     print("BAD-JSON"); raise SystemExit
-home = pathlib.Path(sys.argv[3])
+home = pathlib.Path(sys.argv[2])
 first_status = first.get("status")
-second_status = second.get("status")
 run_id = str(first.get("run") or "")
 path = home / "cases" / "runs" / f"{run_id}.json"
 if not run_id or not path.is_file():
@@ -506,13 +515,8 @@ if actor != "overseer":
 if record_status != "complete":
     print(f"FIRST-RUN-DID-NOT-COMPLETE (record status={record_status}, reported {first_status})")
     raise SystemExit
-# The second run must be the same-week guard holding, not a second week of
-# work. `held-week-done` is the guard by name (`overseer/run.py`).
-if second_status != "held-week-done":
-    print(f"SECOND-RUN-DID-NOT-HOLD (status={second_status}, expected held-week-done)")
-    raise SystemExit
-print(f"OK (record status=complete, second run held: {second_status})")
-' "$OVERSEER_1" "$OVERSEER_2" "$SELF_LEARN_HOME")
+print(f"OK (record status=complete, reported {first_status})")
+' "$OVERSEER_1" "$SELF_LEARN_HOME")
   printf '  committed truth: %s\n' "$VERDICT"
   case "$VERDICT" in OK*) ok ;; *) bad "$VERDICT" ;; esac
 fi

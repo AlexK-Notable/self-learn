@@ -64,6 +64,9 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   because no test may cross the real SDK → Claude Code → model boundary
   (`tests/conftest.py` blocks real spawns for the whole session, deliberately).
   It is never part of the suite, and an agent never runs its real-model path.
+  `plugins/self-learn/cli/scripts/liveness-acceptance-windows` is its Windows
+  counterpart under the same rule: a human runs it, never an agent, and it
+  refuses without the same `--i-understand-this-calls-the-real-model` flag.
 - Every ad-hoc run of the CLI or its tests points at a scratch ledger: set
   `SELF_LEARN_HOME` and `XDG_CACHE_HOME` to temporary directories. The default
   ledger is the user's real data.

@@ -29,6 +29,7 @@ Pinned, verbatim from 10 §1:
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from self_learn.primitives import names
 from self_learn.primitives import fsops
 
 __all__ = [
@@ -58,6 +60,11 @@ CSP_HEADER_VALUE = (
 
 TOKEN_COOKIE_NAME = "slu_token"
 TOKEN_FILE_NAME = "ui-token"
+#: Windows: the token sits in this folder under the runtime root, created
+#: with a protected access list that only this user (plus SYSTEM and the
+#: administrators) can open (``fsops.ensure_private_parent``); a file there
+#: inherits it. The runtime root itself is an ordinary cache folder there.
+WINDOWS_PRIVATE_DIR = "ui"
 
 #: 09 §3 / 09 §5: the 403 page names this script as the fix — it
 #: ensures the service is up and re-mints a tokened URL.
@@ -102,10 +109,9 @@ def resolve_token_path() -> Path:
 
     from self_learn.serve import cache_dir_readonly
 
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
-    if runtime_dir:
-        return Path(runtime_dir) / "self-learn" / TOKEN_FILE_NAME
-    return cache_dir_readonly() / TOKEN_FILE_NAME
+    if os.name == "nt":
+        return names.runtime_root(fallback=cache_dir_readonly) / WINDOWS_PRIVATE_DIR / TOKEN_FILE_NAME
+    return names.runtime_root(fallback=cache_dir_readonly) / TOKEN_FILE_NAME
 
 
 def write_token_file(token: str) -> Path:
@@ -117,9 +123,70 @@ def write_token_file(token: str) -> Path:
     symlinks refused, fsync'd), not the general :func:`fsops.
     atomic_write` every ledger content write below uses."""
     path = resolve_token_path()
+    if os.name == "nt":
+        # A folder that is a link, belongs to someone else or is readable by
+        # others is refused here, before the token is written.
+        fsops.ensure_private_parent(path.parent)
+        fsops.private_write(path, token)
+        # The folder was checked by name before the file was made in it;
+        # the file's own access list is checked again now, and a file others
+        # could open is removed and the server refuses to start.
+        try:
+            verify_private_file_windows(path)
+        except BaseException:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return path
     path.parent.mkdir(parents=True, exist_ok=True)
     fsops.private_write(path, token)
     return path
+
+
+#: Windows: the principals a private file may grant anything to, besides
+#: this user: SYSTEM and the built-in Administrators (the folder
+#: ``fsops.ensure_private_parent`` makes grants exactly these three).
+_WINDOWS_PRIVATE_SIDS = ("S-1-5-18", "S-1-5-32-544")
+
+
+def verify_private_file_windows(path: Path) -> None:
+    """Windows only: raise :class:`PermissionError` unless *path*'s access
+    list grants nothing to anyone but this user, SYSTEM and the
+    administrators (a missing list, which grants everyone everything, and an
+    entry of a kind this does not read are refused too). A Windows error is
+    an :class:`OSError` with ``winerror`` set and the original chained."""
+    import pywintypes
+    import win32api
+    import win32con
+    import win32security
+
+    try:
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        try:
+            user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        finally:
+            win32api.CloseHandle(token)
+        allowed = {win32security.ConvertSidToStringSid(user), *_WINDOWS_PRIVATE_SIDS}
+        sd = win32security.GetNamedSecurityInfo(str(path), win32security.SE_FILE_OBJECT,
+                                                win32security.DACL_SECURITY_INFORMATION)
+        dacl = sd.GetSecurityDescriptorDacl()
+        if dacl is None:
+            raise PermissionError(13, "a file with no access list is open to everyone", str(path))
+        for index in range(dacl.GetAceCount()):
+            ace = dacl.GetAce(index)
+            if len(ace) != 3:
+                raise PermissionError(13, "an access entry of an unexpected kind", str(path))
+            (kind, _flags), _mask, sid = ace
+            if kind == win32security.ACCESS_DENIED_ACE_TYPE:
+                continue
+            if kind != win32security.ACCESS_ALLOWED_ACE_TYPE:
+                raise PermissionError(13, "an access entry of an unexpected kind", str(path))
+            if win32security.ConvertSidToStringSid(sid) not in allowed:
+                raise PermissionError(13, "the file can be opened by someone else", str(path))
+    except pywintypes.error as exc:
+        raise OSError(0, exc.strerror, str(path), exc.winerror) from exc
 
 
 # --------------------------------------------------------------- 403 page

@@ -44,7 +44,6 @@ process.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
@@ -58,8 +57,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
+from . import _package_data
+from . import prompt_platform
 from . import attribution, cache_gc, domain, intents, invocation, sentinel, settings, telemetry
-from .primitives import chrono, fsops, truncate
+from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
 from .hosts import Hosts, HostsError, ancestors_of, load_hosts, skill_dir_for, unregistered_ancestor_dirs
@@ -183,8 +184,13 @@ def package_skill_refs() -> Path:
     (doc 13 T-H3: doctrine/rubric/registry ship with the product beside
     the skill — never via any home; this also pre-clears the step-2
     product-repo extraction). src/self_learn/worker.py → parents[3] is
-    ``plugins/self-learn``."""
-    return Path(__file__).resolve().parents[3] / "skills" / "self-learn" / "references"
+    ``plugins/self-learn``.
+
+    On a checkout (decided from this package's own location,
+    :func:`self_learn._package_data.checkout_project`) that is still the
+    path returned; an installed wheel gets its package-data copy,
+    ``self_learn/_data/references``."""
+    return _package_data.skill_references()
 
 
 # --------------------------------------------------- U-composer: the shared
@@ -576,7 +582,7 @@ def path_roster(home: Path, entry) -> str:
             )
     else:
         lines.append(
-            f"ALWAYS target      : {Path('~/.claude/CLAUDE.md').expanduser()}"
+            f"ALWAYS target      : {names.user_claude_file(Path('~/.claude/CLAUDE.md'))}"
         )
 
     # PATHED rules dir — skill scope has NO routable surface (P-A13,
@@ -591,7 +597,7 @@ def path_roster(home: Path, entry) -> str:
                 f"PATHED rules dir   : (unresolvable — {project_unresolved_reason})"
             )
     else:
-        user_claude_md = Path("~/.claude/CLAUDE.md").expanduser()
+        user_claude_md = names.user_claude_file(Path("~/.claude/CLAUDE.md"))
         lines.append(f"PATHED rules dir   : {user_claude_md.parent / 'rules'}")
 
     # DEMAND target — user scope has NO routable surface (S-23), the
@@ -720,16 +726,18 @@ def cache_dir(home: Path | str | None = None) -> Path:
     docstrings) -- so threading `home` into just the STRING would point
     the operator at a directory the event log was never actually written
     under: the same pair-with-the-writer rule, applied the other way."""
-    cache = os.environ.get("XDG_CACHE_HOME")
-    base = Path(cache).expanduser() if cache else Path("~/.cache").expanduser()
+    app_root = names.cache_root()
     resolved_home = Path(home).expanduser() if home is not None else resolve_home()
-    digest = hashlib.sha256(str(resolved_home).encode("utf-8")).hexdigest()[:8]
-    new = base / "self-learn" / f"home-{digest}"
+    new = names.home_cache_for(app_root, resolved_home)
+    if os.name == "nt":
+        from .primitives._capture_windows import checked_path
+
+        checked_path(app_root, new / ".home")
     new.mkdir(parents=True, exist_ok=True)
     # S-99: name the home this hash belongs to, so a later pass can
     # tell when the home is gone and the directory is an orphan.
     cache_gc.record_home(new, resolved_home)
-    _migrate_cache(base / "claude-skills" / "self-learn", new)
+    _migrate_cache(app_root.parent / "claude-skills" / "self-learn", new)
     return new
 
 
@@ -884,13 +892,7 @@ def _truncate_oldest(path: Path, cap: int) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, ValueError):
-        return False
-    except PermissionError:
-        return True
-    return True
+    return procs.pid_alive(pid)
 
 
 def coalesce_secs(home: Path | str | None = None) -> float:
@@ -1228,6 +1230,17 @@ def _spawn_window(home: Path, *, no_push: bool = False) -> int:
     if no_push:
         env[NO_PUSH_ENV] = "1"
     env[FOLLOWON_DEPTH_ENV] = str(depth + 1)
+    if os.name == "nt":
+        # The same command, cwd, environment and log, detached the Windows
+        # way (breaking away from a job when allowed).
+        child = procs.spawn_detached(
+            [sys.executable, "-m", "self_learn.cli", "worker", "run", "--coalesce"],
+            cwd=str(home), env=env, log_path=log_path,
+        )
+        if child.in_job:
+            log(f"window pid {child.pid} did not break away from an enclosing job; "
+                "it will end with that job")
+        return child.pid
     with open(log_path, "a", encoding="utf-8") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "self_learn.cli", "worker", "run", "--coalesce"],
@@ -1429,9 +1442,18 @@ def _open_window(home: Path, *, no_push: bool = False) -> str:
     inherits the already-running window's policy — correct: absorption
     means an existing run already covers this work, and a run that was
     allowed to push is not retroactively muzzled."""
-    with open(_p("worker.spawn.lock"), "w", encoding="utf-8") as lock_fh:
+    if os.name == "nt":
+        # Windows: the shared opener (an explicit kick and the run-end
+        # follow-on alike) spawns nothing, and writes no marker, while the
+        # background capability is off.
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["background"]:
+            return "disabled"
+    lock_path = _p("worker.spawn.lock")
+    with locks.open_lock(lock_path, purpose="truncate") as lock_fh:
         try:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lease = locks.acquire(lock_fh.fileno(), path=lock_path, wait=0)
         except BlockingIOError:
             return "absorbed-race"  # the racing opener's spawn covers us
         try:
@@ -1474,7 +1496,7 @@ def _open_window(home: Path, *, no_push: bool = False) -> str:
             log(f"window opened (pid {pid})")
             return "spawned"
         finally:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            lease.release()
 
 
 def kick(home: Path | str, *, no_push: bool = False) -> str:
@@ -1486,6 +1508,11 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
 
     ``no_push`` binds the spawned worker to the caller's ``--no-push``
     (BLOCKER 3) — see :func:`no_push_requested` for the exact semantics."""
+    if os.name == "nt":
+        from .primitives import capabilities
+
+        if not capabilities.AVAILABLE["background"]:
+            return "disabled"
     if _autokick_disabled(home):
         return "disabled"
     home = Path(home)
@@ -1951,7 +1978,7 @@ def canon_blocks(
             t, s = _canon_block(ref, cap=CANON_BYTES_PER_FILE, label=_REFERENCE_LABEL)
             blocks.append((t, s, True))
     else:  # user — no references block at all (S-23: no user references dir)
-        target = Path("~/.claude/CLAUDE.md").expanduser()
+        target = names.user_claude_file(Path("~/.claude/CLAUDE.md"))
         text, size = _canon_block(target, cap=CANON_BYTES_PER_FILE, label=None)
         blocks.append((text, size, False))
 
@@ -2182,8 +2209,9 @@ SESSION_OPENINGS = tuple(
 def _doctrine_and_registry_text() -> tuple[str, str]:
     # PACKAGE-relative (doc 13 T-H3): doctrine + registry ship with the
     # product beside the skill — never resolved through any home.
-    doctrine_path = package_skill_refs() / "routing-doctrine.md"
-    registry_path = package_skill_refs() / "card-sections.yaml"
+    refs = package_skill_refs()
+    doctrine_path = refs / "routing-doctrine.md"
+    registry_path = refs / "card-sections.yaml"
     doctrine = (
         doctrine_path.read_text(encoding="utf-8")
         if doctrine_path.is_file()
@@ -2275,6 +2303,10 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
     composed for THIS run."""
     home = Path(home)
     doctrine, registry = _doctrine_and_registry_text()
+    if prompt_platform.windows():
+        from . import prompts_windows
+
+        doctrine = prompts_windows.routing_doctrine(doctrine)
     roster = skill_roster(home)
     candidates_by_id = cluster_candidates(home, batch)
     batch_canon_bytes: list[int] = []
@@ -2562,7 +2594,7 @@ def _tracked(home: Path, path: Path) -> bool:
 
     return (
         gitops._git(  # noqa: SLF001 — same module family
-            home, "ls-files", "--error-unmatch", "--", str(path)
+            home, "ls-files", "--error-unmatch", "--", names.git_arg(home, path)
         ).returncode
         == 0
     )
@@ -2620,7 +2652,7 @@ def _commit_locked(home: Path, result: RunResult) -> bool:
     stage: list[str] = []
     for path in dict.fromkeys(result.touched):  # de-dup, order-stable
         if path.exists() or _tracked(home, path):
-            stage.append(str(path))
+            stage.append(names.git_arg(home, path))
     if not stage:
         return False
     # BLOCKER B: EVERY GitOpsError is caught, including the one raised by
@@ -3235,7 +3267,7 @@ def _install_staged(
     digest = sha_anchor(tmp.read_text(encoding="utf-8"))
     journal[dest] = digest
     _write_install_journal(journal)
-    os.replace(tmp, dest)  # same filesystem — atomic (AD8)
+    fsops.replace_staged(tmp, dest)  # same filesystem — atomic (AD8)
     if not verdict.is_merge:
         try:
             stamp_proposal(home, verdict.name)
@@ -3862,8 +3894,9 @@ def _run_job(
     if coalesce:
         time.sleep(coalesce_secs(home))
 
-    with open(_p("worker.lock"), "w", encoding="utf-8") as lock_fh:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)  # blocking (pinned)
+    lock_path = _p("worker.lock")
+    with locks.open_lock(lock_path, purpose="truncate") as lock_fh:
+        lease = locks.acquire(lock_fh.fileno(), path=lock_path, wait=None)  # blocking (pinned)
         # Self-hold the sentinel for the rest of the run. There is no
         # sync-first step any more (audit 2026-07-16 MINOR 10): it looked
         # for `<home>/bin/claude-skills-sync`, which the LEDGER home will
@@ -4289,7 +4322,7 @@ def _run_job(
                     log(f"run: recovered {intent_id} (restored: its mutation was undone)")
         finally:
             hold.release()
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            lease.release()
 
     # §3.10 — the backoff counter, updated at the run-end site (BD7: NOT
     # inside `_open_window`, which `kick` shares — a human kick must

@@ -67,7 +67,7 @@ from ruamel.yaml.error import YAMLError
 
 from . import config as _config
 from . import attribution, gitops, intents
-from .primitives import chrono, fsops, yamlio
+from .primitives import chrono, fsops, names, procs, yamlio
 
 __all__ = [
     "HOST_KINDS",
@@ -238,9 +238,7 @@ def slug_for(path: Path | str) -> str:
     ``<readable>-<sha256(resolved)[:8]>``: still greppable by eye, stable
     per path, and injective for any pair of paths that do not also
     collide on SHA-256."""
-    resolved = str(Path(path).resolve())
-    digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
-    return f"{resolved.replace('/', '-')}-{digest}"
+    return names.project_slug(path)
 
 
 def host_slug(home: Path | str, path: Path | str, *, scope_kind: str | None = None) -> str:
@@ -281,7 +279,7 @@ def _parse_mode(path: Path, where: str, raw: object) -> str:
     return raw
 
 
-def load_hosts(home: Path | str) -> Hosts:
+def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
     """Parse ``<home>/hosts.yaml``. A missing file is an EMPTY registry
     (nothing registered — every compile gate refuses), never an error;
     a malformed file raises :class:`HostsError` with the exact complaint.
@@ -294,7 +292,9 @@ def load_hosts(home: Path | str) -> Hosts:
     if not path.is_file():
         return Hosts()
     try:
-        data = _yaml().load(path.read_text(encoding="utf-8"))
+        # The same parse as `_yaml().load`, done once per text per process
+        # (one read command places many hosts); this function only reads it.
+        data = yamlio.load_text(path.read_text(encoding="utf-8"), kind="rt-block")
     except (YAMLError, OSError, UnicodeDecodeError) as exc:
         raise HostsError(f"unparseable hosts.yaml at {path}: {exc}") from exc
     if data is None:
@@ -302,6 +302,10 @@ def load_hosts(home: Path | str) -> Hosts:
     if not isinstance(data, dict):
         raise HostsError(f"{path} must be a YAML mapping, got {type(data).__name__}")
 
+    if os.name == "nt":
+        from .primitives._capture_windows import local_registry
+
+        data = local_registry(data, for_write=for_write)
     raw_root = data.get("skills_root")
     skills_root: Path | None = None
     skills_root_mode = "git"
@@ -348,7 +352,7 @@ def load_hosts(home: Path | str) -> Hosts:
                 projects.append(p)
                 mode = _parse_mode(path, f"projects[{i}].mode", entry.get("mode"))
                 if mode != "git":
-                    project_modes[str(p.resolve())] = mode
+                    project_modes[names.registration_key(p.resolve())] = mode
             else:
                 raise HostsError(
                     f"{path}: projects[{i}] must be a path string or a "
@@ -360,6 +364,52 @@ def load_hosts(home: Path | str) -> Hosts:
         skills_root_mode=skills_root_mode,
         project_modes=project_modes,
     )
+
+
+#: A registry path spelled for Windows: a drive letter and a separator, or a
+#: backslash UNC share.
+_WINDOWS_SPELLED = re.compile(r"[A-Za-z]:[\\/]|\\\\")
+
+
+def _other_platform_path(value: str) -> bool:
+    """Whether a registry path is spelled for the other platform: on Linux
+    a Windows drive or backslash UNC path; on Windows a path with no drive
+    or share (the capture profile's own test, ``local_registry``). A pure
+    string test: nothing on disk is consulted."""
+    if os.name == "nt":
+        return not Path(value).is_absolute()
+    return _WINDOWS_SPELLED.match(value) is not None
+
+
+def refuse_shared_registry(home: Path | str) -> None:
+    """Fix round 2 (S-191): a command that rewrites the host
+    registry refuses, before any write, while the registry holds an entry
+    spelled for the other platform. The registry has one skills-root slot
+    and no machine identity, so a write could not keep the other system's
+    entries faithfully. Reads keep their local view. A file that cannot be
+    parsed is left to :func:`load_hosts`, which reports it as before."""
+    path = hosts_path(home)
+    if not path.is_file():
+        return
+    try:
+        data = _yaml().load(path.read_text(encoding="utf-8"))
+    except (YAMLError, OSError, UnicodeDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+    entries = [("skills_root", data.get("skills_root"))]
+    projects = data.get("projects")
+    if isinstance(projects, list):
+        entries += [(f"projects[{i}]", entry) for i, entry in enumerate(projects)]
+    for where, entry in entries:
+        value = entry.get("path") if isinstance(entry, dict) else entry
+        value = value.strip() if isinstance(value, str) else value  # as load_hosts reads it
+        if isinstance(value, str) and value and _other_platform_path(value):
+            raise HostsError(
+                f"{path}: {where} is {value!r}, a path from another platform; a "
+                "registry shared between platforms is not supported for host "
+                "changes yet"
+            )
 
 
 def save_hosts(home: Path | str, hosts: Hosts) -> Path:
@@ -378,7 +428,7 @@ def save_hosts(home: Path | str, hosts: Hosts) -> Path:
         root_value = str(hosts.skills_root)
     projects_value = []
     for p in hosts.projects:
-        mode = hosts.project_modes.get(str(Path(p).resolve()), "git")
+        mode = hosts.project_modes.get(names.registration_key(Path(p).resolve()), "git")
         entry = {"path": str(p)}
         if mode != "git":
             entry["mode"] = mode
@@ -395,8 +445,8 @@ def save_hosts(home: Path | str, hosts: Hosts) -> Path:
 
 def is_project_host(hosts: Hosts, path: Path | str) -> bool:
     """True iff *path* (resolved) is a registered project host."""
-    target = Path(path).resolve()
-    return any(Path(p).resolve() == target for p in hosts.projects)
+    target = names.registration_key(Path(path).resolve())
+    return any(names.registration_key(Path(p).resolve()) == target for p in hosts.projects)
 
 
 def _check_registration(registration: str | None) -> None:
@@ -441,7 +491,7 @@ def host_mode(
     root_mode: str | None = None
     if hosts.skills_root is not None:
         try:
-            if Path(hosts.skills_root).expanduser().resolve() == target:
+            if names.registration_key(Path(hosts.skills_root).expanduser().resolve()) == names.registration_key(target):
                 root_mode = hosts.skills_root_mode
         except OSError:
             pass
@@ -451,8 +501,8 @@ def host_mode(
             resolved = Path(p).expanduser().resolve()
         except OSError:
             continue
-        if resolved == target:
-            project_mode = hosts.project_modes.get(str(resolved), "git")
+        if names.registration_key(resolved) == names.registration_key(target):
+            project_mode = hosts.project_modes.get(names.registration_key(resolved), "git")
             break
     if registration == "project" and project_mode is not None:
         return project_mode
@@ -473,10 +523,8 @@ def effective_default_mode(home: Path | str) -> str:
 
 def _is_git_repo(path: Path) -> bool:
     try:
-        proc = subprocess.run(
+        proc = procs.run_command(
             ["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
             timeout=gitops.GIT_LOCAL_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
@@ -507,10 +555,8 @@ def is_repo_root(path: Path | str) -> bool:
         return False
     target = target.resolve()
     try:
-        proc = subprocess.run(
+        proc = procs.run_command(
             ["git", "-C", str(target), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
             timeout=gitops.GIT_LOCAL_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
@@ -519,6 +565,18 @@ def is_repo_root(path: Path | str) -> bool:
         return False
     toplevel = proc.stdout.strip()
     return bool(toplevel) and Path(toplevel).resolve() == target
+
+
+def _identity_missing_message(target: Path) -> str:
+    """``host add --init``'s refusal when Git has no name or email
+    (S-203): nothing was registered, and a retry skips the
+    ``git init`` it already did."""
+    return (
+        f"Git has no name or email set, so {target} was initialized but its "
+        "first commit could not be made; nothing was registered.\nself-learn "
+        "leaves that choice to you. Set them once, then run the same "
+        "self-learn host add again:\n" + gitops.identity_commands_text()
+    )
 
 
 def _init_for_registration(path: Path | str) -> None:
@@ -572,6 +630,10 @@ def _init_for_registration(path: Path | str) -> None:
         raise HostsError(f"git init {target} did not finish: {exc}") from exc
     if init.returncode != 0:
         raise HostsError(f"git init {target} failed: {init.stderr.strip()}")
+    # S-203: asked after `git init` (the new repository's own
+    # config is what the commit reads) and again after a failed commit.
+    if gitops.identity_missing(target):
+        raise HostsError(_identity_missing_message(target))
     try:
         commit = procs.run_bounded(
             ["git", "-C", str(target), "commit", "--allow-empty", "-m", INIT_COMMIT_SUBJECT],
@@ -585,6 +647,8 @@ def _init_for_registration(path: Path | str) -> None:
             "step (inspect the repo by hand, then re-run)"
         ) from exc
     if commit.returncode != 0:
+        if gitops.identity_missing(target):
+            raise HostsError(_identity_missing_message(target))
         raise HostsError(
             f"{target} was initialized (git init) but the empty root "
             f"commit failed: {commit.stderr.strip()} — nothing was "
@@ -642,6 +706,10 @@ def host_path_problem(
     idempotent re-add (M-4) both need the real check."""
     target = Path(path).expanduser()
     label = f"{kind} host {target}"
+    if os.name == "nt":
+        problem = _windows_host_link_problem(target, label)
+        if problem is not None:
+            return problem
     if not target.is_dir():
         return (
             f"{label} does not exist on disk — the repo moved or was "
@@ -671,6 +739,55 @@ def host_path_problem(
             "truth, never a canon host (doc 13 §2); re-point it with "
             "`self-learn host rebind` or remove the entry"
         )
+    return None
+
+
+def _windows_host_link_problem(target: Path, label: str) -> str | None:
+    """Windows: a junction or symbolic link (any name-surrogate reparse
+    point, ``fsops.is_link``) AT a host's own entry, before anything
+    resolves it. Every level below a skills root is already checked for
+    links on the way to a write (``skill_scripts._redirected``) and ``host
+    add`` refuses one at registration (``_capture_windows.checked_path``),
+    but the gates read the registered path through ``resolve()``, which
+    follows a link swapped in at the entry itself. Only the entry is
+    inspected, never a folder above it."""
+    try:
+        linked = fsops.is_link(target)
+    except OSError as exc:
+        return f"{label} cannot be checked for a link ({exc})"
+    if not linked:
+        return None
+    return (
+        f"{label} is a junction or symbolic link — on Windows a host is "
+        "registered by its real folder, so a write never follows a link "
+        "at its root; `self-learn host remove` this entry and `self-learn "
+        "host add` the folder the link points at"
+    )
+
+
+def _windows_registered_link_problem(hosts: Hosts, target: Path) -> str | None:
+    """Windows, ``host set-mode``: the registered entries that name
+    *target* (the skills root and the project entries, compared as
+    :func:`is_project_host` compares them) are checked for a link at their
+    own stored, unresolved path before anything is written. A user who
+    names the real folder behind a registered junction would otherwise
+    match that entry through the junction and get a marker written for a
+    registration that every gate refuses."""
+    key = names.registration_key(target)
+    entries = [Path(p) for p in hosts.projects]
+    if hosts.skills_root is not None:
+        entries.append(Path(hosts.skills_root))
+    for entry in entries:
+        stored = entry.expanduser()
+        problem = _windows_host_link_problem(stored, f"registered host {stored}")
+        if problem is None:
+            continue
+        try:
+            same = names.registration_key(stored.resolve()) == key
+        except (OSError, ValueError):
+            same = False
+        if same:
+            return problem
     return None
 
 
@@ -736,6 +853,20 @@ def _write_host_marker(home: Path, target: Path) -> Path:
     return marker
 
 
+def _validate_add_arguments(home: Path, kind: str, mode: str, init: bool) -> None:
+    if kind not in HOST_KINDS:
+        raise HostsError(f"kind must be one of {list(HOST_KINDS)}, got {kind!r}")
+    if mode not in HOST_MODES:
+        raise HostsError(f"mode must be one of {list(HOST_MODES)}, got {mode!r}")
+    if mode == "plain" and init:
+        raise HostsError(
+            "--mode plain --init makes no sense — --init only initializes "
+            "a GIT repo (a plain host needs no repo at all); drop one flag"
+        )
+    if not home.is_dir():
+        raise HostsError(f"ledger home {home} does not exist")
+
+
 def host_add(
     home: Path | str,
     path: Path | str,
@@ -783,6 +914,15 @@ def host_add(
     From an agent's shell it runs only with an authority in force
     (:func:`attribution.refuse_unless_authorized`; S-109)."""
     attribution.refuse_unless_authorized("host add", HostModeAgentRefusal)
+    if os.name == "nt":
+        _validate_add_arguments(Path(home), kind, mode, init)
+        refuse_shared_registry(Path(home))  # before the lock and its recovery
+        # Registering a plain host nests its host lock inside this ledger lock.
+        # Future Windows host writers must share this order.
+        # Take the lock before the registry read that supplies the new contents.
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+            return _host_add(home, path, kind, init=init, mode=mode, note=note)
     return _host_add(home, path, kind, init=init, mode=mode, note=note)
 
 
@@ -800,17 +940,22 @@ def _host_add(
     registration (decision 5): an act of the overseer's, not of whatever
     shell started the run, so the shell's markers are not asked."""
     home = Path(home)
-    if kind not in HOST_KINDS:
-        raise HostsError(f"kind must be one of {list(HOST_KINDS)}, got {kind!r}")
-    if mode not in HOST_MODES:
-        raise HostsError(f"mode must be one of {list(HOST_MODES)}, got {mode!r}")
-    if mode == "plain" and init:
-        raise HostsError(
-            "--mode plain --init makes no sense — --init only initializes "
-            "a GIT repo (a plain host needs no repo at all); drop one flag"
-        )
-    if not home.is_dir():
-        raise HostsError(f"ledger home {home} does not exist")
+    _validate_add_arguments(home, kind, mode, init)
+    refuse_shared_registry(home)
+    if os.name == "nt":
+        from .primitives._capture_windows import checked_path, verify_project
+
+        try:
+            checked_path(home, hosts_path(home))
+            load_hosts(home, for_write=True)
+            if kind == "project":
+                verify_project(home, Path(path).expanduser())
+            host = Path(path).expanduser()
+            checked_path(host, host / ".git")
+            if mode == "plain":
+                checked_path(host, host / MARKER_FILENAME)
+        except ValueError as exc:
+            raise HostsError(str(exc)) from exc
     if init:
         _init_for_registration(path)
 
@@ -837,7 +982,8 @@ def _host_add(
     hosts = load_hosts(home)
     existing_mode: str | None = None
     if kind == "skills-root":
-        if hosts.skills_root is not None and hosts.skills_root.resolve() == target:
+        if (hosts.skills_root is not None
+                and names.registration_key(hosts.skills_root.resolve()) == names.registration_key(target)):
             existing_mode = hosts.skills_root_mode
     else:
         if is_project_host(hosts, target):
@@ -907,7 +1053,7 @@ def _host_add(
     else:
         new_modes = dict(hosts.project_modes)
         if mode != "git":
-            new_modes[str(target)] = mode
+            new_modes[names.registration_key(target)] = mode
         hosts = Hosts(
             skills_root=hosts.skills_root,
             projects=[*hosts.projects, target],
@@ -928,6 +1074,7 @@ def _host_add(
     # the round-trip instead of reconcile's generic one.
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP before opening its own
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_add", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -1001,7 +1148,12 @@ def _host_set_mode(
         raise HostsError(f"mode must be one of {list(HOST_MODES)}, got {mode!r}")
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
+    refuse_shared_registry(home)
     target = Path(path).expanduser()
+    if os.name == "nt":
+        linked = _windows_host_link_problem(target, f"host {target}")
+        if linked is not None:
+            raise HostsError(linked)
     if not target.is_dir():
         raise HostsError(
             f"host {target} does not exist on disk — the repo moved or was "
@@ -1011,8 +1163,15 @@ def _host_set_mode(
     target = target.resolve()
 
     hosts = load_hosts(home)
-    root_hit = hosts.skills_root is not None and Path(hosts.skills_root).expanduser().resolve() == target
+    root_hit = (
+        hosts.skills_root is not None
+        and names.registration_key(Path(hosts.skills_root).expanduser().resolve()) == names.registration_key(target)
+    )
     project_hit = is_project_host(hosts, target)
+    if os.name == "nt":
+        linked = _windows_registered_link_problem(hosts, target)
+        if linked is not None:
+            raise HostsError(linked)
     if not root_hit and not project_hit:
         raise HostsError(
             f"{target} is not a registered host — `self-learn host add {target} "
@@ -1030,7 +1189,8 @@ def _host_set_mode(
         kind = registration
         if not (root_hit if kind == "skills-root" else project_hit):
             raise HostsError(f"{target} has no {kind} registration — nothing to change")
-    old_mode = hosts.skills_root_mode if kind == "skills-root" else hosts.project_modes.get(str(target), "git")
+    old_mode = (hosts.skills_root_mode if kind == "skills-root"
+                else hosts.project_modes.get(names.registration_key(target), "git"))
 
     problem = host_path_problem(home, target, kind, mode=mode, check_marker=False)
     if problem is not None:
@@ -1062,9 +1222,9 @@ def _host_set_mode(
         )
     else:
         if mode == "git":
-            new_modes.pop(str(target), None)
+            new_modes.pop(names.registration_key(target), None)
         else:
-            new_modes[str(target)] = mode
+            new_modes[names.registration_key(target)] = mode
         hosts = Hosts(
             skills_root=hosts.skills_root,
             projects=hosts.projects,
@@ -1075,6 +1235,7 @@ def _host_set_mode(
     message = f"self-learn: host set-mode {kind} {target} {old_mode} → {mode}{subject_suffix}"
     with intents.ledger_write(home) as recovered:
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -1111,9 +1272,9 @@ def _unexclude_for_git(hosts: Hosts, target: Path) -> tuple[str, ...]:
     outside the block are never touched (:func:`gitops.drop_excluded`)."""
     still_plain = (
         hosts.skills_root is not None
-        and Path(hosts.skills_root).expanduser().resolve() == target
+        and names.registration_key(Path(hosts.skills_root).expanduser().resolve()) == names.registration_key(target)
         and hosts.skills_root_mode == "plain"
-    ) or hosts.project_modes.get(str(target)) == "plain"
+    ) or hosts.project_modes.get(names.registration_key(target)) == "plain"
     if still_plain:
         return ()
     repo = gitops.work_tree_of(target / MARKER_FILENAME)
@@ -1190,7 +1351,8 @@ class PolicyResult:
 
 def _same_path(a: Path | str, b: Path | str) -> bool:
     try:
-        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
+        return (names.registration_key(Path(a).expanduser().resolve())
+                == names.registration_key(Path(b).expanduser().resolve()))
     except OSError:
         return False
 
@@ -1221,7 +1383,7 @@ def policy_changes(hosts: Hosts) -> list[PolicyChange]:
         except OSError:
             continue
         wanted = policy_mode(hosts, resolved)
-        current = hosts.project_modes.get(str(resolved), "git")
+        current = hosts.project_modes.get(names.registration_key(resolved), "git")
         if wanted is not None and wanted != current:
             out.append(PolicyChange("project", resolved, current, wanted))
     return out
@@ -1342,7 +1504,7 @@ def removed_hosts(home: Path | str) -> dict[str, tuple[str, str]]:
         if match is None:
             continue
         real = os.path.realpath(match.group(1))
-        out.setdefault(real, (short, trailers.get("By", "")))  # newest first: the first wins
+        out.setdefault(names.registration_key(real), (short, trailers.get("By", "")))  # newest first: the first wins
     return out
 
 
@@ -1416,9 +1578,7 @@ class RegistrationRefused(HostsError):
 
 
 def _cache_root() -> Path:
-    cache = os.environ.get("XDG_CACHE_HOME")
-    base = Path(cache).expanduser() if cache else Path("~/.cache").expanduser()
-    return base / "self-learn"
+    return names.cache_root()
 
 
 def _under(path: Path, root: Path) -> bool:
@@ -1446,7 +1606,7 @@ def registration_problem(home: Path | str, raw_path: object) -> str | None:
     if not target.is_dir():
         return f"{text} is not an existing directory"
     real = Path(os.path.realpath(target))
-    user_home = Path(os.path.realpath(Path.home()))
+    user_home = Path(os.path.realpath(names.user_home()))
     from . import settings as _settings  # lazy: settings does not import hosts
 
     extra, _ignored = _settings.host_extra_roots(home)
@@ -1465,13 +1625,13 @@ def registration_problem(home: Path | str, raw_path: object) -> str | None:
     if hosts.skills_root is not None and _same_path(hosts.skills_root, real):
         return f"{real} is already registered (the skills root)"
     if is_project_host(hosts, real):
-        mode = hosts.project_modes.get(str(real), "git")
+        mode = hosts.project_modes.get(names.registration_key(real), "git")
         return f"{real} is already registered (a {mode} project)"
     try:
         removed = removed_hosts(home)
     except HostsError as exc:
         return f"{real}: the ledger's record of removed hosts could not be read ({exc})"
-    hit = removed.get(str(real))
+    hit = removed.get(names.registration_key(real))
     if hit is not None:
         sha, actor = hit
         return (
@@ -1529,10 +1689,14 @@ def _project_bucket_for(home: Path, ref: str) -> Path | None:
     """Locate a project bucket by slug OR by (old) project path — the two
     things a human can still name once the repo itself has moved."""
     projects = home / "projects"
-    by_slug = projects / ref
+    if os.name == "nt":  # a slug or a path, told apart; a path's bucket must record it
+        from ._windows_integration import project_bucket_for
+
+        return project_bucket_for(home, ref)
+    by_slug = names.component_path(projects, ref)
     if by_slug.is_dir() and by_slug.parent == projects:
         return by_slug
-    by_path = projects / slug_for(ref)
+    by_path = names.component_path(projects, slug_for(ref))
     return by_path if by_path.is_dir() else None
 
 
@@ -1576,6 +1740,7 @@ def host_rebind(
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
+    refuse_shared_registry(home)
     bucket = _project_bucket_for(home, ref)
     hosts = load_hosts(home)
     old_path: Path | None = None
@@ -1585,6 +1750,10 @@ def host_rebind(
         old_path = bucket_project_path(bucket)
     if old_path is None and not str(ref).startswith("-"):
         old_path = Path(ref).expanduser()
+    if os.name == "nt":  # no bucket: the old path must be a registered project
+        from ._windows_integration import check_rebind
+
+        check_rebind(hosts, bucket, old_path, ref)
     if bucket is None and old_path is None:
         raise HostsError(
             f"no project bucket for {ref!r} — name its slug (see "
@@ -1601,12 +1770,13 @@ def host_rebind(
     # never a mode change (this docstring's own claim), so the OLD
     # entry's mode is exactly what the NEW path must be validated as.
     target = validate_host_path(home, new_path, "project", mode=old_mode)
-    if old_path is not None and old_path.resolve() == target:
+    if old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target):
         raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
     if (
         old_path is not None
         and hosts.skills_root is not None
-        and Path(hosts.skills_root).expanduser().resolve() == old_path.resolve()
+        and names.registration_key(Path(hosts.skills_root).expanduser().resolve())
+        == names.registration_key(old_path.resolve())
     ):
         # S-82: the skills root moves with this path too (below), so the
         # new path must also be sound for the ROOT's registration and
@@ -1619,7 +1789,7 @@ def host_rebind(
     # Everything below MUTATES, so the lock opens here (BLOCKER 1).
     new_bucket = bucket
     if bucket is not None:
-        new_bucket = home / "projects" / slug_for(target)
+        new_bucket = names.component_path(home / "projects", slug_for(target))
         if new_bucket != bucket and new_bucket.exists():
             raise HostsError(
                 f"a bucket for {target} already exists ({new_bucket}) — "
@@ -1651,6 +1821,7 @@ def host_rebind(
             intent_paths.append(new_bucket / "meta.yaml")
         seen: set[str] = set()
         intent_paths = [p for p in intent_paths if not (str(p) in seen or seen.add(str(p)))]
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_rebind", intent_paths, message)
 
         touched: list[Path] = []
@@ -1664,7 +1835,7 @@ def host_rebind(
             assert new_bucket is not None
             if new_bucket != bucket:
                 proc = gitops._git(  # noqa: SLF001 — same module family
-                    home, "mv", str(bucket), str(new_bucket)
+                    home, "mv", names.git_arg(home, bucket), names.git_arg(home, new_bucket)
                 )
                 if proc.returncode != 0:  # untracked bucket: a plain move is fine
                     bucket.rename(new_bucket)
@@ -1673,7 +1844,8 @@ def host_rebind(
 
         projects = [
             target
-            if (old_path is not None and Path(p).resolve() == old_path.resolve())
+            if (old_path is not None
+                and names.registration_key(Path(p).resolve()) == names.registration_key(old_path.resolve()))
             else p
             for p in hosts.projects
         ]
@@ -1694,14 +1866,14 @@ def host_rebind(
         root_moves = (
             skills_root is not None
             and old_path is not None
-            and Path(skills_root).resolve() == old_path.resolve()
+            and names.registration_key(Path(skills_root).resolve()) == names.registration_key(old_path.resolve())
         )
         if old_path is not None:
-            new_modes.pop(str(old_path.resolve()), None)
+            new_modes.pop(names.registration_key(old_path.resolve()), None)
         if root_moves:
             skills_root = target
         if old_mode != "git" and (old_was_project or not root_moves):
-            new_modes[str(target.resolve())] = old_mode
+            new_modes[names.registration_key(target.resolve())] = old_mode
         touched.append(
             save_hosts(
                 home,
@@ -1765,7 +1937,7 @@ def records_targeting(
             project_path = bucket_project_path(bucket.path)
             if project_path is None:
                 continue
-            if Path(project_path).expanduser().resolve() != target:
+            if names.registration_key(Path(project_path).expanduser().resolve()) != names.registration_key(target):
                 continue
         elif bucket.scope == "skill":
             if skills_root is None or skills_root != target:
@@ -1837,11 +2009,16 @@ def host_remove(
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
+    refuse_shared_registry(home)
     target = Path(path).expanduser().resolve()
     hosts = load_hosts(home)
-    projects = [p for p in hosts.projects if Path(p).expanduser().resolve() != target]
+    projects = [p for p in hosts.projects
+                if names.registration_key(Path(p).expanduser().resolve()) != names.registration_key(target)]
     root = hosts.skills_root
-    root_hit = root is not None and Path(root).expanduser().resolve() == target
+    root_hit = (
+        root is not None
+        and names.registration_key(Path(root).expanduser().resolve()) == names.registration_key(target)
+    )
     project_hit = len(projects) != len(hosts.projects)
     if not project_hit and not root_hit:
         raise HostsError(f"{target} is not a registered host — nothing to remove")
@@ -1876,7 +2053,7 @@ def host_remove(
     new_modes = (
         dict(hosts.project_modes)
         if registration == "skills-root"
-        else {k: v for k, v in hosts.project_modes.items() if k != str(target)}
+        else {k: v for k, v in hosts.project_modes.items() if k != names.registration_key(target)}
     )
     hosts = Hosts(
         skills_root=None if root_hit else root,
@@ -1891,6 +2068,7 @@ def host_remove(
     )
     with intents.ledger_write(home) as recovered:  # BLOCKER 4 + round 7 BLOCKER 1; S-62 checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        refuse_shared_registry(home)  # again under the lock, before its first write
         intent = intents.begin(home, "host_remove", [hosts_path(home)], message)
         yaml_path = save_hosts(home, hosts)
         intents.complete(intent)
@@ -2005,6 +2183,8 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
     walk operates on the live cwd it is given (U-ancestry §6.1 note): a
     host reached only through a symlink whose realpath sits elsewhere is
     out of scope — not live on any registered host today."""
+    if os.name == "nt":
+        return _ancestors_of_windows(hosts, path)
     target = Path(path).resolve()
     target_str = str(target)
     candidates = []
@@ -2014,6 +2194,36 @@ def ancestors_of(hosts: Hosts, path: Path | str) -> list[Path]:
         if target_str.startswith(prefix):
             candidates.append(candidate)
     # Nearest-first: the longest matching prefix is the closest ancestor.
+    candidates.sort(key=lambda p: len(str(p)), reverse=True)
+    return candidates
+
+
+def windows_strictly_under(root: Path | str, path: Path | str) -> bool:
+    """Windows: is *path* strictly below *root*, compared as Windows
+    compares names (case-insensitively, either separator,
+    ``premises._windows_covers``)? Never *root* itself, never a sibling
+    (``C:\\xy`` is not under ``C:\\x``). Pure."""
+    import ntpath
+
+    from .premises import _windows_covers
+
+    def key(p: Path | str) -> str:
+        text = str(p)
+        if text.startswith("\\\\?\\") and text[5:6] == ":":
+            text = text[4:]
+        return ntpath.normcase(text).rstrip("\\")
+
+    return _windows_covers(str(root), str(path)) and key(root) != key(path)
+
+
+def _ancestors_of_windows(hosts: Hosts, path: Path | str) -> list[Path]:
+    """:func:`ancestors_of` on Windows: the same relation, with the prefix
+    test case-insensitive (:func:`windows_strictly_under`)."""
+    target = Path(path).resolve()
+    candidates = [
+        candidate for candidate in (Path(project).resolve() for project in hosts.projects)
+        if windows_strictly_under(candidate, target)
+    ]
     candidates.sort(key=lambda p: len(str(p)), reverse=True)
     return candidates
 
@@ -2076,6 +2286,8 @@ def _removed_worktree_host(hosts: Hosts, target: Path) -> Path | None:
     innermost is tried first. Path arithmetic only — the caller has
     already established that the directory is gone, which is the only
     case this may ever be asked about."""
+    if os.name == "nt":
+        return _removed_worktree_host_windows(hosts, target)
     parts = target.parts
     n = len(_WORKTREES_PARTS)
     for i in range(len(parts) - n - 1, 0, -1):
@@ -2085,6 +2297,57 @@ def _removed_worktree_host(hosts: Hosts, target: Path) -> Path | None:
         if is_project_host(hosts, candidate):
             return candidate.resolve()
     return None
+
+
+def _worktree_segments_at(parts: tuple[str, ...]) -> list[int]:
+    """Windows: the indexes ``i`` (innermost first, never the anchor) where
+    *parts* holds ``.claude`` then ``worktrees`` followed by at least one
+    more component, compared as Windows compares names: case-insensitively
+    (``.Claude\\Worktrees``). Pure, so the Linux suite runs it."""
+    folded = tuple(part.casefold() for part in parts)
+    n = len(_WORKTREES_PARTS)
+    return [
+        i for i in range(len(parts) - n - 1, 0, -1)
+        if folded[i : i + n] == _WORKTREES_PARTS
+    ]
+
+
+def _removed_worktree_host_windows(hosts: Hosts, target: Path) -> Path | None:
+    """:func:`_removed_worktree_host` on Windows. A transcript's recorded
+    working directory can differ in case (``c:\\users\\…\\.Claude\\…``) or
+    separator from the registered host: ``target`` is a ``WindowsPath``, so
+    either separator is already one, and the segments match
+    case-insensitively here, and the host part is compared with each
+    registered project through ``names.registration_key``, Windows'
+    case-folded key. The answer is the registered host's own path (its
+    on-disk spelling when it exists, else as registered), never the
+    transcript's casing. A prefix the key refuses (``C:\\repo.``,
+    ``C:\\NUL``, a rooted path without a drive) or a registered entry that
+    cannot be keyed matches nothing: the caller keeps the path unchanged."""
+    parts = target.parts
+    for i in _worktree_segments_at(parts):
+        try:
+            key = names.registration_key(Path(*parts[:i]).resolve())
+        except (OSError, ValueError):
+            continue
+        for project in hosts.projects:
+            try:
+                registered = Path(project).expanduser().resolve()
+                if names.registration_key(registered) == key:
+                    return registered
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def _windows_unkeyable(path: Path) -> bool:
+    """Windows: ``names.registration_key`` refuses *path* (not an ordinary
+    drive path), so it can match no registered host."""
+    try:
+        names.registration_key(path.resolve())
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 def capture_host_path(home: Path | str, path: Path | str) -> Path:
@@ -2158,8 +2421,24 @@ def capture_host_path(home: Path | str, path: Path | str) -> Path:
         common_dir = (target / lines[1]).resolve()
         if git_dir == common_dir:
             return original  # a main working tree, not a linked worktree
+        if os.name == "nt" and _windows_unkeyable(Path(lines[2])):
+            return original
         if is_project_host(hosts, Path(lines[2])):
             return original  # the worktree itself is a registered host
+        if os.name == "nt":
+            from .primitives._capture_windows import git_bytes
+
+            try:
+                listing_bytes = git_bytes(target, "worktree", "list", "--porcelain", "-z",
+                                          timeout=gitops.GIT_LOCAL_TIMEOUT)
+                first = listing_bytes.split(b"\0", 1)[0].decode("utf-8")
+            except (gitops.GitOpsError, subprocess.TimeoutExpired, UnicodeDecodeError):
+                return original
+            if first.startswith("worktree "):
+                main = Path(first.removeprefix("worktree "))
+                if not _windows_unkeyable(main) and is_project_host(hosts, main):
+                    return main.resolve()
+            return original
         listing = _git_stdout(target, "worktree", "list", "--porcelain")
         if listing is None:
             return original

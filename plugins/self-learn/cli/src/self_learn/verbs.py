@@ -84,6 +84,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 from . import cases
 from . import config as policy_config
@@ -99,7 +100,7 @@ from . import (
     sentinel,
     telemetry,
 )
-from .primitives import chrono, fsops, text as text_mod
+from .primitives import chrono, fsops, names, text as text_mod
 from .hook_compiler import (
     MODE_MESSAGE_KEY,
     HookCompileError,
@@ -525,9 +526,13 @@ class VerbResult:
             # `file_words is not None`, which can only be true when this
             # branch ran.
             try:
-                target_str = "~/" + str(target.relative_to(Path.home()))
+                target_str = "~/" + str(target.relative_to(names.user_home()))
+                if os.name == "nt":  # `~/.claude/CLAUDE.md`, as on POSIX
+                    target_str = "~/" + target.relative_to(names.user_home()).as_posix()
             except ValueError:
                 target_str = str(target)
+                if os.name == "nt":  # `D:/repos/project/CLAUDE.md`
+                    target_str = target.as_posix()
         if file_words is not None:
             tokens_est = round(file_words * TOKENS_PER_WORD_EST)
             parts.append(f"{target_str} is {file_words} words (~{tokens_est} tokens est)")
@@ -848,6 +853,16 @@ def _abort_if_unsound(
     ``git status``/``git diff`` per resolve in git mode (harmless, but a
     behaviour delta under a UN group that promises byte-identity).
     Restored here, in the ONE place both legs now live."""
+    if os.name == "nt" and mode == "git" and target.is_file():
+        # Git refuses a path outside the repository on Linux (GitOpsError);
+        # on Windows the operand check refuses it first, with ValueError
+        # (another drive, or outside the tree). Report it the same way.
+        try:
+            names.git_arg(host_path, target)
+        except ValueError as exc:
+            raise gitops.GitOpsError(
+                f"{target} is outside repository at {host_path} ({exc})"
+            ) from exc
     if mode == "git" and target.is_file():
         _abort_if_dirty(host_path, target)
     try:
@@ -1528,7 +1543,33 @@ def sheet_rules_paths_problem(dest: object, rules_paths: object) -> str | None:
             _compile_glob_pattern(pattern)
     except ProposalError as exc:
         return str(exc)
+    if os.name == "nt" and (problem := _windows_globs_problem(rules_paths)):  # type: ignore[arg-type]
+        return problem
     return None
+
+
+def _windows_globs_problem(patterns: Iterable[str]) -> str | None:
+    """Windows only: a ``rules_paths`` glob must be relative, with forward
+    slashes, no drive, no leading separator and no ``..`` part. Python's
+    glob on Windows reads a backslash as a separator and joins a rooted
+    pattern onto the drive, so such a glob could be probed outside the
+    tree and then written into ``paths:``, where Claude Code reads ``\\``
+    as an escape and the rule never fires."""
+    from pathlib import PureWindowsPath
+
+    bad = []
+    for pattern in patterns:
+        native = PureWindowsPath(pattern)
+        if ("\\" in pattern or native.drive or native.root or pattern.startswith("~")
+                or ".." in pattern.split("/")):
+            bad.append(pattern)
+    if not bad:
+        return None
+    return (
+        f"rules_paths pattern(s) {', '.join(repr(p) for p in bad)} are not relative "
+        "forward-slash globs -- write each relative to the project or user tree, "
+        "with '/' between parts, no drive, no leading '/' and no '..' (e.g. src/*.py)"
+    )
 
 
 @dataclass(frozen=True)
@@ -2046,9 +2087,10 @@ def managed_target_for(
             if not topic:
                 return None
             if record.scope == "user":
-                base = Path(
-                    user_claude_md if user_claude_md is not None else DEFAULT_USER_CLAUDE_MD
-                ).expanduser()
+                base = (
+                    Path(user_claude_md).expanduser() if user_claude_md is not None
+                    else names.user_claude_file(Path(DEFAULT_USER_CLAUDE_MD))
+                )
                 return (_user_rules_dir(base) / f"{topic}.md").resolve()
             if record.scope == "project":
                 host = bucket_project_path(bucket.path)
@@ -2059,9 +2101,10 @@ def managed_target_for(
                 )
             return None  # skill-scope rules: deferred (§9), never routed
         if record.scope == "user":
-            target = Path(
-                user_claude_md if user_claude_md is not None else DEFAULT_USER_CLAUDE_MD
-            ).expanduser()
+            target = (
+                Path(user_claude_md).expanduser() if user_claude_md is not None
+                else names.user_claude_file(Path(DEFAULT_USER_CLAUDE_MD))
+            )
             return target.resolve()
         if record.scope == "project":
             host = bucket_project_path(bucket.path)
@@ -2238,6 +2281,8 @@ def _resolve_rules_target(
             "documentation gap (P-A13); route to user or project scope"
         )
     paths_tuple = tuple(rules_paths) if rules_paths else None
+    if paths_tuple and os.name == "nt" and (problem := _windows_globs_problem(paths_tuple)):
+        raise SheetLineError(problem)
     # U-pathed §3.4(1): an absolute or ``~``-leading glob never fires
     # against a project/user tree (canary measurement 1.2) — and it is a
     # live fail-open in shipped code: ``glob.glob(pattern, root_dir=host)``
@@ -2258,9 +2303,10 @@ def _resolve_rules_target(
                 f"{_listed} — make the pattern(s) relative"
             )
     if scope == "user":
-        base = Path(
-            user_claude_md if user_claude_md is not None else DEFAULT_USER_CLAUDE_MD
-        ).expanduser()
+        base = (
+            Path(user_claude_md).expanduser() if user_claude_md is not None
+            else names.user_claude_file(Path(DEFAULT_USER_CLAUDE_MD))
+        )
         target = _user_rules_dir(base) / f"{rules_topic}.md"
         bypassed_reason: str | None = None
         if check_dirty and paths_tuple:
@@ -2530,9 +2576,10 @@ def _resolve_target_unguarded(
                 allow_empty_glob=allow_empty_glob,
             )
         if scope == "user":
-            target = Path(
-                user_claude_md if user_claude_md is not None else DEFAULT_USER_CLAUDE_MD
-            ).expanduser()
+            target = (
+                Path(user_claude_md).expanduser() if user_claude_md is not None
+                else names.user_claude_file(Path(DEFAULT_USER_CLAUDE_MD))
+            )
             user_host = target.parent
             spec = TargetSpec(
                 "claude-md", "user", bucket_dir, target, user_host,
@@ -2861,7 +2908,7 @@ def _replay_hook_examples(
     with tempfile.TemporaryDirectory(prefix="self-learn-hook-replay-") as scratch:
         probe = Path(scratch) / "guard.sh"
         probe.write_text(script, encoding="utf-8")
-        probe.chmod(0o700)
+        fsops.finish_mode(probe, 0o700)
         mismatches = replay_examples(probe, examples, hook, record_id)
     if mismatches:
         raise VerbError(
@@ -3067,6 +3114,8 @@ def _prepare_one_motion_hook(
     # one happens to exist.
     meta = _hook_route_meta(hook, rel, data["script"], data["examples"])
     snippet = settings_snippet(list(hook["tools"]), spec.target.name, event=hook_event(hook))
+    if os.name == "nt":
+        snippet = _native_snippet(hook, spec.target.name, record.id)
     return _HookRoute(
         spec=spec, meta=meta, snippet=snippet, script=data["script"]
     )
@@ -3153,6 +3202,8 @@ def _prepare_hook_route(
     # replay for ANY normally-routed record.
     meta = _hook_route_meta(hook, rel, script, data["examples"])
     snippet = settings_snippet(list(hook["tools"]), spec.target.name, event=hook_event(hook))
+    if os.name == "nt":
+        snippet = _native_snippet(hook, spec.target.name, record.id)
     return _HookRoute(spec=spec, meta=meta, snippet=snippet, script=script)
 
 
@@ -3230,6 +3281,17 @@ def _hook_manual_steps(
             f"{_HOOK_PLACED_STEP} (hooks, under {event}):\n     {snippet}",
         ]
     target = record_id or "<id>"
+    if os.name == "nt":
+        # Native Windows (fix round 1, w5-activation n1): activation there
+        # writes a rule file and registers self-learn-hook.exe for it.
+        rule = name.removesuffix(".sh") + ".rule.json"
+        return [
+            _HOOK_MANUAL_HEADER,
+            f"{_HOOK_MANUAL_STEP1} {target} — it writes the ~/.claude/hooks/{rule} "
+            "rule file, registers self-learn-hook.exe to run it and verifies it "
+            '(from an agent\'s shell add --note "<why>")',
+            f"{_HOOK_MANUAL_STEP2} (hooks, under {event}):\n     {snippet}",
+        ]
     return [
         _HOOK_MANUAL_HEADER,
         f"{_HOOK_MANUAL_STEP1} {target} — it places the ~/.claude/hooks/{name} "
@@ -3237,6 +3299,21 @@ def _hook_manual_steps(
         '--note "<why>")',
         f"{_HOOK_MANUAL_STEP2} (hooks, under {event}):\n     {snippet}",
     ]
+
+
+def _native_snippet(hook: dict, name: str, record_id: str) -> str:
+    """The settings.json entry native Windows activation registers for this
+    route (fix round 1, w5-activation n1), in :func:`settings_snippet`'s
+    shape: the exec-form handler running ``self-learn-hook.exe evaluate``
+    on the rule file, never a shell command naming the script."""
+    from . import hook_activation, selfcheck
+
+    rule = selfcheck.claude_runtime_dir() / "hooks" / hook_activation.rule_file_name(name)
+    entry = hook_activation.rule_hook_entry(
+        hook_activation.hook_program(), rule, hook_mode(hook), record_id
+    )
+    item = {"matcher": hook_activation.registered_matcher(hook), "hooks": [entry]}
+    return f"{json.dumps(hook_event(hook))}: [{json.dumps(item)}]"
 
 
 def without_hook_manual_steps(notes: list[str]) -> list[str]:
@@ -3280,6 +3357,12 @@ def _write_hook_script(target: Path, script: str) -> HookApplyResult:
         target.read_text(encoding="utf-8") if target.is_file() else None
     )
     executable = target.is_file() and bool(target.stat().st_mode & 0o100)
+    if os.name == "nt":
+        # Windows keeps no execute bit (``st_mode`` shows one only for .exe,
+        # .bat, .cmd and .com), and the guard runs there through its rule
+        # file, never this script (lane w5-activation): byte-identical text
+        # is unchanged, or every recompile would rewrite every guard.
+        executable = True
     if current == script and executable:
         return HookApplyResult(path=target, changed=False)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -3391,7 +3474,14 @@ def _hook_commit_or_undo(
     try:
         path = ledger_ops.find_record_path(home, record_id)
         record = Record.from_path(path)
-        record.append_history(event, {"note": result.backup_note})
+        # S-203: which system did it, so a ledger shared between
+        # Linux and Windows can tell the other machine's guard from one
+        # switched off here (`os_fit.guard_other_system`).
+        from . import os_fit
+
+        record.append_history(
+            event, {"note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform()}
+        )
         record.write(path)
         return _commit_ledger(home, [path], message, commit_body)
     except BaseException as exc:
@@ -3619,13 +3709,24 @@ def _remove_hook_script(
         f"hook) and the dead ~/.claude/hooks/{name} "
         "symlink (install.sh only adds links, it never removes them)"
     )
+    if os.name == "nt":
+        # Native Windows (lane w5-activation): an activated guard there is a
+        # rule file and an exec-form entry, not a symlink.
+        rule = name.removesuffix(".sh") + ".rule.json"
+        post_notes[-1] = (
+            "hook retired — finish by hand: remove the settings.json hook entry "
+            f"that runs self-learn-hook.exe evaluate --rule <claude dir>\\hooks\\{rule} "
+            "(PreToolUse, or PostToolUse for a warning hook) and that rule file"
+        )
     if not script.is_file():
         warnings.append(
             f"hook script {script} already absent — nothing to remove"
         )
         return None
     try:
-        with gitops.host_lock(host_repo, mode):
+        path_scope = (gitops.literal_pathspecs() if os.name == "nt" and mode == "git"
+                      else contextlib.nullcontext())
+        with gitops.host_lock(host_repo, mode), path_scope:
             if mode != "git":
                 # G1: never delete a file git tracks in a plain host (the
                 # pre-flight refused it; its tracking may have changed).
@@ -3636,7 +3737,7 @@ def _remove_hook_script(
                 return None
             snapshot = _snapshot_host_files([script])
             gitops._git(  # noqa: SLF001 — same module family
-                host_repo, "rm", "-q", "--ignore-unmatch", "--", str(script)
+                host_repo, "rm", "-q", "--ignore-unmatch", "--", names.git_arg(host_repo, script)
             )
             if script.exists():
                 # untracked script: plain unlink — nothing tracked changed,
@@ -4123,6 +4224,10 @@ def _retirement_preflight(
         assert retiring.spec is not None
         _refuse_unsafe_tracked_removal(home, retiring.spec, record.id)  # S-89
         return retiring
+    if os.name == "nt" and destination == "hook":
+        from ._windows_integration import refuse_hook
+
+        refuse_hook(record.id)
     if destination == "hook":
         # S-71 fold: the first hosts.yaml read on this path. Wrapped HERE,
         # not inside `_hook_script_location`, whose other callers (hook
@@ -4519,6 +4624,8 @@ def _retire_reference_host_phase(
             try:
                 gitops.stage(spec.host_path, changed)  # a deleted shelf is skipped here ...
                 rel = ref_path.relative_to(spec.host_path)
+                if os.name == "nt":  # the commit subject names it with slashes
+                    rel = rel.as_posix()
                 return gitops.commit(  # ... and its deletion committed by the pathspec
                     spec.host_path,
                     f"self-learn: apply {record_id} → {rel} (reference retired)",
@@ -4728,6 +4835,11 @@ def _pointer_names_base(home: Path, spec: "TargetSpec") -> bool:
         return False
     if ancestors_of(hosts, host):
         return True
+    if os.name == "nt":
+        # A registered descendant, compared as Windows compares names.
+        from .hosts import windows_strictly_under
+
+        return any(windows_strictly_under(host.resolve(), Path(p).resolve()) for p in hosts.projects)
     resolved_prefix = str(host.resolve()) + os.sep
     return any(str(Path(p).resolve()).startswith(resolved_prefix) for p in hosts.projects)
 
@@ -5036,6 +5148,10 @@ def _apply_new_skill(
         )
     except SkillScaffoldError as exc:
         raise VerbError(str(exc)) from exc
+    if market_changed and os.name == "nt":  # the file keeps its own line endings
+        from .compilers import keep_line_endings
+
+        market_text = keep_line_endings(marketplace, market_text)
     if market_changed:
         # Sprint 3 M-I wave 3 (D6): host canon -- follow_symlinks=True.
         fsops.atomic_write(
@@ -5062,8 +5178,13 @@ def _apply_new_skill(
 def _tilde(path: Path) -> str:
     """*path* as ``~/…`` when it is under the home directory (a note may be
     pasted into a public issue, NIT N4's reason), else as it is."""
+    if os.name == "nt":  # `~/.claude/skills/<name>`, slashes as on POSIX
+        try:
+            return "~/" + path.relative_to(names.user_home()).as_posix()
+        except ValueError:
+            return path.as_posix()
     try:
-        return "~/" + str(path.relative_to(Path.home()))
+        return "~/" + str(path.relative_to(names.user_home()))
     except ValueError:
         return str(path)
 
@@ -5806,6 +5927,8 @@ def _host_phase(
                     try:
                         gitops.stage(spec.host_path, host_paths)
                         rel = host_paths[0].relative_to(spec.host_path)
+                        if os.name == "nt":  # the commit subject names it with slashes
+                            rel = rel.as_posix()
                         host_sha = gitops.commit(
                             spec.host_path,
                             f"self-learn: apply {record_id} → {rel} ({spec.destination})",
@@ -6089,6 +6212,20 @@ def route_dry_run(
         )
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
+    if os.name == "nt" and destination == "hook":
+        # The preview refuses as the route would, before the example replay
+        # (which runs the generated Bash script) is reached.
+        try:
+            from ._windows_integration import refuse_hook
+
+            refuse_hook(record_id)
+        except VerbError as exc:
+            would_refuse.append(refusal_text(exc))
+            errors.append(exc)
+            return RouteDryRunResult(
+                id=record_id, destination=destination, scope=record.scope,
+                would_refuse=would_refuse, refusal_errors=errors,
+            )
     if destination == "hook":
         # A hook route is a one-motion approval flow (M3: the whole
         # generated script IS the preview) — a dry run over the
@@ -6212,6 +6349,13 @@ def route_dry_run(
             current = (
                 ref_path.read_bytes() if ref_path.is_file() else b""
             )
+            if os.name == "nt" and current:
+                # The expectation is the text as read (LF); the write keeps
+                # the file's own endings, so compare like with like.
+                try:
+                    current = ref_path.read_text(encoding="utf-8").encode("utf-8")
+                except UnicodeDecodeError:
+                    pass
             expected = _expected_reference_region(spec, simulated, ref_path) or current
             already_present = simulated.id in current.decode("utf-8", errors="replace")
             unified, added, removed = _unified_diff_stats(current, expected)
@@ -6277,7 +6421,7 @@ def _show_canon_info(home: Path, bucket, record: Record) -> dict:
                 h = bucket_project_path(bucket.path)
                 host = Path(h) if h is not None else None
             else:
-                host = DEFAULT_USER_CLAUDE_MD.expanduser().parent
+                host = names.user_claude_file(DEFAULT_USER_CLAUDE_MD).parent
         except HostsError:
             host = None
     elif destination == "reference":
@@ -7261,6 +7405,10 @@ def route(
                 f"route {record_id}: a hook compile input needs dest: hook, "
                 f"not {destination!r}"
             )
+        if os.name == "nt" and destination == "hook":
+            from ._windows_integration import refuse_hook
+
+            refuse_hook(record_id)
         if destination == "hook":
             hook_route = (
                 _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
@@ -9299,7 +9447,8 @@ def _resolve_rehome_target(home: Path, to: str) -> Path:
     candidate = Path(to).expanduser()
     for project in hosts.projects:
         registered = Path(project).expanduser()
-        if slug_for(registered) == to or registered.resolve() == candidate.resolve():
+        if (slug_for(registered) == to
+                or names.registration_key(registered.resolve()) == names.registration_key(candidate.resolve())):
             return registered.resolve()
     raise VerbError(
         f"target {to!r} is not a registered project — "
@@ -9336,11 +9485,11 @@ def _resolve_move_target(home: Path, to: str) -> tuple[str, Path, Path | None]:
             skill_dir_for(hosts, name)  # validity gate only
         except HostsError as exc:
             raise VerbError(str(exc)) from exc
-        return f"skill:{name}", home / "skills" / name, None
+        return f"skill:{name}", names.component_path(home / "skills", name), None
     rest = to[len("project:") :] if isinstance(to, str) and to.startswith("project:") else to
     project_path = _resolve_rehome_target(home, rest)
     slug = slug_for(project_path)
-    return "project", home / "projects" / slug, project_path
+    return "project", names.component_path(home / "projects", slug), project_path
 
 
 def _bucket_scope_literal(home: Path, bucket: Path) -> str:
@@ -9398,7 +9547,9 @@ def _rescope_commit_body(note: str | None, swept: list[Path]) -> str | None:
     parts: list[str] = []
     if note:
         parts.append(note)
-    if swept:
+    if swept and os.name == "nt":  # ledger paths with slashes, as on POSIX
+        parts.append("\n".join(f"swept: {Path(p).as_posix()}" for p in swept))
+    elif swept:
         parts.append("\n".join(f"swept: {p}" for p in swept))
     return "\n\n".join(parts) if parts else None
 
@@ -10323,6 +10474,10 @@ def _reroute_plan(
             f"reroute {record_id}: a hook compile input needs dest: hook, not {destination!r}"
         )
     hook_route: _HookRoute | None = None
+    if os.name == "nt" and destination == "hook":
+        from ._windows_integration import refuse_hook
+
+        refuse_hook(record_id)
     if destination == "hook" and hook_input is not None:
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
     elif destination == "new-skill" and resolved_dest.ref_name:
@@ -12921,8 +13076,9 @@ def _drop_rules_entry(home: Path, spec: TargetSpec, *, by: str) -> Path | None:
 
 
 #: S-133: the reason a regeneration leaves a warning hook whose
-#: file a person changed. ``recompile`` keys on this prefix to leave the
-#: file alone too (it is kept out of the hook re-apply).
+#: file a person changed. ``recompile`` leaves the file alone too, as it
+#: does for every refused regeneration (it is kept out of the hook re-apply;
+#: lane w5-activation B1: before, only this prefix kept a file out).
 WARN_HOOK_HAND_EDITED = "hand-edited"
 #: S-133 suite-fix gate r1 MINOR-2: why a warning hook whose record file
 #: trips P2-7's secret scan is left -- never the matched span, because this
@@ -12999,6 +13155,10 @@ def _warn_refresh_refusal(
             on_disk = script_abs.read_bytes()  # bytes: a CRLF-only edit is an edit
         except OSError:
             on_disk = None
+        if os.name == "nt":
+            # Native Windows (lane w5-activation): a CRLF checkout of either
+            # script (Git for Windows' core.autocrlf) is that script.
+            on_disk = _native_script_bytes(on_disk, stored, new)
         if on_disk not in (stored.encode("utf-8"), new.encode("utf-8")):
             return (
                 f"{WARN_HOOK_HAND_EDITED}: {script_abs} matches neither its approved "
@@ -13025,6 +13185,11 @@ def _pending_verdicts(
       bytes, or the lesson is no longer a live warning hook.
 
     A hook not recorded pending is never placed by this rule."""
+    if os.name == "nt":  # hooks off: pending placements are left as recorded
+        from . import _windows_integration as _win
+
+        if _win.hooks_off():
+            return [], {}, []
     from . import hook_pending
 
     wanted = set(only_records) if only_records is not None else None
@@ -13205,6 +13370,11 @@ def refresh_warn_hooks(
     commit."""
     home = Path(home)
     result = HookRefreshResult()
+    if os.name == "nt":  # hooks off: no candidate is built, replayed or stored
+        from . import _windows_integration as _win
+
+        if _win.hooks_off():
+            return result
     todo, result.refused = _plan_warn_hook_refresh(home, only_records)
     if not todo:
         return result
@@ -13374,7 +13544,10 @@ def recompile(
     # S-133: a placed warning hook whose stored bytes the current
     # compiler no longer produces is regenerated first (ledger only, never a
     # deny guard); the hook re-apply below writes the new bytes to the host.
-    # An outdated one a person edited is left: out of the re-apply too.
+    # An outdated one whose regeneration was refused, for ANY reason (a
+    # person's edit, no examples, a failed replay, ...), is left: out of the
+    # re-apply too (lane w5-activation, B1: a refused regeneration writes
+    # nothing to that file).
     hand_edited_hooks: set[str] = set()
     regenerated_from: dict[str, str] = {}
     pending_place: list[str] = []
@@ -13392,8 +13565,7 @@ def recompile(
         regenerated_from = dict(refresh.previous)
         for rid, why in sorted(refresh.refused.items()):
             result.warnings.append(f"{rid}: warning hook not regenerated — {why}")
-            if why.startswith(WARN_HOOK_HAND_EDITED):
-                hand_edited_hooks.add(rid)
+            hand_edited_hooks.add(rid)
         # Gate r2: hooks recorded pending by an earlier failed write.
         pending_place, pending_left, pending_done = _pending_verdicts(home, only_records)
         for rid, why in sorted(pending_left.items()):
@@ -13448,6 +13620,13 @@ def recompile(
             # and report's routed_live accumulation use, never a third
             # inline definition of "is this routing still live".
             retired = not domain.is_canon_live(record)
+            if os.name == "nt" and destination == "hook":
+                from .primitives.capabilities import hook_destination_refusal
+
+                refusal = hook_destination_refusal(record.id)
+                if refusal is not None:
+                    result.warnings.append(f"{refusal}; its hook was not recompiled")
+                    continue
             if destination == "hook":
                 meta = (record.routing or {}).get("hook") or {}
                 if retired:
@@ -14040,7 +14219,8 @@ def recompile(
                         RecompileEntry(target=target, changed=False)
                     )
                     continue
-                rel = target.relative_to(host_repo)
+                # Managed Git specs always carry both paths.
+                rel = names.relative_key(cast(Path, host_repo), cast(Path, target))
                 try:
                     gitops.stage(host_repo, host_paths)
                     sha = gitops.commit(
@@ -14284,7 +14464,7 @@ def recompile(
                             RecompileEntry(target=spec.pointer_surface, changed=True)
                         )
                 elif applied:
-                    rel = probe.relative_to(host_repo)
+                    rel = names.relative_key(host_repo, probe)
                     try:
                         gitops.stage(host_repo, [probe])
                         sha = gitops.commit(
@@ -14309,7 +14489,7 @@ def recompile(
                 if pointer_changed and spec.mode == "git":
                     pointer_surface = spec.pointer_surface
                     assert pointer_surface is not None
-                    prel = pointer_surface.relative_to(host_repo)
+                    prel = names.relative_key(host_repo, pointer_surface)
                     try:
                         gitops.stage(host_repo, [pointer_surface])
                         psha = gitops.commit(
@@ -14606,6 +14786,8 @@ def recompile(
     finally:
         hold.release()
     _confirm_regenerated(home, result, regenerated_from, pending_place, span_commits)
+    if os.name == "nt":
+        _refresh_rule_files(home, result, only_records, span_commits)
     return result
 
 
@@ -14675,6 +14857,71 @@ def _confirm_regenerated(
         if rid not in confirmed and rid not in placed
     ]
     hook_pending.drop(home, placed, earlier_commits=span_commits)
+
+
+def _native_script_bytes(on_disk: bytes | None, stored: str, new: str) -> bytes | None:
+    """Native Windows (lane w5-activation): *on_disk* as the LF script it
+    is a checkout of (:func:`hook_activation.approved_script_bytes`: the
+    exact bytes, or every LF turned into CRLF), else unchanged -- so a CRLF
+    checkout is regenerated, and any other difference is still an edit."""
+    from .hook_activation import approved_script_bytes
+
+    for text in (stored, new):
+        if approved_script_bytes(on_disk, text):
+            return text.encode("utf-8")
+    return on_disk
+
+
+def _refresh_rule_files(
+    home: Path, result: RecompileResult, only_records: Iterable[str] | None,
+    span_commits: list[str],
+) -> None:
+    """Native Windows (lane w5-activation, fix round 3): an activated guard
+    runs its RULE FILE, not the host script, so every recompile compares
+    each live guard's rule file with the rule its approved script produces
+    and rewrites it when behind (:func:`hook_activation.refresh_rule_file`,
+    which also verifies it as the doctor does). Nothing is remembered
+    between runs: a refresh that fails is a warning now, the doctor's hooks
+    row FAILs the stale or missing rule meanwhile, and the next recompile
+    that covers the record tries again. *only_records* limits it as it
+    limits the rest of the run. Never raises."""
+    from . import hook_activation, selfcheck
+
+    wanted = set(only_records) if only_records is not None else None
+    claude_dir = selfcheck.claude_runtime_dir()
+    guards: list[Record] = []
+    for bucket in discover_buckets(home):
+        for path in sorted((bucket.path / "resolved").glob("lrn-*.md")):
+            try:
+                record = Record.from_path(path)
+            except ledger_ops.UNREADABLE_RECORD_ERRORS:
+                continue  # recompile's own walk names it
+            routing = record.routing or {}
+            meta = routing.get("hook")
+            if (
+                (wanted is None or record.id in wanted)
+                and routing.get("destination") == "hook"
+                and domain.is_canon_live(record)
+                and isinstance(meta, dict) and meta.get("script")
+            ):
+                guards.append(record)
+    if not guards:
+        return
+    try:
+        with _ledger_write(home, earlier_commits=span_commits) as recovered:
+            intents.announce_recovered(recovered)
+            for record in guards:
+                try:
+                    problem = hook_activation.refresh_rule_file(home, record, claude_dir)
+                except Exception as exc:  # noqa: BLE001 -- report, never abort a finished recompile
+                    problem = (f"{record.id}: its rule file could not be refreshed "
+                               f"({type(exc).__name__}: {exc}) — run `self-learn hook "
+                               f"activate {record.id}`")
+                if problem is not None:
+                    result.warnings.append(problem)
+    except Exception as exc:  # noqa: BLE001 -- the ledger lock itself; same rule
+        result.warnings.append(f"rule files not refreshed ({type(exc).__name__}: {exc}) — "
+                               "the next recompile tries again")
 
 
 @dataclass(frozen=True)
