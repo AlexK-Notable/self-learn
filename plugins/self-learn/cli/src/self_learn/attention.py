@@ -1284,14 +1284,25 @@ def _src_tampered(home: Path, ctx: "_Ctx") -> list[dict]:
 # -- run manifests
 
 
-def _case_for_lesson(manifest: dict, lesson: str) -> str | None:
+def _case_texts(manifest: dict) -> list[tuple[str, str]]:
+    """A run's cases as ``(case id, its record as text)``, in the
+    manifest's order: what :func:`_case_for_lesson` searches. Worked out
+    once per run: a run names hundreds of lessons, and writing every case
+    out again for each one was over half of the inbox list's time."""
     cases = manifest.get("cases")
     if not isinstance(cases, dict):
-        return None
-    for case_id, data in cases.items():
-        text = json.dumps(data) if not isinstance(data, str) else data
+        return []
+    return [(str(case_id), data if isinstance(data, str) else json.dumps(data))
+            for case_id, data in cases.items()]
+
+
+def _case_for_lesson(manifest: dict, lesson: str,
+                     texts: list[tuple[str, str]] | None = None) -> str | None:
+    """The first case of the run whose record names *lesson*. *texts*:
+    the run's :func:`_case_texts`, when the caller already has them."""
+    for case_id, text in (_case_texts(manifest) if texts is None else texts):
         if lesson in text:
-            return str(case_id)
+            return case_id
     return None
 
 
@@ -1434,12 +1445,15 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             manifest_path=str(path),
         ))
         effects = manifest.get("attention_effects")
+        case_texts: list[tuple[str, str]] | None = None
         for effect in effects if isinstance(effects, list) else []:
             if not isinstance(effect, dict) or not isinstance(effect.get("lesson"), str):
                 continue
             lesson = effect["lesson"]
             at = str(effect.get("at") or done_at)
-            case_id = _case_for_lesson(manifest, lesson)
+            if case_texts is None:
+                case_texts = _case_texts(manifest)
+            case_id = _case_for_lesson(manifest, lesson, case_texts)
             about = _lesson_words(home, lesson, ctx)
             if effect.get("hook_activated"):
                 out.append(_new_item(
