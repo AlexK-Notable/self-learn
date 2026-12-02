@@ -208,7 +208,7 @@ def fake_inbox_item(reads: Reads):
     ``reads.rows``, the answered ask, its successor and the preview are
     ``reads``'s readers, and the packet is always left to the command
     (`ledger.attention_packet`, which the fixture patches), as the service
-    leaves any packet that names files to look at. The real read is tested
+    can defer named files or transcript work exceeding its limits. The real read is tested
     in `test_host_reads.py`."""
     from self_learn import inbox_page
 

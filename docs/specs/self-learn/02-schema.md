@@ -3245,35 +3245,31 @@ tool call as its name and the string values of its input, an attachment's
      process. The whole file is ignored unless it carries the SHA-256 of the
      module that wrote it together with the interpreter's version, taken when
      the module was imported, so a change to the parsing code starts it over.
-     One lock serialises the entries and the save within a process; a save
-     also removes the temporary file of a save that was killed more than ten
-     minutes before. One malformed row discards the
-     file, never a row at a time. Every sweep reads the file; only a sweep
-     inside `provenance.saving()` writes it, because verbs that promise to
-     change nothing sweep too (a miner preview leaves the whole cache
-     directory as it found it). Two callers turn writing on: the evidence of
-     an inbox packet (`attention_packet.build`, so the `attention packet`
-     verb, which is the read the inbox page waits on, and `ask` and
-     `summarise`, which build a packet too), and the miner's real run, which
-     keeps the file warm each night; what any other sweep parsed stays in
-     that process's memory and is written by its next block that may. Inside
-     `saving()` the file is saved every 5 s while sweeps run, so that a sweep
-     cut short (the inbox page stops a packet after 15 s) leaves its work for
-     the next, and once more when the outermost block ends (a packet sweeps
-     once for every turn it quotes; they share that one save);
-     the save at the end drops entries whose transcript is gone.
+     One process lock protects entries and publication. A second lock serialises
+     saves, so readers can parse transcripts while a writer encodes a snapshot.
+     A successful save removes abandoned temporary files older than ten minutes.
+     One malformed row discards the saved index. A sweep checks memory first and
+     loads the file on a miss. Only callers inside `provenance.saving()` may
+     write it. Packet builders and the miner's real run use that block. Other
+     sweeps can warm memory for the next saver.
+     During a long sweep a saver checkpoints at five-second intervals and tries
+     again when the outer block ends. A bounded packet shares one send index
+     across its transcript statements. The command shares one per excerpt.
+     A bounded saver skips a busy writer, an expired deadline or a large
+     snapshot. Once a snapshot exceeds a size limit, only a change to the
+     entries or a successful full save makes that revision eligible again.
+     A completed directory listing can retire missing transcripts under that
+     store. A partial listing or a sweep of another store preserves them.
      `provenance.forget()` empties the memory and removes the file. The
      setting `provenance.disk_cache` (bool, default on; tier A;
      `SELF_LEARN_PROVENANCE_DISK_CACHE`) is the rollback switch, read as each
      sweep begins: off, the file is neither read nor written, in any process,
-     and every sweep parses every transcript as before S-163 (slow: an inbox
-     packet then takes as long as a whole sweep and may time out). A process
-     already running obeys it at its next sweep: it drops everything it
-     remembers, what it took from the file included, so the host that runs
-     the nightly mine needs no restart. The save that ends a `saving()` block
-     asks the setting as it is at that moment. Off is not a repair: it leaves
-     the file as it is, and a process that finds the setting on again trusts
-     that file as before; deleting the file is what discards it. It is a cache and nothing more: absent,
+     and later sweeps can reuse what this process parsed while off. Turning
+     it off clears previously loaded results. Turning it on loads the shared
+     file and merges new or changed memory entries before the first write.
+     The save that ends a `saving()` block checks the current setting.
+     Deleting the saved file discards its remembered answers on the next
+     sweep, including in an already-running host. It is a cache and nothing more: absent,
      unreadable, malformed or unwritable, it changes how long a sweep takes
      and never what it returns. The Hermes store keeps its own cache, above.
      `resolve`, `check_quote` and `excerpt` pass the sends of the roots they read.
@@ -5005,7 +5001,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
   (more than four requests at once, or more than two packet builds at
-  once, after a 5 s wait), `stale-code`
+  once, after a 5 s wait, or the single transcript turn still occupied at
+  the packet’s context deadline), `stale-code`
   (below) and *(S-210, narrowed by S-NEXT-packet-transcripts)*
   `command-only` (the answer is the command's to make, never the
   service's: the packet names files in `look_at` or exceeds its transcript limits) all mean
@@ -5204,15 +5201,22 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     then constructs the ordered send index once for the packet. Parsing
     misses and reading their eligible briefs share 32 file reads and
     384 MiB. Each brief still has its own 1 MiB limit. A Hermes database and
-    its WAL together may occupy 8 MiB. Loading a saved send index is capped
+    its WAL count toward 8 MiB across the packet’s Hermes stores. New JSONL
+    sends and expanded brief texts share 8,192 sends and 32 Mi characters
+    across the packet. Loading a saved send index is capped
     at 64 MiB. Checks between files and rows also enforce the context
     deadline. These checks cannot interrupt an individual filesystem call.
   - The first exceeded limit produces `command-only` (or `packet_state:
     "command"` in the compound read). The UI starts `attention packet`
     with its 15 s subprocess timeout. An item naming arbitrary `look_at`
     files takes the same route before those paths are inspected.
-  - Two of the four read turns may build packets. When the last build
-    finishes the service releases whole-transcript line tuples. The item
+  - Two of the four read turns may build packets. A build takes the single
+    transcript turn when its first statement actually quotes a transcript.
+    It waits up to the remaining context deadline, returns `busy` on timeout,
+    and releases the turn when the build ends. Ledger-only packets can use
+    either packet turn. Each bounded reader releases its own transcript
+    copies. When all packet builds finish, the host also clears the shared
+    line cache used by full readers such as nightly jobs. The item
     page waits up to 1.5 s after the item read returns. Its late evidence
     request joins that build. The UI holds up to 16 completed results for
     five seconds for the same ledger state.

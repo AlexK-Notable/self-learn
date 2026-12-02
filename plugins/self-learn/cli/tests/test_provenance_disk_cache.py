@@ -20,7 +20,8 @@ from test_provenance_senders import bash, brief_file, typed
 def fresh_process():
     """What a new CLI process starts with: no in-memory entries, the file unread."""
     p._CACHE.clear()
-    p._DISK.path, p._DISK.entries, p._DISK.dirty = None, {}, False
+    p._HERMES_CACHE.clear()
+    p._DISK = p._Disk()
 
 
 @pytest.fixture(autouse=True)
@@ -913,3 +914,79 @@ def test_sweep_binds_destination_before_listing(tmp_path, monkeypatch):
         assert len(p.sweep([root])) == 2
     assert original_dest != p._disk_path() and not p._disk_path().exists()
     assert str(second) in json.loads(original_dest.read_text())["files"]
+
+
+def test_reenable_merges_offline_parses_and_other_stores(tmp_path, monkeypatch):
+    active = tmp_path / "active"
+    log = write(active, "sender", [])
+    other = transcripts(tmp_path / "other")
+    with p.saving():
+        assert len(p.sweep([active, other])) == 1
+    monkeypatch.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0")
+    write(active, "sender", [bash(f'hc send worker "{BRIEF}"', 8)])
+    assert role(active) == "agent"
+    monkeypatch.delenv("SELF_LEARN_PROVENANCE_DISK_CACHE")
+    write(active, "empty", [])
+    assert role(active) == "agent"
+    saved = json.loads(p._disk_path().read_text())["files"]
+    assert len(saved[str(log)][2]) == 1
+    assert str(next(other.rglob("*.jsonl"))) in saved
+
+
+def test_cache_deletion_discards_a_warm_answer(tmp_path):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent"
+    _forged_as_sent_nothing()
+    fresh_process()
+    assert role(root) == "user"
+    p._disk_path().unlink()
+    assert role(root) == "agent"
+
+
+def test_forget_without_a_resolvable_cache_path(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent" and p._DISK.stamp
+    def bad_path():
+        raise RuntimeError("no home directory")
+    monkeypatch.setattr(p, "_disk_path", bad_path)
+    p.forget()
+    assert not p._CACHE and not p._DISK.entries and p._DISK.stamp is None
+
+
+def test_fresh_process_resets_every_cache_field(tmp_path):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent"
+    p._DISK.enabled = False
+    p._HERMES_CACHE["synthetic"] = ((None, None), ())
+    fresh_process()
+    assert vars(p._DISK) == vars(p._Disk())
+    assert not p._CACHE and not p._HERMES_CACHE
+
+
+def test_empty_store_after_restart_prunes_only_that_store(tmp_path):
+    first, second = [transcripts(tmp_path / name) for name in ("first", "second")]
+    with p.saving():
+        assert len(p.sweep([first, second])) == 2
+    log = next(first.rglob("*.jsonl"))
+    log.unlink()
+    fresh_process()
+    with p.saving():
+        assert len(p.sweep([first])) == 0
+    assert set(json.loads(p._disk_path().read_text())["files"]) == {str(next(second.rglob("*.jsonl")))}
+
+
+def test_a_save_in_progress_does_not_resurrect_a_deleted_index(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent"
+    index = p._disk_path()
+    original = json.dumps
+    removed = []
+    def encode(obj, *args, **kwargs):
+        if isinstance(obj, list) and not removed:
+            index.unlink()
+            removed.append(index)
+        return original(obj, *args, **kwargs)
+    write(root, "new", [])
+    monkeypatch.setattr(json, "dumps", encode)
+    assert role(root) == "agent" and removed == [index]
+    assert not index.exists()

@@ -354,7 +354,10 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   ask timed out shows in the packet's own error block, never as a page
   that could not be read.
 - **Small transcript quotes come from the host.** Two of its four read
-  turns can build packets. It checks each opened transcript and counts
+  turns can build packets. One at a time may quote a transcript. A second
+  quoting packet waits within its context deadline, then returns `busy` if
+  the turn is still occupied. The UI can then start the command.
+  The host checks each opened transcript and counts
   every candidate copy it reads against 144 MiB. The sender sweep
   enumerates the stores on each build and reuses current per-file
   results. Reads of changed or uncached files and their referenced briefs
@@ -363,8 +366,9 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   On a limit, an external transcript link, a special file, or a named
   `look_at` path, the service sends `command-only`. The UI starts
   `attention packet <id> --json` with a 15 s timeout so it can stop the
-  process and reclaim its memory. Whole transcripts leave the service's
-  packet cache when the last build completes.
+  process and reclaim its memory. Each bounded build releases its own
+  transcript copies when it finishes. The final active packet also clears
+  any whole transcripts that full readers left in their shared cache.
 - **The late evidence fragment shares the page's packet.** For the same
   ledger and item it joins the build already running. Up to 16 completed
   results remain available for five seconds. A change in ledger HEAD or
@@ -464,11 +468,12 @@ kept).
    (`report.context_budget`), and the rest is reading the lesson files.
 2. **Transcript evidence depends on the copies and cache state.** On one
    live item with two 70,188,288-byte copies, ten consecutive direct
-   service-path builds took 0.52–0.69 s (median 0.55 s) after the command
-   warmed the send index. Whole-transcript lines were released after each
-   build. Six views parsed no sender files and four parsed one changed
-   file of 3.15–3.17 million bytes. All ten answered in process. These are packet-build times, excluding socket and HTTP
-   transport. A cold sender scan can require the command.
+   service-path builds with the single transcript turn took 0.530–0.691 s
+   (median 0.600 s) after the command warmed a private send index.
+   Each build released its transcript copies. Five builds reused all sender
+   files and five parsed one changed file of 5.37–5.41 million bytes.
+   All ten answered in process. These times exclude socket and HTTP transport.
+   A cold sender scan can require the command.
 3. **Every CLI read still pays 0.17 s to start** when no host service is
    running (or on Windows), most of it importing the whole CLI for one
    command. A lesson page (0.24 s) and Settings (0.28 s) are almost

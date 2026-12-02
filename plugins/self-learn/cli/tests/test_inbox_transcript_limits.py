@@ -200,7 +200,7 @@ def test_enumeration_prunes_vanished_files_and_old_roots(tmp_path):
     assert set(p._DISK.entries) == set(p._CACHE)
     p.sweep([second], budget=p.PacketBudget(time.monotonic() + 5))
     assert set(p._CACHE) == {str(second / "live.jsonl")}
-    assert set(p._DISK.entries) == set(p._CACHE)
+    assert set(p._DISK.entries) == {str(first / "live.jsonl"), str(second / "live.jsonl")}
 
 
 def test_invalid_session_is_missing_before_search(packet_store, monkeypatch):
@@ -340,9 +340,23 @@ state, packet, error = inbox_page.packet(home, item['id'])
 assert state == 'ok', (state, error)
 assert packet['case_edit']['decided']['commit']
 assert any(e.get('context') for e in packet['evidence'])
-print(json.dumps(sorted(m for m in sys.modules.keys() - before if m.startswith('self_learn.'))))
+record = sys.argv[2]
+requests = {
+    'attention': {}, 'list': {}, 'status': {}, 'report': {}, 'mine-status': {}, 'config': {},
+    'locate': {'record_id': record}, 'record': {'record_id': record},
+    'lessons': {'record_ids': [record], 'records': True, 'next': True}, 'buckets': {},
+    'bucket': {'scope': 'user', 'name': 'unbucketed', 'queue': True, 'lesson_ids': [record]},
+    'packet': {'item_id': item['id']}, 'inbox-item': {'item_id': item['id'], 'packet': True, 'rows': True},
+    'weekly-report': {}, 'host-state': {},
+}
+assert set(requests) == set(reads.READS)
+for name, args in [*requests.items(), ('status', {'fast': True})]:
+    reply = reads.answer_without_upkeep(home, {'v': reads.wire.VERSION, 'home': str(home), 'read': name, 'args': args})
+    assert reply['ok'], (name, reply)
+new = sorted(m for m in sys.modules.keys() - before if m.startswith('self_learn.'))
+print(json.dumps(new))
 """
-    run = subprocess.run([sys.executable, "-c", probe, str(home)], capture_output=True, text=True, timeout=20)
+    run = subprocess.run([sys.executable, "-c", probe, str(home), LESSON], capture_output=True, text=True, timeout=20)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == []
 
@@ -434,3 +448,276 @@ def test_hermes_link_uses_the_opened_databases_wal(tmp_path):
         assert len(p.sweep([root], budget=p.PacketBudget(time.monotonic() + 5))) == 0
     finally:
         writer.close()
+
+
+def budget():
+    return p.PacketBudget(time.monotonic() + 8)
+
+
+def test_bad_transcript_root_is_a_context_problem(packet_store, monkeypatch):
+    home, item, _, _ = packet_store
+    assert context(host(home, item)["data"])
+    def failed(_home):
+        raise RuntimeError("cannot expand this user")
+    monkeypatch.setattr(refs, "transcript_roots", failed)
+    full = attention_packet.build(home, item)
+    assert context(full) is None
+    reply = host(home, item)
+    assert reply.get("kind") == wire.KIND_COMMAND_ONLY or _settled(reply["data"]) == _settled(full)
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_a_changing_repeated_brief_preserves_other_sends(tmp_path, monkeypatch, bounded):
+    from test_provenance import write
+    from test_provenance_senders import bash
+    good = brief_file(tmp_path)
+    changing = tmp_path / "changing"
+    root = tmp_path / "sessions"
+    log = write(root, "sender", [bash(f'hc send worker "$(cat \'{path}\')"', 8)
+                                 for path in (good, changing, changing)])
+    p.forget()
+    fingerprint = p._fingerprint
+    visits = []
+    def race(path):
+        if path == changing:
+            visits.append(path)
+            return fingerprint(good) if len(visits) == 2 else None
+        return fingerprint(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(p, "_fingerprint", race)
+        current = budget() if bounded else None
+        with p.saving(current):
+            if bounded:
+                with pytest.raises(p.NotSmall):
+                    p.sweep([root], budget=current)
+            else:
+                assert refs.role_of(typed(BRIEF, 10), sent=p.sweep([root])) == "agent"
+        assert len(visits) >= 2
+        assert str(log) not in p._CACHE and str(log) not in p._DISK.entries
+    assert role(root) == "agent"
+
+
+def test_failed_nested_listing_preserves_the_entire_store(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    gone = root / "gone.jsonl"
+    unseen = nested / "unseen.jsonl"
+    gone.touch()
+    unseen.touch()
+    with p.saving():
+        p.sweep([root])
+    before = set(json.loads(p._disk_path().read_text())["files"])
+    assert before == {str(gone), str(unseen)}
+    gone.unlink()
+    # A different, successful store makes the snapshot dirty. Its save must
+    # preserve even the now-missing name under the incompletely listed root.
+    other = tmp_path / "other"
+    other.mkdir()
+    added = other / "new.jsonl"
+    added.touch()
+    scan = os.scandir
+    faults = []
+    def fail(path):
+        if Path(path) == nested:
+            faults.append(path)
+            raise OSError("unavailable")
+        return scan(path)
+    import glob
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", fail)
+        globber = getattr(glob, "_StringGlobber", None)
+        if getattr(globber, "scandir", None) is scan:
+            patch.setattr(globber, "scandir", staticmethod(fail))
+        with p.saving(), pytest.raises(p.NotSmall):
+            p.sweep([other, root], budget=budget())
+        assert faults and set(json.loads(p._disk_path().read_text())["files"]) == before | {str(added)}
+    with p.saving():
+        p.sweep([root], budget=budget())
+    assert set(json.loads(p._disk_path().read_text())["files"]) == {str(unseen), str(added)}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX open flags")
+def test_admitted_file_open_flags_and_cache_precheck(tmp_path, monkeypatch):
+    file = tmp_path / "regular"
+    file.write_bytes(b"{}")
+    real_open = os.open
+    flags = []
+    def record(path, mode, *args, **kwargs):
+        flags.append(mode)
+        return real_open(path, mode, *args, **kwargs)
+    monkeypatch.setattr(os, "open", record)
+    with p.packet_file(file, [tmp_path], budget(), quote=True) as (stream, _):
+        assert stream.read() == b"{}"
+    with os.fdopen(p.fsops.open_regular(file, policy="provenance"), "rb") as stream:
+        assert stream.read() == b"{}"
+    assert flags[-1] & os.O_NOCTTY
+    required = os.O_NOFOLLOW | os.O_NOCTTY | os.O_NONBLOCK
+    assert flags[0] & required == required
+    count = len(flags)
+    p._disk_read(file, budget())
+    assert len(flags) == count + 1
+    assert flags[-1] & required == required
+    link = tmp_path / "sends.json"
+    link.symlink_to(file)
+    calls = len(flags)
+    with pytest.raises(p.NotSmall):
+        p._disk_read(link, budget())
+    assert len(flags) == calls
+
+
+def test_dangling_hermes_sidecar_is_refused(tmp_path):
+    root = harness(tmp_path, "hermes", f'hc send worker "{BRIEF}"', tmp_path)
+    assert len(p.sweep([root], budget=budget())) == 1
+    (root / "state.db-shm").symlink_to(tmp_path / "absent")
+    with pytest.raises(p.NotSmall):
+        p.sweep([root], budget=budget())
+
+
+def test_hermes_budget_is_shared_across_stores(tmp_path, monkeypatch):
+    roots = [harness(tmp_path / name, "hermes", f'hc send worker "{BRIEF}"', tmp_path)
+             for name in ("first", "second")]
+    monkeypatch.setattr(p, "HERMES_BYTES", (roots[0] / "state.db").stat().st_size)
+    assert len(p.sweep(roots[:1], budget=budget())) == 1
+    with pytest.raises(p.NotSmall):
+        p.sweep(roots, budget=budget())
+
+
+def test_an_oversized_save_waits_for_a_different_revision(tmp_path, monkeypatch):
+    root = send_file(tmp_path, f'hc send worker "{BRIEF}"')
+    attempts = []
+    encode = p._write_snapshot
+    def counted(*args):
+        attempts.append(1)
+        return encode(*args)
+    monkeypatch.setattr(p, "_write_snapshot", counted)
+    with monkeypatch.context() as patch:
+        patch.setattr(p, "SAVED_INDEX_BYTES", 64)
+        for _ in range(3):
+            b = budget()
+            with p.saving(b):
+                assert len(p.sweep([root], budget=b)) == 1
+        assert attempts == [1] and not p._disk_path().exists()
+    (root / "new.jsonl").touch()
+    b = budget()
+    with p.saving(b):
+        assert len(p.sweep([root], budget=b)) == 1
+    assert attempts == [1, 1] and len(json.loads(p._disk_path().read_text())["files"]) == 2
+
+
+def test_bounded_sender_extraction_limits_count_and_text(tmp_path, monkeypatch):
+    from test_provenance import write
+    from test_provenance_senders import bash
+    root = tmp_path / "senders"
+    for name in ("one", "two"):
+        write(root, name, [bash(f'hc send worker "{BRIEF}"', 8)])
+    assert len(p.sweep([root])) == 2
+    for metric, cap in (("SEND_COUNT", 1), ("SEND_CHARS", len(BRIEF))):
+        p.forget()
+        with monkeypatch.context() as patch:
+            patch.setattr(p, metric, cap, raising=False)
+            with pytest.raises(p.NotSmall):
+                p.sweep([root], budget=budget())
+
+
+def test_only_one_transcript_packet_can_build(packet_store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    home, item, _, _ = packet_store
+    original = refs.TranscriptRead.lines
+    entered, release = threading.Event(), threading.Event()
+    def slow(reader, path):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return original(reader, path)
+    monkeypatch.setattr(refs.TranscriptRead, "lines", slow)
+    monkeypatch.setattr(attention_packet, "CONTEXT_BUDGET_SECS", 0.6)
+    plain = attention._new_item("ask.system-change", "q-plain", title="Ledger only", since=_now(), by="overseer")
+    items = attention.collect(home, all_items=True) + [plain]
+    monkeypatch.setattr(attention, "collect", lambda *a, **k: items)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(host, home, item)
+        try:
+            assert entered.wait(3)
+            assert host(home, plain["id"])["data"]["item"]["id"] == plain["id"]
+            assert host(home, item).get("kind") == wire.KIND_BUSY
+            assert reads.answer(home, _request(home, "inbox-item", {"list": False, "packet": True,
+                                                                   "item_id": item})).get("kind") == wire.KIND_BUSY
+        finally:
+            release.set()
+        first.result(timeout=3)
+    assert context(host(home, item)["data"])
+
+
+@pytest.mark.parametrize("landing", [False, True])
+def test_listener_replies_after_the_transcript_turn_is_granted(packet_store, monkeypatch, landing):
+    from concurrent.futures import ThreadPoolExecutor
+    home, item, _, _ = packet_store
+    lock = threading.Lock()
+    waiting = threading.Event()
+
+    class ObservedTurn:
+        def acquire(self, *args, **kwargs):
+            waiting.set()
+            return lock.acquire(*args, **kwargs)
+
+        release = lock.release
+
+    monkeypatch.setattr(attention_packet, "_TRANSCRIPT_TURN", ObservedTurn())
+    stale = False
+    monkeypatch.setattr(reads, "code_is_stale", lambda: stale)
+    listener = reads.start(home)
+    assert listener is not None
+
+    def request():
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            with wire.address(listener.path) as address:
+                client.connect(address)
+            client.sendall(wire.encode(_request(home, "packet", {"item_id": item})))
+            return json.loads(wire.read_line(client, wire.MAX_ANSWER_BYTES))
+
+    try:
+        assert context(request()["data"])
+        with ThreadPoolExecutor(1) as pool:
+            with lock:
+                waiting.clear()
+                task = pool.submit(request)
+                assert waiting.wait(3)
+                # A non-waiting reader would already have returned busy.
+                from concurrent.futures import TimeoutError
+                with pytest.raises(TimeoutError):
+                    task.result(timeout=0.05)
+                stale = landing
+            answer = task.result(timeout=4)
+            if landing:
+                assert answer.get("kind") == wire.KIND_STALE_CODE
+            else:
+                assert context(answer["data"])
+    finally:
+        listener.close()
+
+
+def test_transient_brief_stat_failure_keeps_the_other_brief(tmp_path, monkeypatch):
+    from test_provenance import write
+    from test_provenance_senders import bash
+    good = brief_file(tmp_path)
+    other = tmp_path / "other"
+    other.write_text("the other agent brief")
+    root = tmp_path / "store"
+    log = write(root, "both", [bash(f'hc send worker "$(cat \'{path}\')"', 8) for path in (good, other)])
+    assert role(root, "the other agent brief") == "agent"
+    stat = Path.stat
+    def failed(path, *args, **kwargs):
+        if path == other:
+            raise PermissionError("brief temporarily inaccessible")
+        return stat(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", failed)
+        b = budget()
+        with p.saving(b):
+            index = p.sweep([root], budget=b)
+        assert refs.role_of(typed(BRIEF, 10), sent=index) == "agent"
+        assert refs.role_of(typed("the other agent brief", 10), sent=index) == "user"
+        assert str(log) not in p._CACHE and str(log) not in p._DISK.entries
+    assert role(root, "the other agent brief") == "agent"

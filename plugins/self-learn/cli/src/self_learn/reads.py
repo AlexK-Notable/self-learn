@@ -46,9 +46,8 @@ to the lesson-header copy or the provenance sweep cache under the cache
 folder, as any command may; the packet of a hand-edited case reads that
 one case's history with ``git log`` and ``git show``, as
 ``attention packet`` does). A packet that quotes an agent transcript is
-built here too (capped at :data:`MAX_PACKETS_AT_ONCE` concurrent builds
-so fast reads keep turns, with whole-transcript line caches cleared when
-idle). An item that exceeds the transcript budget or names files (``look_at``)
+built here too. Two turns can build packets and only one can quote transcripts.
+Each bounded build releases its own copies when it finishes. An item that exceeds the transcript budget or names files (``look_at``)
 is left to the command (``command-only``). One piece of upkeep rides on
 the ``report`` read,
 because it used to ride on the ``report`` command: usage events that wait
@@ -342,7 +341,8 @@ def _read_bucket(home: Path, args: dict) -> Any:
 # conversation rows live), except the autosync-pause sentinel, which is one
 # per machine under the cache root; a client that reached this listener
 # found its socket under that same cache root, so the sentinel it would
-# have read is this one. The environment's ledger plays no part.
+# have read is this one. The packet's transcript roots belong to the served ledger.
+# The switch for its shared send index is read against the process environment's ledger.
 
 
 def _item_id(args: dict) -> str:
@@ -363,6 +363,8 @@ def _read_packet(home: Path, args: dict) -> Any:
     from . import inbox_page
 
     state, packet, error = inbox_page.packet(home, item_id)
+    if state == inbox_page.PACKET_BUSY:
+        raise ReadRefused(wire.KIND_BUSY, error or "busy")
     if state == inbox_page.PACKET_BY_COMMAND:
         reason = error or "this packet names files to look at"
         raise ReadRefused(wire.KIND_COMMAND_ONLY,
@@ -406,11 +408,14 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
     reply = _reply(args)
     from . import inbox_page
 
-    return inbox_page.item_page(
+    page = inbox_page.item_page(
         home, item_id, with_list=with_list, with_rows=_flag(args, "rows"),
         with_packet=_flag(args, "packet"), with_answered=with_answered,
         subject=_text(args, "subject"), reply=reply, with_report=with_report,
         report_date=report_date)
+    if page.get("packet_state") == inbox_page.PACKET_BUSY:
+        raise ReadRefused(wire.KIND_BUSY, "transcript reader busy")
+    return page
 
 
 def _read_weekly_report(home: Path, args: dict) -> Any:
@@ -759,6 +764,10 @@ class Listener:
                         else:
                             try:
                                 reply = _stale_reply() if code_is_stale() else answer(self.home, request)
+                                # A quoted statement can wait for the transcript turn
+                                # inside the build. Check again before publishing it.
+                                if is_packet and reply.get("ok") and code_is_stale():
+                                    reply = _stale_reply()
                             finally:
                                 self.turns.release()
                     finally:
@@ -831,7 +840,7 @@ def _load_readers() -> None:
         # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
         ledger, ledger_ops, places, provenance, record_cache, record_page, records, refs, report,
-        scan, sentinel, series, serve, settings, statements, telemetry, transcript_lines, workspace,
+        scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401

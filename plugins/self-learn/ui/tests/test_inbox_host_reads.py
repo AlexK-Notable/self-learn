@@ -416,9 +416,21 @@ def test_late_evidence_joins_then_expires_and_invalidates(tmp_path, monkeypatch)
     client.app.state.refresh_hub.force_refresh("front")
     evidence()
     assert started == [ID_OO7] * 2
-    time.sleep(0.6)
+    import subprocess
+    home = tmp_path / "home"
+    def git(*args):
+        return subprocess.run(["git", "-C", str(home), "-c", "user.name=Fixture", "-c",
+                               "user.email=fixture@example.invalid", *args], check=True, capture_output=True)
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "first")
     evidence()
     assert started == [ID_OO7] * 3
+    git("commit", "--allow-empty", "-qm", "second")
+    evidence()
+    assert started == [ID_OO7] * 4
+    time.sleep(0.6)
+    evidence()
+    assert started == [ID_OO7] * 5
 
 
 def test_completed_evidence_handoffs_have_a_count_cap(tmp_path, monkeypatch):
@@ -432,3 +444,40 @@ def test_completed_evidence_handoffs_have_a_count_cap(tmp_path, monkeypatch):
         fragment = client.get(f"/inbox/{item}/evidence", headers=HX)
         assert fragment.status_code == 200 and 'id="ws-evidence-h"' in fragment.text
     assert reads.packet_calls == [ID_OO7, ID_HOOK, ID_OO7]
+
+
+def test_a_late_state_observation_cannot_displace_a_new_packet(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from self_learn_ui import routes
+
+    reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
+    client, *_ = make_client(tmp_path, monkeypatch, reads, enter=True)
+    sampled, resume, building, finish = (threading.Event() for _ in range(4))
+    state, packet = routes._ledger_state, ledger.attention_packet
+    def delayed_state(request):
+        result = state(request)
+        if not sampled.is_set():
+            sampled.set()
+            assert resume.wait(5)
+        return result
+    def delayed_packet(*args, **kwargs):
+        building.set()
+        assert finish.wait(5)
+        return packet(*args, **kwargs)
+    monkeypatch.setattr(routes, "_ledger_state", delayed_state)
+    monkeypatch.setattr(ledger, "attention_packet", delayed_packet)
+    url = f"/inbox/{ID_OO7}/evidence"
+    with ThreadPoolExecutor(2) as pool:
+        old = pool.submit(client.get, url, headers=HX)
+        try:
+            assert sampled.wait(3)
+            client.app.state.refresh_hub.force_refresh("front")
+            new = pool.submit(client.get, url, headers=HX)
+            assert building.wait(3)
+        finally:
+            resume.set()
+            finish.set()
+        for response in (old.result(timeout=5), new.result(timeout=5), client.get(url, headers=HX)):
+            assert response.status_code == 200 and 'id="ws-evidence-h"' in response.text
+    assert reads.packet_calls == [ID_OO7]

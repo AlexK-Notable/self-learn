@@ -25,10 +25,12 @@ copies it.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +71,13 @@ CONTEXT_BUDGET_SECS = 1.5
 
 class UnknownItem(LookupError):
     """No item has that id (the CLI's exit 2)."""
+
+
+_TRANSCRIPT_TURN = threading.Lock()
+
+
+class TranscriptBusy(Exception):
+    """Another bounded packet still holds the transcript turn."""
 
 
 class OutsideLedger(Exception):
@@ -772,7 +781,8 @@ def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | Non
 
 
 def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
-              tampered: dict[str, str] | None = None, *, budget: provenance.PacketBudget | None = None) -> list[dict]:
+              tampered: dict[str, str] | None = None, *, budget: provenance.PacketBudget | None = None,
+              admission: contextlib.ExitStack) -> list[dict]:
     """Every evidence entry for *item*, before the count cap. *tampered*
     maps a case id to its ``conflict.case-tampered`` item's id."""
     from . import statements as statements_mod
@@ -784,7 +794,14 @@ def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
         nonlocal reader
         ref = str((row.get("source") or {}).get("message_ref") or "")
         if budget is not None and ref.startswith("transcript:") and reader is None:
-            reader = refs.TranscriptRead(refs.transcript_roots(home), budget)
+            if not _TRANSCRIPT_TURN.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                raise TranscriptBusy
+            admission.callback(_TRANSCRIPT_TURN.release)
+            budget.check()
+            try:
+                reader = refs.TranscriptRead(refs.transcript_roots(home), budget)
+            except Exception as exc:  # a statement context is optional
+                raise provenance.NotSmall("cannot resolve transcript roots") from exc
         return _statement(home, row, limits, where, deadline, reader)
 
     out: list[dict] = []
@@ -1035,7 +1052,12 @@ def build(home: Path | str, item_id: str, *,
     arbitrary file path the item names (``look_at``). Statements that quote
     an agent transcript raise :class:`provenance.NotSmall` when their reads exceed
     the packet budget."""
-    home = Path(home)
+    with contextlib.ExitStack() as admission:
+        return _build(Path(home), item_id, decided_reader, items, bounded, admission)
+
+
+def _build(home: Path, item_id: str, decided_reader: DecidedReader | None, items: list[dict] | None,
+           bounded: bool, admission: contextlib.ExitStack) -> dict:
     if items is None:
         items = attention.collect(home, all_items=True)
     item = next((i for i in items if i["id"] == item_id), None)
@@ -1057,7 +1079,7 @@ def build(home: Path | str, item_id: str, *,
     # waits on, so it is one of the two that keep the sweep's file (S-163).
     budget = provenance.PacketBudget(time.monotonic() + CONTEXT_BUDGET_SECS) if bounded else None
     with provenance.saving(budget):
-        evidence = _evidence(home, item, limits, look_at, tampered, budget=budget)
+        evidence = _evidence(home, item, limits, look_at, tampered, budget=budget, admission=admission)
     more: list[dict] = []
     if len(evidence) > MAX_EVIDENCE:
         more = [_evidence_ref(e) for e in evidence[MAX_EVIDENCE:]]

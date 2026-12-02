@@ -52,6 +52,7 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PACKET_OK = "ok"
 PACKET_UNKNOWN = "unknown"
 PACKET_FAILED = "failed"
+PACKET_BUSY = "busy"
 #: Left to ``self-learn attention packet <id> --json``: the item names
 #: arbitrary files to look at (``look_at``) or exceeds the transcript budget.
 PACKET_BY_COMMAND = "command"
@@ -82,7 +83,8 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
     ``PACKET_UNKNOWN`` (no item has that id: the command's exit 2), or
     ``PACKET_FAILED`` with the command's own words (its exit 1), or
     ``PACKET_BY_COMMAND`` when the item names files to look at
-    (``look_at``) or exceeds the transcript budget. *items*: the inbox's items, already read beside the list
+    (``look_at``) or exceeds the transcript budget, or ``PACKET_BUSY`` when the transcript
+    turn is occupied. *items*: the inbox's items, already read beside the list
     (``attention.read_with_items``) and holding the item. Never raises."""
     from . import attention_packet, cases, provenance
 
@@ -96,6 +98,8 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
                                        items=items, bounded=True)
     except attention_packet.UnknownItem:
         return PACKET_UNKNOWN, None, f"self-learn attention packet: unknown or expired item {item_id}"
+    except attention_packet.TranscriptBusy:
+        return PACKET_BUSY, None, "transcript reader busy"
     except provenance.NotSmall as exc:
         return PACKET_BY_COMMAND, None, str(exc)
     except attention_packet.OutsideLedger:

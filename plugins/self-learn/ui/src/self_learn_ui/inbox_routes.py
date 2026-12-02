@@ -1197,10 +1197,16 @@ async def _workspace_packet(request: Request, item_id: str, *, late: bool) -> as
     """Share the page's work with its late fragment, including the gap between requests."""
     from .routes import _ledger_state
 
-    state = await asyncio.to_thread(_ledger_state, request)
     cache = getattr(request.app.state, "workspace_packets", None)
     if cache is None:
-        cache = request.app.state.workspace_packets = {"state": state, "pending": {}, "finished": {}}
+        cache = request.app.state.workspace_packets = {"state": None, "revision": 0, "pending": {}, "finished": {}}
+    # Another worker may have sampled a newer HEAD/generation and published it
+    # while this thread was reading. Sample again against that revision.
+    while True:
+        revision = cache["revision"]
+        state = await asyncio.to_thread(_ledger_state, request)
+        if revision == cache["revision"]:
+            break
     pending, finished = cache["pending"], cache["finished"]
     if cache["state"] != state:
         for _, expiry in finished.values():
@@ -1208,6 +1214,7 @@ async def _workspace_packet(request: Request, item_id: str, *, late: bool) -> as
         finished.clear()
         pending.clear()
         cache["state"] = state
+        cache["revision"] += 1
     key = (_home(request), item_id)
     if key in pending:
         return pending[key]

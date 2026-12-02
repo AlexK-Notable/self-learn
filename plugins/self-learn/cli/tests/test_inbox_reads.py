@@ -1,11 +1,9 @@
 """The inbox's reads (S-210, updated by S-NEXT-packet-transcripts, 02 §3a.10b):
 the host service gathers what an inbox item's page shows (`inbox-item`,
 `packet`, `weekly-report`, `host-state`), and the web UI only asks. The
-packet is built by the service for both ledger-only items and items that
-quote an agent transcript (with cached transcript lines dropped when idle
-and packet concurrency capped at `MAX_PACKETS_AT_ONCE`); only an item that
-names arbitrary files to look at (`look_at`) is refused with `command-only`
-before any path is statted, and the client starts `attention packet`.
+service builds ledger-only packets and transcript quotes within its budget.
+Named files, external transcript links, special files and over-budget reads
+return `command-only`. Two packet builds may run, with one transcript turn.
 
 Each test names the mutation it was checked against.
 """
@@ -105,7 +103,20 @@ def test_a_packet_that_quotes_a_transcript_is_what_the_command_prints(tmp_path, 
     assert _settled(got["data"]) == _settled(printed)
     assert refs._lines_cached.cache_info().currsize == 0  # noqa: SLF001
 
+    import weakref
+    observed = []
+    lines = refs.TranscriptRead.lines
+    def watch(reader, path):
+        rows = lines(reader, path)
+        if reader.budget is not None:
+            assert reader._copies[path] is rows
+            observed.append(weakref.ref(reader))
+        return rows
+    monkeypatch.setattr(refs.TranscriptRead, "lines", watch)
+    assert _printed(capsys, "attention", "packet", item["id"], "--json")[0] == 0
+    assert refs._lines_cached.cache_info().currsize > 0
     page = inbox_page.item_page(ledger, item["id"], with_list=False, with_packet=True)
+    assert observed and all(ref() is None for ref in observed)
     assert page["packet_state"] == inbox_page.PACKET_OK
     assert _settled(page["packet"]) == _settled(printed)
     assert refs._lines_cached.cache_info().currsize == 0  # noqa: SLF001
@@ -145,8 +156,8 @@ def test_a_statement_answering_the_ask_is_built_by_the_service_like_the_command(
 
 
 def test_a_transcript_statement_respects_the_time_budget(tmp_path, monkeypatch):
-    """Past `CONTEXT_BUDGET_SECS`, both transcript and workspace refs stop
-    with "not read (time budget)" rather than hanging a service turn.
+    """The command records expired context in the packet. A bounded
+    transcript reader hands expired work to the command.
     Mutation: drop the deadline check in `_context` -> reads past expiry,
     red."""
     import time as _time
@@ -162,7 +173,11 @@ def test_a_transcript_statement_respects_the_time_budget(tmp_path, monkeypatch):
         env.ledger, ref, attention_packet._Limits(), "evidence[0]", _time.monotonic() + 10.0)  # noqa: SLF001
     assert fresh_text and "hello budget" in fresh_text and fresh_note is None
 
+    from self_learn import provenance, refs
     expired = _time.monotonic() - 1
+    reader = refs.TranscriptRead(refs.transcript_roots(env.ledger), provenance.PacketBudget(expired))
+    with pytest.raises(provenance.NotSmall):
+        attention_packet._context(env.ledger, ref, attention_packet._Limits(), "evidence[0]", expired, reader)
     assert attention_packet._context(  # noqa: SLF001
         env.ledger, ref, attention_packet._Limits(), "evidence[0]", expired  # noqa: SLF001
     ) == (None, "not read (time budget)")
@@ -303,10 +318,11 @@ def test_the_listener_loads_what_a_packet_imports_before_any_request(monkeypatch
         "self_learn.refs", "self_learn.provenance", "self_learn.transcript_lines",
         "self_learn.scan", "self_learn.workspace", "self_learn.attention_answers",
         "self_learn.primitives.fsops", "self_learn.primitives.names",
-        "self_learn.primitives.text",
+        "self_learn.primitives.text", "self_learn.settings_plain",
     ]
     if os.name != "nt":
-        wanted += ["self_learn.primitives._fsops_posix", "self_learn.primitives._names_posix"]
+        wanted += ["self_learn.primitives._fsops_posix", "self_learn.primitives._names_posix",
+                   "self_learn.primitives._locks_posix", "self_learn.primitives._procs_posix"]
     imported: list[str] = []
     real_import = builtins.__import__
 

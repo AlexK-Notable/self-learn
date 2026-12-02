@@ -3,9 +3,8 @@ docs/ui-data-flow.md): `ledger.attention` and `ledger.list_items` ask the
 service's read listener (`self_learn.reads`) and start `self-learn` only
 when it gives no usable answer. This server holds no reader of its own.
 An inbox item's page is one `inbox-item` read (S-210); its packet comes
-from the service for both ledger items and transcript-quoting items, and
-from the `attention packet` command only when the item names arbitrary
-files to look at (`look_at`).
+from the service for ledger items and small transcript quotes. Named files,
+special files, external transcript links and exhausted limits go to the command.
 
 Each test names the mutation it was checked against.
 """
@@ -180,8 +179,7 @@ def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
 
 def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):
     """S-210 + S-NEXT-packet-transcripts: the service answers ledger and
-    transcript-quoting packets alike; only an item naming files to look at
-    is refused (`command-only`, no answer here) and built by the command.
+    small transcript packets. A refusal hands the packet to the command.
     Mutations: start the command without asking -> red; read a null
     answer as a failure instead of "no such item" -> red; ask again when
     the caller already knows it is the command's -> red."""
