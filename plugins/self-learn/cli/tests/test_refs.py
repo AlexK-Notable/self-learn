@@ -165,6 +165,7 @@ def test_locate_prefers_the_real_copy_for_a_ref_without_uuid(roots):
 
 
 def test_transcript_roots_is_a_registry_setting(monkeypatch, tmp_path):
+    monkeypatch.delenv("SELF_LEARN_TRANSCRIPT_ROOTS", raising=False)
     default = refs.transcript_roots(tmp_path)
     assert default == [Path("~/.claude/projects").expanduser(), Path("~/.claude/archive/sessions").expanduser()]
     monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", os.pathsep.join(["/x/one", "~/two"]))

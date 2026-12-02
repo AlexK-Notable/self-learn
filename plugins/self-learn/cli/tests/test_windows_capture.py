@@ -16,7 +16,7 @@ linux = pytest.mark.skipif(os.name == "nt", reason="Linux capture contract")
 BASIC = {"init", "list", "show", "teach", "host"}
 LEDGER = set("""
 bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
-followup grant index link note notice proposal push read reclassify reconcile reconsider rehome
+followup grant index link note notice proposal provenance push read reclassify reconcile reconsider rehome
 reject reopen report rescope revise select sentinel statement status supersede telemetry undefer user-model
 """.split())
 CANON = set("batch import prune-memory recompile replace reroute retire route skill".split())
@@ -36,6 +36,7 @@ SUBFORMS = {
     "link contradicts": {L},
     **dict.fromkeys(("hook activate", "hook deactivate"), {C, H}),
     **dict.fromkeys(("followup done", "followup add"), {L}),
+    "provenance warm": {L},
     "premises check": {S},
     **dict.fromkeys(("notice list", "notice done"), {L}),
     **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), {L}),
@@ -285,6 +286,8 @@ telemetry note: --reason
 telemetry flush:
 telemetry read-observed: --path --session --subagent
 report: --json --no-flush
+provenance:
+provenance warm: --json
 read: --args
 worker:
 worker kick: --json

@@ -381,8 +381,17 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   the UI's refresh generation makes the next request start fresh. The UI
   serialises those state samples while packet builds run outside the lock.
 - Packet reads make no ledger write and take no commit lock. The sweep
-  in the service reads its saved index and never writes it. The packet
-  command and nightly jobs write it. Inbox collection can update
+  in the service reads its saved index. On listener startup a missing or
+  incompatible header starts a separate `self-learn provenance warm --json`
+  process. Either packet read can also start it after a sender scan budget
+  refusal. The page gets its usual command fallback while the child fills
+  the index for later reads. The listener starts one rebuild at a time,
+  at most once per ten minutes, and logs a failed attempt once. The child
+  gets 180 s. When the listener closes, it gives the child 5 s to finish,
+  then stops its group and waits for its supervising thread. A stale service leaves this work to the restarted listener.
+  Turning off `serve.reads` or `provenance.disk_cache` disables automatic
+  rebuilding. The packet command and nightly jobs also write the index.
+  Inbox collection can update
   `<cache>/attention/registrations.json`. Reading a Hermes WAL database can
   create or update SQLite's WAL and shared-memory files beside it.
   Transcript roots come from the process override

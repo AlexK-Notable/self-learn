@@ -161,7 +161,7 @@ NOT_REPO_TRUTH = {
     # S-207: the host service's read listener. Its socket lives in the
     # ledger's cache folder, never in a repo.
     "reads.start": "XDG cache: unlinks a dead process's <cache>/self-learn/home-<fp>/reads.sock before binding its own",
-    "reads.Listener.close": "XDG cache: unlinks this process's own <cache>/self-learn/home-<fp>/reads.sock",
+    "reads.Listener._close_socket": "XDG cache: unlinks this process's own <cache>/self-learn/home-<fp>/reads.sock",
     "provenance.forget":"XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
     "provenance._drop_stale_temporaries": "XDG cache: unlinks .sends-*.tmp files a killed save left beside <cache>/self-learn/provenance/sends.json",
     # 2026-11-15 S-159, 02-schema skill reference: disposable HTTP status, never ledger truth.
@@ -1115,6 +1115,7 @@ _ARGV_FOR = {
     "_cmd_recompile": [["recompile"]],
     "_cmd_report": [["report"]],
     # S-209: a pure read; takes no lock, writes nothing.
+    "_cmd_provenance_warm": [["provenance", "warm", "--json"]],
     "_cmd_read": [["read", "record", "--args", '{{"record_id": "lrn-eeee0001"}}']],  # braces doubled: filled by str.format
     "_cmd_batch": [["batch", "{sheet}"]],
     "_cmd_show": [["show", "lrn-eeee0001"]],
@@ -1231,6 +1232,8 @@ class TestEveryCommandSurvivesAHeldLock:
             _project_record("lrn-eeee0003"),
             project_path=env.host,
         )
+        if cmd == "_cmd_provenance_warm":
+            monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "empty"))
         if cmd == "_cmd_config" and argv[:2] == ["config", "unset"]:
             # U-settings Phase 2: `config_unset`'s pre-lock idempotent
             # check (`config.settings_leaf` -> None when the key is

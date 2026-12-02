@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from threading import Event
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -41,6 +42,10 @@ class BoundedTimeout(subprocess.TimeoutExpired):
     ``hosts.py``'s already-bounded git probes) still catches this, and
     the stdlib class's own ``__str__`` already names the command and the
     timeout — nothing to reimplement."""
+
+
+class BoundedCancelled(InterruptedError):
+    """The owner requested that its bounded child and process group stop."""
 
 
 class OutputLimitExceeded(RuntimeError):
@@ -67,6 +72,7 @@ def run_bounded(
     check: bool = False,
     binary: bool = False,
     max_output_bytes: int | None = None,
+    cancel: Event | None = None,
 ) -> subprocess.CompletedProcess:
     """``subprocess.run(argv, ...)``, bounded. ``timeout`` is keyword-only
     and has no default — a caller must choose one, the whole point of
@@ -98,10 +104,15 @@ def run_bounded(
     ``max_output_bytes`` optionally bounds combined stdout/stderr capture.
     It requires ``binary=True`` and no stdin; exceeding it kills the whole
     process group just like timeout, then raises :class:`OutputLimitExceeded`.
+    A POSIX listener may pass a cancellation event for a no-input child
+    with ordinary output capture. Setting it takes the group cleanup path
+    and raises BoundedCancelled after the child is reaped.
     """
+    if cancel is not None and (os.name == "nt" or input is not None or max_output_bytes is not None):
+        raise ValueError("cancellation requires POSIX, no input and ordinary output capture")
     return _backend().run_bounded(
         argv, timeout=timeout, cwd=cwd, env=env, input=input, check=check,
-        binary=binary, max_output_bytes=max_output_bytes,
+        binary=binary, max_output_bytes=max_output_bytes, **({"cancel": cancel} if cancel is not None else {}),
     )
 
 

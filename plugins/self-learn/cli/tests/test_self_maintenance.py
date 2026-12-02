@@ -263,6 +263,7 @@ def test_a_real_serve_process_re_execs_onto_new_code_in_place(tmp_path):
         "SELF_LEARN_MINER": "0",
         "SELF_LEARN_MINER_AUTOKICK": "0",
         "SELF_LEARN_SERVE_TICK_SECS": "0.2",
+        "SELF_LEARN_PROVENANCE_DISK_CACHE": "0",  # fresh interpreter has no pytest fixtures
         "PROBE_FILE": str(probe),
     })
     env.pop("INVOCATION_ID", None)

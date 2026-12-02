@@ -40,7 +40,7 @@ REQUIRES = {
     **dict.fromkeys("init host teach show list".split(), frozenset()),
     **dict.fromkeys((
         "bucket canary case config confirm-held confirm-recurrence defer "
-        "dismiss-suspect followup grant index link note notice proposal push "
+        "dismiss-suspect followup grant index link note notice proposal provenance push "
         "read reclassify reconcile reconsider rehome reject reopen report rescope "
         "revise select sentinel statement status supersede telemetry undefer user-model"
     ).split(), _L),
@@ -61,6 +61,7 @@ REQUIRES = {
     "link contradicts": _L,
     **dict.fromkeys(("hook activate", "hook deactivate"), frozenset({"canon", "hooks"})),
     **dict.fromkeys(("followup done", "followup add"), _L),
+    "provenance warm": _L,
     "premises check": frozenset({"sdk"}),
     **dict.fromkeys(("notice list", "notice done"), _L),
     **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), _L),

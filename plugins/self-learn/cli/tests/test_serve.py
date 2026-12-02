@@ -335,6 +335,7 @@ def _run_serve_subprocess(tmp_path: Path, *, extra_env: dict[str, str] | None = 
     env["SELF_LEARN_HOME"] = str(home)
     env["SELF_LEARN_MINER"] = "0"
     env["SELF_LEARN_MINER_AUTOKICK"] = "0"
+    env["SELF_LEARN_PROVENANCE_DISK_CACHE"] = "0"  # fresh interpreter has no pytest fixtures
     if extra_env:
         env.update(extra_env)
     return subprocess.Popen([sys.executable, "-m", "self_learn.cli", "serve"], env=env)
@@ -1182,6 +1183,7 @@ def test_port1_serve_starts_ticks_and_exits_cleanly_with_no_systemd_on_path(tmp_
     env["SELF_LEARN_HOME"] = str(home)
     env["SELF_LEARN_MINER"] = "0"
     env["SELF_LEARN_MINER_AUTOKICK"] = "0"
+    env["SELF_LEARN_PROVENANCE_DISK_CACHE"] = "0"  # fresh interpreter has no pytest fixtures
 
     result = subprocess.run(
         [sys.executable, "-m", "self_learn.cli", "serve", "--max-ticks", "1"],

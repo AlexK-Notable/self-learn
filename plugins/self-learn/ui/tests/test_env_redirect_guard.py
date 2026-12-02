@@ -78,3 +78,52 @@ def test_self_learn_claude_dir_is_redirected(tmp_path: Path) -> None:
 def test_self_learn_transcripts_dir_is_redirected(tmp_path: Path) -> None:
     """`self_learn.miner.transcripts_root()` — miner.py:182."""
     _assert_under_tmp(transcripts_root(), tmp_path, "SELF_LEARN_TRANSCRIPTS_DIR")
+
+
+def _cold_listener_calls(tmp_path, monkeypatch):
+    import subprocess
+
+    import pytest
+    from self_learn import provenance, reads
+    from self_learn.primitives import procs
+
+    if os.name == "nt":
+        pytest.skip("the read listener uses a Unix socket")
+    home = tmp_path / "listener-home"
+    home.mkdir()
+    calls = []
+
+    def capture(argv, *, env, **kwargs):
+        calls.append((argv, env))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(procs, "run_bounded", capture)
+    assert not provenance._disk_path().exists()
+    listener = reads.start(home)
+    assert listener is not None
+    listener.close()
+    return calls
+
+
+def test_cold_listener_skips_rebuild_by_default(tmp_path, monkeypatch):
+    commands = [argv for argv, _env in _cold_listener_calls(tmp_path, monkeypatch)]
+    assert commands == []
+
+
+def test_cold_listener_passes_only_scratch_sender_roots(enable_sender_rebuild, tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    [(argv, env)] = _cold_listener_calls(tmp_path, monkeypatch)
+    assert argv == [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"]
+    assert Path(env["SELF_LEARN_HOME"]) == tmp_path / "listener-home"
+    # Resolve with the child's interpreter, environment and ledger. This
+    # lists path names only, even when a broken redirect points at real data.
+    probe = subprocess.run([argv[0], "-c",
+        "import json; from self_learn import provenance, refs; "
+        "print(json.dumps(list(map(str, provenance.sender_dirs(refs.transcript_roots())))))"],
+        env=env, capture_output=True, check=True, timeout=10)
+    stores = json.loads(probe.stdout)
+    assert stores and all(Path(store).resolve().is_relative_to(tmp_path.resolve()) for store in stores), stores
+    assert env.get("SELF_LEARN_TRANSCRIPT_ROOTS") == str(tmp_path / "transcripts")

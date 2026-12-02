@@ -1110,6 +1110,11 @@ def _build_parser() -> argparse.ArgumentParser:
              "`telemetry_filing` in the `--json` output says how many wait and when events were last filed",
     )
 
+    provenance_p = sub.add_parser("provenance", help="the saved sender index")
+    provenance_sub = provenance_p.add_subparsers(dest="provenance_command", required=True)
+    warm_p = provenance_sub.add_parser("warm", help="rebuild the sender index for this ledger's transcript roots")
+    warm_p.add_argument("--json", action="store_true", dest="as_json")
+
     read_p = sub.add_parser(
         "read",
         help="one of the host service's reads (02 §3a.10b), printed as JSON: what the web UI "
@@ -4648,6 +4653,19 @@ def _cmd_report(as_json: bool, *, flush: bool = True) -> int:
     return EXIT_OK
 
 
+def _cmd_provenance_warm(as_json: bool) -> int:
+    from . import provenance, refs
+
+    try:
+        result = provenance.warm(refs.transcript_roots(resolve_home()))
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"self-learn provenance warm: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result) if as_json else
+          f"Checked {result['files']} files, parsed {result['parsed']} in {result['elapsed_seconds']:.2f}s.")
+    return EXIT_OK
+
+
 def _cmd_read(name: str, raw_args: str | None) -> int:
     """``self-learn read NAME [--args JSON]`` (02 §3a.10b): what the host
     service's listener answers for the read *NAME*, made by the same
@@ -5592,7 +5610,7 @@ def _main(argv: list[str] | None = None) -> int:
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
     # `read` (02 §3a.10b) is a pure read, answered exactly as the host
     # service's listener answers it, and the listener starts no mining run.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read"):
+    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used
@@ -5698,6 +5716,9 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "report":
         return _cmd_report(as_json=args.as_json, flush=not args.no_flush)
+
+    if args.command == "provenance":
+        return _cmd_provenance_warm(args.as_json)
 
     if args.command == "read":
         # Read-only: deliberately outside VERB_COMMANDS and the heartbeat

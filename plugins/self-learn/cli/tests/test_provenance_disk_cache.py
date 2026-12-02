@@ -332,7 +332,7 @@ def test_the_setting_is_on_unless_set(tmp_path):
 
     setting = settings.by_name("provenance.disk_cache")
     assert setting.default is True and setting.kind == "bool" and setting.tier == "A"
-    assert p._switch_on() is True
+    assert p.disk_cache_enabled() is True
 
 
 def test_forget_drops_the_memory_and_the_file(tmp_path, monkeypatch):
@@ -1038,3 +1038,95 @@ def test_unrepresentable_filename_leaves_other_saved_rows_reusable(tmp_path, mon
         return parse(path)
     monkeypatch.setattr(p, "_file_sends", record)
     assert role(root) == "agent" and parsed == [odd]
+
+
+def test_warm_command_reuses_saved_files_in_a_new_process(tmp_path, monkeypatch):
+    import sqlite3
+    import subprocess
+    import sys
+
+    root = tmp_path / ".claude" / "projects"
+    other = tmp_path / ".codex" / "sessions"
+    write(root, ORCH, [bash(f'herdr agent prompt worker "{BRIEF}"', 8)])
+    write(other, "rollout-example", [])
+    hermes = tmp_path / ".hermes"
+    hermes.mkdir()
+    db = sqlite3.connect(hermes / "state.db")
+    try:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        db.execute("CREATE TABLE messages(role, session_id, timestamp, tool_calls)")
+        db.commit()
+    finally:
+        db.close()
+    home = tmp_path / "ledger"
+    home.mkdir()
+    (home / "config.yaml").write_text(f"refs:\n  transcript_roots: {json.dumps(str(root))}\n")
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "unused"))
+    argv = [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"]
+
+    def run():
+        return json.loads(subprocess.run(argv, check=True, capture_output=True, timeout=20).stdout)
+
+    first = run()
+    assert (first["files"], first["parsed"]) == (2, 2) and first["elapsed_seconds"] > 0
+    snapshot = json.loads(p._disk_path().read_bytes())
+    assert set(snapshot["files"]) == {str(path) for store in (root, other) for path in store.rglob("*.jsonl")}
+    assert any(entry[2] for entry in snapshot["files"].values())
+    again = run()
+    assert (again["files"], again["parsed"]) == (2, 0)
+    assert list(home.iterdir()) == [home / "config.yaml"]
+    assert list(hermes.iterdir()) == [hermes / "state.db"]
+
+
+def test_saved_index_header(tmp_path, monkeypatch):
+    path = p._disk_path()
+    path.parent.mkdir(parents=True)
+    assert not p.saved_index_usable()
+    path.mkdir()  # cannot be read as a regular index
+    assert not p.saved_index_usable()
+    path.rmdir()
+    assert role(transcripts(tmp_path)) == "agent"
+    data = json.loads(path.read_bytes())
+    header = p._index_header().encode("ascii")
+    # Detect an unbounded read even for a real, compatible index.
+    real_read = os.read
+    sizes = []
+
+    def measured(fd, size):
+        sizes.append(size)
+        return real_read(fd, size)
+
+    monkeypatch.setattr(os, "read", measured)
+    assert p.saved_index_usable() and sizes and 0 < sum(sizes) <= 256
+    for bad in (b"garbage", header, header + b"oops", json.dumps({**data, "version": -1}).encode(),
+                json.dumps({**data, "code": "0" * 64}).encode(),
+                json.dumps({**data, "files": []}).encode()):
+        path.write_bytes(bad)
+        assert not p.saved_index_usable()
+
+
+def test_warm_empty_roots_and_failed_save(tmp_path, monkeypatch, capsys):
+    from self_learn import cli
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("warming entered a ledger-mutating or mining path")
+
+    monkeypatch.setattr(cli.miner, "maybe_kick", unexpected)
+    monkeypatch.setattr(cli.gitops, "commit_lock", unexpected)
+    monkeypatch.setattr(cli.sentinel, "heartbeat", unexpected)
+    monkeypatch.setattr(cli, "_mutating_epilogue", unexpected)
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "empty"))
+    assert cli.main(["provenance", "warm", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["files"] == 0
+    assert json.loads(p._disk_path().read_bytes())["files"] == {}
+    transcripts(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts"))
+
+    def refuse(*args):
+        raise OSError("full disk")
+
+    monkeypatch.setattr(p.fsops, "replace_staged", refuse)
+    assert cli.main(["provenance", "warm"]) == 1
+    assert "could not save" in capsys.readouterr().err
+    assert json.loads(p._disk_path().read_bytes())["files"] == {}

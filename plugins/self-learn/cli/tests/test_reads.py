@@ -671,3 +671,161 @@ def test_starting_does_not_touch_the_process_s_file_mode_mask(home):
         started.close()
     finally:
         os.umask(mask)
+
+
+def test_start_rebuilds_only_a_cold_enabled_index(enable_sender_rebuild, home, monkeypatch):
+    from self_learn import provenance
+
+    calls = []
+    monkeypatch.setattr(reads, "_run_warm", lambda where, cancel: calls.append(where))
+    for state in ("current", "stale", "disk-off", "listener-off", "cold"):
+        with monkeypatch.context() as m:
+            m.setattr(provenance, "saved_index_usable", lambda: state == "current")
+            m.setattr(reads, "code_is_stale", lambda: state == "stale")
+            m.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0" if state == "disk-off" else "1")
+            m.setenv("SELF_LEARN_SERVE_READS", "0" if state == "listener-off" else "1")
+            listener = reads.start(home)
+            if state == "listener-off":
+                assert listener is None
+            else:
+                assert listener is not None
+                listener.close()
+            assert calls == ([home] if state == "cold" else [])
+
+
+def test_reexec_waits_for_running_rebuild_and_excludes_another(enable_sender_rebuild, home, tmp_path, monkeypatch):
+    from self_learn import provenance
+
+    entered, release, replaced = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def rebuild(where, cancel):
+        calls.append(where)
+        entered.set()
+        release.wait(10)
+
+    monkeypatch.setattr(provenance, "saved_index_usable", lambda: False)
+    monkeypatch.setattr(reads, "_run_warm", rebuild)
+    listener = reads.start(home)
+    assert listener is not None and entered.wait(2)
+    # Outside the interval, the in-flight guard is the only thing preventing another child.
+    monkeypatch.setattr(reads, "_warm_last_started", {})
+    monkeypatch.setattr(serve, "_new_code_imports", lambda: (True, ""))
+    monkeypatch.setattr(serve, "_reexec", lambda *args: replaced.set())
+    watch = serve._CodeWatch("old", 1.0)
+    restart = threading.Thread(target=serve._attempt_reexec, args=(home, tmp_path, watch),
+                               kwargs=dict(pid=1, tick_secs=60, current="new", env_now=None, moment=1.0))
+    try:
+        listener.warm_if_due()
+        restart.start()
+        assert _wait_for(lambda: reads._warm_lock.locked() or replaced.is_set())
+        assert not replaced.is_set()
+        assert calls == [home]
+    finally:
+        release.set()
+        if restart.ident is not None:
+            restart.join(10)
+        listener.close()
+    assert replaced.is_set() and calls == [home]
+
+
+def _cold_listener_calls(tmp_path, monkeypatch):
+    import subprocess
+
+    from self_learn import provenance
+    from self_learn.primitives import procs
+
+    if os.name == "nt":
+        pytest.skip("the read listener uses a Unix socket")
+    home = tmp_path / "listener-home"
+    home.mkdir()
+    calls = []
+
+    def capture(argv, *, env, **kwargs):
+        calls.append((argv, env))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(procs, "run_bounded", capture)
+    assert not provenance._disk_path().exists()
+    listener = reads.start(home)
+    assert listener is not None
+    listener.close()
+    return calls
+
+
+def test_cold_listener_skips_rebuild_by_default(tmp_path, monkeypatch):
+    commands = [argv for argv, _env in _cold_listener_calls(tmp_path, monkeypatch)]
+    assert commands == []
+
+
+def test_cold_listener_passes_only_scratch_sender_roots(enable_sender_rebuild, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    [(argv, env)] = _cold_listener_calls(tmp_path, monkeypatch)
+    assert argv == [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"]
+    assert Path(env["SELF_LEARN_HOME"]) == tmp_path / "listener-home"
+    # Resolve with the child's interpreter, environment and ledger. This
+    # lists path names only, even when a broken redirect points at real data.
+    probe = subprocess.run([argv[0], "-c",
+        "import json; from self_learn import provenance, refs; "
+        "print(json.dumps(list(map(str, provenance.sender_dirs(refs.transcript_roots())))))"],
+        env=env, capture_output=True, check=True, timeout=10)
+    stores = json.loads(probe.stdout)
+    assert stores and all(Path(store).resolve().is_relative_to(tmp_path.resolve()) for store in stores), stores
+    assert env.get("SELF_LEARN_TRANSCRIPT_ROOTS") == str(tmp_path / "transcripts")
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="uses procfs to observe the group")
+def test_close_reaps_running_rebuild_and_stops_its_descendant(enable_sender_rebuild, home, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    from self_learn.primitives import procs
+
+    ready = tmp_path / "group.json"
+    grandchild = (
+        "import json, os, sys, time; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text(json.dumps([os.getppid(), os.getpid(), os.getpgrp()])); "
+        "time.sleep(15)"
+    )
+    parent = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); p.wait()"
+    )
+    run = procs.run_bounded
+
+    def substitute(argv, **kwargs):
+        assert argv[-3:] == ["provenance", "warm", "--json"]
+        try:
+            return run([sys.executable, "-c", parent, grandchild, str(ready)], **kwargs)
+        finally:
+            time.sleep(0.15)  # the group can be gone before its supervising thread returns
+
+    def running(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+        except FileNotFoundError:
+            return False
+
+    monkeypatch.setattr(procs, "run_bounded", substitute)
+    monkeypatch.setattr(reads, "_WARM_CLOSE_GRACE_SECS", 0.2)
+    monkeypatch.setattr(reads, "_WARM_TIMEOUT_SECS", 6.0)
+    listener = reads.start(home)
+    assert listener is not None
+    try:
+        assert _wait_for(lambda: ready.exists() and ready.stat().st_size)
+        leader, descendant, group = json.loads(ready.read_text())
+        assert group == leader and os.getpgid(descendant) == leader
+        assert running(leader) and running(descendant)
+        thread = listener._rebuild
+        assert thread is not None and thread.is_alive()
+        started = time.monotonic()
+    finally:
+        listener.close()
+    assert 0.2 <= time.monotonic() - started < 4.0
+    assert not thread.is_alive()
+    assert not Path(f"/proc/{leader}").exists(), "the worker must reap its direct child"
+    assert not running(descendant)

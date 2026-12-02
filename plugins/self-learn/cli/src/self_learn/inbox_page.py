@@ -38,11 +38,12 @@ file (``cases.decided_text``).
 
 from __future__ import annotations
 
+import contextvars
 import re
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 #: An inbox item's id (``attention.item_id``; ``workspace.ITEM_ID_RE``).
 ITEM_ID_RE = re.compile(r"^att-[0-9a-f]{12}$")
@@ -59,6 +60,11 @@ PACKET_BY_COMMAND = "command"
 
 #: The item kind whose page carries its weekly report's "In short" box.
 OVERSEER_RUN = "decided.overseer-run"
+
+# Only socket request threads install the listener's upkeep callback.
+on_sender_budget: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "on_sender_budget", default=None
+)
 
 _PACKET_CACHE_LOCK = threading.Lock()
 _IN_FLIGHT_PACKETS = 0
@@ -100,6 +106,10 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
         return PACKET_UNKNOWN, None, f"self-learn attention packet: unknown or expired item {item_id}"
     except attention_packet.TranscriptBusy:
         return PACKET_BUSY, None, "transcript reader busy"
+    except provenance.SenderScanBudget as exc:
+        if (rebuild := on_sender_budget.get()) is not None:
+            rebuild()
+        return PACKET_BY_COMMAND, None, str(exc)
     except provenance.NotSmall as exc:
         return PACKET_BY_COMMAND, None, str(exc)
     except attention_packet.OutsideLedger:

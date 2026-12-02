@@ -7,11 +7,12 @@ import selectors
 import signal
 import subprocess
 import time
+from threading import Event
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .procs import BoundedTimeout, OutputLimitExceeded, ProcessIdentity
+from .procs import BoundedCancelled, BoundedTimeout, OutputLimitExceeded, ProcessIdentity
 
 
 def _limited_output(proc, argv, timeout: float, limit: int) -> tuple[bytes, bytes]:
@@ -51,6 +52,7 @@ def run_bounded(
     check: bool = False,
     binary: bool = False,
     max_output_bytes: int | None = None,
+    cancel: Event | None = None,
 ) -> subprocess.CompletedProcess:
     if binary and isinstance(input, str):
         raise ValueError("run_bounded: binary=True requires input to be bytes or None, not str")
@@ -72,10 +74,22 @@ def run_bounded(
     )
     try:
         if max_output_bytes is None:
-            stdout, stderr = proc.communicate(input=input, timeout=timeout)
+            deadline = time.monotonic() + timeout
+            wait = timeout
+            while True:
+                if cancel is not None:
+                    if cancel.is_set():
+                        raise BoundedCancelled("child cancelled")
+                    wait = min(0.1, deadline - time.monotonic())
+                try:
+                    stdout, stderr = proc.communicate(input=input, timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is None or time.monotonic() >= deadline:
+                        raise
         else:
             stdout, stderr = _limited_output(proc, argv, timeout, max_output_bytes)
-    except (subprocess.TimeoutExpired, OutputLimitExceeded) as exc:
+    except (subprocess.TimeoutExpired, OutputLimitExceeded, BoundedCancelled) as exc:
         # start_new_session makes pid the group id. The leader may have
         # already exited while a descendant still owns a pipe: getpgid(pid)
         # would lose that group precisely when we still need to kill it.
@@ -83,6 +97,14 @@ def run_bounded(
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        if isinstance(exc, BoundedCancelled):
+            # Shutdown needs no output. A writer outside the group could keep
+            # a pipe open even after our own child has been killed.
+            assert proc.stdout is not None and proc.stderr is not None
+            proc.stdout.close()
+            proc.stderr.close()
+            proc.wait()
+            raise
         try:
             proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
