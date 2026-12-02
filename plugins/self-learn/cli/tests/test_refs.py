@@ -300,3 +300,38 @@ def test_sdk_markers_are_shared_with_statement_authorship(marker):
     entry.update(marker)
     assert refs.is_sdk(entry)
     assert refs.role_of(entry) == "relay"
+
+
+def test_top_level_resolution_searches_subagents_only_for_a_missing_row(roots, monkeypatch):
+    top = write(roots[0], REPO, SID, [asst("main", 1)])
+    child = write(roots[0], REPO, SID, [asst("child", 2)], sub="agent-one.jsonl")
+    searches = []
+    search = refs._subagent_files
+
+    def counted(*args):
+        searches.append(args[-1])
+        return search(*args)
+
+    monkeypatch.setattr(refs, "_subagent_files", counted)
+    assert refs.resolve(SID, uuid="a-1", roots=roots)._path == top
+    assert searches == []
+    ref = refs.resolve(SID, uuid="a-2", roots=roots)
+    assert ref._path == child and ref.subagent_file == "subagents/agent-one.jsonl"
+    assert searches == [None]
+    assert refs.resolve(SID, line=1, subagent_file=ref.subagent_file, roots=roots)._path == child
+    assert searches == [None, ref.subagent_file]
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b"\r\n\r\n", b"bare\rCR\n\nlast", "x\u2028y\n".encode(), b"\xff\n"])
+def test_cached_rows_follow_physical_lf_and_the_requested_utf8_policy(tmp_path, data):
+    from self_learn import transcript_lines
+
+    path = tmp_path / "rows.jsonl"
+    path.write_bytes(data)
+    expected = tuple(transcript_lines.split(data.decode("utf-8", errors="replace")))
+    assert refs._lines(path) == expected
+    if data == b"\xff\n":
+        with pytest.raises(UnicodeDecodeError):
+            refs._lines(path, strict=True)
+    else:
+        assert refs._lines(path, strict=True) == expected

@@ -130,14 +130,14 @@ def test_bad_store_does_not_abort_other_stores(tmp_path, monkeypatch, error):
     monkeypatch.setattr(p, "_file_sends", read)
     blocked = tmp_path / "unreadable"
     blocked.mkdir()
-    original_glob = Path.glob
+    original_stats = p._session_stats
 
-    def glob(target, *args, **kwargs):
+    def stats(target):
         if target == blocked:
             raise OSError("unreadable directory")
-        return original_glob(target, *args, **kwargs)
+        return original_stats(target)
 
-    monkeypatch.setattr(Path, "glob", glob)
+    monkeypatch.setattr(p, "_session_stats", stats)
     assert len(p.sweep([broken, blocked, Path("bad\0store"), good])) == 1
 
 
@@ -264,3 +264,18 @@ def test_hermes_cache_detects_database_replacement_with_same_size_and_mtime(tmp_
     assert p._db_stamp(path)[:2] == stamp[:2]
     assert p._db_stamp(path)[2] != stamp[2]
     assert role(root) == "user"
+
+
+def test_directory_walk_preserves_glob_order_hidden_logs_and_file_links(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    for sub in ("a-", ".hidden", "a"):
+        write(root, "log", [bash(f'hc send worker "{sub}"', 8)], proj=sub)
+    if os.name != "nt":
+        (root / "directory-link").symlink_to(root / "a", target_is_directory=True)
+        (root / "file-link.jsonl").symlink_to(root / "a" / "log.jsonl")
+    monkeypatch.chdir(root)
+    expected = sorted(Path(".").glob("**/*.jsonl"))
+    assert len(expected) == (3 if os.name == "nt" else 4)
+    assert [(key, stamp.st_size) for key, stamp in p._session_stats(Path("."))] == [
+        (str(path), path.stat().st_size) for path in expected
+    ]

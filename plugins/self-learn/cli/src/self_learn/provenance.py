@@ -71,6 +71,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from operator import attrgetter
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
@@ -873,10 +874,10 @@ def _disk_save(*, final: bool) -> None:
     when ``final``, else only when the last save is
     :data:`_DISK_SAVE_EVERY_SECS` old. A final save first drops entries
     whose transcript is gone. Never raises."""
-    if not _SAVING.get() or not _DISK.enabled:
+    if not _SAVING.get():
         return
     with _DISK_LOCK:
-        if not _DISK.dirty or _DISK.path is None:
+        if not _DISK.enabled or not _DISK.dirty or _DISK.path is None:
             return
         if not final and time.monotonic() - _DISK.saved_at < _DISK_SAVE_EVERY_SECS:
             return
@@ -890,12 +891,19 @@ def _disk_save(*, final: bool) -> None:
             if final:
                 for key in [k for k in _DISK.entries if not os.path.exists(k)]:
                     del _DISK.entries[key]
-            files = {key: [mtime_ns, size, [dataclasses.asdict(send) for send in sends],
-                           {str(p): (None if fp is None else list(fp)) for p, fp in deps.items()}]
-                     for key, (mtime_ns, size, sends, deps) in _DISK.entries.items()}
             with os.fdopen(fd, "w", encoding="ascii") as fh:
                 fd = None
-                json.dump({"version": _DISK_VERSION, "code": _code_hash(), "files": files}, fh)
+                # Keep the same JSON object, encoding one transcript at a time.
+                # The accelerated string encoder avoids a write per JSON token.
+                fh.write('{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash())))
+                separator = ""
+                for key, (mtime, size, sends, deps) in _DISK.entries.items():
+                    row = [mtime, size, [{k: getattr(s, k) for k in _SEND_FIELDS} for s in sends],
+                           {str(p): fp for p, fp in deps.items()}]
+                    fh.write(separator + json.dumps(key) + ": ")
+                    fh.write(json.dumps(row))
+                    separator = ", "
+                fh.write("}}")
             fsops.replace_staged(tmp, path)
             tmp = None
             _DISK.dirty = False
@@ -936,10 +944,10 @@ def _drop_stale_temporaries(folder: Path) -> None:
 def forget() -> None:
     """Drop every remembered send, in memory (the Hermes store's too) and
     in the file, so the next sweep reads each store anew. Never raises."""
-    _CACHE.clear()
-    _HERMES_CACHE.clear()
     path = _disk_path()
     with _DISK_LOCK:
+        _CACHE.clear()
+        _HERMES_CACHE.clear()
         _DISK.path, _DISK.entries, _DISK.dirty = path, {}, False
         try:
             path.unlink()
@@ -952,20 +960,7 @@ def _entry_current(entry: _Entry | None, st: os.stat_result) -> bool:
             and all(_fingerprint(p) == fp for p, fp in entry[3].items()))
 
 
-def _file_sends(path: Path) -> tuple[Send, ...]:
-    try:
-        st = path.stat()
-    except (OSError, ValueError):
-        return ()
-    key = str(path)
-    hit = _CACHE.get(key)
-    if hit is not None and _entry_current(hit, st):
-        return hit[2]
-    disk = _disk_entries() if _DISK.enabled else None
-    kept = disk.get(key) if disk is not None else None
-    if kept is not None and _entry_current(kept, st):
-        _CACHE[key] = kept
-        return kept[2]
+def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], bool]:
     codex = path.name.startswith("rollout-")
     agy = path.name == "transcript_full.jsonl"
     pi = ".pi" in path.parts
@@ -974,67 +969,99 @@ def _file_sends(path: Path) -> tuple[Send, ...]:
         session = "agy:" + path.parents[2].name
     cwd = None
     sends: list[Send] = []
-    try:
-        with path.open("rb") as fh:
-            for line in fh:
-                # Header/context rows carry cwd, even without a herdr mention.
-                if (_HERDR not in line
-                        and (_HC_CALL_GATE.search(line) is None
-                             or (_HC_CALL_BYTES.search(line) is None and _HC_CALL_ESCAPED.search(line) is None))
-                        and not ((codex or pi) and b'"cwd"' in line)):
-                    continue
-                try:
-                    raw = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(raw, dict):
-                    continue
-                try:
-                    if codex:
-                        if raw.get("type") in ("session_meta", "turn_context"):
-                            cwd = None
-                            cwd = _cwd(_object(raw.get("payload")).get("cwd"))
-                        row_sends = _codex_sends(raw, session, cwd)
-                    elif agy:
-                        row_sends = _agy_sends(raw, session)
-                    elif pi:
-                        if raw.get("type") == "session":
-                            cwd = None
-                            cwd = _cwd(raw.get("cwd"))
-                        row_sends = _pi_sends(raw, session, cwd)
-                    else:
-                        row_sends = _claude_sends(raw, session)
-                    sends.extend(_checked_sends(row_sends))
-                except _ROW_ERRORS:
-                    continue
-    except (OSError, ValueError):
-        return ()
+    with path.open("rb") as fh:
+        for line in fh:
+            # Header/context rows carry cwd, even without a herdr mention.
+            if (_HERDR not in line
+                    and (_HC_CALL_GATE.search(line) is None
+                         or (_HC_CALL_BYTES.search(line) is None and _HC_CALL_ESCAPED.search(line) is None))
+                    and not ((codex or pi) and b'"cwd"' in line)):
+                continue
+            try:
+                raw = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            try:
+                if codex:
+                    if raw.get("type") in ("session_meta", "turn_context"):
+                        cwd = None
+                        cwd = _cwd(_object(raw.get("payload")).get("cwd"))
+                    row_sends = _codex_sends(raw, session, cwd)
+                elif agy:
+                    row_sends = _agy_sends(raw, session)
+                elif pi:
+                    if raw.get("type") == "session":
+                        cwd = None
+                        cwd = _cwd(raw.get("cwd"))
+                    row_sends = _pi_sends(raw, session, cwd)
+                else:
+                    row_sends = _claude_sends(raw, session)
+                sends.extend(_checked_sends(row_sends))
+            except _ROW_ERRORS:
+                continue
     deps: dict[Path, Fingerprint | None] = {}
     unread: list[Path] = []
     sends += _expand_files(sends, deps, unread)
-    found = tuple(sends)
+    return tuple(sends), deps, bool(unread)
+
+
+def _cached_sends(key: str, st: os.stat_result, disk: dict[str, _Entry] | None) -> tuple[Send, ...]:
+    kept = disk.get(key) if disk is not None else None
+    if kept is not None and _entry_current(kept, st):
+        _CACHE[key] = kept
+        return kept[2]
+    found, deps, unread = _file_sends(Path(key))
     entry: _Entry = (st.st_mtime_ns, st.st_size, found, deps)
     _CACHE[key] = entry
-    with _DISK_LOCK:
-        if disk is None:
-            pass  # `provenance.disk_cache` is off: nothing is kept past this process
-        elif unread:
-            # A brief could not be read just now. In memory that lasts one
-            # process, as it always has; in the file it would make an agent's
-            # brief read as the person's words in every later process.
-            if disk.pop(key, None) is not None:
-                _DISK.dirty = True
-        else:
-            disk[key] = entry
+    if disk is None:
+        return found
+    if unread:
+        # A transient read fault must not masquerade as evidence in later processes.
+        if disk.pop(key, None) is not None:
             _DISK.dirty = True
+    elif kept != entry:
+        disk[key] = entry
+        _DISK.dirty = True
     _disk_save(final=False)
     return found
 
 
+def _session_stats(root: Path) -> Iterator[tuple[str, os.stat_result]]:
+    """Yield the glob's path order (equal-time sends use it as a tiebreaker)."""
+    if root.name == "brain" or os.name == "nt":
+        # The agy glob follows directory links at its explicit path components.
+        # Path.glob also handles Windows case matching and reparse points.
+        pattern = "*/.system_generated/logs/transcript_full.jsonl" if root.name == "brain" else "**/*.jsonl"
+        for path in sorted(root.glob(pattern)):
+            try:
+                yield str(path), path.stat()
+            except (OSError, ValueError):
+                continue
+        return
+
+    def children(folder: str) -> list[os.DirEntry[str]]:
+        with os.scandir(folder) as entries:
+            return sorted(entries, key=attrgetter("name"), reverse=True)
+
+    stack = children(str(root))
+    while stack:
+        item = stack.pop()
+        try:
+            if item.is_dir(follow_symlinks=False):
+                stack.extend(children(item.path))
+            elif item.name.endswith(".jsonl"):
+                # A scan rooted at "." prefixes names with "./"; Path.glob did not.
+                yield item.path.removeprefix("./"), item.stat()
+        except (OSError, ValueError):
+            continue
+
+
 def sweep(dirs: Iterable[Path]) -> SentIndex:
     """Read sends from harness stores; absent or malformed stores add nothing."""
-    on = _switch_on()
     with _DISK_LOCK:
+        on = _switch_on()
         if _DISK.enabled and not on:
             # Turned off under a running process (the host that runs the
             # nightly mine lives for days): what it already took from the
@@ -1044,6 +1071,11 @@ def sweep(dirs: Iterable[Path]) -> SentIndex:
             _CACHE.clear()
             _DISK.path, _DISK.entries, _DISK.dirty = None, {}, False
         _DISK.enabled = on
+        return _sweep(dirs)
+
+
+def _sweep(dirs: Iterable[Path]) -> SentIndex:
+    disk: dict[str, _Entry] | None = None
     sends: list[Send] = []
     for d in dict.fromkeys(dirs):
         try:
@@ -1053,10 +1085,15 @@ def sweep(dirs: Iterable[Path]) -> SentIndex:
                 db_sends = _hermes_sends(d / "state.db")
                 sends += db_sends + _expand_files(db_sends, {})
                 continue
-            pattern = "*/.system_generated/logs/transcript_full.jsonl" if d.name == "brain" else "**/*.jsonl"
-            for path in sorted(d.glob(pattern)):
+            for key, st in _session_stats(d):
                 try:
-                    sends += _file_sends(path)
+                    hit = _CACHE.get(key)
+                    if hit is not None and _entry_current(hit, st):
+                        sends += hit[2]
+                        continue
+                    if disk is None and _DISK.enabled:
+                        disk = _disk_entries()
+                    sends += _cached_sends(key, st, disk)
                 except _ROW_ERRORS:
                     continue
         except _ROW_ERRORS:

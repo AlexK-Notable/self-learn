@@ -624,3 +624,107 @@ def test_the_gate_is_not_the_pattern():
 def test_an_hc_send_is_still_found_through_the_gate(tmp_path):
     root = transcripts(tmp_path, f'hc send worker "{BRIEF}"')
     assert role(root) == "agent"
+
+
+def _session_opens(root, monkeypatch):
+    """Observe the ordinary Python file-open routes, including Path.open and os.open."""
+    import builtins
+    import io
+    from pathlib import Path
+
+    opened = []
+
+    def observe(opener):
+        def wrapper(target, *args, **kwargs):
+            if isinstance(target, (str, os.PathLike)) and Path(target).is_relative_to(root):
+                opened.append(Path(target))
+            return opener(target, *args, **kwargs)
+        return wrapper
+
+    for module in (builtins, io, os):
+        monkeypatch.setattr(module, "open", observe(module.open))
+    return opened
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["memory", "disk"])
+def test_mixed_sweep_keeps_the_ordered_sends_and_reads_only_changes(tmp_path, monkeypatch, restart):
+    root = tmp_path / "transcripts"
+
+    def transcript(name, message):
+        command = f'hc send worker "{message}"'
+        row = bash(command, 8, session=name)
+        path = write(root, name, [row])
+        return path, p.Send(p._epoch(row["timestamp"]), name, command, p.fold(command))
+
+    # Every send has the same timestamp. The old sweep broke ties by sorted path.
+    deleted, gone = transcript("d", "gone")
+    same_size, old_mtime = transcript("c", "before")
+    same_time, old_size = transcript("b", "first")
+    _, stable = transcript("a", "unchanged")
+    with p.saving():
+        assert p.sweep([root])._sends == [stable, old_size, old_mtime, gone]
+
+    st = same_time.stat()
+    _, new_size = transcript("b", "much longer")
+    os.utime(same_time, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert same_time.stat().st_mtime_ns == st.st_mtime_ns and same_time.stat().st_size != st.st_size
+    st = same_size.stat()
+    _, new_mtime = transcript("c", "after!")
+    os.utime(same_size, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+    assert same_size.stat().st_size == st.st_size and same_size.stat().st_mtime_ns != st.st_mtime_ns
+    deleted.unlink()
+    new_path, added = transcript("e", "new")
+    if restart:
+        fresh_process()
+    opened = _session_opens(root, monkeypatch)
+    with p.saving():
+        assert p.sweep([root])._sends == [stable, new_size, new_mtime, added]
+    assert sorted(opened) == sorted([same_size, same_time, new_path])
+
+
+def test_unchanged_sweep_neither_opens_logs_nor_rewrites_index(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    empty = write(root, "empty", [])
+    log = next(path for path in root.rglob("*.jsonl") if path != empty)
+    opened = _session_opens(root, monkeypatch)
+    writes = []
+    replace = p.fsops.replace_staged
+
+    def record(source, dest):
+        writes.append(dest)
+        return replace(source, dest)
+
+    monkeypatch.setattr(p.fsops, "replace_staged", record)
+    assert role(root) == "agent"
+    saved = p._disk_path()
+    assert sorted(opened) == sorted([empty, log]) and writes == [saved]
+    before = saved.stat()
+    for restart in (False, True):
+        if restart:
+            fresh_process()
+        opened.clear()
+        writes.clear()
+        assert role(root) == "agent"
+        assert opened == [] and writes == []
+        after = saved.stat()
+        assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_sweep_looks_up_the_disk_index_only_on_its_first_memory_miss(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    write(root, "empty", [])
+    lookups = []
+    entries = p._disk_entries
+
+    def counted():
+        lookups.append(1)
+        return entries()
+
+    monkeypatch.setattr(p, "_disk_entries", counted)
+    assert len(p.sweep([tmp_path / "absent"])) == 0 and lookups == []
+    assert role(root) == "agent" and lookups == [1]
+    fresh_process()
+    lookups.clear()
+    assert role(root) == "agent" and lookups == [1]
+    lookups.clear()
+    assert role(root) == "agent" and lookups == []

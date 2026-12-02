@@ -268,8 +268,8 @@ def _lines_cached(
     path: str, _mtime_ns: int, _size: int, strict: bool = False,
     _ctime_ns: int = 0, _mode: int = 0,
 ) -> tuple[str, ...]:
-    with open(path, encoding="utf-8", errors="strict" if strict else "replace", newline="") as fh:
-        return tuple(transcript_lines.split(fh.read()))
+    with open(path, encoding="utf-8", errors="strict" if strict else "replace", newline="\n") as fh:
+        return tuple(row.removesuffix("\n") for row in fh)
 
 
 def _lines(path: Path, *, strict: bool = False) -> tuple[str, ...]:
@@ -436,11 +436,12 @@ def _session_files(session: str, roots: list[Path]) -> list[tuple[int, Path]]:
     for i, root in enumerate(roots):
         if not root.is_dir():
             continue
-        for proj in sorted(root.iterdir()):
-            f = proj / name
-            if f.is_file():
-                out.append((i, f))
-    return out
+        with os.scandir(root) as projects:
+            for project in projects:
+                candidate = os.path.join(project.path, name)
+                if os.path.isfile(candidate):
+                    out.append((i, Path(candidate)))
+    return sorted(out)
 
 
 def _subagent_files(session: str, roots: list[Path], only: str | None) -> list[tuple[int, Path]]:
@@ -544,12 +545,8 @@ def resolve(
     if line is None and uuid is None:
         line = 1
     rs = _roots(roots)
-    pools = (
-        [_subagent_files(session, rs, subagent_file)]
-        if subagent_file is not None
-        else [_session_files(session, rs), _subagent_files(session, rs, None)]
-    )
-    for pool in pools:
+    for in_subagents in ((True,) if subagent_file is not None else (False, True)):
+        pool = _subagent_files(session, rs, subagent_file) if in_subagents else _session_files(session, rs)
         best: tuple | None = None
         for ri, path in pool:
             lines = _lines(path)
@@ -573,7 +570,7 @@ def resolve(
         if best is not None:
             _key, path, found_line = best
             sub = None
-            if pool is not pools[0] or subagent_file is not None:
+            if in_subagents:
                 native = Path(path)
                 sub = names.relative_key(path.parents[1], native)
             return _ref_at(path, found_line, session=session, subagent_file=sub, roots=rs, sent=sent)
