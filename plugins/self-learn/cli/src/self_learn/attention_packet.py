@@ -10,8 +10,9 @@ their transcript or workspace context, cases, the report, files, holds,
 grants, facts), pointers to look further, the conversation's state, the
 latest answer, and the cuts made to fit the bounds.
 
-:func:`build` reads the ledger and cache files only. It makes no model
-call, writes nothing to the ledger, and never runs git. One read of the
+:func:`build` reads evidence without changing the ledger or calling a model.
+Inbox collection can update the registration cache, and SQLite can create
+sidecars for Hermes. Only full readers publish the saved sender index. One read of the
 ledger's history is handed in by the verb that builds the packet
 (follow-ups 2, gap 1): a ``conflict.case-tampered`` item's ``case_edit``
 shows what the case said when it was decided through the caller's
@@ -394,9 +395,11 @@ def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float,
     except provenance.NotSmall:
         raise
     except Exception as exc:  # noqa: BLE001 -- context is a courtesy
+        if reader is not None and ref.startswith("transcript:"):
+            reader.check_copies()
         return None, _context_problem(exc)
-    if reader is not None and reader.budget is not None and ref.startswith("transcript:"):
-        reader.budget.check()
+    if reader is not None and ref.startswith("transcript:"):
+        reader.check_copies()
     if text is None:
         return None, "not found: the place it points to is not there any more"
     return limits.clip(text, f"{where}.context", MAX_CONTEXT_CHARS), None

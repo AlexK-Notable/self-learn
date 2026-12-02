@@ -362,6 +362,12 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   enumerates the stores on each build and reuses current per-file
   results. Reads of changed or uncached files and their referenced briefs
   share 32 reads and 384 MiB. The Hermes DB plus WAL limit is 8 MiB.
+  The service refuses a change it observes in the opened descriptor before
+  and after a transcript parse, a brief fingerprint, or the database and WAL
+  stamps before and after a query. An eligible brief or existing database
+  that cannot be read on a miss also goes to the command. A warm label can
+  differ from a fresh read during file rewrites or a database lock. These
+  context labels are display evidence from live stores. Mining uses full mode.
   The packet's 1.5 s context deadline also applies between reads.
   On a limit, an external transcript link, a special file, or a named
   `look_at` path, the service sends `command-only`. The UI starts
@@ -376,7 +382,8 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   serialises those state samples while packet builds run outside the lock.
 - Packet reads make no ledger write and take no commit lock. The sweep
   in the service reads its saved index and never writes it. The packet
-  command and nightly jobs write it. Reading a Hermes WAL database can
+  command and nightly jobs write it. Inbox collection can update
+  `<cache>/attention/registrations.json`. Reading a Hermes WAL database can
   create or update SQLite's WAL and shared-memory files beside it.
   Transcript roots come from the process override
   (`SELF_LEARN_OVERRIDE_REFS_TRANSCRIPT_ROOTS`), then the served ledger's

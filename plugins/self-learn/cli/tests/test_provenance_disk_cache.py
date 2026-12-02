@@ -1018,3 +1018,23 @@ def test_same_length_replacement_and_recreated_index(tmp_path, monkeypatch):
     assert bounded_role(root) == "user" and saved.read_bytes() == correct
     fresh_process()
     assert role(root) == "user"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX byte filename")
+def test_unrepresentable_filename_leaves_other_saved_rows_reusable(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    ordinary = next(root.rglob("*.jsonl"))
+    odd = root / os.fsdecode(b"sender-\xff.jsonl")
+    odd.write_bytes(ordinary.read_bytes())
+    assert role(root) == "agent"
+    saved = p._disk_path()
+    assert set(json.loads(saved.read_bytes())["files"]) == {str(ordinary)}
+    assert set(p._disk_read(saved)) == {str(ordinary)}
+    fresh_process()
+    parsed = []
+    parse = p._file_sends
+    def record(path):
+        parsed.append(path)
+        return parse(path)
+    monkeypatch.setattr(p, "_file_sends", record)
+    assert role(root) == "agent" and parsed == [odd]

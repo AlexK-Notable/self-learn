@@ -5196,9 +5196,15 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     across the packet. Loading a saved send index is capped
     at 64 MiB. An unavailable or oversized index leaves misses to the same
     parse budget. The service admits a direct in-store Hermes database name
-    or link and checks it again after the query. Observed changes during reads
-    return the packet to the command. Checks between files and rows also enforce the context
-    deadline. These checks cannot interrupt an individual filesystem call.
+    or link. The service refuses an unreadable eligible brief, a failed query
+    against an existing database, or a change observed in a transcript's
+    opened identity before and after parsing, a brief fingerprint, or the
+    database and WAL stamps before and after querying. It ranks quoted copies
+    by their admitted sizes. Directory, row and result checks enforce the
+    deadline between operations. An individual filesystem call can outlast it.
+    Context labels are display evidence. A warm hit can differ from a fresh
+    read while files are being rewritten or a database is locked. A directory
+    rotated away and back between checks can go undetected. Mining uses full mode.
   - The first exceeded limit produces `command-only` (or `packet_state:
     "command"` in the compound read). The UI starts `attention packet`
     with its 15 s subprocess timeout. An item naming arbitrary `look_at`
@@ -5230,7 +5236,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
 
   These packet reads perform no ledger write, take no commit lock and start
   no job or model. The service packet reader never writes the saved send
-  index. The packet command and nightly jobs can update it.
+  index. The packet command and nightly jobs can update it. Inbox collection
+  can write `<cache>/attention/registrations.json`.
   SQLite may create or update `state.db-wal` and `state.db-shm` beside a
   Hermes database opened read-only. Inbox collection can check
   `systemctl --user is-active`, and case history can run `git log` and

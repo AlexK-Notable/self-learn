@@ -96,7 +96,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
-from typing import Iterable, Sequence, cast
+from typing import Iterable, Iterator, Sequence, cast
 
 from .primitives import names
 from . import provenance, settings, transcript_lines
@@ -282,6 +282,12 @@ def _lines(path: Path, *, strict: bool = False) -> tuple[str, ...]:
     return _lines_cached(str(path), st.st_mtime_ns, st.st_size, strict, st.st_ctime_ns, st.st_mode)
 
 
+@dataclass(frozen=True)
+class _Copy:
+    rows: tuple[str, ...]
+    opened: os.stat_result
+
+
 class TranscriptRead:
     """One set of roots, one lazy send index, and (for a packet) checked copies."""
 
@@ -289,7 +295,7 @@ class TranscriptRead:
         self.roots = roots
         self.budget = budget
         self._real_roots: list[Path] | None = None
-        self._copies: dict[Path, tuple[str, ...]] = {}
+        self._copies: dict[Path, _Copy] = {}
         self._sent: provenance.SentIndex | None = None
 
     def lines(self, path: Path) -> tuple[str, ...]:
@@ -306,8 +312,24 @@ class TranscriptRead:
                     if self.budget.quote_rows > 128_000:
                         raise provenance.NotSmall("too many transcript lines")
                     rows.append(row.removesuffix(b"\n").decode("utf-8", errors="replace"))
-            self._copies[path] = tuple(rows)
-        return self._copies[path]
+            self._copies[path] = _Copy(tuple(rows), opened)
+        return self._copies[path].rows
+
+    def size(self, path: Path) -> int:
+        return self._copies[path].opened.st_size if self.budget is not None else path.stat().st_size
+
+    def check_copies(self) -> None:
+        if self.budget is None:
+            return
+        for path, copy in self._copies.items():
+            self.budget.check()
+            try:
+                current = path.stat()
+            except OSError as exc:
+                raise provenance.NotSmall("admitted transcript unavailable") from exc
+            if not provenance._same_transcript(copy.opened, current):
+                raise provenance.NotSmall("admitted transcript changed")
+        self.budget.check()
 
     def index(self) -> provenance.SentIndex:
         if self._sent is None:
@@ -475,36 +497,44 @@ def sent_index(roots: Sequence[Path | str] | None = None, *,
 # --------------------------------------------------------- the resolver
 
 
-def _session_files(session: str, roots: list[Path], *, bounded: bool = False) -> list[tuple[int, Path]]:
-    """(root index, path) of every top-level ``<session>.jsonl`` under any root."""
-    out: list[tuple[int, Path]] = []
-    name = f"{session}.jsonl"
+def _projects(roots: list[Path], budget: provenance.PacketBudget | None) -> Iterator[tuple[int, Path]]:
     for i, root in enumerate(roots):
-        if not root.is_dir():
-            continue
-        with os.scandir(root) as projects:
-            for project in projects:
-                candidate = Path(project.path) / name
-                present = candidate.exists() if bounded else candidate.is_file()
-                if present:
-                    out.append((i, candidate))
+        if budget is not None:
+            budget.check()
+        if root.is_dir():
+            with os.scandir(root) as projects:
+                for project in projects:
+                    if budget is not None:
+                        budget.check()
+                    yield i, Path(project.path)
+
+
+def _session_files(session: str, roots: list[Path], *, budget: provenance.PacketBudget | None = None) -> list[tuple[int, Path]]:
+    """(root index, path) of every top-level ``<session>.jsonl`` under any root."""
+    out = []
+    for i, project in _projects(roots, budget):
+        candidate = project / f"{session}.jsonl"
+        present = candidate.exists() if budget is not None else candidate.is_file()
+        if present:
+            out.append((i, candidate))
     return sorted(out)
 
 
-def _subagent_files(session: str, roots: list[Path], only: str | None) -> list[tuple[int, Path]]:
-    out: list[tuple[int, Path]] = []
-    for i, root in enumerate(roots):
-        if not root.is_dir():
-            continue
-        for proj in sorted(root.iterdir()):
-            d = proj / session
-            if only is not None:
-                f = d / only
-                if f.is_file():
-                    out.append((i, f))
-            elif (d / "subagents").is_dir():
-                out.extend((i, f) for f in sorted((d / "subagents").glob("agent-*.jsonl")))
-    return out
+def _subagent_files(session: str, roots: list[Path], budget: provenance.PacketBudget | None,
+                    only: str | None) -> list[tuple[int, Path]]:
+    out = []
+    for i, project in _projects(roots, budget):
+        d = project / session
+        if only is not None:
+            f = d / only
+            if f.is_file():
+                out.append((i, f))
+        elif (d / "subagents").is_dir():
+            for f in (d / "subagents").glob("agent-*.jsonl"):
+                if budget is not None:
+                    budget.check()
+                out.append((i, f))
+    return sorted(out)
 
 
 def _uuid_line(lines: Sequence[str], uuid: str, preferred: int | None = None) -> int | None:
@@ -599,9 +629,10 @@ def resolve(
     if line is None and uuid is None:
         line = 1
     rs = _roots(roots)
+    budget = reader.budget if reader else None
     for in_subagents in ((True,) if subagent_file is not None else (False, True)):
-        pool = _subagent_files(session, rs, subagent_file) if in_subagents else _session_files(
-            session, rs, bounded=reader is not None and reader.budget is not None)
+        pool = _subagent_files(session, rs, budget, subagent_file) if in_subagents else _session_files(
+            session, rs, budget=budget)
         best: tuple | None = None
         for ri, path in pool:
             lines = reader.lines(path) if reader else _lines(path)
@@ -617,7 +648,7 @@ def resolve(
                 at is not None,
                 bool(quote and e and _match(quote, _raw_text(e))),
                 len(lines),
-                path.stat().st_size,
+                reader.size(path) if reader else path.stat().st_size,
                 -ri,
             )
             if best is None or key > best[0] or (key == best[0] and str(path) < str(best[1])):
@@ -628,7 +659,12 @@ def resolve(
             if in_subagents:
                 native = Path(path)
                 sub = names.relative_key(path.parents[1], native)
-            return _ref_at(path, found_line, session=session, subagent_file=sub, roots=rs, sent=sent, reader=reader)
+            result = _ref_at(path, found_line, session=session, subagent_file=sub, roots=rs, sent=sent, reader=reader)
+            if reader:
+                reader.check_copies()
+            return result
+    if reader:
+        reader.check_copies()
     raise RefError(f"no transcript holds session {session} (line={line}, uuid={uuid})")
 
 
@@ -656,11 +692,12 @@ def follow(ref: Ref, *, quote: str | None = None, roots: Sequence[Path | str] | 
     line = _uuid_line(lines, ref.uuid, ref.line) if ref.uuid else None
     line = line if line is not None else _follow_line(lines, ref.line, quote)
     entry = _entry(lines[line - 1]) if 1 <= line <= len(lines) else None
-    if line == ref.line and ref._path == path and entry is not None and entry.get("uuid") == ref.uuid:
-        # Already resolved in this read. Keep its caller-supplied provenance
-        # classification instead of sweeping the transcript roots again.
-        return ref
-    return _ref_at(path, line, session=ref.session, subagent_file=ref.subagent_file, roots=_roots(roots), reader=reader)
+    already_resolved = line == ref.line and ref._path == path and entry is not None and entry.get("uuid") == ref.uuid
+    if not already_resolved:
+        ref = _ref_at(path, line, session=ref.session, subagent_file=ref.subagent_file, roots=_roots(roots), reader=reader)
+    if reader:
+        reader.check_copies()
+    return ref
 
 
 def locate(ref: Ref, *, roots: Sequence[Path | str] | None = None, quote: str | None = None) -> Path:
@@ -702,11 +739,13 @@ def _locate(ref: Ref, *, roots: Sequence[Path | str] | None = None,
         holds = at is not None
         e = _entry(lines[selected - 1])
         key = (holds and at == ref.line, holds, bool(quote and e and _match(quote, _raw_text(e))),
-               len(lines), p.stat().st_size, -ri)
+               len(lines), reader.size(p) if reader else p.stat().st_size, -ri)
         if best is None or key > best[0]:
             best = (key, p)
     if best is not None:
         return best[1]
+    if reader:
+        reader.check_copies()
     raise RefError(f"no file for {ref.origin} under project folder {ref.project_dir}")
 
 
@@ -974,10 +1013,12 @@ def excerpt(
         del texts[i]
     if len(texts[ref.line]) > total_chars:
         texts[ref.line] = texts[ref.line][:total_chars]
-    return [
+    result = [
         (
             ref if i == ref.line else _ref_at(path, i, session=ref.session, subagent_file=ref.subagent_file, roots=rs, reader=reader),
             texts[i],
         )
         for i in sorted(texts)
     ]
+    reader.check_copies()
+    return result

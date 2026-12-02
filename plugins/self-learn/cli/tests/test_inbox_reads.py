@@ -109,7 +109,7 @@ def test_a_packet_that_quotes_a_transcript_is_what_the_command_prints(tmp_path, 
     def watch(reader, path):
         rows = lines(reader, path)
         if reader.budget is not None:
-            assert reader._copies[path] is rows
+            assert reader._copies[path].rows is rows
             observed.append(weakref.ref(reader))
         return rows
     monkeypatch.setattr(refs.TranscriptRead, "lines", watch)

@@ -47,6 +47,13 @@ files are cached by path, file identity, size and timestamps, including the fing
 referenced brief files. Hermes reads are cached against both the database
 and its WAL, since WAL changes need not change the database file.
 
+Packet context labels are display evidence from live stores. The service refuses
+changes it observes when checking a transcript descriptor before and after a
+parse, a brief fingerprint, or database and WAL stamps around a query. These
+checks take place at different times. A warm label can differ from a fresh
+reader's during a rewrite or database lock, and a directory rotated away and
+back between checks can escape detection. Mining uses the full reader.
+
 Literal file substitutions in a herdr or hc text argument are read only when the
 file has neither an mtime nor a ctime later than the send. No shell is executed or variables expanded.
 """
@@ -664,6 +671,8 @@ def _hermes_sends(configured: Path, generation: int, budget: PacketBudget | None
     if budget is not None and after != stamp:
         raise NotSmall("Hermes database changed during query")
     if found is None:
+        if budget is not None and stamp is not None and stamp[0] is not None:
+            raise NotSmall("could not read Hermes database")
         return []
     # A view can repeat text across rows.
     cacheable = (size <= HERMES_BYTES and len(found) <= 4096
@@ -814,12 +823,13 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
     missing for a reason its fingerprint does not record (no file handles
     left, an I/O error), so the next sweep must try again."""
     out: list[tuple[Path, Send]] = []
-    failed: set[Path] = set()
+    conflicted: set[Path] = set()
 
     def incomplete(path: Path, *, changed: bool = False) -> None:
-        if changed and budget is not None:
-            raise NotSmall("changing sender brief")
-        failed.add(path)
+        if budget is not None:
+            raise NotSmall("changing or unreadable sender brief")
+        if changed:
+            conflicted.add(path)
         if unread is not None:
             unread.append(path)
 
@@ -829,7 +839,7 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
         except _ROW_ERRORS:
             continue
         for path in paths:
-            if path in failed:
+            if path in conflicted:
                 continue
             try:
                 before = _fingerprint(path)
@@ -847,6 +857,7 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
                 continue
             if budget is not None:
                 budget.charge(before[1], quote=False)
+            body = None
             try:
                 fd = fsops.open_regular(path, policy="provenance")
                 with os.fdopen(fd, "rb") as fh:
@@ -859,16 +870,15 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
                     if budget is not None and (opened.st_size > limit or len(raw) > limit):
                         raise NotSmall("growing sender brief")
                     body = raw.decode("utf-8").rstrip("\n")
-            except (OSError, ValueError) as exc:
-                incomplete(path, changed=isinstance(exc, (FileNotFoundError, NotADirectoryError)))
-                continue
+            except (OSError, ValueError):
+                pass  # Check the fingerprint even when opening, reading or decoding failed.
             try:
                 after = _fingerprint(path)
             except OSError:
                 incomplete(path)
                 continue
-            if after != before:
-                incomplete(path, changed=True)
+            if body is None or after != before:
+                incomplete(path, changed=after != before)
                 continue
             if len(body.encode("utf-8")) > 1024 * 1024:
                 continue
@@ -877,7 +887,7 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
                 if budget is not None:
                     budget.charge_sends([expanded])
                 out.append((path, expanded))
-    return [send for path, send in out if path not in failed]
+    return [send for path, send in out if path not in conflicted]
 
 
 _Entry = tuple[tuple[int, int, int, int], int, tuple[Send, ...], dict[Path, Fingerprint | None]]
@@ -1108,6 +1118,8 @@ def _write_snapshot(path: Path, entries: dict[str, _Entry], generation: int,
             fh.write('{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash())))
             separator = ""
             for key, (mtime, size, sends, deps) in entries.items():
+                if not _path_text_ok(key) or any(not _path_text_ok(str(p)) for p in deps):
+                    continue
                 row = [mtime, size, [{k: getattr(s, k) for k in _SEND_FIELDS} for s in sends],
                        {str(p): fp for p, fp in deps.items()}]
                 fh.write(separator + json.dumps(key) + ": ")
@@ -1395,26 +1407,24 @@ def sweep(dirs: Iterable[Path], *, budget: PacketBudget | None = None) -> SentIn
     cache = _begin_sweep(budget)
     stores = list(dict.fromkeys(dirs))
     roots = [d.resolve() for d in stores] if budget else []
-    seen: set[str] = set()
-    completed: list[Path] = []
     sends: list[Send] = []
-    try:
-        for d in stores:
+    for d in stores:
+        with _DISK_LOCK:
+            previous = _CACHE.copy()
+        try:
             try:
-                try:
-                    directory = stat.S_ISDIR(d.stat().st_mode)
-                except (FileNotFoundError, NotADirectoryError):
-                    directory = False
-                if not directory:
-                    completed.append(d)
-                    continue
-                if d.name == ".hermes":
+                directory = stat.S_ISDIR(d.stat().st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                directory = False
+            if d.name == ".hermes":
+                if directory:
                     db_sends = _hermes_sends(d / "state.db", cache.generation, budget)
                     sends += db_sends + _expand_files(db_sends, {}, budget=budget)
-                    continue
+                continue
+            if directory:
                 candidates = _session_stats(d) if budget is None else _session_stats(d, budget)
                 for key, st in candidates:
-                    seen.add(key)
+                    previous.pop(key, None)
                     if budget is not None:
                         budget.check()
                         if not stat.S_ISREG(st.st_mode):
@@ -1428,16 +1438,29 @@ def sweep(dirs: Iterable[Path], *, budget: PacketBudget | None = None) -> SentIn
                         if budget is not None:
                             raise NotSmall("cannot verify sender file") from exc
                         continue
-                completed.append(d)
-            except _ROW_ERRORS as exc:
-                if budget is not None:
-                    raise NotSmall("incomplete sender store listing") from exc
+        except _ROW_ERRORS as exc:
+            if budget is not None:
+                raise NotSmall("incomplete sender store listing") from exc
+            continue
+
+        # Scope the previous rows to this root's listing, outside the lock.
+        missing = {}
+        prefix = os.path.join(os.path.normcase(str(d)), "") if d.is_absolute() else None
+        for key, entry in previous.items():
+            if prefix is not None and not os.path.normcase(key).startswith(prefix):
                 continue
-    finally:
+            path = Path(key)
+            if not path.is_relative_to(d):
+                continue
+            if d.name == "brain":
+                rel = path.relative_to(d)
+                if len(rel.parts) != 4 or not rel.match("*/.system_generated/logs/transcript_full.jsonl"):
+                    continue
+            missing[key] = entry
         with _DISK_LOCK:
             if cache.generation == _DISK.generation:
-                for key in _CACHE.keys() - seen:
-                    if any(Path(key).is_relative_to(d) for d in completed):
+                for key, entry in missing.items():
+                    if _CACHE.get(key) is entry:
                         del _CACHE[key]
     if budget is None:
         _disk_save(final=False)

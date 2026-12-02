@@ -149,10 +149,13 @@ def test_locked_hermes_is_retried_in_the_same_service(packet_store, tmp_path):
     config.write_text(config.read_text().replace(str(root), os.pathsep.join((str(root), str(db.parent)))))
     with sqlite3.connect(db) as writer:
         writer.execute("BEGIN EXCLUSIVE")
-        assert context(host(home, item)["data"]) == "user: " + BRIEF
+        assert host(home, item).get("kind") == wire.KIND_COMMAND_ONLY
     fresh = command(item)
     assert context(fresh) == "agent: " + BRIEF
     assert _settled(host(home, item)["data"]) == _settled(fresh)
+    with sqlite3.connect(db) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        assert context(host(home, item)["data"]) == "agent: " + BRIEF
 
 
 def test_hermes_store_limit_and_retention(tmp_path, monkeypatch):
@@ -690,8 +693,9 @@ def test_transient_brief_stat_failure_keeps_the_other_brief(tmp_path, monkeypatc
         return stat(path, *args, **kwargs)
     with monkeypatch.context() as patch:
         patch.setattr(Path, "stat", failed)
-        b = budget()
-        index = p.sweep([root], budget=b)
+        with pytest.raises(p.NotSmall):
+            p.sweep([root], budget=budget())
+        index = p.sweep([root])
         assert refs.role_of(typed(BRIEF, 10), sent=index) == "agent"
         assert refs.role_of(typed("the other agent brief", 10), sent=index) == "user"
         assert str(log) not in p._CACHE
@@ -772,3 +776,191 @@ def test_hermes_checks_the_database_it_queries(tmp_path, monkeypatch, race):
         with pytest.raises(p.NotSmall):
             p.sweep([root], budget=budget())
     assert role(root) == ("agent" if race == "identity" else "user")
+
+
+@pytest.mark.parametrize("failed_open", [1, 2])
+def test_full_reader_retries_a_brief_and_keeps_successes(tmp_path, monkeypatch, failed_open):
+    brief = brief_file(tmp_path)
+    root = tmp_path / "senders"
+    log = write(root, "sender", [bash(f'hc send worker "$(cat \'{brief}\')"', at) for at in (7, 8)])
+    assert role(root) == "agent" and str(log) in p._CACHE and str(log) in p._DISK.entries
+    p.forget()
+    opens = []
+    original = p.fsops.open_regular
+    def flaky(path, **kwargs):
+        if path == brief:
+            opens.append(path)
+            if len(opens) == failed_open:
+                raise PermissionError("temporary brief failure")
+        return original(path, **kwargs)
+    monkeypatch.setattr(p.fsops, "open_regular", flaky)
+    with p.saving():
+        assert role(root) == "agent"
+    assert opens == [brief, brief]
+    assert str(log) not in p._CACHE and str(log) not in p._DISK.entries
+
+
+@pytest.mark.parametrize("fault", ["open", "read", "decode", "changed-decode"])
+def test_unread_brief_refuses_and_rechecks_its_fingerprint(tmp_path, monkeypatch, fault):
+    brief = brief_file(tmp_path)
+    root = send_file(tmp_path, f'hc send worker "$(cat \'{brief}\')"')
+    assert role(root) == "agent"
+    p.forget()
+    if fault == "decode":
+        brief.write_bytes(b"\xff")
+    samples = []
+    brief_fd = None
+    fingerprint, original, fstat = p._fingerprint, p.fsops.open_regular, os.fstat
+    def sample(path):
+        result = fingerprint(path)
+        if path == brief:
+            samples.append(result)
+        return result
+    def fail(path, **kwargs):
+        nonlocal brief_fd
+        if path == brief:
+            if fault == "open":
+                raise PermissionError("try again later")
+            if fault == "read":
+                return os.open(path, os.O_WRONLY)  # read(2) fails on this descriptor
+            brief_fd = original(path, **kwargs)
+            return brief_fd
+        return original(path, **kwargs)
+    def observed(fd):
+        st = fstat(fd)
+        if fd == brief_fd and fault == "changed-decode":
+            brief.write_bytes(b"\xff" * st.st_size)
+        return st
+    monkeypatch.setattr(os, "fstat", observed)
+    monkeypatch.setattr(p, "_fingerprint", sample)
+    monkeypatch.setattr(p.fsops, "open_regular", fail)
+    with pytest.raises(p.NotSmall):
+        p.sweep([root], budget=budget())
+    assert len(samples) >= 2
+    if fault == "changed-decode":
+        assert samples[0] != samples[-1]
+
+
+@pytest.mark.parametrize("stage", ["read", "follow", "excerpt"])
+def test_loss_of_admitted_quote_refuses_the_packet(packet_store, monkeypatch, stage):
+    home, item, _, path = packet_store
+    assert context(host(home, item)["data"]) == "user: " + BRIEF
+    owner, name = {"read": (refs.TranscriptRead, "lines"), "follow": (refs, "resolve"),
+                   "excerpt": (refs, "excerpt")}[stage]
+    original = getattr(owner, name)
+    def change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if path.exists():
+            if stage == "follow":
+                copy = path.with_suffix(".replacement")
+                copy.write_bytes(path.read_bytes())
+                copy.replace(path)
+            else:
+                path.unlink()
+        return result
+    monkeypatch.setattr(owner, name, change)
+    assert host(home, item).get("kind") == wire.KIND_COMMAND_ONLY
+
+
+@pytest.mark.parametrize("present_at_start", [False, True])
+def test_listing_preserves_rows_published_during_enumeration(tmp_path, monkeypatch, present_at_start):
+    root = tmp_path / "store"
+    root.mkdir()
+    log = root / "next.jsonl"
+    if present_at_start:
+        log.touch()
+        p.sweep([root])
+        assert str(log) in p._CACHE
+        log.unlink()
+    listing = p._session_stats
+    published = []
+    def interleave(folder, budget=None):
+        yield from listing(folder, budget)
+        if budget:
+            log.write_text("{}\n")
+            p.sweep([root])
+            published.append(p._CACHE[str(log)])
+    monkeypatch.setattr(p, "_session_stats", interleave)
+    p.sweep([root], budget=budget())
+    assert p._CACHE.get(str(log)) is published[0]
+
+
+def test_brain_prunes_only_its_own_pattern(tmp_path):
+    brain = tmp_path / "brain"
+    other = brain / "other"
+    log = write(other, "sibling", [])
+    own = brain / "task/.system_generated/logs/transcript_full.jsonl"
+    own.parent.mkdir(parents=True)
+    own.touch()
+    p.sweep([brain, other])
+    assert {str(own), str(log)} <= p._CACHE.keys()
+    own.unlink()
+    p.sweep([brain], budget=budget())
+    assert str(log) in p._CACHE and str(own) not in p._CACHE
+
+
+def test_sender_change_after_file_sends_refuses(tmp_path, monkeypatch):
+    root = send_file(tmp_path, f'hc send worker "{BRIEF}"')
+    assert role(root) == "agent"
+    p.forget()
+    parse = p._file_sends
+    def append(path, *args):
+        result = parse(path, *args)
+        with path.open("ab") as stream:
+            stream.write(b"{}\n")
+        return result
+    monkeypatch.setattr(p, "_file_sends", append)
+    with pytest.raises(p.NotSmall):
+        p.sweep([root], budget=budget())
+
+
+def test_missing_reference_checks_deadline_before_its_note(packet_store, monkeypatch):
+    home, _, root, _ = packet_store
+    b = budget()
+    reader = refs.TranscriptRead([root], b)
+    args = home, "transcript:missing#L1", attention_packet._Limits(), "statement", b.deadline, reader
+    assert "not found" in attention_packet._context(*args)[1]
+    resolve = refs.resolve
+    def expire(*args, **kwargs):
+        try:
+            return resolve(*args, **kwargs)
+        finally:
+            b.deadline = 0
+    monkeypatch.setattr(refs, "resolve", expire)
+    with pytest.raises(p.NotSmall):
+        attention_packet._context(*args)
+
+
+@pytest.mark.parametrize("subagent", [None, "subagents/agent-one.jsonl"])
+def test_missing_session_stops_between_project_directories(tmp_path, monkeypatch, subagent):
+    root = tmp_path / "store"
+    for name in ("a", "b", "c"):
+        (root / name).mkdir(parents=True)
+    b = budget()
+    reader = refs.TranscriptRead([root], b)
+    visits = []
+    stat = Path.stat
+    def expire(path, *args, **kwargs):
+        if path.name in ("missing.jsonl", "agent-one.jsonl"):
+            visits.append(path)
+            b.deadline = 0
+        return stat(path, *args, **kwargs)
+    with pytest.raises(refs.RefError):
+        refs.resolve("missing", roots=[root], reader=reader, subagent_file=subagent)
+    monkeypatch.setattr(Path, "stat", expire)
+    with pytest.raises(p.NotSmall):
+        refs.resolve("missing", roots=[root], reader=reader, subagent_file=subagent)
+    assert len(visits) == 1
+
+
+def test_quote_size_belongs_to_the_admitted_copy(packet_store):
+    _, _, root, path = packet_store
+    reader = refs.TranscriptRead([root], budget())
+    original_size = path.stat().st_size
+    assert reader.lines(path) and reader.size(path) == original_size
+    with path.open("ab") as stream:
+        stream.write(b"{}\n")
+    assert path.stat().st_size > original_size
+    assert reader.size(path) == original_size
+    with pytest.raises(p.NotSmall):
+        reader.check_copies()

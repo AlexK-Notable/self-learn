@@ -344,7 +344,7 @@ def test_denied_candidate_uses_running_path_is_file_semantics(tmp_path, monkeypa
     assert refs._session_files("s", [tmp_path]) == [(0, denied)]
     directory = tmp_path / "other" / "s.jsonl"
     directory.mkdir(parents=True)
-    assert refs._session_files("s", [tmp_path], bounded=True) == [(0, denied), (0, directory)]
+    assert refs._session_files("s", [tmp_path], budget=refs.provenance.PacketBudget(float("inf"))) == [(0, denied), (0, directory)]
     assert refs._session_files("s", [tmp_path]) == [(0, denied)]
     original = os.stat
 
