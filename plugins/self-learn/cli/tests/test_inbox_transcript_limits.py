@@ -967,7 +967,7 @@ def test_quote_size_belongs_to_the_admitted_copy(packet_store):
 
 
 @pytest.mark.parametrize("endpoint", ["packet", "inbox-item"])
-def test_only_sender_scan_refusals_schedule_a_retry(packet_store, monkeypatch, capsys, endpoint):
+def test_only_sender_scan_refusals_schedule_a_retry(enable_sender_rebuild, packet_store, monkeypatch, capsys, endpoint):
     home, item, _, _ = packet_store
     monkeypatch.setattr(reads, "_warm_last_started", {})
     # A current header suppresses the startup trigger. The fake runner never repairs misses.
@@ -1018,7 +1018,7 @@ def test_only_sender_scan_refusals_schedule_a_retry(packet_store, monkeypatch, c
     assert calls == [home, home]
 
 
-def test_listener_recovers_after_real_warm_child(packet_store, monkeypatch):
+def test_listener_recovers_after_real_warm_child(enable_sender_rebuild, packet_store, monkeypatch):
     home, item, _, _ = packet_store
     monkeypatch.setattr(p, "SWEEP_FILES", 0)
     assert "sender scan budget" in host(home, item)["error"]

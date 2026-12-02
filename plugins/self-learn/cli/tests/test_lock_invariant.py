@@ -1232,6 +1232,8 @@ class TestEveryCommandSurvivesAHeldLock:
             _project_record("lrn-eeee0003"),
             project_path=env.host,
         )
+        if cmd == "_cmd_provenance_warm":
+            monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "empty"))
         if cmd == "_cmd_config" and argv[:2] == ["config", "unset"]:
             # U-settings Phase 2: `config_unset`'s pre-lock idempotent
             # check (`config.settings_leaf` -> None when the key is

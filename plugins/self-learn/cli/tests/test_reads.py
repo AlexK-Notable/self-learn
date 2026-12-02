@@ -673,7 +673,7 @@ def test_starting_does_not_touch_the_process_s_file_mode_mask(home):
         os.umask(mask)
 
 
-def test_start_rebuilds_only_a_cold_enabled_index(home, monkeypatch):
+def test_start_rebuilds_only_a_cold_enabled_index(enable_sender_rebuild, home, monkeypatch):
     from self_learn import provenance
 
     calls = []
@@ -693,7 +693,7 @@ def test_start_rebuilds_only_a_cold_enabled_index(home, monkeypatch):
             assert calls == ([home] if state == "cold" else [])
 
 
-def test_reexec_waits_for_running_rebuild_and_excludes_another(home, tmp_path, monkeypatch):
+def test_reexec_waits_for_running_rebuild_and_excludes_another(enable_sender_rebuild, home, tmp_path, monkeypatch):
     from self_learn import provenance
 
     entered, release, replaced = threading.Event(), threading.Event(), threading.Event()
@@ -729,10 +729,8 @@ def test_reexec_waits_for_running_rebuild_and_excludes_another(home, tmp_path, m
     assert replaced.is_set() and calls == [home]
 
 
-def test_cold_listener_passes_only_scratch_sender_roots(tmp_path, monkeypatch):
+def _cold_listener_calls(tmp_path, monkeypatch):
     import subprocess
-    import sys
-    from pathlib import Path
 
     from self_learn import provenance
     from self_learn.primitives import procs
@@ -752,9 +750,22 @@ def test_cold_listener_passes_only_scratch_sender_roots(tmp_path, monkeypatch):
     listener = reads.start(home)
     assert listener is not None
     listener.close()
-    [(argv, env)] = calls
+    return calls
+
+
+def test_cold_listener_skips_rebuild_by_default(tmp_path, monkeypatch):
+    commands = [argv for argv, _env in _cold_listener_calls(tmp_path, monkeypatch)]
+    assert commands == []
+
+
+def test_cold_listener_passes_only_scratch_sender_roots(enable_sender_rebuild, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    [(argv, env)] = _cold_listener_calls(tmp_path, monkeypatch)
     assert argv == [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"]
-    assert Path(env["SELF_LEARN_HOME"]) == home
+    assert Path(env["SELF_LEARN_HOME"]) == tmp_path / "listener-home"
     # Resolve with the child's interpreter, environment and ledger. This
     # lists path names only, even when a broken redirect points at real data.
     probe = subprocess.run([argv[0], "-c",
@@ -763,11 +774,11 @@ def test_cold_listener_passes_only_scratch_sender_roots(tmp_path, monkeypatch):
         env=env, capture_output=True, check=True, timeout=10)
     stores = json.loads(probe.stdout)
     assert stores and all(Path(store).resolve().is_relative_to(tmp_path.resolve()) for store in stores), stores
-    assert env.get("SELF_LEARN_TRANSCRIPT_ROOTS") == str(tmp_path / "transcripts-default")
+    assert env.get("SELF_LEARN_TRANSCRIPT_ROOTS") == str(tmp_path / "transcripts")
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="uses procfs to observe the group")
-def test_close_reaps_running_rebuild_and_stops_its_descendant(home, tmp_path, monkeypatch):
+def test_close_reaps_running_rebuild_and_stops_its_descendant(enable_sender_rebuild, home, tmp_path, monkeypatch):
     import subprocess
     import sys
     import time

@@ -53,6 +53,22 @@ def windows_session_profile():
 
 
 @pytest.fixture(autouse=True)
-def _isolated_transcript_roots(monkeypatch, tmp_path):
-    """Listener startup can launch a fresh CLI before the first packet is read."""
-    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts-default"))
+def _disable_sender_rebuild():
+    """Keep ordinary listeners working without scheduling a transcript sweep."""
+    from self_learn.reads import Listener
+
+    warm_if_due = Listener.warm_if_due
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Listener, "warm_if_due", lambda self, *, startup=False: None)
+        yield warm_if_due
+
+
+@pytest.fixture
+def enable_sender_rebuild(_disable_sender_rebuild, tmp_path):
+    """Allow the real scheduler only after its child has scratch transcript roots."""
+    from self_learn.reads import Listener
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts"))
+        patch.setattr(Listener, "warm_if_due", _disable_sender_rebuild)
+        yield

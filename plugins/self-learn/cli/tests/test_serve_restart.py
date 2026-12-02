@@ -279,6 +279,7 @@ raise SystemExit(serve.run_forever(home,cache_dir=cache,tick_secs=.2,max_ticks=8
 ''')
     writes = tmp_path / "result-writes"
     env = dict(os.environ, SELF_LEARN_HOME=str(home), XDG_CACHE_HOME=str(tmp_path / "xdg"),
+               SELF_LEARN_PROVENANCE_DISK_CACHE="0",  # both process images start without pytest fixtures
                PROBE_CACHE=str(cache), PROBE_BOOT=str(boots), PROBE_TICK=str(tick), PROBE_WRITES=str(writes))
     with subprocess.Popen([sys.executable, str(driver)], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as proc:
