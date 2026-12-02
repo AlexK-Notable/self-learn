@@ -285,3 +285,91 @@ def test_home_says_when_the_syncing_state_could_not_be_read(tmp_path, monkeypatc
     page = _client(sb).get("/").text
     assert "Whether background syncing is running could not be read just now." in page
     assert "Background syncing is running normally." not in page
+
+
+def test_an_item_page_quoting_a_transcript_starts_no_command_with_a_real_listener(
+    tmp_path, monkeypatch
+):
+    """End-to-end through `/inbox/<id>` against a real host read listener:
+    a transcript-quoting item renders its quoted conversation with no
+    `attention packet` subprocess started, while a `look_at` item through
+    the same listener still falls back to `attention packet`. Mutation:
+    re-introduce the `transcript:` refusal -> `_run_cli` is called for the
+    transcript item, red."""
+    import json
+    from datetime import datetime, timezone
+    from starlette.testclient import TestClient
+    from self_learn import attention, attention_packet, reads, statements
+    from self_learn_ui.app import create_app
+    from self_learn_ui.ask_runner import FakeAskRunner
+    from self_learn_ui.env import EnvConfig
+    from self_learn_ui.sse import AppEventHub
+    from support import make_env
+    from test_inbox import TOKEN
+
+    sb = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(sb.ledger))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.delenv("SELF_LEARN_UI_CLI_BIN", raising=False)
+
+    root = tmp_path / "transcripts"
+    proj = root / "proj-page"
+    proj.mkdir(parents=True)
+    session = "sess-page-e2e"
+    (proj / f"{session}.jsonl").write_text(
+        json.dumps({"type": "user", "uuid": "u1", "timestamp": "2026-10-01T10:00:00Z",
+                    "sessionId": session, "message": {"role": "user", "content": "quote from transcript"}}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(root))
+    stmt_id = statements.add(
+        sb.ledger, verbatim="quote from transcript",
+        source={"message_ref": f"transcript:{session}#L1", "surface": "conversation"},
+        recorded_by="human",
+    )
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tx_item = attention._new_item(  # noqa: SLF001
+        "ask.system-change", "q-page-tx", title="Transcript ask?", since=now,
+        by="overseer", refs=[stmt_id], question="Should this use the transcript?",
+    )
+    named = tmp_path / "files" / "check.txt"
+    named.parent.mkdir(parents=True)
+    named.write_text("file body\n", encoding="utf-8")
+    file_item = attention._new_item(  # noqa: SLF001
+        "ask.system-change", "q-page-file", title="File ask?", since=now,
+        by="overseer", refs=[], question="Check this file?", look_at=[str(named)],
+    )
+    monkeypatch.setattr(attention, "collect", lambda _home, **_k: [tx_item, file_item])
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
+
+    cli_calls: list[list[str]] = []
+    file_packet = attention_packet.build(sb.ledger, file_item["id"])
+
+    def spy_run_cli(args, **kw):
+        cli_calls.append(list(args))
+        return 0, json.dumps(file_packet), ""
+
+    monkeypatch.setattr(ledger, "_run_cli", spy_run_cli)
+    hub = AppEventHub()
+    env = EnvConfig(self_learn_home=sb.ledger, ui_port=7357, ui_browser=None, pane_model="m",
+                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+    app = create_app(env=env, token=TOKEN, runner=FakeRunner(), app_hub=hub, start_watcher=False,
+                     ask_runner=FakeAskRunner(publish=hub.publish_nowait))
+    listener = reads.start(sb.ledger)
+    assert listener is not None
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:7357") as client:
+            client.cookies.set("slu_token", TOKEN)
+            # Positive control: a look_at item still falls back to `attention packet`.
+            file_resp = client.get(f"/inbox/{file_item['id']}")
+            assert file_resp.status_code == 200 and 'id="ws-evidence-h"' in file_resp.text
+            assert cli_calls == [["attention", "packet", file_item["id"], "--json"]]
+            cli_calls.clear()
+
+            # Transcript-quoting item: answered by the listener with zero CLI calls.
+            tx_resp = client.get(f"/inbox/{tx_item['id']}")
+            assert tx_resp.status_code == 200 and 'id="ws-evidence-h"' in tx_resp.text
+            assert "quote from transcript" in tx_resp.text
+            assert cli_calls == []
+    finally:
+        listener.close()

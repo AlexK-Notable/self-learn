@@ -4999,16 +4999,20 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   `host-state`) are below.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
-  only when it can be built from the ledger and the cache (below): one
-  that would sweep the transcripts stays a command that can be stopped
-  and gives its memory back.
+  for both ledger-only items and items that quote an agent transcript
+  (below), capped at two concurrent packet builds and dropping cached
+  whole-transcript line tuples when idle; only an item that names
+  arbitrary files to look at (`look_at`) stays a command that can be
+  stopped and gives its memory back.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
-  (more than four requests at once, after a 5 s wait), `stale-code`
-  (below) and *(S-210)* `command-only` (the answer is the
-  command's to make, never the service's: an inbox item's packet that
-  would read an agent transcript or a file the item points at) all mean
+  (more than four requests at once, or more than two packet builds at
+  once, after a 5 s wait), `stale-code`
+  (below) and *(S-210, narrowed by S-NEXT-packet-transcripts)*
+  `command-only` (the answer is the command's to make, never the
+  service's: an inbox item's packet that names arbitrary files to look at,
+  `look_at`) all mean
   "start the command instead": the client treats them as no answer. A
   client older than a kind treats it the same way: only `no-home` and
   `failed` are errors to it. `no-home` (the
@@ -5039,7 +5043,9 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   worked out counts as different. The modules the reads use are loaded
   when the listener starts, so that a request is not the first to import
   one after the files changed (`ask` among them: a packet's billing line
-  imports it).
+  imports it; `provenance`, `transcript_lines`, `scan`, and the lazy
+  platform backends `primitives._fsops_posix` and
+  `primitives._names_posix` for transcript-quoting packets).
 - **Whose environment.** A read runs in the service's process, with the
   service's environment, not the asker's. Where an answer depends on the
   environment (a setting's value and source in `config`, the inbox's
@@ -5056,6 +5062,14 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   the UI's environment) for one left to the command. When the two
   environments differ, the ask panel can say the agent is unavailable on
   one item and not on another. Both are normally user units with the same
+  environment. *(S-NEXT-packet-transcripts)* Transcript roots
+  (`refs.transcript_roots`) and sibling harness stores
+  (`provenance.sender_dirs`) read no shell or session markers: they
+  resolve config-first (`refs.transcript_roots`, then
+  `SELF_LEARN_TRANSCRIPT_ROOTS`, then `~/.claude/projects` and
+  `~/.claude/archive/sessions` expanded against the user's home), so the
+  service and the command resolve the same folders under the same user
+  unless `SELF_LEARN_TRANSCRIPT_ROOTS` is set in only one unit's
   environment.
 - **The socket** is bound under a name of its own, given mode 0600, moved
   onto `reads.sock` and only then told to listen, so nobody can reach it
@@ -5179,26 +5193,41 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     than one tick (a service that stopped leaves its last heartbeat
     behind).
 
-  **The packet stays out of the transcripts.** Building a packet can
-  quote a statement's conversation from an agent transcript, and telling
-  a typed turn from a sent one sweeps every harness store on the machine
-  (`provenance`): a stat of every transcript, the whole of each changed
-  one read, and a sweep file that one process loads once and never sees
-  another update. A service that did that for a page would hold the
-  memory and the time, in the process that runs the nightly jobs. No
-  cheap test can say the sweep is current (an active session's transcript
-  always changes, and the test itself is the stat of every file). So the
-  service builds a packet only when it needs neither: with
-  `attention_packet.build(..., ledger_only=True)`, a statement whose
-  conversation is in an agent transcript (`transcript:` ref), or an item
-  that names files to look at (`look_at`, the overseer's words: any may
-  be a pipe, a device or a large file), stops the build before either is
-  opened, and the read answers `command-only`. That check comes before
-  the statements' time budget, so a statement reached late is still sent
-  to the command, never served as "not read (time budget)". A statement in
-  the workspace's own conversation, a case, a lesson, a hook and its
-  script, a weekly report, a run's record: all of these are served. The
-  sweep's file is not touched.
+  **Transcript-quoting packets run in the service; `look_at` stays a
+  command** *(S-NEXT-packet-transcripts, revising S-210)*. The service
+  builds packets whose statements quote an agent transcript
+  (`transcript:` refs) using `attention_packet.build(...,
+  allow_look_at=False)` under `provenance.saving()`, returning the same
+  packet `attention packet <id> --json` prints and keeping the sweep
+  cache (`<cache>/provenance/sends.json`) warm without touching the
+  ledger or taking the commit lock. Two bounds keep the long-lived
+  service healthy over days of running:
+
+  - At most `MAX_PACKETS_AT_ONCE` (2) of the `MAX_AT_ONCE` (4) listener
+    turns may build packets at once (`packet` reads, or `inbox-item`
+    reads with `packet: true`); a third waits up to 5 s and then gets
+    `busy` (falling back to `attention packet`), while fast reads
+    (`attention`, `list`, `inbox-item` without a packet, `record`,
+    `host-state`) keep at least two turns free.
+  - Once no packet build is in flight, `inbox_page` clears
+    `refs._lines_cached` so whole-transcript line tuples (up to 16 full
+    transcript files) are never pinned in RAM between requests.
+    `attention_packet._context` keeps its 1.5 s `CONTEXT_BUDGET_SECS`
+    deadline, and the UI item page keeps its 1.5 s wait with late
+    `/inbox/<id>/evidence` loading.
+
+  Only an item that names arbitrary files to look at (`look_at`, written
+  by the overseer model) is still refused `command-only` before
+  `filter_look_at` stats any path. Under the command's confinement,
+  `filter_look_at` accepts any existing path at depth ≥ 2 (including
+  FIFOs, character devices such as `/dev/zero`, sockets, and slow mounts)
+  and `_file` calls `read_bytes()` on the whole file before slicing and
+  enumerates directories unboundedly. In `attention packet` the UI's
+  15 s subprocess timeout kills a hung or oversized read and reclaims its
+  memory; inside the long-lived service it would permanently hold a turn
+  or exhaust memory. A statement in an agent transcript or the
+  workspace's own conversation, a case, a lesson, a hook and its script,
+  a weekly report, a run's record: all of these are served.
 
   Two files the packet opens are found through ledger data, and both are
   checked the same way in the command and in the service

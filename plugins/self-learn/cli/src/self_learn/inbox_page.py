@@ -20,11 +20,14 @@ Each is as forgiving as the web UI code it replaced (the UI's
   ``None``: it offers no change;
 - a weekly report that is missing or unreadable is its error text.
 
-The packet is built here only from the ledger and the cache
-(``attention_packet.build(..., ledger_only=True)``): when it would quote a
-conversation from an agent transcript, or read a file the item points at,
-it is left to the ``attention packet`` command, a process that can be
-stopped and gives its memory back.
+The packet is built here for ledger items and items that quote an agent
+transcript alike (``attention_packet.build(..., allow_look_at=False)``):
+only an item that names arbitrary files to look at (``look_at``) is left
+to the ``attention packet`` command, a process that can be stopped and
+gives its memory back. Once no packet build is in flight, cached whole-
+transcript line tuples (:func:`self_learn.refs._lines_cached`) are cleared
+so a long-lived host service does not retain whole transcripts between
+clicks.
 
 Reads only: nothing here writes to the ledger, takes a lock, or starts a
 job or a model call. Two things may run as they do in the command: the
@@ -36,6 +39,8 @@ file (``cases.decided_text``).
 from __future__ import annotations
 
 import re
+import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -47,12 +52,25 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PACKET_OK = "ok"
 PACKET_UNKNOWN = "unknown"
 PACKET_FAILED = "failed"
-#: Left to ``self-learn attention packet <id> --json``: it would read an
-#: agent transcript or a file the item points at.
+#: Left to ``self-learn attention packet <id> --json``: the item names
+#: arbitrary files to look at (``look_at``).
 PACKET_BY_COMMAND = "command"
 
 #: The item kind whose page carries its weekly report's "In short" box.
 OVERSEER_RUN = "decided.overseer-run"
+
+_PACKET_CACHE_LOCK = threading.Lock()
+_IN_FLIGHT_PACKETS = 0
+
+
+def _release_transcript_lines() -> None:
+    """Drop whole-transcript line tuples cached by :mod:`refs` once no
+    packet build is in flight, so a long-lived host service does not pin
+    up to 16 whole transcripts in RAM between clicks (02 §3a.10b)."""
+    refs = sys.modules.get("self_learn.refs")
+    clear = getattr(getattr(refs, "_lines_cached", None), "cache_clear", None)
+    if callable(clear):
+        clear()
 
 
 # ------------------------------------------------------------------ the packet
@@ -63,16 +81,19 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
     ``attention packet <id> --json`` prints (``PACKET_OK``), or
     ``PACKET_UNKNOWN`` (no item has that id: the command's exit 2), or
     ``PACKET_FAILED`` with the command's own words (its exit 1), or
-    ``PACKET_BY_COMMAND`` when building it would read outside the ledger
-    and the cache. *items*: the inbox's items, already read beside the list
+    ``PACKET_BY_COMMAND`` when the item names files to look at
+    (``look_at``). *items*: the inbox's items, already read beside the list
     (``attention.read_with_items``) and holding the item. Never raises."""
     from . import attention_packet, cases
 
     if not isinstance(item_id, str) or ITEM_ID_RE.fullmatch(item_id) is None:
         return PACKET_UNKNOWN, None, f"self-learn attention packet: unknown or expired item {item_id}"
+    global _IN_FLIGHT_PACKETS
+    with _PACKET_CACHE_LOCK:
+        _IN_FLIGHT_PACKETS += 1
     try:
         built = attention_packet.build(home, item_id, decided_reader=cases.decided_text,
-                                       items=items, ledger_only=True)
+                                       items=items, allow_look_at=False)
     except attention_packet.UnknownItem:
         return PACKET_UNKNOWN, None, f"self-learn attention packet: unknown or expired item {item_id}"
     except attention_packet.OutsideLedger:
@@ -80,6 +101,11 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
     except Exception as exc:  # noqa: BLE001 - the command's exit 1, in its words
         return PACKET_FAILED, None, (f"self-learn attention packet: the packet could not be built: "
                                      f"{type(exc).__name__}: {exc}")
+    finally:
+        with _PACKET_CACHE_LOCK:
+            _IN_FLIGHT_PACKETS -= 1
+            if _IN_FLIGHT_PACKETS == 0:
+                _release_transcript_lines()
     return PACKET_OK, built, None
 
 
