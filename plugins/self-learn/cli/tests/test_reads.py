@@ -671,3 +671,59 @@ def test_starting_does_not_touch_the_process_s_file_mode_mask(home):
         started.close()
     finally:
         os.umask(mask)
+
+
+def test_start_rebuilds_only_a_cold_enabled_index(home, monkeypatch):
+    from self_learn import provenance
+
+    calls = []
+    monkeypatch.setattr(reads, "_run_warm", calls.append)
+    for state in ("current", "stale", "disk-off", "listener-off", "cold"):
+        with monkeypatch.context() as m:
+            m.setattr(provenance, "saved_index_usable", lambda: state == "current")
+            m.setattr(reads, "code_is_stale", lambda: state == "stale")
+            m.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0" if state == "disk-off" else "1")
+            m.setenv("SELF_LEARN_SERVE_READS", "0" if state == "listener-off" else "1")
+            listener = reads.start(home)
+            if state == "listener-off":
+                assert listener is None
+            else:
+                assert listener is not None
+                listener.close()
+            assert calls == ([home] if state == "cold" else [])
+
+
+def test_reexec_waits_for_running_rebuild_and_excludes_another(home, tmp_path, monkeypatch):
+    from self_learn import provenance
+
+    entered, release, replaced = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def rebuild(where):
+        calls.append(where)
+        entered.set()
+        release.wait(10)
+
+    monkeypatch.setattr(provenance, "saved_index_usable", lambda: False)
+    monkeypatch.setattr(reads, "_run_warm", rebuild)
+    listener = reads.start(home)
+    assert listener is not None and entered.wait(2)
+    # Outside the interval, the in-flight guard is the only thing preventing another child.
+    monkeypatch.setattr(reads, "_warm_last_started", {})
+    monkeypatch.setattr(serve, "_new_code_imports", lambda: (True, ""))
+    monkeypatch.setattr(serve, "_reexec", lambda *args: replaced.set())
+    watch = serve._CodeWatch("old", 1.0)
+    restart = threading.Thread(target=serve._attempt_reexec, args=(home, tmp_path, watch),
+                               kwargs=dict(pid=1, tick_secs=60, current="new", env_now=None, moment=1.0))
+    try:
+        listener.warm_if_due()
+        restart.start()
+        assert _wait_for(lambda: reads._warm_lock.locked() or replaced.is_set())
+        assert not replaced.is_set()
+        assert calls == [home]
+    finally:
+        release.set()
+        if restart.ident is not None:
+            restart.join(10)
+        listener.close()
+    assert replaced.is_set() and calls == [home]

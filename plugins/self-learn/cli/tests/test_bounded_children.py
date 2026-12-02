@@ -1110,3 +1110,20 @@ def test_detached_group_check_catches_a_missing_group():
                    "launch(_DETACHED_FLAGS ^ subprocess.CREATE_NEW_PROCESS_GROUP)"):
         found = _detached_group_violations(ast.parse(source.replace(plain, f"proc, broke_away = {edited}, False")))
         assert len(found) == 1 and "is not given _DETACHED_FLAGS" in found[0], (edited, found)
+
+
+def test_sender_index_rebuild_uses_bounded_child(tmp_path, monkeypatch):
+    from self_learn import reads
+
+    calls = []
+
+    def hangs(argv, *, timeout, env):
+        calls.append((argv, timeout, env))
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(procs, "run_bounded", hangs)
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "sessions"))
+    assert reads._run_warm(tmp_path) == "stopped after 180s"
+    [(argv, seconds, env)] = calls
+    assert argv == [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"]
+    assert seconds == 180 and env == dict(os.environ, SELF_LEARN_HOME=str(tmp_path))

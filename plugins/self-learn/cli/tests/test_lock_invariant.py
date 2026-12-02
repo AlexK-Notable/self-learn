@@ -1115,6 +1115,7 @@ _ARGV_FOR = {
     "_cmd_recompile": [["recompile"]],
     "_cmd_report": [["report"]],
     # S-209: a pure read; takes no lock, writes nothing.
+    "_cmd_provenance_warm": [["provenance", "warm", "--json"]],
     "_cmd_read": [["read", "record", "--args", '{{"record_id": "lrn-eeee0001"}}']],  # braces doubled: filled by str.format
     "_cmd_batch": [["batch", "{sheet}"]],
     "_cmd_show": [["show", "lrn-eeee0001"]],

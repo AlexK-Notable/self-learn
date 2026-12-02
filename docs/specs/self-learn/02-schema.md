@@ -5234,9 +5234,31 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   date only when that date is `YYYY-MM-DD` (anything else is the latest
   report, never part of a path), and only from a regular file.
 
-  These packet reads perform no ledger write, take no commit lock and start
-  no job or model. The service packet reader never writes the saved send
-  index. The packet command and nightly jobs can update it. Inbox collection
+  **Rebuilding the saved sender index** *(S-NEXT-index-warm)*. When the
+  listener starts, it reads the bounded header of `sends.json`. If the
+  header is missing, unreadable, malformed or from another version or code
+  hash, the listener starts `self-learn provenance warm --json` on a separate
+  thread. The child uses the served ledger's transcript roots. It performs a
+  full sweep of the JSONL sender stores and saves the index, including an
+  empty index for empty roots. It reports the files checked, files parsed
+  and elapsed seconds. Hermes query results live only in process memory,
+  so the rebuild leaves the database and its SQLite sidecars alone.
+  The header check tests compatibility. The packet reader validates the rows.
+
+  Either packet read can also start the child when parsing sender files or
+  their briefs would exceed the sender scan file or byte budget. The UI
+  receives its usual command fallback immediately. The listener starts at
+  most one rebuild at a time, at least ten minutes apart per ledger, including
+  after failure. Each failed attempt is logged once. The child gets 180 s
+  before its process group is stopped. Before re-exec the service allows
+  210 s for the child to settle. On ordinary shutdown it allows 5 s.
+  Stale code leaves the rebuild to the next service process. Switching off
+  `serve.reads` removes both triggers. Switching off `provenance.disk_cache`
+  also suppresses rebuilding.
+
+  These packet reads perform no ledger write, take no commit lock and make
+  no model call. The service packet reader never writes the saved send
+  index. The warm child, packet command and nightly jobs can update it. Inbox collection
   can write `<cache>/attention/registrations.json`.
   SQLite may create or update `state.db-wal` and `state.db-shm` beside a
   Hermes database opened read-only. Inbox collection can check

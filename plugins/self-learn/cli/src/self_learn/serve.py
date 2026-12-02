@@ -2564,15 +2564,16 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     # S-207: a usage filing the read listener started is a child of this
     # process; let it finish (it is stopped after two minutes at most)
     # before this image is replaced, so no flush is left behind unreaped.
-    with contextlib.suppress(Exception):
-        from . import reads
+    from . import reads
 
+    with contextlib.suppress(Exception):
         reads.settle_filing(150.0)
     try:
         if request_id is not None:
             env[_RESTART_ID_ENV] = request_id
             _restart_result(cache_dir, request_id, "restarting", None)
-        _reexec(_exec_argv(), env)
+        with reads.settling_rebuild(reads.REBUILD_REEXEC_WAIT_SECS):
+            _reexec(_exec_argv(), env)
     except OSError as exc:
         watch.refused, watch.refused_at = current, moment
         _append_serve_journal(cache_dir, {

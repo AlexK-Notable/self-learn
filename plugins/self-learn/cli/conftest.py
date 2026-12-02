@@ -50,3 +50,9 @@ def home_floor_installer():
 @pytest.fixture(scope="session")
 def windows_session_profile():
     return _session_profile
+
+
+@pytest.fixture(autouse=True)
+def _isolated_transcript_roots(monkeypatch, tmp_path):
+    """Listener startup can launch a fresh CLI before the first packet is read."""
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts-default"))

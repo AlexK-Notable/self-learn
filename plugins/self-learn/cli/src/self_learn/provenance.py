@@ -45,7 +45,9 @@ one of three signs holds (:func:`agent_written`):
 Senders are read from Claude Code, Codex, Hermes, agy and pi. JSONL
 files are cached by path, file identity, size and timestamps, including the fingerprints of
 referenced brief files. Hermes reads are cached against both the database
-and its WAL, since WAL changes need not change the database file.
+and its WAL, since WAL changes need not change the database file. A listener on
+new code can start a separate ``provenance warm`` command to rebuild its
+saved JSONL index. The command does not open the Hermes database.
 
 Packet context labels are display evidence from live stores. The service refuses
 changes it observes when checking a transcript descriptor before and after a
@@ -341,6 +343,10 @@ class NotSmall(Exception):
     """The evidence needs the independently killable packet command."""
 
 
+class SenderScanBudget(NotSmall):
+    """More sender files or bytes need parsing than this packet allows."""
+
+
 @dataclass
 class PacketBudget:
     deadline: float
@@ -372,7 +378,7 @@ class PacketBudget:
             self.sweep_files += 1
             self.sweep_bytes += size
             if self.sweep_bytes > SWEEP_BYTES or self.sweep_files > SWEEP_FILES:
-                raise NotSmall("sender scan budget")
+                raise SenderScanBudget("sender scan budget")
 
 
 @contextlib.contextmanager
@@ -945,7 +951,7 @@ def saving() -> Iterator[None]:
         yield
     finally:
         try:
-            if _switch_on():
+            if disk_cache_enabled():
                 _disk_save(final=True)
         finally:
             _SAVING.reset(token)
@@ -971,7 +977,7 @@ def _code_hash() -> str:
     return _CODE_HASH
 
 
-def _switch_on() -> bool:
+def disk_cache_enabled() -> bool:
     """The `provenance.disk_cache` setting (config.yaml, the environment, the
     override channel). Off: the file is neither read nor written. A setting
     that cannot be read leaves the file in use, as the default does."""
@@ -987,6 +993,33 @@ def _switch_on() -> bool:
 
 def _disk_path() -> Path:
     return names.cache_root() / "provenance" / "sends.json"
+
+
+def _index_header() -> str:
+    return '{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash()))
+
+
+def saved_index_usable() -> bool:
+    """Check the writer's header without decoding the rows. The reader validates those."""
+    if not _code_hash():
+        return False
+    try:
+        header = _index_header().encode("ascii")
+        fd = fsops.open_regular(_disk_path(), policy="resolved")
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size < len(header) + 2:
+                return False
+            prefix = os.read(fd, 256)
+            if not prefix.startswith(header):
+                return False
+            if st.st_size <= len(prefix):
+                return isinstance(json.loads(prefix).get("files"), dict)
+            return prefix[len(header):].startswith(b'"')
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def _send_from(row: object) -> Send:
@@ -1115,7 +1148,7 @@ def _write_snapshot(path: Path, entries: dict[str, _Entry], generation: int,
             del entries[key]
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fd = None
-            fh.write('{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash())))
+            fh.write(_index_header())
             separator = ""
             for key, (mtime, size, sends, deps) in entries.items():
                 if not _path_text_ok(key) or any(not _path_text_ok(str(p)) for p in deps):
@@ -1268,11 +1301,14 @@ class _SweepCache:
     generation: int
     path: Path | None
     disk: dict[str, _Entry] | None = None
+    files: int = 0
+    parsed: int = 0
 
     def sends(self, key: str, st: os.stat_result, budget: PacketBudget | None, roots: Sequence[Path]) -> tuple[Send, ...]:
         with _DISK_LOCK:
             current = self.generation == _DISK.generation
             hit = _CACHE.get(key) if current else None
+        self.files += 1
         use_ram = (budget is not None or self.path is None) and _entry_current(hit, st)
         if not use_ram and current and self.path is not None and self.disk is None:
             try:
@@ -1301,6 +1337,7 @@ class _SweepCache:
                 del _CACHE[key]
         path = Path(key)
         found, deps, unread, opened = (_file_sends(path) if budget is None else _file_sends(path, budget, roots))
+        self.parsed += 1
         try:
             stable = opened is not None and _same_transcript(opened, os.stat(key))
         except OSError:
@@ -1379,7 +1416,7 @@ def _begin_sweep(budget: PacketBudget | None = None) -> _SweepCache:
     while True:
         with _DISK_LOCK:
             generation = _DISK.generation
-        on = _switch_on()
+        on = disk_cache_enabled()
         try:
             path = _disk_path()
         except (OSError, ValueError, RuntimeError):
@@ -1404,7 +1441,30 @@ def _begin_sweep(budget: PacketBudget | None = None) -> _SweepCache:
 
 def sweep(dirs: Iterable[Path], *, budget: PacketBudget | None = None) -> SentIndex:
     """Reuse settled files. Bounded sweeps consult the saved index read-only."""
-    cache = _begin_sweep(budget)
+    return _sweep(dirs, budget, _begin_sweep(budget))
+
+
+def warm(transcript_roots: Sequence[Path]) -> dict[str, int | float]:
+    """One full parse of the stores represented in sends.json, including a cold empty index."""
+    started = time.monotonic()
+    with saving():
+        cache = _begin_sweep()
+        if cache.path is None:
+            raise ValueError("the provenance disk cache is disabled or unavailable")
+        # Load before marking anything dirty. An I/O error leaves the old file intact.
+        cache.disk = _disk_entries(cache.path, cache.generation)
+        if not saved_index_usable():
+            with _DISK_LOCK:
+                _DISK.dirty = True
+        # Hermes results live only in RAM. Opening its WAL database could write
+        # sidecars and would add no rows to the file we are rebuilding.
+        _sweep((d for d in sender_dirs(transcript_roots) if d.name != ".hermes"), None, cache)
+    if _DISK.dirty or not saved_index_usable():
+        raise OSError("could not save the sender index")
+    return {"files": cache.files, "parsed": cache.parsed, "elapsed_seconds": time.monotonic() - started}
+
+
+def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache) -> SentIndex:
     stores = list(dict.fromkeys(dirs))
     roots = [d.resolve() for d in stores] if budget else []
     sends: list[Send] = []

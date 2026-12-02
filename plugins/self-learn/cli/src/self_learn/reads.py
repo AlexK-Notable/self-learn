@@ -46,7 +46,9 @@ reader uses the provenance index read-only. Two turns can build packets
 and one can quote transcripts. Each build releases its copies. Larger reads
 and named files (``look_at``) return ``command-only``. The report read can
 file pending usage events through a separate ``telemetry flush`` command
-at most once every ten minutes (:func:`_file_usage_if_due`).
+at most once every ten minutes (:func:`_file_usage_if_due`). A cold sender
+index at startup or a sender scan budget refusal can start a separate
+``provenance warm`` command, also at most once per ten minutes.
 
 Requests are answered on their own threads,
 a few at a time, beside whatever job the service is running; a read that
@@ -486,13 +488,17 @@ def _run_flush(home: Path) -> str | None:
     ``procs.run_bounded``: the command gets a process group of its own,
     and after ``_USAGE_FILING_TIMEOUT_SECS`` it is stopped together with
     whatever it started (a push under it)."""
+    return _run_child(home, _flush_argv(), _USAGE_FILING_TIMEOUT_SECS)
+
+
+def _run_child(home: Path, argv: list[str], timeout: float) -> str | None:
     from .primitives import procs
 
     env = dict(os.environ, SELF_LEARN_HOME=str(home))
     try:
-        done = procs.run_bounded(_flush_argv(), timeout=_USAGE_FILING_TIMEOUT_SECS, env=env)
+        done = procs.run_bounded(argv, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
-        return f"stopped after {_USAGE_FILING_TIMEOUT_SECS:.0f}s"
+        return f"stopped after {timeout:.0f}s"
     except OSError as exc:
         return f"{type(exc).__name__}: {exc}"[:300]
     if done.returncode == 0:
@@ -551,6 +557,38 @@ def _file_usage_if_due(home: Path, report_data: object) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+# A fresh interpreter writes its own code hash and gives the parse memory back.
+_WARM_EVERY_SECS = 600.0
+_WARM_TIMEOUT_SECS = 180.0  # a full cold parse measured 40 s before other jobs competed for I/O
+REBUILD_REEXEC_WAIT_SECS = _WARM_TIMEOUT_SECS + 30.0  # time to stop and reap the process group
+_warm_lock = threading.Lock()
+_warm_thread: threading.Thread | None = None
+_warm_last_started: dict[Path, float] = {}
+
+
+def _run_warm(home: Path) -> str | None:
+    return _run_child(home, [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"],
+                      _WARM_TIMEOUT_SECS)
+
+
+def _warm_index(home: Path) -> None:
+    try:
+        problem = _run_warm(home)
+    except Exception as exc:  # a failed attempt never changes the packet answer
+        problem = f"{type(exc).__name__}: {exc}"
+    if problem:
+        print(f"serve: sender index rebuild failed: {problem}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def settling_rebuild(timeout: float):
+    """Exclude new starts while stopping or replacing this process. Give the child a bounded wait."""
+    with _warm_lock:
+        if _warm_thread is not None and _warm_thread.is_alive():
+            _warm_thread.join(timeout)
+        yield
 
 
 # ------------------------------------------------------------- stale code
@@ -711,6 +749,32 @@ class Listener:
         self._thread = threading.Thread(target=self._accept, name="self-learn-reads", daemon=True)
         self._thread.start()
 
+    def warm_if_due(self, *, startup: bool = False) -> None:
+        from . import provenance
+
+        global _warm_thread
+        if not _warm_lock.acquire(blocking=False):
+            return  # another start or the service is settling for re-exec
+        try:
+            if self._closed.is_set() or (_warm_thread is not None and _warm_thread.is_alive()):
+                return
+            now = time.monotonic()
+            last = _warm_last_started.get(self.home)
+            if last is not None and now - last < _WARM_EVERY_SECS:
+                return
+            if code_is_stale() or not provenance.disk_cache_enabled():
+                return
+            if startup and provenance.saved_index_usable():
+                return
+            _warm_last_started[self.home] = now
+            _warm_thread = threading.Thread(target=_warm_index, args=(self.home,),
+                                            name="self-learn-warm-index", daemon=True)
+            _warm_thread.start()
+        except Exception as exc:
+            print(f"serve: sender index rebuild failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        finally:
+            _warm_lock.release()
+
     def _accept(self) -> None:
         while not self._closed.is_set():
             try:
@@ -732,6 +796,9 @@ class Listener:
                     conn.close()
 
     def _serve(self, conn: socket.socket) -> None:
+        from . import inbox_page
+
+        token = inbox_page.on_sender_budget.set(self.warm_if_due)
         try:
             conn.settimeout(_REQUEST_TIMEOUT_SECS)
             line = wire.read_line(conn, wire.MAX_REQUEST_BYTES)
@@ -769,6 +836,7 @@ class Listener:
         except Exception:  # noqa: BLE001 - a client that went away is not news
             pass
         finally:
+            inbox_page.on_sender_budget.reset(token)
             with contextlib.suppress(OSError):
                 conn.close()
 
@@ -793,7 +861,8 @@ class Listener:
         with contextlib.suppress(OSError):
             if self._inode is not None and os.stat(self.path).st_ino == self._inode:
                 self.path.unlink()
-        settle_filing(5.0)
+        with settling_rebuild(5.0):
+            settle_filing(5.0)
 
 
 def _switch_on(home: Path) -> bool:
@@ -887,6 +956,7 @@ def start(home: Path | str) -> Listener | None:
         sock.listen(16)
         listener = Listener(sock, path, home)
         sock = None
+        listener.warm_if_due(startup=True)
         return listener
     except Exception as exc:  # noqa: BLE001 - the scheduler matters more than the listener
         print(f"serve: not answering reads: {type(exc).__name__}: {exc}", file=sys.stderr)

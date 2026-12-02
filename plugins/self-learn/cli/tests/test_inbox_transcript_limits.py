@@ -964,3 +964,72 @@ def test_quote_size_belongs_to_the_admitted_copy(packet_store):
     assert reader.size(path) == original_size
     with pytest.raises(p.NotSmall):
         reader.check_copies()
+
+
+@pytest.mark.parametrize("endpoint", ["packet", "inbox-item"])
+def test_only_sender_scan_refusals_schedule_a_retry(packet_store, monkeypatch, capsys, endpoint):
+    home, item, _, _ = packet_store
+    monkeypatch.setattr(reads, "_warm_last_started", {})
+    # A current header suppresses the startup trigger. The fake runner never repairs misses.
+    monkeypatch.setattr(p, "saved_index_usable", lambda: True)
+    calls = []
+
+    def fail(where):
+        calls.append(where)
+        return "stopped after 180s"
+
+    monkeypatch.setattr(reads, "_run_warm", fail)
+    listener = reads.start(home)
+    assert listener is not None
+    args = {"item_id": item} if endpoint == "packet" else {"item_id": item, "list": False, "packet": True}
+
+    def refused():
+        response = wire.ask(home, endpoint, args)
+        if endpoint == "packet":
+            assert response is None
+        else:
+            assert response is not None and response.data["packet_state"] == "command"
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(p, "QUOTE_BYTES", 0)
+            refused()
+        assert not calls
+        monkeypatch.setattr(p, "SWEEP_FILES", 0)
+        request = _request(home, endpoint, args)
+        pure = reads.answer_without_upkeep(home, request)
+        if endpoint == "packet":
+            assert pure["kind"] == wire.KIND_COMMAND_ONLY and "sender scan budget" in pure["error"]
+        else:
+            assert pure["data"]["packet_error"] == "sender scan budget"
+        assert not calls
+        refused()
+        with reads.settling_rebuild(5):
+            assert calls == [home]
+        reads._warm_last_started[home] = time.monotonic() - 590
+        refused()
+        with reads.settling_rebuild(5):
+            assert calls == [home]
+        assert capsys.readouterr().err.count("sender index rebuild failed: stopped after 180s") == 1
+        reads._warm_last_started[home] = time.monotonic() - 601
+        refused()
+    finally:
+        listener.close()
+    assert calls == [home, home]
+
+
+def test_listener_recovers_after_real_warm_child(packet_store, monkeypatch):
+    home, item, _, _ = packet_store
+    monkeypatch.setattr(p, "SWEEP_FILES", 0)
+    assert "sender scan budget" in host(home, item)["error"]
+    assert not p._disk_path().exists()
+    listener = reads.start(home)
+    try:
+        assert listener is not None
+        with reads.settling_rebuild(20):
+            assert p.saved_index_usable()
+        result = wire.ask(home, "packet", {"item_id": item})
+        assert result is not None and context(result.data) == "user: " + BRIEF
+    finally:
+        if listener is not None:
+            listener.close()
