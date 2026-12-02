@@ -373,3 +373,62 @@ def test_an_item_page_quoting_a_transcript_starts_no_command_with_a_real_listene
             assert cli_calls == []
     finally:
         listener.close()
+
+
+def test_late_evidence_joins_then_expires_and_invalidates(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from self_learn_ui import inbox_routes
+
+    reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
+    client, *_ = make_client(tmp_path, monkeypatch, reads, enter=True)
+    ready = threading.Event()
+    started = []
+    real_packet = ledger.attention_packet
+
+    def slow(*args, **kwargs):
+        started.append(args[1])
+        assert ready.wait(8)
+        return real_packet(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, "attention_packet", slow)
+    monkeypatch.setattr(inbox_routes, "_PACKET_HANDOFF_SECONDS", 0.5)
+    page = client.get(f"/inbox/{ID_OO7}")
+    assert page.status_code == 200 and "Evidence: assembling" in page.text
+    assert started == [ID_OO7]
+    # Let the initial build finish while the late request is waiting for it.
+    release = threading.Timer(0.15, ready.set)
+    release.start()
+    url = f"/inbox/{ID_OO7}/evidence"
+
+    def evidence():
+        reply = client.get(url, headers=HX)
+        assert reply.status_code == 200 and 'id="ws-evidence-h"' in reply.text
+
+    try:
+        evidence()
+    finally:
+        ready.set()
+        release.join()
+    evidence()  # the first build finished before this request
+    assert started == [ID_OO7]
+    client.app.state.refresh_hub.force_refresh("front")
+    evidence()
+    assert started == [ID_OO7] * 2
+    time.sleep(0.6)
+    evidence()
+    assert started == [ID_OO7] * 3
+
+
+def test_completed_evidence_handoffs_have_a_count_cap(tmp_path, monkeypatch):
+    from self_learn_ui import inbox_routes
+    from test_inbox import HOOK, ID_HOOK
+
+    reads = Reads(_doc(OO7, HOOK), {ID_OO7: OO7_PACKET, ID_HOOK: OO7_PACKET})
+    client, *_ = make_client(tmp_path, monkeypatch, reads, enter=True)
+    monkeypatch.setattr(inbox_routes, "_PACKET_HANDOFF_CAP", 1)
+    for item in (ID_OO7, ID_OO7, ID_HOOK, ID_OO7):
+        fragment = client.get(f"/inbox/{item}/evidence", headers=HX)
+        assert fragment.status_code == 200 and 'id="ws-evidence-h"' in fragment.text
+    assert reads.packet_calls == [ID_OO7, ID_HOOK, ID_OO7]

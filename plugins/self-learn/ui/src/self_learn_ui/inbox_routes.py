@@ -877,8 +877,8 @@ async def _doc(request: Request) -> ledger.CliRead:
 
 
 async def _packet(request: Request, item_id: str, *, command: bool = False) -> ledger.PacketRead:
-    """The item's packet: the host service's, unless the item names
-    arbitrary files to look at (``look_at``), else the ``attention packet``
+    """The item's packet: the host service's, unless the item exceeds the transcript budget or names
+    files to look at (``look_at``), else the ``attention packet``
     command (*command*: the service already said it leaves this one to the
     command)."""
     home = _home(request)
@@ -1189,6 +1189,54 @@ async def inbox_count(request: Request) -> HTMLResponse:
     return _render(request, "partials/workspace_inbox_link.html", {"inbox": link})
 
 
+_PACKET_HANDOFF_SECONDS = 5.0
+_PACKET_HANDOFF_CAP = 16
+
+
+async def _workspace_packet(request: Request, item_id: str, *, late: bool) -> asyncio.Task:
+    """Share the page's work with its late fragment, including the gap between requests."""
+    from .routes import _ledger_state
+
+    state = await asyncio.to_thread(_ledger_state, request)
+    cache = getattr(request.app.state, "workspace_packets", None)
+    if cache is None:
+        cache = request.app.state.workspace_packets = {"state": state, "pending": {}, "finished": {}}
+    pending, finished = cache["pending"], cache["finished"]
+    if cache["state"] != state:
+        for _, expiry in finished.values():
+            expiry.cancel()
+        finished.clear()
+        pending.clear()
+        cache["state"] = state
+    key = (_home(request), item_id)
+    if key in pending:
+        return pending[key]
+    if late and key in finished:
+        return finished[key][0]
+
+    task = asyncio.create_task(_packet(request, item_id))
+    pending[key] = task
+
+    def completed(done: asyncio.Task) -> None:
+        failed = done.cancelled() or done.exception() is not None
+        if pending.get(key) is not done:
+            return  # its ledger state changed while the read was running
+        del pending[key]
+        if failed:
+            return
+        previous = finished.pop(key, None)
+        if previous:
+            previous[1].cancel()
+        if len(finished) >= _PACKET_HANDOFF_CAP:
+            _, handle = finished.pop(next(iter(finished)))
+            handle.cancel()
+        expiry = asyncio.get_running_loop().call_later(_PACKET_HANDOFF_SECONDS, finished.pop, key, None)
+        finished[key] = (done, expiry)
+
+    task.add_done_callback(completed)
+    return task
+
+
 async def _workspace_for(
     request: Request, item_id: str, *, budget: float | None, read: ledger.CliRead | None = None,
     full: bool = True,
@@ -1197,7 +1245,7 @@ async def _workspace_for(
     ONE ``inbox-item`` read (the list, the item's conversation, and with
     *full* the weekly report an overseer run's "In short" box needs) and
     the item's packet as a read of its own (``packet``: the host service's,
-    unless the item names files to look at, else the ``attention packet``
+    unless transcript limits or named files require the ``attention packet``
     command), started beside the item's. *read*: the list,
     already read by the caller, which then is not read again (the item's
     weekly report is then asked for by its date).
@@ -1214,27 +1262,22 @@ async def _workspace_for(
     given = read
     if given is not None and _find(given, item_id) is None:
         return given, None, None, False, ledger.InboxItem(list=given)
-    task = asyncio.ensure_future(_packet(request, item_id))
-    try:
-        if given is None:
-            data = await _item_data(request, item_id, rows=True, report=full)
-            read = data.list
-        else:
-            from self_learn.inbox_page import report_date
+    task = await _workspace_packet(request, item_id, late=budget is None)
+    if given is None:
+        data = await _item_data(request, item_id, rows=True, report=full)
+        read = data.list
+    else:
+        from self_learn.inbox_page import report_date
 
-            date = report_date(_find(given, item_id)) if full else None
-            data = await _item_data(request, item_id, with_list=False, rows=True,
-                                    report_date=date)
-    except BaseException:
-        task.cancel()
-        raise
+        date = report_date(_find(given, item_id)) if full else None
+        data = await _item_data(request, item_id, with_list=False, rows=True,
+                                report_date=date)
     item = _find(read, item_id)
     if item is None:
-        task.cancel()  # a gone item's packet is not waited for
         return read, None, None, False, data
     try:
         packet_read = await (asyncio.wait_for(asyncio.shield(task), timeout=budget)
-                             if budget is not None else task)
+                             if budget is not None else asyncio.shield(task))
         deferred = False
     except TimeoutError:
         packet_read, deferred = None, True

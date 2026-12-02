@@ -72,7 +72,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import BinaryIO, Iterable, Iterator, Sequence
 
 from .primitives import fsops, names
 
@@ -315,6 +315,88 @@ def agent_written(entry: dict, text: str, sent: SentIndex | None = None) -> bool
 # ------------------------------------------------------------ the sweep
 
 
+# The service shares its process with nightly jobs. These limits are per packet.
+SWEEP_BYTES = 384 << 20
+SWEEP_FILES = 32
+QUOTE_BYTES = 144 << 20
+HERMES_BYTES = 8 << 20
+MAX_ROW_BYTES = 32 << 20
+SAVED_INDEX_BYTES = 64 << 20
+
+
+class NotSmall(Exception):
+    """The evidence needs the independently killable packet command."""
+
+
+@dataclass
+class PacketBudget:
+    deadline: float
+    sweep_bytes: int = 0
+    sweep_files: int = 0
+    quote_bytes: int = 0
+    quote_rows: int = 0
+    swept: bool = False
+
+    def check(self) -> None:
+        if time.monotonic() >= self.deadline:
+            raise NotSmall("transcript deadline")
+
+    def charge(self, size: int, *, quote: bool) -> None:
+        self.check()
+        if quote:
+            self.quote_bytes += size
+            if self.quote_bytes > QUOTE_BYTES:
+                raise NotSmall("quoted transcript bytes")
+        else:
+            self.sweep_files += 1
+            self.sweep_bytes += size
+            if self.sweep_bytes > SWEEP_BYTES or self.sweep_files > SWEEP_FILES:
+                raise NotSmall("sender scan budget")
+
+
+@contextlib.contextmanager
+def packet_file(path: Path, roots: Sequence[Path], budget: PacketBudget, *, quote: bool):
+    """Only consume an opened regular file inside one of the resolved stores."""
+    budget.check()
+    real = path.resolve()
+    if not any(real.is_relative_to(root) for root in roots):
+        raise NotSmall("outside transcript stores")
+    expected = real.stat()
+    if not stat.S_ISREG(expected.st_mode):
+        raise NotSmall("special transcript file")
+    fd = fsops.open_regular(real, policy="provenance")
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(expected, opened):
+            raise NotSmall("transcript replaced during open")
+        if sys.platform.startswith("linux"):
+            try:
+                target = Path(os.readlink(f"/proc/self/fd/{fd}"))
+            except OSError as exc:
+                raise NotSmall("cannot verify opened transcript path") from exc
+            if not any(target.is_relative_to(root) for root in roots):
+                raise NotSmall("opened transcript outside stores")
+        # A renamed containing directory must not redirect the checked open.
+        if path.resolve() != real or not os.path.samestat(real.stat(), opened):
+            raise NotSmall("transcript moved during open")
+        budget.charge(opened.st_size, quote=quote)
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream, opened
+    finally:
+        os.close(fd)
+
+
+def packet_rows(stream: BinaryIO, size: int, budget: PacketBudget) -> Iterator[bytes]:
+    """A growing file or a single enormous row must not bypass admission."""
+    remaining = size
+    while row := stream.readline(min(remaining, MAX_ROW_BYTES) + 1):
+        budget.check()
+        remaining -= len(row)
+        if remaining < 0 or len(row) > MAX_ROW_BYTES:
+            raise NotSmall("growing transcript or oversized row")
+        yield row
+
+
 def sender_dirs(transcript_roots: Sequence[Path]) -> list[Path]:
     """Transcript roots and the other harness stores beside .claude/projects.
     An arbitrary transcripts folder never causes a scan of the user's home.
@@ -459,12 +541,19 @@ def _agy_sends(raw: dict, session: str) -> list[Send]:
     return out
 
 
-def _read_hermes_sends(path: Path) -> list[Send]:
+def _read_hermes_sends(path: Path, budget: PacketBudget | None = None) -> list[Send] | None:
     """Read only assistant terminal calls; no inferred session directory."""
     out = []
+    text_chars = 0
     try:
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
         try:
+            if budget is not None:
+                db.set_progress_handler(lambda: int(time.monotonic() >= budget.deadline), 1000)
+                pages = db.execute("PRAGMA page_count").fetchone()[0]
+                page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                if pages * page_size > HERMES_BYTES:
+                    raise NotSmall("opened Hermes store size")
             rows = db.execute("SELECT session_id, timestamp, tool_calls FROM messages "
                               "WHERE role='assistant' AND (tool_calls LIKE '%herdr%' OR tool_calls LIKE '%hc%')")
             for session, at, encoded in rows:
@@ -478,6 +567,10 @@ def _read_hermes_sends(path: Path) -> list[Send]:
                         args = _object(fn.get("arguments"))
                         cmd = args.get("command")
                         if fn.get("name") == "terminal" and isinstance(cmd, str) and is_send_call(cmd):
+                            if budget is not None:
+                                text_chars += len(cmd) + len(str(session)) + len(str(args.get("workdir") or ""))
+                                if text_chars > HERMES_BYTES or len(out) + len(row_sends) >= 4096:
+                                    raise NotSmall("Hermes send history size")
                             row_sends.append(Send(at, "hermes:" + str(session), cmd, fold(cmd),
                                                   _cwd(args.get("workdir"))))
                     out.extend(_checked_sends(row_sends))
@@ -486,7 +579,9 @@ def _read_hermes_sends(path: Path) -> list[Send]:
         finally:
             db.close()
     except (sqlite3.Error, *_ROW_ERRORS):
-        return []
+        if budget is not None:
+            budget.check()
+        return None
     return out
 
 
@@ -499,22 +594,40 @@ def _db_stamp(path: Path) -> DbStamp:
     return (fp[0], fp[1], fp[3]) if fp is not None else None
 
 
-def _hermes_sends(path: Path, generation: int) -> list[Send]:
+def _hermes_sends(path: Path, generation: int, budget: PacketBudget | None = None) -> list[Send]:
     """Reuse raw sends only while both the main DB and WAL are unchanged.
 
     File-content expansions are deliberately outside this cache: their own
     dependencies must still be checked on every sweep.
     """
+    store = path.parent.resolve()
+    # SQLite opens the resolved DB, so its WAL lives beside the target
+    # and takes the target's filename even when state.db is a symlink.
+    path = path.resolve()
     wal = path.with_name(path.name + "-wal")
     stamp = (_db_stamp(path), _db_stamp(wal))
+    size = sum(fp[1] for fp in stamp if fp is not None)
+    if budget is not None:
+        budget.check()
+        for source in (path, wal, path.with_name(path.name + "-shm")):
+            if source.exists() and (not source.is_file() or not source.resolve().is_relative_to(store)):
+                raise NotSmall("external or special Hermes store")
+        if size > HERMES_BYTES:
+            raise NotSmall("Hermes store size")
     key = str(path)
     with _DISK_LOCK:
         hit = _HERMES_CACHE.get(key) if generation == _DISK.generation else None
     if hit is not None and hit[0] == stamp:
         return list(hit[1])
-    found = _read_hermes_sends(path)
+    found = _read_hermes_sends(path) if budget is None else _read_hermes_sends(path, budget)
+    if found is None:
+        return []
+    # Even a small database may expose a view that repeats text across rows.
+    cacheable = (size <= HERMES_BYTES and len(found) <= 4096
+                 and sum(len(s.raw) + len(s.folded) + len(s.session) + len(s.cwd or "") for s in found) <= HERMES_BYTES)
     with _DISK_LOCK:
-        if generation == _DISK.generation and stamp == (_db_stamp(path), _db_stamp(wal)):
+        if cacheable and generation == _DISK.generation and stamp == (_db_stamp(path), _db_stamp(wal)):
+            _HERMES_CACHE.clear()  # one small database, even when the command sweeps many stores
             _HERMES_CACHE[key] = (stamp, tuple(found))
     return found
 
@@ -649,12 +762,11 @@ def _fingerprint(path: Path) -> Fingerprint | None:
 
 
 def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
-                  unread: list[Path] | None = None) -> list[Send]:
+                  unread: list[Path] | None = None, budget: PacketBudget | None = None) -> list[Send]:
     """The text of each FILE the sends named. A file that passed every test
     but could not be opened or read is appended to ``unread``: its text is
     missing for a reason its fingerprint does not record (no file handles
-    left, an I/O error), so the caller must not keep the result past this
-    process."""
+    left, an I/O error), so the next sweep must try again."""
     out = []
     for send in sends:
         try:
@@ -673,12 +785,19 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
             # Bound reads and avoid blocking if a regular file becomes a FIFO.
             if before[1] > 1024 * 1024:
                 continue
+            if budget is not None:
+                budget.charge(before[1], quote=False)
             try:
                 fd = fsops.open_regular(path, policy="provenance")
                 with os.fdopen(fd, "rb") as fh:
-                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    opened = os.fstat(fh.fileno())
+                    if not stat.S_ISREG(opened.st_mode):
                         continue
-                    body = fh.read(1024 * 1024 + 1).decode("utf-8").rstrip("\n")
+                    limit = 1024 * 1024 if budget is None else before[1]
+                    raw = fh.read(limit + 1)
+                    if budget is not None and (opened.st_size > limit or len(raw) > limit):
+                        raise NotSmall("growing sender brief")
+                    body = raw.decode("utf-8").rstrip("\n")
             except (OSError, ValueError):
                 if unread is not None:
                     unread.append(path)
@@ -747,6 +866,7 @@ class _Disk:
         self.enabled = True
         self.generation = 0  # forget, destination change, or switch transition
         self.loaded = False
+        self.stamp: DbStamp = None
         self.revision = 0  # entries changed while a save was being encoded
 
 
@@ -758,11 +878,11 @@ _SAVING: contextvars.ContextVar[int | None] = contextvars.ContextVar("self_learn
 
 
 @contextlib.contextmanager
-def saving() -> Iterator[None]:
+def saving(budget: PacketBudget | None = None) -> Iterator[None]:
     """Inside this block a sweep may write what it read to the cache file:
     every :data:`_DISK_SAVE_EVERY_SECS` while sweeps run, and once more when
-    the outermost block ends (a packet sweeps once per quoted turn, and one
-    save for all of them rewrites the file once, not each time). Outside it
+    the outermost block ends. Bounded builds skip a busy or expensive
+    save and leave complete entries available to a later saver. Outside it
     a sweep only reads the file; what it parses is still kept in memory, and
     written by a later block."""
     if _SAVING.get() is not None:
@@ -774,8 +894,8 @@ def saving() -> Iterator[None]:
         yield
     finally:
         try:
-            if _switch_on():
-                _disk_save(final=True)
+            if (budget is None or budget.swept) and _switch_on():
+                _disk_save(final=True, budget=budget)
         finally:
             _SAVING.reset(token)
 
@@ -840,13 +960,23 @@ def _fingerprint_from(row: object) -> Fingerprint | None:
     return row[0], row[1], row[2], row[3], row[4]
 
 
-def _disk_read(path: Path) -> dict[str, _Entry]:
+def _disk_read(path: Path, budget: PacketBudget | None = None) -> dict[str, _Entry]:
     """The file's entries; {} when it is absent, from other code, or malformed
     anywhere (one bad row discards the file, never a row at a time)."""
     code = _code_hash()
     try:
-        with path.open("rb") as fh:
-            data = json.load(fh)
+        if budget is None:
+            with path.open("rb") as fh:
+                data = json.load(fh)
+        else:
+            with os.fdopen(fsops.open_regular(path, policy="provenance"), "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size > SAVED_INDEX_BYTES:
+                    raise NotSmall("saved send index size")
+                raw = fh.read(st.st_size + 1)
+                if len(raw) > st.st_size:
+                    raise NotSmall("growing saved send index")
+                data = json.loads(raw)
         if (not isinstance(data, dict) or data.get("version") != _DISK_VERSION
                 or not code or data.get("code") != code or not isinstance(data.get("files"), dict)):
             return {}
@@ -865,26 +995,36 @@ def _disk_read(path: Path) -> dict[str, _Entry]:
         return {}
 
 
-def _disk_entries(path: Path, generation: int) -> dict[str, _Entry] | None:
+def _disk_entries(path: Path, generation: int, budget: PacketBudget | None = None) -> dict[str, _Entry] | None:
     """Load the destination bound at sweep start, once on the first RAM miss.
     A later sweep may select another destination while this one is reading.
     Only the still-current generation may install or use the result."""
+    stamp = _db_stamp(path)
     with _DISK_LOCK:
         if generation != _DISK.generation:
             return None
-        if _DISK.loaded:
+        previous = _DISK.stamp
+        refresh = budget is not None and previous != stamp
+        if _DISK.loaded and not refresh:
             return _DISK.entries
-    entries = _disk_read(path)
+    entries = _disk_read(path) if budget is None else _disk_read(path, budget)
     with _DISK_LOCK:
         if generation != _DISK.generation:
             return None
         if not _DISK.loaded:
-            _DISK.entries, _DISK.loaded = entries, True
+            _DISK.entries, _DISK.loaded, _DISK.stamp = entries, True, stamp
             _DISK.saved_at = time.monotonic()
+        elif refresh and previous == _DISK.stamp and _db_stamp(path) == stamp:
+            # A fallback command may have finished warming the file. Keep
+            # this dict's identity for other sweeps and retain local additions.
+            # Every entry, including the incoming ones, is validated at use.
+            _DISK.entries.update(entries)
+            _DISK.stamp = stamp
+            _DISK.revision += 1
         return _DISK.entries
 
 
-def _disk_save(*, final: bool) -> None:
+def _disk_save(*, final: bool, budget: PacketBudget | None = None) -> None:
     """Serialize writers, leaving readers free during pruning and encoding."""
     generation = _SAVING.get()
     if generation is None:
@@ -894,7 +1034,7 @@ def _disk_save(*, final: bool) -> None:
             return
         if not final and time.monotonic() - _DISK.saved_at < _DISK_SAVE_EVERY_SECS:
             return
-    if not _SAVE_LOCK.acquire(blocking=final):
+    if not _SAVE_LOCK.acquire(blocking=final and budget is None):
         return
     try:
         with _DISK_LOCK:
@@ -903,45 +1043,62 @@ def _disk_save(*, final: bool) -> None:
                 return
             if not final and time.monotonic() - _DISK.saved_at < _DISK_SAVE_EVERY_SECS:
                 return
+            if budget is not None and (len(_DISK.entries) > 65_536 or time.monotonic() >= budget.deadline):
+                return
             entries = _DISK.entries.copy()
             revision = _DISK.revision
-        _write_snapshot(path, entries, generation, revision, final)
+        _write_snapshot(path, entries, generation, revision, final, budget)
     finally:
         _SAVE_LOCK.release()
 
 
 def _write_snapshot(path: Path, entries: dict[str, _Entry], generation: int,
-                    revision: int, final: bool) -> None:
+                    revision: int, final: bool, budget: PacketBudget | None) -> None:
     tmp = None
     fd: int | None = None
     try:
         fsops.ensure_private_parent(path.parent)
         fd, tmp = fsops.private_temp(path.parent, prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX)
-        removed = {k: e for k, e in entries.items() if not os.path.exists(k)} if final else {}
-        for key in removed:
-            del entries[key]
+        removed = {}
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fd = None
             fh.write('{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash())))
             separator = ""
-            for key, (mtime, size, sends, deps) in entries.items():
+            for key, entry in entries.items():
+                mtime, size, sends, deps = entry
+                if budget is not None:
+                    budget.check()
+                    # A job can have populated this shared map with full-mode
+                    # entries. Leave a large snapshot to its next full save.
+                    if len(sends) + len(deps) > 8192 or fh.tell() >= SAVED_INDEX_BYTES:
+                        return
+                    chars = sum(len(s.raw) + len(s.folded) + len(s.cwd or "") +
+                                len(s.command or "") + len(s.session) for s in sends)
+                    if chars > MAX_ROW_BYTES:
+                        return
+                if final and not os.path.exists(key):
+                    removed[key] = entry
+                    continue
                 row = [mtime, size, [{k: getattr(s, k) for k in _SEND_FIELDS} for s in sends],
                        {str(p): fp for p, fp in deps.items()}]
                 fh.write(separator + json.dumps(key) + ": ")
                 fh.write(json.dumps(row))
                 separator = ", "
             fh.write("}}")
+            if budget is not None and fh.tell() > SAVED_INDEX_BYTES:
+                return
         with _DISK_LOCK:
             if generation != _DISK.generation:
                 return
             fsops.replace_staged(tmp, path)
+            _DISK.stamp = _db_stamp(path)
             tmp = None
             for key, entry in removed.items():
                 if _DISK.entries.get(key) is entry:
                     del _DISK.entries[key]
             _DISK.dirty = revision != _DISK.revision
         _drop_stale_temporaries(path.parent)
-    except _ROW_ERRORS + (RuntimeError,):
+    except _ROW_ERRORS + (RuntimeError, NotSmall):
         pass
     finally:
         with _DISK_LOCK:
@@ -1002,7 +1159,9 @@ def _same_transcript(a: os.stat_result, b: os.stat_result) -> bool:
             and a.st_mtime_ns == b.st_mtime_ns and a.st_ctime_ns == b.st_ctime_ns)
 
 
-def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], bool, os.stat_result | None]:
+def _file_sends(
+    path: Path, budget: PacketBudget | None = None, roots: Sequence[Path] = (),
+) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], bool, os.stat_result | None]:
     codex = path.name.startswith("rollout-")
     agy = path.name == "transcript_full.jsonl"
     pi = ".pi" in path.parts
@@ -1011,9 +1170,13 @@ def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | 
         session = "agy:" + path.parents[2].name
     cwd = None
     sends: list[Send] = []
-    with path.open("rb") as fh:
-        opened = os.fstat(fh.fileno())
-        for line in fh:
+    with contextlib.ExitStack() as stack:
+        if budget is None:
+            fh = stack.enter_context(path.open("rb"))
+            opened = os.fstat(fh.fileno())
+        else:
+            fh, opened = stack.enter_context(packet_file(path, roots, budget, quote=False))
+        for line in (fh if budget is None else packet_rows(fh, opened.st_size, budget)):
             # Header/context rows carry cwd, even without a herdr mention.
             if (_HERDR not in line
                     and (_HC_CALL_GATE.search(line) is None
@@ -1047,7 +1210,7 @@ def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | 
         stable = _same_transcript(opened, os.fstat(fh.fileno()))
     deps: dict[Path, Fingerprint | None] = {}
     unread: list[Path] = []
-    sends += _expand_files(sends, deps, unread)
+    sends += _expand_files(sends, deps, unread, budget)
     return tuple(sends), deps, bool(unread), opened if stable else None
 
 
@@ -1057,7 +1220,7 @@ class _SweepCache:
     path: Path | None
     disk: dict[str, _Entry] | None = None
 
-    def sends(self, key: str, st: os.stat_result) -> tuple[Send, ...]:
+    def sends(self, key: str, st: os.stat_result, budget: PacketBudget | None, roots: Sequence[Path]) -> tuple[Send, ...]:
         with _DISK_LOCK:
             current = self.generation == _DISK.generation
             hit = _CACHE.get(key) if current else None
@@ -1066,7 +1229,8 @@ class _SweepCache:
                 if self.generation == _DISK.generation:
                     return hit[2]
         if current and self.path is not None and self.disk is None:
-            self.disk = _disk_entries(self.path, self.generation)
+            self.disk = (_disk_entries(self.path, self.generation) if budget is None else
+                         _disk_entries(self.path, self.generation, budget))
         with _DISK_LOCK:
             kept = self.disk.get(key) if self.disk is not None and self.generation == _DISK.generation else None
         if kept is not None and _entry_current(kept, st):
@@ -1075,7 +1239,8 @@ class _SweepCache:
                     _CACHE[key] = kept
                     return kept[2]
 
-        found, deps, unread, opened = _file_sends(Path(key))
+        found, deps, unread, opened = (_file_sends(Path(key)) if budget is None
+                                       else _file_sends(Path(key), budget, roots))
         with _DISK_LOCK:
             if self.generation != _DISK.generation:
                 return found
@@ -1084,10 +1249,10 @@ class _SweepCache:
                     opened = None
             except (OSError, ValueError):
                 opened = None
-            if opened is not None:
+            if opened is not None and not unread:
                 entry = (opened.st_mtime_ns, opened.st_size, found, deps)
                 _CACHE[key] = entry
-                if self.disk is not None and not unread and self.disk.get(key) != entry:
+                if self.disk is not None and self.disk.get(key) != entry:
                     self.disk[key] = entry
                     _DISK.revision += 1
                     _DISK.dirty = True
@@ -1098,7 +1263,7 @@ class _SweepCache:
                     del self.disk[key]
                     _DISK.revision += 1
                     _DISK.dirty = True
-        _disk_save(final=False)
+        _disk_save(final=False, budget=budget)
         return found
 
 
@@ -1138,24 +1303,59 @@ def _begin_sweep() -> _SweepCache:
             return _SweepCache(_DISK.generation, path if on else None)
 
 
-def sweep(dirs: Iterable[Path]) -> SentIndex:
-    """Read sends from harness stores; absent or malformed stores add nothing."""
+def sweep(dirs: Iterable[Path], *, budget: PacketBudget | None = None) -> SentIndex:
+    """Reuse settled files. A bounded sweep either finishes or raises NotSmall."""
+    if budget is not None:
+        budget.swept = True
     cache = _begin_sweep()
+    stores = list(dict.fromkeys(dirs))
+    roots = [d.resolve() for d in stores] if budget else []
+    seen: set[str] = set()
+    complete = False
     sends: list[Send] = []
-    for d in dict.fromkeys(dirs):
-        try:
-            if not d.is_dir():
-                continue
-            if d.name == ".hermes":
-                db_sends = _hermes_sends(d / "state.db", cache.generation)
-                sends += db_sends + _expand_files(db_sends, {})
-                continue
-            for key, st in _session_stats(d):
-                try:
-                    sends += cache.sends(key, st)
-                except _ROW_ERRORS:
+    try:
+        for d in stores:
+            try:
+                if not d.is_dir():
                     continue
-        except _ROW_ERRORS:
-            continue
-    _disk_save(final=False)
+                if d.name == ".hermes":
+                    db_sends = _hermes_sends(d / "state.db", cache.generation, budget)
+                    sends += db_sends + _expand_files(db_sends, {}, budget=budget)
+                    continue
+                for key, st in _session_stats(d):
+                    seen.add(key)
+                    if budget is not None:
+                        budget.check()
+                        if not stat.S_ISREG(st.st_mode):
+                            raise NotSmall("special sender file")
+                        real = Path(key).resolve()
+                        if not any(real.is_relative_to(root) for root in roots):
+                            raise NotSmall("external sender file")
+                    try:
+                        sends += cache.sends(key, st, budget, roots)
+                    except _ROW_ERRORS:
+                        continue
+            except _ROW_ERRORS:
+                continue
+        complete = True
+    finally:
+        # A refusal may also evict unvisited RAM entries. Their validated
+        # disk copies can still be used by the next read.
+        with _DISK_LOCK:
+            if cache.generation == _DISK.generation:
+                for key in _CACHE.keys() - seen:
+                    _CACHE.pop(key, None)
+                if complete:
+                    # The disk mirror holds the same send objects. An idle
+                    # host must not pin deleted files through that second map.
+                    # Full callers can sweep individual stores concurrently
+                    # and share the saved index across those narrower sweeps.
+                    for key in _DISK.entries.keys() - seen:
+                        if budget is not None or any(Path(key).is_relative_to(d) for d in stores):
+                            del _DISK.entries[key]
+                            _DISK.revision += 1
+                            _DISK.dirty = True
+    _disk_save(final=False, budget=budget)
+    if budget is not None:
+        budget.check()
     return SentIndex(sends)

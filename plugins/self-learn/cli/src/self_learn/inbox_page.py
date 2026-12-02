@@ -21,15 +21,15 @@ Each is as forgiving as the web UI code it replaced (the UI's
 - a weekly report that is missing or unreadable is its error text.
 
 The packet is built here for ledger items and items that quote an agent
-transcript alike (``attention_packet.build(..., allow_look_at=False)``):
-only an item that names arbitrary files to look at (``look_at``) is left
+transcript alike (``attention_packet.build(..., bounded=True)``):
+an item that exceeds its transcript budget or names files (``look_at``) is left
 to the ``attention packet`` command, a process that can be stopped and
 gives its memory back. Once no packet build is in flight, cached whole-
 transcript line tuples (:func:`self_learn.refs._lines_cached`) are cleared
 so a long-lived host service does not retain whole transcripts between
 clicks.
 
-Reads only: nothing here writes to the ledger, takes a lock, or starts a
+Reads only: nothing here writes to the ledger, takes the commit lock, or starts a
 job or a model call. Two things may run as they do in the command: the
 inbox reader's one bounded ``systemctl --user is-active`` check, and, for
 a hand-edited case only, the ``git log`` and ``git show`` of that case
@@ -53,7 +53,7 @@ PACKET_OK = "ok"
 PACKET_UNKNOWN = "unknown"
 PACKET_FAILED = "failed"
 #: Left to ``self-learn attention packet <id> --json``: the item names
-#: arbitrary files to look at (``look_at``).
+#: arbitrary files to look at (``look_at``) or exceeds the transcript budget.
 PACKET_BY_COMMAND = "command"
 
 #: The item kind whose page carries its weekly report's "In short" box.
@@ -82,9 +82,9 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
     ``PACKET_UNKNOWN`` (no item has that id: the command's exit 2), or
     ``PACKET_FAILED`` with the command's own words (its exit 1), or
     ``PACKET_BY_COMMAND`` when the item names files to look at
-    (``look_at``). *items*: the inbox's items, already read beside the list
+    (``look_at``) or exceeds the transcript budget. *items*: the inbox's items, already read beside the list
     (``attention.read_with_items``) and holding the item. Never raises."""
-    from . import attention_packet, cases
+    from . import attention_packet, cases, provenance
 
     if not isinstance(item_id, str) or ITEM_ID_RE.fullmatch(item_id) is None:
         return PACKET_UNKNOWN, None, f"self-learn attention packet: unknown or expired item {item_id}"
@@ -93,9 +93,11 @@ def packet(home: Path, item_id: str, *, items: list[dict] | None = None) -> tupl
         _IN_FLIGHT_PACKETS += 1
     try:
         built = attention_packet.build(home, item_id, decided_reader=cases.decided_text,
-                                       items=items, allow_look_at=False)
+                                       items=items, bounded=True)
     except attention_packet.UnknownItem:
         return PACKET_UNKNOWN, None, f"self-learn attention packet: unknown or expired item {item_id}"
+    except provenance.NotSmall as exc:
+        return PACKET_BY_COMMAND, None, str(exc)
     except attention_packet.OutsideLedger:
         return PACKET_BY_COMMAND, None, None
     except Exception as exc:  # noqa: BLE001 - the command's exit 1, in its words

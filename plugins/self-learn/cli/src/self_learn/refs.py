@@ -95,7 +95,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Iterable, Sequence, cast
 
 from .primitives import names
@@ -282,6 +282,45 @@ def _lines(path: Path, *, strict: bool = False) -> tuple[str, ...]:
     return _lines_cached(str(path), st.st_mtime_ns, st.st_size, strict, st.st_ctime_ns, st.st_mode)
 
 
+class TranscriptRead:
+    """One set of roots, one lazy send index, and (for a packet) checked copies."""
+
+    def __init__(self, roots: list[Path], budget: provenance.PacketBudget | None = None):
+        self.roots = roots
+        self.budget = budget
+        self._real_roots: list[Path] | None = None
+        self._copies: dict[Path, tuple[str, ...]] = {}
+        self._sent: provenance.SentIndex | None = None
+
+    def lines(self, path: Path) -> tuple[str, ...]:
+        if self.budget is None:
+            return _lines(path)
+        self.budget.check()
+        if path not in self._copies:
+            if self._real_roots is None:
+                self._real_roots = [root.resolve() for root in self.roots]
+            with provenance.packet_file(path, self._real_roots, self.budget, quote=True) as (fh, opened):
+                rows: list[str] = []
+                for row in provenance.packet_rows(fh, opened.st_size, self.budget):
+                    self.budget.quote_rows += 1
+                    if self.budget.quote_rows > 128_000:
+                        raise provenance.NotSmall("too many transcript lines")
+                    rows.append(row.removesuffix(b"\n").decode("utf-8", errors="replace"))
+            self._copies[path] = tuple(rows)
+        return self._copies[path]
+
+    def index(self) -> provenance.SentIndex:
+        if self._sent is None:
+            self._sent = sent_index(self.roots, budget=self.budget)
+        return self._sent
+
+
+def _check_session(session: str) -> None:
+    if (not session or session in (".", "..") or "/" in session or "\\" in session
+            or "\0" in session or PureWindowsPath(session).drive):
+        raise RefError("invalid transcript session name")
+
+
 def _entry(raw: str) -> dict | None:
     try:
         e = json.loads(raw)
@@ -425,16 +464,18 @@ def _typed(entry: dict, text: str, sent: provenance.SentIndex | None) -> str:
     return "agent" if provenance.agent_written(entry, text, sent) else "user"
 
 
-def sent_index(roots: Sequence[Path | str] | None = None) -> provenance.SentIndex:
+def sent_index(roots: Sequence[Path | str] | None = None, *,
+               budget: provenance.PacketBudget | None = None) -> provenance.SentIndex:
     """Rule 10's sends, read from ``roots`` (the registry's transcript
     roots when omitted) and the sibling Codex, Hermes, agy and pi stores."""
-    return provenance.sweep(provenance.sender_dirs(_roots(roots)))
+    dirs = provenance.sender_dirs(_roots(roots))
+    return provenance.sweep(dirs) if budget is None else provenance.sweep(dirs, budget=budget)
 
 
 # --------------------------------------------------------- the resolver
 
 
-def _session_files(session: str, roots: list[Path]) -> list[tuple[int, Path]]:
+def _session_files(session: str, roots: list[Path], *, bounded: bool = False) -> list[tuple[int, Path]]:
     """(root index, path) of every top-level ``<session>.jsonl`` under any root."""
     out: list[tuple[int, Path]] = []
     name = f"{session}.jsonl"
@@ -444,7 +485,8 @@ def _session_files(session: str, roots: list[Path]) -> list[tuple[int, Path]]:
         with os.scandir(root) as projects:
             for project in projects:
                 candidate = Path(project.path) / name
-                if candidate.is_file():
+                present = candidate.exists() if bounded else candidate.is_file()
+                if present:
                     out.append((i, candidate))
     return sorted(out)
 
@@ -487,8 +529,9 @@ def _ref_at(
     subagent_file: str | None,
     roots: list[Path],
     sent: provenance.SentIndex | None = None,
+    reader: TranscriptRead | None = None,
 ) -> Ref:
-    lines = _lines(path)
+    lines = reader.lines(path) if reader else _lines(path)
     if not 1 <= line <= len(lines):
         raise RefError(f"{session}: line {line} is past the end of the file ({len(lines)} lines)")
     e = _entry(lines[line - 1])
@@ -505,14 +548,15 @@ def _ref_at(
         uuid=uid if isinstance(uid, str) else None,
         entry_ts=ts if isinstance(ts, str) else None,
         cwd=cwd if isinstance(cwd, str) else None,
-        role=_role(e, subagent_file is not None, roots, sent),
+        role=_role(e, subagent_file is not None, roots, sent, reader),
         subagent_file=subagent_file,
         _path=path,
     )
 
 
 def _role(
-    e: dict, in_subagent_file: bool, roots: list[Path], sent: provenance.SentIndex | None = None
+    e: dict, in_subagent_file: bool, roots: list[Path], sent: provenance.SentIndex | None = None,
+    reader: TranscriptRead | None = None,
 ) -> str:
     """:func:`role_of` with rule 10 in full: for an entry the other rules
     call ``user``, the caller's ``sent`` when it passes one (a run that
@@ -520,7 +564,9 @@ def _role(
     role = role_of(e, in_subagent_file=in_subagent_file)
     if role != "user":
         return role
-    return role_of(e, in_subagent_file=in_subagent_file, sent=sent if sent is not None else sent_index(roots))
+    if sent is None:
+        sent = reader.index() if reader else sent_index(roots)
+    return role_of(e, in_subagent_file=in_subagent_file, sent=sent)
 
 
 def resolve(
@@ -532,6 +578,7 @@ def resolve(
     subagent_file: str | None = None,
     roots: Sequence[Path | str] | None = None,
     sent: provenance.SentIndex | None = None,
+    reader: TranscriptRead | None = None,
 ) -> Ref:
     """Find the real file for ``session`` and fill a :class:`Ref`.
 
@@ -548,14 +595,16 @@ def resolve(
     Without a uuid, ``quote`` confirms the newline row before trying the
     legacy splitlines position; a match outranks unmatched transcript copies.
     With neither matching row, newline numbering remains the truth."""
+    _check_session(session)
     if line is None and uuid is None:
         line = 1
     rs = _roots(roots)
     for in_subagents in ((True,) if subagent_file is not None else (False, True)):
-        pool = _subagent_files(session, rs, subagent_file) if in_subagents else _session_files(session, rs)
+        pool = _subagent_files(session, rs, subagent_file) if in_subagents else _session_files(
+            session, rs, bounded=reader is not None and reader.budget is not None)
         best: tuple | None = None
         for ri, path in pool:
-            lines = _lines(path)
+            lines = reader.lines(path) if reader else _lines(path)
             at = _uuid_line(lines, uuid, line) if uuid is not None else None
             if uuid is not None and at is None:
                 continue
@@ -579,7 +628,7 @@ def resolve(
             if in_subagents:
                 native = Path(path)
                 sub = names.relative_key(path.parents[1], native)
-            return _ref_at(path, found_line, session=session, subagent_file=sub, roots=rs, sent=sent)
+            return _ref_at(path, found_line, session=session, subagent_file=sub, roots=rs, sent=sent, reader=reader)
     raise RefError(f"no transcript holds session {session} (line={line}, uuid={uuid})")
 
 
@@ -595,14 +644,15 @@ def _follow_line(lines: Sequence[str], line: int, quote: str | None) -> int:
     return old if old is not None and e and _match(quote, _raw_text(e)) else line
 
 
-def follow(ref: Ref, *, quote: str | None = None, roots: Sequence[Path | str] | None = None) -> Ref:
+def follow(ref: Ref, *, quote: str | None = None, roots: Sequence[Path | str] | None = None,
+           reader: TranscriptRead | None = None) -> Ref:
     """Follow a stored ref without changing it; retain its project folder.
 
     UUID remains authoritative (as in resolve). Without one, only a matching
     quote permits an old-count fallback. No match means newline numbering.
     """
-    path = _locate(ref, roots=roots, quote=quote, relocate=True)
-    lines = _lines(path)
+    path = _locate(ref, roots=roots, quote=quote, relocate=True, reader=reader)
+    lines = reader.lines(path) if reader else _lines(path)
     line = _uuid_line(lines, ref.uuid, ref.line) if ref.uuid else None
     line = line if line is not None else _follow_line(lines, ref.line, quote)
     entry = _entry(lines[line - 1]) if 1 <= line <= len(lines) else None
@@ -610,7 +660,7 @@ def follow(ref: Ref, *, quote: str | None = None, roots: Sequence[Path | str] | 
         # Already resolved in this read. Keep its caller-supplied provenance
         # classification instead of sweeping the transcript roots again.
         return ref
-    return _ref_at(path, line, session=ref.session, subagent_file=ref.subagent_file, roots=_roots(roots))
+    return _ref_at(path, line, session=ref.session, subagent_file=ref.subagent_file, roots=_roots(roots), reader=reader)
 
 
 def locate(ref: Ref, *, roots: Sequence[Path | str] | None = None, quote: str | None = None) -> Path:
@@ -626,8 +676,9 @@ def locate(ref: Ref, *, roots: Sequence[Path | str] | None = None, quote: str | 
 
 
 def _locate(ref: Ref, *, roots: Sequence[Path | str] | None = None,
-            quote: str | None = None, relocate: bool = False) -> Path:
+            quote: str | None = None, relocate: bool = False, reader: TranscriptRead | None = None) -> Path:
     """Keep a read's chosen copy; only follow may relocate a row past EOF."""
+    _check_session(ref.session)
     rs = _roots(roots)
     rel = Path(ref.project_dir) / (
         Path(ref.session) / ref.subagent_file if ref.subagent_file else f"{ref.session}.jsonl"
@@ -639,7 +690,7 @@ def _locate(ref: Ref, *, roots: Sequence[Path | str] | None = None,
             continue
         if not p.is_file():
             continue
-        lines = _lines(p)
+        lines = reader.lines(p) if reader else _lines(p)
         at = _uuid_line(lines, ref.uuid, ref.line) if ref.uuid else None
         if ref.uuid is not None and at is None:
             continue
@@ -876,6 +927,7 @@ def excerpt(
     total_chars: int = 12_000,
     roots: Sequence[Path | str] | None = None,
     quote: str | None = None,
+    reader: TranscriptRead | None = None,
 ) -> list[tuple[Ref, str]]:
     """The ref's entry plus up to ``before`` entries before it and
     ``after`` after it, counting only entries with non-empty entry text,
@@ -885,9 +937,10 @@ def excerpt(
     dropped first until the texts total at most ``total_chars``. The
     ref's own entry is always kept."""
     rs = _roots(roots)
-    ref = follow(ref, quote=quote, roots=rs)
-    path = locate(ref, roots=rs)
-    lines = _lines(path)
+    reader = reader or TranscriptRead(rs)
+    ref = follow(ref, quote=quote, roots=rs, reader=reader)
+    path = _locate(ref, roots=rs, reader=reader)
+    lines = reader.lines(path)
 
     def text_at(i: int) -> str:
         e = _entry(lines[i - 1])
@@ -923,7 +976,7 @@ def excerpt(
         texts[ref.line] = texts[ref.line][:total_chars]
     return [
         (
-            ref if i == ref.line else _ref_at(path, i, session=ref.session, subagent_file=ref.subagent_file, roots=rs),
+            ref if i == ref.line else _ref_at(path, i, session=ref.session, subagent_file=ref.subagent_file, roots=rs, reader=reader),
             texts[i],
         )
         for i in sorted(texts)

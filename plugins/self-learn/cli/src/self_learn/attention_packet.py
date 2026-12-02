@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import attention
+from . import attention, provenance, refs
 from .primitives import chrono
 from .scan import scan as secret_scan
 
@@ -72,7 +72,7 @@ class UnknownItem(LookupError):
 
 
 class OutsideLedger(Exception):
-    """Raised by :func:`build` with ``allow_look_at=False``: the item names
+    """Raised by :func:`build` with ``bounded=True``: the item names
     arbitrary files to look at (``look_at``), which may be a pipe, a device,
     a slow mount, an unbounded directory, or a huge file that :func:`_file`
     reads whole. Raised before :func:`filter_look_at` stats any of them, so
@@ -361,9 +361,12 @@ def _lesson(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | N
     }
 
 
-def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float) -> tuple[str | None, str | None]:
+def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float,
+             reader: refs.TranscriptRead | None = None) -> tuple[str | None, str | None]:
     """The role-labelled lines around a statement's ref, or why not."""
-    if time.monotonic() > deadline:
+    if ref.startswith("transcript:") and reader is not None and reader.budget is not None:
+        reader.budget.check()
+    elif time.monotonic() > deadline:
         return None, "not read (time budget)"
     try:
         if ref.startswith("workspace:"):
@@ -371,17 +374,20 @@ def _context(home: Path, ref: str, limits: _Limits, where: str, deadline: float)
 
             text = workspace.excerpt(home, ref)
         elif ref.startswith("transcript:"):
-            from . import refs
-
             session, number = ref[len("transcript:"):].rsplit("#L", 1)
-            roots = refs.transcript_roots(home)
-            resolved = refs.resolve(session, line=int(number), roots=roots)
-            lines = refs.excerpt(resolved, roots=roots, total_chars=MAX_CONTEXT_CHARS * 2)
+            roots = reader.roots if reader is not None else refs.transcript_roots(home)
+            reader = reader or refs.TranscriptRead(roots)
+            resolved = refs.resolve(session, line=int(number), roots=roots, reader=reader)
+            lines = refs.excerpt(resolved, roots=roots, total_chars=MAX_CONTEXT_CHARS * 2, reader=reader)
             text = "\n".join(f"{r.role}: {t}" for r, t in lines)
         else:
             return None, "no context for this kind of ref"
+    except provenance.NotSmall:
+        raise
     except Exception as exc:  # noqa: BLE001 -- context is a courtesy
         return None, _context_problem(exc)
+    if reader is not None and reader.budget is not None and ref.startswith("transcript:"):
+        reader.budget.check()
     if text is None:
         return None, "not found: the place it points to is not there any more"
     return limits.clip(text, f"{where}.context", MAX_CONTEXT_CHARS), None
@@ -391,8 +397,6 @@ def _context_problem(exc: Exception) -> str:
     """Walk fixes, item 6: why a statement's conversation was not shown, in
     plain words (the page prints "The conversation around it was <this>."),
     never an exception's class name."""
-    from . import refs
-
     if isinstance(exc, refs.RefError):
         return ("not found on this machine: the conversation file it came from was moved or "
                 "deleted (the words themselves are kept)")
@@ -401,9 +405,10 @@ def _context_problem(exc: Exception) -> str:
     return "not read (it could not be parsed)"
 
 
-def _statement(home: Path, row: dict, limits: _Limits, where: str, deadline: float) -> dict:
+def _statement(home: Path, row: dict, limits: _Limits, where: str, deadline: float,
+             reader: refs.TranscriptRead | None = None) -> dict:
     ref = str((row.get("source") or {}).get("message_ref") or "")
-    context, note = _context(home, ref, limits, where, deadline)
+    context, note = _context(home, ref, limits, where, deadline, reader)
     return {
         "kind": "statement", "id": row.get("id"), "at": row.get("at"),
         "verbatim": limits.clip(row.get("verbatim"), f"{where}.verbatim"),
@@ -767,12 +772,21 @@ def _hook(home: Path, lesson_id: str, limits: _Limits, where: str) -> dict | Non
 
 
 def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
-              tampered: dict[str, str] | None = None) -> list[dict]:
+              tampered: dict[str, str] | None = None, *, budget: provenance.PacketBudget | None = None) -> list[dict]:
     """Every evidence entry for *item*, before the count cap. *tampered*
     maps a case id to its ``conflict.case-tampered`` item's id."""
     from . import statements as statements_mod
 
-    deadline = time.monotonic() + CONTEXT_BUDGET_SECS
+    deadline = budget.deadline if budget is not None else time.monotonic() + CONTEXT_BUDGET_SECS
+    reader: refs.TranscriptRead | None = None
+
+    def statement_evidence(row: dict, where: str) -> dict:
+        nonlocal reader
+        ref = str((row.get("source") or {}).get("message_ref") or "")
+        if budget is not None and ref.startswith("transcript:") and reader is None:
+            reader = refs.TranscriptRead(refs.transcript_roots(home), budget)
+        return _statement(home, row, limits, where, deadline, reader)
+
     out: list[dict] = []
     for entry in item.get("_evidence") or []:
         if not isinstance(entry, dict):
@@ -824,7 +838,7 @@ def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
         if ref.startswith("lrn-"):
             entries = [_lesson(home, ref, limits, where)]
         elif ref.startswith("stmt-") and ref in stmt_rows:
-            entries = [_statement(home, stmt_rows[ref], limits, where, deadline)]
+            entries = [statement_evidence(stmt_rows[ref], where)]
         elif ref.startswith("case-"):
             entry, linked = _case(home, ref, limits, where)
             entries = [entry]
@@ -849,7 +863,7 @@ def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
             continue
         if isinstance(answers, dict) and answers.get("ref") in answering:
             done.add(str(row.get("id")))
-            out.append(_statement(home, row, limits, f"evidence[{len(out)}]", deadline))
+            out.append(statement_evidence(row, f"evidence[{len(out)}]"))
     _mark_conflict_sides(item, out)
     if item["kind"] == "decided.hook-activated" and isinstance(item.get("_lesson"), str):
         hook = _hook(home, item["_lesson"], limits, f"evidence[{len(out)}]")
@@ -1003,7 +1017,7 @@ def _why_you(item: dict) -> str | None:
 
 def build(home: Path | str, item_id: str, *,
           decided_reader: DecidedReader | None = None,
-          items: list[dict] | None = None, allow_look_at: bool = True) -> dict:
+          items: list[dict] | None = None, bounded: bool = False) -> dict:
     """The packet of item *item_id* (contract §4.3). Raises
     :class:`UnknownItem` for an id no item has. *decided_reader*
     (``cases.decided_text``, passed by the ``attention packet`` and ``ask``
@@ -1016,11 +1030,11 @@ def build(home: Path | str, item_id: str, *,
     when they hold *item_id*: the packet then reads the inbox once with the
     list beside it.
 
-    *allow_look_at* (false in the host service, 02 §3a.10b): when false,
+    *bounded* selects the host service limits (02 §3a.10b). In this mode
     :class:`OutsideLedger` is raised before :func:`filter_look_at` stats any
     arbitrary file path the item names (``look_at``). Statements that quote
-    an agent transcript (``transcript:`` refs) are still built here, under
-    :func:`provenance.saving`, as the command builds them."""
+    an agent transcript raise :class:`provenance.NotSmall` when their reads exceed
+    the packet budget."""
     home = Path(home)
     if items is None:
         items = attention.collect(home, all_items=True)
@@ -1029,7 +1043,7 @@ def build(home: Path | str, item_id: str, *,
         raise UnknownItem(item_id)
     limits = _Limits()
     named = list(item.get("_look_at") or [])
-    if not allow_look_at and named:
+    if bounded and named:
         # Before `filter_look_at`, which stats each path: the paths are the
         # overseer's (a model's) words, and any of them may be a device, a
         # pipe, a slow mount or a huge file that `_file` would read whole.
@@ -1038,12 +1052,12 @@ def build(home: Path | str, item_id: str, *,
     limits.truncated.extend(f"look_at: {d}" for d in dropped)
     tampered = {str(i.get("subject")): str(i["id"]) for i in items
                 if i.get("kind") == "conflict.case-tampered"}
-    from . import provenance
     # The evidence may quote transcript turns, and telling a typed turn from a
     # sent one sweeps every harness store: this is the read the inbox page
     # waits on, so it is one of the two that keep the sweep's file (S-163).
-    with provenance.saving():
-        evidence = _evidence(home, item, limits, look_at, tampered)
+    budget = provenance.PacketBudget(time.monotonic() + CONTEXT_BUDGET_SECS) if bounded else None
+    with provenance.saving(budget):
+        evidence = _evidence(home, item, limits, look_at, tampered, budget=budget)
     more: list[dict] = []
     if len(evidence) > MAX_EVIDENCE:
         more = [_evidence_ref(e) for e in evidence[MAX_EVIDENCE:]]

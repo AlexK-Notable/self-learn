@@ -27,7 +27,7 @@ lessons     ``self-learn read lessons`` (many lessons at once)
 buckets     ``self-learn read buckets`` (every bucket)
 bucket      ``self-learn read bucket`` (one bucket and its clusters)
 packet      ``self-learn attention packet <id> --json``, unless the
-            item names arbitrary files to look at (``look_at``)
+            item exceeds the transcript budget or names files (``look_at``)
 inbox-item  ``self-learn read inbox-item`` (one inbox item's page)
 weekly-     ``self-learn read weekly-report`` (the overseer's
 report      weekly report and the dates of the others)
@@ -48,7 +48,7 @@ one case's history with ``git log`` and ``git show``, as
 ``attention packet`` does). A packet that quotes an agent transcript is
 built here too (capped at :data:`MAX_PACKETS_AT_ONCE` concurrent builds
 so fast reads keep turns, with whole-transcript line caches cleared when
-idle); only an item that names arbitrary files to look at (``look_at``)
+idle). An item that exceeds the transcript budget or names files (``look_at``)
 is left to the command (``command-only``). One piece of upkeep rides on
 the ``report`` read,
 because it used to ride on the ``report`` command: usage events that wait
@@ -355,7 +355,7 @@ def _item_id(args: dict) -> str:
 def _read_packet(home: Path, args: dict) -> Any:
     """``attention packet <id> --json``, or null for an item nobody has (the
     command's exit 2). Builds ledger and transcript-quoting packets alike;
-    an item that names arbitrary files to look at (``look_at``) is refused
+    an item exceeding the transcript budget or naming files (``look_at``) is refused
     with ``command-only``, and the client starts the command, which can be
     stopped and gives its memory back."""
     _only(args, "item_id")
@@ -364,8 +364,9 @@ def _read_packet(home: Path, args: dict) -> Any:
 
     state, packet, error = inbox_page.packet(home, item_id)
     if state == inbox_page.PACKET_BY_COMMAND:
+        reason = error or "this packet names files to look at"
         raise ReadRefused(wire.KIND_COMMAND_ONLY,
-                          "this packet names files to look at: "
+                          f"{reason}: "
                           f"`self-learn attention packet {item_id} --json` builds it")
     if state == inbox_page.PACKET_FAILED:
         raise ReadRefused(wire.KIND_FAILED, error or "the packet could not be built")
@@ -389,7 +390,7 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
     ``packet``, ``answered`` (needs the list), ``subject``, ``preview``
     (``{text, draft_id, option}``), and ``report`` (needs the list) or
     ``report_date`` (a ``YYYY-MM-DD``; anything else is no report). An item
-    that names arbitrary files to look at (``look_at``) is left to the
+    exceeding the transcript budget or naming files (``look_at``) is left to the
     command: ``packet_state: "command"`` sends the client to
     ``attention packet``."""
     _only(args, "item_id", "list", "rows", "packet", "answered", "subject", "preview", "report",
@@ -690,6 +691,11 @@ def _is_packet_request(request: object) -> bool:
     return False
 
 
+def _stale_reply() -> dict:
+    return {"v": wire.VERSION, "ok": False, "kind": wire.KIND_STALE_CODE,
+            "error": "this service has not restarted onto the code now on disk"}
+
+
 class Listener:
     """A running listener: one thread accepts, each request is answered on
     a thread of its own, at most ``MAX_AT_ONCE`` at a time (and at most
@@ -741,8 +747,7 @@ class Listener:
             except ValueError:
                 request = None
             if code_is_stale():
-                reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_STALE_CODE,
-                         "error": "this service has not restarted onto the code now on disk"}
+                reply = _stale_reply()
             else:
                 is_packet = _is_packet_request(request)
                 if is_packet and not self.packet_turns.acquire(timeout=_TURN_WAIT_SECS):
@@ -753,7 +758,7 @@ class Listener:
                             reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
                         else:
                             try:
-                                reply = answer(self.home, request)
+                                reply = _stale_reply() if code_is_stale() else answer(self.home, request)
                             finally:
                                 self.turns.release()
                     finally:
@@ -829,13 +834,15 @@ def _load_readers() -> None:
         scan, sentinel, series, serve, settings, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
-    from .primitives import fsops, names, text  # noqa: F401
+    from .primitives import fsops, locks, names, procs, text  # noqa: F401
 
     # Platform backends are imported lazily inside `_backend()`; load them
     # now so a transcript sweep or disk-cache save is never the first to
     # import `_fsops_posix` or `_names_posix` after code on disk changed.
     fsops._backend()  # noqa: SLF001
     names._backend()  # noqa: SLF001
+    locks._backend()  # noqa: SLF001
+    procs._backend()  # noqa: SLF001
 
     remember_loaded_code()
 

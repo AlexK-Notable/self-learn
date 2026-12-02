@@ -46,7 +46,7 @@ KIND_BUSY = "busy"
 #: restarted onto yet): the command, started fresh, runs the new code.
 KIND_STALE_CODE = "stale-code"
 #: The answer is the command's to make, never this service's: an inbox
-#: item's packet that names arbitrary files to look at (``look_at``;
+#: item's packet that exceeds the transcript budget or names files to look at (``look_at``;
 #: only the command, which can be stopped after its timeout, opens those).
 KIND_COMMAND_ONLY = "command-only"
 KIND_FAILED = "failed"

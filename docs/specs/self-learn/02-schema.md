@@ -4999,11 +4999,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   `host-state`) are below.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
-  for both ledger-only items and items that quote an agent transcript
-  (below), capped at two concurrent packet builds and dropping cached
-  whole-transcript line tuples when idle; only an item that names
-  arbitrary files to look at (`look_at`) stays a command that can be
-  stopped and gives its memory back.
+  for ledger-only items and for transcript quotes within the budgets below.
+  Named files and larger transcript reads go to a command the UI can stop.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
@@ -5011,8 +5008,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   once, after a 5 s wait), `stale-code`
   (below) and *(S-210, narrowed by S-NEXT-packet-transcripts)*
   `command-only` (the answer is the command's to make, never the
-  service's: an inbox item's packet that names arbitrary files to look at,
-  `look_at`) all mean
+  service's: the packet names files in `look_at` or exceeds its transcript limits) all mean
   "start the command instead": the client treats them as no answer. A
   client older than a kind treats it the same way: only `no-home` and
   `failed` are errors to it. `no-home` (the
@@ -5044,8 +5040,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   when the listener starts, so that a request is not the first to import
   one after the files changed (`ask` among them: a packet's billing line
   imports it; `provenance`, `transcript_lines`, `scan`, and the lazy
-  platform backends `primitives._fsops_posix` and
-  `primitives._names_posix` for transcript-quoting packets).
+  platform backends for file operations, names, locks and child processes).
+  The listener checks freshness again after acquiring its turns.
 - **Whose environment.** A read runs in the service's process, with the
   service's environment, not the asker's. Where an answer depends on the
   environment (a setting's value and source in `config`, the inbox's
@@ -5062,15 +5058,13 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   the UI's environment) for one left to the command. When the two
   environments differ, the ask panel can say the agent is unavailable on
   one item and not on another. Both are normally user units with the same
-  environment. *(S-NEXT-packet-transcripts)* Transcript roots
-  (`refs.transcript_roots`) and sibling harness stores
-  (`provenance.sender_dirs`) read no shell or session markers: they
-  resolve config-first (`refs.transcript_roots`, then
-  `SELF_LEARN_TRANSCRIPT_ROOTS`, then `~/.claude/projects` and
-  `~/.claude/archive/sessions` expanded against the user's home), so the
-  service and the command resolve the same folders under the same user
-  unless `SELF_LEARN_TRANSCRIPT_ROOTS` is set in only one unit's
-  environment.
+  environment. *(S-NEXT-packet-transcripts)* For transcript roots the packet first checks
+  `SELF_LEARN_OVERRIDE_REFS_TRANSCRIPT_ROOTS`, then the served ledger's
+  `refs.transcript_roots`, then `SELF_LEARN_TRANSCRIPT_ROOTS`, then the defaults `~/.claude/projects` and `~/.claude/archive/sessions`.
+  Each process expands home-relative paths against its own home and interprets
+  relative paths in its working directory. A Claude projects root also adds its
+  sibling harness stores for sender attribution. The sweep's disk-cache switch
+  uses the process's ledger setting and its cache destination uses its environment.
 - **The socket** is bound under a name of its own, given mode 0600, moved
   onto `reads.sock` and only then told to listen, so nobody can reach it
   before it is private, a socket a dead process left is replaced in one
@@ -5193,41 +5187,35 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     than one tick (a service that stopped leaves its last heartbeat
     behind).
 
-  **Transcript-quoting packets run in the service; `look_at` stays a
-  command** *(S-NEXT-packet-transcripts, revising S-210)*. The service
-  builds packets whose statements quote an agent transcript
-  (`transcript:` refs) using `attention_packet.build(...,
-  allow_look_at=False)` under `provenance.saving()`, returning the same
-  packet `attention packet <id> --json` prints and keeping the sweep
-  cache (`<cache>/provenance/sends.json`) warm without touching the
-  ledger or taking the commit lock. Two bounds keep the long-lived
-  service healthy over days of running:
+  **Transcript evidence within a packet budget** *(S-NEXT-packet-transcripts)*.
+  The service builds ledger evidence and quotes it can resolve within its
+  1.5 s context deadline. The command keeps the full reader. Both treat a
+  session name containing a path separator, a drive, NUL, or a dot component
+  (`.` or `..`) as a missing reference.
 
-  - At most `MAX_PACKETS_AT_ONCE` (2) of the `MAX_AT_ONCE` (4) listener
-    turns may build packets at once (`packet` reads, or `inbox-item`
-    reads with `packet: true`); a third waits up to 5 s and then gets
-    `busy` (falling back to `attention packet`), while fast reads
-    (`attention`, `list`, `inbox-item` without a packet, `record`,
-    `host-state`) keep at least two turns free.
-  - Once no packet build is in flight, `inbox_page` clears
-    `refs._lines_cached` so whole-transcript line tuples (up to 16 full
-    transcript files) are never pinned in RAM between requests.
-    `attention_packet._context` keeps its 1.5 s `CONTEXT_BUDGET_SECS`
-    deadline, and the UI item page keeps its 1.5 s wait with late
-    `/inbox/<id>/evidence` loading.
-
-  Only an item that names arbitrary files to look at (`look_at`, written
-  by the overseer model) is still refused `command-only` before
-  `filter_look_at` stats any path. Under the command's confinement,
-  `filter_look_at` accepts any existing path at depth ≥ 2 (including
-  FIFOs, character devices such as `/dev/zero`, sockets, and slow mounts)
-  and `_file` calls `read_bytes()` on the whole file before slicing and
-  enumerates directories unboundedly. In `attention packet` the UI's
-  15 s subprocess timeout kills a hung or oversized read and reclaims its
-  memory; inside the long-lived service it would permanently hold a turn
-  or exhaust memory. A statement in an agent transcript or the
-  workspace's own conversation, a case, a lesson, a hook and its script,
-  a weekly report, a run's record: all of these are served.
+  - The service opens quoted candidates nonblocking and checks the descriptor
+    for a regular file inside the configured stores. All copies it reads
+    together may occupy 144 MiB of input and 128,000 physical rows. It
+    reuses a checked copy within the packet. A JSONL row over 32 MiB, a
+    file growing past its admitted size, an external link or a special
+    file sends the request to the command.
+  - For user-turn attribution the service enumerates and stats the sender
+    files. It reuses current per-file results from memory or the saved index,
+    then constructs the ordered send index once for the packet. Parsing
+    misses and reading their eligible briefs share 32 file reads and
+    384 MiB. Each brief still has its own 1 MiB limit. A Hermes database and
+    its WAL together may occupy 8 MiB. Loading a saved send index is capped
+    at 64 MiB. Checks between files and rows also enforce the context
+    deadline. These checks cannot interrupt an individual filesystem call.
+  - The first exceeded limit produces `command-only` (or `packet_state:
+    "command"` in the compound read). The UI starts `attention packet`
+    with its 15 s subprocess timeout. An item naming arbitrary `look_at`
+    files takes the same route before those paths are inspected.
+  - Two of the four read turns may build packets. When the last build
+    finishes the service releases whole-transcript line tuples. The item
+    page waits up to 1.5 s after the item read returns. Its late evidence
+    request joins that build. The UI holds up to 16 completed results for
+    five seconds for the same ledger state.
 
   Two files the packet opens are found through ledger data, and both are
   checked the same way in the command and in the service
@@ -5240,13 +5228,12 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   date only when that date is `YYYY-MM-DD` (anything else is the latest
   report, never part of a path), and only from a regular file.
 
-  These reads take no lock, write nothing and start nothing. Two things
-  may run, as in the command: the inbox reader's one bounded `systemctl
-  --user is-active` check, and for a hand-edited case only, `git log` and
-  `git show` of that case file (`cases.decided_text`). There is no
-  `wrong-home` check: everything is found through the ledger folder and
-  its cache folder, and the sentinel is per machine under the same cache
-  root the client reached the socket through.
+  These packet reads perform no ledger write, take no commit lock and start
+  no job or model. A sweep may update `<cache>/provenance/sends.json`.
+  SQLite may create or update `state.db-wal` and `state.db-shm` beside a
+  Hermes database opened read-only. Inbox collection can check
+  `systemctl --user is-active`, and case history can run `git log` and
+  `git show` for a hand-edited case.
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI

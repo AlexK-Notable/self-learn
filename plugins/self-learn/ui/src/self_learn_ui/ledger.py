@@ -424,7 +424,7 @@ def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = N
 
     The host service is asked first (the ``packet`` read), and builds both
     ledger-only packets and packets whose evidence quotes an agent
-    transcript. Only an item that names arbitrary files to look at
+    transcript within the service limits. An item exceeding those limits or naming files
     (``look_at``) is refused there (``command-only``): opening arbitrary
     paths outside the ledger stays in a short-lived command that can be
     stopped after ``_ATTENTION_TIMEOUT_SECS`` and gives its memory back.
@@ -469,7 +469,7 @@ class InboxItem:
     - ``rows``: the item's conversation (sealed rows, then rows kept on
       this machine while the ledger is STOPPED, ``t: null``).
     - ``packet``: its packet; ``None`` with ``packet_by_command`` when the
-      item names arbitrary files to look at (``look_at``), which only the
+      item exceeds the transcript limits or names files (``look_at``), which the
       ``attention packet`` command builds (:func:`attention_packet` with
       ``command=True``).
     - ``answered`` / ``successor``: for an item the list does not hold, the
