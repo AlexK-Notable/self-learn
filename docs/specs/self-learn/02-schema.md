@@ -5234,7 +5234,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   date only when that date is `YYYY-MM-DD` (anything else is the latest
   report, never part of a path), and only from a regular file.
 
-  **Rebuilding the saved sender index** *(S-NEXT-index-warm)*. When the
+  **Rebuilding the saved sender index** *(S-212)*. When the
   listener starts, it reads the bounded header of `sends.json`. If the
   header is missing, unreadable, malformed or from another version or code
   hash, the listener starts `self-learn provenance warm --json` on a separate
