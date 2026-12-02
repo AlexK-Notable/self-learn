@@ -39,21 +39,14 @@ host-state  ``self-learn read host-state`` (the autosync-pause
 :func:`answer_without_upkeep`; ``locate`` to ``bucket`` and the last three
 have no other command.
 
-Reads only. No read writes to the ledger, holds the commit lock, starts a
-job or a model call (fast ``status`` tries the lock for an instant to
-say whether a stopped change waits, as the command does; a read may add
-to the lesson-header copy or the provenance sweep cache under the cache
-folder, as any command may; the packet of a hand-edited case reads that
-one case's history with ``git log`` and ``git show``, as
-``attention packet`` does). A packet that quotes an agent transcript is
-built here too. Two turns can build packets and only one can quote transcripts.
-Each bounded build releases its own copies when it finishes. An item that exceeds the transcript budget or names files (``look_at``)
-is left to the command (``command-only``). One piece of upkeep rides on
-the ``report`` read,
-because it used to ride on the ``report`` command: usage events that wait
-in the spool are filed (:func:`_file_usage_if_due`), by a
-``telemetry flush`` command of its own, at most once every ten minutes
-and only while someone is reading the report.
+Reads leave the ledger unchanged. Fast status briefly tries the commit
+lock. Reads can update the lesson-header cache, and SQLite can create WAL
+sidecars. A packet can read a hand-edited case's Git history. The packet
+reader uses the provenance index read-only. Two turns can build packets
+and one can quote transcripts. Each build releases its copies. Larger reads
+and named files (``look_at``) return ``command-only``. The report read can
+file pending usage events through a separate ``telemetry flush`` command
+at most once every ten minutes (:func:`_file_usage_if_due`).
 
 Requests are answered on their own threads,
 a few at a time, beside whatever job the service is running; a read that
@@ -63,12 +56,9 @@ client that finds nobody listening starts the command, as before.
 
 The service keeps running the code it started with until it restarts
 itself between jobs, which can be hours after a landing. A read made by
-old code is not the read the command would make, so from the moment the
-code on disk differs from the code this process loaded, every request is
-refused with ``stale-code`` and the client starts the command
-(:func:`code_is_stale`; "differs" is by content, as the service's own
-restart is, and is looked at every two seconds at most). The modules the
-reads use are loaded when the listener starts, so that a request is not
+old code can differ from the command. A sampled change produces
+``stale-code``. The listener reuses that sample for two seconds, including
+after a wait. It preloads the reader modules so that a request is not
 the first to import one after the files changed.
 
 The reads run in the SERVICE's process and environment, not the asker's.
@@ -765,7 +755,8 @@ class Listener:
                             try:
                                 reply = _stale_reply() if code_is_stale() else answer(self.home, request)
                                 # A quoted statement can wait for the transcript turn
-                                # inside the build. Check again before publishing it.
+                                # inside the build. The publication check also reuses
+                                # a freshness sample younger than two seconds.
                                 if is_packet and reply.get("ok") and code_is_stale():
                                     reply = _stale_reply()
                             finally:
@@ -845,9 +836,7 @@ def _load_readers() -> None:
     from .overseer import conversation  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401
 
-    # Platform backends are imported lazily inside `_backend()`; load them
-    # now so a transcript sweep or disk-cache save is never the first to
-    # import `_fsops_posix` or `_names_posix` after code on disk changed.
+    # Bind the lazy platform backends before a landing can change them.
     fsops._backend()  # noqa: SLF001
     names._backend()  # noqa: SLF001
     locks._backend()  # noqa: SLF001

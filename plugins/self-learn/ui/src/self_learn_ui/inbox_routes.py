@@ -1199,22 +1199,16 @@ async def _workspace_packet(request: Request, item_id: str, *, late: bool) -> as
 
     cache = getattr(request.app.state, "workspace_packets", None)
     if cache is None:
-        cache = request.app.state.workspace_packets = {"state": None, "revision": 0, "pending": {}, "finished": {}}
-    # Another worker may have sampled a newer HEAD/generation and published it
-    # while this thread was reading. Sample again against that revision.
-    while True:
-        revision = cache["revision"]
+        cache = request.app.state.workspace_packets = {"state": None, "lock": asyncio.Lock(), "pending": {}, "finished": {}}
+    async with cache["lock"]:
         state = await asyncio.to_thread(_ledger_state, request)
-        if revision == cache["revision"]:
-            break
-    pending, finished = cache["pending"], cache["finished"]
-    if cache["state"] != state:
-        for _, expiry in finished.values():
-            expiry.cancel()
-        finished.clear()
-        pending.clear()
-        cache["state"] = state
-        cache["revision"] += 1
+        pending, finished = cache["pending"], cache["finished"]
+        if cache["state"] != state:
+            for _, expiry in finished.values():
+                expiry.cancel()
+            finished.clear()
+            pending.clear()
+            cache["state"] = state
     key = (_home(request), item_id)
     if key in pending:
         return pending[key]

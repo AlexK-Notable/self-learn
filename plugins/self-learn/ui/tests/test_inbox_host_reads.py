@@ -393,7 +393,7 @@ def test_late_evidence_joins_then_expires_and_invalidates(tmp_path, monkeypatch)
         return real_packet(*args, **kwargs)
 
     monkeypatch.setattr(ledger, "attention_packet", slow)
-    monkeypatch.setattr(inbox_routes, "_PACKET_HANDOFF_SECONDS", 0.5)
+    monkeypatch.setattr(inbox_routes, "_PACKET_HANDOFF_SECONDS", 60)
     page = client.get(f"/inbox/{ID_OO7}")
     assert page.status_code == 200 and "Evidence: assembling" in page.text
     assert started == [ID_OO7]
@@ -425,6 +425,7 @@ def test_late_evidence_joins_then_expires_and_invalidates(tmp_path, monkeypatch)
     git("commit", "--allow-empty", "-qm", "first")
     evidence()
     assert started == [ID_OO7] * 3
+    monkeypatch.setattr(inbox_routes, "_PACKET_HANDOFF_SECONDS", 0.5)
     git("commit", "--allow-empty", "-qm", "second")
     evidence()
     assert started == [ID_OO7] * 4
@@ -449,35 +450,35 @@ def test_completed_evidence_handoffs_have_a_count_cap(tmp_path, monkeypatch):
 def test_a_late_state_observation_cannot_displace_a_new_packet(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    from self_learn_ui import routes
+    from self_learn_ui import inbox_routes, routes
 
     reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
     client, *_ = make_client(tmp_path, monkeypatch, reads, enter=True)
-    sampled, resume, building, finish = (threading.Event() for _ in range(4))
-    state, packet = routes._ledger_state, ledger.attention_packet
+    sampled, resume, queued, second = (threading.Event() for _ in range(4))
+    workspace = inbox_routes._workspace_packet
+    async def observed(*args, **kwargs):
+        if sampled.is_set():
+            queued.set()
+        return await workspace(*args, **kwargs)
+    monkeypatch.setattr(inbox_routes, "_workspace_packet", observed)
+    state = routes._ledger_state
     def delayed_state(request):
-        result = state(request)
-        if not sampled.is_set():
+        if sampled.is_set():
+            second.set()
+        else:
             sampled.set()
             assert resume.wait(5)
-        return result
-    def delayed_packet(*args, **kwargs):
-        building.set()
-        assert finish.wait(5)
-        return packet(*args, **kwargs)
+        return state(request)
     monkeypatch.setattr(routes, "_ledger_state", delayed_state)
-    monkeypatch.setattr(ledger, "attention_packet", delayed_packet)
     url = f"/inbox/{ID_OO7}/evidence"
     with ThreadPoolExecutor(2) as pool:
         old = pool.submit(client.get, url, headers=HX)
         try:
             assert sampled.wait(3)
-            client.app.state.refresh_hub.force_refresh("front")
             new = pool.submit(client.get, url, headers=HX)
-            assert building.wait(3)
+            assert queued.wait(3) and not second.wait(0.2)
         finally:
             resume.set()
-            finish.set()
-        for response in (old.result(timeout=5), new.result(timeout=5), client.get(url, headers=HX)):
+        for response in (old.result(timeout=5), new.result(timeout=5)):
             assert response.status_code == 200 and 'id="ws-evidence-h"' in response.text
-    assert reads.packet_calls == [ID_OO7]
+    assert second.is_set() and reads.packet_calls == [ID_OO7]

@@ -1074,11 +1074,9 @@ def _build(home: Path, item_id: str, decided_reader: DecidedReader | None, items
     limits.truncated.extend(f"look_at: {d}" for d in dropped)
     tampered = {str(i.get("subject")): str(i["id"]) for i in items
                 if i.get("kind") == "conflict.case-tampered"}
-    # The evidence may quote transcript turns, and telling a typed turn from a
-    # sent one sweeps every harness store: this is the read the inbox page
-    # waits on, so it is one of the two that keep the sweep's file (S-163).
+    # Only the full packet command publishes the sender index.
     budget = provenance.PacketBudget(time.monotonic() + CONTEXT_BUDGET_SECS) if bounded else None
-    with provenance.saving(budget):
+    with contextlib.nullcontext() if bounded else provenance.saving():
         evidence = _evidence(home, item, limits, look_at, tampered, budget=budget, admission=admission)
     more: list[dict] = []
     if len(evidence) > MAX_EVIDENCE:

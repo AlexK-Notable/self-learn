@@ -372,9 +372,11 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
 - **The late evidence fragment shares the page's packet.** For the same
   ledger and item it joins the build already running. Up to 16 completed
   results remain available for five seconds. A change in ledger HEAD or
-  the UI's refresh generation makes the next request start fresh.
+  the UI's refresh generation makes the next request start fresh. The UI
+  serialises those state samples while packet builds run outside the lock.
 - Packet reads make no ledger write and take no commit lock. The sweep
-  can update its own cache file. Reading a Hermes WAL database can
+  in the service reads its saved index and never writes it. The packet
+  command and nightly jobs write it. Reading a Hermes WAL database can
   create or update SQLite's WAL and shared-memory files beside it.
   Transcript roots come from the process override
   (`SELF_LEARN_OVERRIDE_REFS_TRANSCRIPT_ROOTS`), then the served ledger's
@@ -467,13 +469,12 @@ kept).
    working out how much the always-loaded files cost
    (`report.context_budget`), and the rest is reading the lesson files.
 2. **Transcript evidence depends on the copies and cache state.** On one
-   live item with two 70,188,288-byte copies, ten consecutive direct
-   service-path builds with the single transcript turn took 0.530–0.691 s
-   (median 0.600 s) after the command warmed a private send index.
-   Each build released its transcript copies. Five builds reused all sender
-   files and five parsed one changed file of 5.37–5.41 million bytes.
-   All ten answered in process. These times exclude socket and HTTP transport.
-   A cold sender scan can require the command.
+   live item a fresh service reader with a valid 39,758,757-byte saved index
+   built the packet in 0.708 s. Ten consecutive warm builds took
+   0.526–0.571 s (median 0.548 s). Five reused every sender file and five
+   reparsed one file of 7.88–7.90 million bytes. All ten answered in process.
+   These direct build times exclude HTTP and socket transport. A cold sender
+   scan that exceeds the service budget goes to the command.
 3. **Every CLI read still pays 0.17 s to start** when no host service is
    running (or on Windows), most of it importing the whole CLI for one
    command. A lesson page (0.24 s) and Settings (0.28 s) are almost

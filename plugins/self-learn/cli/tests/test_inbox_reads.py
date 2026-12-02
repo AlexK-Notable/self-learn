@@ -168,16 +168,22 @@ def test_a_transcript_statement_respects_the_time_budget(tmp_path, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
     session = _transcript(env.ledger, tmp_path, [_typed("hello budget")], session="sess-budget")
     ref = f"transcript:{session}#L1"
+    from self_learn import provenance, refs
+    from unittest.mock import Mock
+    resolve = Mock(wraps=refs.resolve)
+    monkeypatch.setattr(refs, "resolve", resolve)
     # Positive control: with budget remaining, the transcript is read.
     fresh_text, fresh_note = attention_packet._context(  # noqa: SLF001
         env.ledger, ref, attention_packet._Limits(), "evidence[0]", _time.monotonic() + 10.0)  # noqa: SLF001
     assert fresh_text and "hello budget" in fresh_text and fresh_note is None
 
-    from self_learn import provenance, refs
+    resolve.assert_called_once()
+    resolve.reset_mock()
     expired = _time.monotonic() - 1
     reader = refs.TranscriptRead(refs.transcript_roots(env.ledger), provenance.PacketBudget(expired))
     with pytest.raises(provenance.NotSmall):
         attention_packet._context(env.ledger, ref, attention_packet._Limits(), "evidence[0]", expired, reader)
+    resolve.assert_not_called()
     assert attention_packet._context(  # noqa: SLF001
         env.ledger, ref, attention_packet._Limits(), "evidence[0]", expired  # noqa: SLF001
     ) == (None, "not read (time budget)")
