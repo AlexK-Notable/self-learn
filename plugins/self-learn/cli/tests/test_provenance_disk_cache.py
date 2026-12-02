@@ -716,9 +716,9 @@ def test_sweep_looks_up_the_disk_index_only_on_its_first_memory_miss(tmp_path, m
     lookups = []
     entries = p._disk_entries
 
-    def counted():
+    def counted(path, generation):
         lookups.append(1)
-        return entries()
+        return entries(path, generation)
 
     monkeypatch.setattr(p, "_disk_entries", counted)
     assert len(p.sweep([tmp_path / "absent"])) == 0 and lookups == []
@@ -728,3 +728,188 @@ def test_sweep_looks_up_the_disk_index_only_on_its_first_memory_miss(tmp_path, m
     assert role(root) == "agent" and lookups == [1]
     lookups.clear()
     assert role(root) == "agent" and lookups == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX link timestamps")
+@pytest.mark.parametrize("warm", [True, False], ids=["warm-hit", "fresh-interpreter"])
+def test_regular_log_replaced_by_link_uses_target_stamp(tmp_path, monkeypatch, warm):
+    import subprocess
+    import sys
+
+    root = tmp_path / "sessions"
+    row = bash('hc send worker "old"', 8, session="old")
+    log = write(root, "b", [row])
+    old = log.stat()
+    if warm:
+        with p.saving():
+            assert [s.session for s in p.sweep([root])._sends] == ["old"]
+    first = write(root, "a", [])
+    # Make the link text exactly as long as the original transcript.
+    leaf = "x" if old.st_size % 2 else "xx"
+    target = log.with_name(leaf)
+    target.write_text(json.dumps(bash('hc send worker "replacement"', 8, session="new")) + "\n")
+    assert target.stat().st_size != old.st_size
+    read = p._file_sends
+
+    def swap(path):
+        if path == first:
+            log.unlink()
+            os.symlink("./" * ((old.st_size - len(leaf)) // 2) + leaf, log)
+            os.utime(log, ns=(old.st_atime_ns, old.st_mtime_ns), follow_symlinks=False)
+            assert (log.lstat().st_size, log.lstat().st_mtime_ns) == (old.st_size, old.st_mtime_ns)
+        return read(path)
+
+    monkeypatch.setattr(p, "_file_sends", swap)
+    with p.saving():
+        assert [s.session for s in p.sweep([root])._sends] == ["new"]
+    if not warm:
+        # Make the target match the link's stamp. A row saved under lstat
+        # now appears valid forever, even though the target has no sends.
+        target.write_bytes(b" " * old.st_size)
+        os.utime(target, ns=(old.st_atime_ns, old.st_mtime_ns))
+        program = ("from pathlib import Path; import sys; from self_learn import provenance as p; "
+                   "print(len(p.sweep([Path(sys.argv[1])])))")
+        def count():
+            return subprocess.check_output([sys.executable, "-c", program, str(root)], text=True).strip()
+        from_cache = count()
+        p.forget()
+        assert count() == "0"
+        assert from_cache == "0"
+
+
+@pytest.mark.parametrize("change", ["during-read", "other-descriptor"])
+def test_transcript_that_moves_during_read_is_not_cached(tmp_path, monkeypatch, change):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    alternate = tmp_path / "alternate"
+    alternate.write_bytes(log.read_bytes())
+    os.utime(alternate, ns=(log.stat().st_atime_ns, log.stat().st_mtime_ns))
+    original_open, parse = type(log).open, p._claude_sends
+    visits = []
+
+    def open_log(path, *a, **kw):
+        # The path still has its original stamp but open returned a different inode.
+        return original_open(alternate if path == log and change == "other-descriptor" else path, *a, **kw)
+
+    def parsed(*args):
+        visits.append(True)
+        if change == "during-read":
+            with original_open(log, "ab") as stream:
+                stream.write(b"\n")
+        return parse(*args)
+
+    monkeypatch.setattr(type(log), "open", open_log)
+    monkeypatch.setattr(p, "_claude_sends", parsed)
+    assert role(root) == "agent" and visits
+    assert str(log) not in p._CACHE
+    assert not p._disk_path().exists() or str(log) not in json.loads(p._disk_path().read_text())["files"]
+
+
+def test_warm_root_completes_while_unrelated_cold_read_is_paused(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    warm = transcripts(tmp_path / "warm")
+    cold = transcripts(tmp_path / "cold")
+    assert role(warm) == "agent"
+    entered, release = Event(), Event()
+    read = p._file_sends
+
+    def paused(path):
+        if path.is_relative_to(cold):
+            entered.set()
+            assert release.wait(10)
+        return read(path)
+
+    monkeypatch.setattr(p, "_file_sends", paused)
+    with ThreadPoolExecutor(2) as threads:
+        reading = threads.submit(role, cold)
+        try:
+            assert entered.wait(5)
+            assert threads.submit(role, warm).result(timeout=2) == "agent"
+            assert not reading.done()
+        finally:
+            release.set()
+        assert reading.result(timeout=5) == "agent"
+
+
+@pytest.mark.parametrize("invalidate", ["forget", "switch", "destination"])
+def test_parse_across_invalidation_cannot_publish(tmp_path, monkeypatch, invalidate):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    old = p._disk_path()
+    read = p._file_sends
+    crossed = []
+
+    def invalidate_before_publish(path):
+        result = read(path)
+        crossed.append(path)
+        if invalidate == "forget":
+            p.forget()
+        else:
+            if invalidate == "switch":
+                monkeypatch.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0")
+            else:
+                monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "other-cache"))
+            assert len(p.sweep([])) == 0
+        return result
+
+    monkeypatch.setattr(p, "_file_sends", invalidate_before_publish)
+    assert role(root) == "agent" and crossed == [log]
+    assert str(log) not in p._CACHE and not old.exists() and not p._disk_path().exists()
+    monkeypatch.setattr(p, "_file_sends", read)
+    monkeypatch.delenv("SELF_LEARN_PROVENANCE_DISK_CACHE", raising=False)
+    assert role(root) == "agent" and str(log) in p._CACHE and p._disk_path().exists()
+
+
+@pytest.mark.parametrize("overlap", ["forget", "new-entry"])
+def test_save_cannot_undo_changes_made_while_encoding(tmp_path, monkeypatch, overlap):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    first, second = transcripts(tmp_path / "first"), transcripts(tmp_path / "second")
+    entered, release = Event(), Event()
+    dumps = json.dumps
+
+    def pause_row(obj, *args, **kwargs):
+        if isinstance(obj, list) and not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(json, "dumps", pause_row)
+    with ThreadPoolExecutor(2) as threads:
+        saving = threads.submit(role, first)
+        try:
+            assert entered.wait(5)
+            if overlap == "forget":
+                threads.submit(p.forget).result(timeout=2)
+            else:
+                assert len(threads.submit(p.sweep, [second]).result(timeout=2)) == 1
+        finally:
+            release.set()
+        assert saving.result(timeout=5) == "agent"
+    if overlap == "forget":
+        assert not p._disk_path().exists()
+    else:
+        with p.saving():
+            pass
+        expected = {str(next(root.rglob("*.jsonl"))) for root in (first, second)}
+        assert set(json.loads(p._disk_path().read_text())["files"]) == expected
+
+
+def test_sweep_binds_destination_before_listing(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    second = write(root, "second", [bash('hc send worker "another send"', 9)])
+    original_dest = p._disk_path()
+    stats = p._session_stats
+
+    def change_environment(folder):
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "changed-before-first-miss"))
+        return stats(folder)
+
+    monkeypatch.setattr(p, "_session_stats", change_environment)
+    with p.saving():
+        assert len(p.sweep([root])) == 2
+    assert original_dest != p._disk_path() and not p._disk_path().exists()
+    assert str(second) in json.loads(original_dest.read_text())["files"]

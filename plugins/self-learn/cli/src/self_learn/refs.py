@@ -269,7 +269,12 @@ def _lines_cached(
     _ctime_ns: int = 0, _mode: int = 0,
 ) -> tuple[str, ...]:
     with open(path, encoding="utf-8", errors="strict" if strict else "replace", newline="\n") as fh:
-        return tuple(row.removesuffix("\n") for row in fh)
+        try:
+            return tuple(row.removesuffix("\n") for row in fh)
+        except UnicodeDecodeError:
+            # Strict callers used to receive offsets into the entire file.
+            fh.seek(0)
+            return tuple(transcript_lines.split(fh.read()))
 
 
 def _lines(path: Path, *, strict: bool = False) -> tuple[str, ...]:
@@ -438,9 +443,9 @@ def _session_files(session: str, roots: list[Path]) -> list[tuple[int, Path]]:
             continue
         with os.scandir(root) as projects:
             for project in projects:
-                candidate = os.path.join(project.path, name)
-                if os.path.isfile(candidate):
-                    out.append((i, Path(candidate)))
+                candidate = Path(project.path) / name
+                if candidate.is_file():
+                    out.append((i, candidate))
     return sorted(out)
 
 
@@ -537,7 +542,8 @@ def resolve(
     it (its line may differ from ``line``); otherwise the entry at
     ``line``; with neither, line 1 of the largest copy. A uuid missing
     from every top-level copy is looked for in the session's subagent
-    files. Raises :class:`RefError` when nothing matches. ``sent`` is the
+    files. With a top-level winner, the unused subagent tree is never
+    opened, even if it is unreadable. Raises :class:`RefError` when nothing matches. ``sent`` is the
     caller's sends for rule 10 (swept from ``roots`` when omitted).
     Without a uuid, ``quote`` confirms the newline row before trying the
     legacy splitlines position; a match outranks unmatched transcript copies.

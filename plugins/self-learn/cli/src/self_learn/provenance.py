@@ -71,7 +71,6 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from operator import attrgetter
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
@@ -500,7 +499,7 @@ def _db_stamp(path: Path) -> DbStamp:
     return (fp[0], fp[1], fp[3]) if fp is not None else None
 
 
-def _hermes_sends(path: Path) -> list[Send]:
+def _hermes_sends(path: Path, generation: int) -> list[Send]:
     """Reuse raw sends only while both the main DB and WAL are unchanged.
 
     File-content expansions are deliberately outside this cache: their own
@@ -509,12 +508,14 @@ def _hermes_sends(path: Path) -> list[Send]:
     wal = path.with_name(path.name + "-wal")
     stamp = (_db_stamp(path), _db_stamp(wal))
     key = str(path)
-    hit = _HERMES_CACHE.get(key)
+    with _DISK_LOCK:
+        hit = _HERMES_CACHE.get(key) if generation == _DISK.generation else None
     if hit is not None and hit[0] == stamp:
         return list(hit[1])
     found = _read_hermes_sends(path)
-    if stamp == (_db_stamp(path), _db_stamp(wal)):
-        _HERMES_CACHE[key] = (stamp, tuple(found))
+    with _DISK_LOCK:
+        if generation == _DISK.generation and stamp == (_db_stamp(path), _db_stamp(wal)):
+            _HERMES_CACHE[key] = (stamp, tuple(found))
     return found
 
 
@@ -744,13 +745,16 @@ class _Disk:
         self.saved_at = 0.0
         #: `provenance.disk_cache`, as each sweep found it when it began.
         self.enabled = True
+        self.generation = 0  # forget, destination change, or switch transition
+        self.loaded = False
+        self.revision = 0  # entries changed while a save was being encoded
 
 
 _DISK = _Disk()
-#: One sweep at a time touches the entries or the file: `ask` runs its tools
-#: in threads, and a save walks a dict another thread's sweep would add to.
+# Protect cache decisions and publication; transcript I/O needs neither lock.
 _DISK_LOCK = threading.RLock()
-_SAVING: contextvars.ContextVar[bool] = contextvars.ContextVar("self_learn_provenance_saving", default=False)
+_SAVE_LOCK = threading.Lock()
+_SAVING: contextvars.ContextVar[int | None] = contextvars.ContextVar("self_learn_provenance_saving", default=None)
 
 
 @contextlib.contextmanager
@@ -761,18 +765,21 @@ def saving() -> Iterator[None]:
     save for all of them rewrites the file once, not each time). Outside it
     a sweep only reads the file; what it parses is still kept in memory, and
     written by a later block."""
-    outermost = not _SAVING.get()
-    token = _SAVING.set(True)
+    if _SAVING.get() is not None:
+        yield
+        return
+    with _DISK_LOCK:
+        token = _SAVING.set(_DISK.generation)
     try:
         yield
     finally:
         try:
-            # The setting as it is now, not as the last sweep found it: a
-            # block that never swept, or one the setting changed under.
-            if outermost and _switch_on():
+            if _switch_on():
                 _disk_save(final=True)
         finally:
             _SAVING.reset(token)
+
+
 def _hash_code() -> str:
     """The hash of this module's source and the interpreter that runs it
     (`shlex`, `json` and `datetime` come from the interpreter). Empty when
@@ -858,67 +865,95 @@ def _disk_read(path: Path) -> dict[str, _Entry]:
         return {}
 
 
-def _disk_entries() -> dict[str, _Entry]:
-    """The entries for the cache file the environment names now (a test, or
-    a run pointed at a scratch cache, gets its own and never another's)."""
-    path = _disk_path()
+def _disk_entries(path: Path, generation: int) -> dict[str, _Entry] | None:
+    """Load the destination bound at sweep start, once on the first RAM miss.
+    A later sweep may select another destination while this one is reading.
+    Only the still-current generation may install or use the result."""
     with _DISK_LOCK:
-        if _DISK.path != path:
-            _DISK.path, _DISK.entries, _DISK.dirty = path, _disk_read(path), False
+        if generation != _DISK.generation:
+            return None
+        if _DISK.loaded:
+            return _DISK.entries
+    entries = _disk_read(path)
+    with _DISK_LOCK:
+        if generation != _DISK.generation:
+            return None
+        if not _DISK.loaded:
+            _DISK.entries, _DISK.loaded = entries, True
             _DISK.saved_at = time.monotonic()
         return _DISK.entries
 
 
 def _disk_save(*, final: bool) -> None:
-    """Inside :func:`saving`, write the entries if they changed: at once
-    when ``final``, else only when the last save is
-    :data:`_DISK_SAVE_EVERY_SECS` old. A final save first drops entries
-    whose transcript is gone. Never raises."""
-    if not _SAVING.get():
+    """Serialize writers, leaving readers free during pruning and encoding."""
+    generation = _SAVING.get()
+    if generation is None:
         return
     with _DISK_LOCK:
-        if not _DISK.enabled or not _DISK.dirty or _DISK.path is None:
+        if generation != _DISK.generation or not _DISK.dirty or not _DISK.enabled:
             return
         if not final and time.monotonic() - _DISK.saved_at < _DISK_SAVE_EVERY_SECS:
             return
-        path, tmp = _DISK.path, None
-        fd: int | None = None
-        try:
-            # The directory first: an unwritable cache fails here, before the
-            # whole payload is built for nothing.
-            fsops.ensure_private_parent(path.parent)
-            fd, tmp = fsops.private_temp(path.parent, prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX)  # 0600
-            if final:
-                for key in [k for k in _DISK.entries if not os.path.exists(k)]:
-                    del _DISK.entries[key]
-            with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fd = None
-                # Keep the same JSON object, encoding one transcript at a time.
-                # The accelerated string encoder avoids a write per JSON token.
-                fh.write('{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash())))
-                separator = ""
-                for key, (mtime, size, sends, deps) in _DISK.entries.items():
-                    row = [mtime, size, [{k: getattr(s, k) for k in _SEND_FIELDS} for s in sends],
-                           {str(p): fp for p, fp in deps.items()}]
-                    fh.write(separator + json.dumps(key) + ": ")
-                    fh.write(json.dumps(row))
-                    separator = ", "
-                fh.write("}}")
+    if not _SAVE_LOCK.acquire(blocking=final):
+        return
+    try:
+        with _DISK_LOCK:
+            path = _DISK.path
+            if generation != _DISK.generation or not _DISK.dirty or path is None:
+                return
+            if not final and time.monotonic() - _DISK.saved_at < _DISK_SAVE_EVERY_SECS:
+                return
+            entries = _DISK.entries.copy()
+            revision = _DISK.revision
+        _write_snapshot(path, entries, generation, revision, final)
+    finally:
+        _SAVE_LOCK.release()
+
+
+def _write_snapshot(path: Path, entries: dict[str, _Entry], generation: int,
+                    revision: int, final: bool) -> None:
+    tmp = None
+    fd: int | None = None
+    try:
+        fsops.ensure_private_parent(path.parent)
+        fd, tmp = fsops.private_temp(path.parent, prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX)
+        removed = {k: e for k, e in entries.items() if not os.path.exists(k)} if final else {}
+        for key in removed:
+            del entries[key]
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fd = None
+            fh.write('{"version": %d, "code": %s, "files": {' % (_DISK_VERSION, json.dumps(_code_hash())))
+            separator = ""
+            for key, (mtime, size, sends, deps) in entries.items():
+                row = [mtime, size, [{k: getattr(s, k) for k in _SEND_FIELDS} for s in sends],
+                       {str(p): fp for p, fp in deps.items()}]
+                fh.write(separator + json.dumps(key) + ": ")
+                fh.write(json.dumps(row))
+                separator = ", "
+            fh.write("}}")
+        with _DISK_LOCK:
+            if generation != _DISK.generation:
+                return
             fsops.replace_staged(tmp, path)
             tmp = None
-            _DISK.dirty = False
-            _drop_stale_temporaries(path.parent)
-        except _ROW_ERRORS + (RuntimeError,):
-            pass
-        finally:
-            _DISK.saved_at = time.monotonic()  # a failed write is not retried on every file
-            if tmp is not None:
-                try:
-                    if fd is not None:
-                        os.close(fd)
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+            for key, entry in removed.items():
+                if _DISK.entries.get(key) is entry:
+                    del _DISK.entries[key]
+            _DISK.dirty = revision != _DISK.revision
+        _drop_stale_temporaries(path.parent)
+    except _ROW_ERRORS + (RuntimeError,):
+        pass
+    finally:
+        with _DISK_LOCK:
+            if generation == _DISK.generation:
+                _DISK.saved_at = time.monotonic()
+        if tmp is not None:
+            try:
+                if fd is not None:
+                    os.close(fd)
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 _TMP_PREFIX, _TMP_SUFFIX = ".sends-", ".tmp"
@@ -949,6 +984,8 @@ def forget() -> None:
         _CACHE.clear()
         _HERMES_CACHE.clear()
         _DISK.path, _DISK.entries, _DISK.dirty = path, {}, False
+        _DISK.generation += 1
+        _DISK.loaded = True
         try:
             path.unlink()
         except OSError:
@@ -960,7 +997,12 @@ def _entry_current(entry: _Entry | None, st: os.stat_result) -> bool:
             and all(_fingerprint(p) == fp for p, fp in entry[3].items()))
 
 
-def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], bool]:
+def _same_transcript(a: os.stat_result, b: os.stat_result) -> bool:
+    return (os.path.samestat(a, b) and a.st_size == b.st_size
+            and a.st_mtime_ns == b.st_mtime_ns and a.st_ctime_ns == b.st_ctime_ns)
+
+
+def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], bool, os.stat_result | None]:
     codex = path.name.startswith("rollout-")
     agy = path.name == "transcript_full.jsonl"
     pi = ".pi" in path.parts
@@ -970,6 +1012,7 @@ def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | 
     cwd = None
     sends: list[Send] = []
     with path.open("rb") as fh:
+        opened = os.fstat(fh.fileno())
         for line in fh:
             # Header/context rows carry cwd, even without a herdr mention.
             if (_HERDR not in line
@@ -1001,99 +1044,115 @@ def _file_sends(path: Path) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | 
                 sends.extend(_checked_sends(row_sends))
             except _ROW_ERRORS:
                 continue
+        stable = _same_transcript(opened, os.fstat(fh.fileno()))
     deps: dict[Path, Fingerprint | None] = {}
     unread: list[Path] = []
     sends += _expand_files(sends, deps, unread)
-    return tuple(sends), deps, bool(unread)
+    return tuple(sends), deps, bool(unread), opened if stable else None
 
 
-def _cached_sends(key: str, st: os.stat_result, disk: dict[str, _Entry] | None) -> tuple[Send, ...]:
-    kept = disk.get(key) if disk is not None else None
-    if kept is not None and _entry_current(kept, st):
-        _CACHE[key] = kept
-        return kept[2]
-    found, deps, unread = _file_sends(Path(key))
-    entry: _Entry = (st.st_mtime_ns, st.st_size, found, deps)
-    _CACHE[key] = entry
-    if disk is None:
+@dataclass
+class _SweepCache:
+    generation: int
+    path: Path | None
+    disk: dict[str, _Entry] | None = None
+
+    def sends(self, key: str, st: os.stat_result) -> tuple[Send, ...]:
+        with _DISK_LOCK:
+            current = self.generation == _DISK.generation
+            hit = _CACHE.get(key) if current else None
+        if hit is not None and _entry_current(hit, st):
+            with _DISK_LOCK:
+                if self.generation == _DISK.generation:
+                    return hit[2]
+        if current and self.path is not None and self.disk is None:
+            self.disk = _disk_entries(self.path, self.generation)
+        with _DISK_LOCK:
+            kept = self.disk.get(key) if self.disk is not None and self.generation == _DISK.generation else None
+        if kept is not None and _entry_current(kept, st):
+            with _DISK_LOCK:
+                if self.generation == _DISK.generation:
+                    _CACHE[key] = kept
+                    return kept[2]
+
+        found, deps, unread, opened = _file_sends(Path(key))
+        with _DISK_LOCK:
+            if self.generation != _DISK.generation:
+                return found
+            try:
+                if opened is not None and not _same_transcript(opened, os.stat(key)):
+                    opened = None
+            except (OSError, ValueError):
+                opened = None
+            if opened is not None:
+                entry = (opened.st_mtime_ns, opened.st_size, found, deps)
+                _CACHE[key] = entry
+                if self.disk is not None and not unread and self.disk.get(key) != entry:
+                    self.disk[key] = entry
+                    _DISK.revision += 1
+                    _DISK.dirty = True
+            elif hit is not None and _CACHE.get(key) is hit:
+                del _CACHE[key]
+            if self.disk is not None and (unread or opened is None):
+                if kept is not None and self.disk.get(key) is kept:
+                    del self.disk[key]
+                    _DISK.revision += 1
+                    _DISK.dirty = True
+        _disk_save(final=False)
         return found
-    if unread:
-        # A transient read fault must not masquerade as evidence in later processes.
-        if disk.pop(key, None) is not None:
-            _DISK.dirty = True
-    elif kept != entry:
-        disk[key] = entry
-        _DISK.dirty = True
-    _disk_save(final=False)
-    return found
 
 
 def _session_stats(root: Path) -> Iterator[tuple[str, os.stat_result]]:
-    """Yield the glob's path order (equal-time sends use it as a tiebreaker)."""
-    if root.name == "brain" or os.name == "nt":
-        # The agy glob follows directory links at its explicit path components.
-        # Path.glob also handles Windows case matching and reparse points.
-        pattern = "*/.system_generated/logs/transcript_full.jsonl" if root.name == "brain" else "**/*.jsonl"
-        for path in sorted(root.glob(pattern)):
-            try:
-                yield str(path), path.stat()
-            except (OSError, ValueError):
-                continue
-        return
-
-    def children(folder: str) -> list[os.DirEntry[str]]:
-        with os.scandir(folder) as entries:
-            return sorted(entries, key=attrgetter("name"), reverse=True)
-
-    stack = children(str(root))
-    while stack:
-        item = stack.pop()
+    """Freeze glob membership and order before parsing; follow each name at lookup."""
+    pattern = "*/.system_generated/logs/transcript_full.jsonl" if root.name == "brain" else "**/*.jsonl"
+    for path in sorted(root.glob(pattern)):
         try:
-            if item.is_dir(follow_symlinks=False):
-                stack.extend(children(item.path))
-            elif item.name.endswith(".jsonl"):
-                # A scan rooted at "." prefixes names with "./"; Path.glob did not.
-                yield item.path.removeprefix("./"), item.stat()
+            yield str(path), os.stat(path)
         except (OSError, ValueError):
             continue
 
 
+def _begin_sweep() -> _SweepCache:
+    while True:
+        with _DISK_LOCK:
+            generation = _DISK.generation
+        on = _switch_on()
+        try:
+            path = _disk_path()
+        except (OSError, ValueError, RuntimeError):
+            path = None
+        with _DISK_LOCK:
+            # A concurrent start or forget won while we read the settings.
+            # Sample again before changing the state it just installed.
+            if generation != _DISK.generation:
+                continue
+            if path != _DISK.path or on != _DISK.enabled:
+                if path != _DISK.path or not on:
+                    _CACHE.clear()
+                    _HERMES_CACHE.clear()
+                _DISK.generation += 1
+                _DISK.path, _DISK.entries, _DISK.loaded, _DISK.dirty = path, {}, False, False
+                _DISK.enabled = on
+            if _SAVING.get() is not None:
+                _SAVING.set(_DISK.generation)
+            return _SweepCache(_DISK.generation, path if on else None)
+
+
 def sweep(dirs: Iterable[Path]) -> SentIndex:
     """Read sends from harness stores; absent or malformed stores add nothing."""
-    with _DISK_LOCK:
-        on = _switch_on()
-        if _DISK.enabled and not on:
-            # Turned off under a running process (the host that runs the
-            # nightly mine lives for days): what it already took from the
-            # file is in memory, and "off" means none of that answers either.
-            # Everything remembered goes; this sweep and each one after it
-            # parses, until the setting is on again.
-            _CACHE.clear()
-            _DISK.path, _DISK.entries, _DISK.dirty = None, {}, False
-        _DISK.enabled = on
-        return _sweep(dirs)
-
-
-def _sweep(dirs: Iterable[Path]) -> SentIndex:
-    disk: dict[str, _Entry] | None = None
+    cache = _begin_sweep()
     sends: list[Send] = []
     for d in dict.fromkeys(dirs):
         try:
             if not d.is_dir():
                 continue
             if d.name == ".hermes":
-                db_sends = _hermes_sends(d / "state.db")
+                db_sends = _hermes_sends(d / "state.db", cache.generation)
                 sends += db_sends + _expand_files(db_sends, {})
                 continue
             for key, st in _session_stats(d):
                 try:
-                    hit = _CACHE.get(key)
-                    if hit is not None and _entry_current(hit, st):
-                        sends += hit[2]
-                        continue
-                    if disk is None and _DISK.enabled:
-                        disk = _disk_entries()
-                    sends += _cached_sends(key, st, disk)
+                    sends += cache.sends(key, st)
                 except _ROW_ERRORS:
                     continue
         except _ROW_ERRORS:

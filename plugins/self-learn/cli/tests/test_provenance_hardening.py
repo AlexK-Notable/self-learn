@@ -279,3 +279,82 @@ def test_directory_walk_preserves_glob_order_hidden_logs_and_file_links(tmp_path
     assert [(key, stamp.st_size) for key, stamp in p._session_stats(Path("."))] == [
         (str(path), path.stat().st_size) for path in expected
     ]
+
+
+@pytest.mark.parametrize("change", ["new-file", "directory-link"])
+def test_sweep_uses_glob_membership_before_reading(tmp_path, monkeypatch, change):
+    if change == "directory-link" and os.name == "nt":
+        pytest.skip("requires directory symlinks")
+    root = tmp_path / "root"
+    first = write(root, "first", [bash('hc send worker "control"', 8, session="first")], proj="a")
+    later = root / "z"
+    later.mkdir()
+    outside = write(tmp_path, "last", [bash('hc send worker "external"', 8, session="last")], proj="outside")
+    expected = sorted(root.glob("**/*.jsonl"))
+    assert expected == [first]
+    opened = []
+    read = p._file_sends
+
+    def mutate(path):
+        opened.append(path)
+        if path == first:
+            if change == "new-file":
+                (later / outside.name).write_bytes(outside.read_bytes())
+            else:
+                later.rmdir()
+                later.symlink_to(outside.parent, target_is_directory=True)
+        return read(path)
+
+    monkeypatch.setattr(p, "_file_sends", mutate)
+    assert [s.session for s in p.sweep([root])._sends] == ["first"]
+    assert opened == expected
+    assert (later / outside.name).is_file()
+    monkeypatch.setattr(p, "_file_sends", read)
+    assert len(p.sweep([root])) == (2 if change == "new-file" else 1)
+
+
+def test_store_enumeration_eio_matches_this_interpreters_glob(tmp_path, monkeypatch):
+    import errno
+
+    root = tmp_path / "root"
+    first = write(root, "first", [bash('hc send worker "first"', 8, session="first")], proj="a")
+    blocked = write(root, "last", [], proj="b").parent
+    assert first in sorted(root.glob("**/*.jsonl")) and len(p.sweep([root])) == 1
+    scan, faults = os.scandir, []
+
+    def failing(path):
+        if isinstance(path, (str, os.PathLike)) and Path(path) == blocked:
+            faults.append(path)
+            raise OSError(errno.EIO, "injected enumeration failure")
+        return scan(path)
+
+    import glob
+    monkeypatch.setattr(os, "scandir", failing)
+    # On newer Pythons pathlib uses glob's saved alias of os.scandir.
+    globber = getattr(glob, "_StringGlobber", None)
+    if getattr(globber, "scandir", None) is scan:
+        monkeypatch.setattr(globber, "scandir", staticmethod(failing))
+    try:
+        candidates = sorted(root.glob("**/*.jsonl"))
+    except OSError:
+        candidates = []
+    assert faults
+    faults.clear()
+    assert len(p.sweep([root])) == int(first in candidates)
+    assert faults
+
+
+def test_hermes_query_finishing_after_forget_stays_uncached(tmp_path, monkeypatch):
+    root = harness(tmp_path, "hermes", f"hc send worker '{BRIEF}'", tmp_path)
+    read = p._read_hermes_sends
+    visits = []
+
+    def forget_at_end(path):
+        result = read(path)
+        visits.append(path)
+        p.forget()
+        return result
+
+    monkeypatch.setattr(p, "_read_hermes_sends", forget_at_end)
+    assert role(root) == "agent" and role(root) == "agent"
+    assert visits == [root / "state.db"] * 2

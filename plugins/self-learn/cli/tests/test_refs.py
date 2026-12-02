@@ -335,3 +335,37 @@ def test_cached_rows_follow_physical_lf_and_the_requested_utf8_policy(tmp_path, 
             refs._lines(path, strict=True)
     else:
         assert refs._lines(path, strict=True) == expected
+
+
+def test_denied_candidate_uses_running_path_is_file_semantics(tmp_path, monkeypatch):
+    denied = tmp_path / "blocked" / "s.jsonl"
+    denied.parent.mkdir()
+    denied.touch()
+    assert refs._session_files("s", [tmp_path]) == [(0, denied)]
+    original = os.stat
+
+    def inaccessible(path, *args, **kwargs):
+        if Path(path) == denied:
+            raise PermissionError(13, "candidate denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", inaccessible)
+    try:
+        exists = denied.is_file()
+    except PermissionError:
+        with pytest.raises(PermissionError):
+            refs._session_files("s", [tmp_path])
+    else:
+        assert not exists and refs._session_files("s", [tmp_path]) == []
+
+
+def test_strict_decode_error_has_whole_file_offsets(tmp_path):
+    path = tmp_path / "late.jsonl"
+    data = b"a\n" * 4500 + b"\xff\n"
+    path.write_bytes(data)
+    with pytest.raises(UnicodeDecodeError) as expected:
+        data.decode("utf-8")
+    assert expected.value.start == 9000
+    with pytest.raises(UnicodeDecodeError) as actual:
+        refs._lines(path, strict=True)
+    assert actual.value.args == expected.value.args
