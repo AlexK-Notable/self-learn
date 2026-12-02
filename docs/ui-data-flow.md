@@ -251,8 +251,9 @@ the 0.2 s a new `self-learn` process needs before it does any work.
   has `serve.reads` off. Pages are slower then, never broken.
 - **An inbox item's detail is still the command**
   (`attention packet <id> --json`), for the reasons given above.
-  *(Since S-210 the service builds the ones that stay
-  inside the ledger: see below.)*
+  *(Since S-210 the service builds ledger-only packets, and since
+  S-NEXT-packet-transcripts it builds transcript-quoting packets too:
+  see below.)*
 
 Measured against the live ledger with a listener started by hand:
 
@@ -352,16 +353,23 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   review with many cases, could otherwise hold the page). A packet whose
   ask timed out shows in the packet's own error block, never as a page
   that could not be read.
-- **The packet comes from the service only when it stays inside the
-  ledger.** A packet that quotes a conversation from an agent
-  transcript, or that names files to look at, is refused by the service
-  (`command-only`) before it reads either, and the UI starts
-  `attention packet <id> --json` as before. Telling who wrote a turn
-  sweeps every transcript on the machine; in the service that would run
-  in the process that runs the nightly jobs, could not be stopped after
-  15 s, and would keep what it read in memory. No cheap test says the
-  sweep's file is current (an active session's transcript always
-  changes), so the service never tries.
+- **The packet comes from the service for ledger and transcript-quoting
+  items alike** *(updated in S-NEXT-packet-transcripts)*. Originally
+  (S-210), both transcript-quoting packets and items naming files to
+  look at (`look_at`) were refused with `command-only`. Now the service
+  builds transcript-quoting packets too (under `provenance.saving()`,
+  matching `attention packet <id> --json`), so opening a transcript-
+  quoting item starts no `attention packet` subprocess. To bound work
+  and memory in the long-lived service, at most two of its four
+  concurrent read turns may build packets at once (leaving at least two
+  turns free for fast reads), and cached whole-transcript line tuples
+  (`refs._lines_cached`) are cleared as soon as no packet build is in
+  flight. Only an item that names arbitrary files to look at (`look_at`)
+  is still refused (`command-only`) before any path is statted, because
+  `_file` reads whole files and lists directories unboundedly and
+  `filter_look_at` does not exclude FIFOs, devices, or slow mounts; the
+  UI starts `attention packet <id> --json` for those so the 15 s
+  subprocess timeout keeps them killable.
 - **A read that could not be made is said.** The item's place says it
   could not be read, with a link to try again (503), never "this item is
   no longer open"; an action whose read failed puts a bar in the answer
@@ -375,9 +383,11 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
 - **Every read runs on a worker thread**, never on the server's event
   loop.
 - **With no service running**, processes per inbox action, against
-  `c079205f` (before this change). "Packet" is the `attention packet`
-  command; where it is marked "+1" it is started only for a packet that
-  quotes a transcript or names files:
+  `c079205f` (before S-210). "Packet" is the `attention packet`
+  command; where it is marked "+1" it is started only for an item that
+  names arbitrary files to look at (`look_at`) — with the service
+  running, transcript-quoting items now need **0** `attention packet`
+  subprocesses:
 
   | Action | Now | Before |
   |---|---|---|
@@ -446,16 +456,20 @@ kept).
    1.1 s.** Of `report --json`'s 1.0 s, 0.17 s is start-up, about 0.5 s is
    working out how much the always-loaded files cost
    (`report.context_budget`), and the rest is reading the lesson files.
-2. **The first inbox view after the server starts: about 3 s**, while the
-   reader's modules load and the transcript sweep behind an item's quoted
-   evidence runs for the first time.
-3. **Every CLI read still pays 0.17 s to start**, most of it importing the
-   whole CLI for one command. A lesson page (0.24 s) and Settings (0.28 s)
-   are almost entirely this.
+2. **The first transcript-quoting inbox view after the host service
+   starts: about 1 s** while the provenance sweep runs for the first
+   time in that process; later views reuse the warm in-memory sweep
+   index over the socket with no subprocess start-up (the item page
+   still caps its wait at 1.5 s and loads `/inbox/<id>/evidence` late
+   if the first sweep takes longer).
+3. **Every CLI read still pays 0.17 s to start** when no host service is
+   running (or on Windows), most of it importing the whole CLI for one
+   command. A lesson page (0.24 s) and Settings (0.28 s) are almost
+   entirely this when falling back to commands.
 4. **An inbox item's page still builds the inbox twice** (once for the
    list, once for the packet), now 0.07 s each, because the packet is a
    read of its own so the page can be drawn without it when it is late.
-   With the service running, a packet that stays inside the ledger is a
-   second question on its socket, made at the same time as the item's;
-   one that quotes a transcript is the `attention packet` process, most
-   of what is left of such an item's 0.4 s.
+   With the service running, both ledger-only packets and transcript-
+   quoting packets are answered on its socket beside the item read; only
+   the rare item naming arbitrary files to look at (`look_at`) still
+   starts an `attention packet` subprocess.

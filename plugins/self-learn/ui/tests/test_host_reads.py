@@ -2,9 +2,10 @@
 docs/ui-data-flow.md): `ledger.attention` and `ledger.list_items` ask the
 service's read listener (`self_learn.reads`) and start `self-learn` only
 when it gives no usable answer. This server holds no reader of its own.
-An inbox item's page is one `inbox-item` read (S-210); its
-packet comes from the service when it is built from the ledger and the
-cache, else from the `attention packet` command.
+An inbox item's page is one `inbox-item` read (S-210); its packet comes
+from the service for both ledger items and transcript-quoting items, and
+from the `attention packet` command only when the item names arbitrary
+files to look at (`look_at`).
 
 Each test names the mutation it was checked against.
 """
@@ -178,9 +179,9 @@ def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
 
 
 def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):
-    """S-210: the service answers a packet it builds from the
-    ledger and the cache; one that reads a transcript it refuses
-    (`command-only`, no answer here) and the command builds it, as before.
+    """S-210 + S-NEXT-packet-transcripts: the service answers ledger and
+    transcript-quoting packets alike; only an item naming files to look at
+    is refused (`command-only`, no answer here) and built by the command.
     Mutations: start the command without asking -> red; read a null
     answer as a failure instead of "no such item" -> red; ask again when
     the caller already knows it is the command's -> red."""
@@ -205,17 +206,87 @@ def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):
     assert stand_in.asked == [] and len(calls) == 2
 
 
-def test_a_packet_that_reads_a_transcript_is_built_by_the_command_with_a_real_listener(
-    sandbox, monkeypatch
-):
-    """The whole way: the real listener refuses it, and the page's packet
-    comes from `attention packet` (stood in here). Mutation: drop
-    `command-only` from the kinds that mean "start the command" -> the
-    page shows a failed packet, red."""
-    def refuse(_home, _args):
-        raise reads.ReadRefused(wire.KIND_COMMAND_ONLY, "the command builds it")
+def _seed_transcript_item(sandbox, tmp_path, monkeypatch, *, look_at: list[str] | None = None):
+    """Seed a scratch transcript + statement + inbox item quoting it."""
+    import json
+    from datetime import datetime, timezone
+    from self_learn import attention, statements
 
-    monkeypatch.setitem(reads.READS, "packet", refuse)
+    root = tmp_path / "transcripts"
+    proj = root / "proj-a"
+    proj.mkdir(parents=True, exist_ok=True)
+    session = "sess-ui-packet"
+    (proj / f"{session}.jsonl").write_text(
+        json.dumps({"type": "user", "uuid": "u1", "timestamp": "2026-10-01T10:00:00Z",
+                    "sessionId": session, "message": {"role": "user", "content": "bind oo7 now"}}) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(root))
+    stmt_id = statements.add(
+        sandbox.ledger, verbatim="bind oo7 now",
+        source={"message_ref": f"transcript:{session}#L1", "surface": "conversation"},
+        recorded_by="human",
+    )
+    item = attention._new_item(  # noqa: SLF001
+        "ask.system-change", "q-ui-transcript" if not look_at else "q-ui-look-at",
+        title="Bind oo7?", since=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        by="overseer", refs=[stmt_id], question="Bind oo7 now?", look_at=look_at or [],
+    )
+    return item, stmt_id
+
+
+def test_a_packet_that_quotes_a_transcript_is_built_by_the_real_listener_with_no_command(
+    sandbox, tmp_path, monkeypatch
+):
+    """The whole way: the real listener answers a transcript-quoting packet
+    with the same evidence `attention_packet.build` produces, and the UI
+    starts no `attention packet` command. Mutation: refuse `transcript:` in
+    `attention_packet._context` -> `_run_cli` is called, red."""
+    from self_learn import attention, attention_packet
+
+    item, stmt_id = _seed_transcript_item(sandbox, tmp_path, monkeypatch)
+    monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
+    monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
+    expected = attention_packet.build(sandbox.ledger, item["id"])
+    stmts = [e for e in expected["evidence"] if e["kind"] == "statement"]
+    assert stmts and stmts[0]["id"] == stmt_id and "bind oo7 now" in (stmts[0]["context"] or "")
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ledger, "_run_cli",
+                        lambda args, **kw: calls.append(list(args)) or (0, '{"from": "the command"}', ""))
+    # Positive control: with no listener running, the UI starts the command.
+    assert ledger.attention_packet(sandbox.ledger, item["id"]).data == {"from": "the command"}
+    assert calls == [["attention", "packet", item["id"], "--json"]]
+    calls.clear()
+
+    listener = reads.start(sandbox.ledger)
+    assert listener is not None
+    try:
+        got = ledger.attention_packet(sandbox.ledger, item["id"])
+    finally:
+        listener.close()
+    assert got.error is None and got.data is not None
+    got_stmts = [e for e in got.data["evidence"] if e["kind"] == "statement"]
+    assert got_stmts and got_stmts[0]["id"] == stmt_id
+    assert "bind oo7 now" in (got_stmts[0]["context"] or "")
+    assert calls == []
+
+
+def test_a_packet_that_names_files_is_built_by_the_command_with_a_real_listener(
+    sandbox, tmp_path, monkeypatch
+):
+    """The whole way: an item that names files (`look_at`) is still refused
+    `command-only` by the real listener, so the UI starts `attention packet`.
+    Mutation: allow `look_at` in `inbox_page.packet` or drop `command-only`
+    from `_ASK_THE_COMMAND` -> `_run_cli` is not called or an error is
+    returned, red."""
+    from self_learn import attention
+
+    named = tmp_path / "files" / "notes.txt"
+    named.parent.mkdir(parents=True)
+    named.write_text("notes\n", encoding="utf-8")
+    item, _stmt = _seed_transcript_item(sandbox, tmp_path, monkeypatch, look_at=[str(named)])
+    monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
     monkeypatch.setattr(reads, "_stale_state", {"at": None, "stale": False, "loaded": None, "seen": None})
     calls: list[list[str]] = []
     monkeypatch.setattr(ledger, "_run_cli",
@@ -223,13 +294,13 @@ def test_a_packet_that_reads_a_transcript_is_built_by_the_command_with_a_real_li
     listener = reads.start(sandbox.ledger)
     assert listener is not None
     try:
-        got = ledger.attention_packet(sandbox.ledger, "att-000000000001")
-        # Control: the listener answers this server's reads.
+        got = ledger.attention_packet(sandbox.ledger, item["id"])
+        # Control: the listener answers this server's other reads.
         assert ledger.host_state(sandbox.ledger).ok
     finally:
         listener.close()
     assert got == ledger.PacketRead(data={"from": "the command"})
-    assert calls == [["attention", "packet", "att-000000000001", "--json"]]
+    assert calls == [["attention", "packet", item["id"], "--json"]]
 
 
 # ---------------------------------------------------- one inbox item's read

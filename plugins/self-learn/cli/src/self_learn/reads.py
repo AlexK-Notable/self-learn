@@ -26,8 +26,8 @@ record      ``self-learn read record`` (one lesson's whole page)
 lessons     ``self-learn read lessons`` (many lessons at once)
 buckets     ``self-learn read buckets`` (every bucket)
 bucket      ``self-learn read bucket`` (one bucket and its clusters)
-packet      ``self-learn attention packet <id> --json``, only when
-            it reads nothing outside the ledger and the cache
+packet      ``self-learn attention packet <id> --json``, unless the
+            item names arbitrary files to look at (``look_at``)
 inbox-item  ``self-learn read inbox-item`` (one inbox item's page)
 weekly-     ``self-learn read weekly-report`` (the overseer's
 report      weekly report and the dates of the others)
@@ -42,11 +42,15 @@ have no other command.
 Reads only. No read writes to the ledger, holds the commit lock, starts a
 job or a model call (fast ``status`` tries the lock for an instant to
 say whether a stopped change waits, as the command does; a read may add
-to the lesson-header copy under the cache folder, as any command may;
-the packet of a hand-edited case reads that one case's history with
-``git log`` and ``git show``, as ``attention packet`` does). No read
-sweeps the agent transcripts: a packet that would is the command's
-(``command-only``). One piece of upkeep rides on the ``report`` read,
+to the lesson-header copy or the provenance sweep cache under the cache
+folder, as any command may; the packet of a hand-edited case reads that
+one case's history with ``git log`` and ``git show``, as
+``attention packet`` does). A packet that quotes an agent transcript is
+built here too (capped at :data:`MAX_PACKETS_AT_ONCE` concurrent builds
+so fast reads keep turns, with whole-transcript line caches cleared when
+idle); only an item that names arbitrary files to look at (``look_at``)
+is left to the command (``command-only``). One piece of upkeep rides on
+the ``report`` read,
 because it used to ride on the ``report`` command: usage events that wait
 in the spool are filed (:func:`_file_usage_if_due`), by a
 ``telemetry flush`` command of its own, at most once every ten minutes
@@ -96,6 +100,9 @@ from . import reads_wire as wire
 #: Requests answered at once. More wait their turn for a moment and are
 #: then told to ask the command.
 MAX_AT_ONCE = 4
+#: Packet builds answered at once (out of ``MAX_AT_ONCE``), so transcript-
+#: quoting packets never take every turn from fast reads.
+MAX_PACKETS_AT_ONCE = 2
 _TURN_WAIT_SECS = 5.0
 _REQUEST_TIMEOUT_SECS = 5.0
 
@@ -347,12 +354,10 @@ def _item_id(args: dict) -> str:
 
 def _read_packet(home: Path, args: dict) -> Any:
     """``attention packet <id> --json``, or null for an item nobody has (the
-    command's exit 2). Only when it can be built from the ledger and the
-    cache: a packet that would quote a conversation from an agent
-    transcript (whose roles need a sweep of every harness store) or read a
-    file the item points at is refused with ``command-only``, and the
-    client starts the command, which can be stopped and gives its memory
-    back. The service never sweeps the transcripts for a page."""
+    command's exit 2). Builds ledger and transcript-quoting packets alike;
+    an item that names arbitrary files to look at (``look_at``) is refused
+    with ``command-only``, and the client starts the command, which can be
+    stopped and gives its memory back."""
     _only(args, "item_id")
     item_id = _item_id(args)
     from . import inbox_page
@@ -360,7 +365,7 @@ def _read_packet(home: Path, args: dict) -> Any:
     state, packet, error = inbox_page.packet(home, item_id)
     if state == inbox_page.PACKET_BY_COMMAND:
         raise ReadRefused(wire.KIND_COMMAND_ONLY,
-                          "this packet reads an agent transcript or a named file: "
+                          "this packet names files to look at: "
                           f"`self-learn attention packet {item_id} --json` builds it")
     if state == inbox_page.PACKET_FAILED:
         raise ReadRefused(wire.KIND_FAILED, error or "the packet could not be built")
@@ -383,9 +388,10 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
     (`inbox_page.item_page`): ``list`` (default true), ``rows``,
     ``packet``, ``answered`` (needs the list), ``subject``, ``preview``
     (``{text, draft_id, option}``), and ``report`` (needs the list) or
-    ``report_date`` (a ``YYYY-MM-DD``; anything else is no report). The
-    packet is never built past the ledger and the cache: ``packet_state:
-    "command"`` sends the client to ``attention packet``."""
+    ``report_date`` (a ``YYYY-MM-DD``; anything else is no report). An item
+    that names arbitrary files to look at (``look_at``) is left to the
+    command: ``packet_state: "command"`` sends the client to
+    ``attention packet``."""
     _only(args, "item_id", "list", "rows", "packet", "answered", "subject", "preview", "report",
           "report_date")
     item_id = _item_id(args)
@@ -669,9 +675,25 @@ def answer_without_upkeep(home: Path, request: object) -> dict:
 # --------------------------------------------------------------- the listener
 
 
+def _is_packet_request(request: object) -> bool:
+    """Whether *request* builds an inbox packet (and may sweep transcripts):
+    capped at :data:`MAX_PACKETS_AT_ONCE` so transcript-quoting packets
+    never take all :data:`MAX_AT_ONCE` turns from fast reads."""
+    if not isinstance(request, dict):
+        return False
+    read = request.get("read")
+    if read == "packet":
+        return True
+    if read == "inbox-item":
+        args = request.get("args")
+        return isinstance(args, dict) and args.get("packet") is True
+    return False
+
+
 class Listener:
     """A running listener: one thread accepts, each request is answered on
-    a thread of its own, at most ``MAX_AT_ONCE`` at a time.
+    a thread of its own, at most ``MAX_AT_ONCE`` at a time (and at most
+    ``MAX_PACKETS_AT_ONCE`` packet builds at a time).
     :meth:`close` stops it at once and removes its socket."""
 
     def __init__(self, sock: socket.socket, path: Path, home: Path) -> None:
@@ -679,6 +701,7 @@ class Listener:
         self.path = path
         self.home = home
         self.turns = threading.BoundedSemaphore(MAX_AT_ONCE)
+        self.packet_turns = threading.BoundedSemaphore(MAX_PACKETS_AT_ONCE)
         self._closed = threading.Event()
         try:
             self._inode: int | None = os.stat(path).st_ino
@@ -720,13 +743,22 @@ class Listener:
             if code_is_stale():
                 reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_STALE_CODE,
                          "error": "this service has not restarted onto the code now on disk"}
-            elif not self.turns.acquire(timeout=_TURN_WAIT_SECS):
-                reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
             else:
-                try:
-                    reply = answer(self.home, request)
-                finally:
-                    self.turns.release()
+                is_packet = _is_packet_request(request)
+                if is_packet and not self.packet_turns.acquire(timeout=_TURN_WAIT_SECS):
+                    reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
+                else:
+                    try:
+                        if not self.turns.acquire(timeout=_TURN_WAIT_SECS):
+                            reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
+                        else:
+                            try:
+                                reply = answer(self.home, request)
+                            finally:
+                                self.turns.release()
+                    finally:
+                        if is_packet:
+                            self.packet_turns.release()
             conn.settimeout(30.0)
             conn.sendall(wire.encode(reply))
         except Exception:  # noqa: BLE001 - a client that went away is not news
@@ -790,11 +822,20 @@ def _load_readers() -> None:
     from . import (  # noqa: F401
         # `ask`: a packet's "can the ask agent run" line asks it whether a
         # turn would bill money (`attention._billing_reason`).
+        # `provenance` and `transcript_lines`: a packet quoting an agent
+        # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
-        ledger, ledger_ops, places, record_cache, record_page, records, refs, report, sentinel,
-        series, serve, settings, statements, telemetry, workspace,
+        ledger, ledger_ops, places, provenance, record_cache, record_page, records, refs, report,
+        scan, sentinel, series, serve, settings, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
+    from .primitives import fsops, names, text  # noqa: F401
+
+    # Platform backends are imported lazily inside `_backend()`; load them
+    # now so a transcript sweep or disk-cache save is never the first to
+    # import `_fsops_posix` or `_names_posix` after code on disk changed.
+    fsops._backend()  # noqa: SLF001
+    names._backend()  # noqa: SLF001
 
     remember_loaded_code()
 

@@ -877,9 +877,9 @@ async def _doc(request: Request) -> ledger.CliRead:
 
 
 async def _packet(request: Request, item_id: str, *, command: bool = False) -> ledger.PacketRead:
-    """The item's packet: the host service's, when it builds it from the
-    ledger and the cache, else the ``attention packet`` command
-    (*command*: the service already said it leaves this one to the
+    """The item's packet: the host service's, unless the item names
+    arbitrary files to look at (``look_at``), else the ``attention packet``
+    command (*command*: the service already said it leaves this one to the
     command)."""
     home = _home(request)
     if command:
@@ -1197,8 +1197,8 @@ async def _workspace_for(
     ONE ``inbox-item`` read (the list, the item's conversation, and with
     *full* the weekly report an overseer run's "In short" box needs) and
     the item's packet as a read of its own (``packet``: the host service's,
-    when it builds it from the ledger and the cache, else the ``attention
-    packet`` command), started beside the item's. *read*: the list,
+    unless the item names files to look at, else the ``attention packet``
+    command), started beside the item's. *read*: the list,
     already read by the caller, which then is not read again (the item's
     weekly report is then asked for by its date).
 
