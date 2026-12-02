@@ -1,4 +1,4 @@
-"""The inbox's reads (S-210, updated by S-NEXT-packet-transcripts, 02 §3a.10b):
+"""The inbox's reads (S-210, updated by S-211, 02 §3a.10b):
 the host service gathers what an inbox item's page shows (`inbox-item`,
 `packet`, `weekly-report`, `host-state`), and the web UI only asks. The
 service builds ledger-only packets and transcript quotes within its budget.
@@ -308,7 +308,7 @@ def test_the_packet_s_report_excerpt_reads_only_a_regular_file(tmp_path):
 
 
 def test_the_listener_loads_what_a_packet_imports_before_any_request(monkeypatch):
-    """Gate 8 MINOR 4 + S-NEXT-packet-transcripts: a request is never the
+    """Gate 8 MINOR 4 + S-211: a request is never the
     first to import a module (the packet's billing line imports
     `self_learn.ask`; transcript packets reach `provenance`,
     `transcript_lines`, `scan`, and the lazy platform backends

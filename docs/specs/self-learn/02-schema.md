@@ -4993,7 +4993,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   (more than four requests at once, or more than two packet builds at
   once, after a 5 s wait, or the single transcript turn still occupied at
   the packet’s context deadline), `stale-code`
-  (below) and *(S-210, narrowed by S-NEXT-packet-transcripts)*
+  (below) and *(S-210, narrowed by S-211)*
   `command-only` (the answer is the command's to make, never the
   service's: the packet names files in `look_at` or exceeds its transcript limits) all mean
   "start the command instead": the client treats them as no answer. A
@@ -5045,7 +5045,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   the UI's environment) for one left to the command. When the two
   environments differ, the ask panel can say the agent is unavailable on
   one item and not on another. Both are normally user units with the same
-  environment. *(S-NEXT-packet-transcripts)* For transcript roots the packet first checks
+  environment. *(S-211)* For transcript roots the packet first checks
   `SELF_LEARN_OVERRIDE_REFS_TRANSCRIPT_ROOTS`, then the served ledger's
   `refs.transcript_roots`, then `SELF_LEARN_TRANSCRIPT_ROOTS`, then the defaults `~/.claude/projects` and `~/.claude/archive/sessions`.
   Each process expands home-relative paths against its own home and interprets
@@ -5174,7 +5174,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     than one tick (a service that stopped leaves its last heartbeat
     behind).
 
-  **Transcript evidence within a packet budget** *(S-NEXT-packet-transcripts)*.
+  **Transcript evidence within a packet budget** *(S-211)*.
   The service builds ledger evidence and quotes it can resolve within its
   1.5 s context deadline. The command keeps the full reader. Both treat a
   session name containing a path separator, a drive, NUL, or a dot component

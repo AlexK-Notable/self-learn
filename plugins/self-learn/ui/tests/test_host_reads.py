@@ -178,7 +178,7 @@ def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
 
 
 def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):
-    """S-210 + S-NEXT-packet-transcripts: the service answers ledger and
+    """S-210 + S-211: the service answers ledger and
     small transcript packets. A refusal hands the packet to the command.
     Mutations: start the command without asking -> red; read a null
     answer as a failure instead of "no such item" -> red; ask again when

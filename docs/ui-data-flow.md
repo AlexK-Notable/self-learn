@@ -252,7 +252,7 @@ the 0.2 s a new `self-learn` process needs before it does any work.
 - **At this stage an inbox item's detail still used the command**
   (`attention packet <id> --json`), for the reasons given above.
   *(Since S-210 the service builds ledger-only packets, and since
-  S-NEXT-packet-transcripts it also builds small transcript-quoting packets:
+  S-211 it also builds small transcript-quoting packets:
   see below.)*
 
 Measured against the live ledger with a listener started by hand:
