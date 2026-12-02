@@ -271,11 +271,11 @@ def is_link(path: Path) -> bool:
     return path.is_symlink()
 
 
-def open_regular(path: Path | str, *, policy: Literal["premise", "provenance"]) -> int:
-    if policy == "premise":
+def open_regular(path: Path | str, *, policy: Literal["premise", "provenance", "resolved"]) -> int:
+    if policy != "provenance":
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC | os.O_NOFOLLOW
     else:
-        flags = os.O_RDONLY | os.O_NONBLOCK
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
     return os.open(path, flags)
 
 

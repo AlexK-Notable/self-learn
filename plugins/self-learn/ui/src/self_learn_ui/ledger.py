@@ -422,17 +422,16 @@ def attention_packet(home: Path, item_id: str, *, env: dict[str, str] | None = N
                      command: bool = False) -> PacketRead:
     """``self-learn attention packet <id> --json`` (contract §4.3).
 
-    The host service is asked first (the ``packet`` read), and answers only
-    a packet it can build from the ledger and the cache. A packet whose
-    evidence quotes a conversation from an agent transcript, or reads a
-    file the item points at, is refused there (``command-only``): telling
-    who wrote a turn sweeps every transcript on the machine, which must
-    stay killable after ``_ATTENTION_TIMEOUT_SECS`` and must give its
-    memory back when it ends, so neither this server nor the host service
-    does it in its own process. Then, and whenever the service gives no
-    answer, the command is started, as it always was. *command*: the
-    caller already knows the service left this packet to the command (an
-    ``inbox-item`` read said so), so it is not asked again."""
+    The host service is asked first (the ``packet`` read), and builds both
+    ledger-only packets and packets whose evidence quotes an agent
+    transcript within the service limits. An item exceeding those limits or naming files
+    (``look_at``) is refused there (``command-only``): opening arbitrary
+    paths outside the ledger stays in a short-lived command that can be
+    stopped after ``_ATTENTION_TIMEOUT_SECS`` and gives its memory back.
+    Then, and whenever the service gives no answer, the command is started,
+    as it always was. *command*: the caller already knows the service left
+    this packet to the command (an ``inbox-item`` read said so), so it is
+    not asked again."""
     if not command:
         answer = _ask_host(home, env, "packet", {"item_id": item_id}, timeout=_ATTENTION_TIMEOUT_SECS)
         if answer is not None:
@@ -469,10 +468,10 @@ class InboxItem:
       :func:`attention`).
     - ``rows``: the item's conversation (sealed rows, then rows kept on
       this machine while the ledger is STOPPED, ``t: null``).
-    - ``packet``: its packet; ``None`` with ``packet_by_command`` when it
-      quotes an agent transcript or reads a file the item points at, which
-      only the ``attention packet`` command builds
-      (:func:`attention_packet` with ``command=True``).
+    - ``packet``: its packet; ``None`` with ``packet_by_command`` when the
+      item exceeds the transcript limits or names files (``look_at``), which the
+      ``attention packet`` command builds (:func:`attention_packet` with
+      ``command=True``).
     - ``answered`` / ``successor``: for an item the list does not hold, the
       answered ask it names whose answer can still change, or the listed
       item that took that ask over.

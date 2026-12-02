@@ -1,10 +1,9 @@
-"""The inbox's reads (S-210, 02 §3a.10b): the host service
-gathers what an inbox item's page shows (`inbox-item`, `packet`,
-`weekly-report`, `host-state`), and the web UI only asks. The packet is
-served only when it can be built from the ledger and the cache: one that
-would quote an agent transcript, or read a file the item points at, is
-refused with `command-only` before either is opened, and the client
-starts `attention packet`, a process that can be stopped.
+"""The inbox's reads (S-210, updated by S-211, 02 §3a.10b):
+the host service gathers what an inbox item's page shows (`inbox-item`,
+`packet`, `weekly-report`, `host-state`), and the web UI only asks. The
+service builds ledger-only packets and transcript quotes within its budget.
+Named files, external transcript links, special files and over-budget reads
+return `command-only`. Two packet builds may run, with one transcript turn.
 
 Each test names the mutation it was checked against.
 """
@@ -71,39 +70,17 @@ def run_home(tmp_path, monkeypatch):
     return home, attention.item_id("decided.overseer-run", "abcd1234")
 
 
-class _Swept:
-    """Stands in for the LOWEST-level readers every transcript read goes
-    through (gate 8 MINOR 8), so any path above them is covered: in `refs`,
-    the transcript file's lines (`_lines_cached`) and the search for a
-    session's files (`_session_files`, `_subagent_files`); in
-    `provenance`, a transcript's sends (`_file_sends`) and the sweep's own
-    file (`_disk_entries`, `_disk_read`). Records each use."""
-
-    def __init__(self, monkeypatch):
-        from self_learn import provenance, refs
-
-        self.uses: list[str] = []
-        for module, name in ((refs, "_lines_cached"), (refs, "_session_files"),
-                             (refs, "_subagent_files"), (provenance, "_file_sends"),
-                             (provenance, "_disk_entries"), (provenance, "_disk_read")):
-            assert callable(getattr(module, name)), name  # control: still the reader's name
-            monkeypatch.setattr(module, name, self._use(name))
-
-    def _use(self, name):
-        def used(*_a, **_k):
-            self.uses.append(name)
-            raise OSError(f"{name} is not to be reached by the service")
-        return used
-
-
 # ------------------------------------------------------------- the packet
 
 
-def test_a_packet_that_quotes_a_transcript_is_left_to_the_command(tmp_path, monkeypatch):
-    """The service never sweeps the transcripts: a packet whose statement
-    names an agent transcript is refused `command-only` before any of it
-    is read. Mutation: drop the `transcript:` guard in `_context` -> the
-    service builds it and the sweep's stand-in is reached, red."""
+def test_a_packet_that_quotes_a_transcript_is_what_the_command_prints(tmp_path, monkeypatch, capsys):
+    """The service builds transcript-quoting packets too, answering with the
+    same packet `attention packet <id> --json` prints, and releases cached
+    whole-transcript line tuples once idle. Mutations: re-introduce the
+    `transcript:` refusal in `_context` -> `ok` is False, red; drop
+    `_release_transcript_lines` -> `_lines_cached` keeps the transcript,
+    red."""
+    from self_learn import refs
     from test_attention_packet import _case_with_links, _now
 
     ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
@@ -112,26 +89,46 @@ def test_a_packet_that_quotes_a_transcript_is_left_to_the_command(tmp_path, monk
         refs=["q-oo7-binding", case_id], question="Bind oo7-daemon to the session bus?",
     )
     monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
-    swept = _Swept(monkeypatch)
-    # Control: the command's own build does reach a transcript for this item.
-    built = attention_packet.build(ledger, item["id"])
-    assert swept.uses and any(e["kind"] == "statement" for e in built["evidence"])
-    swept.uses.clear()
+    refs._lines_cached.cache_clear()  # noqa: SLF001
+    # Positive control: the command builds the transcript context and fills `_lines_cached`.
+    code, out, _err = _printed(capsys, "attention", "packet", item["id"], "--json")
+    assert code == 0
+    printed = json.loads(out)
+    stmts = [e for e in printed["evidence"] if e["kind"] == "statement"]
+    assert stmts and stmts[0]["context"], stmts
+    assert refs._lines_cached.cache_info().currsize > 0  # noqa: SLF001
+
     got = reads.answer(ledger, _request(ledger, "packet", {"item_id": item["id"]}))
-    assert got["ok"] is False and got["kind"] == wire.KIND_COMMAND_ONLY
-    assert f"self-learn attention packet {item['id']} --json" in got["error"]
-    assert swept.uses == []
+    assert got["ok"] is True, got
+    assert _settled(got["data"]) == _settled(printed)
+    assert refs._lines_cached.cache_info().currsize == 0  # noqa: SLF001
+
+    import weakref
+    observed = []
+    lines = refs.TranscriptRead.lines
+    def watch(reader, path):
+        rows = lines(reader, path)
+        if reader.budget is not None:
+            assert reader._copies[path].rows is rows
+            observed.append(weakref.ref(reader))
+        return rows
+    monkeypatch.setattr(refs.TranscriptRead, "lines", watch)
+    assert _printed(capsys, "attention", "packet", item["id"], "--json")[0] == 0
+    assert refs._lines_cached.cache_info().currsize > 0
     page = inbox_page.item_page(ledger, item["id"], with_list=False, with_packet=True)
-    assert (page["packet_state"], page["packet"]) == (inbox_page.PACKET_BY_COMMAND, None)
-    assert swept.uses == []
+    assert observed and all(ref() is None for ref in observed)
+    assert page["packet_state"] == inbox_page.PACKET_OK
+    assert _settled(page["packet"]) == _settled(printed)
+    assert refs._lines_cached.cache_info().currsize == 0  # noqa: SLF001
 
 
-def test_a_statement_answering_the_ask_is_left_to_the_command_too(tmp_path, monkeypatch):
-    """The packet's second statement path (gate 8 MINOR 8): a statement
-    that answers one of the item's asks (`answers.ref`), not named by its
-    refs or a case. Mutation: build that path's statements without
-    `_context` -> the service serves it, red."""
-    from self_learn import statements
+def test_a_statement_answering_the_ask_is_built_by_the_service_like_the_command(
+    tmp_path, monkeypatch, capsys
+):
+    """The packet's second statement path (a statement answering one of the
+    item's asks via `answers.ref`): built by the service identically to the
+    command. Mutation: skip `_context` or refuse `transcript:` -> red."""
+    from self_learn import refs, statements
     from support import make_env
     from test_attention_packet import _now
     from test_grants import _transcript, _typed
@@ -146,34 +143,52 @@ def test_a_statement_answering_the_ask_is_left_to_the_command_too(tmp_path, monk
         "ask.system-change", "q-oo7-answer", title="Bind it?", since=_now(), by="overseer",
         refs=["q-oo7-answer"], question="Bind oo7-daemon to the session bus?")
     monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
-    swept = _Swept(monkeypatch)
-    built = attention_packet.build(env.ledger, item["id"])  # control: the command reads it
-    assert [e.get("id") for e in built["evidence"] if e["kind"] == "statement"] == [stmt]
-    assert swept.uses
-    swept.uses.clear()
+    code, out, _err = _printed(capsys, "attention", "packet", item["id"], "--json")
+    assert code == 0
+    printed = json.loads(out)
+    stmts = [e for e in printed["evidence"] if e["kind"] == "statement"]
+    assert [e.get("id") for e in stmts] == [stmt] and stmts[0]["context"]
+
     got = reads.answer(env.ledger, _request(env.ledger, "packet", {"item_id": item["id"]}))
-    assert got["ok"] is False and got["kind"] == wire.KIND_COMMAND_ONLY
-    assert swept.uses == []
+    assert got["ok"] is True, got
+    assert _settled(got["data"]) == _settled(printed)
+    assert refs._lines_cached.cache_info().currsize == 0  # noqa: SLF001
 
 
-def test_the_transcript_guard_comes_before_the_time_budget(tmp_path):
-    """Gate 8 MINOR 3: a statement reached after the time budget ran out is
-    still handed to the command, never served as "not read (time budget)".
-    Mutation: put the budget check first -> red."""
+def test_a_transcript_statement_respects_the_time_budget(tmp_path, monkeypatch):
+    """The command records expired context in the packet. A bounded
+    transcript reader hands expired work to the command.
+    Mutation: drop the deadline check in `_context` -> reads past expiry,
+    red."""
     import time as _time
+    from support import make_env
+    from test_grants import _transcript, _typed
 
-    home = make_home(tmp_path)
+    env = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    session = _transcript(env.ledger, tmp_path, [_typed("hello budget")], session="sess-budget")
+    ref = f"transcript:{session}#L1"
+    from self_learn import provenance, refs
+    from unittest.mock import Mock
+    resolve = Mock(wraps=refs.resolve)
+    monkeypatch.setattr(refs, "resolve", resolve)
+    # Positive control: with budget remaining, the transcript is read.
+    fresh_text, fresh_note = attention_packet._context(  # noqa: SLF001
+        env.ledger, ref, attention_packet._Limits(), "evidence[0]", _time.monotonic() + 10.0)  # noqa: SLF001
+    assert fresh_text and "hello budget" in fresh_text and fresh_note is None
+
+    resolve.assert_called_once()
+    resolve.reset_mock()
     expired = _time.monotonic() - 1
-    limits = attention_packet._Limits(ledger_only=True)  # noqa: SLF001
-    with pytest.raises(attention_packet.OutsideLedger):
-        attention_packet._context(home, "transcript:s#L1", limits, "evidence[0]", expired)  # noqa: SLF001
-    # Control: the command's own build, past its budget, says so.
+    reader = refs.TranscriptRead(refs.transcript_roots(env.ledger), provenance.PacketBudget(expired))
+    with pytest.raises(provenance.NotSmall):
+        attention_packet._context(env.ledger, ref, attention_packet._Limits(), "evidence[0]", expired, reader)
+    resolve.assert_not_called()
     assert attention_packet._context(  # noqa: SLF001
-        home, "transcript:s#L1", attention_packet._Limits(), "evidence[0]", expired  # noqa: SLF001
+        env.ledger, ref, attention_packet._Limits(), "evidence[0]", expired  # noqa: SLF001
     ) == (None, "not read (time budget)")
-    # A workspace statement is the ledger's own and is still served.
     assert attention_packet._context(  # noqa: SLF001
-        home, "workspace:att-000000000000#t1", limits, "evidence[0]", expired
+        env.ledger, "workspace:att-000000000000#t1", attention_packet._Limits(), "evidence[0]", expired  # noqa: SLF001
     ) == (None, "not read (time budget)")
 
 
@@ -293,15 +308,27 @@ def test_the_packet_s_report_excerpt_reads_only_a_regular_file(tmp_path):
 
 
 def test_the_listener_loads_what_a_packet_imports_before_any_request(monkeypatch):
-    """Gate 8 MINOR 4: a request is never the first to import a module (the
-    packet's billing line imports `self_learn.ask`). Mutation: drop a
-    module from `_load_readers` -> it is not imported by it, red."""
+    """Gate 8 MINOR 4 + S-211: a request is never the
+    first to import a module (the packet's billing line imports
+    `self_learn.ask`; transcript packets reach `provenance`,
+    `transcript_lines`, `scan`, and the lazy platform backends
+    `primitives._fsops_posix` and `primitives._names_posix`). Mutation:
+    drop a module from `_load_readers` -> it is not imported by it, red."""
     import builtins
+    import os
 
     # `from . import (...)` passes each name through `__import__`'s fromlist
     # whether or not it was imported already, so nothing is unloaded here.
-    wanted = ("self_learn.ask", "self_learn.inbox_page", "self_learn.attention_packet",
-              "self_learn.refs", "self_learn.workspace", "self_learn.attention_answers")
+    wanted = [
+        "self_learn.ask", "self_learn.inbox_page", "self_learn.attention_packet",
+        "self_learn.refs", "self_learn.provenance", "self_learn.transcript_lines",
+        "self_learn.scan", "self_learn.workspace", "self_learn.attention_answers",
+        "self_learn.primitives.fsops", "self_learn.primitives.names",
+        "self_learn.primitives.text", "self_learn.settings_plain",
+    ]
+    if os.name != "nt":
+        wanted += ["self_learn.primitives._fsops_posix", "self_learn.primitives._names_posix",
+                   "self_learn.primitives._locks_posix", "self_learn.primitives._procs_posix"]
     imported: list[str] = []
     real_import = builtins.__import__
 
@@ -343,11 +370,12 @@ def test_a_packet_that_names_files_is_left_to_the_command_before_any_is_looked_a
     tmp_path, monkeypatch
 ):
     """`look_at` paths are a model's words: any may be a pipe, a device or
-    a huge file. Mutation: move the guard after `filter_look_at` (which
-    stats each path) -> red."""
+    a huge file that `_file` reads whole. Mutation: drop the `not allow_look_at`
+    guard or move it after `filter_look_at` (which stats each path) -> red."""
     from test_attention_packet import _synthetic
 
     home = make_home(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
     named = tmp_path / "files" / "notes.txt"
     named.parent.mkdir(parents=True)
     named.write_text("notes\n", encoding="utf-8")
@@ -360,8 +388,55 @@ def test_a_packet_that_names_files_is_left_to_the_command_before_any_is_looked_a
     attention_packet.build(home, item["id"])  # control: the command looks at it
     assert looked == [[str(named)]]
     looked.clear()
+    got = reads.answer(home, _request(home, "packet", {"item_id": item["id"]}))
+    assert got["ok"] is False and got["kind"] == wire.KIND_COMMAND_ONLY
+    assert "names files to look at" in got["error"]
     assert inbox_page.packet(home, item["id"]) == (inbox_page.PACKET_BY_COMMAND, None, None)
     assert looked == []
+
+
+def test_packet_reads_cap_their_own_turns_and_leave_fast_reads_free(run_home, monkeypatch):
+    """At most `MAX_PACKETS_AT_ONCE` packet builds run at once, so slow
+    transcript sweeps never starve fast reads (`host-state`) of the
+    remaining `MAX_AT_ONCE` turns. Mutation: drop `packet_turns` in
+    `Listener._serve` -> the 3rd packet is accepted instead of refused
+    `busy`, red."""
+    import threading
+
+    home, item_id = run_home
+    monkeypatch.setattr(reads, "_TURN_WAIT_SECS", 0.05)
+    entered, release = threading.Semaphore(0), threading.Event()
+    real_packet = inbox_page.packet
+
+    def slow_packet(h, i, *, items=None):
+        entered.release()
+        release.wait(10)
+        return real_packet(h, i, items=items)
+
+    monkeypatch.setattr(inbox_page, "packet", slow_packet)
+    listener = reads.start(home)
+    assert listener is not None
+    results: list = []
+    threads = [
+        threading.Thread(target=lambda: results.append(wire.ask(home, "packet", {"item_id": item_id}, timeout=10)))
+        for _ in range(reads.MAX_PACKETS_AT_ONCE)
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for _ in threads:
+            assert entered.acquire(timeout=10)
+        # Another packet is told `busy` (`None`), while a fast read still answers immediately.
+        assert wire.ask(home, "packet", {"item_id": item_id}, timeout=10) is None
+        fast = wire.ask(home, "host-state", timeout=10)
+        assert fast is not None and fast.error is None
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        listener.close()
+    assert len(results) == reads.MAX_PACKETS_AT_ONCE
+    assert all(r is not None and r.error is None and r.data["item"]["id"] == item_id for r in results)
 
 
 def test_a_packet_from_the_ledger_is_what_the_command_prints(run_home, capsys):
@@ -618,17 +693,15 @@ def test_the_sentinel_s_time_is_read_from_the_cache(tmp_path, monkeypatch):
 
 
 def test_the_inbox_reads_write_nothing_and_start_no_job(run_home, monkeypatch):
-    """A read never writes, locks or kicks a job. Mutation: any of these
-    reached from an inbox read -> red."""
+    """A read never writes to the ledger, locks or kicks a job, and a
+    non-transcript packet creates no provenance cache file. Mutation: any
+    of these reached from an inbox read -> red."""
     from self_learn import gitops, miner, provenance, serve
 
     home, item_id = run_home
     reached: list[str] = []
     for module, name in ((miner, "maybe_kick"), (serve, "request_poke"), (gitops, "commit_lock")):
         monkeypatch.setattr(module, name, lambda *a, _n=name, **k: reached.append(_n))
-    saved: list[bool] = []
-    real_saving = provenance.saving
-    monkeypatch.setattr(provenance, "saving", lambda *a, **k: saved.append(True) or real_saving(*a, **k))
     before = sorted(p.relative_to(home).as_posix() for p in home.rglob("*") if ".git" not in p.parts)
     for name, args in (("inbox-item", {"item_id": item_id, "rows": True, "packet": True,
                                        "answered": True, "subject": "s", "report": True,
@@ -638,4 +711,5 @@ def test_the_inbox_reads_write_nothing_and_start_no_job(run_home, monkeypatch):
         assert got["ok"] is True, (name, got)
     after = sorted(p.relative_to(home).as_posix() for p in home.rglob("*") if ".git" not in p.parts)
     assert after == before and before  # control: the ledger has files
-    assert reached == [] and saved == []
+    assert reached == []
+    assert not provenance._disk_path().exists()  # noqa: SLF001

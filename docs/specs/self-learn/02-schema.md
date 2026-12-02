@@ -3219,7 +3219,7 @@ tool call as its name and the string values of its input, an attachment's
      planner `run_command` calls), and pi (`<home>/.pi/agent/sessions`,
      assistant `bash` calls). Their recorded call timestamps apply the same
      window. Hermes is opened read-only; raw sends are cached against both the
-     database and WAL files (mtime_ns, size, inode), so WAL-only changes invalidate
+     database and WAL files (mtime, ctime, size and file identity), so WAL-only changes invalidate
      the cache.
      *(S-163, 2026-11-23)* **What a `*.jsonl` store's sweep costs, and the file
      that keeps it.** Each transcript line is first tested for the bytes
@@ -3236,7 +3236,7 @@ tool call as its name and the string values of its input, an attachment's
      agents sent each other, the bodies of the FILEs those sends named, up to
      1 MiB each, the commands the person ran with `!` that send, and the paths
      and session ids of all of them). An entry is used only when the
-     transcript's mtime and size are unchanged and so is the fingerprint of
+     transcript's device, inode, size, mtime and ctime are unchanged and so is the fingerprint of
      every FILE its sends named (below); a transcript one of whose FILEs
      passed every test and then could not be opened, read, or examined again
      after the read is never written
@@ -3245,37 +3245,23 @@ tool call as its name and the string values of its input, an attachment's
      process. The whole file is ignored unless it carries the SHA-256 of the
      module that wrote it together with the interpreter's version, taken when
      the module was imported, so a change to the parsing code starts it over.
-     One lock serialises the entries and the save within a process; a save
-     also removes the temporary file of a save that was killed more than ten
-     minutes before. One malformed row discards the
-     file, never a row at a time. Every sweep reads the file; only a sweep
-     inside `provenance.saving()` writes it, because verbs that promise to
-     change nothing sweep too (a miner preview leaves the whole cache
-     directory as it found it). Two callers turn writing on: the evidence of
-     an inbox packet (`attention_packet.build`, so the `attention packet`
-     verb, which is the read the inbox page waits on, and `ask` and
-     `summarise`, which build a packet too), and the miner's real run, which
-     keeps the file warm each night; what any other sweep parsed stays in
-     that process's memory and is written by its next block that may. Inside
-     `saving()` the file is saved every 5 s while sweeps run, so that a sweep
-     cut short (the inbox page stops a packet after 15 s) leaves its work for
-     the next, and once more when the outermost block ends (a packet sweeps
-     once for every turn it quotes; they share that one save);
-     the save at the end drops entries whose transcript is gone.
-     `provenance.forget()` empties the memory and removes the file. The
-     setting `provenance.disk_cache` (bool, default on; tier A;
-     `SELF_LEARN_PROVENANCE_DISK_CACHE`) is the rollback switch, read as each
-     sweep begins: off, the file is neither read nor written, in any process,
-     and every sweep parses every transcript as before S-163 (slow: an inbox
-     packet then takes as long as a whole sweep and may time out). A process
-     already running obeys it at its next sweep: it drops everything it
-     remembers, what it took from the file included, so the host that runs
-     the nightly mine needs no restart. The save that ends a `saving()` block
-     asks the setting as it is at that moment. Off is not a repair: it leaves
-     the file as it is, and a process that finds the setting on again trusts
-     that file as before; deleting the file is what discards it. It is a cache and nothing more: absent,
-     unreadable, malformed or unwritable, it changes how long a sweep takes
-     and never what it returns. The Hermes store keeps its own cache, above.
+     One process lock protects entries and publication. A second lock serialises
+     saves, so readers can parse transcripts while a writer encodes a snapshot.
+     A successful save removes abandoned temporary files older than ten minutes.
+     A malformed row or filename discards the saved index. The host packet
+     reader uses validated RAM entries and a read-only snapshot, and parses
+     misses into RAM. It never writes the saved index. The packet command
+     and the nightly miner checkpoint their own entries every five seconds and
+     at the end of the outer saving block. A full reader skips publication
+     after an index I/O error. Two full-mode processes can replace each other's
+     snapshots. Every reused row is validated, so a lost row costs a reparse.
+     A complete enumeration retires absent RAM entries under that root. A
+     missing root retires its RAM entries too. A failed listing preserves them.
+     Changing `provenance.disk_cache` (bool, default on, tier A,
+     `SELF_LEARN_PROVENANCE_DISK_CACHE`) in either direction starts cold.
+     While off, sweeps use RAM only. On re-enable they load the file afresh.
+     `provenance.forget()` clears local caches and removes the file. External
+     unlink does not coordinate full-mode writers or clear independent parses.
      `resolve`, `check_quote` and `excerpt` pass the sends of the roots they read.
    - **file-backed send** (the same sent sign): a whole double-quoted
      `"$(cat FILE)"`, `"$(cat -- FILE)"` or `"$(< FILE)"` TEXT argument to
@@ -4999,16 +4985,17 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   `host-state`) are below.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
-  only when it can be built from the ledger and the cache (below): one
-  that would sweep the transcripts stays a command that can be stopped
-  and gives its memory back.
+  for ledger-only items and for transcript quotes within the budgets below.
+  Named files and larger transcript reads go to a command the UI can stop.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
-  (more than four requests at once, after a 5 s wait), `stale-code`
-  (below) and *(S-210)* `command-only` (the answer is the
-  command's to make, never the service's: an inbox item's packet that
-  would read an agent transcript or a file the item points at) all mean
+  (more than four requests at once, or more than two packet builds at
+  once, after a 5 s wait, or the single transcript turn still occupied at
+  the packet’s context deadline), `stale-code`
+  (below) and *(S-210, narrowed by S-211)*
+  `command-only` (the answer is the command's to make, never the
+  service's: the packet names files in `look_at` or exceeds its transcript limits) all mean
   "start the command instead": the client treats them as no answer. A
   client older than a kind treats it the same way: only `no-home` and
   `failed` are errors to it. `no-home` (the
@@ -5039,7 +5026,9 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   worked out counts as different. The modules the reads use are loaded
   when the listener starts, so that a request is not the first to import
   one after the files changed (`ask` among them: a packet's billing line
-  imports it).
+  imports it; `provenance`, `transcript_lines`, `scan`, and the lazy
+  platform backends for file operations, names, locks and child processes).
+  The listener checks freshness again after acquiring its turns.
 - **Whose environment.** A read runs in the service's process, with the
   service's environment, not the asker's. Where an answer depends on the
   environment (a setting's value and source in `config`, the inbox's
@@ -5056,7 +5045,13 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   the UI's environment) for one left to the command. When the two
   environments differ, the ask panel can say the agent is unavailable on
   one item and not on another. Both are normally user units with the same
-  environment.
+  environment. *(S-211)* For transcript roots the packet first checks
+  `SELF_LEARN_OVERRIDE_REFS_TRANSCRIPT_ROOTS`, then the served ledger's
+  `refs.transcript_roots`, then `SELF_LEARN_TRANSCRIPT_ROOTS`, then the defaults `~/.claude/projects` and `~/.claude/archive/sessions`.
+  Each process expands home-relative paths against its own home and interprets
+  relative paths in its working directory. A Claude projects root also adds its
+  sibling harness stores for sender attribution. The sweep's disk-cache switch
+  uses the process's ledger setting and its cache destination uses its environment.
 - **The socket** is bound under a name of its own, given mode 0600, moved
   onto `reads.sock` and only then told to listen, so nobody can reach it
   before it is private, a socket a dead process left is replaced in one
@@ -5179,26 +5174,54 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     than one tick (a service that stopped leaves its last heartbeat
     behind).
 
-  **The packet stays out of the transcripts.** Building a packet can
-  quote a statement's conversation from an agent transcript, and telling
-  a typed turn from a sent one sweeps every harness store on the machine
-  (`provenance`): a stat of every transcript, the whole of each changed
-  one read, and a sweep file that one process loads once and never sees
-  another update. A service that did that for a page would hold the
-  memory and the time, in the process that runs the nightly jobs. No
-  cheap test can say the sweep is current (an active session's transcript
-  always changes, and the test itself is the stat of every file). So the
-  service builds a packet only when it needs neither: with
-  `attention_packet.build(..., ledger_only=True)`, a statement whose
-  conversation is in an agent transcript (`transcript:` ref), or an item
-  that names files to look at (`look_at`, the overseer's words: any may
-  be a pipe, a device or a large file), stops the build before either is
-  opened, and the read answers `command-only`. That check comes before
-  the statements' time budget, so a statement reached late is still sent
-  to the command, never served as "not read (time budget)". A statement in
-  the workspace's own conversation, a case, a lesson, a hook and its
-  script, a weekly report, a run's record: all of these are served. The
-  sweep's file is not touched.
+  **Transcript evidence within a packet budget** *(S-211)*.
+  The service builds ledger evidence and quotes it can resolve within its
+  1.5 s context deadline. The command keeps the full reader. Both treat a
+  session name containing a path separator, a drive, NUL, or a dot component
+  (`.` or `..`) as a missing reference.
+
+  - The service opens quoted candidates nonblocking and checks the descriptor
+    for a regular file inside the configured stores. All copies it reads
+    together may occupy 144 MiB of input and 128,000 physical rows. It
+    reuses a checked copy within the packet. A JSONL row over 32 MiB, a
+    file growing past its admitted size, an external link or a special
+    file sends the request to the command.
+  - For user-turn attribution the service enumerates and stats the sender
+    files. It reuses current per-file results from memory or the saved index,
+    then constructs the ordered send index once for the packet. Parsing
+    misses and reading their eligible briefs share 32 file reads and
+    384 MiB. Each brief still has its own 1 MiB limit. A Hermes database and
+    its WAL count toward 8 MiB across the packet’s Hermes stores. New JSONL
+    sends and expanded brief texts share 8,192 sends and 32 Mi characters
+    across the packet. Loading a saved send index is capped
+    at 64 MiB. An unavailable or oversized index leaves misses to the same
+    parse budget. The service admits a direct in-store Hermes database name
+    or link. The service refuses an unreadable eligible brief, a failed query
+    against an existing database, or a change observed in a transcript's
+    opened identity before and after parsing, a brief fingerprint, or the
+    database and WAL stamps before and after querying. It ranks quoted copies
+    by their admitted sizes. Directory, row and result checks enforce the
+    deadline between operations. An individual filesystem call can outlast it.
+    Context labels are display evidence. A warm hit can differ from a fresh
+    read while files are being rewritten or a database is locked. A directory
+    rotated away and back between checks can go undetected. Mining uses full mode.
+  - The first exceeded limit produces `command-only` (or `packet_state:
+    "command"` in the compound read). The UI starts `attention packet`
+    with its 15 s subprocess timeout. An item naming arbitrary `look_at`
+    files takes the same route before those paths are inspected.
+  - Two of the four read turns may build packets. A build takes the single
+    transcript turn at the first statement reference starting with
+    `transcript:`, including an invalid reference.
+    It waits up to the remaining context deadline, returns `busy` on timeout,
+    and releases the turn when the build ends. Ledger-only packets can use
+    either packet turn. Each bounded reader releases its own transcript
+    copies. When all packet builds finish, the host also clears the shared
+    line cache used by full readers such as nightly jobs. The item
+    page waits up to 1.5 s after the item read returns. Its late evidence
+    request joins that build. The UI holds up to 16 completed results for
+    five seconds for the same ledger state. The UI serialises sampling and
+    publishing that state. After a wait the listener checks code freshness
+    again, reusing samples younger than two seconds.
 
   Two files the packet opens are found through ledger data, and both are
   checked the same way in the command and in the service
@@ -5211,13 +5234,14 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   date only when that date is `YYYY-MM-DD` (anything else is the latest
   report, never part of a path), and only from a regular file.
 
-  These reads take no lock, write nothing and start nothing. Two things
-  may run, as in the command: the inbox reader's one bounded `systemctl
-  --user is-active` check, and for a hand-edited case only, `git log` and
-  `git show` of that case file (`cases.decided_text`). There is no
-  `wrong-home` check: everything is found through the ledger folder and
-  its cache folder, and the sentinel is per machine under the same cache
-  root the client reached the socket through.
+  These packet reads perform no ledger write, take no commit lock and start
+  no job or model. The service packet reader never writes the saved send
+  index. The packet command and nightly jobs can update it. Inbox collection
+  can write `<cache>/attention/registrations.json`.
+  SQLite may create or update `state.db-wal` and `state.db-shm` beside a
+  Hermes database opened read-only. Inbox collection can check
+  `systemctl --user is-active`, and case history can run `git log` and
+  `git show` for a hand-edited case.
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI

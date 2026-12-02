@@ -157,7 +157,7 @@ What changed:
   otherwise it starts the command as before. One consequence: the server
   runs the list reader's code as it was when the server started, like the
   rest of the server's own code, until its next start.
-- **An item's detail is still a separate process**
+- **At this stage an item's detail was a separate process**
   (`attention packet <id> --json`, stopped after 15 s). Its evidence can
   sweep every transcript on the machine; in the server that work could not
   be stopped, would compete with every other page for the interpreter, and
@@ -249,10 +249,11 @@ the 0.2 s a new `self-learn` process needs before it does any work.
 - **When nobody answers, the UI starts the command**, as it always did:
   the service is stopped, is restarting itself after new code landed, or
   has `serve.reads` off. Pages are slower then, never broken.
-- **An inbox item's detail is still the command**
+- **At this stage an inbox item's detail still used the command**
   (`attention packet <id> --json`), for the reasons given above.
-  *(Since S-210 the service builds the ones that stay
-  inside the ledger: see below.)*
+  *(Since S-210 the service builds ledger-only packets, and since
+  S-211 it also builds small transcript-quoting packets:
+  see below.)*
 
 Measured against the live ledger with a listener started by hand:
 
@@ -352,16 +353,43 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   review with many cases, could otherwise hold the page). A packet whose
   ask timed out shows in the packet's own error block, never as a page
   that could not be read.
-- **The packet comes from the service only when it stays inside the
-  ledger.** A packet that quotes a conversation from an agent
-  transcript, or that names files to look at, is refused by the service
-  (`command-only`) before it reads either, and the UI starts
-  `attention packet <id> --json` as before. Telling who wrote a turn
-  sweeps every transcript on the machine; in the service that would run
-  in the process that runs the nightly jobs, could not be stopped after
-  15 s, and would keep what it read in memory. No cheap test says the
-  sweep's file is current (an active session's transcript always
-  changes), so the service never tries.
+- **Small transcript quotes come from the host.** Two of its four read
+  turns can build packets. One at a time may quote a transcript. A second
+  quoting packet waits within its context deadline, then returns `busy` if
+  the turn is still occupied. The UI can then start the command.
+  The host checks each opened transcript and counts
+  every candidate copy it reads against 144 MiB. The sender sweep
+  enumerates the stores on each build and reuses current per-file
+  results. Reads of changed or uncached files and their referenced briefs
+  share 32 reads and 384 MiB. The Hermes DB plus WAL limit is 8 MiB.
+  The service refuses a change it observes in the opened descriptor before
+  and after a transcript parse, a brief fingerprint, or the database and WAL
+  stamps before and after a query. An eligible brief or existing database
+  that cannot be read on a miss also goes to the command. A warm label can
+  differ from a fresh read during file rewrites or a database lock. These
+  context labels are display evidence from live stores. Mining uses full mode.
+  The packet's 1.5 s context deadline also applies between reads.
+  On a limit, an external transcript link, a special file, or a named
+  `look_at` path, the service sends `command-only`. The UI starts
+  `attention packet <id> --json` with a 15 s timeout so it can stop the
+  process and reclaim its memory. Each bounded build releases its own
+  transcript copies when it finishes. The final active packet also clears
+  any whole transcripts that full readers left in their shared cache.
+- **The late evidence fragment shares the page's packet.** For the same
+  ledger and item it joins the build already running. Up to 16 completed
+  results remain available for five seconds. A change in ledger HEAD or
+  the UI's refresh generation makes the next request start fresh. The UI
+  serialises those state samples while packet builds run outside the lock.
+- Packet reads make no ledger write and take no commit lock. The sweep
+  in the service reads its saved index and never writes it. The packet
+  command and nightly jobs write it. Inbox collection can update
+  `<cache>/attention/registrations.json`. Reading a Hermes WAL database can
+  create or update SQLite's WAL and shared-memory files beside it.
+  Transcript roots come from the process override
+  (`SELF_LEARN_OVERRIDE_REFS_TRANSCRIPT_ROOTS`), then the served ledger's
+  `refs.transcript_roots`, then `SELF_LEARN_TRANSCRIPT_ROOTS`, then
+  `~/.claude/projects` and `~/.claude/archive/sessions`. Each process
+  uses its own home and working directory to interpret paths.
 - **A read that could not be made is said.** The item's place says it
   could not be read, with a link to try again (503), never "this item is
   no longer open"; an action whose read failed puts a bar in the answer
@@ -375,15 +403,16 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
 - **Every read runs on a worker thread**, never on the server's event
   loop.
 - **With no service running**, processes per inbox action, against
-  `c079205f` (before this change). "Packet" is the `attention packet`
-  command; where it is marked "+1" it is started only for a packet that
-  quotes a transcript or names files:
+  `c079205f` (before S-210). A page asks for its packet independently.
+  Arming an action can ask for the packet's question or sudo steps.
+  A compound read after a verb can ask for a packet and return a command
+  handoff. Each of those routes can start the packet command.
 
   | Action | Now | Before |
   |---|---|---|
   | Open an item (`/inbox/<id>`, `/inbox/<id>/workspace`) | 2 (the item, the packet) | 2 |
   | The inbox page with the first item open (`/inbox`) | 3 (the list, the item, the packet) | 2 |
-  | An item's evidence, when it came late (`/inbox/<id>/evidence`) | 2 | 2 |
+  | An item's late evidence (`/inbox/<id>/evidence`) | 1 item read with a shared packet, otherwise 2 | 2 |
   | The conversation, refreshed (`/inbox/<id>/conversation`) | 1 | 1 |
   | Answer, confirmed | 2 + the verb | 3 + the verb |
   | Answer that arms first (approve, register) | 1 (+1 for the packet's question or sudo steps, asked of the service first) | 1 (+1, always the command) |
@@ -446,16 +475,17 @@ kept).
    1.1 s.** Of `report --json`'s 1.0 s, 0.17 s is start-up, about 0.5 s is
    working out how much the always-loaded files cost
    (`report.context_budget`), and the rest is reading the lesson files.
-2. **The first inbox view after the server starts: about 3 s**, while the
-   reader's modules load and the transcript sweep behind an item's quoted
-   evidence runs for the first time.
-3. **Every CLI read still pays 0.17 s to start**, most of it importing the
-   whole CLI for one command. A lesson page (0.24 s) and Settings (0.28 s)
-   are almost entirely this.
-4. **An inbox item's page still builds the inbox twice** (once for the
-   list, once for the packet), now 0.07 s each, because the packet is a
-   read of its own so the page can be drawn without it when it is late.
-   With the service running, a packet that stays inside the ledger is a
-   second question on its socket, made at the same time as the item's;
-   one that quotes a transcript is the `attention packet` process, most
-   of what is left of such an item's 0.4 s.
+2. **Transcript evidence depends on the copies and cache state.** On one
+   live item a fresh service reader with a valid 39,758,757-byte saved index
+   built the packet in 0.708 s. Ten consecutive warm builds took
+   0.526–0.571 s (median 0.548 s). Five reused every sender file and five
+   reparsed one file of 7.88–7.90 million bytes. All ten answered in process.
+   These direct build times exclude HTTP and socket transport. A cold sender
+   scan that exceeds the service budget goes to the command.
+3. **Every CLI read still pays 0.17 s to start** when no host service is
+   running (or on Windows), most of it importing the whole CLI for one
+   command. A lesson page (0.24 s) and Settings (0.28 s) are almost
+   entirely this when falling back to commands.
+4. **Opening an item can collect the inbox twice.** The page asks for
+   item data and evidence independently so it can render while the
+   packet is still running. The late fragment shares that packet.

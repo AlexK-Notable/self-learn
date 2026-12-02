@@ -337,7 +337,7 @@ def is_link(path: Path) -> bool:
     return _backend().is_link(path)
 
 
-def open_regular(path: Path | str, *, policy: Literal["premise", "provenance"]) -> int:
+def open_regular(path: Path | str, *, policy: Literal["premise", "provenance", "resolved"]) -> int:
     return _backend().open_regular(path, policy=policy)
 
 

@@ -74,7 +74,7 @@ def test_posix_cache_and_provenance_keep_their_open_flags(tmp_path, monkeypatch)
     assert not result.errors
     assert calls == [
         ((witness, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), {}),
-        ((file, os.O_RDONLY | os.O_NONBLOCK), {}),
+        ((file, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC), {}),
     ]
 
 

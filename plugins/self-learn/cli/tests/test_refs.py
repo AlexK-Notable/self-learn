@@ -300,3 +300,76 @@ def test_sdk_markers_are_shared_with_statement_authorship(marker):
     entry.update(marker)
     assert refs.is_sdk(entry)
     assert refs.role_of(entry) == "relay"
+
+
+def test_top_level_resolution_searches_subagents_only_for_a_missing_row(roots, monkeypatch):
+    top = write(roots[0], REPO, SID, [asst("main", 1)])
+    child = write(roots[0], REPO, SID, [asst("child", 2)], sub="agent-one.jsonl")
+    searches = []
+    search = refs._subagent_files
+
+    def counted(*args):
+        searches.append(args[-1])
+        return search(*args)
+
+    monkeypatch.setattr(refs, "_subagent_files", counted)
+    assert refs.resolve(SID, uuid="a-1", roots=roots)._path == top
+    assert searches == []
+    ref = refs.resolve(SID, uuid="a-2", roots=roots)
+    assert ref._path == child and ref.subagent_file == "subagents/agent-one.jsonl"
+    assert searches == [None]
+    assert refs.resolve(SID, line=1, subagent_file=ref.subagent_file, roots=roots)._path == child
+    assert searches == [None, ref.subagent_file]
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b"\r\n\r\n", b"bare\rCR\n\nlast", "x\u2028y\n".encode(), b"\xff\n"])
+def test_cached_rows_follow_physical_lf_and_the_requested_utf8_policy(tmp_path, data):
+    from self_learn import transcript_lines
+
+    path = tmp_path / "rows.jsonl"
+    path.write_bytes(data)
+    expected = tuple(transcript_lines.split(data.decode("utf-8", errors="replace")))
+    assert refs._lines(path) == expected
+    if data == b"\xff\n":
+        with pytest.raises(UnicodeDecodeError):
+            refs._lines(path, strict=True)
+    else:
+        assert refs._lines(path, strict=True) == expected
+
+
+def test_denied_candidate_uses_running_path_is_file_semantics(tmp_path, monkeypatch):
+    denied = tmp_path / "blocked" / "s.jsonl"
+    denied.parent.mkdir()
+    denied.touch()
+    assert refs._session_files("s", [tmp_path]) == [(0, denied)]
+    directory = tmp_path / "other" / "s.jsonl"
+    directory.mkdir(parents=True)
+    assert refs._session_files("s", [tmp_path], budget=refs.provenance.PacketBudget(float("inf"))) == [(0, denied), (0, directory)]
+    assert refs._session_files("s", [tmp_path]) == [(0, denied)]
+    original = os.stat
+
+    def inaccessible(path, *args, **kwargs):
+        if Path(path) == denied:
+            raise PermissionError(13, "candidate denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", inaccessible)
+    try:
+        exists = denied.is_file()
+    except PermissionError:
+        with pytest.raises(PermissionError):
+            refs._session_files("s", [tmp_path])
+    else:
+        assert not exists and refs._session_files("s", [tmp_path]) == []
+
+
+def test_strict_decode_error_has_whole_file_offsets(tmp_path):
+    path = tmp_path / "late.jsonl"
+    data = b"a\n" * 4500 + b"\xff\n"
+    path.write_bytes(data)
+    with pytest.raises(UnicodeDecodeError) as expected:
+        data.decode("utf-8")
+    assert expected.value.start == 9000
+    with pytest.raises(UnicodeDecodeError) as actual:
+        refs._lines(path, strict=True)
+    assert actual.value.args == expected.value.args

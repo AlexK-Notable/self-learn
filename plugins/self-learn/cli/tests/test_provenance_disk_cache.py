@@ -20,7 +20,9 @@ from test_provenance_senders import bash, brief_file, typed
 def fresh_process():
     """What a new CLI process starts with: no in-memory entries, the file unread."""
     p._CACHE.clear()
-    p._DISK.path, p._DISK.entries, p._DISK.dirty = None, {}, False
+    p._HERMES_CACHE.clear()
+    p._readonly_entries.cache_clear()
+    p._DISK = p._Disk()
 
 
 @pytest.fixture(autouse=True)
@@ -125,6 +127,8 @@ def test_a_file_from_other_code_is_ignored(tmp_path):
 
 @pytest.mark.parametrize("damage", [
     lambda data: "not json at all",
+    lambda data: json.dumps({**data, "files": {**data["files"], "bad\0key": next(iter(data["files"].values()))}}),
+    lambda data: json.dumps({**data, "files": {k: [*v[:3], {"bad\0dep": None}] for k, v in data["files"].items()}}),
     lambda data: json.dumps([1, 2, 3]),
     lambda data: json.dumps({**data, "version": 0}),
     lambda data: json.dumps({**data, "files": []}),
@@ -138,8 +142,7 @@ def test_a_file_from_other_code_is_ignored(tmp_path):
     lambda data: json.dumps({**data, "files": {k: [v[0], v[1], v[2], {"/x": [1, 2]}] for k, v in data["files"].items()}}),
 ])
 def test_a_malformed_file_changes_nothing(tmp_path, damage):
-    """Whatever is wrong with the file, the sweep answers from the transcript
-    and then replaces the file with a good one."""
+    """One malformed row discards the index, which a full sweep can rebuild."""
     root = transcripts(tmp_path)
     assert role(root) == "agent"
     path = p._disk_path()
@@ -279,26 +282,22 @@ def test_with_the_setting_off_the_file_is_neither_read_nor_written(tmp_path, mon
 
 
 def test_turning_the_setting_off_reaches_a_process_that_is_already_running(tmp_path, monkeypatch):
-    """The host process that runs the nightly mine lives for days and has
-    already taken entries from the file into memory. Off must stop those
-    answering too, without a restart. One process throughout (no
-    `fresh_process` after the forged file is loaded). Positive control: on,
-    the forged entry answers `user`, from memory, twice. Mutation: flip only
-    the file's use -> memory still answers `user` -> red."""
+    """Both transitions clear parsed RAM, the loaded file and the Hermes lookup."""
     root = transcripts(tmp_path)
     assert role(root) == "agent"
     forged = _forged_as_sent_nothing()
     fresh_process()
     assert role(root) == "user" and role(root) == "user", "control: the forged entry is in memory and answers"
+    before = p._DISK.generation
+    p._HERMES_CACHE["old"] = ((None, None), ())
     monkeypatch.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0")
-    assert role(root) == "agent"
+    assert role(root) == "agent" and p._DISK.generation > before and not p._HERMES_CACHE
     assert p._disk_path().read_bytes() == forged, "off never touches the file, even a bad one"
+    before = p._DISK.generation
+    p._HERMES_CACHE["off"] = ((None, None), ())
     monkeypatch.delenv("SELF_LEARN_PROVENANCE_DISK_CACHE")
-    assert role(root) == "agent", "back on in the same process: what it parsed while off is what it remembers"
-    # The switch is not a repair: the file is as it was, and a NEW process
-    # believes it again. Discarding a suspect file means deleting it.
-    fresh_process()
-    assert role(root) == "user"
+    assert role(root) == "user", "re-enabling reads the saved index fresh"
+    assert p._DISK.generation > before and not p._CACHE and not p._HERMES_CACHE
     p.forget()
     assert role(root) == "agent"
 
@@ -624,3 +623,418 @@ def test_the_gate_is_not_the_pattern():
 def test_an_hc_send_is_still_found_through_the_gate(tmp_path):
     root = transcripts(tmp_path, f'hc send worker "{BRIEF}"')
     assert role(root) == "agent"
+
+
+def _session_opens(root, monkeypatch):
+    """Observe the ordinary Python file-open routes, including Path.open and os.open."""
+    import builtins
+    import io
+    from pathlib import Path
+
+    opened = []
+
+    def observe(opener):
+        def wrapper(target, *args, **kwargs):
+            if isinstance(target, (str, os.PathLike)) and Path(target).is_relative_to(root):
+                opened.append(Path(target))
+            return opener(target, *args, **kwargs)
+        return wrapper
+
+    for module in (builtins, io, os):
+        monkeypatch.setattr(module, "open", observe(module.open))
+    return opened
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["memory", "disk"])
+def test_mixed_sweep_keeps_the_ordered_sends_and_reads_only_changes(tmp_path, monkeypatch, restart):
+    root = tmp_path / "transcripts"
+
+    def transcript(name, message):
+        command = f'hc send worker "{message}"'
+        row = bash(command, 8, session=name)
+        path = write(root, name, [row])
+        return path, p.Send(p._epoch(row["timestamp"]), name, command, p.fold(command))
+
+    # Every send has the same timestamp. The old sweep broke ties by sorted path.
+    deleted, gone = transcript("d", "gone")
+    same_size, old_mtime = transcript("c", "before")
+    same_time, old_size = transcript("b", "first")
+    _, stable = transcript("a", "unchanged")
+    with p.saving():
+        assert p.sweep([root])._sends == [stable, old_size, old_mtime, gone]
+
+    st = same_time.stat()
+    _, new_size = transcript("b", "much longer")
+    os.utime(same_time, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert same_time.stat().st_mtime_ns == st.st_mtime_ns and same_time.stat().st_size != st.st_size
+    st = same_size.stat()
+    _, new_mtime = transcript("c", "after!")
+    os.utime(same_size, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+    assert same_size.stat().st_size == st.st_size and same_size.stat().st_mtime_ns != st.st_mtime_ns
+    deleted.unlink()
+    new_path, added = transcript("e", "new")
+    if restart:
+        fresh_process()
+    opened = _session_opens(root, monkeypatch)
+    with p.saving():
+        assert p.sweep([root])._sends == [stable, new_size, new_mtime, added]
+    assert sorted(opened) == sorted([same_size, same_time, new_path])
+
+
+def test_unchanged_sweep_neither_opens_logs_nor_rewrites_index(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    empty = write(root, "empty", [])
+    log = next(path for path in root.rglob("*.jsonl") if path != empty)
+    opened = _session_opens(root, monkeypatch)
+    writes = []
+    replace = p.fsops.replace_staged
+
+    def record(source, dest):
+        writes.append(dest)
+        return replace(source, dest)
+
+    monkeypatch.setattr(p.fsops, "replace_staged", record)
+    assert role(root) == "agent"
+    saved = p._disk_path()
+    assert sorted(opened) == sorted([empty, log]) and writes == [saved]
+    before = saved.stat()
+    for restart in (False, True):
+        if restart:
+            fresh_process()
+        opened.clear()
+        writes.clear()
+        assert role(root) == "agent"
+        assert opened == [] and writes == []
+        after = saved.stat()
+        assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_sweep_looks_up_the_disk_index_only_on_its_first_memory_miss(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    write(root, "empty", [])
+    lookups = []
+    entries = p._disk_entries
+
+    def counted(path, generation):
+        lookups.append(1)
+        return entries(path, generation)
+
+    monkeypatch.setattr(p, "_disk_entries", counted)
+    assert len(p.sweep([tmp_path / "absent"])) == 0 and lookups == []
+    assert role(root) == "agent" and lookups == [1]
+    fresh_process()
+    lookups.clear()
+    assert role(root) == "agent" and lookups == [1]
+    lookups.clear()
+    assert role(root) == "agent" and lookups == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX link timestamps")
+@pytest.mark.parametrize("warm", [True, False], ids=["warm-hit", "fresh-interpreter"])
+def test_regular_log_replaced_by_link_uses_target_stamp(tmp_path, monkeypatch, warm):
+    import subprocess
+    import sys
+
+    root = tmp_path / "sessions"
+    row = bash('hc send worker "old"', 8, session="old")
+    log = write(root, "b", [row])
+    old = log.stat()
+    if warm:
+        with p.saving():
+            assert [s.session for s in p.sweep([root])._sends] == ["old"]
+    first = write(root, "a", [])
+    # Make the link text exactly as long as the original transcript.
+    leaf = "x" if old.st_size % 2 else "xx"
+    target = log.with_name(leaf)
+    target.write_text(json.dumps(bash('hc send worker "replacement"', 8, session="new")) + "\n")
+    assert target.stat().st_size != old.st_size
+    read = p._file_sends
+
+    def swap(path):
+        if path == first:
+            log.unlink()
+            os.symlink("./" * ((old.st_size - len(leaf)) // 2) + leaf, log)
+            os.utime(log, ns=(old.st_atime_ns, old.st_mtime_ns), follow_symlinks=False)
+            assert (log.lstat().st_size, log.lstat().st_mtime_ns) == (old.st_size, old.st_mtime_ns)
+        return read(path)
+
+    monkeypatch.setattr(p, "_file_sends", swap)
+    with p.saving():
+        assert [s.session for s in p.sweep([root])._sends] == ["new"]
+    if not warm:
+        # Make the target match the link's stamp. A row saved under lstat
+        # now appears valid forever, even though the target has no sends.
+        target.write_bytes(b" " * old.st_size)
+        os.utime(target, ns=(old.st_atime_ns, old.st_mtime_ns))
+        program = ("from pathlib import Path; import sys; from self_learn import provenance as p; "
+                   "print(len(p.sweep([Path(sys.argv[1])])))")
+        def count():
+            return subprocess.check_output([sys.executable, "-c", program, str(root)], text=True).strip()
+        from_cache = count()
+        p.forget()
+        assert count() == "0"
+        assert from_cache == "0"
+
+
+@pytest.mark.parametrize("change", ["during-read", "other-descriptor"])
+def test_transcript_that_moves_during_read_is_not_cached(tmp_path, monkeypatch, change):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    alternate = tmp_path / "alternate"
+    alternate.write_bytes(log.read_bytes())
+    os.utime(alternate, ns=(log.stat().st_atime_ns, log.stat().st_mtime_ns))
+    original_open, parse = type(log).open, p._claude_sends
+    visits = []
+
+    def open_log(path, *a, **kw):
+        # The path still has its original stamp but open returned a different inode.
+        return original_open(alternate if path == log and change == "other-descriptor" else path, *a, **kw)
+
+    def parsed(*args):
+        visits.append(True)
+        if change == "during-read":
+            with original_open(log, "ab") as stream:
+                stream.write(b"\n")
+        return parse(*args)
+
+    monkeypatch.setattr(type(log), "open", open_log)
+    monkeypatch.setattr(p, "_claude_sends", parsed)
+    assert role(root) == "agent" and visits
+    assert str(log) not in p._CACHE
+    assert not p._disk_path().exists() or str(log) not in json.loads(p._disk_path().read_text())["files"]
+
+
+def test_warm_root_completes_while_unrelated_cold_read_is_paused(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    warm = transcripts(tmp_path / "warm")
+    cold = transcripts(tmp_path / "cold")
+    assert role(warm) == "agent"
+    entered, release = Event(), Event()
+    read = p._file_sends
+
+    def paused(path):
+        if path.is_relative_to(cold):
+            entered.set()
+            assert release.wait(10)
+        return read(path)
+
+    monkeypatch.setattr(p, "_file_sends", paused)
+    with ThreadPoolExecutor(2) as threads:
+        reading = threads.submit(role, cold)
+        try:
+            assert entered.wait(5)
+            assert threads.submit(role, warm).result(timeout=2) == "agent"
+            assert not reading.done()
+        finally:
+            release.set()
+        assert reading.result(timeout=5) == "agent"
+
+
+@pytest.mark.parametrize("invalidate", ["forget", "switch", "destination"])
+def test_parse_across_invalidation_cannot_publish(tmp_path, monkeypatch, invalidate):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    old = p._disk_path()
+    read = p._file_sends
+    crossed = []
+
+    def invalidate_before_publish(path):
+        result = read(path)
+        crossed.append(path)
+        if invalidate == "forget":
+            p.forget()
+        else:
+            if invalidate == "switch":
+                monkeypatch.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0")
+            else:
+                monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "other-cache"))
+            assert len(p.sweep([])) == 0
+        return result
+
+    monkeypatch.setattr(p, "_file_sends", invalidate_before_publish)
+    assert role(root) == "agent" and crossed == [log]
+    assert str(log) not in p._CACHE and not old.exists() and not p._disk_path().exists()
+    monkeypatch.setattr(p, "_file_sends", read)
+    monkeypatch.delenv("SELF_LEARN_PROVENANCE_DISK_CACHE", raising=False)
+    assert role(root) == "agent" and str(log) in p._CACHE and p._disk_path().exists()
+
+
+@pytest.mark.parametrize("overlap", ["forget", "new-entry"])
+def test_save_cannot_undo_changes_made_while_encoding(tmp_path, monkeypatch, overlap):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    first, second = transcripts(tmp_path / "first"), transcripts(tmp_path / "second")
+    entered, release = Event(), Event()
+    dumps = json.dumps
+
+    def pause_row(obj, *args, **kwargs):
+        if isinstance(obj, list) and not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(json, "dumps", pause_row)
+    with ThreadPoolExecutor(2) as threads:
+        saving = threads.submit(role, first)
+        try:
+            assert entered.wait(5)
+            if overlap == "forget":
+                threads.submit(p.forget).result(timeout=2)
+            else:
+                assert len(threads.submit(p.sweep, [second]).result(timeout=2)) == 1
+        finally:
+            release.set()
+        assert saving.result(timeout=5) == "agent"
+    if overlap == "forget":
+        assert not p._disk_path().exists()
+    else:
+        with p.saving():
+            pass
+        expected = {str(next(root.rglob("*.jsonl"))) for root in (first, second)}
+        assert set(json.loads(p._disk_path().read_text())["files"]) == expected
+
+
+def test_sweep_binds_destination_before_listing(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    second = write(root, "second", [bash('hc send worker "another send"', 9)])
+    original_dest = p._disk_path()
+    stats = p._session_stats
+
+    def change_environment(folder):
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "changed-before-first-miss"))
+        return stats(folder)
+
+    monkeypatch.setattr(p, "_session_stats", change_environment)
+    with p.saving():
+        assert len(p.sweep([root])) == 2
+    assert original_dest != p._disk_path() and not p._disk_path().exists()
+    assert str(second) in json.loads(original_dest.read_text())["files"]
+
+
+def test_forget_without_a_resolvable_cache_path(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent" and p._DISK.entries
+    def bad_path():
+        raise RuntimeError("no home directory")
+    monkeypatch.setattr(p, "_disk_path", bad_path)
+    p.forget()
+    assert not p._CACHE and not p._DISK.entries
+
+
+def test_fresh_process_resets_every_cache_field(tmp_path):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent"
+    p._DISK.enabled = False
+    p._HERMES_CACHE["synthetic"] = ((None, None), ())
+    fresh_process()
+    assert vars(p._DISK) == vars(p._Disk())
+    assert not p._CACHE and not p._HERMES_CACHE
+
+
+def bounded_role(root):
+    import time
+    sent = p.sweep([root], budget=p.PacketBudget(time.monotonic() + 5))
+    return refs.role_of(typed(BRIEF, 10), sent=sent)
+
+
+@pytest.mark.parametrize("case", ["reenable", "busy-writer", "load-error", "oversized", "prune", "deadline"])
+def test_only_full_readers_publish(tmp_path, monkeypatch, case):
+    root = transcripts(tmp_path)
+    assert role(root) == "agent"
+    saved = p._disk_path()
+    def snapshot():
+        return saved.stat().st_mtime_ns, saved.read_bytes()
+    first = snapshot()
+    extra = write(root, "added", [])
+    assert role(root) == "agent" and snapshot() != first
+    before = snapshot()
+    fresh_process()
+    if case == "reenable":
+        with monkeypatch.context() as patch:
+            patch.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0")
+            assert bounded_role(root) == "agent"
+    elif case == "oversized":
+        monkeypatch.setattr(p, "SAVED_INDEX_BYTES", 1)
+    elif case == "prune":
+        assert bounded_role(root) == "agent"
+        extra.unlink()
+    write(root, "another", [])
+    with monkeypatch.context() as patch:
+        if case == "load-error":
+            from unittest.mock import patch as fault
+            with fault.object(type(saved), "read_bytes", side_effect=PermissionError):
+                assert role(root) == "agent"
+            assert snapshot() == before and not p._DISK.dirty
+            opener = p.fsops.open_regular
+            def denied(path, **kw):
+                if path == saved:
+                    raise PermissionError
+                return opener(path, **kw)
+            patch.setattr(p.fsops, "open_regular", denied)
+            fresh_process()
+        if case == "deadline":
+            read = p._file_sends
+            def expire(path, budget, roots):
+                result = read(path, budget, roots)
+                budget.deadline = 0
+                return result
+            patch.setattr(p, "_file_sends", expire)
+            with pytest.raises(p.NotSmall):
+                bounded_role(root)
+        elif case == "busy-writer":
+            with p._SAVE_LOCK:
+                assert bounded_role(root) == "agent"
+        else:
+            assert bounded_role(root) == "agent"
+    assert snapshot() == before and not p._DISK.dirty
+    fresh_process()
+    assert role(root) == "agent" and snapshot() != before
+
+
+def test_same_length_replacement_and_recreated_index(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    assert role(root) == "agent"
+    saved = p._disk_path()
+    correct = saved.read_bytes()
+    _forged_as_sent_nothing()
+    fresh_process()
+    assert bounded_role(root) == "user"
+    saved.unlink()
+    saved.write_bytes(correct)
+    assert bounded_role(root) == "agent"
+    stamp = log.stat()
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b" " * stamp.st_size)
+    os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    replacement.replace(log)
+    with monkeypatch.context() as patch:
+        patch.setenv("SELF_LEARN_PROVENANCE_DISK_CACHE", "0")
+        assert bounded_role(root) == "user"
+    assert bounded_role(transcripts(tmp_path / "other")) == "agent" and saved.read_bytes() == correct
+    assert bounded_role(root) == "user" and saved.read_bytes() == correct
+    fresh_process()
+    assert role(root) == "user"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX byte filename")
+def test_unrepresentable_filename_leaves_other_saved_rows_reusable(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    ordinary = next(root.rglob("*.jsonl"))
+    odd = root / os.fsdecode(b"sender-\xff.jsonl")
+    odd.write_bytes(ordinary.read_bytes())
+    assert role(root) == "agent"
+    saved = p._disk_path()
+    assert set(json.loads(saved.read_bytes())["files"]) == {str(ordinary)}
+    assert set(p._disk_read(saved)) == {str(ordinary)}
+    fresh_process()
+    parsed = []
+    parse = p._file_sends
+    def record(path):
+        parsed.append(path)
+        return parse(path)
+    monkeypatch.setattr(p, "_file_sends", record)
+    assert role(root) == "agent" and parsed == [odd]

@@ -26,8 +26,8 @@ record      ``self-learn read record`` (one lesson's whole page)
 lessons     ``self-learn read lessons`` (many lessons at once)
 buckets     ``self-learn read buckets`` (every bucket)
 bucket      ``self-learn read bucket`` (one bucket and its clusters)
-packet      ``self-learn attention packet <id> --json``, only when
-            it reads nothing outside the ledger and the cache
+packet      ``self-learn attention packet <id> --json``, unless the
+            item exceeds the transcript budget or names files (``look_at``)
 inbox-item  ``self-learn read inbox-item`` (one inbox item's page)
 weekly-     ``self-learn read weekly-report`` (the overseer's
 report      weekly report and the dates of the others)
@@ -39,18 +39,14 @@ host-state  ``self-learn read host-state`` (the autosync-pause
 :func:`answer_without_upkeep`; ``locate`` to ``bucket`` and the last three
 have no other command.
 
-Reads only. No read writes to the ledger, holds the commit lock, starts a
-job or a model call (fast ``status`` tries the lock for an instant to
-say whether a stopped change waits, as the command does; a read may add
-to the lesson-header copy under the cache folder, as any command may;
-the packet of a hand-edited case reads that one case's history with
-``git log`` and ``git show``, as ``attention packet`` does). No read
-sweeps the agent transcripts: a packet that would is the command's
-(``command-only``). One piece of upkeep rides on the ``report`` read,
-because it used to ride on the ``report`` command: usage events that wait
-in the spool are filed (:func:`_file_usage_if_due`), by a
-``telemetry flush`` command of its own, at most once every ten minutes
-and only while someone is reading the report.
+Reads leave the ledger unchanged. Fast status briefly tries the commit
+lock. Reads can update the lesson-header cache, and SQLite can create WAL
+sidecars. A packet can read a hand-edited case's Git history. The packet
+reader uses the provenance index read-only. Two turns can build packets
+and one can quote transcripts. Each build releases its copies. Larger reads
+and named files (``look_at``) return ``command-only``. The report read can
+file pending usage events through a separate ``telemetry flush`` command
+at most once every ten minutes (:func:`_file_usage_if_due`).
 
 Requests are answered on their own threads,
 a few at a time, beside whatever job the service is running; a read that
@@ -60,12 +56,9 @@ client that finds nobody listening starts the command, as before.
 
 The service keeps running the code it started with until it restarts
 itself between jobs, which can be hours after a landing. A read made by
-old code is not the read the command would make, so from the moment the
-code on disk differs from the code this process loaded, every request is
-refused with ``stale-code`` and the client starts the command
-(:func:`code_is_stale`; "differs" is by content, as the service's own
-restart is, and is looked at every two seconds at most). The modules the
-reads use are loaded when the listener starts, so that a request is not
+old code can differ from the command. A sampled change produces
+``stale-code``. The listener reuses that sample for two seconds, including
+after a wait. It preloads the reader modules so that a request is not
 the first to import one after the files changed.
 
 The reads run in the SERVICE's process and environment, not the asker's.
@@ -96,6 +89,9 @@ from . import reads_wire as wire
 #: Requests answered at once. More wait their turn for a moment and are
 #: then told to ask the command.
 MAX_AT_ONCE = 4
+#: Packet builds answered at once (out of ``MAX_AT_ONCE``), so transcript-
+#: quoting packets never take every turn from fast reads.
+MAX_PACKETS_AT_ONCE = 2
 _TURN_WAIT_SECS = 5.0
 _REQUEST_TIMEOUT_SECS = 5.0
 
@@ -335,7 +331,8 @@ def _read_bucket(home: Path, args: dict) -> Any:
 # conversation rows live), except the autosync-pause sentinel, which is one
 # per machine under the cache root; a client that reached this listener
 # found its socket under that same cache root, so the sentinel it would
-# have read is this one. The environment's ledger plays no part.
+# have read is this one. The packet's transcript roots belong to the served ledger.
+# The switch for its shared send index is read against the process environment's ledger.
 
 
 def _item_id(args: dict) -> str:
@@ -347,20 +344,21 @@ def _item_id(args: dict) -> str:
 
 def _read_packet(home: Path, args: dict) -> Any:
     """``attention packet <id> --json``, or null for an item nobody has (the
-    command's exit 2). Only when it can be built from the ledger and the
-    cache: a packet that would quote a conversation from an agent
-    transcript (whose roles need a sweep of every harness store) or read a
-    file the item points at is refused with ``command-only``, and the
-    client starts the command, which can be stopped and gives its memory
-    back. The service never sweeps the transcripts for a page."""
+    command's exit 2). Builds ledger and transcript-quoting packets alike;
+    an item exceeding the transcript budget or naming files (``look_at``) is refused
+    with ``command-only``, and the client starts the command, which can be
+    stopped and gives its memory back."""
     _only(args, "item_id")
     item_id = _item_id(args)
     from . import inbox_page
 
     state, packet, error = inbox_page.packet(home, item_id)
+    if state == inbox_page.PACKET_BUSY:
+        raise ReadRefused(wire.KIND_BUSY, error or "busy")
     if state == inbox_page.PACKET_BY_COMMAND:
+        reason = error or "this packet names files to look at"
         raise ReadRefused(wire.KIND_COMMAND_ONLY,
-                          "this packet reads an agent transcript or a named file: "
+                          f"{reason}: "
                           f"`self-learn attention packet {item_id} --json` builds it")
     if state == inbox_page.PACKET_FAILED:
         raise ReadRefused(wire.KIND_FAILED, error or "the packet could not be built")
@@ -383,9 +381,10 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
     (`inbox_page.item_page`): ``list`` (default true), ``rows``,
     ``packet``, ``answered`` (needs the list), ``subject``, ``preview``
     (``{text, draft_id, option}``), and ``report`` (needs the list) or
-    ``report_date`` (a ``YYYY-MM-DD``; anything else is no report). The
-    packet is never built past the ledger and the cache: ``packet_state:
-    "command"`` sends the client to ``attention packet``."""
+    ``report_date`` (a ``YYYY-MM-DD``; anything else is no report). An item
+    exceeding the transcript budget or naming files (``look_at``) is left to the
+    command: ``packet_state: "command"`` sends the client to
+    ``attention packet``."""
     _only(args, "item_id", "list", "rows", "packet", "answered", "subject", "preview", "report",
           "report_date")
     item_id = _item_id(args)
@@ -399,11 +398,14 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
     reply = _reply(args)
     from . import inbox_page
 
-    return inbox_page.item_page(
+    page = inbox_page.item_page(
         home, item_id, with_list=with_list, with_rows=_flag(args, "rows"),
         with_packet=_flag(args, "packet"), with_answered=with_answered,
         subject=_text(args, "subject"), reply=reply, with_report=with_report,
         report_date=report_date)
+    if page.get("packet_state") == inbox_page.PACKET_BUSY:
+        raise ReadRefused(wire.KIND_BUSY, "transcript reader busy")
+    return page
 
 
 def _read_weekly_report(home: Path, args: dict) -> Any:
@@ -669,9 +671,30 @@ def answer_without_upkeep(home: Path, request: object) -> dict:
 # --------------------------------------------------------------- the listener
 
 
+def _is_packet_request(request: object) -> bool:
+    """Whether *request* builds an inbox packet (and may sweep transcripts):
+    capped at :data:`MAX_PACKETS_AT_ONCE` so transcript-quoting packets
+    never take all :data:`MAX_AT_ONCE` turns from fast reads."""
+    if not isinstance(request, dict):
+        return False
+    read = request.get("read")
+    if read == "packet":
+        return True
+    if read == "inbox-item":
+        args = request.get("args")
+        return isinstance(args, dict) and args.get("packet") is True
+    return False
+
+
+def _stale_reply() -> dict:
+    return {"v": wire.VERSION, "ok": False, "kind": wire.KIND_STALE_CODE,
+            "error": "this service has not restarted onto the code now on disk"}
+
+
 class Listener:
     """A running listener: one thread accepts, each request is answered on
-    a thread of its own, at most ``MAX_AT_ONCE`` at a time.
+    a thread of its own, at most ``MAX_AT_ONCE`` at a time (and at most
+    ``MAX_PACKETS_AT_ONCE`` packet builds at a time).
     :meth:`close` stops it at once and removes its socket."""
 
     def __init__(self, sock: socket.socket, path: Path, home: Path) -> None:
@@ -679,6 +702,7 @@ class Listener:
         self.path = path
         self.home = home
         self.turns = threading.BoundedSemaphore(MAX_AT_ONCE)
+        self.packet_turns = threading.BoundedSemaphore(MAX_PACKETS_AT_ONCE)
         self._closed = threading.Event()
         try:
             self._inode: int | None = os.stat(path).st_ino
@@ -718,15 +742,28 @@ class Listener:
             except ValueError:
                 request = None
             if code_is_stale():
-                reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_STALE_CODE,
-                         "error": "this service has not restarted onto the code now on disk"}
-            elif not self.turns.acquire(timeout=_TURN_WAIT_SECS):
-                reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
+                reply = _stale_reply()
             else:
-                try:
-                    reply = answer(self.home, request)
-                finally:
-                    self.turns.release()
+                is_packet = _is_packet_request(request)
+                if is_packet and not self.packet_turns.acquire(timeout=_TURN_WAIT_SECS):
+                    reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
+                else:
+                    try:
+                        if not self.turns.acquire(timeout=_TURN_WAIT_SECS):
+                            reply = {"v": wire.VERSION, "ok": False, "kind": wire.KIND_BUSY, "error": "busy"}
+                        else:
+                            try:
+                                reply = _stale_reply() if code_is_stale() else answer(self.home, request)
+                                # A quoted statement can wait for the transcript turn
+                                # inside the build. The publication check also reuses
+                                # a freshness sample younger than two seconds.
+                                if is_packet and reply.get("ok") and code_is_stale():
+                                    reply = _stale_reply()
+                            finally:
+                                self.turns.release()
+                    finally:
+                        if is_packet:
+                            self.packet_turns.release()
             conn.settimeout(30.0)
             conn.sendall(wire.encode(reply))
         except Exception:  # noqa: BLE001 - a client that went away is not news
@@ -790,11 +827,20 @@ def _load_readers() -> None:
     from . import (  # noqa: F401
         # `ask`: a packet's "can the ask agent run" line asks it whether a
         # turn would bill money (`attention._billing_reason`).
+        # `provenance` and `transcript_lines`: a packet quoting an agent
+        # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
-        ledger, ledger_ops, places, record_cache, record_page, records, refs, report, sentinel,
-        series, serve, settings, statements, telemetry, workspace,
+        ledger, ledger_ops, places, provenance, record_cache, record_page, records, refs, report,
+        scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
+    from .primitives import fsops, locks, names, procs, text  # noqa: F401
+
+    # Bind the lazy platform backends before a landing can change them.
+    fsops._backend()  # noqa: SLF001
+    names._backend()  # noqa: SLF001
+    locks._backend()  # noqa: SLF001
+    procs._backend()  # noqa: SLF001
 
     remember_loaded_code()
 
