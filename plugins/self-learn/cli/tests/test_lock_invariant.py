@@ -161,7 +161,7 @@ NOT_REPO_TRUTH = {
     # S-207: the host service's read listener. Its socket lives in the
     # ledger's cache folder, never in a repo.
     "reads.start": "XDG cache: unlinks a dead process's <cache>/self-learn/home-<fp>/reads.sock before binding its own",
-    "reads.Listener.close": "XDG cache: unlinks this process's own <cache>/self-learn/home-<fp>/reads.sock",
+    "reads.Listener._close_socket": "XDG cache: unlinks this process's own <cache>/self-learn/home-<fp>/reads.sock",
     "provenance.forget":"XDG cache: unlinks <cache>/self-learn/provenance/sends.json",
     "provenance._drop_stale_temporaries": "XDG cache: unlinks .sends-*.tmp files a killed save left beside <cache>/self-learn/provenance/sends.json",
     # 2026-11-15 S-159, 02-schema skill reference: disposable HTTP status, never ledger truth.

@@ -26,3 +26,9 @@ def home_floor_installer():
 @pytest.fixture(scope="session")
 def windows_session_profile():
     return _session_profile
+
+
+@pytest.fixture(autouse=True)
+def _isolated_transcript_roots(monkeypatch, tmp_path):
+    """A listener can launch the sender-index rebuild before any page reads."""
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts-default"))

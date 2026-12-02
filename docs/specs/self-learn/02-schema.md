@@ -5251,7 +5251,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   most one rebuild at a time, at least ten minutes apart per ledger, including
   after failure. Each failed attempt is logged once. The child gets 180 s
   before its process group is stopped. Before re-exec the service allows
-  210 s for the child to settle. On ordinary shutdown it allows 5 s.
+  210 s for the child to settle. Closing the listener allows 5 s for
+  a rebuild to finish, then stops its process group and joins its thread.
   Stale code leaves the rebuild to the next service process. Switching off
   `serve.reads` removes both triggers. Switching off `provenance.disk_cache`
   also suppresses rebuilding.

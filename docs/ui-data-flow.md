@@ -387,7 +387,8 @@ heartbeat. The service answers four more reads (`inbox-item`, `packet`,
   refusal. The page gets its usual command fallback while the child fills
   the index for later reads. The listener starts one rebuild at a time,
   at most once per ten minutes, and logs a failed attempt once. The child
-  gets 180 s. A stale service leaves this work to the restarted listener.
+  gets 180 s. When the listener closes, it gives the child 5 s to finish,
+  then stops its group and waits for its supervising thread. A stale service leaves this work to the restarted listener.
   Turning off `serve.reads` or `provenance.disk_cache` disables automatic
   rebuilding. The packet command and nightly jobs also write the index.
   Inbox collection can update

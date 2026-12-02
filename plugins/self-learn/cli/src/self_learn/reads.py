@@ -491,12 +491,14 @@ def _run_flush(home: Path) -> str | None:
     return _run_child(home, _flush_argv(), _USAGE_FILING_TIMEOUT_SECS)
 
 
-def _run_child(home: Path, argv: list[str], timeout: float) -> str | None:
+def _run_child(home: Path, argv: list[str], timeout: float, *, cancel: threading.Event | None = None) -> str | None:
     from .primitives import procs
 
     env = dict(os.environ, SELF_LEARN_HOME=str(home))
     try:
-        done = procs.run_bounded(argv, timeout=timeout, env=env)
+        done = procs.run_bounded(argv, timeout=timeout, env=env, cancel=cancel)
+    except procs.BoundedCancelled:
+        return None  # an intentional listener shutdown
     except subprocess.TimeoutExpired:
         return f"stopped after {timeout:.0f}s"
     except OSError as exc:
@@ -562,20 +564,21 @@ def _file_usage_if_due(home: Path, report_data: object) -> bool:
 # A fresh interpreter writes its own code hash and gives the parse memory back.
 _WARM_EVERY_SECS = 600.0
 _WARM_TIMEOUT_SECS = 180.0  # a full cold parse measured 40 s before other jobs competed for I/O
+_WARM_CLOSE_GRACE_SECS = 5.0
 REBUILD_REEXEC_WAIT_SECS = _WARM_TIMEOUT_SECS + 30.0  # time to stop and reap the process group
 _warm_lock = threading.Lock()
 _warm_thread: threading.Thread | None = None
 _warm_last_started: dict[Path, float] = {}
 
 
-def _run_warm(home: Path) -> str | None:
+def _run_warm(home: Path, cancel: threading.Event) -> str | None:
     return _run_child(home, [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"],
-                      _WARM_TIMEOUT_SECS)
+                      _WARM_TIMEOUT_SECS, cancel=cancel)
 
 
-def _warm_index(home: Path) -> None:
+def _warm_index(home: Path, cancel: threading.Event) -> None:
     try:
-        problem = _run_warm(home)
+        problem = _run_warm(home, cancel)
     except Exception as exc:  # a failed attempt never changes the packet answer
         problem = f"{type(exc).__name__}: {exc}"
     if problem:
@@ -742,6 +745,8 @@ class Listener:
         self.turns = threading.BoundedSemaphore(MAX_AT_ONCE)
         self.packet_turns = threading.BoundedSemaphore(MAX_PACKETS_AT_ONCE)
         self._closed = threading.Event()
+        self._warm_cancel = threading.Event()
+        self._rebuild: threading.Thread | None = None
         try:
             self._inode: int | None = os.stat(path).st_ino
         except OSError:
@@ -767,9 +772,10 @@ class Listener:
             if startup and provenance.saved_index_usable():
                 return
             _warm_last_started[self.home] = now
-            _warm_thread = threading.Thread(target=_warm_index, args=(self.home,),
+            _warm_thread = threading.Thread(target=_warm_index, args=(self.home, self._warm_cancel),
                                             name="self-learn-warm-index", daemon=True)
             _warm_thread.start()
+            self._rebuild = _warm_thread
         except Exception as exc:
             print(f"serve: sender index rebuild failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         finally:
@@ -842,7 +848,20 @@ class Listener:
 
     def close(self) -> None:
         """Stop accepting now, remove the socket if it is still this
-        listener's, and give a filing in flight a moment to finish."""
+        listener's, stop and reap its rebuild, and give a filing a moment to finish."""
+        self._close_socket()
+        # Synchronize with a start already admitted before the socket closed.
+        # Only stop the child this listener started.
+        with _warm_lock:
+            rebuild = self._rebuild
+        if rebuild is not None and rebuild.is_alive():
+            rebuild.join(_WARM_CLOSE_GRACE_SECS)
+            if rebuild.is_alive():
+                self._warm_cancel.set()
+                rebuild.join()
+        settle_filing(5.0)
+
+    def _close_socket(self) -> None:
         if self._closed.is_set():
             return
         self._closed.set()
@@ -861,8 +880,6 @@ class Listener:
         with contextlib.suppress(OSError):
             if self._inode is not None and os.stat(self.path).st_ino == self._inode:
                 self.path.unlink()
-        with settling_rebuild(5.0):
-            settle_filing(5.0)
 
 
 def _switch_on(home: Path) -> bool:

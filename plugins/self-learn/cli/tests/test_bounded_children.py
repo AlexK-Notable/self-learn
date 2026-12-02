@@ -1117,13 +1117,15 @@ def test_sender_index_rebuild_uses_bounded_child(tmp_path, monkeypatch):
 
     calls = []
 
-    def hangs(argv, *, timeout, env):
+    from threading import Event
+
+    def hangs(argv, *, timeout, env, cancel):
         calls.append((argv, timeout, env))
         raise subprocess.TimeoutExpired(argv, timeout)
 
     monkeypatch.setattr(procs, "run_bounded", hangs)
     monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "sessions"))
-    assert reads._run_warm(tmp_path) == "stopped after 180s"
+    assert reads._run_warm(tmp_path, Event()) == "stopped after 180s"
     [(argv, seconds, env)] = calls
     assert argv == [sys.executable, "-m", "self_learn.cli", "provenance", "warm", "--json"]
     assert seconds == 180 and env == dict(os.environ, SELF_LEARN_HOME=str(tmp_path))

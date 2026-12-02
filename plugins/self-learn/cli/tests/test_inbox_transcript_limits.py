@@ -974,7 +974,7 @@ def test_only_sender_scan_refusals_schedule_a_retry(packet_store, monkeypatch, c
     monkeypatch.setattr(p, "saved_index_usable", lambda: True)
     calls = []
 
-    def fail(where):
+    def fail(where, cancel):
         calls.append(where)
         return "stopped after 180s"
 

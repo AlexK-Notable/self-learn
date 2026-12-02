@@ -29,8 +29,6 @@ def sandbox(tmp_path, monkeypatch):
     sb = make_env(tmp_path, skills=("s",))
     seed_record(sb.ledger, make_behavior(record_id="lrn-aa000001", scope="skill:s"))
     seed_record(sb.ledger, make_behavior(record_id="lrn-aa000002", scope="skill:s"))
-    # A cold listener starts a real warm child before the page makes its first read.
-    monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts"))
     sb.child_env = dict(os.environ, **sb.env)
     monkeypatch.setenv("SELF_LEARN_HOME", str(sb.ledger))
     monkeypatch.delenv("SELF_LEARN_UI_CLI_BIN", raising=False)
