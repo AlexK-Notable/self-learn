@@ -33,3 +33,27 @@ def test_steward_preview_validates_deep_sheet_in_memory(tmp_path, monkeypatch, v
             steward._sheet_without_case(sheet_path)
     assert sheet_path.read_bytes() == original
     assert list(root.iterdir()) == [stage]
+
+
+def test_steward_checks_the_deep_case_and_sheet_pair_in_memory(tmp_path, monkeypatch):
+    root = tmp_path / ("d" * (237 - len(str(tmp_path))))
+    stage = root / "s"
+    case = stage / "cases" / "cc.yaml"
+    sheet = stage / "sheets" / case.name
+    case.parent.mkdir(parents=True)
+    sheet.parent.mkdir()
+    assert len(str(sheet)) == 255
+    case.write_text("kind: resolution\nrecords: [lrn-a1000000]\n", encoding="utf-8")
+    sheet.write_text(
+        "version: 1\ncase: $CASE_ID\nitems:\n- id: lrn-a1000000\n  verb: reject\n",
+        encoding="utf-8",
+    )
+    originals = {path: path.read_bytes() for path in (case, sheet)}
+
+    def unexpected_write(*args, **kwargs):
+        pytest.fail("checking a case/sheet pair tried to publish a scratch file")
+
+    monkeypatch.setattr(steward.fsops, "atomic_write", unexpected_write)
+    assert steward._pair_problem(stage, case) is None
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert list(root.iterdir()) == [stage]
