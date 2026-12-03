@@ -84,11 +84,18 @@ def test_appended_transcript_is_read_and_saved_then_reused(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("change", ["replace", "in-place"])
-def test_same_size_transcript_with_new_id_or_change_time_invalidates_saved_entry(tmp_path, change):
+def test_same_size_transcript_with_new_id_or_change_time_invalidates_saved_entry(tmp_path, monkeypatch, change):
     root = transcripts(tmp_path)
     log = next(root.rglob("*.jsonl"))
     assert role(root) == "agent"
-    original = log.stat()
+    saved = json.loads(p._disk_path().read_bytes())
+    assert saved["files"][str(log)][2]
+    fresh_process()
+    with monkeypatch.context() as warm:
+        no_parsing(warm)
+        assert role(root) == "agent"
+
+    original = p._path_stat(log)
     edited = log.read_bytes().replace(BRIEF.encode(), b"x" * len(BRIEF))
     target = log if change == "in-place" else tmp_path / "replacement"
     time.sleep(0.05)
@@ -96,9 +103,11 @@ def test_same_size_transcript_with_new_id_or_change_time_invalidates_saved_entry
     os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns))
     if target != log:
         os.replace(target, log)
-    current = log.stat()
+    current = p._path_stat(log)
     assert (current.st_size, current.st_mtime_ns) == (original.st_size, original.st_mtime_ns)
     assert (current.st_ino == original.st_ino) == (change == "in-place")
+    if change == "in-place":
+        assert current.st_ctime_ns != original.st_ctime_ns
     fresh_process()
     assert role(root) == "user"
 

@@ -196,7 +196,8 @@ def test_unreadable_or_disappearing_example_is_omitted(env, monkeypatch, failure
     assert any("omitted" in note for note in staged.notes), staged.notes
     assert "omitted" in (stage / "skill-reference/EXAMPLES.md").read_text(encoding="utf-8")
     if failure != "manifest-read":
-        assert not (stage / "skill-reference/examples/local-skill-creator/SKILL.md").exists()
+        example = "native" if failure == "file-stat" else "local-skill-creator"
+        assert not (stage / "skill-reference" / "examples" / example / "SKILL.md").exists()
 
 
 def test_pack_failure_is_reported_without_aborting(env, monkeypatch):

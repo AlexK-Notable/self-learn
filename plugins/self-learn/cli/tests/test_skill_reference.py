@@ -280,6 +280,19 @@ def test_status_ignores_corrupt_cache(env):
 
 
 def test_reference_show_and_stage_decode_utf8_under_an_ansi_default(tmp_path, monkeypatch, capsys):
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "PACK.md").write_bytes((ref.PACK_DIR / "PACK.md").read_bytes())
+    yaml = YAML(typ="safe")
+    yaml.allow_unicode = True
+    manifest = yaml.load((ref.PACK_DIR / "sources.yaml").read_text(encoding="utf-8"))
+    title = "An example with a curly quote ”"
+    manifest["sources"][0]["title"] = title
+    with (pack / "sources.yaml").open("w", encoding="utf-8") as stream:
+        yaml.dump(manifest, stream)
+    assert "”".encode("utf-8") in (pack / "sources.yaml").read_bytes()
+    monkeypatch.setattr(ref, "PACK_DIR", pack)
+
     synced = tmp_path / "synced"
     account = synced / "valid"
     example = account / "example"
@@ -303,6 +316,7 @@ def test_reference_show_and_stage_decode_utf8_under_an_ansi_default(tmp_path, mo
         return read_text(path, encoding, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", ansi_default)
+    assert ref.sources()[0]["title"] == title
     assert cli.main(["skill", "reference", "show"]) == 0
     assert "”" in capsys.readouterr().out
 
