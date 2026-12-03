@@ -3774,7 +3774,7 @@ def _sheet_without_case(sheet_path: Path) -> batch.Sheet:
         raise ValueError(f"{sheet_path.name}: sheet must be a mapping")
     raw = dict(raw)
     raw.pop("case", None)
-    validation_path = sheet_path.parent.parent / f".preview-{uuid.uuid4().hex}.yaml"
+    validation_path = sheet_path.parent.parent / f".pv-{uuid.uuid4().hex[:16]}.yaml"
     try:
         _dump_yaml(validation_path, raw)
         return batch.load_sheet(validation_path)

@@ -427,6 +427,40 @@ def test_windows_import_and_first_operation(tmp_path):
 windows = pytest.mark.skipif(os.name != "nt", reason="native Windows filesystem contract")
 
 
+@windows
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_atomic_write_when_only_the_temporary_path_exceeds_max_path(tmp_path, monkeypatch, relative):
+    folder = tmp_path / ("d" * (202 - len(str(tmp_path))))
+    folder.mkdir()
+    target = folder / ("n" * (252 - len(str(folder))))
+    assert len(str(target)) < 260 <= len(str(fsops._temp_path(target)))
+    target.write_bytes(b"old")
+    monkeypatch.chdir(tmp_path)
+    operand = target.relative_to(tmp_path) if relative else target
+
+    fsops.atomic_write(operand, b"new")
+
+    assert target.read_bytes() == b"new"
+    assert list(folder.iterdir()) == [target]
+
+
+@windows
+def test_extended_unc_rename_preserves_the_callers_error_filenames(monkeypatch):
+    folder = "\\\\server\\share\\" + "a" * 200
+    src, dst = (folder + "\\" + character * 55 for character in ("s", "d"))
+
+    def move(source, target):
+        assert source == "\\\\?\\UNC\\" + src[2:]
+        assert target == "\\\\?\\UNC\\" + dst[2:]
+        raise OSError(0, "no such file", source, 2, target)
+
+    # The spelling reaches Win32 without opening a network share.
+    monkeypatch.setattr(os, "replace", move)
+    with pytest.raises(FileNotFoundError) as missing:
+        fsops.replace_staged(src, dst)
+    assert (missing.value.filename, missing.value.filename2) == (src, dst)
+
+
 def test_lazy_native_dispatch(tmp_path):
     script = """
         import os, sys
