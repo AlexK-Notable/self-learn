@@ -179,6 +179,49 @@ def test_loader_reports_mixed_project_keys(tmp_path):
         hosts.load_hosts(tmp_path)
 
 
+@pytest.mark.parametrize("fault", ["receipt", "host-write"])
+def test_registry_failure_during_route_reports_the_missing_receipt_or_host_write(
+    tmp_path, monkeypatch, capsys, fault,
+):
+    env = _env(tmp_path, monkeypatch)
+    user = _seed(env.ledger, "lrn-d100000b", scope="user", destination="claude-md")
+    plain = _seed(env.ledger, "lrn-d100000c")
+    target = tmp_path / "home" / ".claude" / "CLAUDE.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Fresh\n", encoding="utf-8")
+    injections = []
+
+    def registry_failed(*args, **kwargs):
+        injections.append(True)
+        raise hosts.HostsError("hosts.yaml became unreadable")
+
+    if fault == "receipt":
+        monkeypatch.setattr(verbs, "_expected_managed_region", registry_failed)
+    else:
+        monkeypatch.setattr(verbs, "_apply_target", registry_failed)
+    first, second = _run(
+        env.ledger, tmp_path,
+        f"  - id: {user}\n    verb: route\n    dest: claude-md\n"
+        f"  - id: {plain}\n    verb: reject\n",
+    ).items
+
+    assert injections == [True]
+    assert (first.state, second.state) == ("applied", "applied")
+    assert Record.from_path(find_record_path(env.ledger, user)).status == "routed"
+    receipt = env.ledger / "compiled" / "user.yaml"
+    if fault == "receipt":
+        assert BEGIN_MARKER in target.read_text(encoding="utf-8")
+        assert not receipt.exists()
+        expected = "compile receipt"
+    else:
+        assert receipt.is_file()
+        assert target.read_text(encoding="utf-8") == "# Fresh\n"
+        expected = "HOST PHASE FAILED"
+    assert any(expected in warning and "self-learn recompile" in warning for warning in first.warnings)
+    stderr = capsys.readouterr().err
+    assert expected in stderr and "self-learn recompile" in stderr
+
+
 @pytest.mark.parametrize("dest", ["skill-md", "claude-md"])
 def test_n9_a_resolved_record_whose_frontmatter_is_not_yaml_is_skipped(
     tmp_path, monkeypatch, dest

@@ -978,6 +978,7 @@ def _write_compile_record_entry(
     by: str,
     intent: "intents.Intent | None" = None,
     predict_removal: bool = True,
+    warnings: list[str] | None = None,
 ) -> Path | None:
     """U-hostmode REC1/REC9: write (but do not commit) the compile-record
     entry for ``spec``'s primary target, if it is a region kind this
@@ -1010,21 +1011,21 @@ def _write_compile_record_entry(
     region_kind = _region_kind_for(spec)
     if region_kind is None or spec.target is None:
         return None
-    if predict_removal and _rules_file_goes(home, spec):
-        return _resync_region_entry(
-            home,
-            host_path=spec.host_path,
-            scope_kind=spec.scope_kind,
-            mode=spec.mode,
-            target=spec.target,
-            region_kind=region_kind,
-            expected=None,
-            observed_hash=observed_hash,
-            by=by,
-            delete=True,
-            intent=intent,
-        )
     try:
+        if predict_removal and _rules_file_goes(home, spec):
+            return _resync_region_entry(
+                home,
+                host_path=spec.host_path,
+                scope_kind=spec.scope_kind,
+                mode=spec.mode,
+                target=spec.target,
+                region_kind=region_kind,
+                expected=None,
+                observed_hash=observed_hash,
+                by=by,
+                delete=True,
+                intent=intent,
+            )
         if region_kind == "managed":
             expected = _expected_managed_region(home, spec)
         else:
@@ -1047,7 +1048,16 @@ def _write_compile_record_entry(
             host=host_label,
             mode=spec.mode,
         )
-    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError, HostsError):
+    except HostsError as exc:
+        warning = (
+            f"could not update the compile receipt for {spec.target} ({exc}) — "
+            "fix hosts.yaml and run `self-learn recompile` to repair"
+        )
+        print(f"self-learn: {warning}", file=sys.stderr)
+        if warnings is not None:
+            warnings.append(warning)
+        return None
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
         # Defensive only (§4.5's own compile step will raise its own,
         # more specific error at the host phase if the ledger state is
         # genuinely broken) — never let record bookkeeping break a
@@ -1277,6 +1287,7 @@ def _write_retirement_compile_record(
     by: str,
     skip_target: Path | None = None,
     intent: "intents.Intent | None" = None,
+    warnings: list[str] | None = None,
 ) -> Path | None:
     """The retirement-side twin of :func:`_write_compile_record_entry`.
 
@@ -1297,7 +1308,7 @@ def _write_retirement_compile_record(
     if skip_target is not None and retire.spec.target == skip_target:
         return None
     return _write_compile_record_entry(
-        home, retire.spec, observed_hash, by=by, intent=intent
+        home, retire.spec, observed_hash, by=by, intent=intent, warnings=warnings,
     )
 
 
@@ -6605,6 +6616,7 @@ def _complete_old_retirement(
     *,
     verb_label: str,
     record_id: str,
+    warnings: list[str],
     intent: "intents.Intent | None" = None,
 ) -> list[Path]:
     """D-3 completion (code gate r1 fold, coordinator ruling 2026-08-28):
@@ -6630,6 +6642,7 @@ def _complete_old_retirement(
         by=f"{verb_label} {record_id} (supersedes {old_id})",
         skip_target=spec.target,
         intent=intent,
+        warnings=warnings,
     )
     if old_record_path is not None:
         touched.append(old_record_path)
@@ -7072,7 +7085,8 @@ def _execute_route(
         # `intents.complete` used to land a compile record for a route
         # that intent recovery then rolled BACK, and vice versa.
         record_path = _write_compile_record_entry(
-            home, spec, observed_hash, by=f"{verb_label} {record_id}", intent=intent
+            home, spec, observed_hash, by=f"{verb_label} {record_id}", intent=intent,
+            warnings=warnings,
         )
         if record_path is not None:
             touched = touched + [record_path]
@@ -7086,6 +7100,7 @@ def _execute_route(
             old_observed_hash,
             verb_label=verb_label,
             record_id=record_id,
+            warnings=warnings,
             intent=intent,
         )
         touched = touched + _resync_three_regions(
