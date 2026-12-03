@@ -984,7 +984,7 @@ def _write_compile_record_entry(
     by: str,
     intent: "intents.Intent | None" = None,
     predict_removal: bool = True,
-    warnings: list[str] | None = None,
+    warnings: list[str],
     receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> Path | None:
     """U-hostmode REC1/REC9: write (but do not commit) the compile-record
@@ -1064,15 +1064,14 @@ def _write_compile_record_entry(
         return None
 
 
-def _warn_compile_receipt(target: Path, exc: Exception, warnings: list[str] | None) -> None:
+def _warn_compile_receipt(target: Path, exc: Exception, warnings: list[str]) -> None:
     warning = (
         f"could not update the compile receipt for {target} ({exc}) — "
         "fix the receipt error and review the target before accepting its managed "
         "region with `self-learn recompile --adopt`"
     )
     print(f"self-learn: {warning}", file=sys.stderr)
-    if warnings is not None:
-        warnings.append(warning)
+    warnings.append(warning)
 
 
 def _unrecorded_region_is_current(
@@ -1298,9 +1297,10 @@ def _write_retirement_compile_record(
     observed_hash: str | None,
     *,
     by: str,
+    warnings: list[str],
     skip_target: Path | None = None,
     intent: "intents.Intent | None" = None,
-    warnings: list[str] | None = None,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> Path | None:
     """The retirement-side twin of :func:`_write_compile_record_entry`.
 
@@ -1322,6 +1322,7 @@ def _write_retirement_compile_record(
         return None
     return _write_compile_record_entry(
         home, retire.spec, observed_hash, by=by, intent=intent, warnings=warnings,
+        receipt_retries=receipt_retries,
     )
 
 
@@ -4805,6 +4806,7 @@ def _retirement_host_phase(
     post_notes: list[str],
     skip_target: Path | None = None,
     user_push: bool = True,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> tuple[str | None, Path | None]:
     """HOST phase of a retirement: recompile the doc target (the entry
     drops — the ledger already committed the resolution), ``git rm`` the
@@ -4825,6 +4827,7 @@ def _retirement_host_phase(
             warnings=warnings,
             user_push=user_push,
             removal=True,
+            receipt_retries=receipt_retries,
         )
         return host_sha, retirement.spec.host_path
     if retirement.removal is not None:
@@ -6667,6 +6670,7 @@ def _complete_old_retirement(
     verb_label: str,
     record_id: str,
     warnings: list[str],
+    receipt_retries: dict[Path, _CompileReceiptRetry],
     intent: "intents.Intent | None" = None,
 ) -> list[Path]:
     """D-3 completion (code gate r1 fold, coordinator ruling 2026-08-28):
@@ -6693,6 +6697,7 @@ def _complete_old_retirement(
         skip_target=spec.target,
         intent=intent,
         warnings=warnings,
+        receipt_retries=receipt_retries,
     )
     if old_record_path is not None:
         touched.append(old_record_path)
@@ -7152,6 +7157,7 @@ def _execute_route(
             verb_label=verb_label,
             record_id=record_id,
             warnings=warnings,
+            receipt_retries=receipt_retries,
             intent=intent,
         )
         touched = touched + _resync_three_regions(
@@ -7284,6 +7290,7 @@ def _execute_route(
             post_notes=retire_notes,
             skip_target=spec.target,
             user_push=not no_push,
+            receipt_retries=receipt_retries,
         )
 
     if capture_diff and host_sha is not None and spec.mode == "git":
@@ -9297,6 +9304,8 @@ def _reconsider_retirement_records(
     record_id: str,
     *,
     by: str,
+    warnings: list[str],
+    receipt_retries: dict[Path, _CompileReceiptRetry],
 ) -> list[Path]:
     """The compile-record entry `reject`/`defer`'s retirement leg owes,
     written into the SAME ledger commit as the status flip (REC9) — before
@@ -9309,7 +9318,9 @@ def _reconsider_retirement_records(
     prediction and write cannot drift. Recorded in
     either host mode: a plain host's file is changed and recorded, never
     committed there (PLAIN11/H-j)."""
-    record_path = _write_retirement_compile_record(home, retire, observed_hash, by=by)
+    record_path = _write_retirement_compile_record(
+        home, retire, observed_hash, by=by, warnings=warnings, receipt_retries=receipt_retries,
+    )
     if record_path is not None:
         return [record_path]
     if retire.reference is None:
@@ -9375,9 +9386,11 @@ def reject(
                 extra_allowed_source=extra_allowed,
                 resolution_by=_rejecter(by, execution, runner),
             )
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             if retire is not None:
                 touched = touched + _reconsider_retirement_records(
-                    home, retire, observed_hash, record_id, by=f"reject {record_id}"
+                    home, retire, observed_hash, record_id, by=f"reject {record_id}",
+                    warnings=warnings, receipt_retries=receipt_retries,
                 )
             staged, sha = _stage_and_commit(home, touched, message, body)
             post_notes: list[str] = []
@@ -9386,6 +9399,7 @@ def reject(
                 host_sha, host_repo = _retirement_host_phase(
                     home, retire, record_id, note=note, message=message,
                     warnings=warnings, post_notes=post_notes, user_push=not no_push,
+                    receipt_retries=receipt_retries,
                 )
         push = _push_ledger(home, no_push)
         host_push = None
@@ -9473,9 +9487,11 @@ def defer(
             # `resolved/` location (`defer_record`'s own mv-first order).
             deferred_until = _date_str(Record.from_path(touched[-1]).deferred_until)
             message = f"self-learn: defer {record_id} until {deferred_until}"
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             if retire is not None:
                 touched = touched + _reconsider_retirement_records(
-                    home, retire, observed_hash, record_id, by=f"defer {record_id}"
+                    home, retire, observed_hash, record_id, by=f"defer {record_id}",
+                    warnings=warnings, receipt_retries=receipt_retries,
                 )
             staged, sha = _stage_and_commit(home, touched, message, body)
             post_notes: list[str] = []
@@ -9484,6 +9500,7 @@ def defer(
                 host_sha, host_repo = _retirement_host_phase(
                     home, retire, record_id, note=note, message=message,
                     warnings=warnings, post_notes=post_notes, user_push=not no_push,
+                    receipt_retries=receipt_retries,
                 )
         push = _push_ledger(home, no_push)
         host_push = None
@@ -10788,9 +10805,11 @@ def reroute(
             # shape route()'s own write leg uses — managed via the
             # generic helper, reference via the pure-transform predictor
             # (+ its pointer surface, when the scope carries one).
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             if spec.destination in ("skill-md", "claude-md"):
                 record_path = _write_compile_record_entry(
-                    home, spec, observed_hash, by=message
+                    home, spec, observed_hash, by=message, warnings=warnings,
+                    receipt_retries=receipt_retries,
                 )
                 if record_path is not None:
                     touched = touched + [record_path]
@@ -10834,7 +10853,8 @@ def reroute(
             # reference branch through its own pure-transform predictor
             # (RER1/RER7).
             old_record_path = _write_retirement_compile_record(
-                home, old_retire, old_observed_hash, by=message, skip_target=spec.target
+                home, old_retire, old_observed_hash, by=message, skip_target=spec.target,
+                warnings=warnings, receipt_retries=receipt_retries,
             )
             if old_record_path is not None:
                 touched = touched + [old_record_path]
@@ -10889,6 +10909,7 @@ def reroute(
                 post_notes=post_notes,
                 skip_target=spec.target,
                 user_push=not no_push,
+                receipt_retries=receipt_retries,
             )
             host_note = note
             if hook_route is not None:
@@ -10907,6 +10928,7 @@ def reroute(
                 message=message,
                 warnings=warnings,
                 user_push=not no_push,
+                receipt_retries=receipt_retries,
             )
 
         push = _push_ledger(home, no_push)
@@ -11114,8 +11136,10 @@ def _retire_impl(
             # compile record must be kept in sync with that rewrite (see
             # `_write_retirement_compile_record`'s docstring for the bug
             # this closes), inside this SAME ledger commit.
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             record_path = _write_retirement_compile_record(
-                home, retirement, observed_hash, by=f"{verb_word} {record_id}"
+                home, retirement, observed_hash, by=f"{verb_word} {record_id}",
+                warnings=warnings, receipt_retries=receipt_retries,
             )
             if record_path is not None:
                 touched = touched + [record_path]
@@ -11169,6 +11193,7 @@ def _retire_impl(
                 warnings=warnings,
                 post_notes=post_notes,
                 user_push=not no_push,
+                receipt_retries=receipt_retries,
             )
 
         push = _push_ledger(home, no_push)
@@ -11310,6 +11335,7 @@ def supersede(
             # commit — :func:`_ledger_write`).
             message = f"self-learn: supersede {old_id} → {new_id}"
             touched = supersede_record(home, old_id, new_id, note=note)
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             # U-hostmode REC1/REC9: the superseded record's own doc-target
             # entry drops out of the compile at the host phase below — kept
             # in sync with that rewrite inside this SAME ledger commit (the
@@ -11317,7 +11343,8 @@ def supersede(
             # docstring).
             if spec is not None:
                 record_path = _write_compile_record_entry(
-                    home, spec, observed_hash, by=f"supersede {old_id} → {new_id}"
+                    home, spec, observed_hash, by=f"supersede {old_id} → {new_id}",
+                    warnings=warnings, receipt_retries=receipt_retries,
                 )
                 if record_path is not None:
                     touched = touched + [record_path]
@@ -11379,6 +11406,7 @@ def supersede(
                     warnings=warnings,
                     user_push=not no_push,
                     removal=True,
+                    receipt_retries=receipt_retries,
                 )
             elif removal is not None:
                 host_sha = _remove_hook_script(
@@ -12396,6 +12424,7 @@ def restore_region(
             record_path = _write_compile_record_entry(
                 home, spec, now.observed_sha, by=f"premises restore-region {record_id}",
                 predict_removal=False,
+                warnings=warnings,
             )
             if record_path is None:
                 raise VerbError(
@@ -14223,6 +14252,7 @@ def recompile(
                         record_path = _write_compile_record_entry(
                             home, spec, observed_hash, by=f"recompile {target}",
                             predict_removal=False,
+                            warnings=result.warnings,
                         )
                         # U-hostmode M-10 (code gate r1 fold): §4.5/gate
                         # B-3 rejected a second ledger commit under the
@@ -14336,6 +14366,7 @@ def recompile(
                         record_path = _write_compile_record_entry(
                             home, spec, observed_hash, by=f"recompile {target}",
                             predict_removal=False,
+                            warnings=result.warnings,
                         )
                     # N-6 (code gate r2 fold): batched, not committed here
                     # — see `resync_touched` above.
