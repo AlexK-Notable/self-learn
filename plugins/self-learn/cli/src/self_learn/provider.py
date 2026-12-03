@@ -906,7 +906,9 @@ def _operative_cli_version(home: Path | str | None = None) -> tuple[str | None, 
         return None, f"resolved cli {cli_path} is a .bat/.cmd batch script, which the sdk refuses to run"
     argv = [cli_path, "--version"]
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            argv, capture_output=True, encoding="utf-8", errors="replace", timeout=10,
+        )
     except FileNotFoundError:
         return None, "resolved cli binary not found"
     except OSError as exc:

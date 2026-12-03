@@ -39,16 +39,16 @@ def test_route_seed_description_is_valid_and_recompile_repairs(env, monkeypatch,
     monkeypatch.setattr(verbs, "_scaffold_owner", lambda *a: None)
     assert cli.main(["route", RID, "--dest", "new-skill:npm-tips", "--no-push"]) == 0
     target = env.skill_md("npm-tips")
-    front = _read_frontmatter(target.read_text()).mapping
+    front = _read_frontmatter(target.read_text(encoding="utf-8")).mapping
     assert "<" not in front["description"] and ">" not in front["description"]
     assert len(front["description"]) <= 1024
-    assert RID in target.read_text()
+    assert RID in target.read_text(encoding="utf-8")
     shutil.rmtree(env.plugin_dir("npm-tips"))
     commit_all(env.root, "simulate missing historic scaffold")
     result = verbs.recompile(env.home, no_push=True)
     assert target.is_file(), result.warnings
-    assert RID in target.read_text()
-    assert _read_frontmatter(target.read_text()).mapping["description"] == front["description"]
+    assert RID in target.read_text(encoding="utf-8")
+    assert _read_frontmatter(target.read_text(encoding="utf-8")).mapping["description"] == front["description"]
 
 
 @pytest.mark.parametrize("name,rule", [("tips-", "name-hyphens"), ("a--b", "name-hyphens"),
@@ -78,7 +78,7 @@ def test_recompile_bad_historic_seed_does_not_stop_other_targets(env, monkeypatc
     result = verbs.recompile(env.home, no_push=True)
     assert any("name-hyphens" in line and RID in line for line in result.warnings)
     assert env.skill_md("working-tips").is_file(), result.warnings
-    assert RID2 in env.skill_md("working-tips").read_text()
+    assert RID2 in env.skill_md("working-tips").read_text(encoding="utf-8")
     assert not env.skill_md("tips-").exists()
 
 
@@ -100,7 +100,7 @@ def test_seed_failure_after_commit_is_reported_and_recompile_continues(env, monk
     commit_all(env.root, "simulate another missing target")
     repaired = verbs.recompile(env.home, no_push=True)
     assert any("synthetic seed refusal" in line for line in repaired.warnings)
-    assert RID2 in env.skill_md("working-tips").read_text()
+    assert RID2 in env.skill_md("working-tips").read_text(encoding="utf-8")
 
 
 def test_seed_is_computed_at_write_boundary(env, monkeypatch):
@@ -123,8 +123,8 @@ def test_seed_is_computed_at_write_boundary(env, monkeypatch):
         return answer
     monkeypatch.setattr(Path, "is_file", race)
     verbs._apply_new_skill(env.home, spec)
-    assert target.read_text().startswith("---\nname: npm-tips\n")
-    assert RID in target.read_text()
+    assert target.read_text(encoding="utf-8").startswith("---\nname: npm-tips\n")
+    assert RID in target.read_text(encoding="utf-8")
 
 
 def native(env, monkeypatch):
@@ -194,7 +194,7 @@ def test_unreadable_or_disappearing_example_is_omitted(env, monkeypatch, failure
     staged = skills.stage_phase_b(env.home, stage, [], skills.WritingState("on", True), ob.overseer_run._write_stage)
     assert (stage / "skill-reference/PACK.md").is_file()
     assert any("omitted" in note for note in staged.notes), staged.notes
-    assert "omitted" in (stage / "skill-reference/EXAMPLES.md").read_text()
+    assert "omitted" in (stage / "skill-reference/EXAMPLES.md").read_text(encoding="utf-8")
     if failure != "manifest-read":
         assert not (stage / "skill-reference/examples/local-skill-creator/SKILL.md").exists()
 
@@ -279,7 +279,7 @@ def test_reference_report_facts_and_only_kept_guidance(env, monkeypatch):
     assert skills.reference_report_lines(manifest) == ["pack fact", "kept: kept guidance"]
     stage = env.home.parent / "report-stage"
     ref.stage_pack(env.home, stage, ob.overseer_run._write_stage)
-    once = ob.overseer_run._write_report_only(stage, report).read_text()
+    once = ob.overseer_run._write_report_only(stage, report).read_text(encoding="utf-8")
     assert once.count("skill reference: " + ref.VERSION) == 1
     assert once == report
     assert "## Skill reference" not in once
@@ -317,10 +317,10 @@ def test_rollback_contract_and_description_policy(env, monkeypatch):
     with pytest.raises(skill_registry.SkillRegistryError, match="reference_pack"):
         skill_registry.load(env.home)
     root = Path(__file__).resolve().parents[4]
-    spec = (root / "docs/specs/self-learn/02-schema.md").read_text()
+    spec = (root / "docs/specs/self-learn/02-schema.md").read_text(encoding="utf-8")
     assert "S-159 rollback note" in spec and "last_write.reference_pack" in spec
     assert "code-only rollback incompatible" in spec
-    pack = (ref.PACK_DIR / "PACK.md").read_text()
+    pack = (ref.PACK_DIR / "PACK.md").read_text(encoding="utf-8")
     for phrase in ("even though it performs no uploads", "shortened in its first rewrite",
                    "listing-text-too-long", "when-to-use-not-text", "when-to-use-xml-tag"):
         assert phrase in pack
@@ -384,14 +384,14 @@ def test_existing_legacy_name_allows_route_recompile_and_reroute(env, name):
     pending(env)
     result = verbs.route(env.home, RID, dest="new-skill:" + name, no_push=True)
     assert not result.warnings, result.warnings
-    assert RID in (folder / "SKILL.md").read_text()
+    assert RID in (folder / "SKILL.md").read_text(encoding="utf-8")
     compiled = verbs.recompile(env.home, no_push=True)
     assert not any("name-" in note for note in compiled.warnings), compiled.warnings
-    assert RID in (folder / "SKILL.md").read_text()
+    assert RID in (folder / "SKILL.md").read_text(encoding="utf-8")
     moved = verbs.reroute(env.home, RID, dest="reference", no_push=True)
     assert not any("HOST PHASE FAILED" in note for note in moved.warnings), moved.warnings
-    assert RID not in (folder / "SKILL.md").read_text()
-    assert (folder / "SKILL.md").read_text().startswith(authored)
+    assert RID not in (folder / "SKILL.md").read_text(encoding="utf-8")
+    assert (folder / "SKILL.md").read_text(encoding="utf-8").startswith(authored)
     assert Record.from_path(find_record_path(env.home, RID)).routing["destination"] == "reference"
 
 
@@ -413,7 +413,7 @@ def test_reference_modes_match_draft_and_installed_writer_views(env, capsys, reg
     shutil.copytree(deployed, draft)
     from self_learn.compilers import BEGIN_MARKER, END_MARKER
     md = draft / "SKILL.md"
-    md.write_text(md.read_text() + f"\n{BEGIN_MARKER}\n- a line\n{END_MARKER}\n")
+    md.write_text(md.read_text(encoding="utf-8") + f"\n{BEGIN_MARKER}\n- a line\n{END_MARKER}\n")
     before = {str(p): p.read_bytes() for p in draft.rglob("*") if p.is_file()}
     supplied = skill_writer.read_draft_dir(draft)
     checked = skill_writer.check(env.home, sk1.NAME, supplied)
@@ -474,9 +474,9 @@ def test_one_bad_manifest_row_keeps_other_examples(env, monkeypatch, mapping, ba
     stage = env.home.parent / "stage"
     staged = skills.stage_phase_b(env.home, stage, [], skills.WritingState("on", True), ob.overseer_run._write_stage)
     for name in ("before", "after"):
-        assert (stage / f"skill-reference/examples/synced-{name}/SKILL.md").read_text() == "Example " + name
+        assert (stage / f"skill-reference/examples/synced-{name}/SKILL.md").read_text(encoding="utf-8") == "Example " + name
     assert len(staged.notes) == 1 and "row 2 omitted" in staged.notes[0], staged.notes
-    index = (stage / "skill-reference/EXAMPLES.md").read_text()
+    index = (stage / "skill-reference/EXAMPLES.md").read_text(encoding="utf-8")
     assert "synced-before" in index and "synced-after" in index
 
 
@@ -492,17 +492,17 @@ def test_runner_only_reference_facts_survive_heading_repair(env):
     ref.stage_pack(env.home, stage, run._write_stage)
     original = "# Report\n" + "".join(f"## {name}\n- original {name}\n" for name in run._REPORT_SECTIONS)
     path = run._write_report_only(stage, original)
-    published = path.read_text()
+    published = path.read_text(encoding="utf-8")
     assert [line[3:] for line in published.splitlines() if line.startswith("## ")] == list(run._REPORT_SECTIONS)
     health = ob._section(published, "Catalogue health")
     assert "- original Catalogue health" in health and ref.VERSION in health and "age " in health
     assert run._repair_report_headings(path) == []
-    assert path.read_text() == published
-    assert run._write_report_only(stage, published).read_text() == published
+    assert path.read_text(encoding="utf-8") == published
+    assert run._write_report_only(stage, published).read_text(encoding="utf-8") == published
     # Move the whole health section out of order: repair must keep its facts.
     start = published.index("## Catalogue health\n")
     end = published.index("## Questions for you\n", start)
     path.write_text(published[:start] + published[end:] + published[start:end])
     notes = run._repair_report_headings(path)
     assert len(notes) == 1 and "out of order" in notes[0]
-    assert path.read_text() == published
+    assert path.read_text(encoding="utf-8") == published

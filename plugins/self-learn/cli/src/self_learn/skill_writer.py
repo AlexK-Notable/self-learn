@@ -3359,7 +3359,7 @@ def _scripts_inactive(home: Path, name: str) -> None:
         folder = skill_dir(_skills_root(home), name)
         md = folder / SKILL_ENTRY_FILE
         try:
-            managed = md.is_file() and skill_scripts.BEGIN in md.read_text()
+            managed = md.is_file() and skill_scripts.BEGIN in md.read_text(encoding="utf-8")
         except OSError:
             managed = True
         if managed:

@@ -25,7 +25,7 @@ def check(files, **kwargs):
 
 
 def test_pack_manifest_and_show(capsys):
-    doc = YAML(typ="safe").load((ref.PACK_DIR / "sources.yaml").read_text())
+    doc = YAML(typ="safe").load((ref.PACK_DIR / "sources.yaml").read_text(encoding="utf-8"))
     assert doc['version'] == ref.VERSION and doc['date_read'] == ref.READ_DATE
     assert doc['normalization'] == ref.NORMALIZATION
     assert len(ref.sources()) == 5
@@ -34,7 +34,7 @@ def test_pack_manifest_and_show(capsys):
     text = capsys.readouterr().out
     assert ref.VERSION in text and 'R07' in text and 'G06' in text
     assert cli.main(['skill', 'reference', 'show', '--path']) == 0
-    assert Path(capsys.readouterr().out.strip()).read_text() == (ref.PACK_DIR/'PACK.md').read_text()
+    assert Path(capsys.readouterr().out.strip()).read_text(encoding="utf-8") == (ref.PACK_DIR/'PACK.md').read_text(encoding="utf-8")
 
 
 def test_normalization_preserves_content():
@@ -104,7 +104,7 @@ def test_stamps_rows_list_and_repeat(env, registered, capsys):
         sr.seed(env); sr.register(env)
     result=env.write(sk1.draft())
     assert result.ok, result.problems
-    stamp=_read_frontmatter(env.skill_md().read_text()).mapping['metadata']['self-learn']
+    stamp=_read_frontmatter(env.skill_md().read_text(encoding="utf-8")).mapping['metadata']['self-learn']
     assert stamp['reference_pack']==ref.VERSION
     assert ('registered_by' if registered else 'authored_by') in stamp
     row=skill_registry.load(env.home).row(sk1.NAME)
@@ -143,7 +143,7 @@ def test_offline_and_fetch_status(env,monkeypatch,capsys):
     assert 'changed' in capsys.readouterr().out
     assert cli.main(['skill','reference','status','--fetch'])==1
     assert 'unreachable' in capsys.readouterr().out
-    assert 'do not leak' not in ref.status_path(env.home).read_text()
+    assert 'do not leak' not in ref.status_path(env.home).read_text(encoding="utf-8")
     monkeypatch.setattr(ref,'fetch_text',lambda url:'same' if url.endswith('/a') else 'old')
     assert cli.main(['skill','reference','status','--fetch'])==0
     assert 'unchanged' in capsys.readouterr().out
@@ -162,16 +162,16 @@ def test_native_examples_and_missing(env,monkeypatch,tmp_path):
         folder=account/name;folder.mkdir();(folder/'SKILL.md').write_text('native '+name)
     assert set(ref.local_examples())=={'local-skill-creator','synced-docs'}
     stage=tmp_path/'stage'
-    def write(stage,path,text): path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
+    def write(stage,path,text): path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text, encoding="utf-8")
     staged=skills.stage_phase_b(env.home,stage,[],skills.WritingState('on',True),write)
-    assert (stage/'skill-reference/PACK.md').read_text()==(ref.PACK_DIR/'PACK.md').read_text()
-    assert (stage/'skill-reference/examples/synced-docs/SKILL.md').read_text()=='native docs'
-    assert 'synced-personal' not in (stage/'skill-reference/EXAMPLES.md').read_text()
+    assert (stage/'skill-reference/PACK.md').read_text(encoding="utf-8")==(ref.PACK_DIR/'PACK.md').read_text(encoding="utf-8")
+    assert (stage/'skill-reference/examples/synced-docs/SKILL.md').read_text(encoding="utf-8")=='native docs'
+    assert 'synced-personal' not in (stage/'skill-reference/EXAMPLES.md').read_text(encoding="utf-8")
     assert ref.VERSION in '\n'.join(staged.reference_lines)
     monkeypatch.setenv('SELF_LEARN_SKILL_REFERENCE_PLUGIN_ROOT',str(tmp_path/'missing1'))
     monkeypatch.setenv('SELF_LEARN_SKILL_REFERENCE_SYNCED_ROOT',str(tmp_path/'missing2'))
     ref.stage_pack(env.home,tmp_path/'absent',write)
-    assert 'No native examples' in (tmp_path/'absent/skill-reference/EXAMPLES.md').read_text()
+    assert 'No native examples' in (tmp_path/'absent/skill-reference/EXAMPLES.md').read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("mode", ["on", "off"])
@@ -212,11 +212,11 @@ def test_example_scan_and_manifest_hashes(env,monkeypatch,tmp_path):
     monkeypatch.setattr(ref,'local_examples',lambda notes=None:{'native':folder})
     stage=tmp_path/'stage'
     ref.stage_pack(env.home,stage,ob.overseer_run._write_stage)
-    manifest=(stage/'skill-reference/sources.yaml').read_text()
+    manifest=(stage/'skill-reference/sources.yaml').read_text(encoding="utf-8")
     assert 'Model-facing copy' in manifest and len(ref.sources())==5
     assert ref.sources()[0]['sha256'][:12] in manifest
     assert not scan.scan(manifest)
-    text=(stage/'skill-reference/examples/native/SKILL.md').read_text()
+    text=(stage/'skill-reference/examples/native/SKILL.md').read_text(encoding="utf-8")
     assert 'credential-assignment' in text and sensitive not in text
     assert not ob.overseer_run._secret_files(stage)
 
@@ -239,7 +239,7 @@ def test_report_only_retains_staged_reference(env,tmp_path):
     stage=tmp_path/'stage'
     ref.stage_pack(env.home,stage,ob.overseer_run._write_stage)
     report=ob.overseer_run._write_report_only(stage,'# Report\n')
-    assert ref.VERSION in report.read_text() and 'age ' in report.read_text()
+    assert ref.VERSION in report.read_text(encoding="utf-8") and 'age ' in report.read_text(encoding="utf-8")
 
 
 def test_rename_preserves_reference_version(env):
@@ -277,3 +277,41 @@ def test_status_ignores_corrupt_cache(env):
     result=ref.status(env.home)
     assert 'last_fetch' not in result
     assert 'no fetch recorded' in '\n'.join(ref.status_lines(result))
+
+
+def test_reference_show_and_stage_decode_utf8_under_an_ansi_default(tmp_path, monkeypatch, capsys):
+    synced = tmp_path / "synced"
+    account = synced / "valid"
+    example = account / "example"
+    example.mkdir(parents=True)
+    (example / "SKILL.md").write_text("A curly quote: ”\n", encoding="utf-8")
+    (account / "manifest.json").write_text(
+        '{"skills":[{"name":"example","source":"anthropic-example","title":"”"}]}',
+        encoding="utf-8",
+    )
+    broken = synced / "broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{", encoding="utf-8")
+    monkeypatch.setenv("SELF_LEARN_SKILL_REFERENCE_SYNCED_ROOT", str(synced))
+    monkeypatch.setenv("SELF_LEARN_SKILL_REFERENCE_PLUGIN_ROOT", str(tmp_path / "absent"))
+
+    read_text = Path.read_text
+
+    def ansi_default(path, encoding=None, *args, **kwargs):
+        if path.is_relative_to(ref.PACK_DIR) or path.is_relative_to(synced):
+            encoding = encoding or "cp1252"
+        return read_text(path, encoding, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", ansi_default)
+    assert cli.main(["skill", "reference", "show"]) == 0
+    assert "”" in capsys.readouterr().out
+
+    written = {}
+    stage = tmp_path / "stage"
+    notes = []
+    ref.stage_pack(tmp_path / "ledger", stage, lambda _, path, text: written.update({path: text}), notes=notes)
+    target = stage / "skill-reference"
+    assert "”" in written[target / "PACK.md"]
+    assert "sources:" in written[target / "sources.yaml"]
+    assert written[target / "examples/synced-example/SKILL.md"] == "A curly quote: ”\n"
+    assert notes == ["skill reference example manifest omitted (JSONDecodeError)"]

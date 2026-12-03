@@ -39,7 +39,7 @@ def rows(home: Path | str) -> list[dict]:
     path = Path(home) / INDEX
     if not path.exists():
         return []
-    return _parse_rows(path.read_text())
+    return _parse_rows(path.read_text(encoding="utf-8"))
 
 
 def _parse_rows(text: str) -> list[dict]:
@@ -160,7 +160,7 @@ def _block(records: list[dict], skill: str) -> str:
 
 
 def _write_block(path: Path, records: list[dict], skill: str, *, recovering: bool = False) -> None:
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     try:
         text, _ = split_block(original)
     except ValueError:
@@ -217,7 +217,7 @@ def review(home: Path | str, ident: str, *, note: str, run: str | None = None) -
         row["screen"] = check.record()
         row["review"] = {"verdict": "no review", "reasons": ["attempt reserved; no proven verdict yet"], "at": chrono.now_iso(), "run": run, "note": note, "version": row["version"], "screen": check.record(), "model": None, "session": None, "cost_usd": None}
         root = skill_writer._skills_root(home)
-        md = (skill_writer.skill_dir(root, row["skill"]) / "SKILL.md").read_text()
+        md = (skill_writer.skill_dir(root, row["skill"]) / "SKILL.md").read_text(encoding="utf-8")
         front = skill_writer._read_frontmatter(md).mapping or {}
         if skill_writer._secret_problems({"description": str(front.get("description", ""))}):
             raise ValueError("review description matched the secret scan")
@@ -947,7 +947,7 @@ def _recovery_identities(home: Path) -> list[dict]:
         for path in sorted((home / "skill-scripts").glob("*/*/*/proposal.json")):
             try:
                 _safe(home, path)
-                row = _parse_rows(json.dumps({"version": 1, "scripts": [json.loads(path.read_text())]}))[0]
+                row = _parse_rows(json.dumps({"version": 1, "scripts": [json.loads(path.read_text(encoding="utf-8"))]}))[0]
                 if _held(home, row).parent != path.parent:
                     continue
                 row.pop("owns_target", None)
@@ -1104,7 +1104,7 @@ def review_pending(home: Path | str, run: str) -> list[str]:
 
 def _usage_changed(path: Path, records: list[dict], skill: str) -> bool:
     try:
-        return split_block(path.read_text())[1] != _block(records, skill)
+        return split_block(path.read_text(encoding="utf-8"))[1] != _block(records, skill)
     except ValueError:
         return True
 
