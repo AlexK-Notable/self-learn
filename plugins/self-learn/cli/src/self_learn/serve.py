@@ -944,6 +944,12 @@ def _mine_is_due(
     return True
 
 
+def _local_schedule_iso(epoch: float) -> str:
+    """Keep the schedule display's local wall-clock format, without an offset."""
+    local = datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()
+    return local.replace(tzinfo=None).isoformat(timespec="seconds")
+
+
 def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
     """Gate r2 N-7': once today's target has passed, "next" must mean
     TOMORROW's occurrence, not restate a target that is now in the past
@@ -964,7 +970,7 @@ def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
         target = _today_mine_target(cache_dir, now, home)
         if now >= target:
             target = _target_for(now + 24 * 60 * 60, home)
-        when = datetime.fromtimestamp(target).isoformat(timespec="seconds")
+        when = _local_schedule_iso(target)
     except Exception as exc:  # noqa: BLE001 — a preview must never raise
         when = f"held: {_short_cause(exc)}"
     try:
@@ -973,17 +979,12 @@ def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
         # through the same rules the predicate uses, so the instant it prints
         # is the instant the steward becomes due.
         steward_epoch, steward_why = _steward_next(home, cache_dir, now)
-        steward_when = (
-            datetime.fromtimestamp(steward_epoch).isoformat(timespec="seconds")
-            + f" {steward_why}"
-        )
+        steward_when = f"{_local_schedule_iso(steward_epoch)} {steward_why}"
     except Exception as exc:  # noqa: BLE001 — a preview must never raise
         steward_when = f"held: {_short_cause(exc)}"
     try:
         # Heartbeats stay cache-only and never walk committed case manifests.
-        overseer_when = datetime.fromtimestamp(
-            _overseer_target_for(now)
-        ).isoformat(timespec="seconds")
+        overseer_when = _local_schedule_iso(_overseer_target_for(now))
     except Exception as exc:  # noqa: BLE001 — a preview must never raise
         overseer_when = f"held: {_short_cause(exc)}"
     return (
@@ -1497,7 +1498,7 @@ def overseer_next_iso(home: Path | str, *, now: float | None = None) -> str:
     except Exception as exc:  # noqa: BLE001 — a preview must never raise
         return f"held: {_short_cause(exc)}"
     target = current if unfinished else _overseer_target_for(current)
-    return datetime.fromtimestamp(target).isoformat(timespec="seconds")
+    return _local_schedule_iso(target)
 
 
 def _overseer_recently_attempted(cache_dir: Path, now: float) -> bool:
@@ -1897,7 +1898,7 @@ def census_stranded(
     except Exception as exc:  # noqa: BLE001 -- a census must never end a tick
         print(f"serve: the stranded-lesson census failed — {_short_cause(exc)}", file=sys.stderr)
         return None
-    at = datetime.fromtimestamp(moment).astimezone().isoformat(timespec="seconds")
+    at = datetime.fromtimestamp(moment, tz=timezone.utc).astimezone().isoformat(timespec="seconds")
     try:
         _write_stranded(cache_dir, rows, at)
     except OSError as exc:

@@ -5484,7 +5484,7 @@ def hold_notice_text(run_id: str, cause: str, *, now: float | None = None) -> st
     true), and the person's one step (`failure_class.hold_fix`) when the
     cause has one."""
     moment = time.time() if now is None else now
-    retry = datetime.fromtimestamp(moment + RETRY_SECS).astimezone()
+    retry = datetime.fromtimestamp(moment + RETRY_SECS, tz=timezone.utc).astimezone()
     text = (
         f"self-learn steward: run {run_id} is held: {cause}. Nothing was counted. "
         f"It tries again after {retry.strftime('%Y-%m-%d %H:%M %Z').strip()} "

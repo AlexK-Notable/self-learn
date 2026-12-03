@@ -13,6 +13,7 @@ No ledger, no model call. Each absence assertion has a positive control first.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from self_learn import serve, steward
@@ -35,6 +36,44 @@ def _fix_sentence(text: str) -> str:
     """The fix a notification names: the words after its last ': ' up to the
     closing full stop."""
     return text.rsplit(": ", 1)[1].rstrip(".")
+
+
+def test_hold_notice_formats_the_local_retry_minute_near_the_epoch():
+    now = 1.0
+    retry = datetime.fromtimestamp(now + steward.RETRY_SECS, tz=timezone.utc).astimezone()
+    assert f"It tries again after {retry:%Y-%m-%d %H:%M %Z}".rstrip() in steward.hold_notice_text(
+        "run-epoch", LOGIN, now=now,
+    )
+
+
+def test_serve_formats_epoch_timestamps_via_utc(tmp_path, monkeypatch):
+    class AwareOnly(datetime):
+        @classmethod
+        def fromtimestamp(cls, epoch, tz=None):
+            assert tz is not None
+            return super().fromtimestamp(epoch, tz)
+
+    monkeypatch.setattr(serve, "datetime", AwareOnly)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda *args: 2)
+    monkeypatch.setattr(serve, "_steward_next", lambda *args: (3, "scheduled"))
+    monkeypatch.setattr(serve, "_overseer_target_for", lambda *args: 4)
+    monkeypatch.setattr(serve.overseer, "has_unfinished_work", lambda *_: True)
+    monkeypatch.setattr(serve.steward, "stranded_lessons", lambda *_: [])
+    monkeypatch.setattr(serve, "_installed_checkout", lambda *_: None)
+    written = []
+    monkeypatch.setattr(serve, "_write_stranded", lambda _, rows, at: written.append((rows, at)))
+
+    home = tmp_path / "home"
+    cache = tmp_path / "cache"
+    def local(epoch):
+        return datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()
+
+    for job, epoch in (("mine", 2), ("steward", 3), ("overseer", 4)):
+        wall_time = local(epoch).replace(tzinfo=None).isoformat(timespec="seconds")
+        assert f"{job} at {wall_time}" in serve._describe_next(home, cache, 1)
+    assert serve.overseer_next_iso(home, now=1) == local(1).replace(tzinfo=None).isoformat(timespec="seconds")
+    assert serve.census_stranded(home, cache, now=1) == []
+    assert written == [([], local(1).isoformat(timespec="seconds"))]
 
 
 # ----------------------------------------------------- 1. one hold-fix map
