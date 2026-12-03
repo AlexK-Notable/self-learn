@@ -389,7 +389,7 @@ def packet_file(path: Path, roots: Sequence[Path], budget: PacketBudget, *, quot
     if not any(real.is_relative_to(root) for root in roots):
         raise NotSmall("outside transcript stores")
     try:
-        expected = real.stat()
+        expected = _path_stat(real)
         if not stat.S_ISREG(expected.st_mode):
             raise NotSmall("special transcript file")
         fd = fsops.open_regular(real, policy="resolved")
@@ -404,12 +404,12 @@ def packet_file(path: Path, roots: Sequence[Path], budget: PacketBudget, *, quot
             if not any(target.is_relative_to(root) for root in roots):
                 raise NotSmall("opened transcript outside stores")
         # A renamed containing directory must not redirect the checked open.
-        if path.resolve() != real or not _same_transcript(real.stat(), opened):
+        if path.resolve() != real or not _same_transcript(_path_stat(real), opened):
             raise NotSmall("transcript moved during open")
         budget.charge(opened.st_size, quote=quote)
         with os.fdopen(fd, "rb", closefd=False) as stream:
             yield stream, opened
-            if not _same_transcript(opened, os.fstat(fd)) or not _same_transcript(opened, path.stat()):
+            if not _same_transcript(opened, os.fstat(fd)) or not _same_transcript(opened, _path_stat(path)):
                 raise NotSmall("transcript changed during read")
     except OSError as exc:
         raise NotSmall("cannot verify transcript") from exc
@@ -811,13 +811,25 @@ def _text_argument(args: list[str]) -> str | None:
 Fingerprint = tuple[int, int, int, int, int, int]
 
 
+def _path_stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+    info = path.stat() if follow_symlinks else path.lstat()
+    if os.name == "nt" and stat.S_ISREG(info.st_mode):
+        from .primitives._fsops_windows import stat_provenance
+
+        # Windows path stat can report creation time as ctime. Sample the
+        # same change time as the open reader, even on a cache hit: a rewrite
+        # can keep the inode and size and set mtime back to its old value.
+        return stat_provenance(path, follow_symlinks=follow_symlinks)
+    return info
+
+
 def _stat_fingerprint(st: os.stat_result) -> Fingerprint:
     return st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino, st.st_mode, st.st_dev
 
 
 def _fingerprint(path: Path) -> Fingerprint | None:
     try:
-        return _stat_fingerprint(path.stat())
+        return _stat_fingerprint(_path_stat(path))
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
 
@@ -1315,7 +1327,7 @@ class _SweepCache:
                 if budget is None:
                     self.disk = _disk_entries(self.path, self.generation)
                 else:
-                    stamp = _stat_fingerprint(self.path.lstat())
+                    stamp = _stat_fingerprint(_path_stat(self.path, follow_symlinks=False))
                     self.disk = _readonly_entries(self.path, stamp, self.generation)
             except OSError:
                 self.disk = None if budget is None else {}
@@ -1339,7 +1351,7 @@ class _SweepCache:
         found, deps, unread, opened = (_file_sends(path) if budget is None else _file_sends(path, budget, roots))
         self.parsed += 1
         try:
-            stable = opened is not None and _same_transcript(opened, os.stat(key))
+            stable = opened is not None and _same_transcript(opened, _path_stat(path))
         except OSError:
             stable = False
         if budget is not None and (not stable or opened is None or not _same_transcript(st, opened)):
@@ -1405,7 +1417,7 @@ def _session_stats(root: Path, budget: PacketBudget | None = None) -> Iterator[t
         paths = list(root.glob(pattern))
     for path in sorted(paths):
         try:
-            yield str(path), os.stat(path)
+            yield str(path), _path_stat(path)
         except OSError as exc:
             failure = exc
     if failure is not None:

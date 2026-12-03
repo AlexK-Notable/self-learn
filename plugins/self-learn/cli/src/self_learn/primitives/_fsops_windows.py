@@ -359,6 +359,19 @@ def finish_mode(path: Path, mode: int, *, method: Literal["path", "os"] = "path"
         Path(path).chmod(mapped)
 
 
+def stat_provenance(path: Path, *, follow_symlinks: bool) -> os.stat_result:
+    """Sample NTFS change time through a metadata-only handle."""
+    flags = win32con.FILE_FLAG_BACKUP_SEMANTICS if follow_symlinks else _OPEN_ENTRY
+    with _winerrors(path):
+        with closing(win32file.CreateFile(str(path), ntsecuritycon.FILE_READ_ATTRIBUTES, _SHARE_ALL, None,
+                                          win32con.OPEN_EXISTING, flags, None)) as handle:
+            fd = _take_fd(handle, os.O_RDONLY)
+        try:
+            return os.fstat(fd)
+        finally:
+            os.close(fd)
+
+
 def open_regular(path: Path | str, *, policy: Literal["premise", "provenance", "resolved"]) -> int:
     # Open the entry itself. Inspect the handle we actually return, so a swap
     # after inspection cannot redirect the reader to a different file.

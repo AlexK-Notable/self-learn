@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -74,10 +75,14 @@ def test_file_cache_tracks_change_removal_and_creation(tmp_path):
     assert role(root) == "user"
     brief_file(tmp_path)
     assert role(root) == "agent"  # negative dependency invalidates too
-    old = path.stat()
+    old = p._path_stat(path)
+    if os.name == "nt":
+        time.sleep(0.05)  # Separate the two NTFS change timestamps on the VM.
     path.write_text("X" * len(BRIEF))  # same size and mtime; ctime changes
     os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
-    assert len(BRIEF) == path.stat().st_size
+    changed = p._path_stat(path)
+    assert (changed.st_size, changed.st_mtime_ns) == (old.st_size, old.st_mtime_ns)
+    assert changed.st_ctime_ns != old.st_ctime_ns
     assert role(root) == "user"
 
 

@@ -9,6 +9,7 @@ file may and may not do: save the parse, never change the answer.
 import json
 import os
 import stat
+import time
 
 import pytest
 
@@ -50,6 +51,69 @@ def no_parsing(monkeypatch):
     def boom(*_a, **_k):
         raise AssertionError("a transcript row was parsed again")
     monkeypatch.setattr(p, "_claude_sends", boom)
+
+
+def test_appended_transcript_is_read_and_saved_then_reused(tmp_path, monkeypatch):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    time.sleep(0.05)  # Put the append on a later NTFS change tick than creation.
+    with log.open("ab") as stream:
+        stream.write(b"\n")
+    with p.packet_file(log, [root.resolve()], p.PacketBudget(time.monotonic() + 10), quote=True) as (stream, _):
+        assert stream.read() == log.read_bytes()
+
+    assert role(root) == "agent"
+    path = p._disk_path()
+    saved = json.loads(path.read_bytes())
+    (key,) = saved["files"]
+    assert saved["files"][key][2]
+    fresh_process()
+    with monkeypatch.context() as warm:
+        no_parsing(warm)
+        assert role(root) == "agent"
+
+    # Simulate an old stamp underneath the current code hash so the stamp
+    # comparison itself has to reject it, even without hash invalidation.
+    stamp = saved["files"][key][0]
+    stamp[1] = getattr(log.stat(), "st_birthtime_ns", stamp[1] - 1)
+    saved["files"][key][2] = []
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    fresh_process()
+    assert role(root) == "agent"
+    assert json.loads(path.read_bytes())["files"][key][2]
+
+
+@pytest.mark.parametrize("change", ["replace", "in-place"])
+def test_same_size_and_mtime_transcript_change_invalidates_saved_entry(tmp_path, change):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    assert role(root) == "agent"
+    original = log.stat()
+    edited = log.read_bytes().replace(BRIEF.encode(), b"x" * len(BRIEF))
+    target = log if change == "in-place" else tmp_path / "replacement"
+    time.sleep(0.05)
+    target.write_bytes(edited)
+    os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns))
+    if target != log:
+        os.replace(target, log)
+    current = log.stat()
+    assert (current.st_size, current.st_mtime_ns) == (original.st_size, original.st_mtime_ns)
+    assert (current.st_ino == original.st_ino) == (change == "in-place")
+    fresh_process()
+    assert role(root) == "user"
+
+
+def test_packet_detects_an_in_place_change_with_the_same_mtime(tmp_path):
+    root = transcripts(tmp_path)
+    log = next(root.rglob("*.jsonl"))
+    with pytest.raises(p.NotSmall, match="changed during read"):
+        with p.packet_file(log, [root.resolve()], p.PacketBudget(time.monotonic() + 10), quote=True) as (stream, opened):
+            assert BRIEF.encode() in stream.read()
+            time.sleep(0.05)
+            os.utime(log, ns=(opened.st_atime_ns, opened.st_mtime_ns))
+            after = os.fstat(stream.fileno())
+            assert after.st_mtime_ns == opened.st_mtime_ns
+            assert after.st_ctime_ns != opened.st_ctime_ns
 
 
 def test_a_second_process_answers_from_the_file_without_parsing(tmp_path, monkeypatch):

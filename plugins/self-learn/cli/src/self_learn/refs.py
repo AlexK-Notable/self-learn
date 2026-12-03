@@ -324,7 +324,7 @@ class TranscriptRead:
         for path, copy in self._copies.items():
             self.budget.check()
             try:
-                current = path.stat()
+                current = provenance._path_stat(path)
             except OSError as exc:
                 raise provenance.NotSmall("admitted transcript unavailable") from exc
             if not provenance._same_transcript(copy.opened, current):
