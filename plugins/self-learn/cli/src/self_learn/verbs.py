@@ -5872,6 +5872,24 @@ def _undo_host_write(
     return "the host file was put back as it was and unstaged"
 
 
+def _pending_receipt_retry(
+    spec: TargetSpec, receipt_retries: dict[Path, _CompileReceiptRetry] | None,
+) -> _CompileReceiptRetry | None:
+    if receipt_retries is None or spec.target is None:
+        return None
+    return receipt_retries.get(spec.target)
+
+
+def _receipt_retry_ledger_lock(
+    home: Path, spec: TargetSpec, receipt_retries: dict[Path, _CompileReceiptRetry] | None,
+):
+    """The ledger lock a receipt retry needs, taken before the host lock
+    (ledger→host order); a no-op when no receipt is owed."""
+    if _pending_receipt_retry(spec, receipt_retries) is None:
+        return contextlib.nullcontext()
+    return _ledger_write(home)
+
+
 def _retry_compile_receipt(
     home: Path,
     spec: TargetSpec,
@@ -5943,10 +5961,10 @@ def _host_phase(
     ``recompile``) already holds the SAME lock (keyed by the same
     resolved path), this is a re-entrant pass-through
     (``gitops._held_locks``)."""
-    retry = receipt_retries.get(spec.target) if receipt_retries is not None and spec.target else None
-    ledger_lock = _ledger_write(home) if retry is not None else contextlib.nullcontext()
     try:
-        with ledger_lock as recovered, gitops.host_lock(spec.host_path, spec.mode):
+        with (_receipt_retry_ledger_lock(home, spec, receipt_retries) as recovered,
+              gitops.host_lock(spec.host_path, spec.mode)):
+            retry = _pending_receipt_retry(spec, receipt_retries)
             if recovered is not None:
                 intents.announce_recovered(recovered)
             if spec.mode == "plain":

@@ -4931,15 +4931,18 @@ class TestChez3NoAdoptHintChannel:
 
 
 class TestChez5ExceptTuplesShrink:
-    def test_host_phase_errors_is_exactly_the_four_classes(self):
+    def test_host_phase_errors_is_exactly_the_five_classes(self):
         """CHEZ5: ``verbs._HOST_PHASE_ERRORS`` (verbs.py:2561 at
         50fa815) shrinks to exactly ``CompileError``, ``GitOpsError``,
         ``VerbError``, ``OSError`` -- the two retired-module exception
-        classes are gone."""
+        classes are gone. ``HostsError`` joined on 2026-12-02: a registry
+        that turns unreadable after the ledger commit is a host-phase
+        failure like the others, reported with the same drift warning."""
         from self_learn.compilers import CompileError
+        from self_learn.hosts import HostsError
 
         assert verbs._HOST_PHASE_ERRORS == (
-            CompileError, gitops.GitOpsError, verbs.VerbError, OSError,
+            CompileError, gitops.GitOpsError, verbs.VerbError, HostsError, OSError,
         )
 
     def test_no_except_clause_anywhere_names_the_retired_module(self):
