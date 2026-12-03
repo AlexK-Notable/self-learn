@@ -869,6 +869,14 @@ def _abort_if_unsound(
         _abort_if_region_unsound(
             home, host_path, mode, target, region_kind, scope_kind=scope_kind, spec=spec
         )
+        if spec is not None and spec.scope_kind == "user" and region_kind == "managed":
+            # A fresh user target has no region to check. Only walk the
+            # compile set when the registry is broken, to see whether this
+            # route needs it before the ledger changes.
+            try:
+                load_hosts(home)
+            except HostsError:
+                _compile_set(home, spec)
     except HostsError as exc:
         # N8 (2026-09-26): the unknown-provenance adoption check compiles
         # the expected region, and `managed_target_for` reads hosts.yaml
@@ -1042,7 +1050,7 @@ def _write_compile_record_entry(
             host=host_label,
             mode=spec.mode,
         )
-    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError, HostsError):
         # Defensive only (§4.5's own compile step will raise its own,
         # more specific error at the host phase if the ledger state is
         # genuinely broken) — never let record bookkeeping break a
@@ -5352,6 +5360,7 @@ _HOST_PHASE_ERRORS = (
     CompileError,
     gitops.GitOpsError,
     VerbError,
+    HostsError,
     OSError,
 )
 

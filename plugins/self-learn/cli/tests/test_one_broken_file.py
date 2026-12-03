@@ -35,6 +35,8 @@ def redirect(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     monkeypatch.setenv("SELF_LEARN_ACTOR", "testhost")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(tmp_path / "home" / ".claude"))
 
 
 def _env(tmp_path, monkeypatch):
@@ -66,15 +68,23 @@ def _user_claude_md_with_an_unrecorded_region(tmp_path):
     return target
 
 
-def test_n8_a_malformed_hosts_yaml_refuses_the_user_route_not_the_sheet(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_region", [True, False], ids=["unrecorded-region", "fresh-target"])
+def test_n8_a_malformed_hosts_yaml_refuses_the_user_route_not_the_sheet(tmp_path, monkeypatch, with_region):
     env = _env(tmp_path, monkeypatch)
     skill_claude = _seed(env.ledger, "lrn-d1000001")
     verbs.route(env.ledger, skill_claude, dest="claude-md", no_push=True)
     assert Record.from_path(find_record_path(env.ledger, skill_claude)).status == "routed"
     user = _seed(env.ledger, "lrn-d1000002", scope="user", destination="claude-md")
     plain = _seed(env.ledger, "lrn-d1000003")
-    _user_claude_md_with_an_unrecorded_region(tmp_path)
+    target = tmp_path / "home" / ".claude" / "CLAUDE.md"
+    if with_region:
+        _user_claude_md_with_an_unrecorded_region(tmp_path)
+    original = target.read_bytes() if with_region else None
     (env.ledger / "hosts.yaml").write_text(MALFORMED_HOSTS, encoding="utf-8")
+    pending = find_record_path(env.ledger, user)
+    pending_bytes = pending.read_bytes()
+    proposal = pending.parent.parent / "proposals" / f"{user}.yaml"
+    proposal_bytes = proposal.read_bytes()
 
     result = _run(
         env.ledger, tmp_path,
@@ -88,6 +98,31 @@ def test_n8_a_malformed_hosts_yaml_refuses_the_user_route_not_the_sheet(tmp_path
     assert "hosts.yaml" in (first.detail or "")
     assert second.state == "applied", (second.state, second.detail)
     assert Record.from_path(find_record_path(env.ledger, plain)).status == "rejected"
+    assert find_record_path(env.ledger, user) == pending
+    assert Record.from_path(pending).status == "pending"
+    assert pending.read_bytes() == pending_bytes
+    assert proposal.read_bytes() == proposal_bytes
+    assert (target.read_bytes() if target.exists() else None) == original
+
+
+@pytest.mark.parametrize("malformed", [False, True], ids=["healthy", "unused-malformed"])
+def test_n8_fresh_user_target_with_no_broken_compile_dependency(tmp_path, monkeypatch, malformed):
+    env = _env(tmp_path, monkeypatch)
+    if malformed:
+        (env.ledger / "hosts.yaml").write_text(MALFORMED_HOSTS, encoding="utf-8")
+    else:
+        skill = _seed(env.ledger, "lrn-d1000006")
+        verbs.route(env.ledger, skill, dest="claude-md", no_push=True)
+    user = _seed(env.ledger, "lrn-d1000007", scope="user", destination="claude-md")
+    target = tmp_path / "home" / ".claude" / "CLAUDE.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# A fresh user file\n", encoding="utf-8")
+
+    (item,) = _run(env.ledger, tmp_path, f"  - id: {user}\n    verb: route\n    dest: claude-md\n").items
+
+    assert item.state == "applied", item.detail
+    assert Record.from_path(find_record_path(env.ledger, user)).status == "routed"
+    assert BEGIN_MARKER in target.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("dest", ["skill-md", "claude-md"])
