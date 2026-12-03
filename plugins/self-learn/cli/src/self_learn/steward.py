@@ -2643,14 +2643,10 @@ def _pair_problem(
     # value absent, then validate it again with home= after substitution.
     if raw.get("case") == "$CASE_ID":
         raw.pop("case")
-    validation_path = stage.parent / f".validate-{uuid.uuid4().hex}.yaml"
     try:
-        _dump_yaml(validation_path, raw)
-        batch.load_sheet(validation_path)
+        batch.parse_sheet(_yaml_text(raw), source=sheet_path)
     except batch.BatchError as exc:
         return str(exc)
-    finally:
-        validation_path.unlink(missing_ok=True)
     if not isinstance(case_data, dict):
         return f"{case_path.name}: case must be a mapping"
     # Every lesson a case covers needs its own item on that case's sheet.
@@ -3774,12 +3770,7 @@ def _sheet_without_case(sheet_path: Path) -> batch.Sheet:
         raise ValueError(f"{sheet_path.name}: sheet must be a mapping")
     raw = dict(raw)
     raw.pop("case", None)
-    validation_path = sheet_path.parent.parent / f".pv-{uuid.uuid4().hex[:16]}.yaml"
-    try:
-        _dump_yaml(validation_path, raw)
-        return batch.load_sheet(validation_path)
-    finally:
-        validation_path.unlink(missing_ok=True)
+    return batch.parse_sheet(_yaml_text(raw), source=sheet_path)
 
 
 def _reconsidered_by(case_data: object) -> frozenset[str]:
