@@ -514,6 +514,14 @@ def test_windows_extended_drive_and_unc(monkeypatch):
 
 
 @windows
+@pytest.mark.parametrize("raw", [r"\\server", "\\\\server\\", r"\\?\UNC\server"])
+def test_incomplete_unc_paths_never_reach_resolution(monkeypatch, raw):
+    monkeypatch.setattr(Path, "resolve", lambda *args, **kwargs: pytest.fail("resolved incomplete UNC"))
+    with pytest.raises(ValueError):
+        names.project_slug(raw)
+
+
+@windows
 def test_windows_components(tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()

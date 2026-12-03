@@ -49,9 +49,10 @@ def _ordinary_path(raw: Path | str) -> Path:
         raise ValueError(f"ambiguous or device path: {raw!r}")
     if spelling.startswith("\\\\"):
         # A UNC drive contains the server and share. Validate those too.
-        if not path.drive.startswith("\\\\"):
+        unc_parts = path.drive[2:].split("\\") if path.drive.startswith("\\\\") else []
+        if len(unc_parts) != 2 or not all(unc_parts) or not path.root:
             raise ValueError(f"incomplete UNC path: {raw!r}")
-        for part in path.drive[2:].split("\\"):
+        for part in unc_parts:
             _check_component(part)
     elif path.drive and not re.fullmatch("[a-zA-Z]:", path.drive):
         raise ValueError(f"invalid drive: {raw!r}")
