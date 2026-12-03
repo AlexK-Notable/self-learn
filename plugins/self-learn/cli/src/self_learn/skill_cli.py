@@ -614,7 +614,7 @@ def _reference(home: Path, args) -> int:
     from .hosts import HostsError, load_hosts
     if args.reference_command == "show":
         path = reference.PACK_DIR / "PACK.md"
-        print(path if args.path else path.read_text(), end="\n")
+        print(path if args.path else path.read_text(encoding="utf-8"), end="\n")
         return EXIT_OK
     if args.reference_command == "status":
         result = reference.status(home, fetch=args.fetch)
@@ -659,7 +659,7 @@ def _reference(home: Path, args) -> int:
             # read from deployment, never from the supplied draft's own claims.
             deployed_md = deployed[name] / "SKILL.md"
             if deployed_md.is_file():
-                previous = _read_frontmatter(skill_writer._unstamped(deployed_md.read_text())).mapping
+                previous = _read_frontmatter(skill_writer._unstamped(deployed_md.read_text(encoding="utf-8"))).mapping
                 if previous and previous.get("name") == name:
                     existing = name
                 if registry.is_registered(name):

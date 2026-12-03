@@ -481,7 +481,8 @@ def _run_probe(argv: list[str]) -> str:
             env[key] = os.environ[key]
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECS, env=env,
+            argv, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=PROBE_TIMEOUT_SECS, env=env,
             stdin=subprocess.DEVNULL, shell=False, check=False,
         )
     except FileNotFoundError:

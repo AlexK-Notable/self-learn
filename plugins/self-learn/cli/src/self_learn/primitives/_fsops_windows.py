@@ -33,6 +33,46 @@ _INHERIT = security.OBJECT_INHERIT_ACE | security.CONTAINER_INHERIT_ACE
 _OPEN_ENTRY = win32file.FILE_FLAG_OPEN_REPARSE_POINT | win32con.FILE_FLAG_BACKUP_SEMANTICS
 
 
+def _win_path(path: Path | str, *, limit: int = 260) -> str:
+    """Extend long Win32 paths while retaining the spelling of ordinary operands."""
+    spelling = os.fspath(path)
+    if not spelling or spelling.startswith(("\\\\?\\", "\\\\.\\")):
+        return spelling
+    # Extended paths must be absolute, with backslashes and without "." or
+    # ".." components. abspath does this without following any links.
+    absolute = os.path.abspath(spelling)
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        return absolute
+    if all(len(value.encode("utf-16-le", errors="surrogatepass")) < 2 * limit
+           for value in (spelling, absolute)):
+        return spelling
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute[2:]
+    return "\\\\?\\" + absolute
+
+
+@contextmanager
+def _python_operand(path: Path, *, limit: int = 260) -> Iterator[str]:
+    """Use a native spelling in a Python file call, with the caller's error name."""
+    spelling = str(path)
+    native = _win_path(path, limit=limit)
+    try:
+        yield native
+    except OSError as exc:
+        if exc.filename == native:
+            exc.filename = spelling
+        elif (
+            not spelling.startswith(("\\\\?\\", "\\\\.\\"))
+            and isinstance(exc.filename, str)
+            and exc.filename.startswith("\\\\?\\")
+            and Path(exc.filename) in Path(native).parents
+        ):
+            # Recursive mkdir can fail on an ancestor of the supplied path.
+            name = exc.filename[4:]
+            exc.filename = "\\\\" + name[4:] if name.startswith("UNC\\") else name
+        raise
+
+
 @contextmanager
 def _winerrors(path: Path | str) -> Iterator[None]:
     try:
@@ -43,7 +83,7 @@ def _winerrors(path: Path | str) -> Iterator[None]:
 
 def _attributes(path: Path) -> int:
     try:
-        return win32api.GetFileAttributes(str(path))
+        return win32api.GetFileAttributes(_win_path(path))
     except pywintypes.error as exc:
         if exc.winerror in (2, 3):
             return 0
@@ -59,7 +99,7 @@ def _is_link(path: Path) -> bool:
     if not _attributes(path) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         return False
     with _winerrors(path):
-        with closing(win32file.CreateFile(str(path), 0, _SHARE_ALL, None,
+        with closing(win32file.CreateFile(_win_path(path), 0, _SHARE_ALL, None,
                                           win32con.OPEN_EXISTING, _OPEN_ENTRY, None)) as handle:
             info = win32file.GetFileInformationByHandleEx(handle, win32file.FileAttributeTagInfo)
             return _link_tag(info["ReparseTag"])
@@ -77,7 +117,7 @@ def is_link(path: Path) -> bool:
 def owned_by_current_user(path: Path) -> bool:
     with _winerrors(path):
         descriptor = security.GetNamedSecurityInfo(
-            str(path), security.SE_FILE_OBJECT, security.OWNER_SECURITY_INFORMATION
+            _win_path(path), security.SE_FILE_OBJECT, security.OWNER_SECURITY_INFORMATION
         )
         owner = descriptor.GetSecurityDescriptorOwner()
         with closing(security.OpenProcessToken(
@@ -112,7 +152,7 @@ def _exclusive_fd(path: Path | str, *, flags: int = os.O_WRONLY, delete_access: 
     if delete_access:
         access |= win32con.DELETE
     with _winerrors(path):
-        with closing(win32file.CreateFile(str(path), access, _SHARE_ALL, None, win32con.CREATE_NEW,
+        with closing(win32file.CreateFile(_win_path(path), access, _SHARE_ALL, None, win32con.CREATE_NEW,
                                           win32file.FILE_FLAG_OPEN_REPARSE_POINT, None)) as handle:
             return _take_fd(handle, flags)
 
@@ -131,23 +171,28 @@ def _new_temp(candidate: Callable[[], Path], *, flags: int = os.O_WRONLY,
 
 
 def replace_staged(src: Path | str, dst: Path | str, *, method: Literal["os", "path"] = "os") -> None:
-    source, target = Path(src), Path(dst)
+    target = Path(dst)
+    src_win, dst_win = _win_path(src), _win_path(dst)
     deadline = monotonic() + 0.250
     while True:
         try:
             if method == "path":
-                source.replace(dst)
+                Path(src_win).replace(dst_win)
             else:
-                os.replace(src, dst)
+                os.replace(src_win, dst_win)
             return
         except OSError as exc:
+            if src_win != os.fspath(src) and exc.filename == src_win:
+                exc.filename = os.fspath(src)
+            if dst_win != os.fspath(dst) and exc.filename2 == dst_win:
+                exc.filename2 = os.fspath(dst)
             if exc.winerror not in (5, 32):
                 raise
             # MoveFileEx usually reports missing entries/volumes distinctly.
             # If access was denied, retry only while the entries permit it.
             try:
-                source_info = source.lstat()
-                parent_info = target.parent.stat()
+                source_info = os.lstat(src_win)
+                parent_info = os.stat(_win_path(target.parent))
                 retry = (stat.S_ISDIR(parent_info.st_mode) and source_info.st_dev == parent_info.st_dev
                          and not _attributes(target) & stat.FILE_ATTRIBUTE_READONLY)
             except OSError:
@@ -187,9 +232,12 @@ def atomic_write(path: Path | str, data: bytes | str, *, mode: int | None = None
                 flush_file(stream.fileno())
         replace_staged(name, target)
     except BaseException as exc:
+        temp_path = _win_path(name)
         try:
-            Path(name).unlink(missing_ok=True)
+            Path(temp_path).unlink(missing_ok=True)
         except OSError as cleanup:
+            if cleanup.filename == temp_path:
+                cleanup.filename = name
             exc.add_note(f"could not remove temporary file: {cleanup}")
         if isinstance(exc, OSError) and exc.filename == name:
             exc.filename = str(target)
@@ -211,7 +259,7 @@ def sync_parent(path: Path) -> None:
 
 def sync_file_and_parent(path: Path) -> None:
     with _winerrors(path):
-        with closing(win32file.CreateFile(str(path), win32con.GENERIC_WRITE, _SHARE_ALL, None,
+        with closing(win32file.CreateFile(_win_path(path), win32con.GENERIC_WRITE, _SHARE_ALL, None,
                                           win32con.OPEN_EXISTING, 0, None)) as handle:
             win32file.FlushFileBuffers(handle)
 
@@ -230,9 +278,10 @@ def _verify_private(path: Path, principals) -> None:
     current = path.absolute()
     while True:
         _refuse_link(current)
-        if not stat.S_ISDIR(current.stat().st_mode):
-            raise NotADirectoryError(errno.ENOTDIR, "expected a private directory", str(current))
-        sd = security.GetNamedSecurityInfo(str(current), security.SE_FILE_OBJECT,
+        with _python_operand(current) as native:
+            if not stat.S_ISDIR(os.stat(native).st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "expected a private directory", str(current))
+        sd = security.GetNamedSecurityInfo(native, security.SE_FILE_OBJECT,
                                            security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION)
         protected = sd.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED
         owner = sd.GetSecurityDescriptorOwner()
@@ -267,7 +316,8 @@ def ensure_private_parent(path: Path) -> None:
         if bits and not bits & stat.FILE_ATTRIBUTE_DIRECTORY:
             raise FileExistsError(errno.EEXIST, "private directory name is occupied", str(path))
         if not bits:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            with _python_operand(path.parent, limit=248) as native:
+                Path(native).mkdir(parents=True, exist_ok=True)
             acl = security.ACL()
             for sid in principals:
                 acl.AddAccessAllowedAceEx(security.ACL_REVISION, _INHERIT, ntsecuritycon.FILE_ALL_ACCESS, sid)
@@ -279,7 +329,7 @@ def ensure_private_parent(path: Path) -> None:
             sd.SetSecurityDescriptorControl(control, control)
             # Supply the DACL at creation, before another process can open a child.
             try:
-                win32file.CreateDirectory(str(path), attributes)
+                win32file.CreateDirectory(_win_path(path, limit=248), attributes)
             except pywintypes.error as exc:
                 if exc.winerror != 183:  # ERROR_ALREADY_EXISTS: verify the winner.
                     raise
@@ -305,7 +355,7 @@ def _file_id(handle) -> tuple[int, int, int]:
 
 def _remove_owned_temp(path: Path, identity: tuple[int, int, int]) -> None:
     try:
-        handle = win32file.CreateFile(str(path), win32con.DELETE, _SHARE_ALL, None,
+        handle = win32file.CreateFile(_win_path(path), win32con.DELETE, _SHARE_ALL, None,
                                       win32con.OPEN_EXISTING, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None)
         with closing(handle):
             if _file_id(handle) == identity:
@@ -345,7 +395,10 @@ def reopenable_text(text: str, *, prefix: str, suffix: str) -> Iterator[Path]:
 
 def open_for_mode(path: Path, kind: Literal["x", "xb", "a"], *,
                   mode: int | None = None, encoding: str | None = None) -> IO[Any]:
-    opener = None if kind == "a" else lambda name, flags: _exclusive_fd(name)
+    if kind == "a":
+        with _python_operand(path) as native:
+            return open(native, kind, encoding="utf-8" if encoding is None else encoding, newline="\n")
+    opener = lambda name, flags: _exclusive_fd(name)
     if kind == "xb":
         return open(path, kind, encoding=encoding, opener=opener)
     return open(path, kind, encoding="utf-8" if encoding is None else encoding, newline="\n", opener=opener)
@@ -353,10 +406,24 @@ def open_for_mode(path: Path, kind: Literal["x", "xb", "a"], *,
 
 def finish_mode(path: Path, mode: int, *, method: Literal["path", "os"] = "path") -> None:
     mapped = stat.S_IWRITE if mode & stat.S_IWUSR else stat.S_IREAD
-    if method == "os":
-        os.chmod(path, mapped)
-    else:
-        Path(path).chmod(mapped)
+    with _python_operand(path) as native:
+        if method == "os":
+            os.chmod(native, mapped)
+        else:
+            Path(native).chmod(mapped)
+
+
+def stat_provenance(path: Path, *, follow_symlinks: bool) -> os.stat_result:
+    """Sample NTFS change time through a metadata-only handle."""
+    flags = win32con.FILE_FLAG_BACKUP_SEMANTICS if follow_symlinks else _OPEN_ENTRY
+    with _winerrors(path):
+        with closing(win32file.CreateFile(_win_path(path), ntsecuritycon.FILE_READ_ATTRIBUTES, _SHARE_ALL, None,
+                                          win32con.OPEN_EXISTING, flags, None)) as handle:
+            fd = _take_fd(handle, os.O_RDONLY)
+        try:
+            return os.fstat(fd)
+        finally:
+            os.close(fd)
 
 
 def open_regular(path: Path | str, *, policy: Literal["premise", "provenance", "resolved"]) -> int:
@@ -364,7 +431,7 @@ def open_regular(path: Path | str, *, policy: Literal["premise", "provenance", "
     # after inspection cannot redirect the reader to a different file.
     with _winerrors(path):
         flags = _OPEN_ENTRY if policy != "provenance" else win32con.FILE_FLAG_BACKUP_SEMANTICS
-        handle = win32file.CreateFile(str(path), win32con.GENERIC_READ, _SHARE_ALL, None,
+        handle = win32file.CreateFile(_win_path(path), win32con.GENERIC_READ, _SHARE_ALL, None,
                                       win32con.OPEN_EXISTING, flags, None)
         with closing(handle):
             if policy == "provenance":
@@ -389,17 +456,20 @@ class _Directory:
     def __init__(self, path: Path):
         self.path = path.absolute()
         _refuse_links(self.path)
-        if not stat.S_ISDIR(self.path.stat().st_mode):
-            raise NotADirectoryError(errno.ENOTDIR, "expected a directory", str(path))
+        with _python_operand(self.path) as native:
+            if not stat.S_ISDIR(os.stat(native).st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "expected a directory", str(path))
 
     def entries(self):
         _refuse_links(self.path)
-        return os.scandir(self.path)
+        with _python_operand(self.path) as native:
+            return os.scandir(native)
 
     def unlink(self, name: str) -> None:
         _check_name(name)
         _refuse_links(self.path)
-        (self.path / name).unlink()
+        with _python_operand(self.path / name) as native:
+            Path(native).unlink()
 
 
 def safe_directory(path: Path):

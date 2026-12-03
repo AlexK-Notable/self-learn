@@ -3261,9 +3261,9 @@ def _install_staged(
         # install_temps`'s `.install-*.tmp` glob cannot match (second
         # character `.`, not `i`). `_dumps_yaml` (`ledger_ops.py`) is
         # the serialize-only half of `_dump_yaml`, split out for this.
-        tmp.write_text(_dumps_yaml(verdict.merge_data), encoding="utf-8")
+        tmp.write_text(_dumps_yaml(verdict.merge_data), encoding="utf-8", newline="\n")
     else:
-        tmp.write_text(staged_path.read_text(encoding="utf-8"), encoding="utf-8")
+        tmp.write_text(staged_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     digest = sha_anchor(tmp.read_text(encoding="utf-8"))
     journal[dest] = digest
     _write_install_journal(journal)

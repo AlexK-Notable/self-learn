@@ -30,7 +30,7 @@ FETCH_SOURCE_SECONDS = 20.0
 
 
 def sources() -> list[dict]:
-    return YAML(typ="safe").load((PACK_DIR / "sources.yaml").read_text())["sources"]
+    return YAML(typ="safe").load((PACK_DIR / "sources.yaml").read_text(encoding="utf-8"))["sources"]
 
 
 def normalize(text: str) -> str:
@@ -121,7 +121,7 @@ def status(home: Path, *, fetch: bool = False, fetcher=None, today: date | None 
         record_status(home, result)
     else:
         try:
-            prior = json.loads(status_path(home).read_text())
+            prior = json.loads(status_path(home).read_text(encoding="utf-8"))
             if (isinstance(prior, dict) and prior.get("version") == VERSION
                     and prior.get("normalization") == NORMALIZATION
                     and isinstance(prior.get("checked_at"), str)
@@ -171,7 +171,7 @@ def local_examples(notes: list[str] | None = None) -> dict[str, Path]:
         return examples
     for manifest in manifests:
         try:
-            data = json.loads(manifest.read_text())
+            data = json.loads(manifest.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("manifest must be a mapping")
             rows = data["skills"]
@@ -216,7 +216,7 @@ def _stage_pack(home: Path, stage: Path, write, notes: list[str]) -> list[str]:
     from .overseer.skills import short_hashes
     target = stage / "skill-reference"
     for name in ("PACK.md", "sources.yaml"):
-        text = (PACK_DIR / name).read_text()
+        text = (PACK_DIR / name).read_text(encoding="utf-8")
         if name == "sources.yaml":
             text = "# Model-facing copy: hash prefixes only; full hashes in the installed pack.\n" + short_hashes(text)
         write(stage, target / name, scan.withhold_spans(text))

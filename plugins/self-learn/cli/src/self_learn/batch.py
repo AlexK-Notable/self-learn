@@ -857,11 +857,16 @@ def load_sheet(path: Path | str, *, home: Path | str | None = None) -> Sheet:
     after a commit" -- the receipt call can then assume the case it was
     given exists)."""
     path = Path(path)
-    yaml = YAML(typ="safe")
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise BatchError(f"batch: cannot read {path}: {exc}") from exc
+    return parse_sheet(text, source=path, home=home)
+
+
+def parse_sheet(text: str, *, source: Path | str, home: Path | str | None = None) -> Sheet:
+    """Validate YAML sheet text in memory, using *source* in diagnostics."""
+    path = source
     # Fold r1 (F1, N4): a short content-addressed identity for this
     # sheet -- the key `cases.receipt` dedupes a receipt line on, never
     # the bare filename (two differently-run sheets sharing a basename
@@ -871,7 +876,7 @@ def load_sheet(path: Path | str, *, home: Path | str | None = None) -> Sheet:
     sheet_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     sheet_sha = sheet_digest[:8]
     try:
-        data = yaml.load(text)
+        data = YAML(typ="safe").load(text)
     except Exception as exc:  # noqa: BLE001 — any YAML parse failure is a sheet error
         raise BatchError(f"batch {path}: unreadable YAML — {exc}") from exc
     if not isinstance(data, dict):

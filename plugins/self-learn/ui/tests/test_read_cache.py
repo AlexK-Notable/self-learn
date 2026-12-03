@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -172,6 +173,49 @@ def test_head_signature_follows_the_ledgers_commits(tmp_path):
     after = readcache.head_signature(sb.ledger)
     assert after and after != before
     assert readcache.head_signature(tmp_path / "not-a-repo") is None
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["loose", "packed"])
+def test_head_signature_reads_utf8_git_metadata_under_an_ansi_locale(tmp_path, monkeypatch, packed):
+    home = tmp_path / "ledger"
+    git_dir = tmp_path / "git-metadata-”"
+    home.mkdir()
+    git_dir.mkdir()
+    (home / ".git").write_text(f"gitdir: ../{git_dir.name}\n", encoding="utf-8")
+    ref = "refs/heads/review-”"
+    commit = "a" * 40
+    (git_dir / "HEAD").write_text(f"ref: {ref}\n", encoding="utf-8")
+    if packed:
+        (git_dir / "packed-refs").write_text(f"{commit} {ref}\n", encoding="utf-8")
+    else:
+        loose = git_dir / ref
+        loose.parent.mkdir(parents=True)
+        loose.write_text(f"{commit}\n", encoding="utf-8")
+    read_text = Path.read_text
+
+    def ansi_default(path, encoding=None, *args, **kwargs):
+        if path.is_relative_to(tmp_path):
+            encoding = encoding or "cp1252"
+        return read_text(path, encoding, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", ansi_default)
+    assert readcache.head_signature(home) == commit
+
+
+@pytest.mark.parametrize("metadata", ["HEAD", "loose-ref", "packed-refs"])
+def test_page_reads_when_git_metadata_cannot_supply_a_head_signature(tmp_path, reads, metadata):
+    sb = make_env(tmp_path)
+    git_dir = sb.ledger / ".git"
+    with _client(sb) as client:
+        ref = "refs/heads/unborn"
+        head = git_dir / "HEAD"
+        head.write_text(f"ref: {ref}\n", encoding="utf-8")
+        broken = git_dir / ref if metadata == "loose-ref" else git_dir / metadata
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_bytes(b"\xff\x9d\n")
+        assert client.get("/report/body").status_code == 200
+        assert reads.calls["report"] >= 1
+        assert readcache.head_signature(sb.ledger) is None
 
 
 # -------------------------------------------------------------------- pages

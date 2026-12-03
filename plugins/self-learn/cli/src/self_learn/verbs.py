@@ -827,6 +827,24 @@ def _abort_if_region_unsound(
         )
 
 
+def _preflight_user_compile_registry(home: Path) -> None:
+    """Validate the registry once if a routed skill's CLAUDE.md needs it."""
+    for path in (home / "skills").glob("*/resolved/lrn-*.md"):
+        try:
+            record = Record.from_path(path)
+        except ledger_ops.UNREADABLE_RECORD_ERRORS:
+            continue
+        routing = record.routing or {}
+        if (
+            record.status == "routed"
+            and record.scope.startswith("skill:")
+            and routing.get("destination") == "claude-md"
+            and routing.get("variant") not in ("local", "rules")
+        ):
+            load_hosts(home)
+            return
+
+
 def _abort_if_unsound(
     home: Path,
     host_path: Path,
@@ -869,6 +887,10 @@ def _abort_if_unsound(
         _abort_if_region_unsound(
             home, host_path, mode, target, region_kind, scope_kind=scope_kind, spec=spec
         )
+        if spec is not None and spec.scope_kind == "user" and region_kind == "managed":
+            # A fresh user target has no region to check. Probe only for a
+            # skill placement that makes this compile read the registry.
+            _preflight_user_compile_registry(home)
     except HostsError as exc:
         # N8 (2026-09-26): the unknown-provenance adoption check compiles
         # the expected region, and `managed_target_for` reads hosts.yaml
@@ -965,6 +987,12 @@ def _rules_file_goes(home: Path, spec: TargetSpec) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _CompileReceiptRetry:
+    observed_hash: str | None
+    by: str
+
+
 def _write_compile_record_entry(
     home: Path,
     spec: TargetSpec,
@@ -973,6 +1001,8 @@ def _write_compile_record_entry(
     by: str,
     intent: "intents.Intent | None" = None,
     predict_removal: bool = True,
+    warnings: list[str],
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> Path | None:
     """U-hostmode REC1/REC9: write (but do not commit) the compile-record
     entry for ``spec``'s primary target, if it is a region kind this
@@ -1005,21 +1035,22 @@ def _write_compile_record_entry(
     region_kind = _region_kind_for(spec)
     if region_kind is None or spec.target is None:
         return None
-    if predict_removal and _rules_file_goes(home, spec):
-        return _resync_region_entry(
-            home,
-            host_path=spec.host_path,
-            scope_kind=spec.scope_kind,
-            mode=spec.mode,
-            target=spec.target,
-            region_kind=region_kind,
-            expected=None,
-            observed_hash=observed_hash,
-            by=by,
-            delete=True,
-            intent=intent,
-        )
     try:
+        if predict_removal and _rules_file_goes(home, spec):
+            return _resync_region_entry(
+                home,
+                host_path=spec.host_path,
+                scope_kind=spec.scope_kind,
+                mode=spec.mode,
+                target=spec.target,
+                region_kind=region_kind,
+                expected=None,
+                observed_hash=observed_hash,
+                by=by,
+                delete=True,
+                intent=intent,
+                strict=receipt_retries is not None,
+            )
         if region_kind == "managed":
             expected = _expected_managed_region(home, spec)
         else:
@@ -1042,12 +1073,22 @@ def _write_compile_record_entry(
             host=host_label,
             mode=spec.mode,
         )
-    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
-        # Defensive only (§4.5's own compile step will raise its own,
-        # more specific error at the host phase if the ledger state is
-        # genuinely broken) — never let record bookkeeping break a
-        # resolution that would otherwise succeed.
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError, HostsError) as exc:
+        if receipt_retries is not None:
+            receipt_retries[spec.target] = _CompileReceiptRetry(observed_hash, by)
+        elif isinstance(exc, HostsError):
+            _warn_compile_receipt(spec.target, exc, warnings)
         return None
+
+
+def _warn_compile_receipt(target: Path, exc: Exception, warnings: list[str]) -> None:
+    warning = (
+        f"could not update the compile receipt for {target} ({exc}) — "
+        "fix the receipt error and review the target before accepting its managed "
+        "region with `self-learn recompile --adopt`"
+    )
+    print(f"self-learn: {warning}", file=sys.stderr)
+    warnings.append(warning)
 
 
 def _unrecorded_region_is_current(
@@ -1133,6 +1174,7 @@ def _resync_region_entry(
     by: str,
     delete: bool = False,
     intent: "intents.Intent | None" = None,
+    strict: bool = False,
 ) -> Path | None:
     """THE single place, for every verb and every region kind, that
     writes (or clears) a compile-record entry after a region write —
@@ -1197,6 +1239,8 @@ def _resync_region_entry(
             mode=mode,
         )
     except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
+        if strict:
+            raise
         # Defensive only, matching `_write_compile_record_entry` (never
         # let record bookkeeping break a resolution that would
         # otherwise succeed).
@@ -1270,8 +1314,10 @@ def _write_retirement_compile_record(
     observed_hash: str | None,
     *,
     by: str,
+    warnings: list[str],
     skip_target: Path | None = None,
     intent: "intents.Intent | None" = None,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> Path | None:
     """The retirement-side twin of :func:`_write_compile_record_entry`.
 
@@ -1292,7 +1338,8 @@ def _write_retirement_compile_record(
     if skip_target is not None and retire.spec.target == skip_target:
         return None
     return _write_compile_record_entry(
-        home, retire.spec, observed_hash, by=by, intent=intent
+        home, retire.spec, observed_hash, by=by, intent=intent, warnings=warnings,
+        receipt_retries=receipt_retries,
     )
 
 
@@ -2907,7 +2954,7 @@ def _replay_hook_examples(
     replays as one (allow prints nothing, warn prints its message)."""
     with tempfile.TemporaryDirectory(prefix="self-learn-hook-replay-") as scratch:
         probe = Path(scratch) / "guard.sh"
-        probe.write_text(script, encoding="utf-8")
+        probe.write_text(script, encoding="utf-8", newline="\n")
         fsops.finish_mode(probe, 0o700)
         mismatches = replay_examples(probe, examples, hook, record_id)
     if mismatches:
@@ -4776,6 +4823,7 @@ def _retirement_host_phase(
     post_notes: list[str],
     skip_target: Path | None = None,
     user_push: bool = True,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> tuple[str | None, Path | None]:
     """HOST phase of a retirement: recompile the doc target (the entry
     drops — the ledger already committed the resolution), ``git rm`` the
@@ -4796,6 +4844,7 @@ def _retirement_host_phase(
             warnings=warnings,
             user_push=user_push,
             removal=True,
+            receipt_retries=receipt_retries,
         )
         return host_sha, retirement.spec.host_path
     if retirement.removal is not None:
@@ -5352,6 +5401,7 @@ _HOST_PHASE_ERRORS = (
     CompileError,
     gitops.GitOpsError,
     VerbError,
+    HostsError,
     OSError,
 )
 
@@ -5822,6 +5872,54 @@ def _undo_host_write(
     return "the host file was put back as it was and unstaged"
 
 
+def _pending_receipt_retry(
+    spec: TargetSpec, receipt_retries: dict[Path, _CompileReceiptRetry] | None,
+) -> _CompileReceiptRetry | None:
+    if receipt_retries is None or spec.target is None:
+        return None
+    return receipt_retries.get(spec.target)
+
+
+def _receipt_retry_ledger_lock(
+    home: Path, spec: TargetSpec, receipt_retries: dict[Path, _CompileReceiptRetry] | None,
+):
+    """The ledger lock a receipt retry needs, taken before the host lock
+    (ledger→host order); a no-op when no receipt is owed."""
+    if _pending_receipt_retry(spec, receipt_retries) is None:
+        return contextlib.nullcontext()
+    return _ledger_write(home)
+
+
+def _retry_compile_receipt(
+    home: Path,
+    spec: TargetSpec,
+    record_id: str,
+    result: object,
+    retry: _CompileReceiptRetry,
+    warnings: list[str],
+) -> None:
+    """Record the compiler's actual output while both write locks are held."""
+    assert spec.target is not None
+    try:
+        if not isinstance(result, SectionResult):
+            raise CompileError("host compiler did not return the managed bytes")
+        expected = compiled.region_bytes(result.text, "managed")
+        removed = spec.variant == "rules" and result.text == "" and not spec.target.is_file()
+        if expected is None and not removed:
+            raise CompileError("host compiler did not return a managed region")
+        path = _resync_region_entry(
+            home, host_path=spec.host_path, scope_kind=spec.scope_kind,
+            mode=spec.mode, target=spec.target, region_kind="managed",
+            expected=expected, observed_hash=retry.observed_hash, by=retry.by,
+            delete=removed, strict=True,
+        )
+        if path is not None:
+            _commit_ledger(home, [path], f"self-learn: resync compile receipt for {record_id}")
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError,
+            HostsError, gitops.GitOpsError) as exc:
+        _warn_compile_receipt(spec.target, exc, warnings)
+
+
 def _host_phase(
     home: Path,
     spec: TargetSpec,
@@ -5834,6 +5932,7 @@ def _host_phase(
     user_push: bool = True,
     removal: bool = False,
     keep_empty_rules: bool = False,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> tuple[object | None, str | None]:
     """Steps (e): compile + HOST commit under the sentinel hold. On ANY
     failure after the ledger commit: loud drift warning naming
@@ -5863,7 +5962,11 @@ def _host_phase(
     resolved path), this is a re-entrant pass-through
     (``gitops._held_locks``)."""
     try:
-        with gitops.host_lock(spec.host_path, spec.mode):
+        with (_receipt_retry_ledger_lock(home, spec, receipt_retries) as recovered,
+              gitops.host_lock(spec.host_path, spec.mode)):
+            retry = _pending_receipt_retry(spec, receipt_retries)
+            if recovered is not None:
+                intents.announce_recovered(recovered)
             if spec.mode == "plain":
                 # G1 (D-DEPLOY §1.1): the ignore line goes in first, under
                 # this lock, just before the file is written -- and the
@@ -5949,6 +6052,8 @@ def _host_phase(
                 # commit's undo removed the stamped scaffold, and no row
                 # may name a folder that is not there.
                 compile_result = _own_routed_scaffold(home, spec, compile_result, warnings)
+            if retry is not None:
+                _retry_compile_receipt(home, spec, record_id, compile_result, retry, warnings)
         return compile_result, host_sha
     except _HOST_PHASE_ERRORS as exc:
         warning = (
@@ -6599,6 +6704,8 @@ def _complete_old_retirement(
     *,
     verb_label: str,
     record_id: str,
+    warnings: list[str],
+    receipt_retries: dict[Path, _CompileReceiptRetry],
     intent: "intents.Intent | None" = None,
 ) -> list[Path]:
     """D-3 completion (code gate r1 fold, coordinator ruling 2026-08-28):
@@ -6624,6 +6731,8 @@ def _complete_old_retirement(
         by=f"{verb_label} {record_id} (supersedes {old_id})",
         skip_target=spec.target,
         intent=intent,
+        warnings=warnings,
+        receipt_retries=receipt_retries,
     )
     if old_record_path is not None:
         touched.append(old_record_path)
@@ -7065,8 +7174,10 @@ def _execute_route(
         # closing the gap where a kill between any of these three and
         # `intents.complete` used to land a compile record for a route
         # that intent recovery then rolled BACK, and vice versa.
+        receipt_retries: dict[Path, _CompileReceiptRetry] = {}
         record_path = _write_compile_record_entry(
-            home, spec, observed_hash, by=f"{verb_label} {record_id}", intent=intent
+            home, spec, observed_hash, by=f"{verb_label} {record_id}", intent=intent,
+            warnings=warnings, receipt_retries=receipt_retries,
         )
         if record_path is not None:
             touched = touched + [record_path]
@@ -7080,6 +7191,8 @@ def _execute_route(
             old_observed_hash,
             verb_label=verb_label,
             record_id=record_id,
+            warnings=warnings,
+            receipt_retries=receipt_retries,
             intent=intent,
         )
         touched = touched + _resync_three_regions(
@@ -7194,6 +7307,7 @@ def _execute_route(
             message=message,
             warnings=warnings,
             user_push=not no_push,
+            receipt_retries=receipt_retries,
         )
 
     # (e2) retirement HOST phase for the superseded old record.
@@ -7211,6 +7325,7 @@ def _execute_route(
             post_notes=retire_notes,
             skip_target=spec.target,
             user_push=not no_push,
+            receipt_retries=receipt_retries,
         )
 
     if capture_diff and host_sha is not None and spec.mode == "git":
@@ -9224,6 +9339,8 @@ def _reconsider_retirement_records(
     record_id: str,
     *,
     by: str,
+    warnings: list[str],
+    receipt_retries: dict[Path, _CompileReceiptRetry],
 ) -> list[Path]:
     """The compile-record entry `reject`/`defer`'s retirement leg owes,
     written into the SAME ledger commit as the status flip (REC9) — before
@@ -9236,7 +9353,9 @@ def _reconsider_retirement_records(
     prediction and write cannot drift. Recorded in
     either host mode: a plain host's file is changed and recorded, never
     committed there (PLAIN11/H-j)."""
-    record_path = _write_retirement_compile_record(home, retire, observed_hash, by=by)
+    record_path = _write_retirement_compile_record(
+        home, retire, observed_hash, by=by, warnings=warnings, receipt_retries=receipt_retries,
+    )
     if record_path is not None:
         return [record_path]
     if retire.reference is None:
@@ -9302,9 +9421,11 @@ def reject(
                 extra_allowed_source=extra_allowed,
                 resolution_by=_rejecter(by, execution, runner),
             )
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             if retire is not None:
                 touched = touched + _reconsider_retirement_records(
-                    home, retire, observed_hash, record_id, by=f"reject {record_id}"
+                    home, retire, observed_hash, record_id, by=f"reject {record_id}",
+                    warnings=warnings, receipt_retries=receipt_retries,
                 )
             staged, sha = _stage_and_commit(home, touched, message, body)
             post_notes: list[str] = []
@@ -9313,6 +9434,7 @@ def reject(
                 host_sha, host_repo = _retirement_host_phase(
                     home, retire, record_id, note=note, message=message,
                     warnings=warnings, post_notes=post_notes, user_push=not no_push,
+                    receipt_retries=receipt_retries,
                 )
         push = _push_ledger(home, no_push)
         host_push = None
@@ -9400,9 +9522,11 @@ def defer(
             # `resolved/` location (`defer_record`'s own mv-first order).
             deferred_until = _date_str(Record.from_path(touched[-1]).deferred_until)
             message = f"self-learn: defer {record_id} until {deferred_until}"
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             if retire is not None:
                 touched = touched + _reconsider_retirement_records(
-                    home, retire, observed_hash, record_id, by=f"defer {record_id}"
+                    home, retire, observed_hash, record_id, by=f"defer {record_id}",
+                    warnings=warnings, receipt_retries=receipt_retries,
                 )
             staged, sha = _stage_and_commit(home, touched, message, body)
             post_notes: list[str] = []
@@ -9411,6 +9535,7 @@ def defer(
                 host_sha, host_repo = _retirement_host_phase(
                     home, retire, record_id, note=note, message=message,
                     warnings=warnings, post_notes=post_notes, user_push=not no_push,
+                    receipt_retries=receipt_retries,
                 )
         push = _push_ledger(home, no_push)
         host_push = None
@@ -9444,11 +9569,15 @@ def _resolve_rehome_target(home: Path, to: str) -> Path:
     refuses with ``host add`` named as the human's repair (02 §2 —
     the verb registers nothing)."""
     hosts = _load_hosts_or_refuse(home)
-    candidate = Path(to).expanduser()
+    try:
+        candidate_key = names.registration_key(Path(to).expanduser().resolve())
+    except (OSError, ValueError):
+        candidate_key = None
     for project in hosts.projects:
         registered = Path(project).expanduser()
         if (slug_for(registered) == to
-                or names.registration_key(registered.resolve()) == names.registration_key(candidate.resolve())):
+                or (candidate_key is not None
+                    and names.registration_key(registered.resolve()) == candidate_key)):
             return registered.resolve()
     raise VerbError(
         f"target {to!r} is not a registered project — "
@@ -9482,10 +9611,11 @@ def _resolve_move_target(home: Path, to: str) -> tuple[str, Path, Path | None]:
         name = to[len("skill:") :]
         hosts = _load_hosts_or_refuse(home)
         try:
+            bucket = names.component_path(home / "skills", name)
             skill_dir_for(hosts, name)  # validity gate only
-        except HostsError as exc:
+        except (HostsError, ValueError) as exc:
             raise VerbError(str(exc)) from exc
-        return f"skill:{name}", names.component_path(home / "skills", name), None
+        return f"skill:{name}", bucket, None
     rest = to[len("project:") :] if isinstance(to, str) and to.startswith("project:") else to
     project_path = _resolve_rehome_target(home, rest)
     slug = slug_for(project_path)
@@ -10710,9 +10840,11 @@ def reroute(
             # shape route()'s own write leg uses — managed via the
             # generic helper, reference via the pure-transform predictor
             # (+ its pointer surface, when the scope carries one).
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             if spec.destination in ("skill-md", "claude-md"):
                 record_path = _write_compile_record_entry(
-                    home, spec, observed_hash, by=message
+                    home, spec, observed_hash, by=message, warnings=warnings,
+                    receipt_retries=receipt_retries,
                 )
                 if record_path is not None:
                     touched = touched + [record_path]
@@ -10756,7 +10888,8 @@ def reroute(
             # reference branch through its own pure-transform predictor
             # (RER1/RER7).
             old_record_path = _write_retirement_compile_record(
-                home, old_retire, old_observed_hash, by=message, skip_target=spec.target
+                home, old_retire, old_observed_hash, by=message, skip_target=spec.target,
+                warnings=warnings, receipt_retries=receipt_retries,
             )
             if old_record_path is not None:
                 touched = touched + [old_record_path]
@@ -10811,6 +10944,7 @@ def reroute(
                 post_notes=post_notes,
                 skip_target=spec.target,
                 user_push=not no_push,
+                receipt_retries=receipt_retries,
             )
             host_note = note
             if hook_route is not None:
@@ -10829,6 +10963,7 @@ def reroute(
                 message=message,
                 warnings=warnings,
                 user_push=not no_push,
+                receipt_retries=receipt_retries,
             )
 
         push = _push_ledger(home, no_push)
@@ -11036,8 +11171,10 @@ def _retire_impl(
             # compile record must be kept in sync with that rewrite (see
             # `_write_retirement_compile_record`'s docstring for the bug
             # this closes), inside this SAME ledger commit.
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             record_path = _write_retirement_compile_record(
-                home, retirement, observed_hash, by=f"{verb_word} {record_id}"
+                home, retirement, observed_hash, by=f"{verb_word} {record_id}",
+                warnings=warnings, receipt_retries=receipt_retries,
             )
             if record_path is not None:
                 touched = touched + [record_path]
@@ -11091,6 +11228,7 @@ def _retire_impl(
                 warnings=warnings,
                 post_notes=post_notes,
                 user_push=not no_push,
+                receipt_retries=receipt_retries,
             )
 
         push = _push_ledger(home, no_push)
@@ -11232,6 +11370,7 @@ def supersede(
             # commit — :func:`_ledger_write`).
             message = f"self-learn: supersede {old_id} → {new_id}"
             touched = supersede_record(home, old_id, new_id, note=note)
+            receipt_retries: dict[Path, _CompileReceiptRetry] = {}
             # U-hostmode REC1/REC9: the superseded record's own doc-target
             # entry drops out of the compile at the host phase below — kept
             # in sync with that rewrite inside this SAME ledger commit (the
@@ -11239,7 +11378,8 @@ def supersede(
             # docstring).
             if spec is not None:
                 record_path = _write_compile_record_entry(
-                    home, spec, observed_hash, by=f"supersede {old_id} → {new_id}"
+                    home, spec, observed_hash, by=f"supersede {old_id} → {new_id}",
+                    warnings=warnings, receipt_retries=receipt_retries,
                 )
                 if record_path is not None:
                     touched = touched + [record_path]
@@ -11301,6 +11441,7 @@ def supersede(
                     warnings=warnings,
                     user_push=not no_push,
                     removal=True,
+                    receipt_retries=receipt_retries,
                 )
             elif removal is not None:
                 host_sha = _remove_hook_script(
@@ -12318,6 +12459,7 @@ def restore_region(
             record_path = _write_compile_record_entry(
                 home, spec, now.observed_sha, by=f"premises restore-region {record_id}",
                 predict_removal=False,
+                warnings=warnings,
             )
             if record_path is None:
                 raise VerbError(
@@ -14145,6 +14287,7 @@ def recompile(
                         record_path = _write_compile_record_entry(
                             home, spec, observed_hash, by=f"recompile {target}",
                             predict_removal=False,
+                            warnings=result.warnings,
                         )
                         # U-hostmode M-10 (code gate r1 fold): §4.5/gate
                         # B-3 rejected a second ledger commit under the
@@ -14258,6 +14401,7 @@ def recompile(
                         record_path = _write_compile_record_entry(
                             home, spec, observed_hash, by=f"recompile {target}",
                             predict_removal=False,
+                            warnings=result.warnings,
                         )
                     # N-6 (code gate r2 fold): batched, not committed here
                     # — see `resync_touched` above.

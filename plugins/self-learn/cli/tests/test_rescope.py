@@ -30,11 +30,12 @@ Sandbox git repos under tmpdirs; the sentinel is XDG-redirected.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from self_learn import cli, ledger_ops, telemetry, verbs
+from self_learn import cli, hosts, ledger_ops, telemetry, verbs
 from self_learn import reconcile as reconcile_mod
 from self_learn.ledger import discover_buckets
 from self_learn.ledger_ops import (
@@ -460,6 +461,27 @@ class TestRescopeRefusals:
             verbs.rescope(env.home, rec.id, to="skill")
         with pytest.raises(verbs.VerbError):
             verbs.rescope(env.home, rec.id, to="skill:")
+
+    @pytest.mark.parametrize("target", [
+        "skill:", "bad:name", "bad?name", "NUL", "name\0with-nul",
+        pytest.param("skill:s*", marks=pytest.mark.skipif(os.name != "nt", reason="Windows name rules")),
+    ])
+    def test_invalid_target_is_a_refusal_for_both_move_verbs(self, env, monkeypatch, capsys, target):
+        record = env.seed_user_record()
+        pending = env.pending_user(record.id)
+        original = pending.read_bytes()
+        head = git(env.home, "rev-parse", "HEAD").stdout
+        monkeypatch.setenv("SELF_LEARN_HOME", str(env.home))
+
+        for verb in ("rescope", "rehome"):
+            with pytest.raises(verbs.VerbError):
+                getattr(verbs, verb)(env.home, record.id, to=target)
+            assert cli.main([verb, record.id, "--to", target]) == 1
+            invalid = "s*" if target == "skill:s*" else target
+            assert repr(invalid) in capsys.readouterr().err
+        assert not hosts._same_path(env.host, target)
+        assert pending.read_bytes() == original
+        assert git(env.home, "rev-parse", "HEAD").stdout == head
 
     def test_refuses_same_scope(self, env):
         rec = env.seed_user_record()

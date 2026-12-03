@@ -272,11 +272,20 @@ def _parse_mode(path: Path, where: str, raw: object) -> str:
     project entry or the ``skills_root`` mapping)."""
     if raw is None:
         return "git"
-    if raw not in HOST_MODES:
+    if not isinstance(raw, str) or raw not in HOST_MODES:
         raise HostsError(
             f"{path}: {where} must be one of {list(HOST_MODES)}, got {raw!r}"
         )
     return raw
+
+
+def _registry_path(registry: Path, where: str, value: str) -> Path:
+    try:
+        if "\0" in value:
+            raise ValueError("embedded null character")
+        return Path(value).expanduser()
+    except (ValueError, RuntimeError) as exc:
+        raise HostsError(f"{registry}: invalid {where} path {value!r}: {exc}") from exc
 
 
 def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
@@ -289,9 +298,9 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
     silently dropped one, which is a rollback hazard (§4.13), not merely
     a courtesy here."""
     path = hosts_path(home)
-    if not path.is_file():
-        return Hosts()
     try:
+        if not path.is_file():
+            return Hosts()
         # The same parse as `_yaml().load`, done once per text per process
         # (one read command places many hosts); this function only reads it.
         data = yamlio.load_text(path.read_text(encoding="utf-8"), kind="rt-block")
@@ -311,9 +320,9 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
     skills_root_mode = "git"
     if raw_root is not None:
         if isinstance(raw_root, str):
-            skills_root = Path(raw_root).expanduser()
+            skills_root = _registry_path(path, "skills_root", raw_root)
         elif isinstance(raw_root, dict):
-            unknown = sorted(set(raw_root) - {"path", "mode"})
+            unknown = sorted(set(raw_root) - {"path", "mode"}, key=repr)
             if unknown:
                 raise HostsError(
                     f"{path}: skills_root has unrecognized key(s) {unknown} "
@@ -324,7 +333,7 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
                 raise HostsError(
                     f"{path}: skills_root.path must be a path string, got {raw_path!r}"
                 )
-            skills_root = Path(raw_path).expanduser()
+            skills_root = _registry_path(path, "skills_root", raw_path)
             skills_root_mode = _parse_mode(path, "skills_root.mode", raw_root.get("mode"))
         else:
             raise HostsError(
@@ -340,19 +349,23 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
             raise HostsError(f"{path}: projects must be a list, got {raw_projects!r}")
         for i, entry in enumerate(raw_projects):
             if isinstance(entry, str) and entry.strip():
-                projects.append(Path(entry).expanduser())
+                projects.append(_registry_path(path, f"projects[{i}]", entry))
             elif isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                unknown = sorted(set(entry) - {"path", "mode"})
+                unknown = sorted(set(entry) - {"path", "mode"}, key=repr)
                 if unknown:
                     raise HostsError(
                         f"{path}: projects[{i}] has unrecognized key(s) "
                         f"{unknown} — only 'path' and 'mode' are known"
                     )
-                p = Path(entry["path"]).expanduser()
+                p = _registry_path(path, f"projects[{i}]", entry["path"])
                 projects.append(p)
                 mode = _parse_mode(path, f"projects[{i}].mode", entry.get("mode"))
                 if mode != "git":
-                    project_modes[names.registration_key(p.resolve())] = mode
+                    try:
+                        key = names.registration_key(p.resolve())
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise HostsError(f"{path}: invalid projects[{i}] path {p}: {exc}") from exc
+                    project_modes[key] = mode
             else:
                 raise HostsError(
                     f"{path}: projects[{i}] must be a path string or a "
@@ -1353,7 +1366,7 @@ def _same_path(a: Path | str, b: Path | str) -> bool:
     try:
         return (names.registration_key(Path(a).expanduser().resolve())
                 == names.registration_key(Path(b).expanduser().resolve()))
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 

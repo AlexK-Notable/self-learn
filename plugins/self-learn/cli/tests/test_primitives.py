@@ -259,6 +259,17 @@ class TestTruncateOldest:
         assert kept[0] != "line-0"  # the oldest lines are gone
         assert p.stat().st_size <= cap
 
+    @pytest.mark.parametrize("endings", [(b"\n",), (b"\r\n",), (b"\n", b"\r\n")])
+    def test_rewrite_applies_the_byte_cap_to_utf8_lines(self, tmp_path, endings):
+        path = tmp_path / "utf8.log"
+        lines = [f"café-{i:02}".encode("utf-8") for i in range(24)]
+        path.write_bytes(b"".join(line + endings[i % len(endings)] for i, line in enumerate(lines)))
+        expected = b"\n".join(lines[-3:]) + b"\n"
+
+        truncate.truncate_oldest(path, cap=len(expected))
+
+        assert path.read_bytes() == expected
+
     def test_a_missing_path_is_silent_not_a_crash(self, tmp_path):
         truncate.truncate_oldest(tmp_path / "nope.log", cap=10)  # no raise
 

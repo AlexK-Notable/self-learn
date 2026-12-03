@@ -49,7 +49,7 @@ def dispatch(home, args):
             result = next((r for r in skill_scripts.listed(home) if r["id"] == args.id), None)
             if result is None:
                 raise ValueError("unknown script id: " + args.id)
-            result["script"] = skill_scripts._held(Path(home), result).read_text()
+            result["script"] = skill_scripts._held(Path(home), result).read_text(encoding="utf-8")
         elif command == "draft":
             from .skill_cli import default_by
             from .script_screen import CREDENTIAL
