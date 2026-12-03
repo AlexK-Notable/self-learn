@@ -54,12 +54,22 @@ def _win_path(path: Path | str, *, limit: int = 260) -> str:
 @contextmanager
 def _python_operand(path: Path, *, limit: int = 260) -> Iterator[str]:
     """Use a native spelling in a Python file call, with the caller's error name."""
+    spelling = str(path)
     native = _win_path(path, limit=limit)
     try:
         yield native
     except OSError as exc:
         if exc.filename == native:
-            exc.filename = str(path)
+            exc.filename = spelling
+        elif (
+            not spelling.startswith(("\\\\?\\", "\\\\.\\"))
+            and isinstance(exc.filename, str)
+            and exc.filename.startswith("\\\\?\\")
+            and Path(exc.filename) in Path(native).parents
+        ):
+            # Recursive mkdir can fail on an ancestor of the supplied path.
+            name = exc.filename[4:]
+            exc.filename = "\\\\" + name[4:] if name.startswith("UNC\\") else name
         raise
 
 

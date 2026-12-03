@@ -515,7 +515,8 @@ def test_long_redundant_relative_spelling_uses_the_normalized_operand(tmp_path, 
 
 
 @windows
-def test_private_parent_mkdir_error_retains_the_ordinary_path(tmp_path):
+@pytest.mark.parametrize("suffix", ["private", "private/nested"], ids=["direct", "nested"])
+def test_private_parent_mkdir_error_retains_the_ordinary_path(tmp_path, suffix):
     folder = tmp_path / ("d" * (233 - len(str(tmp_path))))
     folder.mkdir()
     blocked = folder / ("b" * 56)
@@ -523,7 +524,7 @@ def test_private_parent_mkdir_error_retains_the_ordinary_path(tmp_path):
     fsops.atomic_write(blocked, b"file obstructing the parent")
 
     with pytest.raises(FileExistsError) as failed:
-        fsops.ensure_private_parent(blocked / "private")
+        fsops.ensure_private_parent(blocked / suffix)
 
     assert failed.value.filename == str(blocked)
 
