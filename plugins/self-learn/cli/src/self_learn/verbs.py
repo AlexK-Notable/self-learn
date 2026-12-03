@@ -870,13 +870,10 @@ def _abort_if_unsound(
             home, host_path, mode, target, region_kind, scope_kind=scope_kind, spec=spec
         )
         if spec is not None and spec.scope_kind == "user" and region_kind == "managed":
-            # A fresh user target has no region to check. Only walk the
-            # compile set when the registry is broken, to see whether this
-            # route needs it before the ledger changes.
-            try:
-                load_hosts(home)
-            except HostsError:
-                _compile_set(home, spec)
+            # A fresh user target has no region to check. Resolve the same
+            # candidates the compile will use. Only a candidate whose target
+            # depends on the registry should cause a registry read.
+            _compile_set(home, spec)
     except HostsError as exc:
         # N8 (2026-09-26): the unknown-provenance adoption check compiles
         # the expected region, and `managed_target_for` reads hosts.yaml

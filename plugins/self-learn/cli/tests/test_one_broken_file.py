@@ -18,10 +18,12 @@ into the tmpdir, so the user CLAUDE.md is a sandbox file.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from ruamel.yaml.error import YAMLError
 
-from self_learn import batch, verbs
+from self_learn import batch, hosts, verbs
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from self_learn.ledger_ops import create_record, find_record_path, write_proposal
 from self_learn.records import FrontmatterLoadError, Record
@@ -123,6 +125,58 @@ def test_n8_fresh_user_target_with_no_broken_compile_dependency(tmp_path, monkey
     assert item.state == "applied", item.detail
     assert Record.from_path(find_record_path(env.ledger, user)).status == "routed"
     assert BEGIN_MARKER in target.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("dependent", [False, True], ids=["unused", "required"])
+def test_mixed_registry_keys_only_refuse_a_dependent_sheet_item(tmp_path, monkeypatch, dependent):
+    env = _env(tmp_path, monkeypatch)
+    if dependent:
+        skill = _seed(env.ledger, "lrn-d1000008")
+        verbs.route(env.ledger, skill, dest="claude-md", no_push=True)
+    user = _seed(env.ledger, "lrn-d1000009", scope="user", destination="claude-md")
+    plain = _seed(env.ledger, "lrn-d100000a")
+    target = tmp_path / "home" / ".claude" / "CLAUDE.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Fresh\n", encoding="utf-8")
+    root = json.dumps(env.host.as_posix())
+    (env.ledger / "hosts.yaml").write_text(
+        f"skills_root: {{path: {root}, odd: true, 1: false}}\n", encoding="utf-8",
+    )
+    original_load = verbs.load_hosts
+    calls = []
+
+    def load(home):
+        calls.append(home)
+        return original_load(home)
+
+    monkeypatch.setattr(verbs, "load_hosts", load)
+    first, second = _run(
+        env.ledger, tmp_path,
+        f"  - id: {user}\n    verb: route\n    dest: claude-md\n"
+        f"  - id: {plain}\n    verb: reject\n",
+    ).items
+
+    assert second.state == "applied"
+    assert Record.from_path(find_record_path(env.ledger, plain)).status == "rejected"
+    if dependent:
+        assert calls
+        assert (first.state, first.kind) == ("refused", "needs-person")
+        assert "unrecognized key" in (first.detail or "")
+        assert Record.from_path(find_record_path(env.ledger, user)).status == "pending"
+        assert target.read_text(encoding="utf-8") == "# Fresh\n"
+    else:
+        assert first.state == "applied"
+        assert BEGIN_MARKER in target.read_text(encoding="utf-8")
+        assert calls == []
+
+
+def test_loader_reports_mixed_project_keys(tmp_path):
+    path = json.dumps(tmp_path.as_posix())
+    (tmp_path / "hosts.yaml").write_text(
+        f"projects: [{{path: {path}, odd: true, 1: false}}]\n", encoding="utf-8",
+    )
+    with pytest.raises(hosts.HostsError, match=r"projects\[0\].*unrecognized key"):
+        hosts.load_hosts(tmp_path)
 
 
 @pytest.mark.parametrize("dest", ["skill-md", "claude-md"])
