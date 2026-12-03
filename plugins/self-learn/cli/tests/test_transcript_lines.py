@@ -18,7 +18,7 @@ def put(tmp_path, rows):
     root = tmp_path / "projects"
     path = root / "project" / "session.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     return root, path
 
 
@@ -95,7 +95,7 @@ def test_subagent_old_citation_follows_through_pack_and_excerpt(tmp_path):
     sub = path.parent / "session" / "subagents" / "agent-child.jsonl"
     sub.parent.mkdir(parents=True)
     sub.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in
-                           [row(10, "first\u2028message"), row(11, "subagent report", "assistant")]))
+                           [row(10, "first\u2028message"), row(11, "subagent report", "assistant")]), encoding="utf-8")
     origin = "transcript:session/subagents/agent-child.jsonl#L3"
     cited, ref, failed = steward_inputs._cited_ref({"origin": origin, "quote": "subagent report"}, [root])
     assert cited == origin and failed == "" and ref is not None
@@ -110,7 +110,7 @@ def test_legacy_walk_preserves_position_and_marks_new_advances(tmp_path, monkeyp
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     root, path = put(tmp_path, [row(1, "read" + separator + "already"), row(2, "also read")])
     monkeypatch.setenv("SELF_LEARN_TRANSCRIPTS_DIR", str(root))
-    prefix = path.read_text()
+    prefix = path.read_text(encoding="utf-8")
     legacy = {"lines": len(prefix.splitlines()), "size": path.stat().st_size}
     miner._save_cursors({str(path): legacy})
     cursor_bytes = miner._cursors_path().read_bytes()
