@@ -32,6 +32,6 @@ def truncate_oldest(path: Path, cap: int) -> None:
             if size > cap:
                 break
             keep.append(line)
-        path.write_text("".join(reversed(keep)), encoding="utf-8")
+        path.write_text("".join(reversed(keep)), encoding="utf-8", newline="\n")
     except OSError:
         pass

@@ -2907,7 +2907,7 @@ def _replay_hook_examples(
     replays as one (allow prints nothing, warn prints its message)."""
     with tempfile.TemporaryDirectory(prefix="self-learn-hook-replay-") as scratch:
         probe = Path(scratch) / "guard.sh"
-        probe.write_text(script, encoding="utf-8")
+        probe.write_text(script, encoding="utf-8", newline="\n")
         fsops.finish_mode(probe, 0o700)
         mismatches = replay_examples(probe, examples, hook, record_id)
     if mismatches:
