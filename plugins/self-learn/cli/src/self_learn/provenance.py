@@ -1246,6 +1246,8 @@ def _entry_current(entry: _Entry | None, st: os.stat_result) -> bool:
 
 
 def _same_transcript(a: os.stat_result, b: os.stat_result) -> bool:
+    # A same-size rewrite that restores mtime within one filesystem clock
+    # tick can leave every field equal on either platform.
     return (os.path.samestat(a, b) and a.st_size == b.st_size
             and a.st_mtime_ns == b.st_mtime_ns and a.st_ctime_ns == b.st_ctime_ns)
 

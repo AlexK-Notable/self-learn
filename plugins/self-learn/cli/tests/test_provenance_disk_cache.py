@@ -84,7 +84,7 @@ def test_appended_transcript_is_read_and_saved_then_reused(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("change", ["replace", "in-place"])
-def test_same_size_and_mtime_transcript_change_invalidates_saved_entry(tmp_path, change):
+def test_same_size_transcript_with_new_id_or_change_time_invalidates_saved_entry(tmp_path, change):
     root = transcripts(tmp_path)
     log = next(root.rglob("*.jsonl"))
     assert role(root) == "agent"
@@ -103,7 +103,7 @@ def test_same_size_and_mtime_transcript_change_invalidates_saved_entry(tmp_path,
     assert role(root) == "user"
 
 
-def test_packet_detects_an_in_place_change_with_the_same_mtime(tmp_path):
+def test_packet_rejects_a_new_change_time_with_the_same_mtime(tmp_path):
     root = transcripts(tmp_path)
     log = next(root.rglob("*.jsonl"))
     with pytest.raises(p.NotSmall, match="changed during read"):
