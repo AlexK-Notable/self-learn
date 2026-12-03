@@ -827,6 +827,24 @@ def _abort_if_region_unsound(
         )
 
 
+def _preflight_user_compile_registry(home: Path) -> None:
+    """Validate the registry once if a routed skill's CLAUDE.md needs it."""
+    for path in (home / "skills").glob("*/resolved/lrn-*.md"):
+        try:
+            record = Record.from_path(path)
+        except ledger_ops.UNREADABLE_RECORD_ERRORS:
+            continue
+        routing = record.routing or {}
+        if (
+            record.status == "routed"
+            and record.scope.startswith("skill:")
+            and routing.get("destination") == "claude-md"
+            and routing.get("variant") not in ("local", "rules")
+        ):
+            load_hosts(home)
+            return
+
+
 def _abort_if_unsound(
     home: Path,
     host_path: Path,
@@ -870,10 +888,9 @@ def _abort_if_unsound(
             home, host_path, mode, target, region_kind, scope_kind=scope_kind, spec=spec
         )
         if spec is not None and spec.scope_kind == "user" and region_kind == "managed":
-            # A fresh user target has no region to check. Resolve the same
-            # candidates the compile will use. Only a candidate whose target
-            # depends on the registry should cause a registry read.
-            _compile_set(home, spec)
+            # A fresh user target has no region to check. Probe only for a
+            # skill placement that makes this compile read the registry.
+            _preflight_user_compile_registry(home)
     except HostsError as exc:
         # N8 (2026-09-26): the unknown-provenance adoption check compiles
         # the expected region, and `managed_target_for` reads hosts.yaml

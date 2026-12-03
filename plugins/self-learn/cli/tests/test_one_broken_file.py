@@ -170,6 +170,59 @@ def test_mixed_registry_keys_only_refuse_a_dependent_sheet_item(tmp_path, monkey
         assert calls == []
 
 
+def test_healthy_user_route_only_probes_one_skill_before_its_two_compile_walks(tmp_path, monkeypatch):
+    env = _env(tmp_path, monkeypatch)
+    for rid in ("lrn-d1000020", "lrn-d1000021", "lrn-d1000022"):
+        _seed(env.ledger, rid)
+        verbs.route(env.ledger, rid, dest="claude-md", no_push=True)
+    user = _seed(env.ledger, "lrn-d1000023", scope="user", destination="claude-md")
+    target = tmp_path / "home" / ".claude" / "CLAUDE.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Fresh\n", encoding="utf-8")
+    original_scan = verbs._target_matched_records
+    original_gate = verbs._abort_if_unsound
+    original_read = Record.from_path
+    original_load = verbs.load_hosts
+    walks = []
+    reads_in_gate = []
+    loads_in_gate = []
+    in_gate = False
+
+    def gate(*args, **kwargs):
+        nonlocal in_gate
+        in_gate = True
+        try:
+            return original_gate(*args, **kwargs)
+        finally:
+            in_gate = False
+
+    def read(path, *args, **kwargs):
+        if in_gate:
+            reads_in_gate.append(path)
+        return original_read(path, *args, **kwargs)
+
+    def load(home):
+        if in_gate:
+            loads_in_gate.append(home)
+        return original_load(home)
+
+    def scan(*args, **kwargs):
+        walks.append(in_gate)
+        return original_scan(*args, **kwargs)
+
+    monkeypatch.setattr(verbs, "_abort_if_unsound", gate)
+    monkeypatch.setattr(Record, "from_path", staticmethod(read))
+    monkeypatch.setattr(verbs, "load_hosts", load)
+    monkeypatch.setattr(verbs, "_target_matched_records", scan)
+    (item,) = _run(env.ledger, tmp_path, f"  - id: {user}\n    verb: route\n    dest: claude-md\n").items
+
+    assert item.state == "applied", item.detail
+    assert BEGIN_MARKER in target.read_text(encoding="utf-8")
+    assert walks == [False, False]
+    assert len(reads_in_gate) == 1
+    assert loads_in_gate == [env.ledger]
+
+
 def test_loader_reports_mixed_project_keys(tmp_path):
     path = json.dumps(tmp_path.as_posix())
     (tmp_path / "hosts.yaml").write_text(
