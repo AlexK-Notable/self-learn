@@ -622,7 +622,7 @@ _HERMES_CACHE: dict[str, tuple[tuple[DbStamp, DbStamp], tuple[Send, ...]]] = {}
 
 def _db_stamp(path: Path) -> DbStamp:
     try:
-        st = path.stat()
+        st = _path_stat(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
     return st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev, st.st_ctime_ns

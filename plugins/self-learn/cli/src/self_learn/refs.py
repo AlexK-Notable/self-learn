@@ -265,8 +265,7 @@ def _roots(roots: Sequence[Path | str] | None) -> list[Path]:
 
 @lru_cache(maxsize=16)
 def _lines_cached(
-    path: str, _mtime_ns: int, _size: int, strict: bool = False,
-    _ctime_ns: int = 0, _mode: int = 0,
+    path: str, _stamp: provenance.Fingerprint, strict: bool = False,
 ) -> tuple[str, ...]:
     with open(path, encoding="utf-8", errors="strict" if strict else "replace", newline="\n") as fh:
         try:
@@ -278,8 +277,7 @@ def _lines_cached(
 
 
 def _lines(path: Path, *, strict: bool = False) -> tuple[str, ...]:
-    st = path.stat()
-    return _lines_cached(str(path), st.st_mtime_ns, st.st_size, strict, st.st_ctime_ns, st.st_mode)
+    return _lines_cached(str(path), provenance._stat_fingerprint(provenance._path_stat(path)), strict)
 
 
 @dataclass(frozen=True)
