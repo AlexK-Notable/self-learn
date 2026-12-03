@@ -970,6 +970,12 @@ def _rules_file_goes(home: Path, spec: TargetSpec) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _CompileReceiptRetry:
+    observed_hash: str | None
+    by: str
+
+
 def _write_compile_record_entry(
     home: Path,
     spec: TargetSpec,
@@ -979,6 +985,7 @@ def _write_compile_record_entry(
     intent: "intents.Intent | None" = None,
     predict_removal: bool = True,
     warnings: list[str] | None = None,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> Path | None:
     """U-hostmode REC1/REC9: write (but do not commit) the compile-record
     entry for ``spec``'s primary target, if it is a region kind this
@@ -1025,6 +1032,7 @@ def _write_compile_record_entry(
                 by=by,
                 delete=True,
                 intent=intent,
+                strict=receipt_retries is not None,
             )
         if region_kind == "managed":
             expected = _expected_managed_region(home, spec)
@@ -1048,21 +1056,23 @@ def _write_compile_record_entry(
             host=host_label,
             mode=spec.mode,
         )
-    except HostsError as exc:
-        warning = (
-            f"could not update the compile receipt for {spec.target} ({exc}) — "
-            "fix hosts.yaml and run `self-learn recompile` to repair"
-        )
-        print(f"self-learn: {warning}", file=sys.stderr)
-        if warnings is not None:
-            warnings.append(warning)
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError, HostsError) as exc:
+        if receipt_retries is not None:
+            receipt_retries[spec.target] = _CompileReceiptRetry(observed_hash, by)
+        elif isinstance(exc, HostsError):
+            _warn_compile_receipt(spec.target, exc, warnings)
         return None
-    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
-        # Defensive only (§4.5's own compile step will raise its own,
-        # more specific error at the host phase if the ledger state is
-        # genuinely broken) — never let record bookkeeping break a
-        # resolution that would otherwise succeed.
-        return None
+
+
+def _warn_compile_receipt(target: Path, exc: Exception, warnings: list[str] | None) -> None:
+    warning = (
+        f"could not update the compile receipt for {target} ({exc}) — "
+        "fix the receipt error and review the target before accepting its managed "
+        "region with `self-learn recompile --adopt`"
+    )
+    print(f"self-learn: {warning}", file=sys.stderr)
+    if warnings is not None:
+        warnings.append(warning)
 
 
 def _unrecorded_region_is_current(
@@ -1148,6 +1158,7 @@ def _resync_region_entry(
     by: str,
     delete: bool = False,
     intent: "intents.Intent | None" = None,
+    strict: bool = False,
 ) -> Path | None:
     """THE single place, for every verb and every region kind, that
     writes (or clears) a compile-record entry after a region write —
@@ -1212,6 +1223,8 @@ def _resync_region_entry(
             mode=mode,
         )
     except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
+        if strict:
+            raise
         # Defensive only, matching `_write_compile_record_entry` (never
         # let record bookkeeping break a resolution that would
         # otherwise succeed).
@@ -5839,6 +5852,36 @@ def _undo_host_write(
     return "the host file was put back as it was and unstaged"
 
 
+def _retry_compile_receipt(
+    home: Path,
+    spec: TargetSpec,
+    record_id: str,
+    result: object,
+    retry: _CompileReceiptRetry,
+    warnings: list[str],
+) -> None:
+    """Record the compiler's actual output while both write locks are held."""
+    assert spec.target is not None
+    try:
+        if not isinstance(result, SectionResult):
+            raise CompileError("host compiler did not return the managed bytes")
+        expected = compiled.region_bytes(result.text, "managed")
+        removed = spec.variant == "rules" and result.text == "" and not spec.target.is_file()
+        if expected is None and not removed:
+            raise CompileError("host compiler did not return a managed region")
+        path = _resync_region_entry(
+            home, host_path=spec.host_path, scope_kind=spec.scope_kind,
+            mode=spec.mode, target=spec.target, region_kind="managed",
+            expected=expected, observed_hash=retry.observed_hash, by=retry.by,
+            delete=removed, strict=True,
+        )
+        if path is not None:
+            _commit_ledger(home, [path], f"self-learn: resync compile receipt for {record_id}")
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError,
+            HostsError, gitops.GitOpsError) as exc:
+        _warn_compile_receipt(spec.target, exc, warnings)
+
+
 def _host_phase(
     home: Path,
     spec: TargetSpec,
@@ -5851,6 +5894,7 @@ def _host_phase(
     user_push: bool = True,
     removal: bool = False,
     keep_empty_rules: bool = False,
+    receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> tuple[object | None, str | None]:
     """Steps (e): compile + HOST commit under the sentinel hold. On ANY
     failure after the ledger commit: loud drift warning naming
@@ -5879,8 +5923,12 @@ def _host_phase(
     ``recompile``) already holds the SAME lock (keyed by the same
     resolved path), this is a re-entrant pass-through
     (``gitops._held_locks``)."""
+    retry = receipt_retries.get(spec.target) if receipt_retries is not None and spec.target else None
+    ledger_lock = _ledger_write(home) if retry is not None else contextlib.nullcontext()
     try:
-        with gitops.host_lock(spec.host_path, spec.mode):
+        with ledger_lock as recovered, gitops.host_lock(spec.host_path, spec.mode):
+            if recovered is not None:
+                intents.announce_recovered(recovered)
             if spec.mode == "plain":
                 # G1 (D-DEPLOY §1.1): the ignore line goes in first, under
                 # this lock, just before the file is written -- and the
@@ -5966,6 +6014,8 @@ def _host_phase(
                 # commit's undo removed the stamped scaffold, and no row
                 # may name a folder that is not there.
                 compile_result = _own_routed_scaffold(home, spec, compile_result, warnings)
+            if retry is not None:
+                _retry_compile_receipt(home, spec, record_id, compile_result, retry, warnings)
         return compile_result, host_sha
     except _HOST_PHASE_ERRORS as exc:
         warning = (
@@ -7084,9 +7134,10 @@ def _execute_route(
         # closing the gap where a kill between any of these three and
         # `intents.complete` used to land a compile record for a route
         # that intent recovery then rolled BACK, and vice versa.
+        receipt_retries: dict[Path, _CompileReceiptRetry] = {}
         record_path = _write_compile_record_entry(
             home, spec, observed_hash, by=f"{verb_label} {record_id}", intent=intent,
-            warnings=warnings,
+            warnings=warnings, receipt_retries=receipt_retries,
         )
         if record_path is not None:
             touched = touched + [record_path]
@@ -7215,6 +7266,7 @@ def _execute_route(
             message=message,
             warnings=warnings,
             user_push=not no_push,
+            receipt_retries=receipt_retries,
         )
 
     # (e2) retirement HOST phase for the superseded old record.

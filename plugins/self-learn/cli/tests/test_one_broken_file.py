@@ -23,11 +23,11 @@ import json
 import pytest
 from ruamel.yaml.error import YAMLError
 
-from self_learn import batch, hosts, verbs
+from self_learn import batch, compiled, hosts, verbs
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from self_learn.ledger_ops import create_record, find_record_path, write_proposal
 from self_learn.records import FrontmatterLoadError, Record
-from support import commit_all, make_behavior, make_env, proposal_dict
+from support import commit_all, git, make_behavior, make_env, proposal_dict
 
 MALFORMED_HOSTS = "skills_root: [unclosed\n"
 
@@ -47,8 +47,8 @@ def _env(tmp_path, monkeypatch):
     return env
 
 
-def _seed(home, rid, *, scope="skill:s", destination=None):
-    create_record(home, make_behavior(record_id=rid, scope=scope))
+def _seed(home, rid, *, scope="skill:s", destination=None, project_path=None):
+    create_record(home, make_behavior(record_id=rid, scope=scope), project_path=project_path)
     fields = {"destination": destination} if destination else {}
     write_proposal(home, rid, proposal_dict(scope=scope, **fields))
     commit_all(home, f"seed {rid}")
@@ -179,10 +179,7 @@ def test_loader_reports_mixed_project_keys(tmp_path):
         hosts.load_hosts(tmp_path)
 
 
-@pytest.mark.parametrize("fault", ["receipt", "host-write"])
-def test_registry_failure_during_route_reports_the_missing_receipt_or_host_write(
-    tmp_path, monkeypatch, capsys, fault,
-):
+def test_registry_failure_during_route_reports_the_missing_host_write(tmp_path, monkeypatch, capsys):
     env = _env(tmp_path, monkeypatch)
     user = _seed(env.ledger, "lrn-d100000b", scope="user", destination="claude-md")
     plain = _seed(env.ledger, "lrn-d100000c")
@@ -195,10 +192,7 @@ def test_registry_failure_during_route_reports_the_missing_receipt_or_host_write
         injections.append(True)
         raise hosts.HostsError("hosts.yaml became unreadable")
 
-    if fault == "receipt":
-        monkeypatch.setattr(verbs, "_expected_managed_region", registry_failed)
-    else:
-        monkeypatch.setattr(verbs, "_apply_target", registry_failed)
+    monkeypatch.setattr(verbs, "_apply_target", registry_failed)
     first, second = _run(
         env.ledger, tmp_path,
         f"  - id: {user}\n    verb: route\n    dest: claude-md\n"
@@ -209,17 +203,61 @@ def test_registry_failure_during_route_reports_the_missing_receipt_or_host_write
     assert (first.state, second.state) == ("applied", "applied")
     assert Record.from_path(find_record_path(env.ledger, user)).status == "routed"
     receipt = env.ledger / "compiled" / "user.yaml"
-    if fault == "receipt":
-        assert BEGIN_MARKER in target.read_text(encoding="utf-8")
-        assert not receipt.exists()
-        expected = "compile receipt"
-    else:
-        assert receipt.is_file()
-        assert target.read_text(encoding="utf-8") == "# Fresh\n"
-        expected = "HOST PHASE FAILED"
-    assert any(expected in warning and "self-learn recompile" in warning for warning in first.warnings)
+    assert receipt.is_file()
+    assert target.read_text(encoding="utf-8") == "# Fresh\n"
+    assert any("HOST PHASE FAILED" in warning and "self-learn recompile" in warning
+               for warning in first.warnings)
     stderr = capsys.readouterr().err
-    assert expected in stderr and "self-learn recompile" in stderr
+    assert "HOST PHASE FAILED" in stderr and "self-learn recompile" in stderr
+
+
+@pytest.mark.parametrize("placement", ["fresh-user", "receipted-user", "git-project"])
+def test_a_successful_host_write_repairs_the_receipt_and_the_next_route_applies(
+    tmp_path, monkeypatch, capsys, placement,
+):
+    env = _env(tmp_path, monkeypatch)
+    project = placement == "git-project"
+    scope = "project" if project else "user"
+    host = env.host if project else tmp_path / "home" / ".claude"
+    host.mkdir(parents=True, exist_ok=True)
+    target = host / "CLAUDE.md"
+    key = compiled.region_key(host, target)
+    slug = hosts.host_slug(env.ledger, host, scope_kind=scope)
+
+    def seed(rid):
+        return _seed(
+            env.ledger, rid, scope=scope, destination="claude-md",
+            project_path=host if project else None,
+        )
+
+    if placement == "receipted-user":
+        first = seed("lrn-d1000011")
+        verbs.route(env.ledger, first, dest="claude-md", no_push=True)
+        assert compiled.entry_for(compiled.load_record(env.ledger, slug), key)
+    else:
+        assert not compiled.entry_for(compiled.load_record(env.ledger, slug), key)
+    rid = seed("lrn-d1000012")
+    next_id = seed("lrn-d1000013")
+    capsys.readouterr()
+
+    def fail_prediction(*args, **kwargs):
+        raise hosts.HostsError("receipt prediction unavailable")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(verbs, "_expected_managed_region", fail_prediction)
+        (item,) = _run(env.ledger, tmp_path, f"  - id: {rid}\n    verb: route\n    dest: claude-md\n").items
+
+    assert item.state == "applied", item.detail
+    assert Record.from_path(find_record_path(env.ledger, rid)).status == "routed"
+    section = compiled.region_bytes(target.read_text(encoding="utf-8"), "managed")
+    assert section
+    entry = compiled.entry_for(compiled.load_record(env.ledger, slug), key)
+    assert entry and entry["sha256"] == compiled.sha256_hex(section)
+    assert entry["sha256"] in git(env.ledger, "show", f"HEAD:compiled/{slug}.yaml").stdout
+    assert not any("compile receipt" in warning for warning in item.warnings)
+    assert "compile receipt" not in capsys.readouterr().err
+    (next_item,) = _run(env.ledger, tmp_path, f"  - id: {next_id}\n    verb: route\n    dest: claude-md\n").items
+    assert next_item.state == "applied", next_item.detail
 
 
 @pytest.mark.parametrize("dest", ["skill-md", "claude-md"])
