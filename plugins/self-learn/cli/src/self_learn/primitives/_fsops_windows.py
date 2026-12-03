@@ -41,11 +41,26 @@ def _win_path(path: Path | str, *, limit: int = 260) -> str:
     # Extended paths must be absolute, with backslashes and without "." or
     # ".." components. abspath does this without following any links.
     absolute = os.path.abspath(spelling)
-    if len(absolute.encode("utf-16-le", errors="surrogatepass")) < 2 * limit:
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        return absolute
+    if all(len(value.encode("utf-16-le", errors="surrogatepass")) < 2 * limit
+           for value in (spelling, absolute)):
         return spelling
     if absolute.startswith("\\\\"):
         return "\\\\?\\UNC\\" + absolute[2:]
     return "\\\\?\\" + absolute
+
+
+@contextmanager
+def _python_operand(path: Path, *, limit: int = 260) -> Iterator[str]:
+    """Use a native spelling in a Python file call, with the caller's error name."""
+    native = _win_path(path, limit=limit)
+    try:
+        yield native
+    except OSError as exc:
+        if exc.filename == native:
+            exc.filename = str(path)
+        raise
 
 
 @contextmanager
@@ -253,9 +268,9 @@ def _verify_private(path: Path, principals) -> None:
     current = path.absolute()
     while True:
         _refuse_link(current)
-        native = _win_path(current)
-        if not stat.S_ISDIR(os.stat(native).st_mode):
-            raise NotADirectoryError(errno.ENOTDIR, "expected a private directory", str(current))
+        with _python_operand(current) as native:
+            if not stat.S_ISDIR(os.stat(native).st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "expected a private directory", str(current))
         sd = security.GetNamedSecurityInfo(native, security.SE_FILE_OBJECT,
                                            security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION)
         protected = sd.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED
@@ -291,7 +306,8 @@ def ensure_private_parent(path: Path) -> None:
         if bits and not bits & stat.FILE_ATTRIBUTE_DIRECTORY:
             raise FileExistsError(errno.EEXIST, "private directory name is occupied", str(path))
         if not bits:
-            Path(_win_path(path.parent, limit=248)).mkdir(parents=True, exist_ok=True)
+            with _python_operand(path.parent, limit=248) as native:
+                Path(native).mkdir(parents=True, exist_ok=True)
             acl = security.ACL()
             for sid in principals:
                 acl.AddAccessAllowedAceEx(security.ACL_REVISION, _INHERIT, ntsecuritycon.FILE_ALL_ACCESS, sid)
@@ -369,7 +385,10 @@ def reopenable_text(text: str, *, prefix: str, suffix: str) -> Iterator[Path]:
 
 def open_for_mode(path: Path, kind: Literal["x", "xb", "a"], *,
                   mode: int | None = None, encoding: str | None = None) -> IO[Any]:
-    opener = None if kind == "a" else lambda name, flags: _exclusive_fd(name)
+    if kind == "a":
+        with _python_operand(path) as native:
+            return open(native, kind, encoding="utf-8" if encoding is None else encoding, newline="\n")
+    opener = lambda name, flags: _exclusive_fd(name)
     if kind == "xb":
         return open(path, kind, encoding=encoding, opener=opener)
     return open(path, kind, encoding="utf-8" if encoding is None else encoding, newline="\n", opener=opener)
@@ -377,10 +396,11 @@ def open_for_mode(path: Path, kind: Literal["x", "xb", "a"], *,
 
 def finish_mode(path: Path, mode: int, *, method: Literal["path", "os"] = "path") -> None:
     mapped = stat.S_IWRITE if mode & stat.S_IWUSR else stat.S_IREAD
-    if method == "os":
-        os.chmod(path, mapped)
-    else:
-        Path(path).chmod(mapped)
+    with _python_operand(path) as native:
+        if method == "os":
+            os.chmod(native, mapped)
+        else:
+            Path(native).chmod(mapped)
 
 
 def stat_provenance(path: Path, *, follow_symlinks: bool) -> os.stat_result:
@@ -426,17 +446,20 @@ class _Directory:
     def __init__(self, path: Path):
         self.path = path.absolute()
         _refuse_links(self.path)
-        if not stat.S_ISDIR(self.path.stat().st_mode):
-            raise NotADirectoryError(errno.ENOTDIR, "expected a directory", str(path))
+        with _python_operand(self.path) as native:
+            if not stat.S_ISDIR(os.stat(native).st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "expected a directory", str(path))
 
     def entries(self):
         _refuse_links(self.path)
-        return os.scandir(self.path)
+        with _python_operand(self.path) as native:
+            return os.scandir(native)
 
     def unlink(self, name: str) -> None:
         _check_name(name)
         _refuse_links(self.path)
-        (self.path / name).unlink()
+        with _python_operand(self.path / name) as native:
+            Path(native).unlink()
 
 
 def safe_directory(path: Path):

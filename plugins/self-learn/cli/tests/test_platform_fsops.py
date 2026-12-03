@@ -461,6 +461,90 @@ def test_extended_unc_rename_preserves_the_callers_error_filenames(monkeypatch):
     assert (missing.value.filename, missing.value.filename2) == (src, dst)
 
 
+@windows
+def test_append_uses_extended_paths_without_exposing_them_in_errors(tmp_path):
+    folder = tmp_path / ("d" * (233 - len(str(tmp_path))))
+    folder.mkdir()
+    path = folder / ("a" * 56)
+    assert len(str(path)) >= 260
+    fsops.atomic_write(path, b"first\n")
+
+    with fsops.open_for_mode(path, "a") as stream:
+        stream.write("second\n")
+    assert Path("\\\\?\\" + str(path)).read_bytes() == b"first\nsecond\n"
+
+    missing = path / "absent" / "log"
+    with pytest.raises(OSError) as failed:
+        fsops.open_for_mode(missing, "a")
+    assert failed.value.filename == str(missing)
+
+
+@windows
+@pytest.mark.parametrize("method", ["os", "path"])
+def test_finish_mode_uses_long_paths_and_reports_the_original_name(tmp_path, method):
+    folder = tmp_path / ("d" * (233 - len(str(tmp_path))))
+    folder.mkdir()
+    path = folder / ("m" * 56)
+    assert len(str(path)) >= 260
+    fsops.atomic_write(path, b"content\n")
+    extended = Path("\\\\?\\" + str(path))
+    assert extended.stat().st_mode & stat.S_IWUSR
+
+    try:
+        fsops.finish_mode(path, 0o400, method=method)
+        assert not extended.stat().st_mode & stat.S_IWUSR
+    finally:
+        extended.chmod(stat.S_IWRITE)
+
+    missing = path.with_name("n" * 56)
+    with pytest.raises(FileNotFoundError) as failed:
+        fsops.finish_mode(missing, 0o400, method=method)
+    assert failed.value.filename == str(missing)
+
+
+@windows
+def test_long_redundant_relative_spelling_uses_the_normalized_operand(tmp_path, monkeypatch):
+    (tmp_path / "s").mkdir()
+    monkeypatch.chdir(tmp_path)
+    spelling = Path("s\\..\\" * 55 + "published")
+    assert len(str(spelling)) >= 260 > len(str(tmp_path / "published"))
+
+    fsops.atomic_write(spelling, b"contents\n")
+
+    assert (tmp_path / "published").read_bytes() == b"contents\n"
+
+
+@windows
+def test_private_parent_mkdir_error_retains_the_ordinary_path(tmp_path):
+    folder = tmp_path / ("d" * (233 - len(str(tmp_path))))
+    folder.mkdir()
+    blocked = folder / ("b" * 56)
+    assert len(str(blocked)) >= 260
+    fsops.atomic_write(blocked, b"file obstructing the parent")
+
+    with pytest.raises(FileExistsError) as failed:
+        fsops.ensure_private_parent(blocked / "private")
+
+    assert failed.value.filename == str(blocked)
+
+
+@windows
+def test_safe_directory_can_enumerate_and_unlink_beyond_max_path(tmp_path):
+    folder = tmp_path / ("d" * (233 - len(str(tmp_path))))
+    folder.mkdir()
+    path = folder / ("s" * 56)
+    assert len(str(path)) >= 260
+    extended = Path("\\\\?\\" + str(path))
+    extended.mkdir()
+    (extended / "cached").write_bytes(b"contents")
+
+    with fsops.safe_directory(path) as directory:
+        with directory.entries() as entries:
+            assert [(entry.name, entry.stat().st_size) for entry in entries] == [("cached", 8)]
+        directory.unlink("cached")
+    assert list(extended.iterdir()) == []
+
+
 def test_lazy_native_dispatch(tmp_path):
     script = """
         import os, sys
