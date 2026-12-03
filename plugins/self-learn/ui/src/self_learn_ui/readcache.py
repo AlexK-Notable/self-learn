@@ -52,29 +52,33 @@ READ_TTL_SECS = 30.0
 def head_signature(home: Path) -> str | None:
     """The ledger's git HEAD, read from the files (no subprocess): the
     commit id HEAD names, or HEAD's own text when it is detached or its ref
-    cannot be found. ``None`` when *home* is not a git repository."""
+    cannot be found. Return ``None`` when the metadata cannot be read or decoded."""
     try:
         git_dir = Path(home) / ".git"
         if git_dir.is_file():  # a worktree/submodule pointer
-            text = git_dir.read_text().strip()
+            text = git_dir.read_text(encoding="utf-8").strip()
             if text.startswith("gitdir:"):
                 git_dir = (Path(home) / text.split(":", 1)[1].strip()).resolve()
-        head = (git_dir / "HEAD").read_text().strip()
-    except OSError:
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError, RuntimeError):
         return None
     if not head.startswith("ref:"):
-        return head
+        return head or None
     ref = head.split(":", 1)[1].strip()
     try:
-        return (git_dir / ref).read_text().strip()
-    except OSError:
+        return (git_dir / ref).read_text(encoding="utf-8").strip() or None
+    except (FileNotFoundError, NotADirectoryError):
         pass
+    except (OSError, ValueError):
+        return None
     try:  # a packed ref
-        for line in (git_dir / "packed-refs").read_text().splitlines():
+        for line in (git_dir / "packed-refs").read_text(encoding="utf-8").splitlines():
             if line.endswith(" " + ref):
-                return line.split(" ", 1)[0]
-    except OSError:
+                return line.split(" ", 1)[0] or None
+    except (FileNotFoundError, NotADirectoryError):
         pass
+    except (OSError, ValueError):
+        return None
     return head
 
 
