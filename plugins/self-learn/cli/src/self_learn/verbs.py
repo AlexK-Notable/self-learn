@@ -9453,11 +9453,15 @@ def _resolve_rehome_target(home: Path, to: str) -> Path:
     refuses with ``host add`` named as the human's repair (02 §2 —
     the verb registers nothing)."""
     hosts = _load_hosts_or_refuse(home)
-    candidate = Path(to).expanduser()
+    try:
+        candidate_key = names.registration_key(Path(to).expanduser().resolve())
+    except (OSError, ValueError):
+        candidate_key = None
     for project in hosts.projects:
         registered = Path(project).expanduser()
         if (slug_for(registered) == to
-                or names.registration_key(registered.resolve()) == names.registration_key(candidate.resolve())):
+                or (candidate_key is not None
+                    and names.registration_key(registered.resolve()) == candidate_key)):
             return registered.resolve()
     raise VerbError(
         f"target {to!r} is not a registered project — "
@@ -9491,10 +9495,11 @@ def _resolve_move_target(home: Path, to: str) -> tuple[str, Path, Path | None]:
         name = to[len("skill:") :]
         hosts = _load_hosts_or_refuse(home)
         try:
+            bucket = names.component_path(home / "skills", name)
             skill_dir_for(hosts, name)  # validity gate only
-        except HostsError as exc:
+        except (HostsError, ValueError) as exc:
             raise VerbError(str(exc)) from exc
-        return f"skill:{name}", names.component_path(home / "skills", name), None
+        return f"skill:{name}", bucket, None
     rest = to[len("project:") :] if isinstance(to, str) and to.startswith("project:") else to
     project_path = _resolve_rehome_target(home, rest)
     slug = slug_for(project_path)

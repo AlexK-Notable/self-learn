@@ -1353,7 +1353,7 @@ def _same_path(a: Path | str, b: Path | str) -> bool:
     try:
         return (names.registration_key(Path(a).expanduser().resolve())
                 == names.registration_key(Path(b).expanduser().resolve()))
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
