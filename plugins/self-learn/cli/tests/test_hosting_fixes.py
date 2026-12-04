@@ -1431,3 +1431,18 @@ def test_registry_write_keeps_change_committed_while_waiting_for_lock(
     else:
         host_rebind(env.ledger, str(project_repo), moved)
     assert arrived and extra in load_hosts(env.ledger).projects
+
+@pytest.mark.parametrize("mapping", [False, True])
+def test_padded_absolute_paths_in_registry(env, project_repo, mapping):
+    padded = f"  {project_repo}  "
+    entry = {"path": padded, "mode": "plain"} if mapping else padded
+    (env.ledger / "hosts.yaml").write_text(json.dumps({"skills_root": entry, "projects": [entry]}))
+    registry = load_hosts(env.ledger)
+    assert registry.skills_root == project_repo and registry.projects == [project_repo]
+
+
+def test_registered_directory_with_significant_final_space(env, tmp_path):
+    repo = tmp_path / "final space "
+    repo.mkdir()
+    host_add(env.ledger, repo, "project", mode="plain")
+    assert repo in load_hosts(env.ledger).projects

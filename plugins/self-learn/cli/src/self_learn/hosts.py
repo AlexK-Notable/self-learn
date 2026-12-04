@@ -284,6 +284,17 @@ def _parse_mode(path: Path, where: str, raw: object) -> str:
     return raw
 
 
+def _registry_entry(entry):
+    """Ignore surrounding padding that hides an absolute path. An absolute
+    name starting at column one may legitimately end in a space on POSIX."""
+    value = entry.get("path") if isinstance(entry, dict) else entry
+    if isinstance(value, str) and value[:1].isspace():
+        trimmed = value.strip()
+        if Path(trimmed).is_absolute() or _WINDOWS_SPELLED.match(trimmed) or trimmed.startswith("~/"):
+            return {**entry, "path": trimmed} if isinstance(entry, dict) else trimmed
+    return entry
+
+
 def _registry_path(registry: Path, where: str, value: str) -> Path:
     try:
         if "\0" in value:
@@ -315,6 +326,11 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
         return Hosts()
     if not isinstance(data, dict):
         raise HostsError(f"{path} must be a YAML mapping, got {type(data).__name__}")
+
+    data = dict(data)  # the parsed YAML object may be shared by the read cache
+    data["skills_root"] = _registry_entry(data.get("skills_root"))
+    if isinstance(data.get("projects"), list):
+        data["projects"] = [_registry_entry(entry) for entry in data["projects"]]
 
     if os.name == "nt":
         from .primitives._capture_windows import local_registry
@@ -420,8 +436,8 @@ def refuse_shared_registry(home: Path | str) -> None:
     if isinstance(projects, list):
         entries += [(f"projects[{i}]", entry) for i, entry in enumerate(projects)]
     for where, entry in entries:
+        entry = _registry_entry(entry)
         value = entry.get("path") if isinstance(entry, dict) else entry
-        value = value.strip() if isinstance(value, str) else value  # as load_hosts reads it
         if isinstance(value, str) and value and _other_platform_path(value):
             raise HostsError(
                 f"{path}: {where} is {value!r}, a path from another platform; a "
