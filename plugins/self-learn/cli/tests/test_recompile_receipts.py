@@ -56,3 +56,39 @@ def test_recompile_receipts_the_render_it_performed(tmp_path, monkeypatch, mode)
     assert entry["sha256"] == compiled.sha256_hex(region)
     assert entry["based_on_sha256"] is None
     assert locks_at_write == [True]
+
+
+@pytest.mark.parametrize("mode", ["plain", "git"])
+@pytest.mark.parametrize("action", ["route", "recompile"])
+def test_canonical_content_repairs_an_obsolete_receipt_once(tmp_path, mode, action):
+    home, host = _placed(tmp_path, mode)
+    target = host / "CLAUDE.md"
+    before = target.read_bytes()
+    region = compiled.region_bytes(target.read_text(), "managed")
+    assert region and RID.encode() in region
+    slug = hosts.host_slug(home, host, scope_kind="project")
+    compiled.write_entry(
+        home, slug, "CLAUDE.md", region="managed", sha256="0" * 64,
+        based_on_sha256="1" * 64, nbytes=0, by="old write", host=str(host), mode=mode,
+    )
+    commit_all(home, "seed obsolete receipt")
+    head = gitops.head_sha(home)
+    if action == "route":
+        second = "lrn-5e1f0102"
+        create_record(home, make_behavior(scope="project", record_id=second), project_path=host)
+        commit_all(home, "seed second lesson")
+        verbs.route(home, second, dest="claude-md", no_push=True)
+        assert second in target.read_text()
+    else:
+        outcome = verbs.recompile(home, no_push=True)
+        assert any(e.target == target and not e.skipped for e in outcome.entries), outcome.warnings
+        assert target.read_bytes() == before
+        assert gitops.head_sha(home) != head
+    observed = compiled.region_bytes(target.read_text(), "managed")
+    assert observed
+    entry = compiled.load_record(home, slug)["targets"]["CLAUDE.md"]
+    assert entry["sha256"] == compiled.sha256_hex(observed)
+    assert entry["based_on_sha256"] == compiled.sha256_hex(region)
+    head = gitops.head_sha(home)
+    verbs.recompile(home, no_push=True)
+    assert gitops.head_sha(home) == head

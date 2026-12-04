@@ -763,11 +763,9 @@ def _abort_if_region_unsound(
     this compiles what the LEDGER'S CURRENT records (this call's own new
     record not yet among them — pre-flight runs before ``resolve_record``
     marks it routed) would render for this exact target; a byte-for-byte
-    match means the on-disk region IS self-learn's own prior output, just
-    missing its ledger-side receipt, and is ADOPTED — printed, not
-    refused — instead of blocking every existing host's first post-
-    upgrade route. Content that does not match is genuinely foreign
-    (H-3) and still refuses, exactly as before this fold. Callers that
+    match also permits recovery when an obsolete receipt says ``edited``:
+    the incoming write will replace only bytes the current ledger already
+    renders. Unmatched bytes keep their normal provenance verdict. Callers that
     omit ``spec`` (or the non-``managed`` region kinds — REC5's row 2 is
     a ``managed``-only compiler comparison; ``reference``/``pointer``/
     ``script`` have no equivalent single-target render to compile
@@ -801,7 +799,7 @@ def _abort_if_region_unsound(
         # S-104: the steward's fold of exactly these bytes
         # (`fold_region`); the caller's write records them as based_on.
         return
-    if verdict == "unknown" and region_kind == "managed" and spec is not None:
+    if verdict in ("unknown", "edited") and region_kind == "managed" and spec is not None:
         try:
             expected = _expected_managed_region(home, spec)
         except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
@@ -814,8 +812,7 @@ def _abort_if_region_unsound(
             # write HERE; this function only decides refuse-vs-proceed.
             print(
                 f"self-learn: adopting {target} — self-learn-compiled "
-                "content with no compile record yet (first route under "
-                "U-hostmode); this route writes the record entry",
+                f"content matches the ledger render ({verdict} receipt)",
                 file=sys.stderr,
             )
             return
@@ -1095,37 +1092,19 @@ def _warn_compile_receipt(target: Path, exc: Exception, warnings: list[str]) -> 
     warnings.append(warning)
 
 
-def _unrecorded_region_is_current(
-    home: Path, spec: TargetSpec, observed_hash: str | None
+def _canonical_region_needs_receipt(
+    home: Path, spec: TargetSpec, observed_hash: str | None, rendered: bytes | None,
 ) -> bool:
-    """S-102 (M2.4): True when *spec*'s managed region has no
-    compile-record entry (verdict ``unknown``) and the bytes on disk are
-    exactly the region the ledger's current records would render -- the
-    same equality :func:`_abort_if_region_unsound` already applies before
-    it lets such a region through as "adopting". Anything that cannot be
-    read answers False (write nothing); a region with an entry, a hand
-    edit, and a non-``managed`` kind all answer False too."""
-    if observed_hash is None or spec.target is None:
+    """A no-op render can repair provenance when disk already matches its output."""
+    if spec.target is None or rendered is None or compiled.sha256_hex(rendered) != observed_hash:
         return False
-    region_kind = _region_kind_for(spec)
-    if region_kind != "managed":
-        return False
+    slug = host_slug(home, spec.host_path, scope_kind=spec.scope_kind)
+    key = compiled.region_key(spec.host_path, spec.target, "managed")
     try:
-        slug = host_slug(home, spec.host_path, scope_kind=spec.scope_kind)
-        entry = compiled.entry_for(
-            compiled.load_record(home, slug),
-            compiled.region_key(spec.host_path, spec.target, region_kind),
-            region=region_kind,
-        )
-        if compiled.verdict_for(entry, observed_hash) != "unknown":
-            return False
-        expected = _expected_managed_region(home, spec)
-    except (
-        OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError,
-        HostsError,
-    ):
+        entry = compiled.entry_for(compiled.load_record(home, slug), key, region="managed")
+    except compiled.CompiledRecordError:
         return False
-    return expected is not None and compiled.sha256_hex(expected) == observed_hash
+    return compiled.verdict_for(entry, observed_hash) != "clean"
 
 
 def _adopt_list(adopt: "Path | str | Iterable[Path | str] | None") -> list[Path | str]:
@@ -14228,14 +14207,13 @@ def recompile(
                 section = rendered.section if isinstance(rendered, NewSkillApplyResult) else rendered
                 if region_kind == "managed" and isinstance(section, SectionResult):
                     removed = spec.variant == "rules" and section.text == "" and not target.exists()
-                    if changed or removed or (
-                        spec.mode != "git" and _unrecorded_region_is_current(home, spec, observed_hash)
-                    ):
+                    expected = compiled.region_bytes(section.text, "managed")
+                    if changed or removed or _canonical_region_needs_receipt(home, spec, observed_hash, expected):
                         record_path = _resync_region_entry(
                             home, host_path=spec.host_path, scope_kind=spec.scope_kind,
                             mode=spec.mode, target=target, region_kind="managed",
-                            expected=compiled.region_bytes(section.text, "managed"),
-                            observed_hash=observed_hash, by=f"recompile {target}", delete=removed,
+                            expected=expected, observed_hash=observed_hash,
+                            by=f"recompile {target}", delete=removed,
                         )
                         if record_path is not None and record_path not in resync_touched:
                             resync_touched.append(record_path)
