@@ -119,14 +119,6 @@ def library(home: Path, *, scope: str = "user", name: str = "user", view: str = 
 
 
 def host_add_info(home: Path, scope: str, name: str) -> dict:
-    out = dict(path=None, registered=False, default_mode=hosts.effective_default_mode(home),
-               needs_init=None, error=None)
     bucket = next((b for b in discover_buckets(home) if (b.scope, b.name) == (scope, name)), None)
     path = record_page.project_path(bucket.path) if bucket and scope == "project" else None
-    if not path:
-        return {**out, "error": "No recorded project folder for this bucket"}
-    registry = hosts.load_hosts(home)
-    registered = hosts.is_project_host(registry, path)
-    problem = hosts.host_path_problem(home, path, "project", mode="plain", check_marker=False)
-    return {**out, "path": path, "registered": registered, "error": problem,
-            "needs_init": None if problem else not hosts.is_repo_root(path)}
+    return hosts.project_registration_info(home, path)

@@ -141,10 +141,11 @@ _OVERSEER_RUN_KEYS = ("last_run_at", "last_examined_at")
 #: `routed_live` and `recurrence_suspects` rows a `title` -- the first
 #: line of the lesson's Trigger/Fact section (`ledger_ops.record_title`)
 #: -- for the UI's pages; the feed drops it and keeps the row's ids,
-#: places and counts.
+#: places and counts. A missing generated title can expose the same text
+#: through the UI’s display_title fallback.
 _BODY_FIELDS: dict[str, tuple[str, ...]] = {
-    "routed_live": ("title",),
-    "recurrence_suspects": ("title",),
+    "routed_live": ("title", "display_title"),
+    "recurrence_suspects": ("title", "display_title"),
 }
 
 
