@@ -1,0 +1,50 @@
+{% from "partials/lesson_title.html" import title_words %}
+{% import "partials/components.html" as ui %}
+{% if page.rows %}
+<ul class="decision-rows" aria-label="{{ page.matching }} matching {{ 'record' if page.matching == 1 else 'records' }}">
+  {% for row in page.rows %}
+  {% set nightly = row.kind == 'decided.steward-run' and row.run_id %}
+  {% set selected = nightly and shown_run == row %}
+  {% set workspace = row.item_id and 'workspace' in row.available_actions %}
+  {% set title = row.get('lesson_title') or row %}
+  <li class="decision-row" data-decision-kind-row="{{ row.kind }}">
+    <p class="decision-meta"><time datetime="{{ row.at or row.day }}">{{ day_words(row.day) | replace(' · ', ' ') }}</time> · {{ kind_words(row.kind) }}{% if row.seen is sameas false and workspace %} <span class="decision-unseen">Unseen</span>{% endif %}</p>
+    {% if title.title_origin == 'fallback' %}<p class="decision-meta">Original wording</p>{% endif %}
+    {% set label = title.display_title or row.title or kind_words(row.kind) %}
+    {% if nightly %}
+      {% set fragment = '/decisions/run/' ~ (row.run_id | urlencode) %}
+      <details id="run-{{ row.run_id }}" class="decision-run"{% if selected %} open{% else %}
+          hx-get="{{ fragment }}" hx-trigger="toggle once" hx-target="find .decision-night" hx-swap="outerHTML" data-background-read{% endif %}>
+        <summary class="decision-title" data-focus-key="run-{{ row.run_id }}">{{ title_words(label) }}</summary>
+        {% if selected %}
+          {% include "partials/decision_night.html" %}
+        {% else %}
+          <div class="decision-night" aria-live="polite">
+            <p>Reading the review… <a href="{{ decision_url(run=row.run_id) }}">Open review</a></p>
+          </div>
+        {% endif %}
+      </details>
+    {% elif row.report_date %}
+      <a class="decision-title" href="/overseer-report/{{ row.report_date | urlencode }}">{{ title_words(label) }}</a>
+    {% elif workspace %}
+      <a class="decision-title" href="/inbox/{{ row.item_id | urlencode }}">{{ title_words(label) }}</a>
+    {% else %}
+      <span class="decision-title">{{ title_words(label) }}</span>
+    {% endif %}
+    {% if (workspace and (row.report_date or nightly or row.seen is sameas false)) or (row.lesson_id and title.display_title) %}
+    <div class="decision-actions">
+      {% if (row.report_date or nightly) and workspace %}<a href="/inbox/{{ row.item_id | urlencode }}">Open workspace</a>{% endif %}
+      {% if row.lesson_id and title.display_title %}<a href="/record/{{ row.lesson_id | urlencode }}">View lesson</a>{% endif %}
+      {% if row.seen is sameas false and workspace %}
+      <form method="post" action="{{ post_url }}" hx-post="{{ post_url }}" hx-target="#decisions" hx-select="#decisions" hx-swap="outerHTML" hx-disabled-elt="find button" hx-sync="#decisions:drop">
+        <button type="submit" class="btn btn-quiet" name="item_id" value="{{ row.item_id }}" data-focus-key="seen-{{ row.item_id }}" data-decision-seen disabled>Mark seen</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+  {{ ui.state("empty", "No records match this day and kind." if total else "There are no decisions in this date range.") }}
+{% endif %}

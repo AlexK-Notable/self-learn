@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% import "partials/components.html" as ui %}
+{% block title %}Decisions · self-learn{% endblock %}
+{% block page_kind %}decisions{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/decisions.css">{% endblock %}
+{% block extra_scripts %}<script src="/static/decisions.js" defer></script>{% endblock %}
+{% block crumbs %}
+{% call ui.crumbs("Location") %}<a href="/">Personal workspace</a><span aria-hidden="true">/</span><span aria-current="page">Decisions</span>{% endcall %}
+{% endblock %}
+{% block content %}
+<div id="decisions">
+  {% set deck = (total ~ (" record" if total == 1 else " records") ~ " over " ~ days ~ " days. Each nightly review holds its own decisions.") if page is defined else none %}
+  {{ ui.page_header("Decisions", deck) }}
+  {% if receipt %}<p class="astra-state" role="status" data-verb-success>{{ receipt }}</p>{% endif %}
+  {% if seen_error %}<div data-verb-error>{{ ui.state("error", seen_error) }}</div>{% endif %}
+  {% if page_error %}
+    {{ ui.state("error", "The decision history could not be read. " ~ page_error, return_url) }}
+    <p><a href="/inbox">Open Inbox</a></p>
+  {% endif %}
+  {% if night_error %}{{ ui.state("error", "The linked nightly review could not be opened. " ~ night_error, return_url) }}{% endif %}
+  {% if night and not shown_run %}
+    <section aria-labelledby="linked-review" id="run-{{ night_id }}">
+      <h2 id="linked-review">Linked nightly review · {{ day_words(night.day) }}</h2>
+      {% include "partials/decision_night.html" %}
+    </section>
+  {% endif %}
+  {% if page is defined %}
+  <div class="astra-grid decision-grid">
+    <nav class="astra-rail decision-days" aria-labelledby="decision-days-title">
+      <h2 id="decision-days-title">Browse by day</h2>
+      <a class="astra-row" href="{{ decision_url(**dict(selection, day='all')) }}"{% if page.day == "all" %} aria-current="page"{% endif %}><span>All {{ days }} days</span><span class="astra-meta">{{ total }}</span></a>
+      {% for week in weeks %}
+      <details{% if page.day in week.days | map(attribute='date') or (loop.first and (not page.day or page.day == 'all')) %} open{% endif %}>
+        <summary>{{ week.label }}</summary>
+        {% for d in week.days %}
+        <a class="astra-row" href="{{ decision_url(**dict(selection, day=d.date)) }}"{% if d.date == page.day %} aria-current="page"{% endif %}><span>{{ d.label }}</span><span class="astra-meta">{{ d.total }}</span></a>
+        {% endfor %}
+      </details>
+      {% endfor %}
+      <div class="decision-history">
+        {% if days < 30 %}<a href="{{ history_url }}">Browse 30 days</a>{% endif %}
+        {% if custom_range %}<a href="/decisions">Latest 21 days</a>{% endif %}
+      </div>
+    </nav>
+    <section class="astra-card decision-list" aria-labelledby="decision-list-title">
+      <h2 id="decision-list-title">{{ day_words(page.day) if page.day and page.day != "all" else ("All days" if page.day else "Recent decisions") }}</h2>
+      <div class="decision-tools">
+        <form action="/decisions" method="get" data-decision-kind>
+          {% for key in ("from", "to", "day") if selection[key] %}<input type="hidden" name="{{ key }}" value="{{ selection[key] }}">{% endfor %}
+          <label for="decision-kind">Kind</label>
+          <select id="decision-kind" name="kind" data-focus-key="decision-kind">
+            <option value="">All kinds</option>
+            {% set kinds = page.kinds + ([selection.kind] if selection.kind and selection.kind not in page.kinds else []) %}
+            {% for kind in kinds %}<option value="{{ kind }}"{% if selection.kind == kind %} selected{% endif %}>{{ kind_words(kind) }}</option>{% endfor %}
+          </select>
+          <noscript><button type="submit" class="btn">Apply</button></noscript>
+        </form>
+        <div class="decision-actions">
+          <span class="astra-meta">{{ page.matching }} {{ "record" if page.matching == 1 else "records" }}</span>
+          {% if total %}<form method="post" action="{{ post_url }}" hx-post="{{ post_url }}" hx-target="#decisions" hx-select="#decisions" hx-swap="outerHTML" hx-disabled-elt="find button" hx-sync="#decisions:drop">
+            <button type="submit" class="btn btn-quiet" name="item_id" value="all" data-focus-key="decisions-seen-all" data-decision-seen disabled>Mark all seen</button>
+          </form>{% endif %}
+        </div>
+      </div>
+      <noscript><p>Marking decisions seen requires JavaScript.</p></noscript>
+      {% if page.restarted %}{{ ui.state("warning", "The history changed. Showing the first page again.") }}{% endif %}
+      {% include "partials/decision_rows.html" %}
+      {% if current_cursor or page.next_cursor %}
+      <nav class="decision-pagination" aria-label="Decision pages">
+        {% if current_cursor %}<a href="{{ decision_url(**selection) }}">First page</a>{% endif %}
+        {% if page.next_cursor %}<a href="{{ decision_url(cursor=page.next_cursor, **selection) }}">Next page →</a>{% endif %}
+      </nav>
+      {% endif %}
+    </section>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
