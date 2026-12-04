@@ -489,7 +489,11 @@ def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
                 states.get(q, {}).get("state", "unknown") == key for q in found[0])
         if found is not None:
             row["unknown"] += found[1]
-    return {"rows": rows, "next": rows[-1]["date"] if len(days) > limit else None}
+    result = {"rows": rows, "next": rows[-1]["date"] if len(days) > limit else None}
+    if limit == 1 and not before:
+        from . import answer_delivery
+        result["pending_answer_uses"] = answer_delivery.pending(home)
+    return result
 
 
 def summary_state(home: Path, kind: str, ref: str, *, text: str | None = None,
@@ -558,8 +562,10 @@ def item_report_question(home: Path, item: dict | None, day: str | None = None) 
                         if match and match[1] == subject:
                             run = heading.get("run") if heading.get("date") == candidate else None
                             manifest = _weekly_manifest(home, run, candidate)
-                            return _report_questions(home, candidate, {subject: match[2]},
-                                                     manifest=manifest)[0]
+                            question = _report_questions(home, candidate, {subject: match[2]}, manifest=manifest)[0]
+                            from . import report_impacts
+                            question["later_uses"] = report_impacts.for_answer(report_impacts.history(home), candidate, 1, subject)
+                            return question
         except FileNotFoundError:
             continue
     return None
@@ -576,6 +582,75 @@ def _published_prompts(text: str) -> dict:
             if match:
                 prompts[match[1]] = match[2]
     return prompts
+
+
+def archive_subject(day: str, edition: int, run: str | None) -> str:
+    return f"weekly-report/{day}/{edition}/{run or 'unmarked'}"
+
+
+def archive_conversation(home: Path, item_id: str) -> dict | None:
+    """Resolve a discussion by its actual dated file, including same-day editions."""
+    from . import attention, report_titles
+
+    for row in archive_headers(home, include_latest=True):
+        day, edition, run = row["date"], row.get("edition", 1), row["run_id"]
+        subject = archive_subject(day, edition, run)
+        if attention.item_id(OVERSEER_RUN, subject) != item_id or row["error"]:
+            continue
+        path = home / "overseer" / (f"{day}-report.md" if edition == 1 else f"{day}-report-{edition}.md")
+        if not path.is_file() or not report_titles.local_path(home, path):
+            return None
+        text = path.read_text(encoding="utf-8")
+        from . import weekly_facts
+        heading = weekly_facts.parse_heading(text) or {}
+        if run != (heading.get("run") if heading.get("date") == day else None):
+            return None
+        return attention._new_item(OVERSEER_RUN, subject, title=f"Weekly report for {day}",
+                                   since=day, by="overseer", run=run, report=day,
+                                   options=[], archive_text=text, archive_path=str(path))
+    return None
+
+
+def _finding_links(home: Path, data: dict, impacts: list[dict], run: str | None) -> list[dict]:
+    from . import attention, cases, decision_page
+    from .overseer.run import _observation_id
+
+    if not run:
+        return []
+    rows = []
+    known_lessons = None
+    for n, finding in enumerate(data.get("findings") or [], 1):
+        if not isinstance(finding, dict):
+            continue
+        anchor = _observation_id(run, n)
+        use = next((r for r in impacts if r["finding_anchor"] == anchor), None)
+        cid = finding.get("case")
+        case = None
+        if isinstance(cid, str) and cases.CASE_ID_RE.fullmatch(cid):
+            try:
+                case = cases.show(home, cid, evidence_only=False)
+            except (cases.CaseError, OSError, ValueError):
+                pass
+        fm = case.frontmatter if case else {}
+        origin = fm.get("run_id")
+        decision = None
+        if isinstance(origin, str) and re.fullmatch(r"(?:run-)?[0-9a-f]{6,32}", origin):
+            try:
+                original = decision_page.manifest(home, origin)
+            except (OSError, ValueError):
+                original = {}
+            if original.get("actor") == "steward" and cid in (original.get("cases") or {}):
+                decision = {"run": origin, "day": attention._local_day(original.get("completed_at"))}
+        explicit = re.fullmatch(r"(?:record:|lesson:)?(lrn-[0-9a-f]{8})", str(finding.get("ref", "")))
+        refs = [explicit[1] if explicit else None, finding.get("lesson"), *(fm.get("records") or [])]
+        lesson_ids = [r for r in refs if isinstance(r, str) and re.fullmatch(r"lrn-[0-9a-f]{8}", r)]
+        if lesson_ids and known_lessons is None:
+            known_lessons = attention._lesson_paths(home)
+        if use or case or lesson_ids:
+            rows.append(dict(case_id=cid if case else None, text=finding.get("text"), anchor=anchor,
+                             lesson_ids=[r for r in dict.fromkeys(lesson_ids) if r in (known_lessons or {})],
+                             decision=decision, use=use))
+    return rows
 
 
 def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
@@ -620,10 +695,22 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
                      for subject, prompt in prompts.items()]
     else:
         questions = _report_questions(home, report_id, prompts, manifest=data)
+    from . import report_impacts
+    uses = report_impacts.history(home)
+    for question in questions:
+        question["later_uses"] = report_impacts.for_answer(uses, report_day, edition or 1, question["subject_id"])
+    archived = bool(report_day and (edition or not run or data.get("status") not in ("complete", "closed")))
+    archive_item = None
+    if archived and report_day and not base.get("error"):
+        suffix = f"-{edition}" if edition else ""
+        path = home / "overseer" / f"{report_day}-report{suffix}.md"
+        if report_titles.local_path(home, path) and path.is_file() and path.read_text(encoding="utf-8") == text:
+            archive_item = attention.item_id(OVERSEER_RUN, archive_subject(report_day, edition or 1, run))
+    impacts = [r for r in uses if r["run_id"] == run and r["report_date"] == report_day]
+    findings = _finding_links(home, data, impacts, run)
     result = {**base, "report_id": report_id, "date": report_day, "run_id": run, **report_titles.labels(home, report_day, run), "published_facts": facts, "sections": sections, "questions": questions,
-              "impacts": [], "summary": summary_state(home, "overseer-report", report_id, text=text) if text and not edition else None,
-              "ask_item_id": attention.item_id(OVERSEER_RUN, run) if run and data.get("status") in
-                             ("complete", "closed") else None}
+              "impacts": impacts, "summary": summary_state(home, "overseer-report", report_id, text=text) if text and not edition else None,
+              "findings": findings, "archive_chat": archived, "ask_item_id": archive_item if archived else (attention.item_id(OVERSEER_RUN, run) if run else None)}
     if edition:
         result["edition"] = edition
     return result

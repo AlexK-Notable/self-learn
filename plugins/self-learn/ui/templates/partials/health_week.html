@@ -17,6 +17,16 @@
       {% if window.week > 1 %}{{ week_link("health-latest", latest_url, "Latest week") }}{% endif %}
     </nav>
   </div>
+  {% if window.metrics %}
+  {% set triage = window.metrics.triage %}{% set cohort = window.metrics.replacement %}
+  <dl class="health-week-metrics">
+    <dt>Median time from capture to resolution · {{ triage.start }} to {{ triage.end }}</dt>
+    <dd>{% if triage.hours is not none %}{{ triage.hours }} hours{% else %}{{ triage.reason }}{% endif %}
+    · {{ triage.pairs }} dated pairs{% if triage.missing_capture %} · {{ triage.missing_capture }} missing a usable capture time{% endif %}{% if triage.undated %} · {{ triage.undated }} resolved records without a date{% endif %}</dd>
+    <dt>Placements replaced or retired by {{ cohort.end }} · placed {{ cohort.start }} to {{ cohort.end }}</dt>
+    <dd>{% if cohort.percent is not none %}{{ cohort.replaced }} of {{ cohort.eligible }} ({{ cohort.percent }}%){% else %}{{ cohort.reason }}{% endif %}
+    · {{ cohort.known }} of {{ cohort.eligible }} dated placements with known outcomes{% if cohort.undated %} · {{ cohort.undated }} undated placements excluded{% endif %}</dd>
+  </dl>{% endif %}
   <p class="health-week-error" role="alert" hidden>Could not switch weeks. Choose the week again to retry.</p>
   {% if nightly_error %}<p role="alert">Nightly run history is unavailable. {{ nightly_error }}</p>{% endif %}
   {% if week_error %}

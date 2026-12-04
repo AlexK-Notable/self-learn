@@ -39,6 +39,20 @@
 
 <a href="#questions" data-week-count>Questions · {{ view.status }} ↓</a>
 </section>
+{% if view.findings %}<section class="week-zone" id="report-finding-links"><h2>Findings and decisions</h2>
+{% for finding in view.findings %}<article class="week-question" id="{{ finding.anchor }}">
+<h3>{{ finding.text or 'Recorded finding' }}</h3>
+{% if finding.case_id %}<a href="/inbox/case/{{ finding.case_id }}">Read the case</a>{% endif %}
+{% for lesson in finding.lesson_ids %} · <a href="/record/{{ lesson }}">{{ lesson }}</a>{% endfor %}
+{% if finding.decision and finding.decision.day %} · <a href="/decisions?day={{ finding.decision.day }}&amp;run={{ finding.decision.run }}&amp;case={{ finding.case_id }}#case-{{ finding.case_id }}">Open nightly decision</a>{% endif %}
+{% set use = finding.use %}{% if use %}
+<p>{{ use.action_text }} using your answer to the {{ use.source_date|calendar_words }} report.
+{% if use.case_id != finding.case_id %}<a href="/inbox/case/{{ use.case_id }}">Read the resulting decision →</a>{% endif %}
+{% if use.lesson_id and use.lesson_id not in finding.lesson_ids %}<a href="/record/{{ use.lesson_id }}">Open lesson →</a>{% endif %}</p>
+<blockquote>{{ use.receipt.option_label or '' }} {{ use.receipt.exact_text or '' }}
+<footer>Recorded {{ use.receipt.recorded_as }} · {{ use.receipt.at|exact_time }}</footer></blockquote>
+<a href="/overseer-report/{{ use.source_date }}{% if use.source_edition > 1 %}/{{ use.source_edition }}{% endif %}#receipt-{{ use.id }}">Earlier answer · revision {{ use.revision }} →</a>
+{% endif %}</article>{% endfor %}</section>{% endif %}
 <div class="week-body report-body rv-body">
 {% if view.preamble %}{{ view.preamble }}{% endif %}
 {% for sec in view.sections %}
@@ -58,8 +72,8 @@
 </div>
 <section class="week-zone" id="ask-report"><details {% if view.ask_item_id %}data-week-load="/weekly-reports/conversation/{{ view.ask_item_id }}"{% endif %}>
 <summary>Ask about this report or challenge a finding</summary>
-{% if view.ask_item_id %}<p>Your message opens a conversation about this run.</p>
-<div data-week-target><a href="/inbox/{{ view.ask_item_id }}">Open this run’s workspace →</a></div>
+{% if view.ask_item_id %}<p>Your message opens a conversation about this {{ "dated report" if view.archive_chat else "run" }}.</p>
+<div data-week-target>{% if view.archive_chat %}Opening report conversation…{% else %}<a href="/inbox/{{ view.ask_item_id }}">Open this run’s workspace →</a>{% endif %}</div>
 {% else %}<p>This publication has no linked run workspace.</p>{% endif %}
 </details></section>
 {% if not edition and (view.gist or not in_short.scheduled) %}<div class="week-zone" data-in-short-slot>{% include "partials/in_short.html" %}</div>{% endif %}
@@ -80,6 +94,7 @@
 <details class="week-zone" id="original-report"><summary>Original report</summary><pre>{{ report_text }}</pre></details>
 </article>
 <aside class="week-rail"><nav aria-label="In this report"><h2>In this report</h2>
+{% if view.findings %}<a href="#report-finding-links">Findings and decisions</a>{% endif %}
 {% for sec in view.sections %}<a href="#{{ sec.key }}">{{ sec.title }}</a>{% endfor %}
 {% if not edition %}<a href="#in-short-box">In short</a>{% endif %}
 <a href="#ask-report">Ask about this report ↓</a>

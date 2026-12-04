@@ -39,7 +39,7 @@ from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import notices as project_notices
 from .. import report as report_mod
-from .. import report_titles
+from .. import report_impacts, report_titles
 from ..ledger import discover_buckets, resolve_home
 from ..ledger_ops import DEFAULT_DEFER_DAYS
 from ..primitives import chrono, fsops, names, procs
@@ -110,7 +110,7 @@ _CASE_ID_RE = re.compile(r"^case-[0-9a-f]{8}$")
 #: values and cannot drift apart.
 INITIAL_VIEW_KEYS = ("id", "what_i_would_do", "why", "what_evidence_decides_it", "confidence")
 INITIAL_CONFIDENCE = ("clear", "close-call")
-FINDING_KEYS = ("case", "kind", "text", "ref", "holds")
+FINDING_KEYS = ("case", "kind", "text", "ref", "holds", "acted_on")
 FINDING_KINDS = ("examined", "dependency-moved")
 #: S-106 (hand-maintenance cures, lane D): the optional phase B file
 #: of one-line project notices, and the phase B input listing the projects a
@@ -912,7 +912,10 @@ weigh them as evidence of where the user's line falls."""
 
 def _phase_b_prompt(
     stage: Path, selected: tuple[str, ...], parked: tuple[str, ...], *, discovery: bool = True,
+    report_receipts: bool = False,
 ) -> str:
+    citation_field = ", acted_on?" if report_receipts else ""
+    citation_doctrine = formats.ANSWER_USE_DOCTRINE + "\n" if report_receipts else ""
     return f"""You are the self-learn overseer. The evidence-first view is complete.
 Read skill-reference/PACK.md, EXAMPLES.md and STATUS.md first. Draft, rewrite and reorganise
 every skill against this pack and the available native examples. Report its version and guidance
@@ -1025,8 +1028,8 @@ Every text field is secret-scanned: an evidence item whose quote or ref matches 
 a trace) and the case records with its remaining evidence; a hit in any other field refuses the
 case. Quote the part of a line that proves the point and leave out long tokens, hashes or ids
 that are not the point (a folder path is fine).
-findings.yaml is {{findings: [{{case, kind: examined|dependency-moved, text, ref?, holds?}}]}}.
-On an examined finding, holds is true when the steward's decision stands as it was decided and
+findings.yaml is {{findings: [{{case, kind: examined|dependency-moved, text, ref?, holds?{citation_field}}}]}}.
+{citation_doctrine}On an examined finding, holds is true when the steward's decision stands as it was decided and
 false when it does not; the weekly report counts these, so give it on every examined finding.
 A finding's case must be one of the selected cases; the runner drops a finding that names any
 other case, a parked case included (what you found about a parked case goes in its successor
@@ -1838,6 +1841,7 @@ def _stage_citing(home: Path, stage: Path, answers: list[dict[str, Any]]) -> int
 def _full_inputs(
     home: Path, stage: Path, selected: tuple[str, ...], parked_rows: list[dict[str, Any]],
     *, answers_since: str | None, notes: list[str] | None = None,
+    offered_receipts: set[tuple] | None = None,
 ) -> dict[str, Any]:
     """Write phase B's inputs; answer the user-model document it was given
     (which a `kind: reading` question was validated against until readings
@@ -1863,9 +1867,11 @@ def _full_inputs(
     ]
     clicked = _ask_feedback(asks_now, conversation.feedback_rows(home))
     answers = _question_answers(home, since=answers_since)
+    receipts = report_impacts.staged_answers(home)
     answers_text = _yaml_text({
         "answers": answers,
         "choices": _choice_answers(home),
+        "report_receipts": receipts,
         "feedback": [
             {"ask": q_id, **row} for q_id, rows in clicked.items() for row in rows
         ],
@@ -1878,6 +1884,8 @@ def _full_inputs(
                 "answers.yaml: the user's option choices and feedback clicks were left out "
                 "of phase B's inputs -- the secret scan matched them"
             )
+    elif offered_receipts is not None:
+        offered_receipts.update(tuple(r[k] for k in report_impacts.SOURCE_KEYS) for r in receipts)
     _write_stage(stage, stage / "answers.yaml", answers_text)
     _stage_citing(home, stage, answers)
     _stage_open_asks(home, stage)
@@ -3089,7 +3097,7 @@ def _record_push_failure(
 
 
 def _validate_findings(
-    data: dict[str, Any], selected: tuple[str, ...]
+    data: dict[str, Any], selected: tuple[str, ...], *, offered_receipts: set[tuple] | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...], list[str]]:
     """Validate findings.yaml ENTRY BY ENTRY (2026-09-27, run a3c1df7c; the
     user's words: "Make the fix."): a malformed finding costs that finding,
@@ -3128,6 +3136,16 @@ def _validate_findings(
         elif "holds" in finding and not isinstance(finding.get("holds"), bool):
             # Humane UI lane 5: the optional verdict is true or false only.
             problem = "holds must be true or false"
+        elif "acted_on" in finding:
+            ref = finding["acted_on"]
+            citation_problem = None
+            if not report_impacts.valid_reference(ref):
+                citation_problem = "malformed answer citation"
+            elif offered_receipts is not None and tuple(ref[k] for k in report_impacts.SOURCE_KEYS) not in offered_receipts:
+                citation_problem = "answer reference absent from the run inputs"
+            if citation_problem:
+                dropped.append(f"{label}: ignored {citation_problem}")
+                finding = {k: v for k, v in finding.items() if k != "acted_on"}
         if problem is not None:
             dropped.append(f"{label}: dropped — {problem}")
             continue
@@ -5649,6 +5667,42 @@ def _candidate_establishes(
     return False
 
 
+def _verified_item_commit(home: Path, run_id: str, case_id: str, recipe: dict, row: dict,
+                          fields: dict, after: str) -> str | None:
+    """Verify the original item at its mutation commit without changing host or ledger."""
+    n = row["n"]
+    ref = execution_evidence.ExecutionRef(
+        run_id=run_id, case_id=case_id,
+        sheet_sha=recipe["sheet_sha"], sheet_digest=recipe["sheet_digest"],
+        item=n, record_id=row["id"], verb=row["verb"], actor="overseer",
+    )
+    if fields.get("collapse"):
+        sha = execution_evidence.find_compound_proof_commit(
+            home, ref, after=after
+        )
+    else:
+        sha = execution_evidence.find_mutation_commit(home, ref, after=after)
+    if sha is None:
+        return None
+    # The canonical trailer/compound lookup is necessary but not enough:
+    # require the candidate to have changed this record and require the
+    # current ledger to classify the exact original item as established.
+    changed = gitops._git(  # noqa: SLF001 -- candidate content verification
+        home, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
+    ).stdout.splitlines()
+    if not any(row["id"] in path for path in changed):
+        raise OverseerError(
+            f"mutation proof {sha[:8]} did not change {row['id']}"
+        )
+    if not _candidate_establishes(
+        home, _record_at_commit(home, sha, row["id"]), fields
+    ):
+        raise OverseerError(
+            f"mutation proof {sha[:8]} does not establish original item {n}"
+        )
+    return sha
+
+
 def _mutation_proven_completed(
     home: Path,
     manifest: dict[str, Any],
@@ -5663,36 +5717,10 @@ def _mutation_proven_completed(
         n = int(row["n"])
         if n in completed:
             continue
-        ref = execution_evidence.ExecutionRef(
-            run_id=manifest["run_id"], case_id=case_id,
-            sheet_sha=recipe["sheet_sha"], sheet_digest=recipe["sheet_digest"],
-            item=n, record_id=row["id"], verb=row["verb"], actor="overseer",
-        )
         fields = YAML(typ="safe").load(recipe["sheet"])["items"][n - 1]
-        if fields.get("collapse"):
-            sha = execution_evidence.find_compound_proof_commit(
-                home, ref, after=after
-            )
-        else:
-            sha = execution_evidence.find_mutation_commit(home, ref, after=after)
+        sha = _verified_item_commit(home, manifest["run_id"], case_id, recipe, row, fields, after)
         if sha is None:
             continue
-        # The canonical trailer/compound lookup is necessary but not enough:
-        # require the candidate to have changed this record and require the
-        # current ledger to classify the exact original item as established.
-        changed = gitops._git(  # noqa: SLF001 -- candidate content verification
-            home, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
-        ).stdout.splitlines()
-        if not any(row["id"] in path for path in changed):
-            raise OverseerError(
-                f"mutation proof {sha[:8]} did not change {row['id']}"
-            )
-        if not _candidate_establishes(
-            home, _record_at_commit(home, sha, row["id"]), fields
-        ):
-            raise OverseerError(
-                f"mutation proof {sha[:8]} does not establish original item {n}"
-            )
         evidence = "ledger mutation verified against original item"
         if row["verb"] == "replace":
             # E1 fold 1 (gate D1): established only when the state read
@@ -5966,12 +5994,9 @@ def _write_manifest_truth(
         home, manifest,
         status_name="closed" if closed else ("complete" if complete else "unfinished"),
     )
-    report_path = _dated_report_path(
-        home, cast(str, manifest["date"]), cast(str, manifest["run_id"])
-    )
     latest = home / "overseer" / "latest-report.md"
     questions_path = home / "overseer" / "open-questions.yaml"
-    paths = [path, report_path, latest]
+    paths = [path, latest]
     if complete:
         paths.append(questions_path)
     journal = _manifest_journal(home, manifest)
@@ -5990,6 +6015,15 @@ def _write_manifest_truth(
     if cursor is not None:
         paths.append(cursor[0])
     with intents.ledger_write(home):
+        report_path = _dated_report_path(home, manifest["date"], manifest["run_id"])
+        paths.append(report_path)
+        if any(f.get("acted_on") for f in manifest.get("findings", [])):
+            try:
+                previous = execution_evidence.read_manifest(home, manifest["run_id"], at="HEAD")
+            except execution_evidence.ExecutionEvidenceError:
+                previous = {}
+            if previous.get("status") == "complete" and "answer_uses" in previous:
+                return previous, report_path, latest
         index_rows: dict[str, Any] | None = None
         withdrawn_rows: list[dict[str, Any]] | None = None
         applied: list[dict[str, str]] = []
@@ -6024,6 +6058,15 @@ def _write_manifest_truth(
             home, manifest,
             status_name="closed" if closed else ("complete" if complete else "unfinished"),
         )
+        prior: list[dict] = []
+        additions: list[dict] = []
+        impact_index = None
+        if complete and "answer_uses" not in record and any(f.get("acted_on") for f in record.get("findings", [])):
+            prior, additions = report_impacts.publication(home, record, report_path)
+            if additions:
+                impact_index = home / report_impacts.INDEX
+                paths.append(impact_index)
+            record["answer_uses"] = [r["id"] for r in [*prior, *additions] if r["run_id"] == record["run_id"]]
         intent = intents.begin(
             home, "overseer-run-finalize", paths,
             f"self-learn: overseer finalize {manifest['run_id']}",
@@ -6031,6 +6074,8 @@ def _write_manifest_truth(
         for target in paths:
             intents.add_step(intent, target)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if impact_index is not None:
+            fsops.atomic_write(impact_index, json.dumps([*prior, *additions], ensure_ascii=False, indent=2) + "\n", fsync=True)
         record = report_titles.publication_facts(record, text)
         fsops.atomic_write(path, _manifest_text(record), fsync=True)
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -7987,9 +8032,10 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         skill_state = skills_mod.writing_state(home)
         input_notes: list[str] = []
         try:
+            offered_receipts: set[tuple] = set()
             model_doc = _full_inputs(
                 home, stage, selected, parked_rows, answers_since=answers_since,
-                notes=input_notes,
+                notes=input_notes, offered_receipts=offered_receipts,
             )
             # SK3: the skills self-learn owns, the vetoes and the steward's
             # skill proposals, as phase B's inputs (never raises for the
@@ -8021,9 +8067,10 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                 model_calls=model_calls, guard=guard, trigger=trigger,
                 kind="invocation", reason=f"phase B inputs could not be prepared: {exc}",
             )
-        formats.write(stage, "B")
+        formats.write(stage, "B", report_receipts=bool(offered_receipts))
         prompt_b = _phase_b_prompt(
             stage, selected, tuple(row["case"] for row in parked_rows), discovery=discovery_on,
+            report_receipts=bool(offered_receipts),
         )
         if prompt_platform.windows():
             from .. import prompts_windows
@@ -8335,7 +8382,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                 _journal(home, {"at": chrono.now_iso(), "run": run_id,
                     "status": "file-dropped", "file": "findings.yaml", "reason": str(exc)})
             findings, examined_ids, finding_drops = _validate_findings(
-                findings_data, selected,
+                findings_data, selected, offered_receipts=offered_receipts,
             )
             review = review_counts(findings_data, findings, parsed=not findings_parse,
                                    withheld="findings.yaml" in withheld)

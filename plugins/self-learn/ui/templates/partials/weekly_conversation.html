@@ -8,5 +8,5 @@
 {% include "partials/workspace_ask.html" %}
 {% if in_flight %}<p role="status">{{ in_flight.text or 'The agent is answering…' }}</p>{% endif %}
 {% endif %}
-<a href="/inbox/{{ item_id }}">Open this run’s workspace →</a>
+{% if item and not (item.subject or "").startswith("weekly-report/") %}<a href="/inbox/{{ item_id }}">Open this run’s workspace →</a>{% endif %}
 </div>

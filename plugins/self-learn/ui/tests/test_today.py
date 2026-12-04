@@ -237,3 +237,64 @@ def test_enter_activates_the_focused_followup_disclosure(tmp_path, monkeypatch, 
     page.locator("main").focus()
     page.keyboard.press("s")
     assert page.locator("[data-row].selected").count() == 1
+
+
+@pytest.mark.js
+def test_hidden_today_waits_to_claim_and_links_to_the_exact_finding(tmp_path, monkeypatch, today_browser):
+    from playwright.sync_api import expect
+    from self_learn_ui.runner import RunResult
+    import json
+
+    client = request_today(tmp_path, monkeypatch)
+    key = "1" * 24
+    monkeypatch.setattr(ledger, "weekly_archive", lambda *a, **kw: {
+        "rows": [{"date": "2026-04-12", "open": 0, "answered": 1}], "pending_answer_uses": [] if any(c[2] == "ack" for c in calls) else [key]})
+    calls = []
+    async def verb(argv):
+        assert argv[:2] == ["attention", "answer-notice"] and argv[3] == key
+        calls.append(argv)
+        data = ({"state": "claimed", "lease_seconds": 30, "notice": {"report_date": "2026-04-12",
+                 "edition": 2, "finding_anchor": "obs-aabbccdd", "finding_text": "Keep the paper register."}}
+                if argv[2] == "claim" else {"state": "seen"})
+        return RunResult(exit_code=0, stdout=json.dumps(data))
+    monkeypatch.setattr(client.app.state.runner, "run", verb)
+    page = today_browser.new_page()
+    page.add_init_script("""Object.defineProperty(document, 'hidden', {get: () => !window.showToday});
+        window.EventSource = class { constructor() { window.source = this; } };
+        document.addEventListener("self-learn:refresh", () => { window.receivedRefresh = true; });""")
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path == "/events":
+            route.abort()
+            return
+        if route.request.method == "POST":
+            response = client.post(path, content=route.request.post_data, headers={
+                "HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"})
+        else:
+            response = client.get(path)
+        route.fulfill(status=response.status_code, body=response.content,
+                      content_type=response.headers.get("content-type", "text/plain"))
+    try:
+        page.route("**/*", serve)
+        page.goto("http://127.0.0.1/")
+        notice = page.locator("[data-answer-notice]")
+        expect(notice).to_be_attached()
+        expect(notice).to_be_hidden()
+        assert not calls
+        notice.locator("..").scroll_into_view_if_needed()
+        page.evaluate("window.showToday = true; document.dispatchEvent(new Event('visibilitychange'))")
+        link = page.get_by_role("link", name="Keep the paper register. →")
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute("href", "/overseer-report/2026-04-12/2#obs-aabbccdd")
+        expect(notice).to_have_count(0)
+        assert [c[2] for c in calls] == ["claim", "ack"] and calls[0][-1] == calls[1][-1]
+        page.evaluate("window.source.onmessage({data: JSON.stringify({type: 'refresh', scope: 'front'})})")
+        page.wait_for_function("window.receivedRefresh === true")
+        expect(link).to_be_visible()
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            page.get_by_role("button", name="Dismiss", exact=True).click()
+        expect(link).to_have_count(0)
+        expect(page.locator("#today-weekly h3")).to_be_visible()
+        assert len(calls) == 2
+    finally:
+        page.close()

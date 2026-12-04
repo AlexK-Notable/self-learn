@@ -427,3 +427,24 @@ def test_dashboard_fallback_reads_bypass_the_watchdog(home, monkeypatch, capsys)
         assert cli.main(["read", name, "--args", "{}"]) == 0
         assert json.loads(capsys.readouterr().out) is not None
     assert kicks == [True]
+
+
+def test_window_metrics_count_only_dated_pairs_and_bound_the_cohort(home, monkeypatch):
+    seed(home, 1)
+    seed(home, 2, replaced="lrn-00000001")
+    result = health_page.nightly_week(home, date(2026, 10, 5))
+    metrics = result["metrics"]
+    assert metrics["triage"]["hours"] == 24 and metrics["triage"]["pairs"] == 2
+    assert metrics["replacement"]["eligible"] == 2
+    assert metrics["replacement"]["percent"] is None and metrics["replacement"]["reason"]
+    older = health_page.nightly_week(home, date(2025, 1, 5))
+    assert older["metrics"]["triage"]["hours"] is None
+    assert older["metrics"]["replacement"]["eligible"] == 0
+
+    from support import commit_all
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-10-07T18:00:00Z")
+    commit_all(home, "self-learn: supersede lrn-00000002 with lrn-00000001")
+    before = health_page.nightly_week(home, date(2026, 10, 5))["metrics"]["replacement"]
+    after = health_page.nightly_week(home, date(2026, 10, 8))["metrics"]["replacement"]
+    assert (before["percent"], before["known"]) == (0, 2)
+    assert (after["replaced"], after["eligible"], after["percent"]) == (1, 2, 50)

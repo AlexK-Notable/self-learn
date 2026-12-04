@@ -220,7 +220,7 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
     rows = {q["subject_id"]: q for q in data.get("questions", []) if q.get("subject_id")}
     drawn, questions, loose = [], [], []
     seen = set()
-    keys = {"questions", "about-run", "ask-report", "original-report", "publication", "in-short-box"}
+    keys = {"questions", "about-run", "ask-report", "original-report", "publication", "in-short-box", "report-finding-links"}
     excerpt = ""
     has_questions = False
     indexed = list(data.get("sections") or [])
@@ -276,5 +276,6 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
         "loose": markupsafe.Markup(render_markdown(loose_text)) if loose_text else None,
         "preamble": markupsafe.Markup(fold_machine_text(render_markdown(preamble))) if preamble.strip() else None,
         "excerpt": excerpt or next((line for line in preamble.splitlines() if line and not line.startswith("#")), ""),
-        "sections": drawn, "ask_item_id": data.get("ask_item_id"),
+        "findings": data.get("findings", []), "archive_chat": data.get("archive_chat"),
+        "impacts": data.get("impacts", []), "sections": drawn, "ask_item_id": data.get("ask_item_id"),
     }
