@@ -159,7 +159,8 @@ def test_calendar_words_preserves_publication_day_and_disambiguates_other_years(
     assert calendar_words("2026-11-29", now=now) == "Sun 29 Nov"
     assert calendar_words("2025-11-30", now=now) == "Sun 30 Nov 2025"
     assert calendar_words("2026-11-29", "heading", now=now) == "Sunday 29 November 2026"
-    assert calendar_words("2026-11-29T04:12:38", "clock", now=now) == "04:12"
+    local_instant = datetime(2026, 11, 29, 4, 12, 38).astimezone().isoformat()
+    assert calendar_words(local_instant, "clock", now=now) == "04:12"
 
 
 def test_naive_instants_use_utc_and_calendar_days_stay_literal(monkeypatch):
