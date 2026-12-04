@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import json
 
-from self_learn import summarise
+from self_learn import inbox_page, summarise
+from self_learn_ui import ledger
 
 from test_inbox import (  # noqa: F401 -- person is an autouse fixture
     HOOK,
@@ -65,7 +66,23 @@ def _client(tmp_path, monkeypatch, report: str = REPORT, *, ask=None, manifest=N
     if manifest is not None:
         (home / "cases" / "runs").mkdir(parents=True, exist_ok=True)
         (home / "cases" / "runs" / "92d6fec6.json").write_text(json.dumps(manifest))
+    patch_summary_reads(monkeypatch)
     return client, ask, home
+
+
+def patch_summary_reads(monkeypatch):
+    def weekly(home, date=None, *, detail=False):
+        base = inbox_page.weekly_report(home, date)
+        projection = inbox_page.weekly_detail(home, date, base) if detail else None
+        return ledger.WeeklyReport(**base, detail=projection)
+
+    def state(home, kind, ref, *, packet=None):
+        if kind == "inbox-item":
+            packet = RUN_PACKET if ref == RUN_ID else HOOK_PACKET
+        return inbox_page.summary_state(home, kind, ref, built=packet)
+
+    monkeypatch.setattr(ledger, "weekly_report", weekly)
+    monkeypatch.setattr(ledger, "summary_state", state)
 
 
 def _box(page: str) -> str:
@@ -117,7 +134,7 @@ def test_the_overseers_own_in_short_is_shown_and_lifted_out_of_the_body(tmp_path
     assert "with no extra model call" in box
     assert "data-in-short-start" not in box
     assert "hx-trigger" not in box and "hx-get" not in box
-    body = page[page.index("rv-body"):]
+    body = page.split("rv-body", 1)[1].split('id="questions"', 1)[0]
     assert "<h2>Examined</h2>" in body  # control: the body rendered
     assert "<h2>In short</h2>" not in body and IN_SHORT not in body
     assert ask.summary_calls == []
@@ -325,4 +342,14 @@ def test_an_inbox_item_that_is_not_a_report_has_no_summary_route(tmp_path, monke
     assert client.get(f"/summary/inbox-item/{RUN_ID}").status_code == 200  # control
     assert client.post(f"/summary/inbox-item/{ID_HOOK}", headers=HX).status_code == 404
     assert client.get(f"/summary/inbox-item/{ID_HOOK}").status_code == 404
+    assert ask.summary_calls == []
+
+
+def test_overseer_item_summary_points_to_its_published_date(tmp_path, monkeypatch):
+    client, ask, _home = _client(tmp_path, monkeypatch)
+    item = dict(RUN_ITEM, kind="decided.overseer-run", source={"report": "2026-11-01"})
+    monkeypatch.setattr(ledger, "inbox_item", lambda home, ref, **parts: ledger.InboxItem(
+        list=None, packet=ledger.PacketRead(data={"item": item})))
+    result = client.get(f"/summary/inbox-item/{RUN_ID}")
+    assert result.status_code == 200 and 'hx-post="/summary/overseer-report/2026-11-01"' in result.text
     assert ask.summary_calls == []

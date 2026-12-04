@@ -47,6 +47,10 @@
   {%- if b.failed %}
   <p class="in-short-failed" role="alert" data-in-short-failed>{{ b.failed.message }}</p>
   {%- endif %}
+  {%- if b.error %}
+  <p role="alert">Could not read the summary. {{ b.error }}</p>
+  <button class="btn" hx-get="{{ b.url }}" hx-target="#in-short-box" hx-swap="outerHTML">Try again</button>
+  {%- endif %}
   {%- if b.offer %}
   {%- if not b.stale and not b.counted %}<p class="in-short-note">This report has no summary yet.</p>{% endif %}
   <form hx-post="{{ b.url }}" hx-target="#in-short-box" hx-swap="outerHTML" class="in-short-actions">

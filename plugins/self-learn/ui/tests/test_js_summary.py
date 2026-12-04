@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import pytest
 
+from test_summary_ui import patch_summary_reads
+
 from test_js_inbox import (  # noqa: F401 -- fixtures
     _wait_for,
     browser,
@@ -34,10 +36,11 @@ REPORT = """# Overseer report — 2026-11-01   run 92d6fec6   actor overseer   m
 """
 
 
-def test_only_the_button_starts_a_summary_and_a_reload_reuses_it(page, server):
+def test_only_the_button_starts_a_summary_and_a_reload_reuses_it(page, server, monkeypatch):
     """Mutations: the GET starts the run (a page view calls the model) ->
     red at the first count; the box never polls (`hx-trigger` dropped) ->
     red: the summary never appears without a reload."""
+    patch_summary_reads(monkeypatch)
     home = server.app.state.env.self_learn_home
     (home / "overseer").mkdir(parents=True, exist_ok=True)
     (home / "overseer" / "latest-report.md").write_text(REPORT, encoding="utf-8")
