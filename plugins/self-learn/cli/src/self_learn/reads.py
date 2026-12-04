@@ -88,6 +88,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .primitives.chrono import calendar_days
+
 from . import reads_wire as wire
 
 #: Requests answered at once. More wait their turn for a moment and are
@@ -518,7 +520,7 @@ def _read_decisions(home: Path, args: dict) -> dict:
     _only(args, "from", "to", "day", "kind", "cursor", "limit")
     end = _day(args, "to") or date.today()
     start = _day(args, "from") or end - timedelta(days=20)
-    if not 0 <= (end - start).days < 366:
+    if not 0 <= calendar_days(start, end) < 366:
         raise ReadRefused(wire.KIND_BAD_REQUEST, "choose a range of one to 366 dates")
     day = _text(args, "day")
     if day and day != "all":

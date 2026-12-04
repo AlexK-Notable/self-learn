@@ -37,7 +37,7 @@ from starlette.responses import StreamingResponse
 from self_learn.hosts import HOST_MODES, effective_default_mode, is_repo_root
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
-from . import health, ledger, models, pane, proposals, readcache, rendering, runner, settings_view
+from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view
 from .keymap import keymap_as_dicts, keymap_json
 from .prefetch import DetailPrefetchCache
 from .sse import envelope_applying, envelope_banner, envelope_bulk_progress, event_stream
@@ -911,13 +911,13 @@ def _place(info: dict | None, name: str) -> dict[str, Any]:
     carries), for the page heading and the detail pages' "where you are"
     line. *info* is the place the host service worked out within the read
     the page already made (a bucket's or a lesson's), over EVERY bucket at
-    once as `status --json` resolves them (gate r1 NIT-2: two projects
-    sharing a folder name get the same path-labels here as on Home).
+    once as `status --json` resolves them. Keep the path for disambiguation
+    and use the same short folder name as the Lessons directory.
     Display only: a place that could not be worked out falls back to the
     bucket name and never breaks the page."""
     if isinstance(info, dict) and info.get("label"):
-        return {"label": info["label"], "path": info.get("path")}
-    return {"label": name, "path": None}
+        return {"label": place_names.short_name(info["label"]), "path": info.get("path")}
+    return {"label": place_names.short_name(name), "path": None}
 
 
 def _replaced_here(report_read: "ledger.CliRead", scope: str, name: str) -> int | None:

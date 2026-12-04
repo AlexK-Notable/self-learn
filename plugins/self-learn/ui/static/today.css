@@ -58,6 +58,8 @@
   border-bottom: 1px solid var(--rule);
 }
 #places .today-lines li { justify-content: space-between; }
+#places .today-lines a { min-width: 0; overflow-wrap: anywhere; }
+#places .today-lines small { display: block; }
 #today-weekly { min-height: 145px; }
 #today-weekly h3 { margin-block: 4px; }
 #today-recent time { flex: none; }

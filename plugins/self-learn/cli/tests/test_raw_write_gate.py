@@ -259,6 +259,11 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
         "(FW-159, atomic-append primitive) -- not this atomic-REPLACE one",
         "keep",
     ),
+    ("cli", "lesson_title_job.py", "_journal"): (
+        "append-only per-ledger XDG cache journal of title call costs and outcomes; "
+        "the title-pass lock serializes appends; NOT_REPO_TRUTH",
+        "keep",
+    ),
     ("cli", "steward.py", "_journal"): (
         "steward recovery journal, XDG-cache-only and append-only; run.json "
         "declares NOT_REPO_TRUTH and ledger commits remain authoritative",

@@ -21,10 +21,13 @@ zero and never as a crash: a half-working CLI still draws a page.
 
 from __future__ import annotations
 
+from . import place_names
 from .rendering import calendar_words
 
 from datetime import date, timedelta
 from typing import Any
+
+from self_learn.primitives.chrono import calendar_days
 
 __all__ = [
     "BASIS_WORDS",
@@ -145,7 +148,7 @@ def place_words(destination: Any, scope: Any, bucket_label: Any) -> tuple[str, s
     """``(what, where)`` for a placed rule: ``("Warning hook", "self-learn")``.
     The user's own instructions file reads as one line."""
     dest = _text(destination)
-    label = _text(bucket_label)
+    label = place_names.short_name(_text(bucket_label))
     if dest == "claude-md" and scope == "user":
         return "Your instructions", ""
     kind = KIND_WORDS.get(dest, dest or "Placed")
@@ -308,7 +311,7 @@ def _seen_again(report: dict) -> list[dict]:
             {
                 "id": rid,
                 "title": _lesson_title(s) or NO_TEXT,
-                "where": _text(s.get("bucket_label")),
+                "where": place_names.short_name(_text(s.get("bucket_label"))),
                 "count": 0,
                 "last": "",
                 "basis": [],
@@ -350,11 +353,11 @@ def _place_label(report: dict, bucket: str) -> str:
         return ""
     exact = [b for b in _place_names(report) if b.get("bucket") == bucket]
     if len(exact) == 1:
-        return _text(exact[0].get("label")) or bucket
+        return place_names.short_name(_text(exact[0].get("label")) or bucket)
     ends = [b for b in _place_names(report) if _text(b.get("bucket")).endswith(f"-{bucket}")]
     if len(ends) == 1:
-        return _text(ends[0].get("label")) or bucket
-    return bucket
+        return place_names.short_name(_text(ends[0].get("label")) or bucket)
+    return place_names.short_name(bucket)
 
 
 def _kind_count(key: str, n: int) -> str:
@@ -571,7 +574,7 @@ def _bucket_counts(report: dict) -> list[dict]:
             continue
         rows.append(
             {
-                "name": _text(b.get("label")) or _text(b.get("bucket")),
+                "name": place_names.short_name(_text(b.get("label")) or _text(b.get("bucket"))),
                 "path": _text(b.get("path")),
                 "total": sum(n for _k, n in pairs),
                 "words": ", ".join(f"{n} {STATUS_WORDS.get(k, k)}" for k, n in sorted(pairs, key=lambda p: -p[1])),
@@ -659,9 +662,9 @@ def health_week(series: Any, week: int) -> dict:
     end = start = None
     rows = []
     earlier = False
-    if by_date and week <= (max(by_date) - date.min).days // 7:
+    if by_date and week <= calendar_days(date.min, max(by_date)) // 7:
         end = max(by_date) - timedelta(days=7 * week)
-        start = end - timedelta(days=min(6, (end - date.min).days))
+        start = end - timedelta(days=min(6, calendar_days(date.min, end)))
         earlier = min(by_date) < start
         rows = [by_date[day] for day in sorted(by_date) if start <= day <= end]
     return {

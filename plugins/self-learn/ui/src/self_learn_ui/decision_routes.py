@@ -9,6 +9,8 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse
 
+from self_learn.primitives.chrono import calendar_days
+
 from . import inbox_routes, ledger, routes
 
 router = APIRouter()
@@ -116,7 +118,7 @@ async def decision_run(request: Request, run_id: str, offset: int | None = None)
 
 
 def _weeks(first: date, last: date, counts: dict[str, int]) -> list[dict]:
-    dates = [last - timedelta(days=i) for i in range((last - first).days + 1)]
+    dates = [last - timedelta(days=i) for i in range(calendar_days(first, last) + 1)]
     weeks = []
     for index in range(0, len(dates), 7):
         week = dates[index:index + 7]
@@ -181,7 +183,7 @@ async def _page(request: Request, *, receipt: str | None = None,
     counts = {row["date"]: row["total"] for row in page["days"]}
     selection["day"] = page["day"]
     shown_run = next((r for r in page["rows"] if r["run_id"] == run and r["kind"] == NIGHTLY), None)
-    days = (last - first).days + 1
+    days = calendar_days(first, last) + 1
     return routes._render(request, "decisions.html", {
         **context, "page": page, "shown_run": shown_run, "days": days, "total": sum(counts.values()),
         "weeks": _weeks(first, last, counts), "current_cursor": cursor if not page["restarted"] else None,

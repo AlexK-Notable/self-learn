@@ -61,6 +61,11 @@ def to_dt(value: object) -> datetime | None:
     return dt
 
 
+def calendar_days(earlier: date, later: date) -> int:
+    """Signed distance between two calendar dates, including across DST changes."""
+    return later.toordinal() - earlier.toordinal()
+
+
 def age_days(then: datetime | None, now: datetime) -> int:
     """Age in whole days on the FULL-TIMESTAMP floor: ``then`` must
     already carry its true time-of-day (never a date-truncated

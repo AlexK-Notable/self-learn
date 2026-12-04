@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from . import ask, attention_packet, gitops, intents, invocation, ledger_ops, report_titles, settings
-from .invocation_sdk import lifecycle
 from .lesson_titles import source_digest, source_fields, title_error
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
@@ -170,6 +169,8 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str) -
         return None, f"Subscription required. {reason}"
     if locks.held_here(gitops.commit_lock_path(home)):
         raise ledger_ops.LedgerOpsError("A title model call requires the ledger lock to be released.")
+    from .invocation_sdk import lifecycle
+
     lifecycle.sweep_orphan("ask", sidecar, spec.log)
     for attempt in (1, 2):
         label = "interrupted"

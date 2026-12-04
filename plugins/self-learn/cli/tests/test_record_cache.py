@@ -57,6 +57,7 @@ def _rich_record(record_id: str = "lrn-0000aaaa") -> Record:
     record.append_confirmation_key("ck-1")
     record.append_contradicts("lrn-0000bbbb")
     record.set_verified(True, "ran it")
+    record.set_display_title("Review the recorded evidence", origin="model", actor="serve")
     record.set_incident_cost("high")
     record.set_generality("general-practice")
     record.set_last_confirmed("2026-11-03T10:00:00Z")

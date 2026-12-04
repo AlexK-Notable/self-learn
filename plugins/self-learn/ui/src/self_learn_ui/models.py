@@ -43,6 +43,8 @@ from self_learn.records import ValidationError as _RecordValidationError
 from self_learn.records import build_covered_by
 from self_learn.records import supersession_display
 
+from . import place_names
+
 if TYPE_CHECKING:
     from .ledger import LessonView
 
@@ -1188,7 +1190,7 @@ def build_front_model(
                     oldest_days=b.get("oldest_days"),
                     unanalyzed=b["unanalyzed"],
                     deferred=deferred_by_bucket.get((b["scope"], b["bucket"]), 0),
-                    label=str(b.get("label") or ""),
+                    label=place_names.short_name(str(b.get("label") or "")),
                     path=b.get("path"),
                     path_exists=b.get("path_exists"),
                 )
@@ -1302,7 +1304,7 @@ def place_words(label: str, scope: str) -> str:
     it."""
     if scope == "user" and label:
         return label[:1].lower() + label[1:]
-    return label
+    return place_names.short_name(label)
 
 
 def placed_text(destination: str | None, scope: str, place_label: str) -> str:

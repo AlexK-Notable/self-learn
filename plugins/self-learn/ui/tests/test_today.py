@@ -101,11 +101,12 @@ def test_four_place_preview_uses_scoped_keys_totals_and_health_detail(tmp_path, 
     def library(home, *, view, limit, overview):
         assert view == "active" and limit == 1 and overview is True
         return {"place_count": 45, "totals": {"active": 230}, "places": [
-            {"scope": scope, "name": name, "label": label, "counts": {"active": n}}
+            {"scope": scope, "name": name, "label": label, "counts": {"active": n},
+             "full_path": label if scope == "project" else None}
             for scope, name, label, n in [
                 ("project", "quiet", "Quiet project", 1), ("skill", "sample", "Sample skill", 21),
-                ("project", "sample", "Sample project", 24), ("user", "user", "Your instructions", 81),
-                ("project", "next", "Next project", 31),
+                ("project", "sample", "C:\\sample\\second\\reviews\\app", 24), ("user", "user", "Your instructions", 81),
+                ("project", "next", "/sample/first/reviews/app", 31),
             ]
         ]}
 
@@ -121,6 +122,10 @@ def test_four_place_preview_uses_scoped_keys_totals_and_health_detail(tmp_path, 
         "/bucket/user/user", "/bucket/project/next", "/bucket/project/sample", "/bucket/skill/sample",
     ]
     assert 'href="/lessons">Browse all places' in rail
+    assert rail.count("<span>app</span>") == 2
+    assert ">first/reviews</small>" in rail and ">second/reviews</small>" in rail
+    visible = re.sub(r"<[^>]+>", "", rail)
+    assert "/sample/first/reviews/app" not in visible and "C:\\sample" not in visible
     assert "Quiet project" not in rail
     assert "Premise checks · failed" in html and "2026-11-29T07:30:00Z" in html
 

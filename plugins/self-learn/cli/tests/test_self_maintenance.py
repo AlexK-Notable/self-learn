@@ -364,6 +364,7 @@ def _routed_plain_without_a_record(tmp_path, rid="lrn-0000d0a1"):
 
 
 def _only_maintenance_due(monkeypatch):
+    monkeypatch.setattr(serve.lesson_title_job, "serve_due", lambda *a, **k: False)
     for name in ("_mine_is_due", "_premises_is_due", "_steward_is_due", "_overseer_is_due"):
         monkeypatch.setattr(serve, name, lambda *a, **k: False)
 
