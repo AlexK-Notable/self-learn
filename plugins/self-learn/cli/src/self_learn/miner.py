@@ -3724,7 +3724,8 @@ def _run_session_engine(
     summary["waiting"] = report.as_dict()
 
     # ---- journal
-    (miner_dir() / "miner.last-run").touch()
+    if not all_failed:
+        (miner_dir() / "miner.last-run").touch()
     waiting = _waiting_counts(report)
     if gated or report.gate_held:
         result.status = "held-gate"

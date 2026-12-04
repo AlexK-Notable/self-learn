@@ -1766,8 +1766,12 @@ def test_a_run_where_no_call_succeeded_counts_no_failure(home, root, backend, tm
     paths = [write_session(root, sid, session_rows(sid, host(tmp_path))) for sid in sids]
     for sid in sids:
         backend.answers[sid] = [FakeOutcome(ok=False, failure="exit", detail="Not logged in", rc=1)]
+    marker = miner.miner_dir() / "miner.last-run"
+    marker.touch()
+    os.utime(marker, (1000, 1000))
     for _ in range(3):
         run(home)
+    assert marker.stat().st_mtime == 1000
     assert len(backend.specs) == 6  # control: every call was made, and failed
     f = miner.miner_dir() / engine.FAILURES_NAME
     data = json.loads(f.read_text()) if f.exists() else {}
