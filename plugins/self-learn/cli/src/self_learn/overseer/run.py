@@ -4779,29 +4779,18 @@ def week_closed(home: Path | str, week: str) -> bool:
         for record in _run_records_for_week(Path(home), week)
     ):
         return True
-    return (failures_dir(home, week) / "closed.md").is_file()
+    return _committed_closeout(Path(home), week)
+
+
+def _committed_closeout(home: Path, week: str) -> bool:
+    rel = (failures_dir(home, week) / "closed.md").relative_to(home).as_posix()
+    lookup = gitops._git(home, "ls-tree", "HEAD", "--", rel)
+    return lookup.returncode == 0 and bool(lookup.stdout)
 
 
 def week_done(home: Path | str, boundary_epoch: float) -> bool:
-    """Whether the overseer week that opened at ``boundary_epoch`` is DONE
-    (S-68): a run for that week completed, or its attempts reached the
-    cap. Read from committed evidence only — the cache is a projection any
-    restart can lose.
-
-    The evidence is a completed run — coverage's `last_run_at` at or after
-    the boundary, or a committed overseer run record that started at or
-    after it and is `complete` — or, since U3, a week whose attempts
-    reached `runs.attempt_cap`: counted from the committed failure notes
-    plus the committed run record, and recorded on that record as
-    `status: closed` / `outcome: attempts-exhausted`.
-
-    This answer HOLDS the scheduler, so `overseer.run` must perform a
-    pending close-out BEFORE it consults this — otherwise a week that
-    reached the cap but whose close-out write failed would be held for
-    ever with its question never written (the S-68 shape, one level up).
-
-    An unreadable timestamp never claims the week is done: the safe
-    direction is to attempt the work, which the attempt cap bounds."""
+    """A reviewed or explicitly closed week is done. Reaching the attempt
+    cap alone leaves publication of the close-out due on the next tick."""
     resolved = Path(home)
     last_run_at = _coverage_last_run_at(resolved)
     if last_run_at is not None:
@@ -4823,7 +4812,7 @@ def week_done(home: Path | str, boundary_epoch: float) -> bool:
         epoch = _iso_epoch(started)
         if epoch is not None and epoch >= boundary_epoch:
             return True
-    return week_attempts(resolved, key) >= attempt_cap(resolved)
+    return _committed_closeout(resolved, key)
 
 
 # ------------------------------------- failure notes and close-out (S-68)
@@ -7789,16 +7778,8 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             # A manual run is never held by a done or closed week and never
             # writes a week's close-out (2026-09-24); committed unfinished
             # work is still resumed first, exactly as for a scheduled run.
-            pending_close_out = (
-                not manual
-                and unfinished is None
-                and attempts_before >= cap
-                and not week_closed(home, week)
-            )
-            held = (
-                not manual and unfinished is None and not pending_close_out
-                and week_done(home, boundary)
-            )
+            held = not manual and unfinished is None and week_done(home, boundary)
+            pending_close_out = not manual and unfinished is None and not held and attempts_before >= cap
         except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
             _journal(home, {
                 "at": chrono.now_iso(), "run": run_id, "status": "attempt-start",
@@ -7806,12 +7787,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             })
             raise
         if pending_close_out:
-            # The close-out is checked BEFORE `held`, and deliberately so:
-            # a week at the cap makes `week_done` true, so a close-out whose
-            # write failed (or a process killed between the cap and the
-            # write) would otherwise be held for ever with its question
-            # never written — the exact shape S-68 exists to end, one level
-            # up. It counts nothing of its own and is idempotent.
+            # The scheduler keeps an unpublished close-out due.
             return _close_out_pending_week(
                 home, run_id=run_id, week=week, attempts=attempts_before, cap=cap,
             )
