@@ -635,7 +635,7 @@ def test_long_title_retry_names_word_count_and_does_not_repeat_answer(home, monk
         sample_report(home)
     else:
         capture(home)
-    long = " ".join(["canary"] * 17)
+    long = "Please record every canary sighting in the paper register before you carry the samples back to storage."
     def reply(title):
         return json.dumps({"headline": title, "gist": "The copies matched."}) if reports else title
     backend = use_fake(monkeypatch, Text(reply(long)), Text(reply(ANSWER)))
@@ -752,3 +752,21 @@ def test_report_dry_run_names_the_inventory_it_counted(home, monkeypatch, capsys
     assert cli.main(["title", "backfill", "--dry-run"]) == 0
     assert "readable lessons" in capsys.readouterr().out
     assert not backend.specs
+
+
+@pytest.mark.parametrize(("bad", "rule", "detail"), [
+    ("Bind " + "x" * 157, "character-count", "162 characters"),
+    ("Keep it\nKeep the original recording", "multiple-lines", "2 nonempty lines"),
+    ("Keep it", "word-count", "2 words"),
+    ("Bind / all sheets", "symbol-word", "dash or ampersand"),
+])
+def test_title_diagnostic_matches_the_journalled_attempt(home, monkeypatch, bad, rule, detail):
+    capture(home)
+    backend = use_fake(monkeypatch, Text(bad), Text(ANSWER))
+    assert job.backfill(home, limit=1)["updated"][0]["title"] == ANSWER
+    first, retry = backend.specs
+    assert detail in retry.prompt and first.prompt != retry.prompt
+    journal = job.cache_dir(home) / "journal.jsonl"
+    rejected, accepted = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert (rejected["rule"], rejected["outcome"]) == (rule, "invalid-title")
+    assert accepted["outcome"] == "valid" and "rule" not in accepted
