@@ -4,7 +4,7 @@
   context and can read further, read-only. It can draft a reply; it never
   sends one. At 1,280 px and wider this panel is the third column.
 #}
-<section id="ws-ask" class="ws-ask" aria-labelledby="ws-ask-h" data-ask-panel data-item="{{ item.id }}">
+<section id="ws-ask"{% if ask_oob %} hx-swap-oob="true"{% endif %} class="ws-ask" aria-labelledby="ws-ask-h" data-ask-panel data-item="{{ item.id }}">
   <h2 id="ws-ask-h">Ask about this</h2>
   {# Walk fixes, item 4: when the agent cannot answer, the panel says so
      first and prominently (a boxed notice under the heading, not small
@@ -22,9 +22,6 @@
   {% else %}
   <div id="ws-ask-off" hidden></div>
   {% endif %}
-  <div id="ws-conversation" class="ws-conversation">
-    {% include "partials/workspace_conversation.html" %}
-  </div>
   <div class="ws-chips-row" role="group" aria-label="Starter questions">
     {% for chip in chips %}
     <button type="button" class="btn btn-chip" data-ask-chip{% if ask.unavailable %} disabled{% endif %}>{{ chip }}</button>

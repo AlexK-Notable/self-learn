@@ -2040,7 +2040,7 @@ def _premise_review_candidates(
             continue
         last, by = looks.get(rid, (None, ""))
         last_day = (last or floor).astimezone(timezone.utc).date()
-        age = max(steward_inputs._calendar_days(last_day, today), 0)  # noqa: SLF001
+        age = max(chrono.calendar_days(last_day, today), 0)
         broken_items = broken.get(rid) or []
         version = None
         overdue = 0

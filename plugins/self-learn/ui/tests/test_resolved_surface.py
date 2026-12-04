@@ -110,9 +110,9 @@ class TestLinkWalkReachability:
         bucket_html = c.get(bucket_link.group(1) + "/later").text  # the archive loads after the page
         archive = _archive_section(bucket_html)
         assert archive, "no archive section rendered on the bucket page"
-        record_link = re.search(r'href="(/record/lrn-[0-9a-f]{8})"', archive)
+        record_link = re.search(r'href="(/record/lrn-[0-9a-f]{8}\?queue=1)"', archive)
         assert record_link, "no record link found inside the archive section"
-        assert record_link.group(1) == f"/record/{routed.id}"
+        assert record_link.group(1) == f"/record/{routed.id}?queue=1"
 
         # follow_redirects=False: a redirect (the deleted P1-9c banner
         # path — M1's own regression) must fail this assertion outright,
@@ -260,7 +260,7 @@ class TestArchiveRowHonestyAndSelectionHygiene:
         resolve_record_directly(sb.ledger, _bucket_dir(sb), routed)
 
         c, _runner = make_client(sb)
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         archive = _archive_section(c.get("/bucket/skill/s/later").text)
 
         assert archive, "no archive section rendered"
@@ -268,7 +268,7 @@ class TestArchiveRowHonestyAndSelectionHygiene:
         # Control: the pending row's OWN data-row is still there — this
         # isn't passing because the page has no `data-row` rows at all.
         pending_row = re.search(
-            rf'<div class="record-row[^"]*" data-row>\s*<a href="/record/{pending.id}"',
+            rf'<div class="record-row[^"]*" data-row>\s*<a href="/record/{pending.id}\?queue=1"',
             page,
         )
         assert pending_row, "the pending row lost its own data-row attribute"
@@ -324,7 +324,7 @@ class TestSupersessionPhrasesRenderOnResolvedDetail:
 
         page = c.get(f"/record/{rec.id}", follow_redirects=False).text
 
-        assert '<section aria-label="routing">' in page  # positive control
+        assert re.search(r'<section[^>]*aria-label="routing"[^>]*>\s*<h2>Where it lives</h2>', page)
         assert '<p class="supersession">retired, covering surface unrecorded</p>' in page
 
     def test_named_covering_surface_phrase_renders_in_the_routing_region(
@@ -343,7 +343,7 @@ class TestSupersessionPhrasesRenderOnResolvedDetail:
 
         page = c.get(f"/record/{rec.id}", follow_redirects=False).text
 
-        assert '<section aria-label="routing">' in page  # positive control
+        assert re.search(r'<section[^>]*aria-label="routing"[^>]*>\s*<h2>Where it lives</h2>', page)
         assert (
             '<p class="supersession">retired, covered by '
             'output-style:plain-pairing</p>' in page
@@ -748,7 +748,7 @@ class TestArchiveReadFailureShowsAFailureLine:
 
         monkeypatch.setattr(routes.ledger, "report", failing_report)
 
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         late = c.get("/bucket/skill/s/later").text
         assert "Routed here (unavailable)" in late
         assert "self-learn report --json exited 1" in late
@@ -766,7 +766,7 @@ class TestArchiveReadFailureShowsAFailureLine:
         rec = make_behavior(scope="skill:s")
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         late = c.get("/bucket/skill/s/later").text
         assert 'id="bucket-unreadable"' in late  # presence control: the section rendered
         assert "Routed here (unavailable)" not in late
@@ -800,4 +800,4 @@ class TestArchiveReadFailureShowsAFailureLine:
         assert resp.status_code == 200
         assert "Routed here (unavailable)" in resp.text
         assert "list" in resp.text
-        assert rec.id in c.get("/bucket/skill/s").text
+        assert rec.id in c.get("/bucket/skill/s?queue=1").text

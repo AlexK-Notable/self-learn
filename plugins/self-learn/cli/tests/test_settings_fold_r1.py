@@ -165,6 +165,7 @@ _LITERAL_ENV_FIRST_NAMES = frozenset(
         "models.steward",  # U8
         "models.overseer",  # U8
         "models.ask",  # attention round 2026-10-31c (design r2 §4.11), ask-agent lane
+        "models.title",
         "models.summary",  # humane UI lane 5 (2026-11-01), "Summarise this"
     ]
 )
@@ -205,6 +206,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "steward.packet_size",  # U10
         "steward.turns_per_lesson",  # 2026-09-20: the batch-sized turn limit
         "steward.cooldown_secs",  # U10
+        "titles.enabled",  # Owner-controlled automatic title job.
         "steward.enabled",  # U10, config-only rollback switch
         "runs.attempt_cap",  # U1 (S-68), shared by both delegated runners
         "overseer.timeout_secs",  # U8

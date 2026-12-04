@@ -5,6 +5,7 @@
   packet arrived inside 1.5 s, or fill in by htmx (#ws-packet) when it is
   slow. The answer bar and the ask panel never wait for the packet.
 #}
+{% from "partials/lesson_title.html" import title_words %}
 <article id="ws" class="ws" data-item-id="{{ item.id }}" data-item-class="{{ item.class }}"
          data-item-state="{{ item.state }}" data-item-title="{{ item.title }}"
          aria-labelledby="ws-question">
@@ -13,33 +14,40 @@
        page (a login check) land here, and /inbox says why it opened this
        item rather than a bare list. #}
     <div id="ws-top-result"></div>
-    {% if opened_first %}<p class="ws-meta ws-opened-first" data-opened-first>The most pressing item is open first. Every item is in the list (beside this one, or behind "All items" at the top on a narrow window); pick any of them there.</p>{% endif %}
     <header class="ws-head">
-      {% set chipset = item %}{% include "partials/workspace_chips.html" %}
-      <h1 id="ws-question">{{ (packet.question if packet and packet.question else item.title) }}</h1>
+      {% set chipset = {"class":"answered", "chip":"Answered"} if item.state == "answered" else item %}{% include "partials/workspace_chips.html" %}
+      {% set wording = packet.question if packet and packet.question else item.title %}
+      {% set title = item.lesson_title.display_title if item.lesson_title else item.display_title %}
+      <h2 id="ws-question">{{ title_words(title or wording) }}</h2>
+      {% if item.lesson_title and item.lesson_title.title_origin == "fallback" %}<p>Original wording</p>{% endif %}
+      {% if title and wording != title %}<p>{{ wording }}</p>{% endif %}
+      {% if opened_first %}<p class="ws-meta" data-opened-first>Most pressing item first.</p>{% endif %}
     </header>
 
     {% if item.kind in ("decided.steward-run", "decided.overseer-run") %}
     {# === humane lane 5 slot: the "In short" summary box (proposal §7). ===
        Lane 3 leaves this empty on purpose; lane 5 adds
        partials/in_short.html. Until then the include renders nothing. #}
-    <div class="in-short-slot" data-in-short-slot>{% include "partials/in_short.html" ignore missing %}</div>
+    <div class="in-short-slot" data-in-short-slot>{% if summary_error %}
+      <p role="alert">{{ summary_error }} <a href="/inbox/{{ item.id }}">Retry summary</a></p>
+    {% else %}{% include "partials/in_short.html" %}{% endif %}</div>
     {% endif %}
 
-    {% if item.class != "decided" %}
-    <section class="ws-section" aria-labelledby="ws-why-h">
-      <h2 id="ws-why-h">Why you</h2>
-      {% if packet and packet.why_you %}<p>{{ packet.why_you }}</p>
-      {% elif item.class == "approved" %}<p>You approved it. It is carried out in a terminal you can see.</p>
-      {% elif item.chip %}<p>{{ item.chip }}.</p>{% endif %}
-    </section>
+    {% if packet and packet.why_you %}<p class="inbox-why"><span class="visually-hidden">Why you: </span>{{ packet.why_you }}</p>{% endif %}
+    {% if question and question.report_id and question.subject_id %}
+    <p class="question-source"><a href="/overseer-report/{{ question.report_id | urlencode }}#question-{{ question.subject_id | urlencode }}">Read the finding in the Sunday report &rarr;</a></p>
     {% endif %}
-
-    {% include "partials/workspace_meanwhile.html" %}
-
     {% include "partials/workspace_packet.html" %}
 
+    <details class="inbox-disclosure" data-conversation-fold>
+      <summary>Read the conversation</summary>
+      <div id="ws-conversation" class="inbox-lines" role="region" aria-label="Conversation" tabindex="0">
+        {% include "partials/workspace_conversation.html" %}
+      </div>
+    </details>
     {% include "partials/workspace_answer.html" %}
+    {% if item.state == 'answered' %}<div id="ws-meanwhile" hidden></div>
+    {% else %}{% include "partials/workspace_meanwhile.html" %}{% endif %}
 
     {% if not item.seen %}
     {# §3.5: opening an item marks it seen once it has been shown for 1 s. #}
@@ -47,5 +55,8 @@
     {% endif %}
   </div>
 
-  {% include "partials/workspace_ask.html" %}
+  <details class="inbox-disclosure inbox-agent" data-agent-drawer{% if in_flight %} open{% endif %}>
+    <summary>Ask about this{% if ask.unavailable %} · agent unavailable{% endif %}</summary>
+    {% include "partials/workspace_ask.html" %}
+  </details>
 </article>

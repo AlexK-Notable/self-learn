@@ -43,6 +43,8 @@ from self_learn.records import ValidationError as _RecordValidationError
 from self_learn.records import build_covered_by
 from self_learn.records import supersession_display
 
+from . import place_names
+
 if TYPE_CHECKING:
     from .ledger import LessonView
 
@@ -1188,7 +1190,7 @@ def build_front_model(
                     oldest_days=b.get("oldest_days"),
                     unanalyzed=b["unanalyzed"],
                     deferred=deferred_by_bucket.get((b["scope"], b["bucket"]), 0),
-                    label=str(b.get("label") or ""),
+                    label=place_names.short_name(str(b.get("label") or "")),
                     path=b.get("path"),
                     path_exists=b.get("path_exists"),
                 )
@@ -1255,13 +1257,8 @@ def build_front_model(
 
 
 def day_words(value: Any) -> str:
-    """One date style for a person: "Sat 31 Oct", in the server's local
-    time. "" for anything that does not parse (never a crash, never the
-    string "None")."""
-    local = _local_dt(value)
-    if local is None:
-        return ""
-    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')}"
+    from .rendering import calendar_words
+    return calendar_words(value) if _local_dt(value) else ""
 
 
 def _local_dt(value: Any) -> datetime | None:
@@ -1307,7 +1304,7 @@ def place_words(label: str, scope: str) -> str:
     it."""
     if scope == "user" and label:
         return label[:1].lower() + label[1:]
-    return label
+    return place_names.short_name(label)
 
 
 def placed_text(destination: str | None, scope: str, place_label: str) -> str:
@@ -1700,8 +1697,8 @@ def build_home_model(
         HomeTile("followups", "Follow-ups", len(front.followups),
                  "promises to come back to", "#followups"),
     )
-    local = now.astimezone()
-    date_text = f"{local.strftime('%A')} {local.day} {local.strftime('%B')}"
+    from .rendering import calendar_words
+    date_text = calendar_words(now.isoformat(), "heading")
     return HomeModel(
         date_text=date_text,
         tiles=tiles,
@@ -2028,6 +2025,7 @@ class FindingRegion:
     #: the record carries no brief (no-backfill posture: absent renders
     #: nothing, not a placeholder).
     episode_brief: str | None = None
+    lesson_title: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2187,7 +2185,14 @@ def _build_finding(record: LessonView, title: str) -> FindingRegion:
         f"{record.sightings} sighting{'' if record.sightings == 1 else 's'}",
     ]
     body, episode_brief = _split_episode_brief(record.body)
+    revision = getattr(record, "title_revision", None)
+    origin = getattr(record, "title_origin", None)
+    projected = getattr(record, "display_title", None)
+    lesson_title = None
+    if type(revision) is int and origin in ("model", "owner", "fallback") and isinstance(projected, str):
+        lesson_title = dict(id=record.id, title=projected or title or "(untitled)", revision=revision, origin=origin)
     return FindingRegion(
+        lesson_title=lesson_title,
         title=title or "(untitled)",
         record_type=record.type,
         body=body,

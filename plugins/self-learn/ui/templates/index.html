@@ -1,22 +1,10 @@
 {% extends "base.html" %}
-{% block title %}self-learn — Home{% endblock %}
+{% import "partials/components.html" as ui %}
+{% from "partials/today_title.html" import title_text %}
+{% block title %}Today · self-learn{% endblock %}
 {% block page_kind %}front{% endblock %}
-
-{# Humane lane 1 (proposal §3, S-136): Home, read top to
-   bottom as "what is waiting for me": four tiles, the two charts (lane 2's
-   partial), the lessons to decide, the rules seen again, the follow-ups,
-   where lessons live, and the jobs. Every number is one the CLI counted
-   (status / report / list / mine --json); the tiles count rows of those
-   same lists. The shared header (base.html) carries the places and the
-   one-line jobs verdict that this page's old status strip used to spell
-   out item by item.
-
-   Keyboard (unchanged keymap): w/s walk the rows marked data-row (the
-   tiles, the lessons, the rules, the follow-ups, the places with
-   something waiting), Enter opens the selected row's link, and t/c/g/k
-   act on the selected rule. A rule's actions sit in its "Decide…" fold;
-   app.js opens the fold when a key acts on something inside it, so the
-   armed bar is always on screen. #}
+{% block extra_scripts %}<script src="/static/today.js" defer></script>{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/today.css">{% endblock %}
 
 {% block content %}
 {% if notice == "resolved-elsewhere" %}
@@ -27,54 +15,88 @@
 <p class="banner banner-notice">That record could not be found.</p>
 {% endif %}
 
-{% if not model.ok %}
-<div class="error-strip" role="alert">
-  {% for err in model.errors %}<p>{{ err }}</p>{% endfor %}
-</div>
-{% endif %}
-
-{# 09 §5 unreadable-record row: skip-and-count line, total across every
-   bucket, sourced from `status --json`'s `total_unreadable`. #}
 {% if model.status.total_unreadable %}
 <p class="banner banner-notice" role="alert">{{ model.status.total_unreadable }} record{{ "s" if model.status.total_unreadable != 1 else "" }} could not be read.</p>
 {% endif %}
 
-<section class="home-head" aria-labelledby="home-h">
-  <h1 id="home-h">Home</h1>
-  <p class="home-sub">{{ home.date_text }}.</p>
-  <div class="home-tiles">
-    {% for t in home.tiles %}
-    <div class="home-tile-wrap" data-row>
-      {% if t.key == "answer" %}
-      {% include "partials/home_answer_tile.html" %}
-      {% else %}
-      <a class="home-tile{% if not t.value %} home-tile-zero{% endif %}" href="{{ t.href }}">
-        <span class="home-tile-label">{{ t.label }}</span>
-        <span class="home-tile-value">{{ t.value }}</span>
-        <span class="home-tile-note">{{ t.note }}{% if t.note_ts %} {{ t.note_ts | humanize_ts }}{% endif %}</span>
-      </a>
-      {% endif %}
-    </div>
-    {% endfor %}
+
+<div class="today-folio astra-meta">
+  <time datetime="{{ today.date().isoformat() }}">{{ today.date().isoformat()|calendar_words('heading') }}</time>
+</div>
+{{ ui.page_header("Today", "Questions, follow-ups and overnight work.", "home-h") }}
+
+<div class="astra-grid today-grid">
+  <div>
+    {% include "partials/home_answer_tile.html" %}
+    {% include "partials/today_weekly.html" %}
+    {% call ui.card("Recent overnight work", id="today-recent") %}
+      {{ ui.state("pending", "Reading recent decisions…") }}
+      <a href="/decisions">Browse decisions →</a>
+    {% endcall %}
   </div>
-</section>
 
-{# Lane 2 draws the two Home charts ("Is it keeping up?", "What got
-   decided, night by night") from `series` (lane 0's report --json block,
-   threaded in by routes.front). Until that partial exists this renders
-   nothing. #}
-{% include "partials/home_charts.html" ignore missing %}
+  {% call ui.rail("Follow-ups, lesson places and overnight health") %}
+    <section id="ready" aria-labelledby="ready-h">
+      <h2 id="ready-h">Ready when you are</h2>
+      {% if report_error %}
+        <p><a href="#holding">Sightings and follow-ups could not be read</a></p>
+      {% else %}
+        {% set sightings = model.holding | length %}
+        <p><a href="#holding">{{ sightings }} instruction{{ "" if sightings == 1 else "s" }} seen again →</a></p>
+        {% if model.followups %}
+          {% set follow = model.followups[0] %}
+          {% set n = model.followups | length %}
+          {% call ui.disclosure(n ~ (" follow-up" if n == 1 else " follow-ups") ~ " · " ~ (follow.action or "Open follow-up")) %}
+            {% if follow.unblocks_on %}<p>Waits on {{ follow.unblocks_on|calendar_words }}</p>{% endif %}
+            {% if follow.note %}<p>{{ follow.note }}</p>{% endif %}
+            <a href="#followups">Review follow-ups →</a>
+          {% endcall %}
+        {% else %}
+          <p class="astra-meta">No open follow-ups.</p>
+        {% endif %}
+      {% endif %}
+      {% if not queue_error and home.lessons %}
+      <p><a href="#lessons">{{ home.lessons | length }} waiting for placement →</a></p>
+      {% endif %}
+    </section>
+    {% call ui.card("Lessons by place", id="places") %}
+      {% if library_error %}{{ ui.state("error", library_error, "/#places") }}{% endif %}
+      {% if status_error or report_error %}
+        <p class="astra-meta"><a href="/#places">Some place counts are unavailable. Try again</a></p>
+      {% endif %}
+      <p class="today-secondary">{% if places.active is not none %}{{ places.active }} active{% else %}Active count unavailable{% endif %}{% if places.total is not none %} · {{ places.total }} place{{ "" if places.total == 1 else "s" }}{% endif %}</p>
+      <ul class="astra-list today-lines">
+        {% for place in places.rows %}
+        <li data-row{% if place.path %} title="{{ place.path }}"{% endif %}><a href="{{ place.href or ('/bucket/' ~ place.scope ~ '/' ~ (place.name | urlencode)) }}"><span>{{ place.label or place.name }}</span>{% if place.parent_tail %}<small class="astra-meta">{{ place.parent_tail }}</small>{% endif %}</a><span class="astra-meta">{{ place.active if place.active is not none else "—" }}</span></li>
+        {% endfor %}
+      </ul>
+      <a href="/lessons">Browse all places →</a>
+      {% if legacy_places %}<p><a href="#place-directory">All placement queues</a></p>{% endif %}
+    {% endcall %}
+    {% call ui.card("Overnight health", id="today-health") %}
+      {% if health_error %}{{ ui.state("error", health_error, "/#today-health") }}{% endif %}
+      {% if health_as_of %}<p class="astra-meta">As of <time datetime="{{ health_as_of }}">{{ health_as_of |calendar_words('instant') }}</time></p>{% endif %}
+      {% for issue in health %}
+        <p>{{ issue.label }}{% if issue.detail is not none and issue.detail != "" %} · {{ issue.detail }}{% endif %}{% if issue.at %} <time class="astra-meta" datetime="{{ issue.at }}">{{ issue.at |calendar_words('instant') }}</time>{% endif %}</p>
+      {% else %}
+        <p class="today-secondary">{{ home.jobs_line.text }}</p>
+      {% endfor %}
+      <a href="/report">Open Health →</a>
+    {% endcall %}
+  {% endcall %}
+</div>
+
 {% include "partials/usage_as_of.html" %}
-
 <section id="lessons" class="home-section" aria-labelledby="lessons-h">
-  <h2 id="lessons-h" class="home-h">Lessons to decide ({{ home.lessons | length }})</h2>
-  {% if home.lessons %}
+  <h2 id="lessons-h" class="home-h">Lessons to decide{% if not queue_error %} ({{ home.lessons | length }}){% endif %}</h2>
+  {% if queue_error %}{{ ui.state("error", queue_error, "/#lessons") }}
+  {% elif home.lessons %}
   <div class="home-rows">
     {% for row in home.lessons %}
     <div class="lesson-row home-row" data-row>
       <div class="home-row-main">
-        <a class="home-row-what" href="/record/{{ row.id }}">{{ row.title }}</a>
-        <p class="home-row-meta">For {{ row.place }}{% if row.source_text %} &middot; {{ row.source_text }}{% endif %}{% if row.created_at %} {{ row.created_at | humanize_ts }}{% endif %} &middot; {{ row.suggestion_text }}</p>
+        <a class="home-row-what" href="/record/{{ row.id }}">{{ title_text(titles.get(row.id, row.title)) }}</a>
+        <p class="home-row-meta">For {{ row.place }}{% if row.source_text %} &middot; {{ row.source_text }}{% endif %}{% if row.created_at %} {{ row.created_at |calendar_words('instant') }}{% endif %} &middot; {{ row.suggestion_text }}</p>
       </div>
       <div class="home-row-side"><a class="btn-link" href="/record/{{ row.id }}">Open</a></div>
     </div>
@@ -88,18 +110,19 @@
   {% endif %}
 </section>
 
-{% if model.holding %}
 <section id="holding" class="home-section" aria-labelledby="holding-h">
   {# Was "Is it holding?". These are rules already placed that a later
      session seemed to run into again; the person decides whether each
      still holds. Titled by the rule's own words (lane 0's `title`). #}
-  <h2 id="holding-h" class="home-h" title="Rules already placed that a later session seemed to run into again. Is each rule still right, or does it need changing?">Rules seen again ({{ model.holding | length }})</h2>
+  <h2 id="holding-h" class="home-h" title="Rules already placed that a later session seemed to run into again. Is each rule still right, or does it need changing?">Rules seen again{% if not report_error %} ({{ model.holding | length }}){% endif %}</h2>
+  {% if report_error %}{{ ui.state("error", report_error, "/#holding") }}
+  {% elif model.holding %}
   <p class="home-intro">These rules are already in place. A later session looked like it ran into the same situation. Check whether each rule still holds.</p>
   <div class="home-rows">
     {% for row in model.holding %}
     <div class="holding-row home-row" data-row>
       <div class="home-row-main">
-        <p class="home-row-what">{{ row.title or "A rule whose text could not be read" }}</p>
+        <p class="home-row-what">{{ title_text(titles.get(row.id, row.title) or "A rule whose text could not be read") }}</p>
         {% set _placed = placed_text(row.destination, row.scope, row.place_label) %}
         {% set _when = days_ago_words(row.routed_days_ago) %}
         <p class="home-row-meta">{% if _placed %}{{ _placed }}{% if _when %}, {{ _when }}{% endif %} &middot; {% endif %}seen again {{ "once" if row.sighted_count == 1 else row.sighted_count ~ " times" }}{% if row.basis_text %} <span class="holding-basis">because {{ row.basis_text }}</span>{% endif %}</p>
@@ -116,12 +139,13 @@
     </div>
     {% endfor %}
   </div>
+  {% else %}<p class="home-empty">No sightings to review.</p>{% endif %}
 </section>
-{% endif %}
 
-{% if model.followups %}
 <section id="followups" class="home-section" aria-labelledby="followups-h">
-  <h2 id="followups-h" class="home-h">Follow-ups ({{ model.followups | length }})</h2>
+  <h2 id="followups-h" class="home-h">Follow-ups{% if not report_error %} ({{ model.followups | length }}){% endif %}</h2>
+  {% if report_error %}{{ ui.state("error", report_error, "/#followups") }}
+  {% elif model.followups %}
   <p class="home-intro">Promises written down when a lesson was placed: something to come back to once it becomes possible.</p>
   <div class="home-rows">
     {% for row in model.followups %}
@@ -129,7 +153,7 @@
       <div class="home-row-main">
         <p class="home-row-what">{{ row.action or "No action was written down." }}</p>
         {% if row.unblocks_on or row.note %}
-        <p class="home-row-meta">{% if row.unblocks_on %}Waits on: {{ row.unblocks_on | humanize_ts }}{% endif %}{% if row.unblocks_on and row.note %} &middot; {% endif %}{% if row.note %}<span class="followup-note">{{ row.note }}</span>{% endif %}</p>
+        <p class="home-row-meta">{% if row.unblocks_on %}Waits on: {{ row.unblocks_on|calendar_words }}{% endif %}{% if row.unblocks_on and row.note %} &middot; {% endif %}{% if row.note %}<span class="followup-note">{{ row.note }}</span>{% endif %}</p>
         {% endif %}
       </div>
       <div class="home-row-side">
@@ -140,11 +164,13 @@
     </div>
     {% endfor %}
   </div>
+  {% else %}<p class="home-empty">No open follow-ups.</p>{% endif %}
 </section>
-{% endif %}
 
-<section id="places" class="home-section" aria-labelledby="places-h">
-  <h2 id="places-h" class="home-h">Where lessons live</h2>
+{% if legacy_places %}
+<details id="place-directory" class="home-section">
+  <summary>All places and placement queues</summary>
+  {% if status_error %}{{ ui.state("error", status_error, "/#places") }}{% endif %}
   {% if home.places_waiting %}
   {# Only places with something waiting or left for later are rows here
      (and in the w/s walk). Sorted oldest-waiting first. The column
@@ -163,7 +189,7 @@
     </thead>
     <tbody>
       {% for p in home.places_waiting %}
-      <tr data-row>
+      <tr>
         <td data-sort-key="name" data-sort-value="{{ p.label }}"><a href="/bucket/{{ p.scope }}/{{ p.name }}">{{ p.label }}</a>{% if p.path %} <span class="place-path">{{ p.path }}</span>{% endif %}</td>
         <td class="num" data-label="Waiting" data-sort-key="pending" data-sort-value="{{ p.pending }}">{{ p.pending }}</td>
         <td class="num" data-label="Left for later" data-sort-key="deferred" data-sort-value="{{ p.deferred }}">{{ p.deferred if p.deferred else "—" }}</td>
@@ -205,16 +231,19 @@
     {% endif %}
   </details>
   {% endif %}
-</section>
+</details>
+{% endif %}
 
 <section id="jobs" class="home-section" aria-labelledby="jobs-h">
   <h2 id="jobs-h" class="home-h">Jobs</h2>
+  {% if next_job %}<p class="home-note">{{ next_job }}</p>{% endif %}
+  {% if status_error %}{{ ui.state("error", status_error, "/#jobs") }}{% endif %}
   <div class="home-rows">
     {% for job in home.jobs %}
     <div class="job-row home-row{% if job.late %} job-row-late{% endif %}">
       <div class="home-row-main">
         <p class="home-row-what">{{ job.title }}{% if job.late %} <span class="badge badge-stale">needs a look</span>{% endif %}</p>
-        <p class="home-row-meta">{% if job.last_run %}Last ran {{ job.last_run | humanize_ts }}.{% elif not job.detail %}Has not run yet.{% endif %} {{ job.detail }}</p>
+        <p class="home-row-meta">{% if job.last_run %}Last ran {{ job.last_run |calendar_words('instant') }}.{% elif not job.detail %}Has not run yet.{% endif %} {{ job.detail }}</p>
         {% if job.key == "miner" %}
         {% if model.miner.ok %}
         {# 09 §11 Y-24: the run list and the near-misses stay here, under
@@ -225,7 +254,7 @@
             {% for run in model.miner.runs | reverse %}
             {# A run that only initialized records no counts: an em-dash,
                never the word "None" (not recorded is not zero). #}
-            <li><span class="job-run-day"{% if run.ts %} title="{{ run.ts }}"{% endif %}>{{ run.day_text or (run.ts | humanize_ts) }}</span> {{ run.status_label }}{% if run.trigger %} ({{ run.trigger }}){% endif %}: read {{ run.sessions_scanned if run.sessions_scanned is not none else "—" }}, new lessons {{ run.landed if run.landed is not none else "—" }}, folded in {{ run.folded if run.folded is not none else "—" }}, rules seen again {{ run.recurrences if run.recurrences is not none else "—" }}</li>
+            <li><time class="job-run-day"{% if run.ts %} datetime="{{ run.ts }}"{% endif %}>{{ run.day_text or (run.ts |calendar_words('instant')) }}</time> {{ run.status_label }}{% if run.trigger %} ({{ run.trigger }}){% endif %}: read {{ run.sessions_scanned if run.sessions_scanned is not none else "—" }}, new lessons {{ run.landed if run.landed is not none else "—" }}, folded in {{ run.folded if run.folded is not none else "—" }}, rules seen again {{ run.recurrences if run.recurrences is not none else "—" }}</li>
             {% endfor %}
           </ul>
         </details>

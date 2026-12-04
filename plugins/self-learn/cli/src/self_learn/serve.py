@@ -73,7 +73,7 @@ from pathlib import Path
 from typing import Any, Callable, cast
 
 from . import (
-    attribution, cache_gc, cases, gitops, intents, maintenance, miner, notices, overseer,
+    attribution, cache_gc, cases, gitops, intents, lesson_title_job, maintenance, miner, notices, overseer,
     premise_sweep, settings, steward, steward_inputs, worker,
 )
 from . import hosts as hosts_mod
@@ -1644,6 +1644,13 @@ def run_one_job(
             _log_job_crash(home, cache_dir, job.name, exc)
         finally:
             _jobs_in_flight -= 1
+    # Keep the scheduler's observed times. A returned job may itself report a
+    # hold or a partial result, so "finished" alone is not a success verdict.
+    _append_serve_journal(cache_dir, {
+        "status": "job-finished", "job": job.name, "ok": record.ok,
+        "started_at": record.started_at, "finished_at": record.finished_at,
+        "result": getattr(record.result, "status", None),
+    })
     write_heartbeat(
         cache_dir,
         pid=pid if pid is not None else os.getpid(),
@@ -2071,6 +2078,11 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             _log_stopped_refusal(
                 "overseer", getattr(overseer_record.result, "stopped", None) or []
             )
+        if _due_or_hold("titles", home, cache_dir, now, lambda: lesson_title_job.serve_due(home, now=time.time())):
+            ran.append(run_one_job(
+                cache_dir, Job("titles", "ask", lambda: lesson_title_job.run_serve_step(home)),
+                pid=pid, tick_secs=tick_secs, home=home,
+            ))
     # Gate r1 N-1: `run_one_job`'s own heartbeat write (inside the `with`
     # block above, when a job ran) records the job it just RAN as
     # `next_job` -- correct the instant that job finishes, but stale

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "partials/components.html" as ui %}
+{% block title %}Weekly reports · self-learn{% endblock %}
+{% block page_kind %}weekly-reports{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/weekly.css">{% endblock %}
+{% block extra_scripts %}<script defer src="/static/weekly.js"></script>{% endblock %}
+{% block content %}
+<div class="week-page">
+{{ ui.page_header("Weekly reports", "The overseer’s Sunday review of what changed, what held and what needs your answer.") }}
+<div class="archive-grid"><section>
+<h2>Report archive</h2>
+{% if error %}{{ ui.state("error", error, retry) }}
+{% elif latest_notice %}<p>{{ latest_notice }}</p>{% endif %}
+{% if not rows and not error %}{{ ui.state("empty", "No earlier reports." if before else "No dated reports have been published.") }}
+{% elif rows %}
+{% for row in rows %}{% set expandable = before or not loop.first %}{% include "partials/weekly_archive_row.html" %}{% endfor %}
+{% endif %}
+<nav aria-label="Archive pages">{% if before %}<a href="/weekly-reports">Newest reports</a>{% endif %}
+{% if older %}<a href="/weekly-reports?before={{ older }}">Older reports →</a>{% endif %}</nav>
+</section><aside><h2>This week</h2>
+{% if rows and not before %}<time datetime="{{ rows[0].date }}">{{ rows[0].date|calendar_words }}</time>{% if rows[0].headline %}<h3>{{ rows[0].headline }}</h3>{% endif %}<p>{{ rows[0].gist or '' }}</p>{% endif %}
+<a class="astra-primary" href="/overseer-report">Open latest report</a>
+<h2>System health</h2><p>Nightly reviews, checks and word limits.</p><a href="/report">Open Health →</a>
+</aside></div></div>
+{% endblock %}

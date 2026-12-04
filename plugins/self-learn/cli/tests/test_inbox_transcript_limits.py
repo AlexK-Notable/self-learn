@@ -357,7 +357,11 @@ requests = {
     'lessons': {'record_ids': [record], 'records': True, 'next': True}, 'buckets': {},
     'bucket': {'scope': 'user', 'name': 'unbucketed', 'queue': True, 'lesson_ids': [record]},
     'packet': {'item_id': item['id']}, 'inbox-item': {'item_id': item['id'], 'packet': True, 'rows': True},
-    'weekly-report': {}, 'host-state': {},
+    'weekly-report': {'detail': True}, 'host-state': {},
+    'library': {}, 'host-add-info': {'scope': 'project', 'name': 'example'}, 'decisions': {},
+    'nightly-run': {'run_id': 'run-bbbbbbbbbbbb'}, 'case-reason': {'case_id': item['subject']},
+    'weekly-archive': {}, 'summary-state': {'kind': 'overseer-report', 'ref': 'latest'},
+    'health-detail': {}, 'nightly-week': {},
 }
 assert set(requests) == set(reads.READS)
 for name, args in [*requests.items(), ('status', {'fast': True})]:

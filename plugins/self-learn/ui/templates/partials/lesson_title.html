@@ -1,0 +1,38 @@
+{% macro title_words(title) -%}
+  {%- set parts = title.split('`') -%}
+  {%- if parts | length is odd -%}
+    {%- for part in parts -%}
+      {%- if loop.index is even -%}<code>{{ part }}</code>{%- else -%}{{ part }}{%- endif -%}
+    {%- endfor -%}
+  {%- else -%}{{ title }}{%- endif -%}
+{%- endmacro %}
+{% if lesson_title is defined %}
+<section id="lesson-title-{{ lesson_title.id }}" data-lesson-title>
+  <h1 class="resolved-title">{{ title_words(lesson_title.title or "Lesson title") }}</h1>
+  {% if lesson_title.origin == "fallback" and lesson_title.title %}<p>Original wording</p>{% endif %}
+  {% if title_receipt %}<p role="status">{{ title_receipt }}</p>{% endif %}
+
+  {% set editing = title_draft is defined and title_draft is not none %}
+  {% if lesson_title.revision is not none %}
+  <button type="button" data-title-edit aria-controls="edit-title-{{ lesson_title.id }}"
+          aria-expanded="{{ 'true' if editing else 'false' }}" {% if editing %}hidden{% endif %}>Edit title</button>
+  <form id="edit-title-{{ lesson_title.id }}" data-title-form {% if not editing %}hidden{% endif %}
+        hx-post="/record/{{ lesson_title.id }}/title" hx-target="closest [data-lesson-title]"
+        hx-swap="outerHTML" hx-disabled-elt="find button[type='submit'], find input[name='title'], find [data-title-cancel]">
+    {% if title_error %}<p role="alert" id="title-error-{{ lesson_title.id }}">{{ title_error }}</p>{% endif %}
+    <input type="hidden" name="expected_revision" value="{{ lesson_title.revision }}">
+    <label for="title-input-{{ lesson_title.id }}">Short title</label>
+    {% set current = lesson_title.title if lesson_title.origin != 'fallback' else '' %}
+    <input id="title-input-{{ lesson_title.id }}" name="title" type="text" maxlength="160" required
+           value="{{ title_draft if editing else current }}" data-current-title="{{ current }}"
+           {% if title_error %}aria-describedby="title-error-{{ lesson_title.id }}"{% endif %}>
+    <button type="submit">Save title</button>
+    <button type="button" data-title-cancel>Cancel</button>
+  </form>
+  {% elif editing %}
+    <p role="alert">{{ title_error }}</p>
+    <label for="title-draft-{{ lesson_title.id }}">Your draft</label>
+    <input id="title-draft-{{ lesson_title.id }}" type="text" value="{{ title_draft }}" readonly>
+  {% endif %}
+</section>
+{% endif %}

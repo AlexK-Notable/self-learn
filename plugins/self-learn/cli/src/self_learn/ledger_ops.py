@@ -44,7 +44,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from . import hosts as hosts_mod
-from . import cache_gc
+from . import attribution, cache_gc, gitops, intents, lesson_titles
 from . import settings
 from . import domain
 from .primitives import chrono, fsops, names, text, yamlio
@@ -397,7 +397,7 @@ def held_text(record_id: str, rows: Iterable[dict]) -> str:
     )
 
 
-def refuse_held(home: Path | str | None, record_ids: Iterable[str]) -> None:
+def refuse_held(home: Path | str | None, record_ids: Iterable[str], *, model_title: bool = False) -> None:
     """S-81, the ledger refuses (2026-10-08, the user's "a, go ahead with
     the ledger-level fix"): while the steward is acting
     (:func:`steward_acting_home`), raise :class:`HeldLessonRefusal` for the
@@ -412,14 +412,16 @@ def refuse_held(home: Path | str | None, record_ids: Iterable[str]) -> None:
     a collapse's losers, a completed ``supersedes:``, a note). *home*
     ``None`` reads the steward scope's own home."""
     acting = steward_acting_home()
-    if acting is None:
+    if acting is None and not model_title:
         return
     ids = [str(rid) for rid in record_ids if rid]
     if not ids:
         return
     from . import cases  # deferred: `cases` imports this module
 
-    held = cases.held_lessons(home if home is not None else acting)
+    ledger = home if home is not None else acting
+    assert ledger is not None
+    held = cases.held_lessons(ledger)
     for record_id in ids:
         rows = held.get(record_id)
         if rows:
@@ -724,6 +726,97 @@ def find_record_path(
     raise RecordNotFound(
         f"record {record_id} not found under {home}", record_id=record_id
     )
+
+
+class TitleConflict(LedgerOpsError):
+    """The record changed since a title edit or generation began."""
+
+
+def title_record_paths(home: Path) -> dict[str, list[Path]]:
+    paths: dict[str, list[Path]] = {}
+    for bucket in discover_buckets(home):
+        for slot in ("pending", "resolved"):
+            for path in (bucket.path / slot).glob("lrn-*.md"):
+                if RECORD_ID_RE.fullmatch(path.stem):
+                    paths.setdefault(path.stem, []).append(path)
+    return paths
+
+
+def _title_record(home: Path, record_id: str, paths: list[Path]) -> tuple[Path, Record, bytes]:
+    if not paths:
+        raise RecordNotFound(f"lesson {record_id} could not be found", record_id=record_id)
+    if len(paths) != 1:
+        raise LedgerOpsError(f"lesson {record_id} appears more than once")
+    path = paths[0]
+    if path.resolve() != home.resolve() / path.relative_to(home):
+        raise LedgerOpsError(f"lesson {record_id} has a redirected path")
+    try:
+        original = path.read_bytes()
+        record = Record.from_text(original.decode("utf-8").replace("\r\n", "\n"))
+    except (OSError, UnicodeError, RecordError) as exc:
+        raise LedgerOpsError(f"lesson {record_id} is unreadable") from exc
+    if record.id != record_id:
+        raise LedgerOpsError(f"lesson {record_id} has a different ID in its file")
+    return path, record, original
+
+
+def _write_title(home: Path, path: Path, record: Record, original: bytes,
+                 *, title: str, origin: str) -> None:
+    if gitops.paths_dirty(home, path):
+        raise LedgerOpsError(f"lesson {record.id} has uncommitted changes")
+    refuse_held(home, [record.id], model_title=origin == "model")
+    actor = attribution.current_actor() or "human"
+    record.set_display_title(title, origin=origin, actor=actor)
+    record.validate()
+
+    # Preserve the exact bytes after the frontmatter, even on a CRLF
+    # ledger. Title edits cannot invalidate proposal or target hashes.
+    delimiter = b"\r\n" if original.startswith(b"---\r\n") else b"\n"
+    lines = original.splitlines(keepends=True)
+    closing = next(i for i, line in enumerate(lines[1:], 1) if line in (b"---\n", b"---\r\n"))
+    original_body = b"".join(lines[closing + 1:])
+    header = record.to_text().split("\n---\n", 1)[0].encode("utf-8")
+    updated = header.replace(b"\n", delimiter) + delimiter + b"---" + delimiter + original_body
+
+    subject = f"self-learn: title {record.id} ({origin})"
+    intent = intents.begin(home, "title", [path], subject)
+    try:
+        fsops.atomic_write(path, updated)
+        intents.complete(intent)
+        gitops.stage_and_commit(home, [path], subject)
+    except (OSError, gitops.GitOpsError) as exc:
+        raise gitops.HalfWrittenError(
+            "The title update was interrupted. Its ledger transaction can be recovered.",
+            repair="self-learn reconcile",
+        ) from exc
+    intents.finish(intent)
+
+
+def update_lesson_title(home: Path, record_id: str, expected_revision: int, title: str,
+                        *, model_source: str | None = None) -> dict[str, str | int]:
+    """The authority for both owner and model updates. Re-read after recovery."""
+    if not RECORD_ID_RE.fullmatch(record_id):
+        raise LedgerOpsError("Use a valid lesson ID.")
+    origin = "model" if model_source is not None else "owner"
+    error = lesson_titles.title_error(title, model=origin == "model")
+    if error:
+        raise LedgerOpsError(error)
+    title = title.strip()
+    home = require_writable_home(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        path, record, original = _title_record(home, record_id, title_record_paths(home).get(record_id, []))
+        revision = record.title_revision
+        same = record.title_origin == origin and record.display_title == title
+        if model_source is not None and (
+            record.title_origin == "owner" or lesson_titles.source_digest(record) != model_source
+        ):
+            raise TitleConflict("The lesson changed while its title was being written.")
+        if revision != expected_revision and (not same or revision != expected_revision + 1):
+            raise TitleConflict("The title changed. Review the current title before saving.")
+        if not same:
+            _write_title(home, path, record, original, title=title, origin=origin)
+        return {"id": record.id, "title": title, "revision": record.title_revision, "origin": origin}
 
 
 #: Preferred human-facing order for a status list in a refusal message —
@@ -3807,6 +3900,7 @@ def list_items(
                 "sightings": record.sightings,
                 "has_proposal": info["has_proposal"],
                 "title": record_title(record),
+                **lesson_titles.resolve_title(record),
                 "proposal_fresh": info["proposal_fresh"],
                 "destination": info["destination"],
                 "already_canon": info["already_canon"],

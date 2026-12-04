@@ -12,8 +12,8 @@ Three kinds of summary fill the box, in this order of preference:
   exact text (``self_learn.summarise``).
 
 **Nothing starts on a page view.** ``GET /summary/<kind>/<ref>`` and every
-page that includes the box only READ: the saved summary for the report's
-current hash (``summarise.state``, files only) and the runner's in-memory
+page that includes the box only READ: the saved summary from the host for the report's
+current hash and the runner's in-memory
 view of a run in flight. Only ``POST /summary/<kind>/<ref>`` (the button)
 starts the verb, through the inbox's ask runner (its cap of two model turns
 in flight, its watchdog, its Stop). While a run is in flight the box asks
@@ -35,7 +35,7 @@ from fastapi.responses import HTMLResponse
 from . import ledger
 from .ask_runner import AskRunner, summary_key
 
-__all__ = ["box_for_item", "box_for_report", "router"]
+__all__ = ["box_for_report", "router"]
 
 router = APIRouter()
 
@@ -79,10 +79,11 @@ def when_words(at: object, now: datetime | None = None) -> str | None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     local = parsed.astimezone()
     today = (now or datetime.now(timezone.utc)).astimezone().date()
-    clock = local.strftime("%H:%M")
+    from .rendering import calendar_words
+    clock = calendar_words(at, "clock")
     if local.date() == today:
         return f"today at {clock}"
-    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')} at {clock}"
+    return f"{calendar_words(at, now=now)} at {clock}"
 
 
 def _cost_words(record: dict) -> str | None:
@@ -110,13 +111,14 @@ def _box(request: Request, kind: str, ref: str, *, state: dict | None,
     view = _runner(request).summary_view(summary_key(kind, ref))
     running = view if view is not None and view.get("running") else None
     result = view.get("result") if view is not None and not view.get("running") else None
-    summary = _summary_view((state or {}).get("summary"))
+    summary = _summary_view((state or {}).get("saved") or (state or {}).get("summary"))
     if summary is None and isinstance(result, dict) and result.get("ev") == "done":
         # Just written by a run of this page's runner: shown at once, even
         # before (or without) the ledger read catching up.
         raw = result.get("summary")
         record: dict = raw if isinstance(raw, dict) else {}
-        if not record or record.get("source_sha256") in (None, (state or {}).get("sha256")):
+        source_hash = (state or {}).get("source_hash") or (state or {}).get("sha256")
+        if not record or record.get("source_sha256") in (None, source_hash):
             summary = _summary_view({**record, "text": record.get("text") or result.get("text")})
     failed = None
     stopped = False
@@ -130,6 +132,8 @@ def _box(request: Request, kind: str, ref: str, *, state: dict | None,
                       else str(result.get("message") or "the summary could not be written")}
     stale = _summary_view((state or {}).get("stale")) if summary is None else None
     error = (state or {}).get("error")
+    if not error and (state or {}).get("availability") == "unavailable":
+        error = "The summary state is unavailable."
     return {
         "kind": kind, "ref": ref, "url": f"/summary/{kind}/{ref}",
         "scheduled": scheduled, "counted": counted, "summary": summary, "stale": stale,
@@ -142,54 +146,16 @@ def _box(request: Request, kind: str, ref: str, *, state: dict | None,
     }
 
 
-def box_for_report(request: Request, report_text: str | None, date: str | None) -> dict | None:
-    """The weekly report page's box (and an overseer-run item's)."""
+def box_for_report(request: Request, report_text: str | None, date: str | None,
+                   state: dict | None = None) -> dict | None:
+    """Use the summary bound to this report's bytes by the detail read."""
     if report_text is None:
         return None
-    from self_learn import summarise
-
-    ref = summarise.report_date(report_text) or date or "latest"
-    scheduled = summarise.scheduled_in_short(report_text)
-    state = summarise.state(_home(request), "overseer-report", ref, text=report_text)
-    return _box(request, "overseer-report", ref, state=state, scheduled=scheduled)
-
-
-def box_for_item(request: Request, item: dict, packet: dict | None, *,
-                 deferred: bool = False,
-                 report: tuple[str | None, str | None] | None = None) -> dict | None:
-    """A report item's box: a nightly review's counts and its on-demand
-    summary; an overseer run's weekly report box, from *report*, the
-    ``(text, error)`` of the weekly report it names, already read by the
-    caller (``ledger.inbox_item``'s ``report``; this reads no report, so it
-    never blocks the event loop). ``lazy`` when the packet has not arrived
-    yet (the box then loads itself)."""
-    from self_learn.inbox_page import report_date
-
-    kind = item.get("kind")
-    item_id = str(item.get("id") or "")
-    if kind not in REPORT_ITEM_KINDS or not _ITEM_RE.match(item_id):
-        return None
-    if kind == "decided.overseer-run":
-        # The date rule is the CLI's (`inbox_page.report_date`), the one the
-        # host service picked the report by.
-        date = report_date(item)
-        if date is None:
-            return None
-        if report is None:
-            # Not read for this view: the box loads itself.
-            return {"lazy": True, "url": f"/summary/inbox-item/{item_id}"}
-        return box_for_report(request, report[0], date)
-    if packet is None:
-        if deferred:
-            return {"lazy": True, "url": f"/summary/inbox-item/{item_id}"}
-        return None
-    from self_learn import summarise
-
-    raw_run = packet.get("run")
-    run: dict = raw_run if isinstance(raw_run, dict) else {}
-    counted = run.get("in_short") if isinstance(run.get("in_short"), str) else None
-    state = summarise.state(_home(request), "inbox-item", item_id, packet=packet)
-    return _box(request, "inbox-item", item_id, state=state, counted=counted)
+    ref = date or "latest"
+    if state is None:
+        return {"lazy": True, "url": f"/summary/overseer-report/{ref}"}
+    return _box(request, "overseer-report", ref, state=state,
+                scheduled=state.get("scheduled"), counted=state.get("counted"))
 
 
 def _render(request: Request, box: dict | None, status_code: int = 200) -> HTMLResponse:
@@ -199,49 +165,43 @@ def _render(request: Request, box: dict | None, status_code: int = 200) -> HTMLR
 
 
 async def _full_box(request: Request, kind: str, ref: str) -> dict | None:
-    """The box, read in full: every read on a worker thread. An inbox item's
-    is ONE ``inbox-item`` read (the list, the packet and an overseer run's
-    weekly report), plus the ``attention packet`` command when the service
-    leaves the packet to it, and a report read for an overseer run older
-    than the list's window. Raises :class:`ledger.ReadFailed` when the item
-    could not be read (the app's 503: the box's own "Try again")."""
     home = _home(request)
-    if kind == "overseer-report":
-        date = None if ref == "latest" else ref
-        text = (await asyncio.to_thread(ledger.weekly_report, home, date)).text
-        if text is None and ref != "latest":
-            # The page drew the latest report, named by the date in its
-            # first line; read it back the same way.
-            latest = (await asyncio.to_thread(ledger.weekly_report, home, None)).text
-            from self_learn import summarise
-
-            if latest is not None and summarise.report_date(latest) == ref:
-                text = latest
-        return box_for_report(request, text, date)
-    data = await asyncio.to_thread(
-        lambda: ledger.inbox_item(home, ref, packet=True, report=True))
-    item = _found_in(data.list, ref)
-    packet_read = (await asyncio.to_thread(lambda: ledger.attention_packet(home, ref, command=True))
-                   if data.packet_by_command else data.packet)
-    packet = packet_read.data if packet_read is not None else None
-    report = data.report
-    if item is None and isinstance(packet, dict) and isinstance(packet.get("item"), dict):
-        item = packet["item"]  # an older item, out of the list's window
-        from self_learn.inbox_page import report_date
-
-        date = report_date(item)
-        if date is not None:
-            found = await asyncio.to_thread(ledger.weekly_report, home, date)
-            report = (found.text, found.error)
-    if item is None:
+    packet = None
+    state = None
+    try:
+        if kind == "inbox-item":
+            data = await asyncio.to_thread(ledger.inbox_item, home, ref, with_list=False, packet=True)
+            opened = (await asyncio.to_thread(ledger.attention_packet, home, ref, command=True)
+                      if data.packet_by_command else data.packet)
+            if not opened or not opened.data:
+                raise ledger.ReadFailed((opened and opened.error) or "The run could not be read.")
+            packet = opened.data
+            item = packet.get("item") or {}
+            if item.get("id") != ref or item.get("kind") not in REPORT_ITEM_KINDS:
+                return None
+            if item["kind"] == "decided.overseer-run":
+                date = (item.get("source") or {}).get("report") or item.get("report")
+                if not isinstance(date, str) or not _DATE_RE.fullmatch(date):
+                    return None
+                kind, ref, packet = "overseer-report", date, None
+            else:
+                state = data.summary
+        if state is None:
+            state = await asyncio.to_thread(ledger.summary_state, home, kind, ref, packet=packet)
+        # A latest report can exist before its dated copy. Only use the
+        # latest document if its producer identifies this exact publication.
+        if kind == "overseer-report" and state.get("error") == "no such report":
+            latest = await asyncio.to_thread(ledger.weekly_report, _home(request), detail=True)
+            detail = latest.detail or {}
+            if detail.get("report_id") == ref and detail.get("summary"):
+                state = detail["summary"]
+    except ledger.ReadFailed as exc:
+        state = {"error": str(exc)}
+    if state.get("error") in ("no report packet for this item", "no such report",
+                              "no weekly report has been written yet"):
         return None
-    return box_for_item(request, item, packet, report=report)
-
-
-def _found_in(read: ledger.CliRead | None, ref: str) -> dict | None:
-    data = read.data if read is not None and isinstance(read.data, dict) else {}
-    return next((i for i in data.get("items") or [] if isinstance(i, dict) and i.get("id") == ref),
-                None)
+    return _box(request, kind, ref, state=state, scheduled=state.get("scheduled"),
+                counted=state.get("counted"))
 
 
 async def _listed_item(home: Path, ref: str) -> dict | None:

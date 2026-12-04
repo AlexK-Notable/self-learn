@@ -806,7 +806,7 @@ class TestProposalRoutes:
         manager.proposal_slot.arm(rec.id)
         page = c.get(f"/record/{rec.id}").text
         assert page.count('data-armed="true"') == 1
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         assert page.count('data-armed="true"') <= 1
 
     def test_resolved_elsewhere_clears_slot_on_detail_render(self, tmp_path: Path) -> None:
@@ -954,7 +954,7 @@ class TestBucketPane:
     def test_bucket_page_renders_pane_region_and_p_affordance(self, tmp_path: Path) -> None:
         sb, (rec,) = _seed(tmp_path)
         c, runner, manager = make_client(sb)
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         assert 'data-key-action="bucket_pane"' in page
         assert "Open bucket chat (p)" in page
 
@@ -983,7 +983,7 @@ class TestBucketPane:
             session_key=pane.bucket_session_key("skill", "s"), until="2026-09-01",
         )
         manager.proposal_slot.occupy(prop)
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         assert 'data-proposal="waiting"' in page
 
     def test_bucket_confirm_redirects_to_bucket_page(self, tmp_path: Path) -> None:

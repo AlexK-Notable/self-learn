@@ -1,13 +1,4 @@
-"""The settings page's script (static/settings.js, humane lane 4), in a real
-browser: "Find a setting" filtering as you type, a row's Save button
-appearing only once its value changed, a jump chip opening a closed group,
-and a saved row coming back swapped in with its Save button hidden again.
-
-The server is one in-process uvicorn running the real ``create_app``; the
-page read (`ledger.settings`) is monkeypatched with a small fixture whose
-rows use real group ids, and verbs go to a FakeRunner whose argv are read
-back. Each test names the mutation it was checked against.
-"""
+"""Settings navigation, filtering and save outcomes in Chromium."""
 
 from __future__ import annotations
 
@@ -23,7 +14,7 @@ from typing import TYPE_CHECKING, Iterator
 import pytest
 import uvicorn
 
-from self_learn_ui import ledger
+from self_learn_ui import ledger, settings_view
 from self_learn_ui.app import create_app
 from self_learn_ui.env import EnvConfig
 from self_learn_ui.models import CliRead
@@ -56,6 +47,8 @@ def _row(name, group, label, plain, kind="bool", value=True, source="default", t
 ROWS = [
     _row("miner.enabled", "runs", "Read my sessions overnight", "Each night, read the day's sessions."),
     _row("overseer.enabled", "runs", "Weekly check", "Once a week, re-check decisions."),
+    _row("worker.retry", "runs", "Retry drafts", "Retry interrupted drafts.", kind="int", value=2),
+    _row("steward.enabled", "runs", "Nightly review", "Review waiting decisions.", tier="C"),
     _row("miner.max_run_usd", "limits", "Most one overnight read may use", "No new session starts past this.",
          kind="float", value=8.0),
     _row("models.miner", "models", "Overnight read", "The model that reads your sessions.",
@@ -69,10 +62,11 @@ ROWS = [
 
 
 class Server:
-    def __init__(self, base_url: str, app, loop) -> None:
+    def __init__(self, base_url: str, app, loop, rows) -> None:
         self.base_url = base_url
         self.app = app
         self.loop = loop
+        self.rows = rows
 
     def push_refresh(self) -> None:
         """A broadcast refresh, as the ledger watcher or a verb's post-run push
@@ -101,7 +95,11 @@ def _free_port() -> int:
 @pytest.fixture(scope="module")
 def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
     patch = pytest.MonkeyPatch()
-    patch.setattr(ledger, "settings", lambda home, env=None: CliRead(data=[dict(r) for r in ROWS]))
+    rows = [dict(r) for r in ROWS]
+    def read(home, env=None):
+        return CliRead(data=[dict(r) for r in rows])
+    patch.setattr(settings_view, "read_settings", read)
+    patch.setattr(ledger, "settings", read)
     home = tmp_path_factory.mktemp("js-settings") / "home"
     home.mkdir()
     port = _free_port()
@@ -126,7 +124,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
             raise AssertionError("in-process uvicorn never started")
         time.sleep(0.02)
     try:
-        yield Server(f"http://127.0.0.1:{port}", app, loop)
+        yield Server(f"http://127.0.0.1:{port}", app, loop, rows)
     finally:
         uv_server.should_exit = True
         thread.join(timeout=10.0)
@@ -141,6 +139,7 @@ def browser(server: Server, _browser_gate) -> Iterator["Browser"]:
 @pytest.fixture
 def page(browser: "Browser", server: Server) -> Iterator["Page"]:
     server.runner.calls.clear()
+    server.rows[:] = [dict(r) for r in ROWS]
     context = browser.new_context()
     pg = context.new_page()
     pg.goto(f"{server.base_url}/?token={TOKEN}", wait_until="load")
@@ -170,23 +169,16 @@ def _poll(predicate, timeout: float = 5.0) -> bool:
     return predicate()
 
 
-def test_typing_filters_the_rows_and_opens_the_group_that_holds_a_match(page):
-    """Positive control first: every row is visible and the folded `time`
-    group is closed. Typing a word only the technical note of one row has
-    shows that row alone and opens its group; clearing the box brings every
-    row back and closes the group again. Mutations: `row.hidden = !hit`
-    removed -> red (all rows stay); the open-on-match lines removed -> red
-    (the match stays inside a closed group); the restore on clear removed
-    -> red (the group stays open)."""
-    assert len(_visible_rows(page)) == len([r for r in ROWS if r["group"] not in ("time", "bedrock")])
-    assert page.evaluate("document.getElementById('group-time').open") is False
+def test_typing_searches_beyond_the_selected_group_and_clearing_restores_it(page):
+    assert len(_visible_rows(page)) == len([r for r in ROWS if r["group"] == "runs"])
+    assert page.is_hidden("#group-time")
     page.fill("#settings-q", "sleeps")
     assert _visible_rows(page) == ["setting-row-worker-coalesce_secs"]
-    assert page.evaluate("document.getElementById('group-time').open") is True
+    assert page.is_visible("#group-time")
     assert page.is_hidden("#group-runs")
     assert "1 setting matches" in page.inner_text("[data-settings-status]")
     page.fill("#settings-q", "")
-    assert page.evaluate("document.getElementById('group-time').open") is False
+    assert page.is_hidden("#group-time")
     assert "setting-row-miner-enabled" in _visible_rows(page)
     assert page.inner_text("[data-settings-status]").strip() == ""
 
@@ -217,21 +209,31 @@ def test_save_shows_only_once_a_value_changed(page):
     shows on a fresh page); `update` only ever shows, never hides again ->
     red (changing back leaves Save showing)."""
     save = "#setting-row-miner-max_run_usd [data-setting-save]"
+    page.click('[data-settings-chip="limits"]')
     assert page.is_hidden(save)
     page.fill("#setting-row-miner-max_run_usd input[name=value]", "9")
     assert page.is_visible(save)
     page.fill("#setting-row-miner-max_run_usd input[name=value]", "8.0")
     assert page.is_hidden(save)
+    page.click('[data-settings-chip="runs"]')
     page.select_option("#setting-row-miner-enabled select[name=value]", "0")
     assert page.is_visible("#setting-row-miner-enabled [data-setting-save]")
 
 
-def test_a_jump_chip_opens_the_closed_group(page):
-    """Mutation: the chip click handler removed -> red (the group stays
-    closed behind the anchor)."""
-    assert page.evaluate("document.getElementById('group-bedrock').open") is False
+def test_group_links_keep_drafts_and_support_history_reload_and_legacy_hash(page, server):
+    page.select_option("#setting-row-miner-enabled select", "0")
+    assert page.is_visible("#group-runs")
     page.click('[data-settings-chip="bedrock"]')
-    assert page.evaluate("document.getElementById('group-bedrock').open") is True
+    assert page.is_visible("#setting-row-provider-bedrock-region")
+    assert page.is_hidden("#group-runs")
+    assert page.url.endswith("?group=bedrock")
+    page.go_back()
+    assert page.input_value("#setting-row-miner-enabled select") == "0"
+    page.go_forward()
+    page.reload()
+    assert page.is_visible("#setting-row-provider-bedrock-region")
+    page.goto(f"{server.base_url}/settings#group-time")
+    assert page.is_visible("#setting-row-worker-coalesce_secs")
 
 
 def test_a_saved_row_comes_back_with_its_save_button_hidden_and_says_saved(page, server):
@@ -239,9 +241,8 @@ def test_a_saved_row_comes_back_with_its_save_button_hidden_and_says_saved(page,
     row says it was saved, and its new Save button is hidden again.
     Mutation: the `htmx:load` watcher removed -> red (the swapped row's
     Save button shows)."""
-    saved = _row("miner.max_run_usd", "limits", "Most one overnight read may use", "p",
-                 kind="float", value=9.0, source="config:miner.max_run_usd")
-    server.runner.queue_result(RunResult(0, stdout=json.dumps(saved)))
+    page.click('[data-settings-chip="limits"]')
+    _queue_saved(server, "miner.max_run_usd", 9.0)
     page.fill("#setting-row-miner-max_run_usd input[name=value]", "9")
     page.click("#setting-row-miner-max_run_usd [data-setting-save]")
     page.wait_for_selector("#setting-row-miner-max_run_usd .setting-saved")
@@ -260,10 +261,18 @@ def test_a_saved_row_comes_back_with_its_save_button_hidden_and_says_saved(page,
 ROW = "#setting-row-miner-max_run_usd"
 
 
+def _queue_saved(server, name, value):
+    row = next(row for row in server.rows if row["name"] == name)
+    row.update(value=value, source=f"config:{name}")
+    server.runner.queue_result(RunResult(0, stdout=json.dumps(row)))
+
+
 def _save(page, server, *, value="9", result=None):
-    saved = _row("miner.max_run_usd", "limits", "Most one overnight read may use", "p",
-                 kind="float", value=float(value), source="config:miner.max_run_usd")
-    server.runner.queue_result(result or RunResult(0, stdout=json.dumps(saved)))
+    page.click('[data-settings-chip="limits"]')
+    if result:
+        server.runner.queue_result(result)
+    else:
+        _queue_saved(server, "miner.max_run_usd", float(value))
     page.fill(f"{ROW} input[name=value]", value)
     page.click(f"{ROW} [data-setting-save]")
     page.wait_for_selector(f"{ROW} [data-setting-message]")
@@ -316,6 +325,9 @@ def test_dismissing_a_refusal_releases_the_refresh_it_held(page, server):
     server.push_refresh()
     assert _held(page)
     page.click(f"{ROW} [data-setting-dismiss]")
+    assert page.input_value(f"{ROW} input[name=value]") == "9"
+    assert _held(page)  # the edit still holds the refresh after the refusal is dismissed
+    page.fill(f"{ROW} input[name=value]", "8.0")
     assert _reloaded(page)
 
 
@@ -347,11 +359,109 @@ def test_a_search_the_server_filtered_clears_in_the_page(page, server):
     outlives the search)."""
     page.goto(f"{server.base_url}/settings?q=sleeps", wait_until="load")
     assert page.is_visible("[data-settings-clear]")
-    assert page.inner_text("#group-time [data-settings-count]") == "(1 of 2)"
-    assert "setting-row-miner-enabled" not in _visible_rows(page)  # positive control: narrowed
+    assert page.inner_text("#group-time [data-settings-count]") == "1 of 2 settings"
+    assert page.is_visible("#setting-row-worker-coalesce_secs")
+    assert "setting-row-miner-enabled" not in _visible_rows(page)
     page.fill("#settings-q", "")
     assert "setting-row-miner-enabled" in _visible_rows(page)
     assert page.is_hidden("[data-settings-clear]")
-    assert page.inner_text("#group-time [data-settings-count]") == "(2)"
-    page.fill("#settings-q", "sleeps")  # the page's own count, not the server's
-    assert page.inner_text("#group-time [data-settings-count]") == "(1 of 2)"
+    assert page.inner_text("#group-time [data-settings-count]") == "2 settings"
+    page.fill("#settings-q", "sleeps")
+    assert page.inner_text("#group-time [data-settings-count]") == "1 of 2 settings"
+
+
+def test_group_save_stops_at_refusal_and_retries_only_remaining_drafts(page, server):
+    first = "#setting-row-miner-enabled"
+    second = "#setting-row-overseer-enabled"
+    third = "#setting-row-worker-retry"
+    group = page.locator("#group-runs")
+    save = group.get_by_role("button", name="Save group")
+    assert save.is_disabled()
+    assert group.locator(f"{first} select").is_visible()
+    assert "from a terminal" in group.locator("#setting-row-steward-enabled").inner_text()
+    assert group.locator("#setting-row-steward-enabled form").count() == 0
+    page.select_option(f"{first} select", "0")
+    page.select_option(f"{second} select", "0")
+    page.fill(f"{third} input[name=value]", "3")
+    assert save.is_enabled()
+    _queue_saved(server, "miner.enabled", False)
+    server.runner.queue_result(RunResult(1, stderr="self-learn config set: " + "ExampleRefusal" * 12))
+    save.evaluate("button => { button.click(); button.click(); }")
+    group.get_by_text("Saved 1 of 3. 1 not attempted.").wait_for()
+    assert server.runner.calls == [
+        ["config", "set", "miner.enabled", "--json", "--", "0"],
+        ["config", "set", "overseer.enabled", "--json", "--", "0"],
+    ]
+    assert page.is_visible(f"{first} [data-verb-success]")
+    assert page.is_visible(f"{second} [data-setting-error]")
+    for width in (1024, 390):
+        page.set_viewport_size({"width": width, "height": 768})
+        assert page.locator(f"{second} [data-setting-error]").evaluate(
+            "error => error.getBoundingClientRect().right <= error.closest('.setting').getBoundingClientRect().right"
+        )
+    assert page.input_value(f"{second} select") == "0"
+    assert page.input_value(f"{third} input[name=value]") == "3"
+    _queue_saved(server, "overseer.enabled", False)
+    _queue_saved(server, "worker.retry", 3)
+    save.click()
+    group.get_by_text("Saved 2 of 2.").wait_for()
+    assert [call[2] for call in server.runner.calls] == [
+        "miner.enabled", "overseer.enabled", "overseer.enabled", "worker.retry",
+    ]
+    assert save.is_disabled()
+    page.reload()
+    assert page.input_value(f"{first} select") == "0"
+    assert page.input_value(f"{third} input[name=value]") == "3"
+
+
+def test_a_lost_save_reply_requires_readback_and_does_not_resend_a_matching_edit(page, server):
+    row = page.locator("#setting-row-miner-enabled")
+    _queue_saved(server, "miner.enabled", False)
+
+    def lose_reply(route):
+        assert route.fetch().ok  # the server handled the POST before the reply was lost
+        route.abort()
+
+    page.route("**/settings/set", lose_reply)
+    row.locator("select").select_option("0")
+    row.locator("[data-setting-save]").click()
+    check = row.get_by_role("button", name="Check current value")
+    check.wait_for()
+    assert row.locator("[data-setting-save]").is_disabled()
+    assert len(server.runner.calls) == 1
+    check.click()
+    row.get_by_text("The current value matches your edit.").wait_for()
+    assert row.locator("select").is_enabled()
+    assert row.locator("select").input_value() == "0"
+    assert row.locator("[data-setting-save]").is_hidden()
+    assert len(server.runner.calls) == 1
+
+
+def test_acknowledged_write_keeps_receipt_when_effective_read_fails(page, server):
+    row = page.locator("#setting-row-miner-enabled")
+    _queue_saved(server, "miner.enabled", False)
+    page.route("**/settings?setting=miner.enabled", lambda route: route.fulfill(status=503))
+    row.locator("select").select_option("0")
+    row.locator("[data-setting-save]").click()
+    row.get_by_text("Saved. The effective value could not be refreshed.").wait_for()
+    assert row.locator("[data-verb-success]").is_visible()
+    assert len(server.runner.calls) == 1
+    page.unroute("**/settings?setting=miner.enabled")
+    row.get_by_role("button", name="Check current value").click()
+    row.get_by_role("button", name="Check current value").wait_for(state="hidden")
+    assert row.locator("[data-verb-success]").is_visible()
+    assert len(server.runner.calls) == 1
+
+
+def test_receipt_and_effective_value_can_disagree_under_an_override(page, server):
+    row = page.locator("#setting-row-miner-enabled")
+    assert row.locator("select").input_value() == "1"
+    _queue_saved(server, "miner.enabled", False)
+    server.rows[0].update(value=True, source="override:miner.enabled", warn="Sample override warning")
+    row.locator("select").select_option("0")
+    row.locator("[data-setting-save]").click()
+    row.get_by_text("Saved to config.yaml. The source shown still supplies the effective value.").wait_for()
+    assert row.locator("select").input_value() == "1"
+    assert row.locator(".badge-source-override").is_visible()
+    assert row.locator("[data-setting-save]").is_hidden()
+    assert [call[2] for call in server.runner.calls] == ["miner.enabled"]

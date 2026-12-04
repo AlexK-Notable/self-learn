@@ -12,8 +12,8 @@
    id is kept off the running text, on hover only. #}
 {% block crumbs %}
 <nav class="crumbs" aria-label="Where you are">
-  <a href="/">Home</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
-  <a data-key-action="up" href="/bucket/{{ scope }}/{{ bucket }}" title="Back to this place (Esc)">{{ place.label if place is defined and place else bucket }}</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
+  <a href="/lessons">Lessons</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
+  <a data-key-action="up" href="/bucket/{{ scope }}/{{ bucket }}{{ queue_suffix }}" title="Back to this place (Esc)">{{ place.label if place is defined and place else bucket }}</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
   <span class="crumb-here" title="Its id in the ledger: {{ salvage.record_id }}">A lesson that could not be read in full</span>
 </nav>
 {% endblock %}

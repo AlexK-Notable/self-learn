@@ -5,9 +5,9 @@
    whose word is its accessible name (the same word the page header shows). #}
 <li class="inbox-item{% if it.id == selected_id %} selected{% endif %}" data-inbox-item="{{ it.id }}" data-class="{{ it.class }}" data-kind="{{ it.kind }}">
   <a href="/inbox/{{ it.id }}" hx-get="/inbox/{{ it.id }}/workspace" hx-target="#inbox-workspace"
-     hx-swap="innerHTML" hx-push-url="/inbox/{{ it.id }}"
+     data-focus-key="inbox-{{ it.id }}" hx-swap="innerHTML" hx-push-url="/inbox/{{ it.id }}"
      {% if it.id == selected_id %}aria-current="page"{% endif %}>
-    <span class="inbox-item-title">{% if it.class == "decided" and not it.seen %}<span class="dot-new" title="not seen yet"><span class="visually-hidden">{% if it.flagged %}new{% else %}unseen{% endif %}</span></span> {% endif %}{{ it.title }}</span>
+    <span class="inbox-item-title">{% if it.class == "decided" and not it.seen %}<span class="dot-new" title="not seen yet"><span class="visually-hidden">{% if it.flagged %}new{% else %}unseen{% endif %}</span></span> {% endif %}{{ it.row_title }}</span>
     <span class="inbox-item-meta">
       {% if it.class == "needs-you" %}<span class="chip chip-needs-you">{{ it.chip }}</span>
       {% elif it.class == "approved" %}<span class="chip chip-approved">{% if it.state == "running" %}Running in a terminal{% else %}Approved, not started{% endif %}</span>

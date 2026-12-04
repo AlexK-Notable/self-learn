@@ -208,15 +208,15 @@ class TestFrontPage:
 
     def test_status_strip_renders(self, tmp_path: Path) -> None:
         """Humane lane 1 (proposal §2): the page-own status strip became ONE
-        shared header -- the five places, Home marked current, and the jobs
+        shared header -- the seven places, Today marked current, and the jobs
         line rendered inline on Home (no second fetch)."""
         sb = make_env(tmp_path)
         c, _runner = make_client(sb)
         r = c.get("/")
         assert 'class="site-header"' in r.text
-        for place in (">Weekly report<", ">Health<", ">Settings<"):
+        for place in (">Inbox<", ">Decisions<", ">Lessons<", ">Weekly reports<", ">Health<", ">Settings<"):
             assert place in r.text
-        assert '<a href="/" aria-current="page">Home</a>' in r.text
+        assert '<a href="/" aria-current="page">Today</a>' in r.text
         assert 'class="jobs-line' in r.text
         assert 'hx-get="/header/jobs"' not in r.text
 
@@ -265,7 +265,10 @@ class TestFeedbackRound1Chrome:
         sb = make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         c, _runner = make_client(sb)
-        return c.get("/").text
+        # These table controls remain available with the legacy projection.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("self_learn_ui.ledger.library", lambda home, **kw: None)
+            return c.get("/").text
 
     def test_every_bucket_column_is_sortable(self, tmp_path: Path) -> None:
         # Humane lane 1: the places table drops the Scope column (the place
@@ -309,7 +312,7 @@ class TestFeedbackRound1Chrome:
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
         assert 'data-page="front"' in c.get("/").text
-        assert 'data-page="bucket"' in c.get("/bucket/skill/s").text
+        assert 'data-page="bucket"' in c.get("/bucket/skill/s?queue=1").text
         assert f'data-page="detail"' in c.get(f"/record/{rec.id}").text
         assert 'data-page="report"' in c.get("/report").text
 
@@ -323,7 +326,7 @@ class TestBucketPage:
         rec = make_behavior(scope="skill:s", instruction="Stop the container first.")
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert rec.id in r.text  # present as trailing metadata
         # But the leading/lead link text is never JUST the raw id.
@@ -344,7 +347,7 @@ class TestBucketPage:
             card={"headline": "Stop the HA container before editing .storage."},
         )
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert "Stop the HA container before editing .storage." in r.text
 
     def test_unregistered_host_notice_with_copyable_command(self, tmp_path: Path) -> None:
@@ -378,7 +381,7 @@ class TestBucketPage:
         sb.env = {**os.environ, **sb.env}
 
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert "unregistered" in r.text.lower()
         # Arming stays live even when unregistered (Y-11).
@@ -395,7 +398,7 @@ class TestBucketPage:
             seed_proposal(sb.ledger, rec.id, destination="skill-md", already_canon=True)
             ids.append(rec.id)
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert "acknowledge all as canon" in r.text.lower()
         for i in ids:
             assert i in r.text  # ids ride the hidden `ids` field
@@ -414,7 +417,7 @@ class TestBucketPage:
             merge_proposal_text("merge-deadbeef", [rec1.id, rec2.id], rec1.id), encoding="utf-8"
         )
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert "similar records" in r.text.lower()
 
         r2 = c.get("/cluster/skill/s/merge-deadbeef")
@@ -457,7 +460,7 @@ class TestArmedHostAdd:
     ) -> None:
         sb, _foreign, _rec, name = self._foreign_sandbox(tmp_path)
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/project/{name}")
+        r = c.get(f"/bucket/project/{name}?queue=1")
         assert r.status_code == 200
         assert "Register this project" in r.text
         # The superseded copyable-command rendering must be gone.
@@ -503,12 +506,13 @@ class TestArmedHostAdd:
         assert runner.calls == [["host", "add", "--mode", "git", str(foreign)]]
         assert r.headers.get("HX-Redirect") == f"/record/{rec.id}"
 
-    def test_confirm_without_record_id_returns_to_bucket(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("suffix", ["", "?queue=1"])
+    def test_confirm_without_record_id_returns_to_bucket(self, tmp_path: Path, suffix: str) -> None:
         sb, foreign, _rec, name = self._foreign_sandbox(tmp_path)
         c, runner = make_client(sb)
-        r = c.post(f"/bucket/project/{name}/host-add/confirm", headers={"HX-Request": "true"})
+        r = c.post(f"/bucket/project/{name}/host-add/confirm", headers={"HX-Request": "true", "HX-Current-URL": f"http://test/bucket/project/{name}{suffix}"})
         assert runner.calls == [["host", "add", "--mode", "git", str(foreign)]]
-        assert r.headers.get("HX-Redirect") == f"/bucket/project/{name}"
+        assert r.headers.get("HX-Redirect") == f"/bucket/project/{name}{suffix}"
 
     def test_malformed_record_id_falls_back_to_bucket_redirect(
         self, tmp_path: Path
@@ -571,7 +575,7 @@ class TestArmedHostAdd:
         create_record(sb.ledger, rec, project_path=sb.host)
         name = next((sb.ledger / "projects").iterdir()).name
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/project/{name}")
+        r = c.get(f"/bucket/project/{name}?queue=1")
         assert r.status_code == 200
         assert "host-add-bar" not in r.text
         assert "Register this project" not in r.text
@@ -1093,7 +1097,7 @@ class TestTerminologyDefinitions:
         seed_record(sb.ledger, rec_plain)
         seed_proposal(sb.ledger, rec_plain.id, destination="skill-md", already_canon=False)
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert "already canon" in r.text.lower()  # positive control
         assert r.text.count("canon = the guidance file") == 2
 
@@ -1109,7 +1113,7 @@ class TestTerminologyDefinitions:
         rec = make_behavior(scope="skill:s", source="session")
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert 'class="badge badge-mined"' in r.text  # positive control
         assert "found automatically by scanning past sessions" in r.text
 
@@ -1120,7 +1124,7 @@ class TestTerminologyDefinitions:
             seed_record(sb.ledger, rec)
             seed_proposal(sb.ledger, rec.id, destination="skill-md", already_canon=True)
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert "acknowledge all as canon" in r.text.lower()  # positive control
         assert "Retire all of these" in r.text
 
@@ -1878,7 +1882,7 @@ class TestOCycleSingletonNoop:
         rec = make_behavior(scope="user")
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
-        r = c.get("/bucket/user/user")
+        r = c.get("/bucket/user/user?queue=1")
         assert r.status_code == 200
         assert 'data-key-action="cycle_destination"' not in r.text
         assert 'data-noop-action="cycle_destination"' in r.text
@@ -2363,7 +2367,7 @@ class TestScopeAwareClaudeMdLabels:
         seed_record(sb.ledger, rec)
         seed_proposal(sb.ledger, rec.id, destination="claude-md")
         c, _runner = make_client(sb)
-        r = c.get("/bucket/user/user")
+        r = c.get("/bucket/user/user?queue=1")
         assert r.status_code == 200
         assert "<h2>User instructions</h2>" in r.text
         assert "<h2>Project instructions</h2>" not in r.text
@@ -2376,7 +2380,7 @@ class TestScopeAwareClaudeMdLabels:
         seed_record(sb.ledger, rec)
         seed_proposal(sb.ledger, rec.id, destination="claude-md")
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert "<h2>Skills repo instructions</h2>" in r.text
         assert "<h2>Project instructions</h2>" not in r.text
@@ -2394,7 +2398,7 @@ class TestScopeAwareClaudeMdLabels:
         loc = ui_ledger.locate_record(sb.ledger, rec.id)
         assert loc is not None
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/project/{loc.bucket_name}")
+        r = c.get(f"/bucket/project/{loc.bucket_name}?queue=1")
         assert r.status_code == 200
         assert "<h2>Project instructions</h2>" in r.text
 
@@ -2635,7 +2639,7 @@ class TestDestinationCorrection:
         loc = ui_ledger.locate_record(sb.ledger, rec.id)
         assert loc is not None
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/project/{loc.bucket_name}")
+        r = c.get(f"/bucket/project/{loc.bucket_name}?queue=1")
         assert r.status_code == 200
         assert 'name="dest" value="claude-md"' in r.text
         assert 'value="skill-md"' not in r.text
@@ -2836,9 +2840,9 @@ class TestBulkRetire:
         r = c.post(
             "/bucket/skill/s/retire-bulk",
             data={"ids": ",".join(ids), "covered_by": "claude-md:rules"},
-            headers={"HX-Request": "true"},
+            headers={"HX-Request": "true"}, follow_redirects=False,
         )
-        assert r.status_code in (200, 303)
+        assert r.status_code == 303 and r.headers["location"] == "/bucket/skill/s?queue=1"
         assert runner.calls == [
             ["retire", ids[0], "--covered-by", "claude-md:rules", "--no-push"],
             ["retire", ids[1], "--covered-by", "claude-md:rules", "--no-push"],
@@ -3259,7 +3263,7 @@ class TestReportPage:
         assert c.get("/report").status_code == 200  # the shell
         r = c.get("/report/body")
         assert r.status_code == 200
-        assert "Health" in r.text
+        assert "System health" in r.text
         fold = r.text.split("All counters, with their names", 1)[1]
         assert "<code>routed_ever</code>" in fold
         assert "<code>superseded_after_routing</code>" in fold
@@ -3271,14 +3275,14 @@ class TestReportPage:
 class TestHumanizeTsRenderSites:
     """F5-6 (feedback round 5, U19 §1.4): one render test per site
     asserting no bare `T…Z` ISO pattern remains in the VISIBLE text —
-    the `title` attribute, which intentionally carries the full instant,
+    the `datetime` attribute of a time element carries the full instant and
     is exempt (stripped before the scan)."""
 
     _ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 
     @classmethod
     def _visible_text(cls, html: str) -> str:
-        return re.sub(r'title="[^"]*"', 'title=""', html)
+        return re.sub(r'(<time\b[^>]*?) datetime="[^"]*"', r"\1", html)
 
     def test_detail_finding_line_has_no_bare_iso(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path)
@@ -3288,7 +3292,7 @@ class TestHumanizeTsRenderSites:
         r = c.get(f"/record/{rec.id}")
         assert r.status_code == 200
         assert not self._ISO_RE.search(self._visible_text(r.text))
-        assert 'title="2026-01-01T00:00:00Z"' in r.text  # still present, in title
+        assert '<time datetime="2026-01-01T00:00:00Z">' in r.text
 
     def test_front_miner_block_has_no_bare_iso(
         self, tmp_path: Path, monkeypatch
@@ -3298,7 +3302,7 @@ class TestHumanizeTsRenderSites:
         c, _runner = make_client(sb)
         r = c.get("/")
         assert r.status_code == 200
-        assert "2026-07-19" in r.text  # the run landed, sanity check
+        assert 'datetime="2026-07-19T00:00:00Z"' in r.text  # the run landed
         assert not self._ISO_RE.search(self._visible_text(r.text))
 
     def test_report_open_followups_has_no_bare_iso(self, tmp_path: Path) -> None:
@@ -3338,7 +3342,8 @@ class TestHumanizeTsRenderSites:
         # scope the scan to the followups table only.
         table = html.split('aria-label="open follow-ups"', 1)[1].split("</table>", 1)[0]
         assert not self._ISO_RE.search(self._visible_text(table))
-        assert "2026-08-01" in table  # still present, humanized
+        assert '<time datetime="2026-08-01T00:00:00Z">' in table
+        assert '<time datetime="2026-07-01T00:00:00Z">' in table
 
 
 # ---------------------------------------------------------------- XSS/escape
@@ -4217,7 +4222,7 @@ class TestBucketPageScopeIsolation:
         seed_record(sb.ledger, user_rec)
         c, _runner = make_client(sb)
 
-        r = c.get("/bucket/user/user")
+        r = c.get("/bucket/user/user?queue=1")
         assert r.status_code == 200
         assert user_rec.id in r.text
         assert skill_rec.id not in r.text, (
@@ -4239,7 +4244,7 @@ class TestBucketPageScopeIsolation:
         seed_record(sb.ledger, user_rec)
         c, _runner = make_client(sb)
 
-        r = c.get("/bucket/skill/user")
+        r = c.get("/bucket/skill/user?queue=1")
         assert r.status_code == 200
         assert skill_rec.id in r.text
         assert user_rec.id not in r.text, (
@@ -4263,7 +4268,7 @@ class TestBucketPageScopeIsolation:
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
 
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert rec.id in r.text
 
@@ -4550,7 +4555,7 @@ class TestA4RulesProposalRenderedLegs:
         loc = ui_ledger.locate_record(sb.ledger, rec.id)
         assert loc is not None
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/user/{loc.bucket_name}")
+        r = c.get(f"/bucket/user/{loc.bucket_name}?queue=1")
         assert r.status_code == 200
         assert 'data-key-action="cycle_destination"' in r.text
         assert "data-noop-hint" not in r.text
@@ -4570,7 +4575,7 @@ class TestA4RulesProposalRenderedLegs:
         loc = ui_ledger.locate_record(sb.ledger, rec.id)
         assert loc is not None
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/user/{loc.bucket_name}")
+        r = c.get(f"/bucket/user/{loc.bucket_name}?queue=1")
         assert r.status_code == 200
         # Displayed text is the rules gloss, not the raw qualified token.
         assert "User rule — py-conventions" in r.text
@@ -4597,7 +4602,7 @@ class TestA4RulesProposalRenderedLegs:
         loc = ui_ledger.locate_record(sb.ledger, rec.id)
         assert loc is not None
         c, _runner = make_client(sb)
-        r = c.get(f"/bucket/user/{loc.bucket_name}")
+        r = c.get(f"/bucket/user/{loc.bucket_name}?queue=1")
         assert r.status_code == 200
         assert "~/.claude/CLAUDE.md" in r.text
         assert "~/.claude/rules/" not in r.text

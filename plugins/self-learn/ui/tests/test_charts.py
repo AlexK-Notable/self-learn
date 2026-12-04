@@ -15,6 +15,7 @@ region rendered at all) before any absence is claimed.
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ from self_learn_ui.runner import FakeRunner
 
 from support import make_behavior, make_env, seed_record
 
+FIXTURE_YEAR = "" if date.today().year == 2026 else " 2026"
 TOKEN = "test-token"
 
 
@@ -78,11 +80,11 @@ class TestWaitingChartGap:
 
     def test_an_unknown_day_is_labelled_not_known_and_is_not_a_zero(self) -> None:
         html = str(charts.waiting_chart(_series([4, None, 2])))
-        assert "2 Oct: not known" in html
-        assert "2 Oct: 0 waiting" not in html
+        assert f"Fri 2 Oct{FIXTURE_YEAR}: not known" in html
+        assert f"Fri 2 Oct{FIXTURE_YEAR}: 0 waiting" not in html
         # the table says so too, and carries the real zero distinctly
         html0 = str(charts.waiting_chart(_series([4, 0, 2])))
-        assert "2 Oct: 0 waiting for a decision" in html0
+        assert f"Fri 2 Oct{FIXTURE_YEAR}: 0 waiting for a decision" in html0
         assert "not known" not in html0
 
     def test_a_lone_known_day_between_gaps_is_still_drawn(self) -> None:
@@ -124,7 +126,7 @@ class TestWaitingSentence:
 
     def test_skips_leading_and_trailing_unknown_days(self) -> None:
         s = charts.waiting_sentence(_series([None, 7, 5, None]))
-        assert "On 2 Oct, 7 lessons" in s and "On 3 Oct there are 5" in s
+        assert f"On Fri 2 Oct{FIXTURE_YEAR}, 7 lessons" in s and f"On Sat 3 Oct{FIXTURE_YEAR} there are 5" in s
 
 
 # ------------------------------------------------- the stacked decisions
@@ -173,7 +175,7 @@ class TestDecidedChart:
 
     def test_a_quiet_night_is_an_empty_slot_not_a_mark(self) -> None:
         svg = _svgs(charts.decided_chart(self._series()))[1]
-        assert "2 Oct: nothing decided" in svg
+        assert f"Fri 2 Oct{FIXTURE_YEAR}: nothing decided" in svg
         assert svg.count('class="cv-') > 4  # positive control: the rest rendered
 
     def test_table_holds_every_value(self) -> None:
@@ -181,9 +183,9 @@ class TestDecidedChart:
         table = html.split('<table class="chart-data">', 1)[1].split("</table>", 1)[0]
         for words in charts.GROUP_WORDS.values():
             assert f">{words}</th>" in table
-        row1 = re.search(r"<tr><th scope=\"row\">1 Oct</th>(.*?)</tr>", table).group(1)
+        row1 = re.search(rf"<tr><th scope=\"row\">Thu 1 Oct{FIXTURE_YEAR}</th>(.*?)</tr>", table).group(1)
         assert re.findall(r">(\d+)<", row1) == ["4", "2", "0", "0"]
-        row3 = re.search(r"<tr><th scope=\"row\">3 Oct</th>(.*?)</tr>", table).group(1)
+        row3 = re.search(rf"<tr><th scope=\"row\">Sat 3 Oct{FIXTURE_YEAR}</th>(.*?)</tr>", table).group(1)
         assert re.findall(r">(\d+)<", row3) == ["0", "0", "1", "9"]
 
     def test_sentence_sums_the_counts(self) -> None:
@@ -310,13 +312,13 @@ class TestHomeChartsPartial:
         assert "What got decided, night by night" in html
         assert 'data-chart="waiting"' in html and 'data-chart="decided"' in html
         assert html.count("Show as a table") == 2
-        assert "On 1 Oct, 16 lessons were waiting for a decision. Now there are 2." in html
+        assert f"On Thu 1 Oct{FIXTURE_YEAR}, 16 lessons were waiting for a decision. Now there are 2." in html
 
     def test_a_null_pending_day_is_a_gap_in_the_partial(self) -> None:
         html = self._render(series=_series([4, None, 2, 1]))
         svg = _svgs(html)[1]
         assert len(_lines(svg)) == 1 and 'class="cv-dot"' in svg  # 4 alone, then 2-1
-        assert "2 Oct: not known" in html
+        assert f"Fri 2 Oct{FIXTURE_YEAR}: not known" in html
 
     def test_without_a_series_the_partial_renders_nothing(self) -> None:
         assert "chart" not in self._render()
@@ -462,10 +464,10 @@ class TestHealthPage:
         assert tiles == [
             ("Rules in use", "3"),
             ("Waiting for a decision", "2"),
-            ("Typical wait", "1 day"),
-            ("Rules later corrected", "22"),
+            ("Median time to decision", "1 day"),
+            ("Replaced or retired after placement", "22"),
         ]
-        assert "of 211 put to use, 10%: replaced later by a better rule" in text
+        assert "10.4% of 211 ever put to use" in text
 
     def test_rules_are_listed_by_their_words_not_their_ids(self, client) -> None:
         text = client.get("/report/body").text
@@ -608,7 +610,7 @@ class TestHealthPage:
         assert "Put off for later (3)" in sec
         assert "widget" in sec  # the place by its label, not the bucket slug
         assert "-home-me-repos-widget" not in sec
-        assert "2 days overdue (overdue)" in sec and "2026-10-30" in sec
+        assert "2 days overdue (overdue)" in sec and "Fri 30 Oct" in sec
         assert 'href="/record/lrn-dddd0001"' in sec
         assert "due in 7 days" in sec
         # the lesson's own words (gate r2 n-7); one whose file is missing says so
@@ -645,7 +647,8 @@ class TestHealthPage:
         visible = re.sub(r'href="[^"]*"', "", sec)
         assert "lrn-" not in visible
 
-    def test_reach_budget_places_and_destinations_in_words(self, client) -> None:
+    def test_reach_budget_places_and_destinations_in_words(self, client, monkeypatch) -> None:
+        monkeypatch.setattr("self_learn_ui.ledger.health_detail", lambda home: {"as_of": "2026-11-02"})
         text = client.get("/report/body").text
         reach = text.split('aria-label="reach"', 1)[1].split("</details>", 1)[0]
         assert "Of 163 rules checked: 43 reach a place the assistant reads, 56 do not, and 64 could not be measured." in reach
@@ -662,7 +665,7 @@ class TestHealthPage:
         assert "By kind: 107 instructions files, 42 skills, 8 warning hooks." in text  # plurals (gate r2 n-6)
         assert "13 reference files are tracked. Reads of them are not being counted yet: the counting script is not installed." in text
         assert "script-missing" not in text.split("All counters, with their names", 1)[0]
-        assert "Counted on 2026-11-01." in text
+        assert f'<time datetime="2026-11-02">Mon 2 Nov{FIXTURE_YEAR}</time>' in text
 
     def test_the_two_seen_again_numbers_say_what_each_counts(self, client) -> None:
         text = client.get("/report/body").text
@@ -708,17 +711,20 @@ class TestHealthModelUnits:
     def test_missing_numbers_are_not_known_never_zero(self) -> None:
         tiles = {t["label"]: t["value"] for t in health.build_health({"routed_live": []}, {}, {}, [])["tiles"]}
         assert tiles["Waiting for a decision"] == "not known"
-        assert tiles["Rules later corrected"] == "not known"
+        assert tiles["Replaced or retired after placement"] == "not known"
 
     def test_status_failed_typical_wait_is_not_known_not_none_yet(self) -> None:
         # gate r1 m-2: with `status` unreadable the page must not claim no
         # lesson was ever decided
         tiles = {t["label"]: t for t in health.build_health(REPORT, None, None, None)["tiles"]}
-        assert tiles["Typical wait"]["value"] == "not known"
-        assert "no lesson has been decided" not in tiles["Typical wait"]["note"]
-        # a readable status whose metric is None really means none yet
-        ok = {t["label"]: t for t in health.build_health(REPORT, {"pending_total": 0}, None, [])["tiles"]}
-        assert ok["Typical wait"]["value"] == "none yet"
+        assert tiles["Median time to decision"]["value"] == "not known"
+        assert "no lesson has been decided" not in tiles["Median time to decision"]["note"]
+        # Only an explicit null median means no lesson has been decided.
+        for metrics in ({"pending_total": 0}, {"time_to_triage_median_days": "unavailable"}):
+            partial = {t["label"]: t for t in health.build_health(REPORT, metrics, None, [])["tiles"]}
+            assert partial["Median time to decision"]["value"] == "not known"
+        ok = {t["label"]: t for t in health.build_health(REPORT, {"time_to_triage_median_days": None}, None, [])["tiles"]}
+        assert ok["Median time to decision"]["value"] == "none yet"
 
     def test_a_missing_recurrence_count_is_not_known_not_zero(self) -> None:
         report = {"routed_live": [
@@ -794,3 +800,11 @@ class TestInactiveOnThisMachine:
         assert "activated on Windows only" in sec and "a path on Windows" in sec
         assert ">s/fmt<" in sec and 'href="/record/s' not in sec  # a script is not a lesson page
         assert "<form" not in sec and "<button" not in sec  # read-only
+
+
+def test_chart_order_and_labels_cover_the_producer_groups():
+    from self_learn import series
+    from self_learn_ui import charts
+
+    assert charts.GROUP_ORDER == tuple(series.OUTCOME_GROUPS)
+    assert set(charts.GROUP_WORDS) == set(charts.GROUP_ORDER)

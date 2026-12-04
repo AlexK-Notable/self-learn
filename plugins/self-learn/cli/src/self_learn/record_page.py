@@ -26,6 +26,7 @@ Reads only: nothing here writes a file, takes a lock or starts a process.
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,26 @@ def _read_record(path: Path):
         return None
 
 
+def optional_producer(module: str):
+    """An adjacent release lane may be absent in a mixed installation."""
+    try:
+        return import_module("." + module, __package__)
+    except ModuleNotFoundError as exc:
+        if exc.name != f"{__package__}.{module}":
+            raise
+        return None
+
+
+def title_fields(record: Any) -> dict:
+    from .ledger_ops import record_title
+    producer = optional_producer("lesson_titles")
+    if producer:
+        return producer.resolve_title(record)
+    original = record_title(record)
+    label = original if len(original) <= 120 else original[:120].rsplit(" ", 1)[0] + "…"
+    return {"display_title": label or None, "title_revision": 0, "title_origin": "fallback"}
+
+
 def fields(record: Any) -> dict:
     """The lesson's fields (:data:`RECORD_FIELDS`), its body and its title
     (the first line of its Trigger or Fact section, ``""`` when it has
@@ -138,6 +159,7 @@ def fields(record: Any) -> dict:
 
     out = {name: plain(getattr(record, name)) for name in RECORD_FIELDS}
     out["body"] = record.body
+    out.update(title_fields(record))
     out["title"] = record_title(record)
     return out
 
@@ -468,8 +490,11 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
     if record is None:
         out["salvage"] = salvage(Path(where["path"]), record_id)
         return out
+    from .decision_page import record_links
+
     parsed, error = proposal(bucket_dir, record_id)
     out.update({
+        "links": record_links(home, record),
         "record": fields(record),
         "proposal": parsed,
         "proposal_error": error,

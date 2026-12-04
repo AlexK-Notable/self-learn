@@ -1198,6 +1198,16 @@ REGISTRY: tuple[Setting, ...] = (
         ),
     ),
     Setting(
+        name="titles.enabled",
+        env_var=None,
+        config_section="titles",
+        config_key="enabled",
+        kind="bool",
+        default=True,
+        description="automatically title lessons and weekly reports",
+        tier="C",
+    ),
+    Setting(
         name="steward.enabled",
         env_var=None,
         config_section="steward",
@@ -1944,6 +1954,16 @@ REGISTRY: tuple[Setting, ...] = (
         kind="str",
         default=_default_summary_model,
         description="model id for the on-demand report summary (self-learn summarise)",
+        direction="env-first",
+    ),
+    Setting(
+        name="models.title",
+        env_var="SELF_LEARN_TITLE_MODEL",
+        config_section="models",
+        config_key="title",
+        kind="str",
+        default="haiku",
+        description="model id for lesson titles and weekly report headlines and gists",
         direction="env-first",
     ),
 )

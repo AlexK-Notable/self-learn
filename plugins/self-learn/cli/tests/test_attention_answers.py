@@ -311,6 +311,10 @@ def test_an_agent_draft_is_recorded_as_the_agents_never_as_words(tmp_path, monke
     assert (second["how"], second["text"], second["draft_text"]) == (
         "draft-edited", "Keep it where it is for now.", DRAFT)
     assert edited.recorded_as == "as the agent's draft, edited and sent by you"
+    receipt = _report_question(home, "q-diagram-skill")["receipt"]
+    assert receipt == edited.receipt and receipt["origin"] == "draft-edited"
+    assert receipt["recorded_as"] == edited.recorded_as and receipt["exact_text"] == "Keep it where it is for now."
+    assert accepted.receipt["origin"] == "draft-accepted" and accepted.receipt["answer_ref"] == accepted.choice
 
     with pytest.raises(answers.AnswerError) as unknown:
         answers.answer(home, item["id"], draft_id="drf-00000000")
@@ -445,6 +449,11 @@ def test_an_approve_on_a_plan_with_sudo_steps_waits_for_i_ran_it(tmp_path):
     assert (waiting["class"], waiting["because"], waiting["state"]) == ("needs-you", "sudo", "awaiting-sudo")
     assert answers.RAN_SUDO_OPTION in [o["id"] for o in answers._options_for(waiting, None)]
 
+    guard = _guard(_report_question(home, "q-restart-daemon"), "guarded-sudo-acknowledgement")
+    head = git(home, "rev-parse", "HEAD").stdout
+    with pytest.raises(answers.AnswerError, match="cannot confirm sudo"):
+        answers.answer(home, item["id"], option=answers.RAN_SUDO_OPTION, **guard)
+    assert head == git(home, "rev-parse", "HEAD").stdout and len(_choices(home)) == 1
     ran = answers.answer(home, item["id"], option=answers.RAN_SUDO_OPTION)
 
     assert ran.state == "running" and len(_calls(tmp_path, "systemd-run")) == 1
@@ -1389,3 +1398,236 @@ def test_undo_of_a_hook_item_whose_lesson_is_gone_is_refused_in_words(tmp_path, 
 
     assert refused.value.exit_code == 3 and "lrn-0000dead" in str(refused.value)
     assert not answers.redo_offered(home, hook["id"])
+
+
+def _report_question(home, subject):
+    from self_learn.report_answers import project_questions
+    return project_questions(home, None, [{"subject_id": subject, "prompt": "The published prompt."}])[0]
+
+
+def _guard(question, token):
+    return dict(expected_revision=question["revision"], question_version=question["question_version"],
+                submission_token=token)
+
+
+def test_guarded_answer_receipt_and_retry_after_edit_or_withdrawal(tmp_path, monkeypatch, capsys):
+    from self_learn.primitives import chrono
+
+    home = make_home(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    subject = "q-check-index"
+    _index(home, [_sudo_ask(subject, [])])
+    first = _report_question(home, subject)
+    assert first["state"] == "open" and first["revision"] == 0
+    # Both sends happen in one clock tick. Their committed transcript positions decide order.
+    now = chrono.now_iso()
+    monkeypatch.setattr(chrono, "now_iso", lambda *args: now)
+    item = first["item_id"]
+    argv = ["attention", "answer", item, "--option", "opt-no", "--expected-revision", "0",
+            "--question-version", first["question_version"], "--submission-token",
+            "first-form-submission", "--json"]
+    assert cli.main(argv) == 0
+    posted = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    q = _report_question(home, subject)
+    assert q["item_id"] == item and q["can_change"]
+    assert q["receipt"] == posted["receipt"] and q["receipt"]["origin"] == "clicked"
+    assert posted["receipt"]["answer_ref"] == posted["choice"] and posted["receipt"]["revision"] == 1
+    assert posted["receipt"]["exact_text"] is None and _stmts(home) == []
+    head = git(home, "rev-parse", "HEAD").stdout
+    with pytest.raises(answers.AnswerError, match="changed"):
+        answers.answer(home, item, text="Stale second tab.", **_guard(first, "another-form-submit"))
+    with pytest.raises(answers.AnswerError, match="different answer"):
+        answers.answer(home, item, text="Changed body.", **_guard(first, "first-form-submission"))
+    assert git(home, "rev-parse", "HEAD").stdout == head
+    posted2 = answers.answer(home, item, text="Use the shelved copy.",
+                             **_guard(q, "second-form-submission"))
+    latest = _report_question(home, subject)
+    assert latest["receipt"] == posted2.receipt
+    assert latest["receipt"]["revision"] == 2 and latest["receipt"]["origin"] == "typed"
+    assert latest["receipt"]["exact_text"] == "Use the shelved copy."
+    _index(home, [])
+    head = git(home, "rev-parse", "HEAD").stdout
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == posted
+    assert git(home, "rev-parse", "HEAD").stdout == head
+
+
+def test_plan_words_reused_note_and_guarded_approval_run_only_once(tmp_path):
+    home = make_home(tmp_path)
+    subject = "q-restart-index"
+    opts = [dict(o, note="required") if o["effect"] == "approve" else o for o in _YES_NO]
+    _index(home, [_system_ask(subject, [], options=opts)])
+    first = _report_question(home, subject)
+    item = first["item_id"]
+    assert first["options"][0]["note_required"] and first["options"][0]["confirm"]
+    words = answers.answer(home, item, text="After the inventory.", **_guard(first, "form-words-before-option"))
+    q = _report_question(home, subject)
+    assert q["state"] == "open" and q["receipt"] == words.receipt and q["revision"] == 1
+    args = dict(option="opt-yes", confirm=True, words_from=words.transcript_row,
+                **_guard(q, "form-option-and-words"))
+    with pytest.raises(answers.AnswerError, match="confirm"):
+        answers.answer(home, item, **dict(args, confirm=False))
+    assert len(_choices(home)) == 0
+    selected = answers.answer(home, item, **args)
+    assert selected.choice and selected.receipt
+    assert selected.receipt["revision"] == 2 and selected.receipt["exact_text"] == "After the inventory."
+    assert selected.receipt["origin"] == "clicked" and "sent before" in selected.receipt["recorded_as"]
+    approved = _report_question(home, subject)
+    assert approved["receipt"] == selected.receipt and approved["successor_id"]
+    assert approved["item_id"] is None and not approved["can_change"]
+    assert answers.answer(home, item, **args).to_json() == selected.to_json()
+    assert len(_calls(tmp_path, "systemd-run")) == 1
+    assert len(_choices(home)) == len(_stmts(home)) == 1
+
+
+def test_question_replaced_under_same_id_refuses_and_new_option_plus_note_is_one_revision(tmp_path):
+    home = make_home(tmp_path)
+    row = _sudo_ask("q-index-copy", [])
+    _index(home, [row])
+    stale = _report_question(home, row["id"])
+    row["text"] = "Keep the paper copy?"
+    _index(home, [row])
+    fresh = _report_question(home, row["id"])
+    assert fresh["item_id"] == stale["item_id"] and fresh["question_version"] != stale["question_version"]
+    with pytest.raises(answers.AnswerError, match="changed"):
+        answers.answer(home, stale["item_id"], option="opt-no", **_guard(stale, "old-question-submit"))
+    result = answers.answer(home, fresh["item_id"], option="opt-no", text="Use the original.",
+                            **_guard(fresh, "new-question-submit"))
+    assert result.choice and result.statement and result.receipt
+    assert result.receipt["revision"] == 1 and result.receipt["origin"] == "typed"
+    assert result.receipt["option_label"] == "No" and result.receipt["exact_text"] == "Use the original."
+    assert result.receipt == _report_question(home, row["id"])["receipt"]
+
+
+def test_incomplete_submission_never_repeats_an_external_effect(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    subject = "q-apply-index"
+    _index(home, [_system_ask(subject, [])])
+    q = _report_question(home, subject)
+    original = answers._seal
+
+    def fail_on_completion(home, item, row):
+        if row["kind"] == "answer-receipt":
+            raise OSError("lost completion")
+        return original(home, item, row)
+
+    monkeypatch.setattr(answers, "_seal", fail_on_completion)
+    args = dict(option="opt-yes", confirm=True, **_guard(q, "interrupted-submission"))
+    with pytest.raises(OSError, match="lost completion"):
+        answers.answer(home, q["item_id"], **args)
+    assert _report_question(home, subject)["receipt"]["option_id"] == "opt-yes"
+    assert len(_calls(tmp_path, "systemd-run")) == 1
+    with pytest.raises(answers.AnswerError, match="no completion receipt"):
+        answers.answer(home, q["item_id"], **args)
+    assert len(_calls(tmp_path, "systemd-run")) == len(_choices(home)) == 1
+
+
+def test_guarded_cli_held_lock_and_two_competing_processes(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import sys
+
+    from test_lock_invariant import TestEveryCommandSurvivesAHeldLock
+
+    home = make_home(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    _index(home, [_sudo_ask("q-lock-index", [])])
+    q = _report_question(home, "q-lock-index")
+    argv = ["attention", "answer", q["item_id"], "--expected-revision", "0", "--question-version",
+            q["question_version"], "--submission-token", "shared-submit-from-tabs", "--option",
+            "opt-no", "--json"]
+    before = git(home, "rev-parse", "HEAD").stdout
+    holder, release = TestEveryCommandSurvivesAHeldLock._holder(tmp_path, home, monkeypatch)
+    try:
+        assert cli.main(argv) == answers.gitops.EXIT_GIT_FAILED
+        assert "lock" in capsys.readouterr().err
+        assert git(home, "rev-parse", "HEAD").stdout == before
+        assert git(home, "status", "--porcelain").stdout == ""
+    finally:
+        release.touch()
+        assert holder.wait() == 0
+    cli_command = [sys.executable, "-m", "self_learn.cli", *argv]
+    with subprocess.Popen(cli_command, stdout=subprocess.PIPE, text=True) as one, \
+            subprocess.Popen(cli_command, stdout=subprocess.PIPE, text=True) as two:
+        out1, _ = one.communicate()
+        out2, _ = two.communicate()
+        assert one.returncode == two.returncode == 0
+    first, second = json.loads(out1), json.loads(out2)
+    assert first == second and first["receipt"]["answer_ref"] == first["choice"]
+    assert len(_choices(home)) == 1
+
+
+def test_unbound_form_cannot_submit_after_withdrawal(tmp_path):
+    from test_overseer_conversation import _yaml
+    home = make_home(tmp_path)
+    subject = "q-archive-index"
+    ask = _sudo_ask(subject, [])
+    _index(home, [ask])
+    first = _report_question(home, subject)
+    completed = answers.answer(home, first["item_id"], option="opt-no")
+    open_again = _report_question(home, subject)
+    _index(home, [])
+    _yaml(conversation.withdrawn_path(home),
+          {"withdrawn": [{"id": subject, "row": ask, "why": "The index was retired.",
+                          "text": ask["text"], "withdrawn_at": _iso()}]})
+    gone = _report_question(home, subject)
+    assert gone["state"] == "closed" and gone["unavailable_reason"] == "The index was retired."
+    assert gone["item_id"] is None and gone["successor_id"]
+    assert gone["receipt"] == completed.receipt
+    with pytest.raises(answers.AnswerError):
+        answers.answer(home, first["item_id"], option="opt-will",
+                       **_guard(open_again, "tab-before-withdrawal"))
+    assert len(_choices(home)) == 1
+
+
+def test_guarded_submit_refuses_a_failed_read_before_writing(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    _index(home, [_sudo_ask("q-unreadable", [])])
+    q = _report_question(home, "q-unreadable")
+    assert q["item_id"] and q["state"] == "open"
+    head = git(home, "rev-parse", "HEAD").stdout
+
+    def unreadable(home):
+        raise OSError("damaged source")
+
+    monkeypatch.setattr(answers, "_items", unreadable)
+    with pytest.raises(answers.AnswerError, match="Cannot read") as refused:
+        answers.answer(home, q["item_id"], option="opt-no", **_guard(q, "unreadable-submit"))
+    assert refused.value.exit_code == 3
+    assert git(home, "rev-parse", "HEAD").stdout == head
+    assert not workspace.rows(home, q["item_id"])
+
+
+def test_inbox_preflight_and_approval_launch_release_the_commit_lock(tmp_path, monkeypatch):
+    from self_learn.primitives import locks
+    home = make_home(tmp_path)
+    subject = "q-review-approval"
+    _index(home, [_system_ask(subject, [])])
+    q = _report_question(home, subject)
+    calls = []
+    for name in ("_items", "_launch"):
+        original = getattr(answers, name)
+        def observed(*args, _name=name, _original=original, **kwargs):
+            assert not locks.held_here(answers.gitops.commit_lock_path(home))
+            calls.append(_name)
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(answers, name, observed)
+    settings.config_set(home, "attention.terminal", "alacritty -e")
+    result = answers.answer(home, q["item_id"], option="opt-yes", confirm=True,
+                            **_guard(q, "review-approval-token"))
+    assert result.receipt and calls.count("_items") >= 2 and calls.count("_launch") == 1
+
+
+def test_weekly_binding_agrees_with_answer_after_class_override(tmp_path, monkeypatch):
+    from self_learn import inbox_page
+    home = make_home(tmp_path)
+    subject = "q-review-override"
+    row = _system_ask(subject, [])
+    _index(home, [row])
+    initial = _report_question(home, subject)
+    answers.answer(home, initial["item_id"], option="opt-yes", confirm=True, launch=False)
+    monkeypatch.setattr(attention, "_class_overrides", lambda h: {"approved.pending": "silent"})
+    day = _iso()[:10]
+    q, = inbox_page._report_questions(home, day, {subject: row["text"]})
+    assert q["item_id"] == initial["item_id"] and q["revision"] == 1
+    result = answers.answer(home, q["item_id"], option="opt-no", **_guard(q, "review-override-token"))
+    assert result.receipt["revision"] == 2 and result.receipt["option_id"] == "opt-no"

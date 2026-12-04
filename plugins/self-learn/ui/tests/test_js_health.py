@@ -39,6 +39,7 @@ from self_learn_ui.runner import FakeRunner
 from conftest import _browser_or_sentinel
 from support import make_env
 from test_charts import REPORT, STATUS
+from test_health_weeks import DETAIL, SERIES, nightly
 
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, Page
@@ -60,8 +61,10 @@ def _free_port() -> int:
 def health_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     sb = make_env(tmp_path_factory.mktemp("ut-health"))
     mp = pytest.MonkeyPatch()
-    mp.setattr(ledger, "report", lambda home: CliRead(data=REPORT))
+    mp.setattr(ledger, "report", lambda home: CliRead(data={**REPORT, "series": SERIES}))
     mp.setattr(ledger, "status", lambda home: CliRead(data=STATUS))
+    mp.setattr(ledger, "health_detail", lambda home: DETAIL)
+    mp.setattr(ledger, "nightly_week", nightly)
     port = _free_port()
     env = EnvConfig(
         self_learn_home=sb.ledger, ui_port=port, ui_browser=None, pane_model="test-model",
@@ -106,7 +109,7 @@ def page(browser: "Browser", health_server: str) -> Iterator["Page"]:
     # the body loads itself after the page: wait until it has swapped in (the
     # filter form is processed by htmx at the swap), not merely "load"
     expect(pg.locator("#health-rules-list")).to_be_attached()
-    expect(pg.locator("#health-body")).to_have_count(0)
+    expect(pg.locator("#health-body")).to_have_attribute("aria-busy", "false")
     expect(pg.locator(".htmx-added")).to_have_count(0)  # htmx has settled (the form is wired)
     try:
         yield pg
@@ -164,7 +167,7 @@ class TestRuleFilterInABrowser:
 
     def test_filtering_from_the_all_view_keeps_it(self, page: "Page", health_server: str) -> None:
         page.goto(f"{health_server}/report?all=1", wait_until="load")
-        expect(page.locator("#health-body")).to_have_count(0)  # the body loads itself after the page
+        expect(page.locator("#health-body")).to_have_attribute("aria-busy", "false")  # the body loads itself after the page
         expect(page.locator(".htmx-added")).to_have_count(0)  # and htmx has settled
         box = page.locator("#health-rule-filter")
         box.fill("rule")
@@ -258,11 +261,12 @@ class TestBodyLoadsAfterThePage:
             pg.goto(f"{health_server}/report", wait_until="load")
             expect(pg.locator("#health-body .lazy-failed")).to_contain_text("could not be loaded")
             expect(pg.locator("#health-body")).to_have_attribute("aria-busy", "false")
+            expect(pg.locator("#health-body .lazy-retry")).to_be_visible()
             expect(pg.locator(RULES)).to_have_count(0)
             failing["on"] = False
             pg.locator("#health-body .lazy-retry").click()
             expect(pg.locator(RULES)).to_have_count(3)  # the body came in on the retry
-            expect(pg.locator("#health-body")).to_have_count(0)  # the placeholder is gone
+            expect(pg.locator("#health-body")).to_have_attribute("aria-busy", "false")  # the placeholder is gone
         finally:
             ctx.close()
 
@@ -287,3 +291,59 @@ class TestBodyLoadsAfterThePage:
             expect(link).to_be_focused()
         finally:
             ctx.close()
+
+
+def test_week_swaps_chart_with_focus_and_preserves_filter_and_snapshot(page: "Page") -> None:
+    snapshot = page.locator("#health-snapshot")
+    jobs = page.get_by_role("region", name="Overnight jobs")
+    expect(jobs).to_contain_text("Register unavailable")
+    snapshot_html = snapshot.inner_html()
+    page.locator("#health-rule-filter").fill("pkill")
+    page.locator(".health-filter button").click()
+    expect(page.locator(RULES)).to_have_count(1)
+    chart = page.locator("#nights")
+    expect(chart).to_contain_text("Sun 22 Nov")
+    chart.locator(".chart-table summary").click()
+    expect(chart.locator("tbody tr")).to_have_count(7)
+    previous = page.get_by_role("link", name="← Previous week")
+    previous.focus()
+    previous.press("Enter")
+    expect(chart).to_contain_text("Sun 15 Nov")
+    expect(previous).to_be_focused()
+    expect(chart.locator(".chart-table")).to_have_attribute("open", "")
+    expect(page).to_have_url(re.compile(r"/report\?week=1&q=pkill#nights$"))
+    expect(page.locator(RULES)).to_have_count(1)
+    expect(jobs).to_contain_text("Register unavailable")
+    assert snapshot.inner_html() == snapshot_html
+
+    page.locator("#health-rule-filter").fill("empty result")
+    page.locator(".health-filter button").click()
+    expect(page.locator(RULES)).to_contain_text("empty result")
+    expect(page).to_have_url(re.compile(r"/report\?week=1&q=empty%20result$"))
+    page.go_back()
+    expect(chart).to_contain_text("Sun 15 Nov")
+    expect(page.locator(RULES)).to_contain_text("pkill")
+    page.go_back()
+    expect(chart).to_contain_text("Sun 22 Nov")
+    page.go_forward()
+    expect(chart).to_contain_text("Sun 15 Nov")
+
+
+def test_last_week_receives_focus_and_transport_errors_can_recover(page: "Page") -> None:
+    chart = page.locator("#nights")
+    previous = page.get_by_role("link", name="← Previous week")
+    expect(chart).to_contain_text("Sun 22 Nov")
+    page.route("**/report?week=1", lambda route: route.fulfill(status=500, body="failed"))
+    previous.click()
+    expect(chart.get_by_role("alert")).to_contain_text("Could not switch weeks")
+    expect(chart).to_contain_text("Sun 22 Nov")
+    page.unroute("**/report?week=1")
+    for start in ["Sun 15 Nov", "Sun 8 Nov", "Sun 1 Nov"]:
+        previous.focus()
+        previous.press("Enter")
+        expect(chart).to_contain_text(start)
+        expect(page.locator(".htmx-settling")).to_have_count(0)
+    expect(chart.get_by_role("heading")).to_be_focused()
+    expect(previous).to_have_count(0)
+    chart.get_by_role("link", name="Latest week", exact=True).click()
+    expect(chart).to_contain_text("Sun 22 Nov")

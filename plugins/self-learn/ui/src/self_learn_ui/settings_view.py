@@ -12,10 +12,18 @@ place goes in the last group rather than vanishing.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from self_learn.settings import ATTENTION_CLASS_VALUES
 from self_learn.settings_plain import GROUPS
+
+from . import ledger
+from .models import CliRead
+
+
+def read_settings(home: Path) -> CliRead:
+    return ledger.settings(home)
 
 #: The group a row with no (or an unknown) ``group`` falls into, so a
 #: partial read or an older CLI never makes a setting disappear.
@@ -77,8 +85,9 @@ _VALUE_WORDS = {
 def value_words(row: dict[str, Any]) -> str:
     """A read-only value as a person reads it."""
     value = row.get("value")
-    if (row.get("name"), value) in _VALUE_WORDS:
-        return _VALUE_WORDS[(str(row.get("name")), str(value))]
+    words = _VALUE_WORDS.get((str(row.get("name")), str(value)))
+    if words:
+        return words
     if row.get("kind") == "bool":
         return "On" if value else "Off"
     if value is None or value == "":
@@ -122,9 +131,10 @@ def decorate(row: dict[str, Any]) -> dict[str, Any]:
         source_words=source_words(source),
         value_words=value_words(row),
         unit=unit_words(name),
-        default_words=value_words({"kind": row.get("kind"), "value": row.get("default")}),
+        default_words=_CLASS_WORDS.get(str(row.get("default")), str(row.get("default")))
+        if is_class else value_words({**row, "value": row.get("default")}),
         class_words=_CLASS_WORDS.get(str(row.get("value")), str(row.get("value"))),
-        group_title=_GROUP_TITLES.get(str(row.get("group")), ""),
+        group_title=_GROUP_TITLES.get(str(row.get("group")), _GROUP_TITLES[FALLBACK_GROUP]),
     )
     # What the "Find a setting" box searches: name, plain name, the
     # sentence, the technical note and the group's heading. Lower-cased once
@@ -153,8 +163,7 @@ def build_groups(rows: list[dict[str, Any]], query: str = "") -> list[dict[str, 
     """The page's groups in the CLI's order. Every row is kept; with a query,
     the rows that do not match are marked ``hidden`` (so the page works the
     same with and without its script, and clearing the box in the page can
-    bring them back), a group with no match is hidden, and a group with a
-    match is opened."""
+    bring them back)."""
     terms = _terms(query)
     by_group: dict[str, list[dict[str, Any]]] = {g.id: [] for g in GROUPS}
     for row in rows:
@@ -178,11 +187,9 @@ def build_groups(rows: list[dict[str, Any]], query: str = "") -> list[dict[str, 
                 "id": g.id,
                 "title": g.title,
                 "intro": g.intro,
-                "folded": g.folded,
-                "open": (not g.folded) or (bool(terms) and shown > 0),
-                "hidden": shown == 0,
                 "shown": shown,
                 "count": len(ordered),
+                "editable": any(r.get("tier") == "A" for r in ordered),
                 "rows": plain_rows,
                 "class_rows": class_rows,
                 "classes_hidden": all(r["hidden"] for r in class_rows),

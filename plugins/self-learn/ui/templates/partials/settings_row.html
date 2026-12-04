@@ -12,24 +12,25 @@
 {% set dom_name = row.dom_name %}
 {% set editable = row.tier == "A" %}
 <li id="setting-row-{{ dom_name }}" class="setting{% if row.is_class %} setting-compact{% endif %}{% if row.error %} setting-failed{% endif %}"
-    data-find="{{ row.find }}"{% if row.hidden %} hidden{% endif %}>
+    data-find="{{ row.find }}" data-setting-source="{{ row.source }}"{% if row.hidden %} hidden{% endif %}>
   <div class="setting-text">
     <p class="setting-label">{{ row.label }}</p>
-    {% if row.show_plain %}<p class="setting-plain">{{ row.plain }}</p>{% endif %}
-    <p class="setting-meta">
-      <span class="badge badge-source-{{ row.source_kind }}" title="{{ row.source }}">{{ row.source_words }}</span>
-      <code class="setting-key">{{ row.name }}</code>
-    </p>
-    {% if not row.is_class %}
-    <details class="setting-more">
-      <summary>Details</summary>
-      <dl>
-        <dt>Technical note</dt><dd>{{ row.description }}</dd>
-        <dt>Built-in default</dt><dd>{{ row.default_words }}</dd>
-        {% if row.note %}<dt>Note</dt><dd>{{ row.note }}</dd>{% endif %}
-      </dl>
-    </details>
-    {% endif %}
+    {% if row.show_plain %}<p class="setting-plain">{{ row.plain|calendar_prose }}</p>{% endif %}
+    <div class="setting-meta-line">
+      <p class="setting-meta">
+        <span class="badge badge-source-{{ row.source_kind }}" title="{{ row.source }}">{{ row.source_words }}</span>
+        {% if row.source_kind != "default" %}<span>Default {{ row.default_words }}</span>{% endif %}
+      </p>
+      <details class="setting-more">
+        <summary>Details</summary>
+        <dl>
+          <dt>Config key</dt><dd><code class="setting-key">{{ row.name }}</code></dd>
+          <dt>Technical note</dt><dd>{{ row.description }}</dd>
+          <dt>Built-in default</dt><dd>{{ row.default_words }}</dd>
+          {% if row.note %}<dt>Note</dt><dd>{{ row.note }}</dd>{% endif %}
+        </dl>
+      </details>
+    </div>
   </div>
   <div class="setting-control settings-value">
     {% if editable %}
@@ -38,6 +39,9 @@
       <input type="hidden" name="name" value="{{ row.name }}">
       {% if row.is_class %}
       <select name="value" aria-label="{{ row.label }}">
+        {% if row.value not in class_options | map(attribute=0) | list %}
+        <option value="{{ row.value }}" selected>{{ row.value_words }}</option>
+        {% endif %}
         {% for val, words in class_options %}
         <option value="{{ val }}" {% if row.value == val %}selected{% endif %}>{{ words }}</option>
         {% endfor %}
@@ -48,38 +52,41 @@
         <option value="0" {% if not row.value %}selected{% endif %}>Off</option>
       </select>
       {% elif row.kind == "int" %}
-      <input type="number" step="1" name="value" aria-label="{{ row.label }}" value="{{ row.value if row.value is not none else '' }}">
+      <input type="number" step="1" required name="value" aria-label="{{ row.label }}" value="{{ row.value if row.value is not none else '' }}">
       {% elif row.kind == "float" %}
-      <input type="number" step="any" name="value" aria-label="{{ row.label }}" value="{{ row.value if row.value is not none else '' }}">
+      <input type="number" step="any" required name="value" aria-label="{{ row.label }}" value="{{ row.value if row.value is not none else '' }}">
       {% else %}
       <input type="text" class="setting-text-input" name="value" aria-label="{{ row.label }}" value="{{ row.value if row.value is not none else '' }}">
       {% endif %}
       {% if row.unit %}<span class="setting-unit">{{ row.unit }}</span>{% endif %}
       <button type="submit" data-setting-save>Save</button>
     </form>
-    {# The save's own message. data-verb-success / data-verb-error: app.js holds
+    <p class="setting-current">Current value <strong>{{ row.class_words if row.is_class else row.value_words }}</strong></p>
+    {% else %}
+    <p class="settings-value-readonly">{{ row.value_words }}</p>
+    <p class="settings-tier-c-note">Read-only here: only you can change this, from a terminal.</p>
+    {% endif %}
+  </div>
+  {# The save's own message. data-verb-success / data-verb-error: app.js holds
        a page reload while either is in the page (Y-16 legs f and a), so the
        refresh the save itself causes does not wipe it. Each has a Dismiss
        button (static/settings.js removes the message and releases the held
        reload), and editing the row's field retires it too. #}
-    {% if saved %}
-    <div class="setting-message" data-setting-message>
-      <p class="setting-saved" role="status" data-verb-success>Saved.</p>
-      <button type="button" class="setting-dismiss" data-setting-dismiss>Dismiss</button>
-    </div>
-    {% endif %}
-    {% if row.error %}
-    <div class="setting-message" data-setting-message>
-      <p class="error-strip settings-row-error" role="alert" data-setting-error data-verb-error="true">{{ row.error }}</p>
-      <button type="button" class="setting-dismiss" data-setting-dismiss>Dismiss</button>
-    </div>
-    {% endif %}
-    {% else %}
-    <p class="settings-value-readonly">{{ row.value_words }}</p>
-    {# A boundary, not a preference: changeable only from a terminal, outside
-       this page. No command line is spelled out here (Y-11). #}
-    <p class="settings-tier-c-note">Read-only here: only you can change this, from a terminal.</p>
-    {% endif %}
+  {% if saved %}
+  <div class="setting-message" data-setting-message>
+    <p class="setting-saved" role="status" data-verb-success>Saved.</p>
+    <button type="button" class="setting-dismiss" data-setting-dismiss>Dismiss</button>
+  </div>
+  {% endif %}
+  {% if row.error %}
+  <div class="setting-message" data-setting-message>
+    <p class="error-strip settings-row-error" role="alert" data-setting-error data-verb-error="true">{{ row.error }}</p>
+    <button type="button" class="setting-dismiss" data-setting-dismiss>Dismiss</button>
+  </div>
+  {% endif %}
+  <div class="setting-feedback" hidden data-setting-feedback>
+    <p role="status"></p>
+    <button type="button" data-setting-readback>Check current value</button>
   </div>
   {% if row.warn %}
   <div class="banner banner-warning settings-warn" role="alert">

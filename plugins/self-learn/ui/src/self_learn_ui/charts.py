@@ -39,14 +39,14 @@ escaped pieces; a CLI string never reaches the page unescaped.
 
 from __future__ import annotations
 
+from .rendering import calendar_words
+
 import math
 from dataclasses import dataclass
 from html import escape
 from typing import Any, Iterable, Sequence
 
 from markupsafe import Markup
-
-from self_learn import series as _series
 
 __all__ = [
     "DECIDED_DAYS",
@@ -63,13 +63,10 @@ __all__ = [
     "waiting_sentence",
 ]
 
-#: The outcome groups, in stacking order (bottom first) -- the CLI's own
-#: order, so a group added there appears here without an edit.
-GROUP_ORDER: tuple[str, ...] = tuple(_series.OUTCOME_GROUPS)
+#: Outcome groups on the report.series wire, in stacking order.
+GROUP_ORDER = ("use", "no", "later", "kept")
 
-#: What a person reads for each outcome group (contract.md §4). Checked
-#: against ``OUTCOME_GROUPS`` at import: a group with no words fails loudly
-#: here, in the suite, and not as a blank legend entry in the browser.
+#: The wire-contract test checks the ordering and labels against the CLI groups.
 GROUP_WORDS: dict[str, str] = {
     "use": "Put to use",
     "no": "Turned down",
@@ -106,7 +103,6 @@ _SUPPLY_SENTENCE: dict[str, str] = {
 #: How many nights the decided chart draws (the series carries 28).
 DECIDED_DAYS = 21
 
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 #: Space between stacked segments, the radius of a column's data end and
 #: the smallest a non-zero segment may be drawn (so a count of 1 on a tall
@@ -137,13 +133,7 @@ def _int(value: Any) -> int | None:
 
 
 def _day(iso: Any) -> str:
-    """``"2026-10-05"`` -> ``"5 Oct"``; anything else comes back as written."""
-    text = str(iso)
-    try:
-        y, m, d = text.split("-")
-        return f"{int(d)} {_MONTHS[int(m) - 1]}"
-    except (ValueError, IndexError):
-        return text
+    return calendar_words(str(iso))
 
 
 def _plural(n: int, one: str, many: str | None = None) -> str:
@@ -384,23 +374,26 @@ def _waiting_svg(rows: list[dict], frame: _Frame, label: str) -> str:
     return "".join(out)
 
 
-def waiting_chart(series: Any) -> Markup:
-    """The "Is it keeping up?" figure: an area line of lessons waiting at
-    each day's end. Unknown days are a gap."""
+def waiting_chart(series: Any, *, captures: bool = False) -> Markup:
+    """An area line for the queue. Health can also show recorded captures in the table."""
     rows = _series_rows(series)
-    if not rows or all(v is None for v in _pending(rows)):
+    pending = _pending(rows)
+    available = any(v is not None for v in pending)
+    if not rows or (not available and not captures):
         return _empty("waiting", waiting_sentence(series))
+    headings = ("Day", "Waiting for a decision", "Put off until later")
+    if captures:
+        headings += ("Captured",)
+    body = []
+    for row, count in zip(rows, pending):
+        values = [count, _int(row.get("deferred"))]
+        if captures:
+            values.append(_int(row.get("captured")))
+        body.append((_day(row.get("date")), *("not known" if v is None else str(v) for v in values)))
+    table = _table(headings, body, "Waiting lessons and captures by date" if captures else
+                   "Lessons waiting for a decision at the end of each day")
     label = "Lessons waiting for a decision at the end of each day. " + waiting_sentence(series)
-    svgs = [_waiting_svg(rows, f, label) for f in _FRAMES]
-    body = (
-        (_day(r.get("date")), "not known" if p is None else str(p), "not known" if d is None else str(d))
-        for r, p, d in zip(rows, _pending(rows), [_int(r.get("deferred")) for r in rows])
-    )
-    table = _table(
-        ("Day", "Waiting for a decision", "Put off until later"),
-        body,
-        "Lessons waiting for a decision at the end of each day",
-    )
+    svgs = [_waiting_svg(rows, f, label) if available else "" for f in _FRAMES]
     return _figure("waiting", svgs[0], svgs[1], svgs[2], table)
 
 
@@ -506,6 +499,93 @@ def decided_chart(series: Any) -> Markup:
         "Decisions each night, by outcome",
     )
     return _figure("decided", narrow, wide, xwide, table)
+
+
+WEEK_CAP = 20
+_WEEK_WORDS = {**GROUP_WORDS, "refused": "Refused", "unknown": "Unknown", "other": "Other recorded outcomes"}
+
+
+def _week_counts(row: dict) -> dict[str, int]:
+    counts = _decided(row)
+    decided = row.get("decided")
+    if isinstance(decided, dict):
+        counts.update({key: max(_int(decided.get(key)) or 0, 0) for key in ("refused", "unknown", "other")})
+    verbs = row.get("verbs")
+    if isinstance(verbs, dict):
+        # The legacy payload also counts verbs outside the four outcome groups.
+        counts["other"] = max(sum(_int(v) or 0 for v in verbs.values()) - sum(counts.values()), counts["other"])
+    return counts
+
+
+def _week_svg(rows, groups, frame: _Frame, label: str) -> str:
+    slot = frame.plot_w / len(rows)
+    width = min(slot * 0.55, 42)
+    pattern = f"health-clipped-{frame.name}"
+    out = [
+        _open(frame, label),
+        f'<defs><pattern id="{pattern}" width="6" height="6" patternUnits="userSpaceOnUse">'
+        '<path class="cv-stripe" d="M-1 1L1 -1M0 6L6 0M5 7L7 5"/></pattern></defs>',
+        *_axis(frame, WEEK_CAP, 10),
+        '<g class="health-week-bars">',
+    ]
+    for i, (day, counts) in enumerate(rows):
+        middle = frame.left + slot * (i + 0.5)
+        x = middle - width / 2
+        if counts is None:
+            out.append(f'<text class="cv-t" x="{_f(middle)}" y="{frame.base - 6}" text-anchor="middle">?</text>')
+        else:
+            total = sum(counts.values())
+            clipped = total > WEEK_CAP
+            y = frame.base
+            out.append(f'<g><title>{_esc(calendar_words(day))}: {total}</title>')
+            for key in groups:
+                if counts[key]:
+                    height = frame.plot_h * counts[key] / max(WEEK_CAP, total)
+                    y -= height
+                    out.append(f'<rect class="cv-{key}" x="{_f(x)}" y="{_f(y)}" '
+                               f'width="{_f(width)}" height="{_f(height)}"/>')
+            if clipped:
+                out.append(f'<rect class="cv-clipped" x="{_f(x)}" y="{_f(y)}" width="{_f(width)}" '
+                           f'height="{frame.plot_h}" fill="url(#{pattern})"/>')
+            out.append(f'<text class="cv-lbl" x="{_f(middle)}" y="{_f(y - 6)}" text-anchor="middle">{total}</text></g>')
+        # Leave room for a weekday and a year on historical windows.
+        if i in (0, len(rows) // 2, len(rows) - 1):
+            anchor = "start" if i == 0 else "end" if i == len(rows) - 1 else "middle"
+            edge = frame.left if i == 0 else frame.left + frame.plot_w if i == len(rows) - 1 else middle
+            out.append(f'<text class="cv-t" x="{_f(edge)}" y="{frame.height - 7}" '
+                       f'text-anchor="{anchor}">{_esc(_day(day))}</text>')
+    return "".join([*out, "</g></svg>"])
+
+
+def health_week_chart(rows: list[dict], *, nightly: bool) -> Markup:
+    caption = "Nightly review outcomes by run date" if nightly else "Decision cases by local opening date"
+    days = [(str(r.get("date") or ""), _week_counts(r) if isinstance(r.get("decided"), dict) else None) for r in rows]
+    groups = (*GROUP_ORDER, *(key for key in ("refused", "unknown", "other")
+                              if any(counts and counts[key] for _, counts in days)))
+    legend = Markup('<ul class="chart-legend" aria-label="Outcomes">' + "".join(
+        f'<li><span class="chart-key chart-key-{key}" aria-hidden="true"></span>{_esc(_WEEK_WORDS[key])}</li>'
+        for key in groups
+    ) + "</ul>")
+    label = caption + ". The table gives the exact counts."
+    table = _table(
+        ("Date", "Total", *(_WEEK_WORDS[key] for key in groups)),
+        ((calendar_words(day), str(sum(counts.values())), *(str(counts[key]) for key in groups)) if counts is not None
+         else (calendar_words(day), *(("Unknown",) * (len(groups) + 1))) for day, counts in days),
+        caption,
+    )
+    narrow = _Frame("narrow", width=340, plot_h=99, left=23, right=3, top=24, bottom=22)
+    wide = _Frame("wide", width=560, plot_h=112, left=26, right=4, top=24, bottom=22)
+    clipped_note = (
+        Markup('<p class="health-clip-note">Striped bars stop at 20. Their labels give the full counts.</p>')
+        if any(counts and sum(counts.values()) > WEEK_CAP for _, counts in days) else Markup()
+    )
+    large = _Frame("xwide", width=wide.width, plot_h=wide.plot_h, left=wide.left,
+                   right=wide.right, top=wide.top, bottom=wide.bottom)
+    drawings = (_week_svg(days, groups, frame, label) for frame in (narrow, wide, large))
+    # The Health chart lives in a two-column panel. Use unique SVG pattern IDs
+    # even if an unusually wide embedding reaches the third drawing.
+    small, medium, large = drawings
+    return legend + clipped_note + _figure("health-week", small, medium, large, table)
 
 
 # --------------------------------------------- 3. Where lessons come from

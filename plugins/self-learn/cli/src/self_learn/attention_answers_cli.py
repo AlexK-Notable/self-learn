@@ -53,6 +53,9 @@ def add_parsers(commands) -> None:
     # Walk fixes, item 3: the option's note is words already sent on this
     # item (transcript row T<n>), cited, never typed or recorded twice.
     answer_p.add_argument("--words-from", dest="words_from", type=int, default=None, metavar="T")
+    answer_p.add_argument("--expected-revision", type=int, help="answer revision displayed (0 for none)")
+    answer_p.add_argument("--question-version", help="question version displayed by the host")
+    answer_p.add_argument("--submission-token", help="stable key for retries of this submission")
     answer_p.add_argument("--json", action="store_true", dest="as_json")
 
     undo_p = commands.add_parser("undo", help="the one-step inverse of a decided item")
@@ -168,6 +171,8 @@ def _answer(home: Path, args: argparse.Namespace) -> int:
         home, args.id, option=args.option, text=text, draft_id=args.draft_id, ref=args.ref,
         session=args.session, confirm=args.confirm, note=args.note,
         words_from=getattr(args, "words_from", None),
+        expected_revision=args.expected_revision, question_version=args.question_version,
+        submission_token=args.submission_token,
     )
     if args.as_json:
         print(json.dumps(result.to_json(), ensure_ascii=False))

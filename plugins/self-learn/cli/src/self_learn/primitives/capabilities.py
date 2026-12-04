@@ -42,7 +42,7 @@ REQUIRES = {
         "bucket canary case config confirm-held confirm-recurrence defer "
         "dismiss-suspect followup grant index link note notice proposal provenance push "
         "read reclassify reconcile reconsider rehome reject reopen report rescope "
-        "revise select sentinel statement status supersede telemetry undefer user-model"
+        "revise select sentinel statement status supersede telemetry title undefer user-model"
     ).split(), _L),
     **dict.fromkeys("batch import prune-memory recompile replace reroute retire route skill".split(), _LC),
     "hook": frozenset({"canon", "hooks"}),
@@ -58,6 +58,9 @@ REQUIRES = {
     **dict.fromkeys(("host add", "host list"), frozenset()),
     **dict.fromkeys(("host rebind", "host remove", "host set-mode"), _L),
     "host commit-drift": _LC,  # commits a target file in the host repository
+    # Rename edits ledger metadata. Backfill may also invoke the subscription SDK.
+    "title rename": _L,
+    "title backfill": frozenset({"ledger", "sdk"}),
     "link contradicts": _L,
     **dict.fromkeys(("hook activate", "hook deactivate"), frozenset({"canon", "hooks"})),
     **dict.fromkeys(("followup done", "followup add"), _L),

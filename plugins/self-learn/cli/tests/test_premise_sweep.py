@@ -1307,6 +1307,7 @@ class TestDoctorAndSelftest:
 
 class TestServeJob:
     def _quiet(self, monkeypatch):
+        monkeypatch.setattr(serve.lesson_title_job, "serve_due", lambda *a, **k: False)
         monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: False)
         monkeypatch.setattr(serve, "_overseer_is_due", lambda *a, **k: False)
         # L6: the daily maintenance recompile runs at this job's hook point;

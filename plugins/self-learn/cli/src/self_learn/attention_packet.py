@@ -1268,6 +1268,65 @@ def _fit_run(rows: list[dict]) -> dict[str, int]:
     return dropped
 
 
+def run_case_rows(home: Path, manifest: dict) -> tuple[list[dict], dict, int]:
+    """One freeze-checked row per manifest case, before packet trimming or paging."""
+    from . import cases
+    from .series import OUTCOME_GROUPS
+
+    group_of = {verb: group for group, verbs in OUTCOME_GROUPS.items() for verb in verbs}
+    counts = dict.fromkeys([*OUTCOME_GROUPS, REFUSED_GROUP], 0)
+    other = 0
+    rows = []
+    recipes = manifest.get("cases") or {}
+    if not isinstance(recipes, dict):
+        raise ValueError("invalid case directory in the run record")
+    for case_id, recipe in recipes.items():
+        if not isinstance(case_id, str) or not case_id.startswith("case-"):
+            continue
+        try:
+            view = cases.show(home, case_id, evidence_only=False)
+            fm, decision = view.frontmatter, view.sections.get("Decision")
+        except Exception:  # a corrupt or missing member remains an unknown row
+            fm, decision = {}, None
+        records = [r for r in fm.get("records") or [] if isinstance(r, str)]
+        outcome = fm.get("outcome")
+        verb = outcome if isinstance(outcome, str) else _line_value(decision, "verb")
+        reason = _first_sentence(_plain_reason(_line_value(decision, "because")))
+        not_done = _not_done(recipe)
+        group = REFUSED_GROUP if not_done else group_of.get(verb or "")
+        if group:
+            counts[group] += 1
+        else:
+            other += 1
+        rows.append({"case": case_id, "lesson_ids": records, "records": len(records),
+                     "record": records[0] if records else None, "title": None, "verb": verb,
+                     "group": group, "carried_out": not_done is None, "not_done": not_done,
+                     "reason": _clip_plain(redact_text(reason) if reason else None, MAX_RUN_REASON_CHARS)})
+    order = {g: i for i, g in enumerate([REFUSED_GROUP, *OUTCOME_GROUPS])}
+    rows.sort(key=lambda r: (order.get(str(r["group"]), len(order)), r["case"]))
+    return rows, counts, other
+
+
+def title_run_rows(home: Path, rows: list[dict], *, metadata: bool = False) -> None:
+    """Resolve only the displayed rows, using one directory listing for the run."""
+    from . import attention, record_page
+
+    paths = attention._lesson_paths(home)
+    titles = {}
+    for row in rows:
+        lesson = row["record"]
+        if lesson not in titles:
+            path = paths.get(lesson)
+            record = record_page._read_record(path) if path else None
+            info = record_page.title_fields(record) if record else {}
+            title = info.get("display_title")
+            titles[lesson] = {**info, "display_title": _clip_plain(
+                redact_text(title) if title else None, MAX_RUN_TITLE_CHARS)}
+        row["title"] = titles[lesson]["display_title"]
+        if metadata:
+            row.update(titles[lesson])
+
+
 def _run_decisions(home: Path, item: dict, limits: _Limits) -> dict | None:
     """Humane UI lane 3 (proposal §4, contract §6; gate r1): a nightly
     review's decisions, one row per case the run wrote (its manifest's
@@ -1285,60 +1344,20 @@ def _run_decisions(home: Path, item: dict, limits: _Limits) -> dict | None:
     item."""
     if item.get("kind") != "decided.steward-run":
         return None
-    from . import cases
-    from .series import OUTCOME_GROUPS
-
-    group_of = {verb: group for group, verbs in OUTCOME_GROUPS.items() for verb in verbs}
-    counts = {g: 0 for g in OUTCOME_GROUPS}
-    counts[REFUSED_GROUP] = 0
     manifest_path = item.get("_manifest_path")
     try:
         manifest = json.loads(Path(str(manifest_path)).read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("invalid run record")
     except (OSError, ValueError, TypeError):
-        return {"decisions": [], "counts": counts, "other": 0, "omitted": 0, "omitted_groups": {},
+        from .series import OUTCOME_GROUPS
+        return {"decisions": [], "counts": dict.fromkeys([*OUTCOME_GROUPS, REFUSED_GROUP], 0),
+                "other": 0, "omitted": 0, "omitted_groups": {},
                 "error": "the run's record could not be read"}
-    recipes = manifest.get("cases") if isinstance(manifest, dict) else None
-    recipes = recipes if isinstance(recipes, dict) else {}
-    case_ids = [c for c in recipes if isinstance(c, str) and c.startswith("case-")]
-    other = 0
-    rows: list[dict] = []
-    for case_id in case_ids:
-        try:
-            text = cases._case_path_for_id(home, case_id).read_text(encoding="utf-8")  # noqa: SLF001
-            frontmatter, body = cases._split_frontmatter(text)  # noqa: SLF001
-        except Exception:  # noqa: BLE001 -- a missing case is a row without words
-            frontmatter, body = {}, ""
-        decision = _sections(body).get("Decision")
-        verb = frontmatter.get("outcome") if isinstance(frontmatter.get("outcome"), str) else None
-        verb = verb or _line_value(decision, "verb")
-        not_done = _not_done(recipes.get(case_id))
-        carried = not_done is None
-        group = group_of.get(verb or "") if carried else REFUSED_GROUP
-        if group is None:
-            other += 1
-        else:
-            counts[group] += 1
-        records = [str(r) for r in frontmatter.get("records") or [] if isinstance(r, str)]
-        title = None
-        if records:
-            lesson = _lesson(home, records[0], _Limits(), "run")
-            title = (lesson or {}).get("title")
-        reason = _first_sentence(_plain_reason(_line_value(decision, "because")))
-        rows.append({
-            "case": case_id,
-            "record": records[0] if records else None,
-            "records": len(records),
-            "title": _clip_plain(redact_text(title) if title else None, MAX_RUN_TITLE_CHARS),
-            "verb": verb,
-            "group": group,
-            "carried_out": carried,
-            "not_done": not_done,
-            "reason": _clip_plain(redact_text(reason) if reason else None, MAX_RUN_REASON_CHARS),
-        })
-    # Gate r2 MINOR B: what was not carried out comes first, where a person
-    # sees it without opening "Show all".
-    order = {g: i for i, g in enumerate([REFUSED_GROUP, *OUTCOME_GROUPS])}
-    rows.sort(key=lambda r: (order.get(str(r["group"]), len(order)), str(r["case"])))
+    rows, counts, other = run_case_rows(home, manifest)
+    title_run_rows(home, rows)
+    for row in rows:
+        row.pop("lesson_ids")
     dropped = _fit_run(rows)
     # Humane UI lane 5 (proposal §7a): the run's "In short", counted from
     # the same record -- the groups above, in the same unit (decisions, the

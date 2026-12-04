@@ -55,22 +55,13 @@ def _list(page: str) -> str:
 # ------------------------------------------------------------ the list
 
 
-def test_the_list_groups_by_time_under_needs_you(tmp_path, monkeypatch):
-    """Mutations: put every decided item under one heading -> red; drop
-    the empty "Needs you" line -> red."""
-    _fixed_now(monkeypatch)
-    today = {**HOOK, "since": _at(hours=1), "updated_at": _at(hours=1)}
-    week = _run(1, days=3, seen=False)
-    old = _run(2, days=20, seen=False)
-    client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(today, week, old)))
-    listing = _list(client.get(f"/inbox/{ID_HOOK}").text)
-    assert 'id="inbox-needs-you-h">Needs you</h2>' in listing
-    assert "data-nothing-needs-you" in listing and "Nothing needs you right now." in listing
-    for key in ("today", "week", "older"):
-        assert f'data-group="{key}"' in listing
-    assert listing.index(ID_HOOK) < listing.index(week["id"]) < listing.index(old["id"])
-    today_ul = listing[listing.index('data-group="today"'):listing.index('data-group="week"')]
-    assert ID_HOOK in today_ul and week["id"] not in today_ul
+def test_decisions_leave_the_queue_and_keep_their_workspaces(tmp_path, monkeypatch):
+    client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(OO7, HOOK), {ID_HOOK: HOOK_PACKET}))
+    page = client.get(f"/inbox/{ID_HOOK}").text
+    listing = _list(page)
+    assert ID_OO7 in listing and 'href="/decisions"' in page
+    assert ID_HOOK not in listing
+    assert 'data-item-class="decided"' in page and "data-undo" in page
 
 
 def test_a_needs_you_item_is_listed_with_its_count_and_no_empty_line(tmp_path, monkeypatch):
@@ -95,53 +86,13 @@ def test_work_being_carried_out_has_its_own_counted_group(tmp_path, monkeypatch)
     assert f'data-inbox-item="{ID_APPROVED}"' in group and "Approved, not started" in group
 
 
-def test_a_decided_row_has_no_decided_chip_and_says_who_and_when(tmp_path, monkeypatch):
-    """Mutations: keep the "Decided" chip -> red; drop the who-and-when line
-    -> red."""
-    _fixed_now(monkeypatch)
-    hook = {**HOOK, "since": _at(hours=2), "updated_at": _at(hours=2)}
-    client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(hook, OO7), {ID_OO7: OO7_PACKET}))
-    listing = _list(client.get(f"/inbox/{ID_OO7}").text)
-    row = listing[listing.index(f'data-inbox-item="{ID_HOOK}"'):].split("</li>")[0]
-    assert 'class="inbox-item-by">overseer · ' in row  # control: the row rendered
-    assert "chip-decided" not in row
-    needs = listing[listing.index(f'data-inbox-item="{ID_OO7}"'):].split("</li>")[0]
-    assert "chip-needs-you" in needs
-
-
-def test_the_nightly_reviews_of_a_group_fold_into_one_row(tmp_path, monkeypatch):
-    """Two or more nightly reviews not flagged for attention fold, seen or
-    not; the fold counts the unseen ones; a lone review and a flagged one
-    stay rows of their own. Mutations: fold only the seen ones -> red;
-    fold a flagged review -> red; FOLD_MIN 1 -> red."""
-    _fixed_now(monkeypatch)
-    a, b, c = _run(1, days=2), _run(2, days=3, seen=False), _run(3, days=4)
-    flagged = _run(4, days=5, seen=False, flagged=True)
-    lone = _run(5, days=30)
-    client, *_ = make_client(tmp_path, monkeypatch,
-                             Reads(_doc(OO7, a, b, c, flagged, lone), {ID_OO7: OO7_PACKET}))
-    listing = _list(client.get(f"/inbox/{ID_OO7}").text)
-    week = listing[listing.index('data-group="week"'):listing.index('data-group="older"')]
-    assert week.count("data-inbox-fold") == 1
-    fold = week[week.index("data-inbox-fold"):week.index("</details>")]
-    assert "<details>" in fold  # closed: it holds nothing selected
-    for it in (a, b, c):
-        assert f'data-inbox-item="{it["id"]}"' in fold
-    assert "3 reviews, 1 not seen yet" in fold
-    assert f'data-inbox-item="{flagged["id"]}"' in week and flagged["id"] not in fold
-    older = listing[listing.index('data-group="older"'):]
-    assert f'data-inbox-item="{lone["id"]}"' in older and "data-inbox-fold" not in older
-
-
-def test_a_fold_holding_the_open_item_is_drawn_open(tmp_path, monkeypatch):
-    """Mutation: never draw the fold open -> red."""
-    _fixed_now(monkeypatch)
-    a, b = _run(1, days=2), _run(2, days=3)
-    client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(a, b)))
-    listing = _list(client.get(f"/inbox/{a['id']}").text)
-    assert "data-inbox-fold" in listing  # control
-    assert "<details open>" in listing
-    assert 'aria-current="page"' in listing
+def test_history_grouping_remains_available_to_decisions():
+    # Selection must still open the group containing a decided permalink.
+    a, b = _run(1, days=2), _run(2, days=3, seen=False)
+    sections = inbox_routes.list_sections([a, b], b["id"], NOW)
+    fold = sections[-1]["rows"][0]["fold"]
+    assert fold["open"] and {i["id"] for i in fold["items"]} == {a["id"], b["id"]}
+    assert fold["unseen"] == 1
 
 
 def test_the_fold_label_names_the_days():
@@ -153,17 +104,15 @@ def test_the_fold_label_names_the_days():
         it["updated_at"] = it["since"] = f"{day}T19:00:00Z"
         return it
 
-    def local(day: str) -> datetime:
-        return datetime.fromisoformat(day + "T19:00:00+00:00").astimezone()
+    from self_learn_ui.rendering import calendar_words
 
-    span = inbox_routes._day_span  # noqa: SLF001
-    a, b = local("2026-10-26"), local("2026-10-31")
-    assert span([at("2026-10-31"), at("2026-10-26")]) == f"{a.day}–{b.day} {b.strftime('%b')}"
-    c, d = local("2026-09-28"), local("2026-10-03")
-    assert span([at("2026-10-03"), at("2026-09-28")]) == (
-        f"{c.day} {c.strftime('%b')} – {d.day} {d.strftime('%b')}")
-    e = local("2026-11-01")
-    assert span([at("2026-11-01"), at("2026-11-01")]) == f"{e.day} {e.strftime('%b')}"
+    def local(day: str) -> str:
+        return calendar_words(day + "T19:00:00+00:00")
+
+    span = inbox_routes._day_span
+    assert span([at("2026-10-31"), at("2026-10-26")]) == f"{local('2026-10-26')} – {local('2026-10-31')}"
+    assert span([at("2026-10-03"), at("2026-09-28")]) == f"{local('2026-09-28')} – {local('2026-10-03')}"
+    assert span([at("2026-11-01"), at("2026-11-01")]) == local("2026-11-01")
 
 
 def test_the_unseen_mark_is_one_dot_with_its_word_for_a_screen_reader(tmp_path, monkeypatch):
@@ -171,15 +120,15 @@ def test_the_unseen_mark_is_one_dot_with_its_word_for_a_screen_reader(tmp_path, 
     its accessible name. Mutation: drop the hidden word -> red."""
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(HOOK), {ID_HOOK: HOOK_PACKET}))
     row = client.get(f"/inbox/{ID_HOOK}").text
-    row = row[row.index(f'data-inbox-item="{ID_HOOK}"'):].split("</li>")[0]
-    assert '<span class="dot-new" title="not seen yet"><span class="visually-hidden">new</span></span>' in row
+    assert 'data-item-class="decided"' in row
+    assert 'class="dot-new" data-new-mark>new</span>' in row
 
 
 def test_the_narrow_window_has_an_all_items_button(tmp_path, monkeypatch):
     """Mutation: drop the button -> red."""
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(HOOK), {ID_HOOK: HOOK_PACKET}))
     page = client.get(f"/inbox/{ID_HOOK}").text
-    assert "data-show-list" in page and "All items (1)" in page
+    assert "data-show-list" in page and "All items (0)" in page
 
 
 # ------------------------------------------------------------ the item page
@@ -330,7 +279,8 @@ def test_why_opens_the_case_told_once(tmp_path, monkeypatch):
     the Decision list raw -> red; accept any id -> red."""
     from types import SimpleNamespace
 
-    from self_learn import cases
+    from self_learn import cases, decision_page
+    from self_learn_ui import ledger
 
     shown = []
 
@@ -343,6 +293,7 @@ def test_why_opens_the_case_told_once(tmp_path, monkeypatch):
             "Decision": f"- verb: reject\n- because: {CASE_BECAUSE}\n- confidence: settled"})
 
     monkeypatch.setattr(cases, "show", show)
+    monkeypatch.setattr(ledger, "case_reason", decision_page.case_reason)
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
     body = client.get("/inbox/case/case-0000beef").text
     assert "<strong>Question:</strong> Should it stand?" in body  # control
@@ -407,12 +358,12 @@ def test_the_weekly_report_has_a_title_in_words_and_the_run_folded(tmp_path, mon
     """Mutations: keep the raw first line as the heading -> red; drop the
     "About this run" fold -> red."""
     page = _report_client(tmp_path, monkeypatch, "- none").get("/overseer-report").text
-    assert "<h1>Weekly report · Sunday 1 November</h1>" in page
+    assert "<h1>Weekly report</h1>" in page and "Sunday 1 November 2026" in page
     about = page[page.index("data-about-run"):].split("</details>")[0]
     assert "<code>92d6fec6</code>" in about and "claude-x" in about
-    head = page[page.index("rv-head"):page.index("data-about-run")]
-    assert "92d6fec6" not in head and "Overseer report —" not in page
-    assert "/overseer-report/2026-10-25" in page  # the earlier reports menu
+    head = page[page.index('<div class="astra-head"'):page.index('<div class="week-grid"')]
+    assert "92d6fec6" not in head and "Overseer report —" not in head and "Overseer report —" in page.split('id="original-report"')[1]
+    assert 'href="/weekly-reports"' in page  # archive holds earlier dates
     assert "data-in-short-slot" in page
 
 
@@ -421,13 +372,13 @@ def test_nothing_needs_you_is_said_first_and_questions_are_never_folded(tmp_path
     questions -> red."""
     none = _report_client(tmp_path, monkeypatch, "- none").get("/overseer-report").text
     assert "Nothing needs you this week." in none
-    assert none.index("Nothing needs you this week.") < none.index("<h2>Examined</h2>")
+    assert none.index("Questions · 0 open") < none.index("<h2>What was re-checked</h2>")
     asked = _report_client(tmp_path, monkeypatch, "- Should the npm hook warn on pnpm too?").get(
         "/overseer-report").text
     q = asked[asked.index("data-report-questions"):].split("</section>")[0]
     assert "Should the npm hook warn on pnpm too?" in q and 'href="/inbox"' in q
     assert "<details" not in q
-    assert asked.index("data-report-questions") < asked.index("<h2>Examined</h2>")
+    assert asked.index("Questions · Status unavailable") < asked.index("<h2>What was re-checked</h2>") < asked.index("data-report-questions")
     assert "Nothing needs you this week." not in asked
 
 
@@ -456,7 +407,7 @@ def test_refused_folds_with_its_count(tmp_path, monkeypatch):
     """Mutation: draw Refused open -> red."""
     page = _report_client(tmp_path, monkeypatch, "- none").get("/overseer-report").text
     folded = page[page.index("data-report-folded"):]
-    assert "Refused / could not do (3)" in folded.split("</summary>")[0]
+    assert "What it could not do (3)" in folded.split("</summary>")[0]
 
 
 def test_the_tiles_count_from_the_runs_record(tmp_path, monkeypatch):
@@ -470,11 +421,11 @@ def test_the_tiles_count_from_the_runs_record(tmp_path, monkeypatch):
     tiles = page[page.index("data-report-tiles"):].split("</ul>")[0]
     assert '<span class="rv-tile-value">35</span><span class="rv-tile-of"> of 70</span>' in tiles
     assert '<span class="rv-tile-value">6</span>' in tiles and "1 more dropped" in tiles
-    assert "finished" in page
+    assert "<dt>Finished</dt>" in page
     other = tmp_path / "x"
     other.mkdir()
     no_record = _report_client(other, monkeypatch, "- none").get("/overseer-report").text
-    assert "<h1>Weekly report · Sunday 1 November</h1>" in no_record  # control
+    assert "<h1>Weekly report</h1>" in no_record and "Sunday 1 November 2026" in no_record  # control
     assert "data-report-tiles" not in no_record
 
 
@@ -491,13 +442,22 @@ def test_a_path_holding_a_hash_is_one_placeholder(tmp_path, monkeypatch):
 
 
 def _questions_page(tmp_path, monkeypatch, states: dict, date: str | None = None) -> str:
-    from self_learn import weekly_facts
-
-    monkeypatch.setattr(weekly_facts, "question_states", lambda home, ids: {
-        i: states.get(i, {"state": "closed", "answer": None, "at": None}) for i in ids})
+    from self_learn_ui import ledger
     client = _report_client(tmp_path, monkeypatch,
                             "- q-hook-activation: register the generated hooks?\n"
                             "- um-c4e5@r1: confirm or correct the reading.")
+    reader = ledger.weekly_report
+    def weekly(home, date=None, *, detail):
+        from dataclasses import replace
+        view = reader(home, date, detail=detail)
+        rows = []
+        for subject in ("q-hook-activation", "um-c4e5@r1"):
+            item = states.get(subject, {"state": "closed"})
+            receipt = ({"exact_text": item["answer"], "revision": 1, "at": item["at"]}
+                       if item.get("answer") else None)
+            rows.append(dict(subject_id=subject, state=item["state"], receipt=receipt))
+        return replace(view, detail={**(view.detail or {}), "questions": rows})
+    monkeypatch.setattr(ledger, "weekly_report", weekly)
     if date:
         home = tmp_path / "home"
         (home / "overseer" / f"{date}-report.md").write_text(
@@ -512,11 +472,11 @@ def test_answered_questions_show_their_answer_and_ask_nothing(tmp_path, monkeypa
     page = _questions_page(tmp_path, monkeypatch, {
         "q-hook-activation": {"state": "answered", "answer": "yes to both: hooks on.",
                               "at": "2026-10-06T05:34:13Z"}}, date="2026-10-04")
-    q = page[page.index("data-report-questions"):].split("</section>")[0]
-    assert "The questions it asked" in q and 'data-asking="no"' in q
+    q = page.split("data-report-questions", 1)[1].split('id="ask-report"', 1)[0]
+    assert "Your questions" in q and 'data-recorded' in q
     assert "register the generated hooks?" in q  # control: the questions are listed
-    assert "You answered" in q and "“yes to both: hooks on.”" in q
-    assert "No longer asked; no answer is on record." in q
+    assert "<blockquote>yes to both: hooks on.</blockquote>" in q and "Revision 1" in q
+    assert "This question is closed." in q
     assert 'href="/inbox"' not in q and "Questions for you" not in q
     assert "q-hook-activation:" not in q  # the id is not running text
 
@@ -525,8 +485,8 @@ def test_an_open_question_still_asks_to_be_answered(tmp_path, monkeypatch):
     """Gate r1 MINOR 6, the other side. Mutation: never ask -> red."""
     page = _questions_page(tmp_path, monkeypatch, {
         "um-c4e5@r1": {"state": "open", "answer": None, "at": None}})
-    q = page[page.index("data-report-questions"):].split("</section>")[0]
-    assert "Questions for you" in q and 'href="/inbox"' in q and "(still open)" in q
+    q = page.split("data-report-questions", 1)[1].split('id="ask-report"', 1)[0]
+    assert 'id="question-um-c4e5@r1"' in q and 'href="/inbox"' in q and "Questions · 1 open" in page
 
 
 # ------------------------------------------------------------ gate r2 fold
@@ -542,7 +502,8 @@ def _case_client(tmp_path, monkeypatch, *, outcome="reject", verb="reject", beca
                  later="- 2026-10-02: seen again.", error=None):
     from types import SimpleNamespace
 
-    from self_learn import cases
+    from self_learn import cases, decision_page
+    from self_learn_ui import ledger
 
     def show(home, case_id, *, evidence_only=True):
         if error is not None:
@@ -553,6 +514,7 @@ def _case_client(tmp_path, monkeypatch, *, outcome="reject", verb="reject", beca
             "Later observations": later})
 
     monkeypatch.setattr(cases, "show", show)
+    monkeypatch.setattr(ledger, "case_reason", decision_page.case_reason)
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
     return client
 
@@ -618,10 +580,12 @@ def test_the_case_panel_reads_without_ids_and_the_line_keeps_its_ids(tmp_path, m
 
 def test_a_case_id_with_a_trailing_newline_is_refused(tmp_path, monkeypatch):
     """Gate r2 NIT G. Mutation: `match` with `$` again -> red."""
-    from self_learn import cases
+    from self_learn import cases, decision_page
+    from self_learn_ui import ledger
 
     asked = []
     monkeypatch.setattr(cases, "show", lambda home, case_id, **kw: asked.append(case_id) or 1 / 0)
+    monkeypatch.setattr(ledger, "case_reason", decision_page.case_reason)
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
     assert client.get("/inbox/case/case-0000beef").status_code == 404  # control: reaches show
     assert asked == ["case-0000beef"]

@@ -1,45 +1,71 @@
 {% extends "base.html" %}
-{# The overseer's weekly report, read-only (design r2 §4.7 GET
-   /overseer-report[/<date>]): the inbox links here; nothing on this page
-   writes anything but the "In short" box's "Summarise this" (humane UI
-   lane 5), which saves a summary, never the report. Humane UI lane 3 (proposal §5): a title in words, the
-   questions (or "Nothing needs you this week.") first, counts from the
-   run's own record, the overseer's sections in its own words at a reading
-   width, machine text folded (report_view.py). The report file itself is
-   never changed. #}
-{% block title %}self-learn — Weekly report{% if date %} {{ date }}{% endif %}{% endblock %}
-{% block page_kind %}overseer-report{% endblock %}
-
-{% block status_strip %}
-<div class="status-strip">
-  <span class="brand">self-learn</span>
-  <a href="/inbox" title="Back to the inbox">&larr; Inbox</a>
-  <span class="status-item">weekly report{% if date %} · {{ date }}{% endif %}</span>
-</div>
-{% endblock %}
-
+{% import "partials/components.html" as ui %}
+{% from "partials/lesson_title.html" import title_words %}
+{% block title %}{{ view.title if view else 'Weekly report' }} · self-learn{% endblock %}
+{% block page_kind %}weekly{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/inbox.css"><link rel="stylesheet" href="/static/weekly.css">{% endblock %}
+{% block extra_scripts %}<script defer src="/static/question-answer.js"></script><script defer src="/static/weekly.js"></script>{% endblock %}
+{% block crumbs %}{% call ui.crumbs("Report location") %}<a href="/weekly-reports" data-key-action="up">Weekly reports</a>{% if view and view.date %} / {{ view.date|calendar_words }}{% endif %}{% endcall %}{% endblock %}
 {% block content %}
-<section class="overseer-report" aria-label="weekly report">
-  {% if view %}
-  <header class="rv-head">
-    <div class="rv-title-row">
-      <h1>{{ view.title }}</h1>
-      {% if dates %}
-      <details class="rv-menu" data-report-menu>
-        <summary>Earlier reports</summary>
-        <nav aria-label="Earlier reports" class="report-dates">
-          <ul>
-            <li><a href="/overseer-report"{% if not date %} aria-current="page"{% endif %}>The latest</a></li>
-            {% for d in dates %}<li><a href="/overseer-report/{{ d }}"{% if d == date %} aria-current="page"{% endif %}>{{ d }}</a></li>{% endfor %}
-          </ul>
-        </nav>
-      </details>
-      {% endif %}
-    </div>
-    <p class="ws-meta">The overseer's check of the past week{% if view.finished %}, {{ view.finished }}{% endif %}.</p>
+<div class="week-page">
+{% if view %}
+{{ ui.page_header(view.title, view.date|calendar_words('heading') if view.date else 'The overseer’s Sunday review') }}
+<div class="week-grid" data-week-reader="{{ canonical }}">
+<article>
+<section class="week-publication" id="publication">
+<p class="week-label">Overseer · At publication</p>
+{% if view.gist %}<p class="week-reading">{{ view.gist }}</p>
+{% elif in_short.scheduled %}<div data-in-short-slot>{% include "partials/in_short.html" %}</div>
+{% elif view.excerpt %}<blockquote class="week-reading">{{ view.excerpt | truncate(340) }}</blockquote><small>Report excerpt</small>
+{% endif %}
+  {% set f = view.facts %}
+  {% if f and (f.get("examined") is not none or f.get("decided") is not none or f.get("questions") is not none or f.get("agreed") is not none or f.get("findings_dropped") is not none) %}
+  <ul class="rv-tiles" aria-label="At publication, from the run’s own record" data-report-tiles>
+    {% if f.get("examined") is not none %}<li class="rv-tile"><span class="rv-tile-label">Past decisions re-checked</span>
+      <span class="rv-tile-value">{{ f.examined }}</span>{% if f.get("population") is not none %}<span class="rv-tile-of"> of {{ f.population }}</span>{% endif %}</li>{% endif %}
+    {% if f.get("decided") is not none %}<li class="rv-tile"><span class="rv-tile-label">Decided in your stead</span>
+      <span class="rv-tile-value">{{ f.decided }}</span>{% if f.decisions_dropped %}<span class="rv-tile-of"> ({{ f.decisions_dropped }} more dropped)</span>{% endif %}</li>{% endif %}
+    {% if f.get("questions") is not none %}<li class="rv-tile"><span class="rv-tile-label">Questions it asked</span>
+      <span class="rv-tile-value">{{ f.questions }}</span></li>{% endif %}
+    {# Humane UI lane 5: two counts from the run record's `review` block;
+       a run recorded before it has neither, and no tile is drawn. #}
+    {% if f.get("agreed") is not none %}<li class="rv-tile" data-tile-agreed><span class="rv-tile-label">Re-checked and agreed with</span>
+      <span class="rv-tile-value">{{ f.agreed }}</span>{% if f.disagreed %}<span class="rv-tile-of"> ({{ f.disagreed }} not)</span>{% endif %}{% if f.no_verdict %}<span class="rv-tile-of"> ({{ f.no_verdict }} without a verdict)</span>{% endif %}</li>{% endif %}
+    {% if f.get("findings_dropped") is not none %}<li class="rv-tile" data-tile-findings-dropped><span class="rv-tile-label">Its own findings dropped</span>
+      <span class="rv-tile-value">{{ f.findings_dropped }}</span></li>{% endif %}
+  </ul>
+  {% endif %}
+
+
+<a href="#questions" data-week-count>Questions · {{ view.status }} ↓</a>
+</section>
+<div class="week-body report-body rv-body">
+{% if view.preamble %}{{ view.preamble }}{% endif %}
+{% for sec in view.sections %}
+{% if sec.key == "questions" %}{% include "partials/weekly_questions.html" %}
+{% else %}
+{% if sec.folded %}<details class="week-zone" id="{{ sec.key }}" data-report-folded>
+<summary><h2>{{ sec.title }}{% if sec.count %} ({{ sec.count }}){% endif %}</h2></summary>
+{% else %}<section class="week-zone" id="{{ sec.key }}"><h2>{{ sec.title }}</h2>{% endif %}
+{{ sec.html }}
+{% for ref in sec.refs %}<p class="week-ref">
+{% if ref.available %}<a href="/record/{{ ref.id }}">{{ title_words(ref.display_title or ref.id) }} →</a>
+{% if ref.title_origin == 'fallback' %}<small>Original wording</small>{% endif %}
+{% else %}<code>{{ ref.id }}</code> · Lesson unavailable{% endif %}</p>{% endfor %}
+{% if sec.folded %}</details>{% else %}</section>{% endif %}
+{% endif %}
+{% endfor %}
+</div>
+<section class="week-zone" id="ask-report"><details {% if view.ask_item_id %}data-week-load="/weekly-reports/conversation/{{ view.ask_item_id }}"{% endif %}>
+<summary>Ask about this report or challenge a finding</summary>
+{% if view.ask_item_id %}<p>Your message opens a conversation about this run.</p>
+<div data-week-target><a href="/inbox/{{ view.ask_item_id }}">Open this run’s workspace →</a></div>
+{% else %}<p>This publication has no linked run workspace.</p>{% endif %}
+</details></section>
+{% if not edition and (view.gist or not in_short.scheduled) %}<div class="week-zone" data-in-short-slot>{% include "partials/in_short.html" %}</div>{% endif %}
     {% if view.heading or view.facts %}
     {% set h = view.heading or {} %}{% set f = view.facts or {} %}
-    <details class="rv-about" data-about-run>
+    <details class="rv-about" id="about-run" data-about-run>
       <summary>About this run</summary>
       <dl class="rv-about-list">
         {% if h.run or f.run_id %}<dt>Run</dt><dd><code>{{ h.run or f.run_id }}</code></dd>{% endif %}
@@ -50,90 +76,19 @@
       </dl>
     </details>
     {% endif %}
-  </header>
 
-  {# === humane lane 5 slot: the "In short" summary box (proposal §7). ===
-     Lane 3 leaves this empty on purpose; lane 5 adds partials/in_short.html.
-     Until then the include renders nothing. #}
-  <div class="in-short-slot" data-in-short-slot>{% include "partials/in_short.html" ignore missing %}</div>
-
-  {% set q = view.questions %}
-  {% if q %}
-  {% if q.none %}
-  <p class="rv-callout rv-callout-ok" data-nothing-needs-you>Nothing needs you this week.</p>
-  {% else %}
-  {# Gate r1 MINOR 6: only questions still open ask to be answered; one
-     answered since shows the person's answer; on an older report a bullet
-     naming no question is shown as asked then. Never folded. #}
-  {% set asking = q.open or (q.unknown and not date) %}
-  <section class="rv-callout {{ 'rv-callout-ask' if asking else 'rv-callout-asked' }}" aria-labelledby="rv-questions-h" data-report-questions data-asking="{{ 'yes' if asking else 'no' }}">
-    <h2 id="rv-questions-h">{% if asking %}Questions for you{% else %}The questions it asked{% endif %}</h2>
-    {% if q.rows %}
-    <ul class="rv-questions">
-      {% for r in q.rows %}
-      <li data-question-state="{{ r.state }}" data-question-id="{{ r.id }}">{{ r.text }}
-        {% if r.state == "open" %}<span class="ws-meta"> (still open)</span>
-        {% elif r.state == "answered" %}<br><span class="answered-q">You answered{% if r.at %} {{ r.at | humanize_ts }}{% endif %}{% if r.answer %}: “{{ r.answer | truncate(280, true, "…") }}”{% else %} by choosing an option{% endif %}</span>
-        {% if r.answer and r.answer | length > 280 %}<details class="ws-ids"><summary>All of your words</summary><p>“{{ r.answer }}”</p></details>{% endif %}
-        {% else %}<br><span class="answered-q">No longer asked; no answer is on record.</span>{% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    {% if q.html %}<div class="report-body">{{ q.html }}</div>{% endif %}
-    {% if asking %}<p><a href="/inbox">Answer them in your inbox</a></p>{% endif %}
-  </section>
-  {% endif %}
-  {% endif %}
-
-  {% set f = view.facts %}
-  {% if f and (f.examined is not none or f.decided is not none or f.questions is not none or f.agreed is not none or f.findings_dropped is not none) %}
-  <ul class="rv-tiles" aria-label="This week in numbers, from the run's own record" data-report-tiles>
-    {% if f.examined is not none %}<li class="rv-tile"><span class="rv-tile-label">Past decisions re-checked</span>
-      <span class="rv-tile-value">{{ f.examined }}</span>{% if f.population is not none %}<span class="rv-tile-of"> of {{ f.population }}</span>{% endif %}</li>{% endif %}
-    {% if f.decided is not none %}<li class="rv-tile"><span class="rv-tile-label">Decided in your stead</span>
-      <span class="rv-tile-value">{{ f.decided }}</span>{% if f.decisions_dropped %}<span class="rv-tile-of"> ({{ f.decisions_dropped }} more dropped)</span>{% endif %}</li>{% endif %}
-    {% if f.questions is not none %}<li class="rv-tile"><span class="rv-tile-label">Questions it asked</span>
-      <span class="rv-tile-value">{{ f.questions }}</span></li>{% endif %}
-    {# Humane UI lane 5: two counts from the run record's `review` block;
-       a run recorded before it has neither, and no tile is drawn. #}
-    {% if f.agreed is not none %}<li class="rv-tile" data-tile-agreed><span class="rv-tile-label">Re-checked and agreed with</span>
-      <span class="rv-tile-value">{{ f.agreed }}</span>{% if f.disagreed %}<span class="rv-tile-of"> ({{ f.disagreed }} not)</span>{% endif %}{% if f.no_verdict %}<span class="rv-tile-of"> ({{ f.no_verdict }} without a verdict)</span>{% endif %}</li>{% endif %}
-    {% if f.findings_dropped is not none %}<li class="rv-tile" data-tile-findings-dropped><span class="rv-tile-label">Its own findings dropped</span>
-      <span class="rv-tile-value">{{ f.findings_dropped }}</span></li>{% endif %}
-  </ul>
-  {% endif %}
-
-  <div class="report-body rv-body">
-    {% if view.preamble %}{{ view.preamble }}{% endif %}
-    {% for sec in view.sections %}
-    {% if sec.folded %}
-    <details class="rv-section rv-section-folded" data-report-folded>
-      <summary><h2>{{ sec.title }}{% if sec.count %} ({{ sec.count }}){% endif %}</h2></summary>
-      {{ sec.html }}
-    </details>
-    {% else %}
-    <section class="rv-section">
-      <h2>{{ sec.title }}</h2>
-      {{ sec.html }}
-    </section>
-    {% endif %}
-    {% endfor %}
-  </div>
-  {% elif report_text %}
-  <div class="report-body">{{ report_text | markdown }}</div>
-  {% else %}
-  <h1>Weekly report</h1>
-  <p>{{ report_error }}</p>
-  {% if dates %}
-  <nav aria-label="Earlier reports" class="report-dates">
-    <h2>Earlier reports</h2>
-    <ul>
-      <li><a href="/overseer-report"{% if not date %} aria-current="page"{% endif %}>The latest</a></li>
-      {% for d in dates %}<li><a href="/overseer-report/{{ d }}"{% if d == date %} aria-current="page"{% endif %}>{{ d }}</a></li>{% endfor %}
-    </ul>
-  </nav>
-  {% endif %}
-  {% endif %}
-</section>
+<details class="week-zone" id="original-report"><summary>Original report</summary><pre>{{ report_text }}</pre></details>
+</article>
+<aside class="week-rail"><nav aria-label="In this report"><h2>In this report</h2>
+{% for sec in view.sections %}<a href="#{{ sec.key }}">{{ sec.title }}</a>{% endfor %}
+{% if not edition %}<a href="#in-short-box">In short</a>{% endif %}
+<a href="#ask-report">Ask about this report ↓</a>
+<a href="/weekly-reports">← All weekly reports</a>
+{% if canonical != reader_url %}<a href="{{ canonical }}">Dated permalink</a>{% endif %}
+</nav></aside></div>
+{% else %}
+{{ ui.page_header("Weekly report") }}
+{{ ui.state("error" if failed else "empty", report_error, reader_url if failed else none) }}
+<a href="/weekly-reports">Open report archive →</a>
+{% endif %}</div>
 {% endblock %}

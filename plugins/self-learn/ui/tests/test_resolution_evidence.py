@@ -406,7 +406,7 @@ class TestOtherVerbsEvidenceRendering:
             data={"verb": "defer", "kind": "detail"},
             headers=HX,
         )
-        assert "2026-09-01" in r.text
+        assert '<time datetime="2026-09-01">Tue 1 Sep' in r.text
 
     def test_reject_shows_moved_to_resolved(self, tmp_path: Path) -> None:
         """§3.2: reject's content is `ledger_paths` — the LEDGER path —
@@ -772,9 +772,10 @@ class TestRedirectSuppressionEverySite:
         r = c.post(
             f"/record/{rec.id}/action/confirm",
             data={"verb": "route", "kind": "detail", "dest": "skill-md"},
-            headers=HX,
+            headers={**HX, "HX-Current-URL": f"http://test/record/{rec.id}?queue=1"},
         )
         assert r.text.count('data-verb-success="true"') == 1
+        assert 'href="/bucket/skill/s?queue=1" data-key-action="success_bucket"' in r.text
         assert r.text.count('data-key-action="success_bucket"') == 1
         # Two edges DID render (the fix must not have deleted the offer
         # itself) — one "Link contradiction" button per target. (Each
@@ -829,7 +830,7 @@ class TestRedirectSuppressionEverySite:
         )
         assert r.headers.get("HX-Redirect") is None
         assert 'data-verb-success="true"' in r.text
-        assert "2026-09-01" in r.text
+        assert '<time datetime="2026-09-01">Tue 1 Sep' in r.text
 
 
 # ===================================================================== #
@@ -992,7 +993,7 @@ class TestKeymapUniquenessWithSuccessLegUp:
         runner = FakeRunner()
         c, _runner = make_client(sb, runner=runner)
 
-        page = c.get(f"/bucket/project/{name}", headers=HX).text
+        page = c.get(f"/bucket/project/{name}?queue=1", headers=HX).text
         assert f'id="action-bar-{rec.id}"' in page
         assert 'id="host-add-bar"' in page
 

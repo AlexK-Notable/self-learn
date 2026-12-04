@@ -1,0 +1,5 @@
+{% from "partials/question_answer.html" import question_answer %}
+{{ question_answer(question, instance_id, result, token) }}
+{% if workspace and workspace.oob_list %}{% with inbox=workspace.inbox, reader_error=workspace.reader_error, sections=workspace.sections, ids=workspace.ids, groups=workspace.groups, selected_id=workspace.selected_id, oob_list=true %}{% include "partials/workspace_list.html" %}{% endwith %}{% endif %}
+{% if workspace and workspace.oob_chips %}{% with chipset=workspace.oob_chips, chipset_oob=true %}{% include "partials/workspace_chips.html" %}{% endwith %}{% endif %}
+{% if workspace and workspace.oob_meanwhile %}{% with item=workspace.item, meanwhile_override=workspace.meanwhile_override, meanwhile_oob=true %}{% include "partials/workspace_meanwhile.html" %}{% endwith %}{% endif %}

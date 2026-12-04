@@ -342,10 +342,10 @@ def _load_questions(home: Path) -> list[dict]:
     """The committed index, in the model's order. A row written before
     2026-09-24 is `{id, cases}` and reads as `kind: reading`."""
     path = home / "overseer" / "open-questions.yaml"
-    if not path.is_file():
-        return []
     try:
         data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
     except Exception as exc:  # noqa: BLE001 - one stable surface error
         raise ConversationError(f"overseer open: cannot read {path.name}: {exc}") from exc
     if not isinstance(data, dict) or set(data) != {"questions"} or not isinstance(data["questions"], list):
@@ -690,17 +690,16 @@ def load_withdrawn(home: Path | str) -> list[dict]:
     the overseer withdrew as moot. A missing file is none; an unreadable one
     raises, because the runner and `reopen` rewrite it and must not blank it."""
     path = withdrawn_path(home)
-    if not path.is_file():
-        return []
     try:
         data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
     except Exception as exc:  # noqa: BLE001 - one stable surface error
         raise ConversationError(f"cannot read {path.name}: {exc}") from exc
-    if data is None:
-        return []
-    if not isinstance(data, dict) or not isinstance(data.get("withdrawn", []), list):
-        raise ConversationError(f"{path.name} must contain only a withdrawn list")
-    return [row for row in data.get("withdrawn") or [] if isinstance(row, dict)]
+    if (not isinstance(data, dict) or not isinstance(data.get("withdrawn"), list)
+            or not all(isinstance(r, dict) and isinstance(r.get("id"), str) for r in data["withdrawn"])):
+        raise ConversationError(f"{path.name} must contain a withdrawn list of identified questions")
+    return data["withdrawn"]
 
 
 def _yaml_dump(data: object) -> str:

@@ -189,35 +189,51 @@ def humanize_ts(value: Any, *, now: datetime | None = None) -> str:
 #: Walk fixes, item 5: an ISO-8601 instant inside a sentence a verb wrote
 #: ("Running in a terminal (started 2026-11-01T13:03:19Z).").
 _ISO_IN_TEXT_RE = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})"
+    r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?\b"
 )
 
 
 def plain_times(value: Any, *, now: datetime | None = None) -> str:
-    """Walk fixes, item 5: a verb's sentence with every ISO-8601 instant in
-    it read through :func:`humanize_ts` ("started just now", the exact
-    instant on hover), the rest HTML-escaped. Registered as the
-    ``plain_times`` filter (wrapped in ``Markup`` at registration)."""
+    """Escape prose and mark up embedded calendar dates and instants."""
     if value is None:
         return ""
     escaped = str(markupsafe.escape(str(value)))
-    return _ISO_IN_TEXT_RE.sub(lambda m: humanize_ts(m.group(0), now=now), escaped)
+    return _ISO_IN_TEXT_RE.sub(
+        lambda m: f'<time datetime="{m[0]}">{calendar_words(m[0], "instant", now=now)}</time>',
+        escaped,
+    )
 
 
-def exact_time(value: Any) -> str:
-    """Walk fixes, item 6: an instant as a person reads it, whole: "Oct 30,
-    2026 at 15:13 UTC" (a conflict's two statements are told apart by
-    when each was said). Unparseable values pass through verbatim."""
-    if not value or not isinstance(value, str):
+def calendar_words(value: Any, style: str = "list", *, now: datetime | None = None) -> str:
+    """Format local calendar dates without shifting date-only publications."""
+    if not isinstance(value, str) or not value:
         return ""
     try:
         parsed = _parse_iso(value)
-    except (ValueError, TypeError):
+        if len(value) > 10:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.astimezone()
+    except ValueError:
         return value
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    parsed = parsed.astimezone(timezone.utc)
-    return f"{parsed.strftime('%b')} {parsed.day}, {parsed.year} at {parsed.strftime('%H:%M')} UTC"
+    if style == "clock":
+        return parsed.strftime("%H:%M")
+    heading = style == "heading"
+    day = parsed.strftime("%A" if heading else "%a")
+    month = parsed.strftime("%B" if heading else "%b")
+    year = f" {parsed.year}" if heading or parsed.year != (now or datetime.now()).year else ""
+    words = f"{day} {parsed.day} {month}{year}"
+    if style == "instant" and len(value) > 10:
+        words += f" · {parsed:%H:%M}"
+    return words
+
+
+def calendar_prose(value: str) -> str:
+    return re.sub(r"\b\d{4}-\d{2}-\d{2}\b", lambda m: calendar_words(m[0]), value)
+
+
+def exact_time(value: Any) -> str:
+    return calendar_words(value, "instant")
 
 
 def _parse_iso(value: str) -> datetime:

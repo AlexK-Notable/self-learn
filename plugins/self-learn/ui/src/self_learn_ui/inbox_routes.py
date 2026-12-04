@@ -586,26 +586,26 @@ def _time_group(item: dict, now: datetime) -> str:
 
 def _when_words(item: dict, now: datetime) -> str:
     """The list's time: "03:52" today, "Sat 31 Oct" before."""
+    from .rendering import calendar_words
+
     when = _when(item)
     if when is None:
         return ""
     local = when.astimezone()
     if local.date() == now.astimezone().date():
-        return local.strftime("%H:%M")
-    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')}"
+        return calendar_words(local.isoformat(), "clock")
+    return calendar_words(local.isoformat(), now=now)
 
 
 def _day_span(items: list[dict]) -> str:
-    """"26–31 Oct", "28 Sep – 3 Oct", or "1 Nov" for one day."""
+    """Show both local dates, or one label if all entries fell on one day."""
+    from .rendering import calendar_words
+
     days = sorted({w.astimezone().date() for w in (_when(i) for i in items) if w is not None})
     if not days:
         return ""
-    first, last = days[0], days[-1]
-    if first == last:
-        return f"{first.day} {first.strftime('%b')}"
-    if (first.year, first.month) == (last.year, last.month):
-        return f"{first.day}–{last.day} {last.strftime('%b')}"
-    return f"{first.day} {first.strftime('%b')} – {last.day} {last.strftime('%b')}"
+    first, last = calendar_words(days[0].isoformat()), calendar_words(days[-1].isoformat())
+    return first if first == last else f"{first} – {last}"
 
 
 def _list_row(item: dict, now: datetime) -> dict:
@@ -793,7 +793,8 @@ def more_words(more: object) -> str:
 
 def _view_item(item: dict) -> dict:
     """The item plus the words the templates need."""
-    return {**item, "chip": _chip(item), "age": _age_words(item.get("since"))}
+    return {**item, "row_title": item.get("display_title") or item.get("title"),
+            "chip": _chip(item), "age": _age_words(item.get("since"))}
 
 
 # ------------------------------------------------------------------ app state
@@ -895,7 +896,17 @@ async def _item_data(request: Request, item_id: str, **parts: Any) -> ledger.Inb
     :func:`_doc` does."""
     generation = _count_cache(request)["generation"]
     home = _home(request)
-    data = await asyncio.to_thread(lambda: ledger.inbox_item(home, item_id, **parts))
+    # Older UI read clients have neither the optional keyword nor the result field.
+    if parts.pop("question", False) and hasattr(ledger.InboxItem, "report_question"):
+        parts["report_question"] = True
+    try:
+        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
+    except ledger.ReadFailed as exc:
+        if "report_question" not in parts or "unknown argument report_question" not in str(exc):
+            raise
+        del parts["report_question"]
+        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
+
     if data.list is not None and _count_cache(request)["generation"] == generation:
         _seed_count(request, data.list)
     return data
@@ -917,7 +928,7 @@ def _unread(read: ledger.CliRead | None) -> str | None:
     if read is None:
         return "the inbox was not read"
     data = read.data if isinstance(read.data, dict) else None
-    if read.error or data is None:
+    if read.error or data is None or not isinstance(data.get("items"), list):
         return read.error or "the inbox could not be read"
     error = data.get("error")
     return str(error) if error else None
@@ -952,14 +963,16 @@ def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, An
     data = read.data if isinstance(read.data, dict) else {}
     items = [_view_item(i) for i in _items(read)]
     groups = _group(items)
-    reader_error = read.error or data.get("error")
+    queue = groups["needs-you"] + groups["approved"]
+    reader_error = _unread(read)
     return {
         "groups": groups,
-        "sections": list_sections(items, selected),
+        "inbox": inbox_link(read),
+        "sections": list_sections(queue, selected),
         "selected_id": selected,
         "counts": data.get("counts") or {},
         "reader_error": reader_error,
-        "ids": [i["id"] for i in items],
+        "ids": [i["id"] for i in queue],
     }
 
 
@@ -982,6 +995,62 @@ def _ask_state(packet: dict | None) -> dict[str, Any]:
     return {"unavailable": unavailable if unavailable in ("login", "money") else None}
 
 
+def _question(data: ledger.InboxItem, item: dict | None) -> dict | None:
+    """The dated question from the read, also accepted embedded in an attention item."""
+    row = getattr(data, "report_question", None) or (item or {}).get("report_question")
+    return row if isinstance(row, dict) else None
+
+
+async def _full_workspace(request: Request, item: dict, packet_read: ledger.PacketRead | None, *,
+                          deferred: bool, data: ledger.InboxItem) -> dict[str, Any]:
+    ctx = _workspace_ctx(request, item, packet_read, deferred=deferred, data=data, full=True)
+    if item.get("kind") not in summary_routes.REPORT_ITEM_KINDS:
+        return ctx
+    packet = ctx["packet"] or {}
+    kind, ref = "inbox-item", item["id"]
+    date = (item.get("source") or {}).get("report") or item.get("report")
+    if (item.get("kind") == "decided.overseer-run" and isinstance(date, str)
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)):
+        kind, ref = "overseer-report", date
+    state = getattr(data, "summary", None) or packet.get("summary")
+    reader = getattr(ledger, "summary_state", None)
+    if state is None and reader and not deferred:
+        try:
+            state = await asyncio.to_thread(reader, _home(request), kind, ref, packet=packet or None)
+        except ledger.ReadFailed as exc:
+            state = {"error": str(exc)}
+    if isinstance(state, dict):
+        if state.get("availability") == "unavailable" or state.get("error"):
+            ctx["summary_error"] = state.get("error") or "The summary is unavailable."
+        state = {"summary": state.get("saved"), "sha256": state.get("source_hash"), **state}
+        ctx["in_short"] = summary_routes._box(request, kind, ref, state=state,
+                                              scheduled=state.get("scheduled"), counted=state.get("counted"))
+    else:
+        # Older readers serve the existing summary fragment and its start/stop controls.
+        ctx["in_short"] = {"lazy": True, "url": f"/summary/{kind}/{ref}"}
+    return ctx
+
+
+_INSTANCE = re.compile(r"(?:ws-answer|qa-[A-Za-z0-9_-]{1,90})")
+
+
+def _question_fragment(request: Request, question: dict, instance: str, **ctx: Any) -> HTMLResponse:
+    return _render(request, "partials/question_fragment.html", {
+        "question": question, "instance_id": instance, **ctx,
+    })
+
+
+def _previous_answer(item: dict, rows: tuple[dict, ...]) -> dict:
+    """An old reader can confirm the ask is answered and supply its recorded reply."""
+    row = next((r for r in reversed(rows) if r.get("role") == "user" and r.get("kind") == "reply"), {})
+    if row.get("redacted"):
+        return {"state": "legacy-receipt", "label": "The saved answer was redacted.", "closed": True}
+    option = next((o for o in item.get("options") or [] if o.get("id") == row.get("option")), {})
+    return {"state": "legacy-receipt", "label": option.get("label") or row.get("option"),
+            "sent_text": row.get("text"), "origin": row.get("origin"), "at": row.get("at"),
+            "closed": True}
+
+
 def _workspace_ctx(
     request: Request, item: dict, packet_read: ledger.PacketRead | None, *, deferred: bool,
     data: ledger.InboxItem, answer: dict | None = None, full: bool = False,
@@ -1001,6 +1070,9 @@ def _workspace_ctx(
     # own rule (the preview the handler's one read asked for, with this
     # same text and draft); an empty box gets the general line, and the
     # page asks again as the person types.
+    question = _question(data, item)
+    if full and not answer and item.get("state") == "answered" and not (question or {}).get("receipt"):
+        answer = _previous_answer(item, data.rows)
     kept_text = (answer or {}).get("text") if isinstance((answer or {}).get("text"), str) else None
     kept_draft = (answer or {}).get("draft_id") or None
     if kept_text or kept_draft:
@@ -1010,6 +1082,7 @@ def _workspace_ctx(
         provenance = provenance_line({})
     return {
         "item": _view_item(item),
+        "question": question,
         "provenance": provenance,
         "key_hints": key_hints(view_options) if item.get("state") != "awaiting-sudo" else [],
         "launch_unclaimed": launch_unclaimed(item),
@@ -1017,8 +1090,7 @@ def _workspace_ctx(
         "run": run_view(packet),
         # Humane UI lane 5: the "In short" box of a report item (read only),
         # drawn only with the whole workspace (partials/workspace.html).
-        "in_short": (summary_routes.box_for_item(request, item, packet, deferred=deferred,
-                                                 report=data.report) if full else None),
+        "in_short": None,
         "packet_error": None if packet_read is None or packet_read.data is not None else packet_read.error,
         "deferred": deferred,
         "options": view_options,
@@ -1026,7 +1098,7 @@ def _workspace_ctx(
         "has_plan": has_plan,
         "sudo_steps": _sudo_steps(packet),
         "chips": starter_chips(item),
-        "ask": _ask_state(packet),
+        "ask": {"unavailable": "login"} if item.get("kind") == "hold.credentials" else _ask_state(packet),
         "answer_result": answer,
         **_conversation_ctx(request, item, data.rows),
     }
@@ -1129,7 +1201,7 @@ def _verb_message(result: RunResult) -> str:
 async def inbox(request: Request) -> Response:
     read = await _doc(request)
     ctx = _list_ctx(read, None)
-    items = [i for group in ctx["groups"].values() for i in group]
+    items = ctx["groups"]["needs-you"] + ctx["groups"]["approved"]
     if items and not ctx["reader_error"]:
         # §2.1 item 1: the list beside the most pressing item, already
         # open. Walk fixes, item 8: the page says that is what happened
@@ -1149,8 +1221,7 @@ async def inbox(request: Request) -> Response:
         if item is not None:
             ctx = _list_ctx(read2, item["id"])
             return _render(request, "inbox.html", {
-                **ctx, **_workspace_ctx(request, item, packet_read, deferred=deferred, data=data,
-                                        full=True),
+                **ctx, **await _full_workspace(request, item, packet_read, deferred=deferred, data=data),
                 "opened_first": True,
             })
     return _render(request, "inbox.html", {**ctx, "item": None})
@@ -1160,18 +1231,18 @@ async def inbox(request: Request) -> Response:
 async def inbox_list(request: Request, selected: str | None = None) -> HTMLResponse:
     """The list alone (the page refreshes it on an ``attention`` envelope)."""
     read = await _doc(request)
-    return _render(request, "partials/workspace_list.html", _list_ctx(read, selected))
+    return _render(request, "partials/workspace_list.html", {**_list_ctx(read, selected), "refresh_count": True})
 
 
-def inbox_link(read: ledger.CliRead) -> dict[str, Any]:
+def inbox_link(read: ledger.CliRead | None) -> dict[str, Any]:
     """The front page's "Inbox (N)" (design r2 §4.7): N is the items that
-    need you plus the new decisions made for you; "?" when the inbox could
+    need you; "?" when the inbox could
     not be read (the inbox page then says why)."""
-    data = read.data if isinstance(read.data, dict) else None
-    if data is None or read.error or data.get("error"):
+    data = read.data if read and read.ok and isinstance(read.data, dict) else {}
+    counts = data.get("counts")
+    count = counts.get("needs_you") if isinstance(counts, dict) else None
+    if data.get("error") or data.get("state") == "broken" or type(count) is not int or count < 0:
         return {"count": 0, "label": "?"}
-    counts = data.get("counts") or {}
-    count = int(counts.get("needs_you") or 0) + int(counts.get("new") or 0)
     return {"count": count, "label": str(count)}
 
 
@@ -1264,16 +1335,15 @@ async def _workspace_for(
     if given is not None and _find(given, item_id) is None:
         return given, None, None, False, ledger.InboxItem(list=given)
     task = await _workspace_packet(request, item_id, late=budget is None)
-    if given is None:
-        data = await _item_data(request, item_id, rows=True, report=full)
+    listed = _find(given, item_id)
+    needs_binding = str((listed or {}).get("subject") or "").startswith(("q-", "um-"))
+    if given is None or (needs_binding and hasattr(ledger.InboxItem, "report_question")):
+        # The dated question is joined to the current list in the same host read.
+        data = await _item_data(request, item_id, rows=True, answered=True, report=full, question=True)
         read = data.list
     else:
-        from self_learn.inbox_page import report_date
-
-        date = report_date(_find(given, item_id)) if full else None
-        data = await _item_data(request, item_id, with_list=False, rows=True,
-                                report_date=date)
-    item = _find(read, item_id)
+        data = await _item_data(request, item_id, with_list=False, rows=True)
+    item = (_find(read, item_id) or data.answered) if not _unread(read) else None
     if item is None:
         return read, None, None, False, data
     try:
@@ -1300,11 +1370,10 @@ async def inbox_item(request: Request, item_id: str) -> HTMLResponse:
         unread = _unread(read)
         return _render(request, "inbox.html",
                        {**ctx, "item": None, "gone": item_id, "unread": unread,
-                        "unread_line": UNREAD_LINE},
+                        "unread_line": UNREAD_LINE, "successor": data.successor},
                        status_code=503 if unread else 404)
     return _render(request, "inbox.html",
-                   {**ctx, **_workspace_ctx(request, item, packet_read, deferred=deferred, data=data,
-                                            full=True)})
+                   {**ctx, **await _full_workspace(request, item, packet_read, deferred=deferred, data=data)})
 
 
 @router.get("/inbox/{item_id}/workspace", response_class=HTMLResponse)
@@ -1316,9 +1385,9 @@ async def inbox_workspace(request: Request, item_id: str) -> HTMLResponse:
     if item is None:
         if (unread := _unread(read)) is not None:
             return _unread_response(request, item_id, unread)
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+        return _render(request, "partials/workspace_gone.html", {"gone": item_id, "successor": data.successor}, status_code=404)
     return _render(request, "partials/workspace.html",
-                   _workspace_ctx(request, item, packet_read, deferred=deferred, data=data, full=True))
+                   await _full_workspace(request, item, packet_read, deferred=deferred, data=data))
 
 
 @router.get("/inbox/{item_id}/evidence", response_class=HTMLResponse)
@@ -1332,8 +1401,8 @@ async def inbox_evidence(request: Request, item_id: str) -> HTMLResponse:
         if (unread := _unread(read)) is not None:
             return _unread_response(request, item_id, unread)
         return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
-    return _render(request, "partials/workspace_packet.html",
-                   _workspace_ctx(request, item, packet_read, deferred=False, data=data))
+    ctx = _workspace_ctx(request, item, packet_read, deferred=False, data=data)
+    return _render(request, "partials/workspace_packet.html", {**ctx, "late_packet": True})
 
 
 @router.get("/inbox/{item_id}/conversation", response_class=HTMLResponse)
@@ -1348,58 +1417,6 @@ async def inbox_conversation(request: Request, item_id: str) -> Response:
     item = _find(data.list, item_id) or {"id": item_id, "options": []}
     return _render(request, "partials/workspace_conversation.html",
                    {"item": _view_item(item), **_conversation_ctx(request, item, data.rows)})
-
-
-_CASE_ID_RE = re.compile(r"case-[0-9a-f]{8}")
-
-
-@router.get("/inbox/case/{case_id}", response_class=HTMLResponse)
-async def inbox_case(request: Request, case_id: str, not_done: str | None = None) -> HTMLResponse:
-    """One case, told once, for a nightly review's "Why?" (humane UI lane 3,
-    gate r1 MAJOR 3: the packet's decision rows carry only a short reason, so
-    the full reason is read here when asked). Read-only: ``cases.show``'s
-    full view, which re-checks the freeze hash and refuses a tampered case.
-
-    Gate r2: everything shown passes ``attention_packet.redact_text``, as
-    every packet path does (MINOR A); the decision is worded as its line
-    words it -- the frontmatter ``outcome`` first, and ``not_done`` (one of
-    the CLI's reasons, passed by the line) says it was not carried out (NIT
-    C); "Because" reads without ids or line references, and an error is said
-    in words with the raw text folded for an agent (NIT D). The id must match
-    whole (NIT G)."""
-    if not _CASE_ID_RE.fullmatch(case_id):
-        return _render(request, "partials/workspace_case.html",
-                       {"case": None, "case_error": "no such case"}, status_code=404)
-    reason = not_done if not_done in NOT_DONE_WORDS else None
-
-    def read() -> tuple[dict | None, str | None]:
-        from self_learn import cases
-        from self_learn.attention_packet import plain_reason, redact_text
-
-        try:
-            view = cases.show(_home(request), case_id, evidence_only=False)
-        except Exception as exc:  # noqa: BLE001 -- a missing or tampered case says so
-            return None, redact_text(str(exc))
-        sections = view.sections
-        decision = sections.get("Decision") or ""
-
-        def line(text: str, key: str) -> str | None:
-            for row in text.splitlines():
-                if row.strip().startswith(f"- {key}:"):
-                    return redact_text(row.strip()[len(key) + 3:].strip()) or None
-            return None
-
-        outcome = view.frontmatter.get("outcome")
-        body = "\n\n".join(f"## {k}\n{v}" for k, v in sections.items())
-        return {"id": case_id, "question": line(sections.get("Identity and scope") or "", "question"),
-                "verb": (outcome if isinstance(outcome, str) and outcome else None) or line(decision, "verb"),
-                "not_done": reason,
-                "confidence": line(decision, "confidence"), "because": plain_reason(line(decision, "because")),
-                "excerpt": redact_text(body)}, None
-
-    case, error = await asyncio.to_thread(read)
-    return _render(request, "partials/workspace_case.html", {"case": case, "case_error": error},
-                   status_code=200 if case else 404)
 
 
 @router.get("/overseer-report", response_class=HTMLResponse)
@@ -1442,7 +1459,7 @@ async def overseer_report(request: Request, date: str | None = None) -> HTMLResp
 async def inbox_seen_all(request: Request, selected: str | None = Form(None)) -> HTMLResponse:
     await _run_verb(request, ["attention", "seen", "--all-decided"])
     read = await _doc(request)
-    return _render(request, "partials/workspace_list.html", _list_ctx(read, selected))
+    return _render(request, "partials/workspace_list.html", {**_list_ctx(read, selected), "refresh_count": True})
 
 
 @router.post("/inbox/{item_id}/seen")
@@ -1480,6 +1497,19 @@ def _answer_partial(request: Request, item: dict, packet_read: ledger.PacketRead
             ctx["oob_chips"] = _view_item(item)
     if list_read is not None:
         ctx.update({"oob_list": True, **_list_ctx(list_read, item.get("id"))})
+    instance = getattr(request.state, "answer_instance", None)
+    if instance:
+        fresh = getattr(request.state, "readback_question", ctx["question"])
+        committed = answer.get("committed") or {}
+        lagged = (fresh and isinstance(committed.get("revision"), int)
+                  and fresh.get("revision") != committed["revision"])
+        if answer.get("state") == "recorded" and (not fresh or lagged):
+            fresh = {**request.state.question, "state": "unknown", "can_change": False,
+                     "receipt": answer.get("committed"), "unavailable_reason":
+                     "Reload to see where this question stands."}
+        return _question_fragment(request, fresh or request.state.question, instance,
+                                  result=answer, token=request.state.answer_token,
+                                  workspace=ctx if instance == "ws-answer" else None)
     return _render(request, "partials/workspace_answer.html", ctx, status_code=status_code)
 
 
@@ -1710,10 +1740,29 @@ async def inbox_answer(
     from_draft: str | None = Form(None),
     words_from: str | None = Form(None),
     sent_t: str | None = Form(None),
+    instance_id: str | None = Form(None),
+    report_id: str | None = Form(None),
+    subject_id: str | None = Form(None),
+    expected_revision: str | None = Form(None),
+    question_version: str | None = Form(None),
+    submission_token: str | None = Form(None),
+    intent: str | None = Form(None),
 ) -> HTMLResponse:
     option = (option or "").strip() or None
     draft_id = (draft_id or "").strip() or None
     text = text if text is not None and text.strip() else None
+    guards: list[str] = []
+    if instance_id is not None and not _INSTANCE.fullmatch(instance_id):
+        return HTMLResponse("Unknown answer form.", status_code=400)
+    if report_id and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", report_id):
+        return HTMLResponse("Unknown report date.", status_code=400)
+    def read_problem(message: str) -> HTMLResponse:
+        if instance_id:
+            return _question_fragment(request, {"item_id": item_id, "state": "unknown"},
+                                      instance_id, result={"state": "error", "text": text,
+                                                           "message": message})
+        return _unread_bar(request)
+
     # ONE read before anything is decided (S-210): the list,
     # the answered ask an unlisted id names (or the item that took it
     # over), the item's conversation (the draft's option, words reused or
@@ -1722,12 +1771,42 @@ async def inbox_answer(
     # nothing is sent.
     try:
         data = await _item_data(request, item_id, rows=True, answered=True,
-                                reply=_reply_of(text, draft_id))
+                                question=True, report_date=report_id, reply=_reply_of(text, draft_id))
         item = _item_or_answered(data, item_id)
+        if _unread(data.list):
+            return read_problem(UNREAD_BAR)
+        question = _question(data, item)
+        if instance_id:
+            if not question:
+                return read_problem("The report question could not be verified. Reopen its workspace.")
+            current = (question.get("item_id") == item_id and item and item.get("id") == item_id
+                       and question.get("subject_id") == subject_id == item.get("subject")
+                       and question.get("report_id") == report_id
+                       and question.get("question_version") == question_version and question_version
+                       and str(question.get("revision")) == expected_revision
+                       and (question.get("state") == "open" or
+                            (question.get("state") == "answered" and question.get("can_change"))))
+            if not current or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", submission_token or ""):
+                return _question_fragment(request, question, instance_id, result={
+                    "state": "review", "text": text, "draft_id": draft_id, "message":
+                    "This form is out of date. Review the current answer before submitting again."})
+            request.state.question = question
+            request.state.answer_instance = instance_id
+            request.state.answer_token = submission_token
+            guards = ["--expected-revision", str(expected_revision), "--question-version",
+                      str(question_version), "--submission-token", str(submission_token)]
+            if intent == "words" and from_draft != "1":
+                option = None
+            elif intent == "choice" and not option:
+                return read_problem("Choose an option before confirming.")
+        elif (question and question.get("question_version") and item
+              and item.get("id") == question.get("item_id") and item.get("class") != "approved"
+              and item.get("state") != "awaiting-sudo" and not item.get("undo")):
+            return read_problem("Reopen this question to review the current answer.")
         if item is None:
             return _gone_or_unread(request, data, item_id)
     except ledger.ReadFailed:
-        return _unread_bar(request)
+        return read_problem(UNREAD_BAR)
     reuse_t = _row_t(words_from)
     # Walk fixes, item 3: the row of words sent alone earlier in this visit
     # (the bar carries it after a words-only send), kept across a refusal.
@@ -1767,6 +1846,11 @@ async def inbox_answer(
             return fail(MOVED_APPROVED)
         if moved_words:
             return fail(MOVED_WORDS)
+    bound_option = None
+    if instance_id and option and question:
+        bound_option = next((o for o in question.get("options") or [] if o.get("id") == option), None)
+        if bound_option is None or bound_option.get("disabled"):
+            return fail("This report question no longer offers that choice.")
     if option is not None and not _OPTION_ID_RE.match(option):
         return fail("That option is not one this item offers.", 400)
     if draft_id is not None and not _DRAFT_ID_RE.match(draft_id):
@@ -1795,7 +1879,9 @@ async def inbox_answer(
         if chosen is None or text is not None or draft_id is not None or reused is None:
             return fail("Those words are not ones you sent on this item; write the note in the "
                         "box instead.", 400)
-    if chosen is not None and chosen.get("note") == "required" and text is None and reused is None:
+    note_required = chosen and (chosen.get("note") == "required" or
+                                (bound_option and bound_option.get("note_required")))
+    if note_required and chosen and text is None and reused is None:
         # Walk fixes, item 3; walk 2 (D6): the words last sent alone on this
         # item, by any send path, are offered as the note in one click, so
         # the person never types them twice.
@@ -1841,7 +1927,7 @@ async def inbox_answer(
             if sudo:
                 return arm("You run these yourself; the agent does the rest after you click "
                            "I ran it.", sudo=sudo)
-        if consequential(item, chosen) or (by_key and (
+        if (bound_option and bound_option.get("confirm")) or consequential(item, chosen) or (by_key and (
                 shown_option is not None or _words_settle(item, has_plan))):
             # Walk 2 (D1): an approval, or withdrawing approved work, asks
             # once more whatever sent it, a mouse click included (this
@@ -1876,9 +1962,10 @@ async def inbox_answer(
             argv += ["--words-from", str(reuse_t)]
         if armed and chosen is not None and (
                 chosen.get("confirm") or chosen.get("effect") == "register"
-                or (draft_id is not None and chosen.get("effect") == "approve")):
+                or (bound_option and bound_option.get("confirm"))
+                or ((draft_id is not None or instance_id) and chosen.get("effect") == "approve")):
             argv.append("--confirm")
-        argv.append("--json")
+        argv.extend([*guards, "--json"])
         result = await _run_verb(request, argv, publish=False)
     finally:
         if reply_path is not None:
@@ -1894,7 +1981,7 @@ async def inbox_answer(
             # could not arm (it could not read which option the draft
             # carries); say so in words, never the verb's flag.
             return fail(DRAFT_CONFIRM_UNARMED)
-        return fail(message)
+        return fail(message, keep_token=True)
     evidence = result.evidence or {}
     state = evidence.get("state")
     # No option chosen (typed words, or an agent draft sent without one):
@@ -1909,7 +1996,7 @@ async def inbox_answer(
     subject = item.get("subject") if item.get("class") == "approved" else None
     try:
         after: ledger.InboxItem | None = await _item_data(
-            request, item_id, rows=True, answered=True,
+            request, item_id, rows=True, answered=True, question=True, report_date=report_id,
             subject=subject if isinstance(subject, str) else None)
     except ledger.ReadFailed as exc:
         uilog.log(f"inbox: the read after an answer failed: {exc}")
@@ -1951,10 +2038,14 @@ async def inbox_answer(
                 again = after.answered_for_subject
             if again is not None and again.get("options"):
                 change = {"id": again["id"], "where": "answered"}
+    if instance_id:
+        # An old item passed on for its receipt cannot re-enable its stale form.
+        request.state.readback_question = _question(after, fresh or after.answered) if after and not unread else None
     return _answer_partial(request, fresh or item, packet_read, {
         "state": "recorded",
         "recorded_as": recorded_as,
         "receipt": receipt,
+        "committed": evidence.get("receipt"),
         "sent_text": text if text is not None else None,
         "item_state": state,
         "closed": fresh is None,
@@ -1972,7 +2063,8 @@ async def inbox_answer(
 
 
 @router.get("/inbox/{item_id}/change", response_class=HTMLResponse)
-async def inbox_change(request: Request, item_id: str) -> HTMLResponse:
+async def inbox_change(request: Request, item_id: str, instance_id: str | None = None,
+                       report_id: str | None = None, view: str = "change") -> HTMLResponse:
     """Walk 2 (D3): "Change my answer": the answer bar again, with the
     item's options, for an answer that can still change (an answered ask
     stays answerable until the overseer's next weekly run; the newest
@@ -1981,8 +2073,18 @@ async def inbox_change(request: Request, item_id: str) -> HTMLResponse:
     # and the conversation the bar's undo/redo offer reads. A read that
     # could not be made says so in the answer bar's place (a GET, so the
     # app's own handler would answer a 503 that swaps nothing).
+    if instance_id:
+        if not _INSTANCE.fullmatch(instance_id):
+            return HTMLResponse("Unknown answer form.", status_code=400)
+        try:
+            current = await _item_data(request, item_id, answered=True, question=True, report_date=report_id)
+            q = _question(current, _item_or_answered(current, item_id)) if not _unread(current.list) else None
+        except ledger.ReadFailed:
+            q = None
+        return _question_fragment(request, q or {"item_id": item_id, "state": "unknown"},
+                                  instance_id, result={"state": "changing"} if view == "change" else None)
     try:
-        data = await _item_data(request, item_id, rows=True, answered=True)
+        data = await _item_data(request, item_id, rows=True, answered=True, question=True)
         item = _item_or_answered(data, item_id)
         if item is None:
             return _gone_or_unread(request, data, item_id)

@@ -39,6 +39,7 @@ from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import notices as project_notices
 from .. import report as report_mod
+from .. import report_titles
 from ..ledger import discover_buckets, resolve_home
 from ..ledger_ops import DEFAULT_DEFER_DAYS
 from ..primitives import chrono, fsops, names, procs
@@ -4089,8 +4090,9 @@ def _commit_failed_attempt(
     paths = [note] if write_note else []
     if closed_text is not None:
         paths.append(closed)
-    if report_path is not None:
-        paths.extend([report_path, latest])
+    title_facts = report_titles.facts_path(home, date, run_id) if report_path is not None else None
+    if report_path is not None and title_facts is not None:
+        paths.extend([report_path, latest, title_facts])
     # The run's journal rides the same commit (2026-09-24).
     journal = (
         model_journal_ledger_path(home, date, run_id) if journal_text is not None else None
@@ -4107,6 +4109,15 @@ def _commit_failed_attempt(
     # the FIRST model call, which happens before any `intents.begin`. Written
     # flat on purpose — a closure here would be its own lock-invariant node.
     with intents.ledger_write(home):
+        queued = {}
+        if title_facts is not None and report_text is not None:
+            try:
+                prior = report_titles.read_facts(title_facts, date, run_id)
+            except ValueError:
+                paths.remove(title_facts)
+                title_facts = None  # Preserve the foreign facts and publish the failure.
+            else:
+                queued = report_titles.publication_facts(prior, report_text)
         owner = intent if intent is not None else intents.begin(
             home, "overseer-attempt-failed", paths, subject
         )
@@ -4138,6 +4149,8 @@ def _commit_failed_attempt(
             report_path.parent.mkdir(parents=True, exist_ok=True)
             fsops.atomic_write(report_path, report_text, fsync=True)
             fsops.atomic_write(latest, report_text, fsync=True)
+            if title_facts is not None:
+                fsops.atomic_write(title_facts, _manifest_text(queued), fsync=True)
         if cursor is not None:
             cursor[0].parent.mkdir(parents=True, exist_ok=True)
             fsops.atomic_write(cursor[0], cursor[1], fsync=True)
@@ -6018,6 +6031,7 @@ def _write_manifest_truth(
         for target in paths:
             intents.add_step(intent, target)
         path.parent.mkdir(parents=True, exist_ok=True)
+        record = report_titles.publication_facts(record, text)
         fsops.atomic_write(path, _manifest_text(record), fsync=True)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         fsops.atomic_write(report_path, text, fsync=True)

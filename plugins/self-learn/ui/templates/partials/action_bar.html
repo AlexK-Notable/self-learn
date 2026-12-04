@@ -59,7 +59,7 @@
   </form>
   {% else %}
   <form hx-post="/record/{{ commit_drift.record_id }}/action/commit-drift/arm"
-        hx-target="#{{ dom_id }}" hx-swap="outerHTML">
+        hx-target="#{{ dom_id }}" hx-swap="outerHTML settle:0ms">
     <input type="hidden" name="kind" value="{{ commit_drift.kind }}">
     <input type="hidden" name="error_text" value="{{ commit_drift.error_text }}">
     {% if commit_drift.retry.dest %}<input type="hidden" name="dest" value="{{ commit_drift.retry.dest }}">{% endif %}
@@ -78,7 +78,7 @@
 
   {% if armed %}
   <form hx-post="/record/{{ armed.record_id }}/action/confirm"
-        hx-target="#{{ dom_id }}" hx-swap="outerHTML" hx-disabled-elt="find button">
+        hx-target="#{{ dom_id }}" hx-swap="outerHTML settle:0ms" hx-disabled-elt="find button">
     <input type="hidden" name="verb" value="{{ armed.verb }}">
     <input type="hidden" name="kind" value="{{ kind }}">
     {% if armed.dest %}<input type="hidden" name="dest" value="{{ armed.dest }}">{% endif %}

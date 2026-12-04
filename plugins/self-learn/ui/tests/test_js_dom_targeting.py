@@ -513,7 +513,7 @@ class TestTScopedDispatch:
         """`T4` — the live one. The `user` bucket holds 14 pending
         records today, and every one of `e`/`x`/`f`/`g` acted on row 1
         regardless of which row the operator selected."""
-        _open(bucket_page, bucket_server, "/bucket/skill/s")
+        _open(bucket_page, bucket_server, "/bucket/skill/s?queue=1")
         _stub(bucket_page, "**/action/arm")
         ids = _row_ids(bucket_page)
         assert len([i for i in ids if i]) == 2, f"need 2 record rows, got {ids}"
@@ -557,7 +557,7 @@ class TestTScopedDispatch:
         pick between them: `e` refuses. Acting on member 1 would carry
         `collapse=merge-…`, i.e. a MERGE, retiring the cluster's other
         members into a survivor the operator never chose."""
-        _open(bucket_page, bucket_server, "/bucket/skill/t")
+        _open(bucket_page, bucket_server, "/bucket/skill/t?queue=1")
         _expand_cluster(bucket_page)
         cluster_idx = bucket_page.evaluate(
             """() => Array.from(
@@ -586,7 +586,7 @@ class TestTScopedDispatch:
         with `collapse` in the body. `bucket.html` renders clusters
         BEFORE the groups, so document order used to hand this keystroke
         to member 1."""
-        _open(bucket_page, bucket_server, "/bucket/skill/t")
+        _open(bucket_page, bucket_server, "/bucket/skill/t?queue=1")
         _expand_cluster(bucket_page)
         _stub(bucket_page, "**/action/arm")
         ids = _row_ids(bucket_page)
@@ -634,7 +634,7 @@ class TestBBulkCollapseDispatch:
         target at all, resolution falls through page-wide, finds the lone
         record row — and GRADUATES a record the operator never
         selected."""
-        _open(bucket_page, bucket_server, "/bucket/skill/u")
+        _open(bucket_page, bucket_server, "/bucket/skill/u?queue=1")
         ids = _row_ids(bucket_page)
         assert len([i for i in ids if i]) == 1, (
             f"`B2` needs exactly ONE record row page-wide, got {ids} — with "
@@ -668,7 +668,7 @@ class TestBBulkCollapseDispatch:
 
         The "never `graduate-bulk`" half is a composite assertion guarded
         by `B1`/`B2`, not something `B3` claims to redden on its own."""
-        _open(bucket_page, bucket_server, "/bucket/skill/v")
+        _open(bucket_page, bucket_server, "/bucket/skill/v?queue=1")
         _stub(bucket_page, "**/action/arm")
         ids = _row_ids(bucket_page)
         record_rows = [i for i, rid in enumerate(ids) if rid in (B3_ROW1, B3_ROW2)]
@@ -719,7 +719,7 @@ def _co_arm(page: "Page", server: ServerHandle, *, select: str):
     ever widened to cover the cluster button these fixtures stop being
     buildable, and they must fail LOUDLY rather than silently degrade
     into one-armed tests that pass for the wrong reason."""
-    _open(page, server, "/bucket/skill/t")
+    _open(page, server, "/bucket/skill/t?queue=1")
     _expand_cluster(page)
     ids = _row_ids(page)
     record_rows = [i for i, rid in enumerate(ids) if rid in (CLUS_P1, CLUS_P2)]
@@ -1140,7 +1140,7 @@ class TestFNoteInput:
         Widening the selector back to `input[name="note"]` with the row
         scoping intact gives 2 in-row matches -> `ambiguous` -> refuse ->
         nothing focused."""
-        _open(bucket_page, bucket_server, "/bucket/skill/d")
+        _open(bucket_page, bucket_server, "/bucket/skill/d?queue=1")
         ids = _row_ids(bucket_page)
         assert len([i for i in ids if i]) == 2, f"`F1b` needs 2 record rows: {ids}"
         row1_id = ids[0]
@@ -1298,3 +1298,74 @@ class TestHumaneDecideFold:
                 f"height={height}"
             )
             front2_page.wait_for_timeout(50)
+
+
+def test_shell_theme_applies_to_controls_code_and_charts(front1_page, front1_server):
+    """Manual choice overrides the OS, survives navigation and resets to System."""
+    from self_learn_ui.app import _build_templates
+
+    page = front1_page
+    _open(page, front1_server, "/report")
+    sample = _build_templates().env.from_string("""
+      {% extends "base.html" %}
+      {% block content %}
+      <textarea aria-label="Words"></textarea><button class="astra-primary" disabled>Send</button>
+      <div class="highlight"><pre><span class="gi">+ sample</span></pre></div>
+      <svg class="chart-svg"><rect class="cv-use" width="10" height="10"></rect></svg>
+      {% endblock %}
+    """).render(keymap_json="[]")
+    page.route("**/theme-sample", lambda route: route.fulfill(content_type="text/html", body=sample))
+    page.goto(front1_server.base_url + "/theme-sample")
+    control = page.locator("#site-theme")
+    assert control.is_visible() and page.get_by_role("button", name="Send").is_disabled()
+    for theme, opposite, paper, panel, action, button in (
+        ("dark", "light", "rgb(25, 35, 31)", "rgb(33, 46, 39)", "rgb(179, 210, 165)", "rgb(25, 35, 31)"),
+        ("light", "dark", "rgb(247, 245, 238)", "rgb(255, 253, 247)", "rgb(35, 86, 65)", "rgb(255, 253, 247)"),
+    ):
+        page.emulate_media(color_scheme=opposite)
+        control.select_option(theme)
+        page.reload()
+        assert control.input_value() == theme
+        assert page.evaluate("""() => {
+          const style = s => getComputedStyle(document.querySelector(s));
+          return [style("body").backgroundColor, style("select").backgroundColor,
+            style("textarea").backgroundColor, style(".gi").color, style(".cv-use").fill,
+            style(".astra-primary").color];
+        }""") == [paper, panel, panel, action, action, button]
+    control.select_option("system")
+    assert control.input_value() == "system"
+    assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(25, 35, 31)"
+    page.emulate_media(color_scheme="light")
+    assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(247, 245, 238)"
+
+
+def test_directory_refresh_can_be_claimed_and_focus_survives_swap(front1_page, front1_server):
+    from test_js_dom import _wrap_event_source
+    page = front1_page
+    _wrap_event_source(page)
+    _open(page, front1_server, "/decisions")
+    assert page.get_by_role("heading", name="Decisions", exact=True).is_visible()
+    page.evaluate("""() => {
+      document.querySelector("main").insertAdjacentHTML("beforeend",
+        '<a data-record-id="sample-one" href="/record/sample-one">First lesson</a>');
+      document.addEventListener("self-learn:refresh", e => {
+        e.preventDefault();
+        document.body.dataset.refreshed = e.detail.page;
+      }, {once:true});
+      window.__esInstances[0].dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({type:"refresh", scope:"record:sample-two"})
+      }));
+    }""")
+    page.wait_for_selector('body[data-refreshed="decisions"]')
+    # Exercise a real htmx outerHTML swap with the same stable link key.
+    page.route("**/refreshed-rows", lambda r: r.fulfill(content_type="text/html",
+        body='<div id="rows"><a href="/decisions" data-focus-key="example">New row</a></div>'))
+    page.evaluate("""() => {
+      document.querySelector("main").insertAdjacentHTML("beforeend",
+        '<div id="rows"><a href="/decisions" data-focus-key="example">Original row</a></div>');
+      document.querySelector("[data-focus-key=example]").focus();
+      htmx.ajax("GET", "/refreshed-rows", {target:"#rows",swap:"outerHTML"});
+    }""")
+    page.locator(":focus", has_text="New row").wait_for()
+    page.set_viewport_size({"width":390, "height":844})
+    assert page.locator(":focus").inner_text() == "New row"

@@ -282,12 +282,19 @@ class TestHomeRoute:
         for action in ("tolerate", "confirm_recurrence", "retire", "dismiss_suspect"):
             assert f'data-key-action="{action}"' in fold
 
-    def test_the_series_block_reaches_the_template_for_the_charts(self, tmp_path, monkeypatch):
+    def test_home_leaves_charts_to_health_and_reads_without_upkeep(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path)
         report = _holding_report()
-        monkeypatch.setattr(ledger_mod, "report", lambda home, **kw: CliRead(data=report))
-        r = _client(sb).get("/")
-        assert r.context["series"] == report["series"]
+        def host_report(home, *, env=None):
+            assert env is None  # allow the no-upkeep read to use the host first
+            return CliRead(data=report)
+
+        monkeypatch.setattr(ledger_mod, "report", host_report)
+        c = _client(sb)
+        r = c.get("/")
+        assert "Rules seen again (1)" in r.text
+        assert 'href="/report">Open Health' in r.text
+        assert "Is it keeping up?" not in r.text
 
     def test_home_never_waits_on_the_inbox_and_the_tile_fills_in_after(self, tmp_path,
                                                                        monkeypatch):
@@ -305,17 +312,22 @@ class TestHomeRoute:
         assert reads == []
         tile = c.get("/home/needs-you").text
         assert reads == ["attention"]
-        assert '<span class="home-tile-value">3</span>' in tile  # needs_you only, not +new
+        assert "3 items need you." in tile
+        assert "Inbox (3)" in tile
+        assert "Inbox (8)" not in tile
         monkeypatch.setattr(ledger_mod, "attention",
                             lambda home, env=None: CliRead(data=None, error="boom"))
-        assert '<span class="home-tile-value">?</span>' in c.get("/home/needs-you").text
+        broken = c.get("/home/needs-you").text
+        assert "Your inbox could not be read." in broken and "Try again" in broken
+        assert "Your inbox is clear." not in broken
 
-    def test_a_quiet_place_is_folded_and_not_a_keyboard_row(self, tmp_path):
+    def test_a_quiet_place_is_folded_and_not_a_keyboard_row(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path, skills=("s", "t"))
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         quiet = make_behavior(scope="skill:t")  # a place with only a decided rule
         seed_record(sb.ledger, quiet)
         resolve_record_directly(sb.ledger, sb.ledger / "skills" / "t", quiet)
+        monkeypatch.setattr(ledger_mod, "library", lambda home, **args: None)
         html = _client(sb).get("/").text
         table = html.split('<table class="bucket-walk places-table">', 1)[1].split("</table>", 1)[0]
         assert 'href="/bucket/skill/s"' in table  # positive control: the waiting place is a row
@@ -366,7 +378,7 @@ class TestBucketAndDetailWords:
         seed_record(sb.ledger, rec)
         resolve_record_directly(sb.ledger, sb.ledger / "skills" / "s", rec)
         client = _client(sb)
-        page = client.get("/bucket/skill/s").text
+        page = client.get("/bucket/skill/s?queue=1").text
         assert '<h1 class="place-title">s</h1>' in page
         assert "Nothing is waiting here." in page
         # the counts fill in after the page appeared (out of band, into the sentence)
@@ -378,7 +390,7 @@ class TestBucketAndDetailWords:
     def test_a_place_with_waiting_work_does_not_say_it_is_empty(self, tmp_path):
         sb = make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
-        page = _client(sb).get("/bucket/skill/s").text
+        page = _client(sb).get("/bucket/skill/s?queue=1").text
         assert 'class="record-row' in page  # positive control: the work renders
         assert "Nothing is waiting here." not in page
 
@@ -410,7 +422,8 @@ class TestBucketAndDetailWords:
         page = _client(sb).get(f"/record/{rec.id}").text
         assert f'<h1 class="resolved-title">{trigger}</h1>' in page
         assert "Run the sync script instead." in page  # positive control: the body renders
-        assert page.count(trigger) == 1
+        content = page.split('id="self-learn-ui-content"', 1)[1].split("</main>", 1)[0]
+        assert content.count(trigger) == 1
 
 
 @pytest.mark.parametrize("sightings, words", [(1, "1 sighting ·"), (2, "2 sightings ·")])
@@ -446,7 +459,7 @@ class TestGateR1Fold:
 
         monkeypatch.setattr(ledger_mod, "report", report)
         client = _client(sb)
-        page = client.get("/bucket/skill/s").text
+        page = client.get("/bucket/skill/s?queue=1").text
         assert "Nothing is waiting here." in page  # positive control: the sentence
         late = client.get("/bucket/skill/s/later?empty=1").text
         assert "2 earlier rules from here were later replaced or retired." in late
@@ -454,7 +467,7 @@ class TestGateR1Fold:
         monkeypatch.setattr(ledger_mod, "report",
                             lambda home, **kw: CliRead(data=None, error="boom"))
         failed_client = _client(sb)
-        failed = failed_client.get("/bucket/skill/s").text
+        failed = failed_client.get("/bucket/skill/s?queue=1").text
         assert "Nothing is waiting here." in failed
         failed_late = failed_client.get("/bucket/skill/s/later?empty=1").text
         assert "replaced or retired" not in failed_late
@@ -483,9 +496,8 @@ class TestGateR1Fold:
         assert 'hx-swap-oob="true"' in oob
         assert "Inbox (2)" in oob
 
-    def test_the_bucket_page_names_a_shared_folder_by_its_path_like_home(self, tmp_path):
-        """NIT-2: two projects sharing a folder name are told apart by their
-        `~` path on the bucket page, as on Home (resolved together)."""
+    def test_shared_folder_names_keep_their_distinct_paths(self, tmp_path):
+        """Shared names keep distinct folder details on the bucket page."""
         from self_learn_ui.routes import _place
 
         sb = make_env(tmp_path)
@@ -502,8 +514,9 @@ class TestGateR1Fold:
         a = _place(found_a.place, "a-app")
         b = _place(found_b.place, "b-app")
         assert a["path"] and b["path"]  # positive control: both resolved
-        assert a["label"] == a["path"] and b["label"] == b["path"]
-        assert a["label"] != b["label"]
+        assert a["label"] == b["label"] == "app"
+        assert a["path"].endswith("/a/app") and b["path"].endswith("/b/app")
+        assert a["path"] != b["path"]
 
     def test_home_words_a_suggestion_as_its_bucket_row_arms_it(self):
         """NIT-3: a user-scope lesson whose proposal recommends waiting (the

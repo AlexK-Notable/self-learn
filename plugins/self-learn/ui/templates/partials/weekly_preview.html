@@ -1,0 +1,8 @@
+{% if view %}
+{% if view.gist or in_short.scheduled %}<p>{{ view.gist or in_short.scheduled }}</p>
+{% elif in_short.summary %}<p><strong>Saved summary</strong> · {{ in_short.summary.text }}</p>
+{% elif view.excerpt %}<p><strong>Report excerpt</strong> · {{ view.excerpt | truncate(360) }}</p>{% endif %}
+{% for q in view.questions if q.receipt %}<blockquote>{{ q.receipt.option_label or '' }} {{ q.receipt.exact_text or '' }}
+<footer>{{ q.receipt.recorded_as or q.receipt.origin }} · {{ q.receipt.at | exact_time }} · Revision {{ q.receipt.revision }}</footer></blockquote>{% endfor %}
+<a href="{{ reader_url }}">Read the full report →</a>
+{% else %}<p role="alert">{{ report_error }}</p>{% endif %}

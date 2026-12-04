@@ -1,0 +1,27 @@
+[data-lesson-title] h1 {
+  overflow-wrap: anywhere;
+}
+
+[data-lesson-title] button,
+[data-lesson-title] input[type="text"] {
+  min-block-size: 40px;
+  max-inline-size: 100%;
+  font: inherit;
+}
+
+[data-title-form]:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+[data-title-form] [role="alert"] {
+  flex-basis: 100%;
+  color: var(--danger, var(--slu-danger));
+}
+
+[data-lesson-title] :focus-visible {
+  outline: 2px solid var(--focus, var(--slu-focus-ring));
+  outline-offset: 2px;
+}

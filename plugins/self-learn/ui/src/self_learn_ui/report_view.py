@@ -1,39 +1,13 @@
-"""report_view.py — how the weekly report page draws the overseer's report
-(humane UI lane 3, proposal §5).
-
-The report file is the overseer's and is never changed: ``overseer/
-conversation.py`` reads its "## Questions for you" section, and the runner
-writes it. This module changes only how it is drawn:
-
-- the first line ("# Overseer report — 2026-11-01   run 92d6fec6   actor
-  overseer   model …") becomes a title in words ("Weekly report · Sunday 1
-  November"), and the run id, actor and model move to an "About this run"
-  fold;
-- the "Questions for you" section is lifted to the top: "Nothing needs you
-  this week." when it says none, otherwise its questions with a link to the
-  inbox. It is never folded and never dropped;
-- a few counts from the run's own record (:func:`self_learn.weekly_facts.run_facts`:
-  re-checked, decided in the person's stead, questions), never from the prose;
-- inside a bullet, machine text reads as a short placeholder (its original
-  in a tooltip, and the whole bullet as written in one fold at its end): a run of three
-  or more ids ("the 35 cases"), an absolute path, a full-length hash, a JSON
-  object. Text inside ``code`` is left as written (it is a command to copy),
-  and nothing inside a paragraph is folded (a ``<details>`` would break it);
-- "Refused / could not do" folds by default, with its count.
-
-Every render goes through :func:`self_learn_ui.rendering.render_markdown`
-(``html=False``); the folds are added to its escaped output, so text from
-the report never becomes markup.
-"""
+"""Present the host's weekly report, preserving its wording and folding machine text."""
 
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import markupsafe
+from markdown_it import MarkdownIt
 
 from .rendering import render_markdown
 
@@ -193,16 +167,14 @@ def fold_machine_text(html: str) -> str:
 
 def split_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
     """``(preamble, [(heading, body), …])`` by the report's ``## `` headings."""
-    preamble: list[str] = []
-    sections: list[tuple[str, list[str]]] = []
-    for line in text.splitlines():
-        if line.startswith("## "):
-            sections.append((line[3:].strip(), []))
-        elif sections:
-            sections[-1][1].append(line)
-        else:
-            preamble.append(line)
-    return "\n".join(preamble), [(h, "\n".join(b).strip()) for h, b in sections]
+    lines = text.splitlines()
+    heads = [t.map[0] for t in MarkdownIt().parse(text)
+             if t.type == "heading_open" and t.tag == "h2" and t.level == 0 and t.map
+             and lines[t.map[0]].startswith("## ")]
+    bounds = [*heads, len(lines)]
+    return "\n".join(lines[:bounds[0]]), [
+        (lines[start][3:].strip(), "\n".join(lines[start + 1:end]).strip())
+        for start, end in zip(heads, bounds[1:])]
 
 
 def _top_bullets(body: str) -> int:
@@ -217,89 +189,92 @@ def _says_none(body: str) -> bool:
 _QUESTION_LINE_RE = re.compile(r"^[-*+]\s+(?P<id>q-[a-z0-9-]+|um-[0-9a-z]+@r\d+):\s*(?P<text>.*)$")
 
 
-def _questions(body: str, home: Path | str) -> dict[str, Any]:
-    """The report's questions with where each stands now (gate r1 MINOR 6):
-    a question still open asks to be answered in the inbox; one answered
-    since shows the answer, in the person's own words; one no longer asked
-    says so. A bullet that names no question id is shown as written, as
-    asked then. Never folded."""
-    from self_learn import weekly_facts
-
-    if _says_none(body):
-        return {"none": True, "rows": [], "open": 0, "html": None}
-    rows: list[dict[str, Any]] = []
-    loose: list[str] = []
-    for line in body.splitlines():
-        match = _QUESTION_LINE_RE.match(line.strip())
-        if match:
-            rows.append({"id": match.group("id"), "text": match.group("text")})
-        elif line.strip():
-            loose.append(line)
-    states = weekly_facts.question_states(home, [r["id"] for r in rows])
-    for row in rows:
-        row.update(states.get(row["id"]) or {"state": "closed", "answer": None, "at": None})
-    open_count = sum(1 for r in rows if r["state"] == "open")
-    html = markupsafe.Markup(render_markdown("\n".join(loose))) if loose else None
-    return {"none": False, "rows": rows, "open": open_count, "html": html,
-            "unknown": bool(loose)}
+SECTION_NAMES = {
+    _QUESTIONS: "Your questions",
+    "Examined": "What was re-checked",
+    "Decided in the user's stead": "What it decided for you",
+    "Hooks": "Changes to hooks",
+    "User model": "What it learned about you",
+    "Hand steps this week": "What needed a manual step",
+    "Catalogue health": "How the catalogue is doing",
+    "Refused / could not do": "What it could not do",
+}
 
 
-def _day_words(date: str | None) -> str | None:
-    try:
-        parsed = datetime.strptime(str(date)[:10], "%Y-%m-%d")
-    except ValueError:
-        return None
-    return f"{parsed.strftime('%A')} {parsed.day} {parsed.strftime('%B')}"
+_HEADING = re.compile(
+    r"^#\s*Overseer report\s*[—-]\s*(?P<date>\d{4}-\d{2}-\d{2})"
+    r"(?:\s+run\s+(?P<run>[0-9a-f]{6,16}))?(?:\s+actor\s+(?P<actor>\S+))?"
+    r"(?:\s+model\s+(?P<model>\S+))?\s*$"
+)
 
 
-def _finished_words(at: str | None, date: str | None) -> str | None:
-    if not at:
-        return None
-    try:
-        parsed = datetime.fromisoformat(at.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    local = parsed.astimezone()
-    clock = local.strftime("%H:%M")
-    if date and local.strftime("%Y-%m-%d") != str(date)[:10]:
-        return f"finished {local.strftime('%a')} {local.day} {local.strftime('%b')} at {clock}"
-    return f"finished at {clock}"
-
-
-def build(text: str, home: Path | str) -> dict[str, Any]:
-    """The page's view of report *text*. Never raises on odd text: an
-    unknown first line is drawn as written."""
-    from self_learn import weekly_facts
-
-    heading = weekly_facts.parse_heading(text)
+def build(text: str, detail: dict | Path | None = None, date: str | None = None) -> dict[str, Any]:
+    # Older internal callers pass their home path. Only format the supplied text.
+    data = detail if isinstance(detail, dict) else {}
     preamble, sections = split_sections(text)
-    if heading is not None:
-        # The first line is the title, drawn in words above.
-        preamble = "\n".join(preamble.lstrip().split("\n")[1:])
-    facts = weekly_facts.run_facts(home, (heading or {}).get("run"))
-    date = (heading or {}).get("date") or (facts or {}).get("date")
-    questions: dict[str, Any] | None = None
-    drawn: list[dict[str, Any]] = []
+    first, _, rest = preamble.lstrip().partition("\n")
+    heading = _HEADING.fullmatch(first)
+    if heading:
+        preamble = rest
+    date = data.get("date") or date or (heading and heading["date"])
+    rows = {q["subject_id"]: q for q in data.get("questions", []) if q.get("subject_id")}
+    drawn, questions, loose = [], [], []
+    seen = set()
+    keys = {"questions", "about-run", "ask-report", "original-report", "publication", "in-short-box"}
+    excerpt = ""
+    has_questions = False
+    indexed = list(data.get("sections") or [])
     for title, body in sections:
-        if title == _IN_SHORT:
-            continue
+        section = next((s for s in indexed if s.get("title") == title), {})
+        if section:
+            indexed.remove(section)
         if title == _QUESTIONS:
-            questions = _questions(body, home)
+            if not has_questions:
+                drawn.append({"key": "questions", "title": SECTION_NAMES[_QUESTIONS]})
+            has_questions = True
+            if _says_none(body):
+                continue
+            for line in body.splitlines():
+                match = _QUESTION_LINE_RE.fullmatch(line.strip())
+                if not match:
+                    loose.append(line)
+                    continue
+                subject, prompt = match.groups()
+                if subject not in seen:
+                    questions.append({**rows.get(subject, {"subject_id": subject, "state": "unknown"}),
+                                      "prompt": prompt})
+                    seen.add(subject)
             continue
-        html = fold_machine_text(render_markdown(body))
-        folded = title.lower().startswith("refused")
-        drawn.append({"title": title, "html": markupsafe.Markup(html), "folded": folded,
-                      "count": _top_bullets(body)})
-    day = _day_words(date)
+        if title == _IN_SHORT and body and body == ((data.get("summary") or {}).get("scheduled") or "").strip():
+            continue
+        base = section.get("key") or re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "section"
+        key, n = base, 1
+        while key in keys:
+            n += 1
+            key = f"{base}-{n}"
+        keys.add(key)
+        if not excerpt and body and not title.lower().startswith("refused"):
+            excerpt = body.splitlines()[0].lstrip("-*+ ")
+        display = SECTION_NAMES.get("Examined" if title.startswith("Examined (") else title, title)
+        drawn.append({"key": key, "title": display, "refs": section.get("refs", []),
+                      "html": markupsafe.Markup(fold_machine_text(render_markdown(body))),
+                      "folded": title.lower().startswith("refused"), "count": _top_bullets(body)})
+    if not has_questions:
+        drawn.append({"key": "questions", "title": SECTION_NAMES[_QUESTIONS]})
+    loose_text = "\n".join(loose).strip()
+    unknown = bool(loose_text) or not has_questions or any(q["state"] == "unknown" for q in questions)
+    opened = sum(q["state"] == "open" for q in questions)
+    status = f"{opened} open" if opened or not unknown else "Status unavailable"
+    if opened and unknown:
+        status += " · other status unavailable"
+    facts = data.get("published_facts") or {}
     return {
-        "title": f"Weekly report · {day}" if day else "Weekly report",
-        "finished": _finished_words((facts or {}).get("finished_at"), date),
-        "heading": heading,
-        "facts": facts,
-        "questions": questions,
-        "preamble": markupsafe.Markup(fold_machine_text(render_markdown(preamble)))
-        if preamble.strip() else None,
-        "sections": drawn,
+        "title": data.get("headline") or "Weekly report",
+        "date": date, "gist": data.get("gist"),
+        "heading": heading.groupdict() if heading else {}, "facts": facts,
+        "questions": questions, "has_questions": has_questions, "status": status,
+        "loose": markupsafe.Markup(render_markdown(loose_text)) if loose_text else None,
+        "preamble": markupsafe.Markup(fold_machine_text(render_markdown(preamble))) if preamble.strip() else None,
+        "excerpt": excerpt or next((line for line in preamble.splitlines() if line and not line.startswith("#")), ""),
+        "sections": drawn, "ask_item_id": data.get("ask_item_id"),
     }

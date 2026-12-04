@@ -56,7 +56,7 @@
     const el = document.activeElement;
     if (!el) return false;
     const tag = el.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable === true;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
   }
 
   const KEYMAP = loadKeymap();
@@ -1044,6 +1044,12 @@
    */
   function currentScopes() {
     const scopes = [];
+    // A directory can list record IDs from several buckets. Its first
+    // row does not define which changes affect the rest of the page.
+    const kind = document.body.dataset.page;
+    if (["front", "library", "decisions", "weekly-reports", "weekly", "report"].includes(kind)) {
+      return ["front"];
+    }
     const article = document.querySelector("[data-record-id]");
     if (article) scopes.push("record:" + article.getAttribute("data-record-id"));
     const body = document.body;
@@ -1572,9 +1578,14 @@
     // Attention round: the inbox never reloads under the person's hands
     // (a half-typed reply, a streaming answer). It is told instead, and
     // static/inbox.js refreshes its list in place.
-    if (isInboxPage()) {
+    // A page can take an in-place refresh by cancelling this event.
+    // Inbox already listens and always owns its refresh. Unclaimed
+    // notifications continue through the existing guarded reload.
+    const refresh = new CustomEvent("self-learn:refresh", {
+      cancelable: true, detail: {page: document.body.dataset.page}
+    });
+    if (!document.dispatchEvent(refresh) || isInboxPage()) {
       reloadPending = false;
-      document.dispatchEvent(new CustomEvent("self-learn:refresh"));
       return;
     }
     if (reloadDeferred()) {
@@ -1629,6 +1640,26 @@
     const elt = d && d.requestConfig && d.requestConfig.elt;
     return !!(elt && elt.hasAttribute && elt.hasAttribute("data-background-read"));
   }
+  // htmx restores focus on inputs with IDs. Page-owned links, titles and
+  // rows can keep their place across a swap using a stable data-focus-key.
+  const swapFocus = new WeakMap();
+  document.addEventListener("htmx:beforeSwap", function (evt) {
+    const {target, xhr} = evt.detail;
+    const active = document.activeElement;
+    if (xhr && active && target && target.contains(active)) {
+      const key = active.getAttribute("data-focus-key");
+      if (key) swapFocus.set(xhr, key);
+    }
+  });
+  document.addEventListener("htmx:afterSettle", function (evt) {
+    const xhr = evt.detail.xhr;
+    const key = swapFocus.get(xhr);
+    if (!key) return;
+    swapFocus.delete(xhr);
+    if (document.activeElement !== document.body) return;
+    const next = document.querySelector('[data-focus-key="' + CSS.escape(key) + '"]');
+    if (next) next.focus({preventScroll: true});
+  });
   // pendingSwaps' own add leg: a swap just landed new content for
   // this request's OWN key (M2: its xhr, not merely its target) — one
   // more resolution (its OWN settle or an F14 failure that owns it)
@@ -2513,4 +2544,19 @@
   if (document.getElementById("self-learn-ui-keymap")) {
     connectEventSource();
   }
+})();
+
+// Keep filters within reach while leaving room for the selected page on phones.
+(function () {
+  if (!document.querySelector("[data-page-directory]")) return;
+  const narrow = window.matchMedia("(max-width: 700px)");
+  function fitDirectory() {
+    const rail = document.querySelector("[data-page-directory]");
+    if (rail) rail.open = !narrow.matches;
+  }
+  fitDirectory();
+  narrow.addEventListener("change", fitDirectory);
+  document.addEventListener("htmx:afterSwap", event => {
+    if (event.detail.target.id === "decisions") fitDirectory();
+  });
 })();

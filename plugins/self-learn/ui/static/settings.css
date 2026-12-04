@@ -1,0 +1,93 @@
+body[data-page=settings] main#self-learn-ui-content { padding-inline: 0; }
+.settings-page { max-width: none; }
+.settings-page .astra-head h1 { margin: 0; }
+.settings-heading { display: grid; grid-template-columns: 1fr minmax(0, 29rem); gap: 24px; align-items: end; margin-bottom: 25px; }
+.settings-heading .astra-head { margin-bottom: 0; }
+.settings-grid {
+  display: grid;
+  grid-template-columns: minmax(205px, 1fr) minmax(0, 3.45fr);
+  gap: clamp(24px, 3vw, 44px);
+  align-items: start;
+}
+.settings-grid > * { min-width: 0; }
+.settings-page .astra-rail h3 { margin: 0 0 8px; }
+.settings-page .settings-chips { display: block; margin: 0; }
+.settings-page .settings-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 10px 5px 13px;
+  border: 0;
+  border-radius: 0;
+  color: var(--ink);
+  background: transparent;
+  font-size: 14px;
+}
+.settings-page .settings-chip:hover { background: var(--panel); }
+.settings-page .settings-chip[aria-current] {
+  background: var(--selection);
+  color: var(--action);
+  font-weight: 600;
+}
+.settings-page .settings-find {
+  margin: 0;
+  align-items: center;
+}
+.settings-page .settings-find label { flex: 0 0 auto; }
+.settings-page .settings-find input { min-height: 40px; }
+.settings-page .settings-group h2 { margin: 0; }
+.settings-page .settings-group-count { margin-block: 5px; }
+.settings-page .settings-group-intro { max-width: 72ch; }
+.settings-page .settings-list { background: none; border: 0; box-shadow: none; }
+.settings-page .settings-list .setting {
+  padding: 10px 0;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, 19%);
+  align-items: start;
+}
+.settings-page .settings-list .setting:first-child { border-top: 1px solid var(--rule); }
+.settings-page .settings-list .setting { border-color: var(--rule); }
+.settings-page .setting-plain,
+.settings-page .setting-meta,
+.settings-page .setting-more,
+.settings-page .setting-current,
+.settings-page .setting .settings-tier-c-note { color: var(--muted); font-size: 14px; }
+.settings-page .setting-plain { max-width: none; }
+.settings-page .setting-meta-line { display: flex; flex-wrap: wrap; align-items: start; gap: 0 12px; }
+.settings-page .setting-more[open] { flex-basis: 100%; }
+.settings-page .setting-more summary { color: var(--action); width: fit-content; }
+.settings-page .setting-control [name=value] {
+  width: 100%;
+  min-height: 40px;
+  background: var(--panel);
+  border-color: var(--rule);
+}
+.settings-page .setting-meta .badge { color: var(--ink); background: var(--selection); }
+.settings-page .setting-meta .badge-source-default { background: var(--panel); }
+.settings-page .setting-meta .badge-source-override { color: var(--warning); background: var(--warning-surface); }
+.settings-page .setting-current { display: none; }
+.settings-page form[data-setting-dirty] + .setting-current { display: block; }
+.settings-page .setting-message p { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.settings-page .setting-message,
+.settings-page .setting-feedback { grid-column: 1 / -1; }
+.settings-page .setting-feedback p,
+.settings-page [data-group-status] { margin: 0; }
+.settings-page .settings-group-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  border-top: 1px solid var(--rule);
+  padding-block-start: 12px;
+}
+.settings-page [data-group-save]:disabled { opacity: .65; }
+.settings-page [hidden] { display: none !important; }
+
+@media (max-width: 650px) {
+  .settings-heading { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .settings-chip { min-height: 40px; }
+  .settings-page .settings-list .setting { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .settings-find label { flex-basis: 100%; }
+}

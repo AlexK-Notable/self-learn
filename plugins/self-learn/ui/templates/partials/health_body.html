@@ -1,50 +1,130 @@
-{# The Health page's body: every fact comes from `report --json` and
-   `status --json`, so the page shell (report.html) loads this after it has
-   appeared (GET /report/body); a filter request (htmx) gets it inline. #}
-{% if report_error %}
-<div class="error-strip" role="alert"><p>{{ report_error }}</p></div>
-{% endif %}
-{% if status_error %}
-<div class="error-strip" role="alert"><p>{{ status_error }}</p></div>
-{% endif %}
-
-{% if health and health.has_report %}
-<div class="health-page">
-<h1>Health</h1>
-<p class="health-sub">How the lessons system is doing over time. Every number here is counted from the ledger; nothing is estimated.{% if health.generated %} Counted on {{ health.generated }}.{% endif %}</p>
-{% include "partials/usage_as_of.html" %}
-
-<div class="health-tiles" role="list">
-  {% for t in health.tiles %}
-  <div class="health-tile" role="listitem">
-    <div class="health-tile-label">{{ t.label }}</div>
-    <div class="health-tile-value">{{ t.value }}</div>
-    {% if t.note %}<div class="health-tile-note">{{ t.note }}</div>{% endif %}
+{% import "partials/components.html" as ui %}
+{% set snapshot = snapshot | default({}) %}
+<div id="health-body" class="health-page" aria-busy="false">
+  <div class="health-mast">
+    {{ ui.page_header("System health", "Overnight work and the state of the lesson collection.") }}
+    <a href="/overseer-report">Latest weekly report →</a>
   </div>
-  {% endfor %}
-</div>
+  {% if report_error or not health.has_report %}
+    {{ ui.state("error", report_error or "The ledger report is unavailable.", page_url | default("/report")) }}
+  {% endif %}
+  {% if status_error %}
+    {{ ui.state("error", status_error, page_url | default("/report")) }}
+  {% endif %}
 
-<div class="chart-grid">
-  <section class="chart-card" aria-label="is it keeping up">
-    <h2 class="chart-q">Is it keeping up?</h2>
-    <p class="chart-a">{{ chart_waiting_sentence(health.series) }}</p>
-    {{ chart_waiting(health.series) }}
+  {% if health and health.has_report %}
+  <section id="health-snapshot" aria-label="Current health">
+    <p class="astra-meta">Snapshot {% if snapshot.as_of or health.generated %}<time datetime="{{ snapshot.as_of or health.generated }}">{{ (snapshot.as_of or health.generated)|calendar_words('instant') }}</time>{% else %}date unavailable{% endif %}</p>
+    <div class="health-tiles" role="list">
+      {% for t in health.tiles %}
+      <div class="health-tile" role="listitem">
+        <div class="health-tile-label">{{ t.label }}</div>
+        <div class="health-tile-value">{{ t.value }}</div>
+        {% if t.note %}<div class="health-tile-note">{{ t.note }}</div>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% include "partials/usage_as_of.html" %}
+    {% if snapshot.warnings %}
+    {% set labels = {"word-limits": "Instruction file alerts", "jobs": "Job exceptions", "checks": "Check alerts"} %}
+    <aside class="health-alerts" aria-label="Health warnings">
+      <strong>Needs a look</strong>
+      {% for w in snapshot.warnings %}
+      <a href="#{{ w.target }}">{{ labels[w.target] }}{% if w.count is not none %} ({{ w.count }}){% endif %}</a>
+      {% endfor %}
+    </aside>
+    {% endif %}
   </section>
-  <section class="chart-card" aria-label="where lessons come from">
-    <h2 class="chart-q">Where do lessons come from?</h2>
-    <p class="chart-a">{{ chart_supply_sentence(health.supply_mix) }}</p>
+
+  <div class="health-overview">
+    {% if window is defined %}{% include "partials/health_week.html" %}{% endif %}
+    <section class="health-panel" id="jobs" aria-labelledby="health-jobs-title">
+      <h2 id="health-jobs-title">Overnight jobs</h2>
+      {% if snapshot.jobs %}
+      <div class="health-table-wrap"><table class="health-table health-stack">
+        <thead><tr><th scope="col">Job</th><th scope="col">Last recorded</th><th scope="col">State</th><th scope="col">Result</th></tr></thead>
+        <tbody>
+        {% for job in snapshot.jobs %}
+          <tr><td class="health-rule">{{ job.job }}</td>
+            <td data-label="Last recorded">{% if job.finished_at %}Finished {{ job.finished_at |calendar_words('instant') }}{% elif job.observed_at %}Observed {{ job.observed_at |calendar_words('instant') }}{% elif job.started_at %}Started {{ job.started_at |calendar_words('instant') }}{% else %}Unknown{% endif %}</td>
+            <td data-label="State">{{ job.state | capitalize if job.state else "Unknown" }}</td>
+            <td data-label="Result">{{ job.result if job.result is defined and job.result is not none else "Unknown" }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% elif snapshot.jobs is defined and snapshot.jobs is not none %}
+      <p class="health-more">No jobs were recorded.</p>
+      {% else %}
+      <p class="health-more">Recorded job details are unavailable{% if snapshot_error %}. {{ snapshot_error }}{% else %}.{% endif %}</p>
+      {% endif %}
+      <a href="/#jobs">Jobs and controls on Today →</a>
+    </section>
+
+    <section class="health-panel" id="word-limits" aria-labelledby="health-limits-title">
+      <h2 id="health-limits-title">Instruction word limits</h2>
+      {% if snapshot.budgets %}
+      <ul class="health-budget">
+      {% for budget in snapshot.budgets %}
+        <li><span>{{ budget.label }}</span>
+          <strong>{% if budget.lower_bound %}At least {% endif %}{{ budget.used if budget.used is defined and budget.used is not none else "Unknown" }}{% if budget.limit is defined and budget.limit is not none %} / {{ budget.limit }}{% endif %} {{ budget.unit }}</strong>
+          {% if budget.state %}<small>{{ budget.state | capitalize }}</small>{% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+      {% elif snapshot.budgets is defined and snapshot.budgets is not none %}
+      <p class="health-more">No instruction limits were recorded.</p>
+      {% else %}
+      <p class="health-more">Word limits are unavailable.</p>
+      {% endif %}
+      {% if health.budget %}<a href="#instruction-size" data-health-disclose>File measurements and crowding →</a>{% endif %}
+    </section>
+
+    <section class="health-panel" id="checks" aria-labelledby="health-checks-title">
+      <h2 id="health-checks-title">File and setting checks</h2>
+      {% set checks = snapshot.checks %}
+      {% if checks %}
+      {% if checks.as_of %}<p class="astra-meta">Checked <time datetime="{{ checks.as_of }}">{{ checks.as_of|calendar_words('instant') }}</time></p>{% endif %}
+      {% if checks.state %}<p class="health-more">{{ checks.state | capitalize }}</p>{% endif %}
+      <dl class="health-checks">
+        {% for key, label in [("pass", "Passed"), ("fail", "Failed"), ("unavailable", "Unavailable"), ("unjudged", "Unjudged")] %}
+        {% if checks[key] is defined and checks[key] is not none %}{{ ui.metadata(label, checks[key]) }}{% endif %}
+        {% endfor %}
+      </dl>
+      {% if checks.rows %}
+      {% call ui.disclosure("Recorded checks") %}
+      <div class="health-table-wrap"><table class="health-table health-stack">
+        <thead><tr><th scope="col">Check</th><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">State</th></tr></thead>
+        <tbody>
+        {% for check in checks.rows %}
+        <tr><td class="health-rule">{% if check.lesson_id %}<a href="/record/{{ check.lesson_id | urlencode }}">{{ check.label }}</a>{% else %}{{ check.label }}{% endif %}</td>
+          <td data-label="Expected">{{ check.expected if check.expected is defined and check.expected is not none else "Unknown" }}</td>
+          <td data-label="Observed">{{ check.observed if check.observed is defined and check.observed is not none else "Unknown" }}</td>
+          <td data-label="State">{{ check.state | capitalize if check.state else "Unknown" }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endcall %}
+      {% endif %}
+      {% else %}
+      <p class="health-more">Recorded check results are unavailable.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="health-panel health-source" aria-label="where lessons come from">
+    <h2>Where lessons come from</h2>
+    <p class="health-more">{{ chart_supply_sentence(health.supply_mix) }}</p>
     {{ chart_supply(health.supply_mix) }}
   </section>
-</div>
-<section class="chart-card chart-card-full" aria-label="what got decided">
-  <h2 class="chart-q">What got decided, night by night</h2>
-  <p class="chart-a">{{ chart_decided_sentence(health.series) }}</p>
-  {{ chart_decided_legend() }}
-  {{ chart_decided(health.series) }}
-</section>
+  <details class="health-fold" aria-label="is it keeping up">
+    <summary>Waiting lessons and captures</summary>
+    <p class="health-more">{{ chart_waiting_sentence(health.series) }}</p>
+    {{ chart_waiting(health.series, captures=true) }}
+  </details>
 
 <section class="health-section" aria-label="rules in use">
-  <h2>Rules in use ({{ health.rules_total }})</h2>
+  <h2>Rules in use{% if health.rules_known %} ({{ health.rules_total }}){% endif %}</h2>
+  <p class="health-more"><a href="/lessons">Browse Lessons</a></p>
   {% if health.destinations_line %}<p class="health-more">{{ health.destinations_line }}</p>{% endif %}
   {# The filter goes through htmx (hx-get): app.js cancels every form submit
      htmx does not take, so a plain GET form does nothing. The input stays put
@@ -52,14 +132,14 @@
      shared link keep the filter. #}
   <form class="health-filter" method="get" action="/report" role="search"
         hx-get="/report" hx-target="#health-rules-list" hx-select="#health-rules-list"
-        hx-swap="outerHTML" hx-push-url="true" hx-disabled-elt="find button">
+        hx-swap="outerHTML" hx-push-url="true" hx-sync="#health-body:drop" hx-disabled-elt="find button">
     <label for="health-rule-filter" class="visually-hidden">Find a rule</label>
     <input id="health-rule-filter" type="search" name="q" value="{{ health.query }}" placeholder="Find a rule" autocomplete="off" />
     {% if health.show_all %}<input type="hidden" name="all" value="1" />{% endif %}
     <button type="submit">Find</button>
     <span class="health-searching" role="status">Searching&hellip;</span>
   </form>
-  <div id="health-rules-list">
+  <div id="health-rules-list" data-q="{{ health.query }}" data-all="{{ 1 if health.show_all else '' }}">
   {% if health.rules %}
   <div class="health-table-wrap">
   <table class="health-table health-stack">
@@ -77,16 +157,18 @@
   </table>
   </div>
   <p class="health-more">
-    {% if health.query %}{{ health.rules_matched }} of {{ health.rules_total }} rules match &ldquo;{{ health.query }}&rdquo;. <a href="/report">Show every rule</a>.{% endif %}
+    {% if health.query %}{{ health.rules_matched }} of {{ health.rules_total }} rules match &ldquo;{{ health.query }}&rdquo;. <a href="{{ clear_url|default('/report') }}" data-health-clear>Show every rule</a>.{% endif %}
     {% if health.rules_hidden > 0 %}
       Showing the first {{ health.rules | length }}, most often confirmed again first.
-      <a href="/report?all=1{% if health.query %}&amp;q={{ health.query | urlencode }}{% endif %}">Show all {{ health.rules_matched }}</a>
+      <a href="{{ all_url }}" data-health-all>Show all {{ health.rules_matched }}</a>
     {% elif health.show_all and health.rules_matched > health.limit %}
       Showing all {{ health.rules | length }}.
     {% endif %}
   </p>
+  {% elif not health.rules_known %}
+  <p class="health-more">The list of rules in use is unavailable.</p>
   {% elif health.query %}
-  <p class="health-more">No rule matches &ldquo;{{ health.query }}&rdquo;. <a href="/report">Show every rule</a></p>
+  <p class="health-more">No rule matches &ldquo;{{ health.query }}&rdquo;. <a href="{{ clear_url|default('/report') }}" data-health-clear>Show every rule</a></p>
   {% else %}
   <p class="health-more">No rule is in use yet.</p>
   {% endif %}
@@ -96,7 +178,7 @@
 <section class="health-section" aria-label="rules seen again">
   <h2>Rules seen again, not yet decided ({{ health.seen_again | length }})</h2>
   {% if health.seen_again %}
-  <p class="health-more">Sightings of a rule after it was put in place that nobody has judged yet (the table above counts the ones already confirmed). Decide these on the <a href="/">Home page</a>.</p>
+  <p class="health-more">Sightings of a rule after it was put in place that nobody has judged yet (the table above counts the ones already confirmed). Review them on <a href="/#lessons">Today</a>.</p>
   <div class="health-table-wrap">
   <table class="health-table health-stack">
     <thead><tr><th scope="col">Rule</th><th scope="col">Where</th><th scope="col" class="num">Times seen</th><th scope="col">Last time</th><th scope="col">Why it was flagged</th></tr></thead>
@@ -106,7 +188,7 @@
         <td class="health-rule">{% if s.id %}<a href="/record/{{ s.id }}">{{ s.title }}</a>{% else %}{{ s.title }}{% endif %}</td>
         <td data-label="Where">{{ s.where }}</td>
         <td class="num" data-label="Times seen">{{ s.count }}</td>
-        <td data-label="Last time">{{ (s.last | humanize_ts) if s.last else "" }}</td>
+        <td data-label="Last time">{{ (s.last |calendar_words('instant')) if s.last else "" }}</td>
         <td data-label="Why it was flagged">{{ s.basis | join("; ") }}</td>
       </tr>
       {% endfor %}
@@ -128,8 +210,8 @@
       {% for f in health.followups %}
       <tr>
         <td class="health-rule">{% if f.id %}<a href="/record/{{ f.id }}">{{ f.action or "A follow-up with no text" }}</a>{% else %}{{ f.action }}{% endif %}</td>
-        <td data-label="Waiting for">{{ (f.unblocks_on | humanize_ts) if f.unblocks_on else "" }}</td>
-        <td data-label="Since">{{ (f.routed_at | humanize_ts) if f.routed_at else "" }}</td>
+        <td data-label="Waiting for">{{ f.unblocks_on | plain_times }}</td>
+        <td data-label="Since">{{ f.routed_at | plain_times }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -142,6 +224,7 @@
 
 <section class="health-section" aria-label="put off for later">
   <h2>Put off for later ({{ health.deferred | length }})</h2>
+  <p class="health-more"><a href="/lessons?view=postponed">Browse postponed lessons</a></p>
   {% if health.deferred %}
   <div class="health-table-wrap">
   <table class="health-table health-stack">
@@ -151,8 +234,8 @@
       <tr>
         <td class="health-rule">{% if d.id %}<a href="/record/{{ d.id }}">{{ d.title }}</a>{% else %}{{ d.title }}{% endif %}</td>
         <td data-label="Where">{{ d.where }}</td>
-        <td data-label="Put off until">{{ d.until }}</td>
-        <td data-label="When">{{ d.due }}{% if d.overdue %} (overdue){% endif %}</td>
+        <td data-label="Put off until">{{ d.until|calendar_words }}</td>
+        <td data-label="When">{{ d.due|calendar_words }}{% if d.overdue %} (overdue){% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -227,7 +310,7 @@
 {% endif %}
 
 {% if health.budget %}
-<details class="health-fold" aria-label="instruction file size">
+<details class="health-fold" aria-label="instruction file size" id="instruction-size">
   <summary>How big the instruction files are ({{ health.budget | length }}){% if health.warnings %}, {{ health.warnings | length }} flagged{% endif %}</summary>
   {% if health.warnings %}
   <p class="health-more">What the checks flagged:</p>
@@ -281,5 +364,5 @@
   </table>
   </div>
 </details>
+  {% endif %}
 </div>
-{% endif %}

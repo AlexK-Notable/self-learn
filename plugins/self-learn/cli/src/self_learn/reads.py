@@ -78,6 +78,8 @@ import contextlib
 import contextvars
 import json
 import os
+import re
+from datetime import date, timedelta
 import socket
 import subprocess
 import sys
@@ -85,6 +87,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+from .primitives.chrono import calendar_days
 
 from . import reads_wire as wire
 
@@ -202,13 +206,15 @@ def _read_status(home: Path, args: dict) -> Any:
 def _read_report(home: Path, args: dict) -> Any:
     """``report --json --no-flush``: what is already filed, counted, with
     ``telemetry_filing`` saying what waits."""
-    _only(args)
+    _only(args, "no_upkeep")
+    no_upkeep = _flag(args, "no_upkeep")
     _gate(home)
     _own_ledger(home)
     from . import report
 
     data = json.loads(report.render_json(report.gather(home, flush_state="not-attempted")))
-    _file_usage_if_due(home, data)
+    if not no_upkeep:
+        _file_usage_if_due(home, data)
     return data
 
 
@@ -354,7 +360,11 @@ def _read_packet(home: Path, args: dict) -> Any:
     item_id = _item_id(args)
     from . import inbox_page
 
-    state, packet, error = inbox_page.packet(home, item_id)
+    return _packet_result(item_id, *inbox_page.packet(home, item_id))
+
+
+def _packet_result(item_id: str, state: str, packet: dict | None, error: str | None) -> dict | None:
+    from . import inbox_page
     if state == inbox_page.PACKET_BUSY:
         raise ReadRefused(wire.KIND_BUSY, error or "busy")
     if state == inbox_page.PACKET_BY_COMMAND:
@@ -388,11 +398,12 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
     command: ``packet_state: "command"`` sends the client to
     ``attention packet``."""
     _only(args, "item_id", "list", "rows", "packet", "answered", "subject", "preview", "report",
-          "report_date")
+          "report_date", "report_question")
     item_id = _item_id(args)
     with_list = _flag(args, "list") if "list" in args else True
     with_answered, with_report = _flag(args, "answered"), _flag(args, "report")
-    if (with_answered or with_report) and not with_list:
+    with_question = _flag(args, "report_question")
+    if (with_answered or with_report or with_question) and not with_list:
         raise ReadRefused(wire.KIND_BAD_REQUEST, "answered and report need the list")
     report_date = _text(args, "report_date")
     if with_report and report_date is not None:
@@ -404,7 +415,7 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
         home, item_id, with_list=with_list, with_rows=_flag(args, "rows"),
         with_packet=_flag(args, "packet"), with_answered=with_answered,
         subject=_text(args, "subject"), reply=reply, with_report=with_report,
-        report_date=report_date)
+        report_date=report_date, **({"with_question": True} if with_question else {}))
     if page.get("packet_state") == inbox_page.PACKET_BUSY:
         raise ReadRefused(wire.KIND_BUSY, "transcript reader busy")
     return page
@@ -414,11 +425,27 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
     """The overseer's weekly report (``date``, default the latest):
     ``{text, error, dates}``, ``dates`` the dated reports present, newest
     first."""
-    _only(args, "date")
+    _only(args, "date", "detail", "edition")
     date = _text(args, "date")
     from . import inbox_page
 
-    return {**inbox_page.weekly_report(home, date), "dates": inbox_page.report_dates(home)}
+    detail = _flag(args, "detail")
+    if "edition" in args:
+        edition = _number(args, "edition", 2, 2, 99)
+        base = {**inbox_page.weekly_report(home, date, edition=edition), "edition": edition}
+    else:
+        base = inbox_page.weekly_report(home, date)
+    base = {**base, "dates": inbox_page.report_dates(home)}
+    if detail:
+        return inbox_page.weekly_detail(home, date, base)
+    if base.get("text"):
+        from . import report_titles, weekly_facts
+        heading = weekly_facts.parse_heading(base["text"]) or {}
+        day = date or heading.get("date")
+        labels = report_titles.labels(home, day, heading.get("run") if day == heading.get("date") else None)
+        if labels["headline"] and labels["gist"]:
+            base.update(labels)
+    return base
 
 
 def _read_host_state(home: Path, args: dict) -> Any:
@@ -433,7 +460,154 @@ def _read_host_state(home: Path, args: dict) -> Any:
     return inbox_page.host_state(home)
 
 
+def _number(args: dict, name: str, default: int, low: int, high: int) -> int:
+    value = args.get(name, default)
+    if type(value) is not int or not low <= value <= high:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, f"{name} must be an integer between {low} and {high}")
+    return value
+
+
+def _day(args: dict, name: str, default: date | None = None) -> date | None:
+    text = _text(args, name)
+    if text is None:
+        return default
+    try:
+        parsed = date.fromisoformat(text)
+        if str(parsed) == text:
+            return parsed
+    except ValueError:
+        pass
+    raise ReadRefused(wire.KIND_BAD_REQUEST, f"{name} must be a calendar date (YYYY-MM-DD)")
+
+
+def _id(args: dict, name: str, pattern: str) -> str:
+    value = _text(args, name)
+    if not value or not re.fullmatch(pattern, value):
+        raise ReadRefused(wire.KIND_BAD_REQUEST, f"invalid {name}")
+    return value
+
+
+def _cursor(args: dict) -> str | None:
+    return _id(args, "cursor", r"[0-9a-f]{24}:[0-9]{1,10}") if "cursor" in args else None
+
+
+def _read_library(home: Path, args: dict) -> dict:
+    from . import library_page
+    _only(args, "scope", "name", "view", "kind", "cursor", "limit", "overview")
+    scope, name = _text(args, "scope"), _text(args, "name")
+    view = _text(args, "view") or "place"
+    if (scope is None) != (name is None) or (scope and scope not in ("project", "user", "skill")):
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "choose a place by scope and name together")
+    if view not in library_page.VIEWS:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "unknown library view")
+    _gate(home)
+    return library_page.library(home, scope=scope or "user", name=name or "user", view=view,
+                                kind=_text(args, "kind"), cursor=_cursor(args),
+                                limit=_number(args, "limit", 50, 1, 50), overview=_flag(args, "overview"))
+
+
+def _read_host_add_info(home: Path, args: dict) -> dict:
+    from . import library_page
+    _only(args, "scope", "name")
+    scope, name = _text(args, "scope"), _text(args, "name")
+    if not scope or not name:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "scope and name are required")
+    return library_page.host_add_info(home, scope, name)
+
+
+def _read_decisions(home: Path, args: dict) -> dict:
+    from . import decision_page
+    _only(args, "from", "to", "day", "kind", "cursor", "limit")
+    end = _day(args, "to") or date.today()
+    start = _day(args, "from") or end - timedelta(days=20)
+    if not 0 <= calendar_days(start, end) < 366:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "choose a range of one to 366 dates")
+    day = _text(args, "day")
+    if day and day != "all":
+        _day(args, "day")
+    _gate(home)
+    _own_ledger(home)
+    return decision_page.decisions(home, start=str(start), end=str(end), day=day, kind=_text(args, "kind"),
+                                   cursor=_cursor(args), limit=_number(args, "limit", 50, 1, 50))
+
+
+def _read_nightly_run(home: Path, args: dict) -> dict:
+    from . import cases, decision_page
+    _only(args, "run_id", "case_id", "cursor", "limit")
+    run = _id(args, "run_id", r"(?:run-)?[0-9a-f]{6,32}")
+    case = _id(args, "case_id", cases.CASE_ID_RE.pattern) if "case_id" in args else None
+    if case and "cursor" in args:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "choose case_id or cursor")
+    return decision_page.nightly_run(home, run, case_id=case, offset=_number(args, "cursor", 0, 0, 2**31),
+                                     limit=_number(args, "limit", 8, 1, 8))
+
+
+def _read_case_reason(home: Path, args: dict) -> dict:
+    from . import cases, decision_page
+    _only(args, "case_id")
+    return decision_page.case_reason(home, _id(args, "case_id", cases.CASE_ID_RE.pattern))
+
+
+def _read_weekly_archive(home: Path, args: dict) -> dict:
+    from . import inbox_page
+    _only(args, "before", "limit")
+    _gate(home)
+    before = _day(args, "before")
+    return inbox_page.weekly_archive(home, str(before) if before else None, _number(args, "limit", 12, 1, 12))
+
+
+def _read_summary_state(home: Path, args: dict) -> dict:
+    from . import decision_page, inbox_page, summarise
+    _only(args, "kind", "ref", "packet")
+    try:
+        kind, ref = summarise.parse_target(f"{_text(args, 'kind')}:{_text(args, 'ref')}")
+    except summarise.UsageError as exc:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, str(exc)) from exc
+    built = args.get("packet")
+    if "packet" in args:
+        item = built.get("item") if isinstance(built, dict) else None
+        if kind != "inbox-item" or not isinstance(item, dict) or item.get("id") != ref:
+            raise ReadRefused(wire.KIND_BAD_REQUEST, "packet must belong to the requested inbox item")
+    elif kind == "inbox-item":
+        items = decision_page.report_packet_items(home, ref)
+        # A summary read never requests index warming. The screen already has
+        # its bounded packet in the usual flow; a direct lookup obeys its limits.
+        token = inbox_page.on_sender_budget.set(None)
+        try:
+            state, packet, error = inbox_page.packet(home, ref, items=items)
+            if state == inbox_page.PACKET_BY_COMMAND:
+                return {"ref": ref, "availability": "packet-required", "error": error}
+            built = _packet_result(ref, state, packet, error)
+        finally:
+            inbox_page.on_sender_budget.reset(token)
+    return inbox_page.summary_state(home, kind, ref, built=built)
+
+
+def _read_health_detail(home: Path, args: dict) -> dict:
+    from . import health_page
+    _only(args)
+    _gate(home)
+    _own_ledger(home)
+    return health_page.health_detail(home)
+
+
+def _read_nightly_week(home: Path, args: dict) -> dict:
+    from . import health_page
+    _only(args, "end")
+    _gate(home)
+    return health_page.nightly_week(home, _day(args, "end") or date.today())
+
+
 READS: dict[str, Callable[[Path, dict], Any]] = {
+    "library": _read_library,
+    "host-add-info": _read_host_add_info,
+    "decisions": _read_decisions,
+    "nightly-run": _read_nightly_run,
+    "case-reason": _read_case_reason,
+    "weekly-archive": _read_weekly_archive,
+    "summary-state": _read_summary_state,
+    "health-detail": _read_health_detail,
+    "nightly-week": _read_nightly_week,
     "attention": _read_attention,
     "list": _read_list,
     "status": _read_status,
@@ -721,6 +895,9 @@ def _is_packet_request(request: object) -> bool:
     read = request.get("read")
     if read == "packet":
         return True
+    if read == "summary-state":
+        args = request.get("args")
+        return isinstance(args, dict) and args.get("kind") == "inbox-item"
     if read == "inbox-item":
         args = request.get("args")
         return isinstance(args, dict) and args.get("packet") is True
@@ -916,11 +1093,15 @@ def _load_readers() -> None:
         # `provenance` and `transcript_lines`: a packet quoting an agent
         # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
+        decision_page, health_page, library_page, page_slice, premise_sweep, summarise, weekly_facts,
         ledger, ledger_ops, places, provenance, record_cache, record_page, records, refs, report,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401
+
+    record_page.optional_producer("lesson_titles")
+    record_page.optional_producer("report_answers")
 
     # Bind the lazy platform backends before a landing can change them.
     fsops._backend()  # noqa: SLF001

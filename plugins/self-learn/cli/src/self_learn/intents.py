@@ -509,9 +509,9 @@ class RecoverResult:
 
 
 #: Humane UI lane 5 (gate r1 MINOR 3): transaction ops that never have a
-#: host phase -- a report summary (``summarise.save``) writes only its own
-#: ledger file -- so their roll-forward needs no recompile.
-NO_HOST_PHASE_OPS = frozenset({"summary"})
+#: host phase -- summary and lesson title writes touch only the ledger, so
+#: their roll-forward needs no recompile.
+NO_HOST_PHASE_OPS = frozenset({"summary", "title"})
 
 
 def rolled_forward_words(result: RecoverResult, intent_id: str) -> str:

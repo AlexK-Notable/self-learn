@@ -580,6 +580,19 @@ def is_repo_root(path: Path | str) -> bool:
     return bool(toplevel) and Path(toplevel).resolve() == target
 
 
+def project_registration_info(home: Path, path: str | None) -> dict:
+    """Registration choices for a recorded project, before the owner selects a mode."""
+    out = dict(path=path, registered=False, default_mode=effective_default_mode(home),
+               needs_init=None, error=None)
+    if not path:
+        return {**out, "error": "No recorded project folder for this bucket"}
+    registry = load_hosts(home)
+    registered = is_project_host(registry, path)
+    problem = host_path_problem(home, path, "project", mode="plain", check_marker=False)
+    return {**out, "registered": registered, "error": problem,
+            "needs_init": None if problem else not is_repo_root(path)}
+
+
 def _identity_missing_message(target: Path) -> str:
     """``host add --init``'s refusal when Git has no name or email
     (S-203): nothing was registered, and a retry skips the

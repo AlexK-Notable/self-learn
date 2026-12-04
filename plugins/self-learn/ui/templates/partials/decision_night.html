@@ -1,0 +1,54 @@
+{% from "partials/lesson_title.html" import title_words %}
+{% import "partials/components.html" as ui %}
+{% set fragment = '/decisions/run/' ~ (night_id | urlencode) %}
+<div class="decision-night" aria-live="polite">
+{% if night_error %}
+  {{ ui.state("error", "The review could not be read. " ~ night_error) }}
+  <a href="{{ decision_url(run=night_id) }}">Open review</a>
+{% elif night %}
+  {% if night.total %}
+  <ul class="decision-outcomes" aria-label="{{ night.total }} decisions by outcome">
+    {% for group, count in night.outcomes.items() if count %}<li data-outcome="{{ group }}">{{ group_words.get(group, group) }} <strong>{{ count }}</strong></li>{% endfor %}
+  </ul>
+  <h3 tabindex="-1" data-group-heading>Decisions {{ night.offset + 1 }}–{{ night.offset + night.rows | length }} of {{ night.total }}</h3>
+  <ol class="decision-cases" start="{{ night.offset + 1 }}">
+    {% for child in night.rows %}
+    {% set selected = night.selected_case == child.case_id %}
+    {% set reason_url = case_url(child.case_id, child.not_done) %}
+    <li id="case-{{ child.case_id }}" class="decision-case" data-group="{{ child.group }}">
+      {% if child.title_origin == 'fallback' %}<p class="decision-meta">Original wording</p>{% endif %}
+      <strong>{{ title_words(child.display_title or 'Case ' ~ (night.offset + loop.index)) }}</strong>
+      <p class="decision-meta">
+        {% if child.group == 'refused' %}{{ not_done_words.get(child.not_done, not_done_fallback) }}
+        {% elif child.group == 'unknown' %}Outcome unknown
+        {% else %}{{ verb_words.get(child.verb, child.verb or group_words.get(child.group, child.group)) }}{% endif %}
+      </p>
+      <details{% if selected %} open{% else %} hx-get="{{ reason_url }}" hx-trigger="toggle once" data-background-read
+          hx-target="find .run-decision-body" hx-swap="innerHTML"{% endif %}>
+        <summary data-focus-key="why-{{ child.case_id }}">Why?</summary>
+        <div class="run-decision-body" aria-live="polite">
+          {% if selected %}
+            {% with case=night.reason, case_error=night.case_error, case_retry=reason_url %}
+            {% include "partials/workspace_case.html" %}
+            {% endwith %}
+          {% else %}
+            <p>Opening the case… <a href="{{ reason_url }}">Open case</a></p>
+          {% endif %}
+        </div>
+        {% for lesson_id in child.lesson_ids %}<a href="/record/{{ lesson_id | urlencode }}">View lesson <span class="astra-meta">{{ lesson_id }}</span></a>{% endfor %}
+        <a href="{{ decision_url(run=night_id, case=child.case_id) }}#case-{{ child.case_id }}">Link to this decision</a>
+      </details>
+    </li>
+    {% endfor %}
+  </ol>
+  <nav class="decision-pagination" aria-label="Nightly review pages">
+    {% if night.offset %}<a href="{{ decision_url(run=night_id, offset=[0, night.offset - 8] | max) }}#run-{{ night_id }}"
+       hx-get="{{ fragment }}?offset={{ [0, night.offset - 8] | max }}" hx-target="closest .decision-night" hx-swap="outerHTML settle:0ms" data-night-paging>← Previous eight</a>{% endif %}
+    {% if night.next is not none %}<a href="{{ decision_url(run=night_id, offset=night.next) }}#run-{{ night_id }}"
+       hx-get="{{ fragment }}?offset={{ night.next }}" hx-target="closest .decision-night" hx-swap="outerHTML settle:0ms" data-night-paging>Next eight →</a>{% endif %}
+  </nav>
+  {% else %}
+    {{ ui.state("empty", "The review recorded no cases.") }}
+  {% endif %}
+{% endif %}
+</div>

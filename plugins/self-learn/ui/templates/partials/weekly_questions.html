@@ -1,0 +1,14 @@
+{% from "partials/question_answer.html" import question_answer %}
+<section id="questions" class="week-zone" data-report-questions>
+<h2>Your questions</h2>
+{% for q in view.questions %}
+<article class="week-question" id="question-{{ q.subject_id }}">
+<h3>{{ q.prompt }}</h3>
+{% if q.state == "answered" and not q.receipt %}<p>Answered · receipt details unavailable.</p>{% endif %}
+{{ question_answer(q, "qa-" ~ loop.index) }}
+{% if not q.item_id and q.state in ('unknown','open') %}<a href="/inbox">Check in Inbox →</a>{% endif %}
+</article>
+{% endfor %}
+{% if view.loose %}<div class="week-loose"><h3>As published</h3>{{ view.loose }}<a href="/inbox">Check in Inbox →</a></div>
+{% elif not view.questions %}<p>{{ "Nothing needs you this week." if view.has_questions else "This report has no indexed questions." }}</p>{% endif %}
+</section>
