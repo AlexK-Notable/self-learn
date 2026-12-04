@@ -15,7 +15,7 @@ HOOK = Path(__file__).resolve().parents[2] / "hooks" / "self-learn-pending.sh"
 _MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
 
 
-def _run_hook(tmp_path: Path, payload: dict[str, object]) -> subprocess.CompletedProcess[str]:
+def _run_hook(tmp_path: Path, payload: dict[str, object] | None, *, rc: int = 0) -> subprocess.CompletedProcess[str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     for name in ("bash", "env", "jq", "timeout", "cat"):
@@ -25,9 +25,8 @@ def _run_hook(tmp_path: Path, payload: dict[str, object]) -> subprocess.Complete
     fake = bindir / "self-learn"
     fake.write_text(
         "#!/usr/bin/env bash\n"
-        "cat <<'STATUS_JSON'\n"
-        f"{json.dumps(payload)}\n"
-        "STATUS_JSON\n",
+        + (f"cat <<'STATUS_JSON'\n{json.dumps(payload)}\nSTATUS_JSON\n" if payload is not None else "")
+        + f"exit {rc}\n",
         encoding="utf-8",
     )
     fake.chmod(_MODE)
@@ -145,3 +144,9 @@ def test_notices_print_under_one_header_with_the_more_line(tmp_path: Path) -> No
 def test_hook_is_executable() -> None:
     assert HOOK.is_file()
     assert os.access(HOOK, os.X_OK)
+
+
+def test_failed_status_without_output_is_reported(tmp_path):
+    result = _run_hook(tmp_path, None, rc=1)
+    assert result.returncode == 0
+    assert "status --fast failed (exit 1)" in result.stdout

@@ -204,11 +204,17 @@ def _session_start(executable: str, watchdog: str | None) -> None:
     except procs.BoundedTimeout:
         _degraded("self-learn status timed out after 4s")
         return
-    except (OSError, ValueError, MemoryError):
+    except (OSError, ValueError, MemoryError) as exc:
+        _degraded(f"could not run self-learn status --fast: {exc}")
         return
 
     if result.returncode == 124:
         _degraded("self-learn status timed out after 4s")
+        return
+    # Match Bash command substitution: trailing newlines and NUL bytes
+    # do not make an otherwise empty status response usable.
+    if result.returncode and not result.stdout.replace(b"\0", b"").rstrip(b"\n"):
+        _degraded(f"self-learn status --fast failed (exit {result.returncode})")
         return
     try:
         output = b"".join(f"{line}\n".encode("utf-8") for line in _status_lines(_documents(result.stdout)))
@@ -242,7 +248,7 @@ def _find_self_learn() -> str | None:
         if executable is not None:
             return executable
         # Bash command -v reports a non-executable PATH file when no
-        # executable is found. GNU timeout then fails quietly at launch.
+        # executable is found. GNU timeout reports exit 126 at launch.
         for entry in os.get_exec_path():
             candidate = os.path.join(entry or os.curdir, "self-learn")
             if os.path.exists(candidate) and not os.path.isdir(candidate):
