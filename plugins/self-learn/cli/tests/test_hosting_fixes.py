@@ -1274,3 +1274,68 @@ class TestHomeStateRepoRoot:
         after_head = git(parent, "rev-parse", "HEAD").stdout.strip()
         assert after_head == before_head  # no new commit landed
         assert git(parent, "status", "--porcelain").stdout.strip() == ""
+
+def test_plain_registration_checks_ledger_before_writing_its_marker(env, tmp_path, monkeypatch):
+    import os
+    from self_learn import hosts
+
+    home = tmp_path / "uninitialized"
+    home.mkdir()
+    project = tmp_path / "plain"
+    project.mkdir()
+    marker = project / hosts.MARKER_FILENAME
+    with pytest.raises(gitops.GitOpsError):
+        host_add(home, project, "project", mode="plain")
+    assert not marker.exists()
+
+    replace = os.replace
+
+    def fail_marker_replace(source, destination):
+        if Path(destination) == marker:
+            raise OSError("injected marker-write failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_marker_replace)
+    with pytest.raises(OSError, match="injected marker-write failure"):
+        host_add(env.ledger, project, "project", mode="plain")
+    assert not marker.exists()
+    assert not list(project.glob(f".{marker.name}.*.tmp"))
+    assert project not in load_hosts(env.ledger).projects
+
+
+@pytest.mark.parametrize("verb", ["add", "remove", "set-mode", "rebind"])
+def test_registry_write_keeps_change_committed_while_waiting_for_lock(
+    env, project_repo, tmp_path, monkeypatch, verb
+):
+    from contextlib import contextmanager
+    from self_learn import hosts, intents
+
+    extra = tmp_path / "concurrent"
+    extra.mkdir()
+    moved = tmp_path / "moved"
+    if verb != "add":
+        host_add(env.ledger, project_repo, "project")
+    if verb == "rebind":
+        project_repo.rename(moved)
+    original = intents.ledger_write
+    arrived = False
+
+    @contextmanager
+    def competing_writer(home, **kwargs):
+        nonlocal arrived
+        if not arrived:
+            arrived = True
+            hosts.host_add(home, extra, "project", mode="plain")
+        with original(home, **kwargs) as recovered:
+            yield recovered
+
+    monkeypatch.setattr(intents, "ledger_write", competing_writer)
+    if verb == "add":
+        host_add(env.ledger, project_repo, "project")
+    elif verb == "remove":
+        host_remove(env.ledger, project_repo)
+    elif verb == "set-mode":
+        hosts.host_set_mode(env.ledger, project_repo, "plain")
+    else:
+        host_rebind(env.ledger, str(project_repo), moved)
+    assert arrived and extra in load_hosts(env.ledger).projects
