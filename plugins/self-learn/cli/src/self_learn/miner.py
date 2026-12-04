@@ -3392,6 +3392,10 @@ def _run_session_engine(
             # its cursor and the store already moved: say so where a person looks
             _outcome(result, f"pending:{name}", "waiting-unreadable",
                      reason="no valid copy of this waiting answer could be read; it will be retried")
+        bad_tasks = sum(int(a.doc.get("tasks_unreadable") or 0) for a in earlier)
+        if bad_tasks:
+            log(f"run {run_id}: {bad_tasks} task(s) in waiting answers do not read and are left out; "
+                "their lessons land as usual")
         if unreadable:
             log(f"run {run_id}: {len(unreadable)} waiting answer file(s) do not read; they are left in "
                 "place for another recovery attempt (self-learn doctor miner)")

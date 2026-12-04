@@ -220,7 +220,8 @@ def save(
         "cursor": cursor,
         "learn": sorted(set(learn)),
         "checked": checked,
-        "tasks": list(tasks),
+        # a task the contract would refuse is never saved (review B m4)
+        "tasks": [t for t in tasks if not contract.validate_checked_tasks([t])],
         "items": items,
     }
     folder = pending_dir(miner_dir)
@@ -278,7 +279,10 @@ def _valid(doc: object) -> bool:
     if not isinstance(learn, list) or not all(isinstance(u, str) and u for u in learn):
         return False
     checked = doc.get("checked")
-    if contract.validate_checked_tasks(doc.get("tasks", [])) or contract.validate_checked_output(checked):
+    # review B m4: the tasks are not part of this check; a bad task is left
+    # out on load (:func:`_readable_tasks`) and never makes the lessons,
+    # sightings and rule checks beside it unreadable
+    if contract.validate_checked_output(checked):
         return False
     assert isinstance(checked, dict)
     expected = {(kind, i) for kind in ITEM_KINDS for i in range(len(checked[kind]))}
@@ -295,6 +299,18 @@ def _valid(doc: object) -> bool:
         if e["state"] == "writing" and not _valid_intent(e["kind"], e.get("intent")):
             return False
     return seen == expected
+
+
+def _readable_tasks(doc: dict[str, Any]) -> None:
+    """Keep only the tasks that pass ``miner-output`` on their own; count the
+    rest in ``tasks_unreadable`` (they are never stored or filed)."""
+    tasks = doc.get("tasks", [])
+    if not contract.validate_checked_tasks(tasks):
+        return
+    kept = [t for t in tasks if not contract.validate_checked_tasks([t])] if isinstance(tasks, list) else []
+    doc["tasks"] = kept[:contract.MAX_TASKS]
+    doc["tasks_unreadable"] = int(doc.get("tasks_unreadable") or 0) + (
+        len(tasks) - len(doc["tasks"]) if isinstance(tasks, list) else 1)
 
 
 def load_all(miner_dir: Path) -> tuple[list[Answer], list[str]]:
@@ -314,6 +330,7 @@ def load_all(miner_dir: Path) -> tuple[list[Answer], list[str]]:
         except (OSError, ValueError):
             broken.append(path.name)
             continue
+        _readable_tasks(doc)
         answers.append(Answer(path, doc))
     answers.sort(key=lambda a: (a.doc["saved_ns"], a.path.name))
     return answers, broken
