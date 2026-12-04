@@ -10,7 +10,7 @@ from self_learn_ui import charts, ledger
 from self_learn_ui.models import CliRead
 from support import make_env
 from test_routes import make_client
-from test_charts import REPORT, STATUS
+from test_charts import FIXTURE_YEAR, REPORT, STATUS
 
 LAST = date(2026, 11, 28)
 SERIES = {"days": 28, "tz": "-08:00", "rows": [
@@ -68,11 +68,11 @@ def _section(html, ident):
 def test_latest_week_clips_the_glyph_but_keeps_exact_table(page_client):
     text = _section(page_client.get("/report/body").text, "nights")
     assert "Decision cases by local opening date" in text
-    assert "Sun 22 Nov – Sat 28 Nov" in text
+    assert f"Sun 22 Nov{FIXTURE_YEAR} – Sat 28 Nov{FIXTURE_YEAR}" in text
     assert re.search(r'<rect class="cv-clipped"[^>]+height="112"', text)
     assert text.count(">73</text>") == 3  # one label in each responsive drawing
     assert text.count('scope="row"') == 7
-    assert re.search(r'scope="row">Thu 26 Nov</th><td class="num">73</td>'
+    assert re.search(rf'scope="row">Thu 26 Nov{FIXTURE_YEAR}</th><td class="num">73</td>'
                      r'<td class="num">60</td><td class="num">4</td>'
                      r'<td class="num">2</td><td class="num">7</td>', text)
     assert "Looked at, kept as is" in text
@@ -136,9 +136,9 @@ def test_zero_missing_and_unclassified_outcomes_are_distinct():
         {"date": "2026-11-22", "decided": {"later": 1}, "verbs": {"future-action": 2, "defer": 1}},
     ]
     html = str(charts.health_week_chart(rows, nightly=False))
-    assert '>Fri 20 Nov</th><td class="num">0</td>' in html
-    assert '>Sat 21 Nov</th><td class="num">Unknown</td>' in html
-    assert '>Sun 22 Nov</th><td class="num">3</td>' in html
+    assert f'>Fri 20 Nov{FIXTURE_YEAR}</th><td class="num">0</td>' in html
+    assert f'>Sat 21 Nov{FIXTURE_YEAR}</th><td class="num">Unknown</td>' in html
+    assert f'>Sun 22 Nov{FIXTURE_YEAR}</th><td class="num">3</td>' in html
     assert 'class="cv-other"' in html and "Other recorded outcomes" in html
 
 
@@ -172,7 +172,7 @@ def test_captures_remain_readable_when_queue_history_fails():
               "error": "No git history"}
     html = str(charts.waiting_chart(series, captures=True))
     assert "Waiting lessons and captures by date" in html and ">Captured</th>" in html
-    assert '>Sun 22 Nov</th><td class="num">not known</td><td class="num">not known</td><td class="num">12</td>' in html
+    assert f'>Sun 22 Nov{FIXTURE_YEAR}</th><td class="num">not known</td><td class="num">not known</td><td class="num">12</td>' in html
     assert "<svg" not in html
 
 

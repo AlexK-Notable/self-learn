@@ -69,7 +69,7 @@
     Host commit <code>{{ evidence.host_commit_sha[:7] }}</code>.{% endif %}</p>
   {% elif evidence.action == "defer" %}
   <p>Deferred <code>{{ evidence.record_id }}</code> until
-    {{ evidence.deferred_until|calendar_words }}.</p>
+    <time datetime="{{ evidence.deferred_until }}">{{ evidence.deferred_until|calendar_words }}</time>.</p>
   {% elif evidence.action == "reject" %}
   <p>Denied <code>{{ evidence.record_id }}</code> — moved to
     {% if evidence.ledger_paths %}<code>{{ evidence.ledger_paths[0] }}</code>{% else %}resolved/{% endif %}.</p>
