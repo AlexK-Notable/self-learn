@@ -479,6 +479,18 @@ def role_of(
     return "relay"
 
 
+def needs_sender_retry(entry: dict, sent: provenance.SentIndex) -> bool:
+    """Could a missing delivery change who gets credit for these words?"""
+    if sent.complete:
+        return False
+    role = role_of(entry, sent=sent)
+    if role not in ("user", "agent") or entry.get("promptSource") == provenance.SUGGESTION_ACCEPTED:
+        return False
+    wrapped = provenance.is_hc_delivered(_raw_text(entry))
+    # Untagged words can lose user credit; a wrapped delivery can gain it.
+    return (role == "user" and not wrapped) or (role == "agent" and wrapped)
+
+
 def _typed(entry: dict, text: str, sent: provenance.SentIndex | None) -> str:
     """Rule 10: a typed turn is the person's unless an agent wrote it."""
     return "agent" if provenance.agent_written(entry, text, sent) else "user"

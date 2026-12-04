@@ -3443,6 +3443,7 @@ def _run_session_engine(
     processed: list[tuple[SessionSlice, bool]] = []  # skipped: their cursors advance
     to_call: list[tuple[SessionSlice, engine_mod.Plan, bool]] = []
     deferred = 0
+    provenance_held = 0
     seen: set[str] = set()
     halted_by_reason: Counter[str] = Counter()
     claimed: frozenset[str] = frozenset()
@@ -3469,13 +3470,18 @@ def _run_session_engine(
             # session already planned for a call this run read as judged,
             # so the fork's spine shows them as mined and one lands once
             judged = snapshot | claimed if claimed else snapshot
-            plan = engine_mod.plan_session(
-                s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
-                spine_tokens=cfg.spine_tokens, index=index, records=records,
-                # a preview's tools read its own copy of the index, never the live file
-                index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
-                if preview else None,
-            )
+            try:
+                plan = engine_mod.plan_session(
+                    s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
+                    spine_tokens=cfg.spine_tokens, index=index, records=records,
+                    # a preview's tools read its own copy of the index, never the live file
+                    index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
+                    if preview else None,
+                )
+            except engine_mod.IncompleteProvenance:
+                deferred += 1
+                provenance_held += 1
+                continue
             plans.append(plan)
             if plan.skip is not None:
                 processed.append((s, hp.halt))
@@ -3487,6 +3493,8 @@ def _run_session_engine(
     finally:
         if index is not None:
             index.close()
+    if provenance_held:
+        log(f"run {run_id}: {provenance_held} session(s) deferred until sender evidence can be read")
     if halted_by_reason:
         log(
             f"run {run_id}: halted {sum(halted_by_reason.values())} sessions, the rest of each never mined ("
@@ -3499,6 +3507,8 @@ def _run_session_engine(
 
     # Flood gate (§8 Q3): nothing is called and no cursor moves; no
     # waiting answer lands either (`drain` checks the gate for every run)
+    if provenance_held and not to_call:
+        return stop("failed", "sender evidence is incomplete; session cursors retained for retry")
     gated = bool(to_call) and not preview and gate_closed()
     calling = bool(to_call) and not gated
 
@@ -3991,11 +4001,15 @@ def backfill_tasks(
                 if len(plans) >= max_sessions:
                     break
                 hp = halt_point(s, mined_scheduled=mined_scheduled)
-                plan = engine_mod.plan_session(
-                    s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
-                    spine_tokens=cfg.spine_tokens, index=index, records=records,
-                    index_file=index.path if index is not None else folder.path / "copies" / "no-index",
-                )
+                try:
+                    plan = engine_mod.plan_session(
+                        s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
+                        spine_tokens=cfg.spine_tokens, index=index, records=records,
+                        index_file=index.path if index is not None else folder.path / "copies" / "no-index",
+                    )
+                except engine_mod.IncompleteProvenance:
+                    log(f"backfill {run_id}: deferred a session because sender evidence was unavailable")
+                    continue
                 if plan.skip is None:
                     plans.append((s, plan))
         finally:

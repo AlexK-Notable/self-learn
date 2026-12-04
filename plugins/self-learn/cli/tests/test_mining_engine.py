@@ -303,6 +303,32 @@ def test_e2_at_most_parallel_calls_in_flight_and_the_warm_up_first(home, root, t
     assert all(t >= first_end for t in starts[1:])
 
 
+def test_sender_read_failure_holds_the_recipient_cursor(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1sender-0000"
+    rows = session_rows(sid, host(tmp_path))
+    path = write_session(root, sid, rows)
+    sender = root / "another" / "orchestrator.jsonl"
+    sender.parent.mkdir()
+    sender.write_text(json.dumps({"type": "assistant", "timestamp": rows[1]["timestamp"],
+                                 "sessionId": "orchestrator", "message": {"content": [
+                                     {"type": "tool_use", "name": "Bash", "input": {
+                                         "command": 'hc send worker "stop. you never ran make check, the log is empty"'}}]}}) + "\n")
+    backend.answers[sid] = output([lesson()])
+    read = provenance._file_sends
+
+    def fault(p, *args):
+        if p == sender:
+            raise PermissionError("synthetic sender read failure")
+        return read(p, *args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(provenance, "_file_sends", fault)
+        run(home)
+    assert cursor(path) is None and not pending(home)
+    run(home)
+    assert cursor(path)["lines"] == len(rows) and not pending(home)
+
+
 def test_e2_parallel_is_clamped_to_eight(home, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "50")
     monkeypatch.setenv("SELF_LEARN_MINER_SPINE_TOKENS", "10")

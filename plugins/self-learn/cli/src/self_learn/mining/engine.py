@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Container, Mapping, Sequence
 
-from .. import invocation, lesson_writing, provenance, settings, worker
+from .. import invocation, lesson_writing, provenance, refs, settings, worker
 from ..invocation import failure_class
 from ..primitives import fsops
 from ..records import Record
@@ -331,6 +331,10 @@ def _first_cwd(entries: Sequence[dict[str, Any] | None]) -> str | None:
     return None
 
 
+class IncompleteProvenance(Exception):
+    """Sender evidence needed to judge a transcript was unavailable."""
+
+
 def plan_session(
     path: Path,
     start_line: int,
@@ -362,6 +366,9 @@ def plan_session(
     if first > last:
         plan.skip = "nothing-new"
         return plan
+    if not sent.complete and any(entry and refs.needs_sender_retry(entry, sent)
+                                 for entry in session.entries[:last]):
+        raise IncompleteProvenance()
     reason = spine_mod.skip_reason(session, first, last, judged_uuids=judged_uuids, sent=sent)
     if reason is not None:
         plan.skip = reason
