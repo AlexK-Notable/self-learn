@@ -34,14 +34,14 @@ def reads_seen(monkeypatch):
     seen: list[tuple[str, bool]] = []
     real = ledger._read  # noqa: SLF001
 
-    def wrapper(home, read, args=None):
+    def wrapper(home, read, args=None, **transport):
         try:
             asyncio.get_running_loop()
             on_loop = True
         except RuntimeError:
             on_loop = False
         seen.append((read, on_loop))
-        return real(home, read, args)
+        return real(home, read, args, **transport)
 
     monkeypatch.setattr(ledger, "_read", wrapper)
     return seen
@@ -316,12 +316,12 @@ def test_the_bucket_page_and_its_slow_section_read_the_bucket_once_each(tmp_path
     more reads, red."""
     sb, _records = _seed(tmp_path)
     c, _runner, _manager = make_client(sb)
-    assert c.get("/bucket/skill/s").status_code == 200
+    assert c.get("/bucket/skill/s?queue=1").status_code == 200
     assert [name for name, _ in reads_seen] == ["bucket"]
     reads_seen.clear()
     monkeypatch.setattr(ledger, "report", lambda home, **kw: CliRead(data={"routed_live": []}))
     assert c.get("/bucket/skill/s/later").status_code == 200
-    assert [name for name, _ in reads_seen] == ["bucket"]
+    assert [name for name, _ in reads_seen] == ["status", "bucket"]
 
 
 # ------------------------------------------- the confirm clears only its own

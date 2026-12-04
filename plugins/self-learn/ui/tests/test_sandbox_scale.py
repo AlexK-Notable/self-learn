@@ -265,10 +265,10 @@ def test_world_reads_and_serves_the_owner_corpus(owner_world):
     token.parent.mkdir(parents=True)
     token.write_text("sandbox-test-token")
     if not clear:
-        def binding():
+        def binding(item_id=qid, subject="q-original-recording"):
             report = public(home, "weekly-report", date=manifest["report_dates"][0], detail=True)
-            published = next(q for q in report["questions"] if q["subject_id"] == "q-original-recording")
-            opened = public(home, "inbox-item", item_id=qid, answered=True, report_question=True)
+            published = next(q for q in report["questions"] if q["subject_id"] == subject)
+            opened = public(home, "inbox-item", item_id=item_id, answered=True, report_question=True)
             assert opened["report_question"] == published
             return published
 
@@ -280,6 +280,24 @@ def test_world_reads_and_serves_the_owner_corpus(owner_world):
         replay = attention_answers.answer(home, qid, option="opt-no", launch=False, **guards)
         assert binding()["receipt"] == first.receipt == replay.receipt
         assert public(home, "attention")["counts"]["needs_you"] == 3
+
+        words_id = urls["words_inbox"].split("/")[-1]
+        with client(home) as browser:
+            for rev, (instance, words) in enumerate((
+                ("qa-proof", "Retain the signed proof."),
+                ("ws-answer", "Retain the proof with the intake register."),
+            ), start=1):
+                current = binding(words_id, "q-proof-owner")
+                reply = browser.post(urls["words_inbox"] + "/answer", headers={"HX-Request": "true"}, data={
+                    "instance_id": instance, "intent": "words", "text": words,
+                    "subject_id": current["subject_id"], "report_id": current["report_id"],
+                    "expected_revision": current["revision"], "question_version": current["question_version"],
+                    "submission_token": f"sandbox-typed-submission-{rev}",
+                })
+                assert reply.status_code == 200 and f"Revision {rev}" in reply.text and words in reply.text
+                receipt = binding(words_id, "q-proof-owner")["receipt"]
+                assert (receipt["revision"], receipt["origin"], receipt["exact_text"]) == (rev, "typed", words)
+        assert public(home, "attention")["counts"]["needs_you"] == 2
     latest_file = home / "overseer" / "latest-report.md"
     latest_file.write_text("Disposable edit before reset.")
     assert public(home, "weekly-report")["text"] != latest["text"]
