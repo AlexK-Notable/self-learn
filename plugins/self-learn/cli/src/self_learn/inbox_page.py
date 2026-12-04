@@ -222,7 +222,7 @@ def weekly_report(home: Path, date: str | None = None, *, edition: int | None = 
         return {"text": None, "error": NO_SUCH_REPORT}
     suffix = f"-{edition}" if edition else ""
     path = Path(home) / "overseer" / (f"{date}-report{suffix}.md" if date else "latest-report.md")
-    if edition and path.resolve() != path:
+    if edition and path.resolve() != home.resolve() / path.relative_to(home):
         return {"text": None, "error": NO_SUCH_REPORT}
     try:
         return {"text": path.read_bytes().decode("utf-8"), "error": None}
@@ -344,7 +344,7 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
         out["report"] = None if date is None else {"date": date, **weekly_report(home, date)}
     if with_question:
         selected = listed or out.get("answered") or out.get("successor")
-        out["report_question"] = item_report_question(home, selected, collected, day=report_date)
+        out["report_question"] = item_report_question(home, selected, day=report_date)
     return out
 
 
@@ -371,7 +371,7 @@ def archive_headers(home: Path, *, start: str = "", end: str = "9999", before: s
         for number, path in editions.items():
             error = None
             try:
-                if number > 1 and path.resolve() != path:
+                if number > 1 and path.resolve() != home.resolve() / path.relative_to(home):
                     continue
                 with path.open("rb") as handle:
                     heading = weekly_facts.parse_heading(handle.readline(1024).decode()) or {}
@@ -510,24 +510,20 @@ def summary_state(home: Path, kind: str, ref: str, *, text: str | None = None,
             "availability": "unavailable" if state["error"] else "available"}
 
 
-def _report_questions(home: Path, report_id: str, prompts: dict, *, items: list | None = None,
-                      manifest: dict | None = None) -> list:
+def _report_questions(home: Path, report_id: str, prompts: dict, *, manifest: dict | None = None) -> list:
     from . import attention, record_page
     if not prompts:
         return []
     published = [{"subject_id": q, "prompt": prompt} for q, prompt in prompts.items()]
-    if items is None:
-        # Only question and successor bindings are needed. Avoid collect()'s
-        # registration snapshot, case index and conversation-per-item walk.
-        ctx = attention._Ctx(home, attention.cache_dir(home), attention._now(), True,
-                             attention._statements(home), attention._choices(home), attention._outcomes(home),
-                             attention._withdrawn(home), [])
-        items = attention._src_asks(home, ctx) + attention._src_withdrawn(home, ctx)
+    items = attention.question_items(home)
     answers = record_page.optional_producer("report_answers")
     if answers:
         snapshots = (manifest or {}).get("questions")
         snapshots = snapshots.get("questions") if isinstance(snapshots, dict) else None
         extra = {"published": [r for r in snapshots if isinstance(r, dict)]} if isinstance(snapshots, list) else {}
+        instant = (manifest or {}).get("published_at") or (manifest or {}).get("completed_at")
+        if instant:
+            extra["published_at"] = instant
         return answers.project_questions(home, report_id, published, items=items, **extra)
     bindings = {row["subject"]: row for row in items if row["kind"].startswith("ask.")}
     states = _question_states(home, list(prompts))
@@ -536,7 +532,7 @@ def _report_questions(home: Path, report_id: str, prompts: dict, *, items: list 
              **states.get(row["subject_id"], {"state": "unknown"})} for row in published]
 
 
-def item_report_question(home: Path, item: dict | None, items: list, day: str | None = None) -> dict | None:
+def item_report_question(home: Path, item: dict | None, day: str | None = None) -> dict | None:
     """The newest publication that names this item's exact question, or the requested date."""
     from . import weekly_facts
     subject = (item or {}).get("subject")
@@ -563,7 +559,7 @@ def item_report_question(home: Path, item: dict | None, items: list, day: str | 
                             run = heading.get("run") if heading.get("date") == candidate else None
                             manifest = _weekly_manifest(home, run, candidate)
                             return _report_questions(home, candidate, {subject: match[2]},
-                                                     items=items, manifest=manifest)[0]
+                                                     manifest=manifest)[0]
         except FileNotFoundError:
             continue
     return None

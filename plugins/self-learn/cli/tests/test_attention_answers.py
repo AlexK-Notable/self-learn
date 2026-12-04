@@ -449,6 +449,11 @@ def test_an_approve_on_a_plan_with_sudo_steps_waits_for_i_ran_it(tmp_path):
     assert (waiting["class"], waiting["because"], waiting["state"]) == ("needs-you", "sudo", "awaiting-sudo")
     assert answers.RAN_SUDO_OPTION in [o["id"] for o in answers._options_for(waiting, None)]
 
+    guard = _guard(_report_question(home, "q-restart-daemon"), "guarded-sudo-acknowledgement")
+    head = git(home, "rev-parse", "HEAD").stdout
+    with pytest.raises(answers.AnswerError, match="cannot confirm sudo"):
+        answers.answer(home, item["id"], option=answers.RAN_SUDO_OPTION, **guard)
+    assert head == git(home, "rev-parse", "HEAD").stdout and len(_choices(home)) == 1
     ran = answers.answer(home, item["id"], option=answers.RAN_SUDO_OPTION)
 
     assert ran.state == "running" and len(_calls(tmp_path, "systemd-run")) == 1
@@ -1590,3 +1595,39 @@ def test_guarded_submit_refuses_a_failed_read_before_writing(tmp_path, monkeypat
     assert refused.value.exit_code == 3
     assert git(home, "rev-parse", "HEAD").stdout == head
     assert not workspace.rows(home, q["item_id"])
+
+
+def test_inbox_preflight_and_approval_launch_release_the_commit_lock(tmp_path, monkeypatch):
+    from self_learn.primitives import locks
+    home = make_home(tmp_path)
+    subject = "q-review-approval"
+    _index(home, [_system_ask(subject, [])])
+    q = _report_question(home, subject)
+    calls = []
+    for name in ("_items", "_launch"):
+        original = getattr(answers, name)
+        def observed(*args, _name=name, _original=original, **kwargs):
+            assert not locks.held_here(answers.gitops.commit_lock_path(home))
+            calls.append(_name)
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(answers, name, observed)
+    settings.config_set(home, "attention.terminal", "alacritty -e")
+    result = answers.answer(home, q["item_id"], option="opt-yes", confirm=True,
+                            **_guard(q, "review-approval-token"))
+    assert result.receipt and calls.count("_items") >= 2 and calls.count("_launch") == 1
+
+
+def test_weekly_binding_agrees_with_answer_after_class_override(tmp_path, monkeypatch):
+    from self_learn import inbox_page
+    home = make_home(tmp_path)
+    subject = "q-review-override"
+    row = _system_ask(subject, [])
+    _index(home, [row])
+    initial = _report_question(home, subject)
+    answers.answer(home, initial["item_id"], option="opt-yes", confirm=True, launch=False)
+    monkeypatch.setattr(attention, "_class_overrides", lambda h: {"approved.pending": "silent"})
+    day = _iso()[:10]
+    q, = inbox_page._report_questions(home, day, {subject: row["text"]})
+    assert q["item_id"] == initial["item_id"] and q["revision"] == 1
+    result = answers.answer(home, q["item_id"], option="opt-no", **_guard(q, "review-override-token"))
+    assert result.receipt["revision"] == 2 and result.receipt["option_id"] == "opt-no"
