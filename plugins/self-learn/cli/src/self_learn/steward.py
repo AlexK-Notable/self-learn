@@ -6,6 +6,7 @@ This module owns every ledger write made from those files.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
@@ -13,12 +14,13 @@ import re
 import shutil
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace as dataclass_replace
 from datetime import date, datetime, timedelta, timezone
 from operator import itemgetter
 from pathlib import Path
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, cast
 
 from ruamel.yaml import YAML, YAMLError
@@ -712,12 +714,14 @@ def _scope_bucket(value: object) -> str:
     return "skill"
 
 
-def _manifest_paths_at_head(home: Path) -> list[str]:
+def _manifest_paths_at_head(home: Path, at: str = "HEAD") -> list[str] | None:
+    """The committed run-manifest paths at *at*; ``None`` when the tree
+    cannot be listed (an unborn ledger, a git failure)."""
     proc = gitops._git(  # noqa: SLF001 -- committed-tree discovery seam
-        home, "ls-tree", "-r", "--name-only", "HEAD", "--", "cases/runs"
+        home, "ls-tree", "-r", "--name-only", at, "--", "cases/runs"
     )
     if proc.returncode != 0:
-        return []
+        return None
     return [
         line
         for line in proc.stdout.splitlines()
@@ -725,19 +729,67 @@ def _manifest_paths_at_head(home: Path) -> list[str]:
     ]
 
 
-def committed_manifests(home: Path | str) -> list[dict]:
-    """Read delegated-run state only from committed Git objects."""
+class CommittedManifests(list):
+    """:func:`committed_manifests`' result: the steward manifests, oldest
+    start first, with the exact commit they were read at (``revision``) and
+    whether every committed manifest file at it was read (``complete``). A
+    best-effort read skips an unreadable file, so only a complete read may
+    be cached for its revision (D-6)."""
+
+    complete: bool = False
+    revision: str | None = None
+
+
+#: D-6 / F-17: a verified, complete manifest snapshot the scheduler already
+#: read for one ledger at its HEAD, installed by :func:`reusing_manifests`
+#: for the readers its due check calls, so an open, idle slot reads the
+#: committed manifests once per tick (or once per HEAD), not once per reader.
+_MANIFEST_SNAPSHOT: ContextVar[tuple[Path, CommittedManifests] | None] = ContextVar(
+    "steward_manifest_snapshot", default=None
+)
+
+
+@contextmanager
+def reusing_manifests(home: Path | str, rows: Sequence[dict]) -> Iterator[None]:
+    """Within the block, :func:`committed_manifests` for *home* answers from
+    *rows* (a complete read at the ledger's current HEAD) instead of reading
+    Git again. Each caller still gets its own deep copy."""
+    snapshot = rows if isinstance(rows, CommittedManifests) else CommittedManifests(rows)
+    token = _MANIFEST_SNAPSHOT.set((Path(home).resolve(), snapshot))
+    try:
+        yield
+    finally:
+        _MANIFEST_SNAPSHOT.reset(token)
+
+
+def committed_manifests(home: Path | str) -> CommittedManifests:
+    """Read delegated-run state only from committed Git objects, all at one
+    resolved HEAD commit (a commit landing mid-read cannot mix two trees)."""
     resolved = Path(home)
+    snapshot = _MANIFEST_SNAPSHOT.get()
+    if snapshot is not None and snapshot[0] == resolved.resolve():
+        copied = CommittedManifests(copy.deepcopy(list(snapshot[1])))
+        copied.complete, copied.revision = snapshot[1].complete, snapshot[1].revision
+        return copied
+    out = CommittedManifests()
+    head = gitops._git(resolved, "rev-parse", "--verify", "-q", "HEAD^{commit}")  # noqa: SLF001
+    sha = head.stdout.strip() if head.returncode == 0 else ""
+    paths = _manifest_paths_at_head(resolved, sha) if sha else None
+    complete = paths is not None
     manifests: list[dict] = []
-    for rel in _manifest_paths_at_head(resolved):
+    for rel in paths or []:
         run_id = Path(rel).stem
         try:
-            manifest = execution_evidence.read_manifest(resolved, run_id, at="HEAD")
+            manifest = execution_evidence.read_manifest(resolved, run_id, at=sha)
         except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError):
+            complete = False
             continue
         if manifest.get("actor") == "steward":
             manifests.append(manifest)
-    return sorted(manifests, key=lambda row: str(row.get("started_at") or ""))
+    out.extend(sorted(manifests, key=lambda row: str(row.get("started_at") or "")))
+    out.complete = complete
+    out.revision = sha or None
+    return out
 
 
 def _dirty_truth_paths(home: Path) -> list[str]:

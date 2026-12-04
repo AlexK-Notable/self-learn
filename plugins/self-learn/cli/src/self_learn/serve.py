@@ -1324,22 +1324,70 @@ def _cached_review_overdue(home: Path, cache_dir: Path, now: float) -> bool:
     return head is not None and data.get("head") == head
 
 
-# Only one ledger is scheduled per host. Recheck occasionally even on an
-# unchanged HEAD: the manifest reader can skip a temporarily unreadable blob.
+# D-6 / F-17: one complete steward-manifest snapshot per resolved ledger and
+# exact Git HEAD. Only a read that covered every committed manifest at the
+# HEAD it was taken at is kept: the reader skips an unreadable file, and a
+# partial list must stay retryable on the same HEAD. An unchanged HEAD is
+# still re-read now and then (`steward.RETRY_SECS`), as a backstop.
 _manifest_cache: tuple[Path, str, float, list[dict]] | None = None
 
 
-def _scheduler_manifests(home: Path, now: float) -> list[dict]:
+def _scheduler_manifests(home: Path, now: float) -> tuple[list[dict], bool]:
+    """The committed steward manifests for the due check, and whether they
+    are a verified complete read at the ledger's current HEAD (only then may
+    the due check's own readers reuse them)."""
     global _manifest_cache
+    key = home.resolve()
     head = _ledger_head(home)
     if head and _manifest_cache:
         ledger, revision, loaded, rows = _manifest_cache
-        if (ledger, revision) == (home, head) and 0 <= now - loaded < steward.RETRY_SECS:
-            return rows
+        if (ledger, revision) == (key, head) and 0 <= now - loaded < steward.RETRY_SECS:
+            return rows, True
     rows = steward.committed_manifests(home)
-    if head and head == _ledger_head(home):
-        _manifest_cache = home, head, now, rows
-    return rows
+    # A result with no revision (a test's stand-in reader) counts as read at
+    # the HEAD seen on both sides of the read.
+    revision = getattr(rows, "revision", head)
+    complete = bool(getattr(rows, "complete", True))
+    verified = bool(head) and complete and revision == head and head == _ledger_head(home)
+    if verified:
+        _manifest_cache = key, cast(str, head), now, rows
+    return rows, verified
+
+
+#: D-5: the newest dispositions that leave a lesson the steward's again at
+#: the same version -- sent back to it, or held and then let go.
+_OWED_AGAIN_STATES = frozenset({"returned", "held"})
+
+
+def _owed_again(home: Path, input_paths: list[Path], manifests: list[dict]) -> bool:
+    """D-5: whether an eligible lesson's NEWEST committed disposition, in
+    selection order and whatever its state, is `returned` or `held` for the
+    lesson's current committed version. Such a lesson is new work on its
+    own: before, an old record handed back to the steward waited, on a
+    quiet night, for some unrelated input to make the steward due. A lesson
+    the overseer still holds is not eligible at all, so never counted here.
+    Reads the committed version only of those few candidates (one
+    `git ls-tree`)."""
+    latest: dict[str, dict] = {}
+    for manifest in manifests:  # oldest start first
+        for packet in manifest.get("packets") or []:
+            if not isinstance(packet, dict):
+                continue
+            for rid, row in (packet.get("dispositions") or {}).items():
+                if isinstance(row, dict):
+                    latest[str(rid)] = row
+    candidates = [
+        path for path in input_paths
+        if (latest.get(path.stem) or {}).get("state") in _OWED_AGAIN_STATES
+    ]
+    if not candidates:
+        return False
+    versions = steward._committed_blobs(home, candidates)
+    return any(
+        versions.get(path) is not None
+        and latest[path.stem].get("input_version") == versions[path]
+        for path in candidates
+    )
 
 
 def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
@@ -1359,7 +1407,7 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         return False
     if intents.classify_status(home).stopped:
         return False
-    manifests = _scheduler_manifests(home, now)
+    manifests, verified = _scheduler_manifests(home, now)
     unfinished = [row for row in manifests if row.get("status") != "complete"]
     if unfinished:
         # S-115: committed unfinished work -- a failed attempt, an
@@ -1401,6 +1449,21 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         cooldown = cast(int | float | str, cooldown_value)
         if now - selected_epoch < float(cooldown) or selected_epoch >= _steward_slot(cache_dir, now, home):
             return False
+    # F-17 / D-6: the slot is open. The readers below walk the committed
+    # manifests themselves; with a verified complete snapshot in hand they
+    # answer from it instead of reading every manifest blob again.
+    if verified:
+        with steward.reusing_manifests(home, manifests):
+            return _steward_has_work(home, cache_dir, now, manifests, selected_epoch)
+    return _steward_has_work(home, cache_dir, now, manifests, selected_epoch)
+
+
+def _steward_has_work(
+    home: Path, cache_dir: Path, now: float, manifests: list[dict], selected_epoch: float | None,
+) -> bool:
+    """The open-slot half of :func:`_steward_is_due`: whether anything is
+    waiting for the steward (cooldown, STOP, retries and the nightly slot
+    are already settled)."""
     reconsider, _predecessors = steward._reconsider_proposals(home)
     input_paths = _eligible_input_paths(home)
     # U3a: an unhandled suspected rule violation is an input too; like a
@@ -1435,6 +1498,10 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         # S-114: nothing else is waiting; only an overdue review
         # can make the steward due now.
         return _premise_review_overdue(home, manifests, cache_dir, now)
+    # D-5: a lesson handed back to the steward at its current version is
+    # new work by itself, however old its record.
+    if _owed_again(home, input_paths, manifests):
+        return True
     # S-81 (gate S1d R2): an input is new work when no run has SELECTED
     # inputs since its record -- or the overseer's release of it -- was
     # committed. A run selects its inputs when it starts (`started_at`); a
