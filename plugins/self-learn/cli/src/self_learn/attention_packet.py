@@ -31,6 +31,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -705,15 +706,23 @@ def _file(path: str, limits: _Limits, where: str) -> dict:
         text = "\n".join(shown[:200])
         truncated = len(shown) > 200
     else:
+        truncated = False
         try:
-            raw = p.read_bytes()[: MAX_TEXT_CHARS * 2]
-            text = raw.decode("utf-8", errors="replace")
+            if not p.is_file():
+                raise OSError("not a regular file")
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(p, flags), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise OSError("not a regular file")
+                allowance = MAX_TEXT_CHARS * 2
+                raw = stream.read(allowance + 1)
+            truncated = len(raw) > allowance
+            text = raw[:allowance].decode("utf-8", errors="replace")
         except OSError as exc:
             text = f"(cannot read: {exc})"
-        truncated = p.stat().st_size > len(text) if p.exists() else False
     excerpt = limits.clip(text, f"{where}.excerpt")
     return {"kind": "file", "path": path, "display": _display_path(path), "is_dir": is_dir,
-            "excerpt": excerpt, "truncated": bool(truncated or (excerpt or "").endswith("…"))}
+            "excerpt": excerpt, "truncated": truncated or f"{where}.excerpt" in limits.truncated}
 
 
 #: The most of a hook script read (the packet shows an excerpt of it).
