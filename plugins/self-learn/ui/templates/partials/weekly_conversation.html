@@ -1,0 +1,12 @@
+<div data-week-chat="{{ item_id }}">
+{% if error %}<p role="alert">{{ error }}</p>
+{% else %}
+{% for row in rows if row.role == 'agent' or row.kind == 'question' %}
+<blockquote><strong>{{ 'You asked' if row.role == 'user' else ('Agent draft' if row.kind == 'draft' else 'Agent reply') }}</strong>
+{% if row.redacted %}<p>[redacted: {{ row.redacted }}]</p>{% else %}<p>{{ row.text }}</p>{% endif %}</blockquote>
+{% endfor %}
+{% include "partials/workspace_ask.html" %}
+{% if in_flight %}<p role="status">{{ in_flight.text or 'The agent is answering…' }}</p>{% endif %}
+{% endif %}
+<a href="/inbox/{{ item_id }}">Open this run’s workspace →</a>
+</div>

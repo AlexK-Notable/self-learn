@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 from datetime import date as calendar_date
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
-from . import inbox_routes, ledger, routes
+from . import inbox_routes, ledger, report_view, routes, summary_routes
 
 router = APIRouter()
 
@@ -17,6 +19,16 @@ def _day(value: str) -> bool:
         return calendar_date.fromisoformat(value).isoformat() == value
     except ValueError:
         return False
+
+
+def _document(request: Request, date: str | None):
+    home = routes._home(request)
+    if date is not None and not _day(date):
+        return ledger.WeeklyReport(None, "no such report")
+    found = ledger.weekly_report(home, date, detail=True)
+    if not found.read and "unknown argument detail" in (found.error or ""):
+        return ledger.weekly_report(home, date)
+    return found
 
 
 @router.get("/weekly-reports", response_class=HTMLResponse)
@@ -48,7 +60,57 @@ def weekly_reports(request: Request, before: str | None = None) -> HTMLResponse:
     }, status_code=status)
 
 
+def _reader(request: Request, date: str | None, template: str):
+    report = _document(request, date)
+    status = 200
+    if report.text is None:
+        if report.read and report.error == "no such report":
+            status = 404
+        elif not report.read or report.error != "no weekly report has been written yet":
+            status = 503
+    detail = report.detail or {}
+    view = report_view.build(report.text, detail, date) if report.text is not None else None
+    reader_url = "/overseer-report" + ("/" + date if date and _day(date) else "")
+    canonical = reader_url
+    if date is None and view and view["date"] in report.dates:
+        canonical = f"/overseer-report/{view['date']}"
+    return routes._render(request, template, {
+        "view": view, "date": date, "report_text": report.text, "report_error": report.error,
+        "failed": status == 503,
+        "reader_url": reader_url, "canonical": canonical,
+        "in_short": summary_routes.box_for_report(request, report.text, view["date"] if view else None, detail.get("summary")),
+    }, status_code=status)
+
+
+@router.get("/weekly-reports/{date}/preview", response_class=HTMLResponse)
+def weekly_preview(request: Request, date: str) -> HTMLResponse:
+    return _reader(request, date, "partials/weekly_preview.html")
+
+
 @router.get("/overseer-report", response_class=HTMLResponse)
 @router.get("/overseer-report/{date}", response_class=HTMLResponse)
 async def overseer_report(request: Request, date: str | None = None) -> HTMLResponse:
-    return await inbox_routes.overseer_report(request, date)
+    return await asyncio.to_thread(_reader, request, date, "overseer_report.html")
+
+
+@router.get("/weekly-reports/conversation/{item_id}", response_class=HTMLResponse)
+def weekly_conversation(request: Request, item_id: str) -> HTMLResponse:
+    """Load only on disclosure. The shared Ask and Stop verbs own the conversation."""
+    error = None
+    ctx: dict = {}
+    if not re.fullmatch(r"att-[0-9a-f]{12}", item_id):
+        return HTMLResponse("Unknown report workspace.", status_code=404)
+    home = routes._home(request)
+    try:
+        data = ledger.inbox_item(home, item_id, with_list=False, rows=True, packet=True)
+        packet = ledger.attention_packet(home, item_id, command=True) if data.packet_by_command else data.packet
+        built = packet.data if packet else None
+        item = (built or {}).get("item") or {}
+        if item.get("id") != item_id or item.get("kind") != "decided.overseer-run":
+            raise ledger.ReadFailed((packet and packet.error) or "The report workspace is unavailable.")
+        ctx = {**inbox_routes._conversation_ctx(request, item, data.rows),
+               "ask": inbox_routes._ask_state(built), "item": item}
+    except ledger.ReadFailed as exc:
+        error = str(exc)
+    return routes._render(request, "partials/weekly_conversation.html",
+                          {**ctx, "item_id": item_id, "error": error}, status_code=503 if error else 200)
