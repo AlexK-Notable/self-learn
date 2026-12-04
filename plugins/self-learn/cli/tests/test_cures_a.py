@@ -764,6 +764,20 @@ class TestTeachStatement:
         assert statements.list_statements(home) == []
         assert not list(home.glob("user/pending/lrn-*.md"))
 
+    def test_statement_io_failure_preserves_lesson_receipt(self, tmp_path, monkeypatch, capsys):
+        home = make_home(tmp_path)
+        transcript(home, tmp_path)
+
+        def fail_write(*args, **kwargs):
+            raise OSError("synthetic write failure")
+
+        monkeypatch.setattr(statements, "add", fail_write)
+        rc = _teach(home, monkeypatch, "--session", "synthetic-stmt", "--statement", "Keep it small.")
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert "synthetic write failure" in err and "self-learn statement add" in err
+        assert len(list(home.glob("user/pending/lrn-*.md"))) == 1
+
     def test_statement_needs_a_session(self, tmp_path, monkeypatch, capsys):
         home = make_home(tmp_path)
         capsys.readouterr()
