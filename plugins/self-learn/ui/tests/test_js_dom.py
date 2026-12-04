@@ -3760,6 +3760,9 @@ class TestInFlightDisabling:
         # A REAL failed route confirm carrying the pinned dirty marker —
         # this round-trip is allowed to complete for real (the confirm
         # route never touches the pane manager / a real engine).
+        # Widen the ordinary HTMX settle window so a fast click between the
+        # refusal and its newly rendered recovery form is reproducible.
+        f2_page.evaluate("htmx.config.defaultSettleDelay = 600")
         f2_server.runner.queue_result(
             RunResult(
                 1,
