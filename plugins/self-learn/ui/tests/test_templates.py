@@ -129,3 +129,18 @@ def test_component_callers_own_labels_targets_and_confirmation():
                      'id="receipt-a"', 'datetime="2026-11-29"', 'typed', 'Change answer',
                      'href="/retry"', 'id="progress"', 'id="chart-caption"'):
         assert expected in page
+
+
+def test_confirmation_requires_an_available_radio_option():
+    from self_learn_ui.app import _build_templates
+
+    component = _build_templates().env.get_template("partials/components.html").module
+    available = {"id": "use", "label": "Use it"}
+    disabled = {"id": "wait", "label": "Wait", "disabled": True}
+    enabled_html = str(component.choices("Choose", "sample", [disabled, available], "Confirm"))
+    assert 'type="radio" required name="sample" value="use">' in enabled_html
+    assert 'class="astra-primary">Confirm</button>' in enabled_html
+    for options in ([], [disabled]):
+        html = str(component.choices("Choose", "sample", options, "Confirm"))
+        assert '<legend>Choose</legend>' in html
+        assert 'class="astra-primary" disabled>Confirm</button>' in html

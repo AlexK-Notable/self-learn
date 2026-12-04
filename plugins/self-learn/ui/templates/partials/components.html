@@ -27,7 +27,7 @@
 {% macro choices(prompt, name, options, confirm) -%}
 <fieldset class="astra-choices"><legend>{{ prompt }}</legend>
 {% for option in options %}<label><input type="radio" required name="{{ name }}" value="{{ option.id }}"{% if option.disabled %} disabled{% endif %}> {{ option.label }}</label>{% endfor %}
-</fieldset><button type="submit" class="astra-primary">{{ confirm }}</button>
+</fieldset><button type="submit" class="astra-primary"{% if not options | rejectattr("disabled") | list %} disabled{% endif %}>{{ confirm }}</button>
 {%- endmacro %}
 
 {% macro receipt(text, at, origin, id=none) -%}
