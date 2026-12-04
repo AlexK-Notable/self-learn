@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from self_learn_ui import ledger, title_routes
+from self_learn_ui import ledger
 from self_learn_ui.app import create_app
 from self_learn_ui.env import load_env
 from self_learn_ui.runner import FakeRunner, RunResult

@@ -88,6 +88,8 @@ async def _night(request: Request, run: str, case: str | None = None,
                                     run, case_id=case, cursor=None if case else offset)
     if (not isinstance(night, dict) or night.get("run_id") != run
             or not isinstance(night.get("day"), str) or not isinstance(night.get("rows"), list)
+            or not isinstance(night.get("offset"), int) or not isinstance(night.get("total"), int)
+            or not isinstance(night.get("outcomes"), dict)
             or any(not isinstance(row, dict) or not isinstance(row.get("case_id"), str)
                    for row in night["rows"]) or (offset and not case and not night["rows"])):
         raise ledger.ReadFailed("This group of decisions is unavailable.")
@@ -185,12 +187,14 @@ async def _page(request: Request, *, receipt: str | None = None,
     try:
         page = await asyncio.to_thread(ledger.decisions, inbox_routes._home(request),
                                        start=start, end=end, day=day, kind=kind, cursor=cursor)
-        if (not isinstance(page.get("rows"), list) or not isinstance(page.get("days"), list)
+        if (not isinstance(page, dict) or not isinstance(page.get("rows"), list) or not isinstance(page.get("days"), list)
                 or not isinstance(page.get("kinds"), list) or not isinstance(page.get("matching"), int)
                 or any(not isinstance(r, dict) or not isinstance(r.get("kind"), str) for r in page["rows"])):
             raise ledger.ReadFailed("The decision history is incomplete.")
         first, last = (date.fromisoformat(page["range"][key]) for key in ("from", "to"))
         counts = {row["date"]: row["total"] for row in page["days"]}
+        if any(type(total) is not int for total in counts.values()):
+            raise ledger.ReadFailed("The decision counts are incomplete.")
         selected = page["day"]
     except (ledger.ReadFailed, ValueError, TypeError, KeyError) as exc:
         return routes._render(request, "decisions.html", {**context, "page_error": str(exc)},

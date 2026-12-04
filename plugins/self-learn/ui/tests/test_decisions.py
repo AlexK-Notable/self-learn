@@ -220,7 +220,7 @@ def test_native_seen_post_is_protected_by_the_existing_middleware(decision_clien
     assert "data-decision-seen disabled" in body
 
 
-@pytest.mark.parametrize("field", ["run_id", "day", "rows", "case_id"])
+@pytest.mark.parametrize("field", ["run_id", "day", "rows", "case_id", "offset", "outcomes", "total"])
 def test_incomplete_nightly_group_offers_a_read_error(decision_client, monkeypatch, field):
     client, reads, _ = decision_client
     night = reads.nightly_run(None, RUN)

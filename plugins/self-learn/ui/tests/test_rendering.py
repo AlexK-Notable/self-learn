@@ -6,6 +6,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from self_learn_ui.rendering import (
     humanize_ts,
     pygments_stylesheet,
@@ -158,3 +160,19 @@ def test_calendar_words_preserves_publication_day_and_disambiguates_other_years(
     assert calendar_words("2025-11-30", now=now) == "Sun 30 Nov 2025"
     assert calendar_words("2026-11-29", "heading", now=now) == "Sunday 29 November 2026"
     assert calendar_words("2026-11-29T04:12:38", "clock", now=now) == "04:12"
+
+
+def test_naive_instants_use_utc_and_calendar_days_stay_literal(monkeypatch):
+    import time
+    from self_learn_ui.rendering import calendar_words
+    if not hasattr(time, "tzset"):
+        pytest.skip("requires a selectable process timezone")
+    try:
+        with monkeypatch.context() as local:
+            local.setenv("TZ", "America/Los_Angeles")
+            time.tzset()
+            assert calendar_words("2026-11-29T04:12:00", "clock") == "20:12"
+            assert calendar_words("2026-11-29T04:12:00Z", "heading") == "Saturday 28 November 2026"
+            assert calendar_words("2026-11-29", "heading") == "Sunday 29 November 2026"
+    finally:
+        time.tzset()
