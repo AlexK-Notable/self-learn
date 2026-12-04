@@ -46,7 +46,7 @@ import re
 import sys
 from datetime import date, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from . import report as report_mod
 from . import hosts as hosts_mod
@@ -483,6 +483,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     add_teach_parser(sub)
+    titles = sub.add_parser("title", help="rename or backfill lesson display titles")
+    title_sub = titles.add_subparsers(dest="title_command", required=True)
+    rename = title_sub.add_parser("rename", help="set a lesson's display title")
+    rename.add_argument("record_id")
+    rename.add_argument("--expected-revision", type=int, required=True)
+    rename.add_argument("--json", dest="as_json", action="store_true")
+    rename.add_argument("title")
+    backfill = title_sub.add_parser("backfill", help="find or title lessons using your subscription")
+    mode = backfill.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--apply", action="store_true")
+    backfill.add_argument("--limit", type=int)
+    backfill.add_argument("--json", dest="as_json", action="store_true")
 
     sub.add_parser(
         "init",
@@ -4448,6 +4461,51 @@ def _cmd_sentinel(action: str) -> int:
     return EXIT_OK
 
 
+def _cmd_title(args: argparse.Namespace) -> int:
+    from . import ledger_ops, lesson_title_job
+
+    home = resolve_home()
+    result: dict[str, Any]
+    try:
+        if args.title_command == "rename":
+            if args.expected_revision < 0:
+                raise ledger_ops.LedgerOpsError("The expected revision must be zero or greater.")
+            result = ledger_ops.update_lesson_title(home, args.record_id, args.expected_revision, args.title)
+        else:
+            if args.apply and (args.limit is None or args.limit < 1):
+                raise ledger_ops.LedgerOpsError("Pass --apply with a positive --limit.")
+            if args.dry_run and args.limit is not None:
+                raise ledger_ops.LedgerOpsError("--limit applies only with --apply.")
+            result = lesson_title_job.backfill(home, limit=args.limit or 0)
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written("title", exc)
+    except gitops.GitOpsError as exc:
+        print(f"self-learn title: {exc}", file=sys.stderr)
+        return EXIT_GIT_FAILED
+    except lesson_title_job.TitlePassBusy:
+        print("self-learn title: another title pass is in progress", file=sys.stderr)
+        return EXIT_HELD
+    except (ledger_ops.LedgerOpsError, OSError) as exc:
+        print(f"self-learn title: {exc}", file=sys.stderr)
+        return 1
+
+    if args.as_json:
+        print(json.dumps(result, ensure_ascii=False))
+    elif args.title_command == "rename":
+        print(f"{result['id']} — {result['title']} (revision {result['revision']}, {result['origin']})")
+    else:
+        for row in result["updated"]:
+            print(f"{row['id']} — {row['title']}")
+        for record_id in result["candidates"]:
+            print(f"Missing title: {record_id}")
+        for record_id in result["damaged"]:
+            print(f"Unreadable: {record_id}")
+        for record_id, reason in result["skipped"].items():
+            print(f"Skipped {record_id}: {reason}")
+        print(f"{result['remaining']} readable lessons still need titles.")
+    return int(args.title_command == "backfill" and args.apply and bool(result["skipped"]))
+
+
 def _cmd_import(args: argparse.Namespace) -> int:
     home = resolve_home()
     memory_dir: Path | None = None
@@ -5610,7 +5668,7 @@ def _main(argv: list[str] | None = None) -> int:
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
     # `read` (02 §3a.10b) is a pure read, answered exactly as the host
     # service's listener answers it, and the listener starts no mining run.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance"):
+    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used
@@ -5630,6 +5688,9 @@ def _main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+
+    if args.command == "title":
+        return _cmd_title(args)
 
     if args.command == "select":
         from . import select as select_cli

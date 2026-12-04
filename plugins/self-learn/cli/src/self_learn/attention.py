@@ -1336,18 +1336,9 @@ def _lesson_paths(home: Path) -> dict[str, Path]:
 
 
 def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | None:
-    """Walk fixes, item 5: what a lesson is about, in its own words (its
-    trigger, or its fact), for an item title that names no id; ``None``
-    when the lesson cannot be read. Only the file's body is read (its
-    frontmatter is not parsed). With *ctx*, the lesson files are listed
-    once for the whole read and each lesson's words are worked out once.
-
-    A named lesson whose file is damaged never fails the read: no header
-    block gives no words, and a header that does not validate still gives
-    its words. (Until 2026-11-29 either one raised out of the whole reader
-    and the inbox read as broken.)"""
-    from .primitives import text as text_mod
-    from .records import RecordError, body_text
+    """Read the current label by ID, retaining wording for damaged records."""
+    from .lesson_titles import fallback_title, resolve_title
+    from .records import Record, RecordError, body_text
 
     if ctx is not None and lesson in ctx.lesson_words:
         return ctx.lesson_words[lesson]
@@ -1359,16 +1350,17 @@ def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | N
             if ctx.lesson_paths is None:
                 ctx.lesson_paths = _lesson_paths(home)
             path = ctx.lesson_paths.get(lesson)
-        body = body_text(path.read_text(encoding="utf-8")) if path is not None else None
+        if path is not None:
+            text = path.read_text(encoding="utf-8")
+            body = body_text(text)
+            words = fallback_title(body) or None
+            # Avoid parsing hundreds of legacy headers just to show a line
+            # of wording. A damaged title header still leaves that line.
+            header_end = len(text) - len(body)
+            if "display_title" in text[:header_end]:
+                words = str(resolve_title(Record.from_path(path))["display_title"]) or None
     except (RecordError, OSError, ValueError):
-        body = None
-    if body is not None:
-        matches = list(text_mod.HEADING_RE.finditer(body))
-        for i, m in enumerate(matches):
-            if m.group(1) in ("Trigger", "Fact"):
-                end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
-                words = _first_line(" ".join(body[m.end():end].split()), 120) or None
-                break
+        pass
     if ctx is not None:
         ctx.lesson_words[lesson] = words
     return words

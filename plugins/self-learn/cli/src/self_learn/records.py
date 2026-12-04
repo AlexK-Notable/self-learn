@@ -53,7 +53,7 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.timestamp import TimeStamp
 
 from . import premises as _premises
-from . import record_cache
+from . import lesson_titles, record_cache
 from .primitives import chrono, fsops, text, yamlio
 
 __all__ = [
@@ -669,6 +669,41 @@ class Record:
         return self._read.get("deferred_count")
 
     @property
+    def display_title(self) -> str | None:
+        if self.title_origin == "model" and self._read.get("title_source") != lesson_titles.source_digest(self):
+            return None
+        return self._read.get("display_title")
+
+    @property
+    def title_revision(self) -> int:
+        return self._read.get("title_revision", 0)
+
+    @property
+    def title_origin(self) -> str | None:
+        return self._read.get("title_origin")
+
+    def set_display_title(self, title: str, *, origin: str, actor: str) -> None:
+        """Update display metadata in any status. The body stays frozen."""
+        error = lesson_titles.title_error(title, model=origin == "model")
+        if error:
+            raise ValidationError(error)
+        fm = self._fm
+        revision = self.title_revision + 1
+        fields = {
+            "display_title": title,
+            "title_revision": revision,
+            "title_origin": origin,
+            "title_actor": actor,
+        }
+        source = lesson_titles.source_digest(self) if origin == "model" else None
+        _validate_title(fields, source)
+        fm.update(fields)
+        if source is not None:
+            fm["title_source"] = source
+        else:
+            fm.pop("title_source", None)
+
+    @property
     def body(self) -> str:
         return self._body
 
@@ -1231,6 +1266,9 @@ class Record:
             for entry in notes:
                 _validate_note_entry(entry)
 
+        if any(key in fm for key in _TITLE_FIELDS) or "title_source" in fm:
+            _validate_title(fm, fm.get("title_source"))
+
         self._validate_body(fm["type"], self._body)
 
     @staticmethod
@@ -1265,6 +1303,25 @@ def supersession_display(record: "Record") -> str:
     if value == "canon":
         return "retired, covering surface unrecorded"
     return ""  # pragma: no cover — validation refuses every other shape
+
+
+_TITLE_FIELDS = ("display_title", "title_revision", "title_origin", "title_actor")
+
+
+def _validate_title(fields, source: object) -> None:
+    origin = fields.get("title_origin")
+    revision = fields.get("title_revision")
+    error = lesson_titles.title_error(fields.get("display_title"), model=origin == "model")
+    if error:
+        raise ValidationError(error)
+    if (origin not in lesson_titles.ORIGINS or type(revision) is not int or revision < 1
+            or fields.get("title_actor") not in ("human", "agent", "serve")):
+        raise ValidationError("title metadata needs an origin, positive revision and actor")
+    if origin == "model":
+        if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{40}", source):
+            raise ValidationError("a model title needs its source hash")
+    elif source is not None:
+        raise ValidationError("an owner title cannot have a model source hash")
 
 
 def _validate_follow_up(fu: object) -> None:
