@@ -39,6 +39,7 @@ file (``cases.decided_text``).
 from __future__ import annotations
 
 import contextvars
+import json
 from itertools import islice
 import re
 import sys
@@ -232,6 +233,47 @@ def weekly_report(home: Path, date: str | None = None, *, edition: int | None = 
         return {"text": None, "error": f"the report could not be read: {exc}"}
 
 
+def run_report(home: Path, date: str | None, item_id: str) -> dict:
+    """Resolve an inbox publication by the run in its own heading."""
+    from . import attention, report_titles, weekly_facts
+
+    if not date or not _DATE_RE.fullmatch(date):
+        return {"text": None, "error": NO_SUCH_REPORT}
+    editions = report_titles.publication_paths(home).get(date, {})
+    legacy = None
+    for path in (*editions.values(), home / "overseer/latest-report.md"):
+        if not path.is_file() or path.resolve() != home.resolve() / path.relative_to(home):
+            continue
+        try:
+            with path.open(encoding="utf-8", newline="") as stream:
+                first = stream.readline(1024)
+                header = weekly_facts.parse_heading(first) or {}
+                if header.get("date") == date and header.get("run") and attention.item_id(
+                    OVERSEER_RUN, str(header["run"])
+                ) == item_id:
+                    return {"text": first + stream.read(), "error": None}
+                if not header and path == editions.get(1) and len(editions) == 1:
+                    legacy = first + stream.read()
+        except (OSError, ValueError):
+            continue
+    # A headerless dated archive predates numbered editions. It can still
+    # be attributed when exactly one published run names this day.
+    if legacy is not None:
+        ids = []
+        for manifest in (home / "cases/runs").glob("*.json"):
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (isinstance(data, dict) and data.get("actor") == "overseer"
+                    and data.get("status") in {"complete", "closed"}
+                    and (data.get("date") or data.get("week")) == date):
+                ids.append(attention.item_id(OVERSEER_RUN, str(data.get("run_id") or manifest.stem)))
+        if ids == [item_id]:
+            return {"text": legacy, "error": None}
+    return {"text": None, "error": NO_SUCH_REPORT}
+
+
 def report_dates(home: Path) -> list[str]:
     """The dated reports present, newest first."""
     folder = Path(home) / "overseer"
@@ -341,7 +383,16 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
                                  draft_id=reply.get("draft_id"), option=reply.get("option"))
     if with_report or report_date is not None:
         date = report_date if report_date is not None else _report_date_of(listed)
-        out["report"] = None if date is None else {"date": date, **weekly_report(home, date)}
+        if date is None:
+            out["report"] = None
+        else:
+            report = run_report(home, date, item_id)
+            if report_date and listed is None and report["error"] == NO_SUCH_REPORT:
+                # Explicit date-only reads may request another week's archive.
+                item = attention.find(home, item_id)
+                if _report_date_of(item) != date:
+                    report = weekly_report(home, date)
+            out["report"] = {"date": date, **report}
     if with_question:
         selected = listed or out.get("answered") or out.get("successor")
         out["report_question"] = item_report_question(home, selected, day=report_date)

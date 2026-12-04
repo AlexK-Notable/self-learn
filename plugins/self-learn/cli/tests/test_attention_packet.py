@@ -124,7 +124,7 @@ def test_the_packet_verb_exit_codes(tmp_path, monkeypatch, capsys):
     }), encoding="utf-8")
     report = home / "overseer" / "latest-report.md"
     report.parent.mkdir(parents=True)
-    report.write_text("# report\n\n## Hooks\n- none\n\n## Catalogue health\n- fine\n", encoding="utf-8")
+    report.write_text("# Overseer report — 2026-10-25   run abcd1234   actor overseer   model testing\n\n## Hooks\n- none\n\n## Catalogue health\n- fine\n", encoding="utf-8")
     item_id = attention.item_id("decided.overseer-run", "abcd1234")
     assert cli.main(["attention", "packet", item_id, "--json"]) == 0
     packet = json.loads(capsys.readouterr().out)

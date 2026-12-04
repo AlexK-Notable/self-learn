@@ -427,3 +427,29 @@ def test_dashboard_fallback_reads_bypass_the_watchdog(home, monkeypatch, capsys)
         assert cli.main(["read", name, "--args", "{}"]) == 0
         assert json.loads(capsys.readouterr().out) is not None
     assert kicks == [True]
+
+
+def test_inbox_run_selects_its_own_edition_or_reports_it_missing(home):
+    day = str(date.today())
+    runs = home / "cases/runs"
+    runs.mkdir(parents=True)
+    folder = home / "overseer"
+    folder.mkdir()
+    for number, run in enumerate(["11111111", "22222222"], 1):
+        (runs / f"{run}.json").write_text(json.dumps({
+            "date": day, "actor": "overseer", "run_id": run, "status": "complete",
+            "progress_at": day + "T12:00:00Z"}))
+        text = f"# Overseer report — {day}   run {run}   actor overseer   model testing\n\n## Hooks\nEdition {number}\n"
+        name = f"{day}-report" + ("" if number == 1 else "-2") + ".md"
+        (folder / name).write_text(text)
+        if number == 1:
+            (folder / "latest-report.md").write_text(text)
+    from self_learn import attention
+    item = attention.item_id("decided.overseer-run", "22222222")
+    page = inbox_page.item_page(home, item, with_packet=True, with_report=True)
+    assert "Edition 2" in page["report"]["text"]
+    assert "Edition 2" in next(e["excerpt"] for e in page["packet"]["evidence"] if e["kind"] == "report")
+    (folder / f"{day}-report-2.md").unlink()
+    page = inbox_page.item_page(home, item, with_packet=True, with_report=True)
+    assert page["report"]["error"] and page["report"]["text"] is None
+    assert all(e["kind"] != "report" for e in page["packet"]["evidence"])

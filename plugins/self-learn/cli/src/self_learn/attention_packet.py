@@ -648,20 +648,22 @@ def _edited_case(home: Path, case_id: str, limits: _Limits, where: str, fact_whe
 _REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict | None:
-    folder = home / "overseer"
-    if not isinstance(date, str) or not _REPORT_DATE_RE.match(date):
-        # A run manifest's `date` is data: anything but a date is no date,
-        # never part of a path.
-        date = None
-    path = folder / f"{date}-report.md" if date else folder / "latest-report.md"
-    if not path.is_file():
-        path = folder / "latest-report.md"
+def _report(home: Path, date: str | None, limits: _Limits, where: str, *,
+            item_id: str | None = None) -> dict | None:
+    from . import inbox_page
+
+    date = date if isinstance(date, str) and _REPORT_DATE_RE.fullmatch(date) else None
+    if item_id is not None:
+        text = inbox_page.run_report(home, date, item_id)["text"]
+    else:
+        # Date-only callers have no run binding. Label a latest-file read
+        # with its actual source, never with the date of a missing archive.
+        path = home / "overseer" / (f"{date}-report.md" if date else "latest-report.md")
         if not path.is_file():
             return None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = inbox_page.weekly_report(home, date)["text"]
+        date = date or "latest"
+    if text is None:
         return None
     wanted = ("## Decided in the user's stead", "## Hooks", "## User model")
     parts: list[str] = []
@@ -672,7 +674,7 @@ def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict |
         end = text.find("\n## ", start + len(heading))
         parts.append(text[start: end if end > 0 else len(text)].strip())
     return {
-        "kind": "report", "date": date or path.stem.split("-report")[0],
+        "kind": "report", "date": date,
         "section": ", ".join(h.lstrip("# ") for h in wanted),
         "excerpt": limits.clip("\n\n".join(parts) or text, f"{where}.excerpt"),
     }
@@ -903,7 +905,8 @@ def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
             out[:] = [e for e in out if not (e.get("kind") == "lesson" and e.get("id") == item["_lesson"])]
             out.insert(0, hook)
     if item["kind"] == "decided.overseer-run":
-        report = _report(home, (item.get("source") or {}).get("report"), limits, f"evidence[{len(out)}]")
+        report = _report(home, (item.get("source") or {}).get("report"), limits,
+                         f"evidence[{len(out)}]", item_id=item["id"])
         if report is not None:
             out.append(report)
     for path in look_at:
@@ -1440,7 +1443,7 @@ def _pointers(home: Path, item: dict) -> list[dict]:
             {"label": "the host's heartbeat", "path": str(cache / "serve.heartbeat")},
         ]
     if item["kind"] == "decided.overseer-run":
-        out.append({"label": "the weekly report", "path": str(home / "overseer" / "latest-report.md")})
+        out.append({"label": "the weekly report archive", "path": str(home / "overseer")})
     if item["kind"] == "conflict.case-tampered":
         from . import cases
 
