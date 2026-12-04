@@ -619,6 +619,18 @@ def test_the_cap_counts_what_was_filed_in_the_last_day(tmp_path):
     assert s.remaining(5, NOW) == 1 and s.remaining(3, NOW) == 0
 
 
+def test_retry_reviewed_run_after_tracker_outage(home, root, fake_tracker):
+    run_id = "0000abcd"
+    path = miner.miner_dir() / "runs" / run_id / mt.STORE_NAME
+    mt.Store(path, {"s1#L4": item(status="approved", decision=file_it())}).save()
+    fake_tracker.fail_create = True
+    assert miner.file_reviewed_run(home, run_id)["status"] == "failed"
+    assert store().items["s1#L4"]["status"] == "approved"
+    fake_tracker.fail_create = False
+    retry = miner.file_reviewed_run(home, run_id)
+    assert retry["taken"] == 0 and len(retry["filed"]) == 1
+
+
 def test_file_from_files_only_the_items_of_its_own_run(home, root, cbackend, fake_tracker, tmp_path):
     sid = "s1aaaaaa-0000"
     write_session(root, sid, task_rows(sid, host(tmp_path)))

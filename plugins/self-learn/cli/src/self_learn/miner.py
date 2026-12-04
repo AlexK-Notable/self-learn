@@ -3951,7 +3951,6 @@ def file_reviewed_run(home: Path | str, run_id: str, *, file_cap: int | None = N
         reviewed = mining_tasks.Store.load(reviewed_path)
         live = mining_tasks.Store.load(mining_tasks.store_path(miner_dir()))
         taken = 0
-        mine: set[str] = set()
         for key, item in reviewed.items.items():
             same = any(
                 k == key or (i.get("session") == item.get("session")
@@ -3960,10 +3959,10 @@ def file_reviewed_run(home: Path | str, run_id: str, *, file_cap: int | None = N
             )
             if not same:
                 live.items[key] = {**item, "reviewed_run": run_id}
-                mine.add(key)
                 taken += 1
         live.save()
         cap = live.remaining(settings.resolve_int(home, "miner.tasks_per_night")) if file_cap is None else file_cap
+        mine = {key for key, item in live.items.items() if item.get("reviewed_run") == run_id}
         filed = mining_tasks.file_approved(live, tracker, cap, run_id=run_id, only=mine)
         live.save()
         log(f"file-from {run_id}: took {taken} item(s), filed {len(filed.filed)}"
