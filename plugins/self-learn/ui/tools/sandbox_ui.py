@@ -69,6 +69,7 @@ re-run against a known starting state.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import socket
@@ -77,6 +78,10 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from sandbox_scale import SCALE_WORLDS, seed_owner_world
+
+TEST_HELPERS = str(Path(__file__).resolve().parents[1] / "tests")
 
 # --------------------------------------------------------------- layout
 
@@ -102,12 +107,8 @@ SNAPSHOT_SKIP = frozenset({"runtime"})
 #: same class of fabricated finding the probe's perceptibility rules
 #: exist to prevent, arriving from the other direction.
 KNOWN_DIVERGENCES = (
-    'Pane sessions ("Iterate", "Open bucket chat") show '
-    '"Not logged in · Please run /login". The agent SDK child inherits the '
-    "redirected HOME and finds no credentials there, so it fails at auth "
-    "before any billable call. VERIFIED 2026-07-26: it does spawn, writes "
-    "its whole ~/.claude tree (.claude.json, sessions/, backups/, "
-    "projects/) INSIDE the sandbox, and reaches no model.",
+    'Pane sessions ("Iterate", "Open bucket chat") use a CLI stub and '
+    "cannot reach a model.",
     "The ledger git repo has no remote — push reports 'not pushed'.",
 )
 
@@ -121,9 +122,8 @@ def pristine_dir(state: Path) -> Path:
 
 
 def redirects(state: Path) -> dict[str, str]:
-    """The five vars that must point inside the sandbox. Anything reading
-    real process env resolves through one of these."""
-    live = live_dir(state)
+    """Resolve fixture paths before redirecting the process home."""
+    live = live_dir(state.resolve())
     return {
         # HOME first: it is the one that contains the spawned verbs'
         # write targets, not just the server's own.
@@ -133,11 +133,25 @@ def redirects(state: Path) -> dict[str, str]:
         "XDG_RUNTIME_DIR": str(live / "runtime"),
         "SELF_LEARN_CLAUDE_DIR": str(live / "claude"),
         "SELF_LEARN_TRANSCRIPTS_DIR": str(live / "transcripts"),
+        "SELF_LEARN_TRANSCRIPT_ROOTS": str(live / "home" / ".claude" / "projects"),
     }
 
 
 def apply_redirects(state: Path) -> None:
+    for key in tuple(os.environ):
+        if key.startswith("SELF_LEARN_OVERRIDE_"):
+            del os.environ[key]
+    # Git's caller overrides otherwise outrank the cwd used for seed commits.
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        os.environ.pop(key, None)
     os.environ.update(redirects(state))
+    os.environ.update({
+        "SELF_LEARN_UI_CLI_BIN": str(Path(sys.executable).parent / "self-learn"),
+        "SELF_LEARN_WORKER_AUTOKICK": "0",
+        "SELF_LEARN_MINER_AUTOKICK": "0",
+        "SELF_LEARN_NO_NOTIFY": "1",
+    })
     # The UI reads its own port/model config from env too; pin the ones
     # load_env() requires so the sandbox never inherits a stray real value.
     os.environ.setdefault("SELF_LEARN_PANE_ENGINE", "sdk")
@@ -167,6 +181,7 @@ def assert_isolated(state: Path) -> list[tuple[str, Path]]:
     """
     from self_learn.ledger import resolve_home
     from self_learn.miner import transcripts_root
+    from self_learn.refs import transcript_roots
     from self_learn.selfcheck import claude_runtime_dir
     from self_learn.verbs import DEFAULT_USER_CLAUDE_MD
     from self_learn.worker import cache_dir
@@ -200,6 +215,7 @@ def assert_isolated(state: Path) -> list[tuple[str, Path]]:
         ("ui log", Path(uilog.ui_log_path())),
         ("claude dir", Path(claude_runtime_dir())),
         ("transcripts", Path(transcripts_root())),
+        *[("source transcripts", path) for path in transcript_roots()],
     ]
 
     escaped = [
@@ -238,7 +254,7 @@ def init_repo(repo: Path) -> None:
 
 
 def commit_all(repo: Path, message: str) -> None:
-    git(repo, "add", "-A")
+    git(repo, "add", "--", ".")
     git(repo, "commit", "-q", "-m", message, "--allow-empty")
 
 
@@ -249,7 +265,7 @@ def commit_paths(repo: Path, message: str, *paths: Path) -> None:
     sandbox came up clean while claiming to be dirty. (The product's own
     gitops module pins the same rule for the same reason.)"""
     rel = [str(p.relative_to(repo)) for p in paths]
-    git(repo, "add", "-A", "--", *rel)
+    git(repo, "add", "--", *rel)
     git(repo, "commit", "-q", "-m", message, "--", *rel)
 
 
@@ -535,29 +551,44 @@ def world_analysed(host: Path, ledger: Path) -> list[str]:
     from self_learn.ledger_ops import stamp_proposal, write_proposal
     from self_learn.records import Record
 
+    if TEST_HELPERS not in sys.path:
+        sys.path.insert(0, TEST_HELPERS)
+    from support import proposal_dict
+
     dest_for = {"skill": "skill-md", "project": "claude-md", "user": "claude-md"}
-    n = 0
+    proposed = []
     for path in sorted(ledger.rglob("pending/lrn-*.md")):
         record = Record.from_path(path)
         family = record.scope.split(":", 1)[0]
+        destination = dest_for[family]
         write_proposal(
             ledger,
             record.id,
-            {
-                "destination": dest_for.get(family, "reference"),
-                "rationale": (
+            proposal_dict(
+                scope=record.scope,
+                destination=destination,
+                alternates=["reference"],
+                rationale=(
                     "Sandbox proposal: this belongs in the scope's standing "
                     "instructions — it is a durable rule, not a one-off."
                 ),
-                "model": "sandbox-seed",
-                "analyzed_at": days_ago(0),
-            },
+                model="sandbox-seed",
+                analyzed_at=days_ago(0),
+            ),
         )
         stamp_proposal(ledger, record.id)
-        n += 1
-    commit_all(ledger, f"world analysed: {n} proposals")
+        proposed.append(record)
+    commit_all(ledger, f"world analysed: {len(proposed)} proposals")
+    samples = {}
+    for record in sorted(proposed, key=lambda row: row.created_at, reverse=True):
+        samples.setdefault("first_pending", f"/record/{record.id}")
+        if record.scope == "skill:git-hygiene":
+            samples.setdefault("dirty_target", f"/record/{record.id}")
+    (ledger.parent / "seed-manifest.json").write_text(
+        json.dumps({"world": "analysed", "urls": samples}, indent=2) + "\n", encoding="utf-8"
+    )
     return [
-        f"{n} pending records now carry an analyst proposal",
+        f"{len(proposed)} pending records now carry an analyst proposal",
         "Approve routes without cycling the destination first",
     ]
 
@@ -589,9 +620,8 @@ def _seed_active_hook(ledger: Path) -> str:
     from self_learn.ledger_ops import create_record, stamp_proposal, write_proposal
     from self_learn.records import Record
 
-    tests_dir = str(Path(__file__).resolve().parents[1] / "tests")
-    if tests_dir not in sys.path:
-        sys.path.insert(0, tests_dir)
+    if TEST_HELPERS not in sys.path:
+        sys.path.insert(0, TEST_HELPERS)
     from support import hook_proposal_fields, proposal_dict
 
     record = Record.create(
@@ -838,6 +868,10 @@ WORLD_HELP["attention"] = (
     "statements and a hook the overseer turned on; asks answer from a scripted fake, and "
     "systemd-run/systemctl are shims"
 )
+WORLD_HELP.update({
+    "owner-scale": "owner-sized ledger with four open Inbox items",
+    "owner-clear": "the same owner-sized ledger with the four items resolved",
+})
 
 WORLDS = {
     "clean": world_clean,
@@ -873,8 +907,6 @@ def prepare_world_env(state: Path, names: list[str]) -> list[str]:
     (``SELF_LEARN_UI_FAKE_ASK=1``, never a model call), every agent marker
     removed (the walk plays the person, and the ledger is scratch), and
     ``systemd-run``/``systemctl`` shimmed ahead of the real ones on PATH."""
-    if "attention" not in names:
-        return []
     from self_learn.settings import AGENT_CALLER_MARKERS
 
     removed = [m for m in AGENT_CALLER_MARKERS if m in os.environ]
@@ -886,21 +918,37 @@ def prepare_world_env(state: Path, names: list[str]) -> list[str]:
         path = folder / name
         path.write_text(_SHIM, encoding="utf-8")
         path.chmod(0o755)
+    for name in ("claude", "codex"):
+        path = folder / name
+        path.write_text("#!/bin/sh\nprintf '%s\\n' 'Not logged in · Please run /login' >&2\nexit 1\n",
+                        encoding="utf-8")
+        path.chmod(0o755)
+    os.environ["SELF_LEARN_SDK_CLI_PATH"] = str(folder / "claude")
     os.environ["SELF_LEARN_SANDBOX_SHIM_LOG"] = str(live_dir(state) / "shims.log")
     os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
-    os.environ["SELF_LEARN_UI_FAKE_ASK"] = "1"
-    return [
+    notes = [
         f"agent markers removed for the UI process: {', '.join(removed) or 'none were set'}",
         f"shimmed on PATH: {', '.join(SHIMMED)} (calls logged to {live_dir(state) / 'shims.log'})",
-        "SELF_LEARN_UI_FAKE_ASK=1: every ask answers from a scripted fake",
     ]
+    if {"attention", *SCALE_WORLDS}.intersection(names):
+        os.environ["SELF_LEARN_UI_FAKE_ASK"] = "1"
+        notes.append("SELF_LEARN_UI_FAKE_ASK=1: asks and summaries use a scripted fake")
+    return notes
 
 
 def apply_worlds(state: Path, host: Path, ledger: Path, names: list[str]) -> None:
     marker = live_dir(state) / ".world"
     notes: list[str] = []
     for name in names:
-        notes.extend(f"[{name}] {line}" for line in WORLDS[name](host, ledger))
+        if name in SCALE_WORLDS:
+            seed_owner_world(live_dir(state), host, ledger, name, datetime.now().astimezone())
+        else:
+            notes.extend(f"[{name}] {line}" for line in WORLDS[name](host, ledger))
+    if "analysed" in names:
+        manifest = live_dir(state) / "seed-manifest.json"
+        original = json.loads(manifest.read_text(encoding="utf-8"))
+        original["world"] = ",".join(names)
+        manifest.write_text(json.dumps(original, indent=2) + "\n", encoding="utf-8")
     marker.write_text(",".join(names) + "\n", encoding="utf-8")
     if notes:
         print("\n  WORLD STATE (deliberate — not a containment artifact):")
@@ -910,11 +958,13 @@ def apply_worlds(state: Path, host: Path, ledger: Path, names: list[str]) -> Non
 
 def _world_list(raw: str) -> list[str]:
     names = [p.strip() for p in raw.split(",") if p.strip()]
-    unknown = [n for n in names if n not in WORLDS]
+    unknown = [n for n in names if n not in WORLD_HELP]
     if unknown:
         raise argparse.ArgumentTypeError(
-            f"unknown world(s) {', '.join(unknown)} — choices: {', '.join(WORLDS)}"
+            f"unknown world(s) {', '.join(unknown)} — choices: {', '.join(WORLD_HELP)}"
         )
+    if SCALE_WORLDS.intersection(names) and len(names) != 1:
+        raise argparse.ArgumentTypeError("owner-scale and owner-clear each seed a complete world")
     return names or [DEFAULT_WORLD]
 
 
@@ -1087,7 +1137,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     report(assert_isolated(args.state))
     print("\n  [1/2] gate PASSES with all redirects set")
 
-    # Strip ALL five redirects so the resolvers fall back to the user's
+    # Strip all redirects so the resolvers fall back to the user's
     # real locations, and call assert_isolated DIRECTLY — invoking the
     # `verify` subcommand here would be a fail-open control, because
     # verify calls apply_redirects() and would put back the very vars
@@ -1149,14 +1199,15 @@ def cmd_up(args: argparse.Namespace) -> int:
     if needs_seed:
         host = build_host(state)
         ledger = build_ledger(state, host)
-        ids = seed_corpus(ledger, host, args.records)
+        if not SCALE_WORLDS.intersection(worlds):
+            ids = seed_corpus(ledger, host, args.records)
+            print(f"\n  seeded {len(ids)} records across {len(SKILLS)} skills "
+                  f"+ project + user scopes")
         # Before the snapshot, so `reset` rewinds TO the world rather than
         # out of it — a world applied afterwards evaporates on first reset
         # and gets rediscovered as "restore is broken".
         apply_worlds(state, host, ledger, args.world)
         snapshot(state)
-        print(f"\n  seeded {len(ids)} records across {len(SKILLS)} skills "
-              f"+ project + user scopes")
         print(f"  pristine snapshot: {pristine_dir(state)}")
     else:
         n = len(list((live / "ledger-home").rglob("lrn-*.md")))
@@ -1168,6 +1219,11 @@ def cmd_up(args: argparse.Namespace) -> int:
                   "change worlds.")
         print("  (--fresh to rebuild, `reset` to rewind to the seeded state)")
 
+    manifest = live / "seed-manifest.json"
+    if manifest.is_file():
+        print(f"\n  seed manifest: {manifest}")
+        for key, path in json.loads(manifest.read_text(encoding="utf-8"))["urls"].items():
+            print(f"    {key}: {path}")
     return serve(args.port or free_port())
 
 
@@ -1204,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[DEFAULT_WORLD],
         type=_world_list,
         help=f"comma-separated world states (default: {DEFAULT_WORLD}); "
-        f"choices: {', '.join(WORLDS)}",
+        f"choices: {', '.join(WORLD_HELP)}",
     )
     up.set_defaults(func=cmd_up)
 
@@ -1219,6 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    args.state = args.state.resolve()
     return int(args.func(args))
 
 
