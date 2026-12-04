@@ -335,7 +335,13 @@ def _cmd_grant(args: argparse.Namespace) -> int:
             return EXIT_OK
         if args.grant_command == "revoke":
             ended = grants.revoke(home, args.id, note=args.note)
-            print(f"grant revoke: {args.id} {'ended' if ended else 'was already revoked; nothing changed'}")
+            current = grants.active(home)
+            status = "ended" if ended else "was already revoked"
+            if current is None:
+                print(f"grant revoke: {args.id} {status}. No standing grant is in force.")
+            else:
+                print(f"grant revoke: {args.id} {status}. {current.id} ({current.statement}) "
+                      f"is in force. To end that grant, run `self-learn grant revoke {current.id}`.")
             return EXIT_OK
         if args.grant_command == "list":
             rows = grants.list_rows(home)
