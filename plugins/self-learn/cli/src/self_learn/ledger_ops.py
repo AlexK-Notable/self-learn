@@ -3898,6 +3898,7 @@ def list_items(
                 "sightings": record.sightings,
                 "has_proposal": info["has_proposal"],
                 "title": record_title(record),
+                **lesson_titles.resolve_title(record),
                 "proposal_fresh": info["proposal_fresh"],
                 "destination": info["destination"],
                 "already_canon": info["already_canon"],

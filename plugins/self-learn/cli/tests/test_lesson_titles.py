@@ -362,3 +362,32 @@ def test_public_attention_keeps_the_item_id_and_title_origin_across_rename(home,
         "display_title": LITERAL, "title_revision": 1, "title_origin": "owner",
     }
     assert LITERAL in new["title"]
+
+
+def test_next_host_tick_titles_a_new_capture_outside_the_commit_lock(home, monkeypatch):
+    import time
+    from self_learn import serve
+
+    for name in ("_mine_is_due", "_hosts_policy_is_due", "_premises_is_due",
+                 "_maintenance_is_due", "_steward_is_due", "_overseer_is_due"):
+        monkeypatch.setattr(serve, name, lambda *args, **kwargs: False)
+
+    class UnlockedBackend(FakeBackend):
+        def write_session(self, spec):
+            assert not locks.held_here(gitops.commit_lock_path(home))
+            return super().write_session(spec)
+
+    backend = UnlockedBackend([Text(ANSWER)])
+    monkeypatch.setattr(ask, "_backend", backend)
+
+    def tick():
+        return serve._run_tick(home, attention.cache_dir(home), now=time.time(), pid=os.getpid(), tick_secs=60)
+
+    assert not tick()
+    path = capture(home)
+    ran, = tick()
+    assert ran.name == "titles" and ran.ok
+    assert resolve_title(Record.from_path(path)) == {
+        "display_title": ANSWER, "title_revision": 1, "title_origin": "model",
+    }
+    assert not tick() and len(backend.specs) == 1

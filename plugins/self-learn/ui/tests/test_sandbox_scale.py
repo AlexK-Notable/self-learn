@@ -140,6 +140,33 @@ def test_world_reads_and_serves_the_owner_corpus(owner_world):
     def record_at(key):
         return public(home, "record", record_id=urls[key].split("/")[-1], queue=False)["record"]
 
+    def directory_rows(verb, **args):
+        first = public(home, verb, **args)
+        assert first["next_cursor"]
+        second = public(home, verb, cursor=first["next_cursor"], **args)
+        assert second["next_cursor"] is None
+        return first["rows"] + second["rows"]
+
+    library = {r["id"]: r for r in directory_rows("library", view="place")}
+    effects = {r["lesson_id"]: r for r in directory_rows(
+        "decisions", day="all", kind="decided.always-loaded")}
+    for label, origin, revision in (("legacy_title", "fallback", 0), ("model_title", "model", 1),
+                                    ("owner_title", "owner", 1)):
+        record = record_at(label)
+        assert record["title_origin"] == origin and record["title_revision"] == revision
+        ref = next(r for r in report["routed_live"] if r["id"] == record["id"])
+        fields = {k: record[k] for k in ("display_title", "title_origin", "title_revision")}
+        assert all(ref[k] == library[record["id"]][k] == v for k, v in fields.items())
+        if record["id"] in effects:
+            assert effects[record["id"]]["lesson_title"] == fields
+    assert {r["lesson_title"]["title_origin"] for r in effects.values() if r["lesson_title"]} == {
+        "fallback", "model", "owner",
+    }
+    report_detail = public(home, "weekly-report", date=manifest["report_dates"][0], detail=True)
+    model = record_at("model_title")
+    lesson_ref = next(r for section in report_detail["sections"] for r in section["refs"]
+                      if r["id"] == model["id"])
+    assert lesson_ref["display_title"] == model["display_title"] and lesson_ref["title_origin"] == "model"
     assert record_at("deferred")["status"] == "deferred"
     assert record_at("rejected")["status"] == "rejected"
     assert record_at("retired")["superseded_by"].startswith("covered_by:claude-md:")
@@ -177,6 +204,11 @@ def test_world_reads_and_serves_the_owner_corpus(owner_world):
     assert manifest["case_id"] not in {r["case"] for r in night["decisions"]}
     case = cases.show(home, manifest["case_id"], evidence_only=False)
     assert "signed handover sheet" in case.sections["Decision"]
+    sought = public(home, "nightly-run", run_id=manifest["run_id"], case_id=manifest["case_id"])
+    case_row = next(r for r in sought["rows"] if r["case_id"] == manifest["case_id"])
+    lesson = public(home, "record", record_id=case_row["lesson_ids"][0], queue=False)["record"]
+    assert (case_row["display_title"], case_row["title_origin"]) == (lesson["display_title"], lesson["title_origin"])
+    assert public(home, "case-reason", case_id=manifest["case_id"])["outcome"] == case.frontmatter["outcome"]
     with pytest.raises(cases.CaseError, match="no such case"):
         cases.show(home, urls["missing_case"].split("/")[-1])
 
@@ -233,7 +265,20 @@ def test_world_reads_and_serves_the_owner_corpus(owner_world):
     token.parent.mkdir(parents=True)
     token.write_text("sandbox-test-token")
     if not clear:
-        attention_answers.answer(home, qid, option="opt-no", launch=False)
+        def binding():
+            report = public(home, "weekly-report", date=manifest["report_dates"][0], detail=True)
+            published = next(q for q in report["questions"] if q["subject_id"] == "q-original-recording")
+            opened = public(home, "inbox-item", item_id=qid, answered=True, report_question=True)
+            assert opened["report_question"] == published
+            return published
+
+        question = binding()
+        assert question["item_id"] == qid and question["state"] == "open"
+        guards = dict(expected_revision=question["revision"], question_version=question["question_version"],
+                      submission_token="sandbox-choice-submission")
+        first = attention_answers.answer(home, qid, option="opt-no", launch=False, **guards)
+        replay = attention_answers.answer(home, qid, option="opt-no", launch=False, **guards)
+        assert binding()["receipt"] == first.receipt == replay.receipt
         assert public(home, "attention")["counts"]["needs_you"] == 3
     latest_file = home / "overseer" / "latest-report.md"
     latest_file.write_text("Disposable edit before reset.")

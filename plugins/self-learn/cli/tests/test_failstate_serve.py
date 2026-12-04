@@ -84,8 +84,10 @@ def test_a_crashed_job_without_a_journal_of_its_own_goes_to_serves(tmp_path, mon
     assert [record.name for record in records] == ["mine"] and not records[0].ok
     assert "the mine job crashed" in capsys.readouterr().err
     rows = _rows(cache_dir / serve.SERVE_JOURNAL_FILENAME)
-    assert rows == [{"at": rows[0]["at"], "status": "crashed", "job": "mine",
-                     "error": "RuntimeError: synthetic crash in the job"}]
+    crash, finished = rows
+    assert crash == {"at": crash["at"], "status": "crashed", "job": "mine",
+                     "error": "RuntimeError: synthetic crash in the job"}
+    assert (finished["status"], finished["job"], finished["ok"]) == ("job-finished", "mine", False)
 
 
 def test_a_job_that_returns_writes_no_crash_row(tmp_path, monkeypatch, capsys):
@@ -97,4 +99,5 @@ def test_a_job_that_returns_writes_no_crash_row(tmp_path, monkeypatch, capsys):
     )
     assert record.ok and record.result == "fine"
     assert "crashed" not in capsys.readouterr().err
-    assert not (cache_dir / serve.SERVE_JOURNAL_FILENAME).exists()
+    finished, = _rows(cache_dir / serve.SERVE_JOURNAL_FILENAME)
+    assert (finished["status"], finished["job"], finished["ok"]) == ("job-finished", "mine", True)

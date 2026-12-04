@@ -158,3 +158,28 @@ def test_prior_question_does_not_rebind_to_reintroduced_subject(tmp_path, monkey
     old = report_answers.project_questions(tmp_path, "2026-04-05", questions, items=[item])[0]
     assert old["state"] == "answered" and old["receipt"]["answer_ref"] == "stmt-00000001"
     assert old["item_id"] is None and old["unavailable_reason"]
+
+
+@pytest.mark.parametrize(("stamp", "state"), [
+    ("2026-11-30T06:01:47Z", "open"),
+    ("2026-11-30T08:01:47Z", "closed"),
+])
+def test_publication_uses_the_local_sunday(stamp, state, tmp_path, monkeypatch):
+    import time
+    from self_learn.overseer import conversation
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("requires a selectable process timezone")
+    row = {"id": "q-index", "text": "Keep the index?", "kind": "ask", "cases": [], "asked_at": stamp}
+    item = {"id": attention.item_id("decided.ask-default", "q-index"), "subject": "q-index"}
+    monkeypatch.setattr(conversation, "_load_questions", lambda home: [row])
+    try:
+        with monkeypatch.context() as local:
+            local.setenv("TZ", "America/Los_Angeles")
+            time.tzset()
+            question, = report_answers.project_questions(
+                tmp_path, "2026-11-29", [{"subject_id": "q-index", "prompt": row["text"]}], items=[item])
+            assert question["state"] == state
+            assert question["item_id"] == (item["id"] if state == "open" else None)
+    finally:
+        time.tzset()
