@@ -1813,15 +1813,46 @@ def _rebind_receipts(home: Path, old: Path, target: Path, mode: str) -> None:
     source.unlink()
 
 
+def _rebind_skip_line(target: Path, exc: Exception) -> str:
+    """The owner's line for a target the rebind left as it was, with the
+    exact command that settles it."""
+    from . import verbs
+
+    cause = getattr(exc, "cause", None)
+    if cause == "region":
+        return (
+            f"{target}: not rebuilt — self-learn's region there was edited by hand; "
+            f"run `self-learn recompile --adopt {target}` to keep the edit, then "
+            "`self-learn recompile`"
+        )
+    if isinstance(exc, verbs.DirtyTargetError):
+        return (
+            f"{target}: not rebuilt — it has uncommitted changes; commit them, then "
+            "run `self-learn recompile`"
+        )
+    return f"{target}: not rebuilt ({exc}); run `self-learn recompile`"
+
+
 def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
-                         intent: intents.Intent, old_path: Path | None) -> list[tuple[TargetSpec, Record]]:
+                         intent: intents.Intent, old_path: Path | None,
+                         skipped: list[str]) -> list[tuple[TargetSpec, Record]]:
     """Predict the merged project regions for the ledger commit, then return
     the same host operations for its post-commit phase. The caller holds
-    the project lock across both. Hooks and skill scaffolds live elsewhere."""
+    the project lock across both. Hooks and skill scaffolds live elsewhere.
+
+    A target the write-time gate refuses -- a CLAUDE.md with uncommitted
+    edits, a region edited by hand -- or a named shelf that is gone is left
+    as it is and named in *skipped*, as ``recompile`` skips one: the ledger
+    half of the rebind still lands (general review 2026-12-04 m2). Before,
+    any such target rolled the whole rebind back, and a hand-edited region
+    could not be adopted first, since ``recompile --adopt`` finds a region
+    through the bucket's recorded path, the one the rebind is there to fix.
+    The target is adoptable at its new path once the rebind lands."""
     from . import compiled, compilers, domain, verbs
     from .records import Record
 
     work = []
+    refused: set[Path] = set()
     managed: set[Path] = set()
     shelves: dict[Path, str] = {}
     pointers: dict[Path, str] = {}
@@ -1842,10 +1873,26 @@ def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
                 record.write(path)
         if dest == "reference" and not domain.is_canon_live(record):
             continue
-        spec = verbs._resolve_target(
-            home, bucket, record.scope, dest, ref_name,
+        unchecked = verbs._resolve_target(
+            home, bucket, record.scope, dest, ref_name, check_dirty=False,
             variant=routing.get("variant"), rules_topic=routing.get("rules_topic"),
         )
+        if unchecked.target is not None and unchecked.target in refused:
+            continue
+        try:
+            spec = verbs._resolve_target(
+                home, bucket, record.scope, dest, ref_name,
+                variant=routing.get("variant"), rules_topic=routing.get("rules_topic"),
+            )
+        except verbs.DirtyTargetError as exc:
+            # Only the write-time soundness gate is skipped; every other
+            # refusal (registry, plain-host guard) still refuses the rebind.
+            if unchecked.target is not None:
+                refused.add(unchecked.target)
+            skipped.append(_rebind_skip_line(
+                unchecked.target or unchecked.pointer_surface or unchecked.host_path, exc
+            ))
+            continue
         if spec.target is not None:
             if spec.target in managed:
                 continue
@@ -1856,8 +1903,14 @@ def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
         else:
             assert spec.refs_dir is not None and spec.pointer_surface is not None
             shelf = compilers.reference_target_path(spec.refs_dir, spec.ref_name)
-            if shelf.name == compilers.FORBIDDEN_REFERENCE_BASENAME or (spec.ref_name and not shelf.is_file()):
+            if shelf.name == compilers.FORBIDDEN_REFERENCE_BASENAME:
                 raise HostsError(f"cannot rebuild reference shelf {shelf}")
+            if spec.ref_name and not shelf.is_file():
+                skipped.append(
+                    f"{shelf}: not rebuilt — the reference shelf {record.id} names is not "
+                    "on disk; restore it, then run `self-learn recompile`"
+                )
+                continue
             if shelf not in shelves:
                 shelves[shelf] = shelf.read_text(encoding="utf-8") if shelf.is_file() else compilers._LEARNINGS_HEADER
             if record.id not in shelves[shelf]:
@@ -1915,8 +1968,8 @@ def host_rebind(
     (S-109).
 
     *warnings*, when given, receives one line for each project file the
-    rebind could not rebuild after its ledger commit (a host write that
-    failed), each naming the command that settles it.
+    rebind could not rebuild after its ledger commit (a target it skipped,
+    or a host write that failed), each naming the command that settles it.
     The rebind itself landed; the caller must not report plain success
     while the list is not empty (general review 2026-12-04 m1)."""
     attribution.refuse_unless_authorized("host rebind", HostModeAgentRefusal)
@@ -2076,7 +2129,9 @@ def _rebind_locked(
         try:
             if receipts and old_path is not None:
                 _rebind_receipts(home, old_path, target, old_mode)
-            work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path)
+            skipped: list[str] = []
+            work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path,
+                                         skipped)
                     if new_bucket is not None and bucket != new_bucket else [])
         except (HostsError, verbs.VerbError, compiled.CompiledRecordError, OSError, ValueError,
                 verbs.CompileError, *UNREADABLE_RECORD_ERRORS) as exc:
@@ -2087,6 +2142,7 @@ def _rebind_locked(
         intents.complete(intent)
         _commit_or_half_written(home, [home / step["path"] for step in intent.steps], message, note)
         intents.finish(intent)
+        warnings.extend(dict.fromkeys(skipped))
         for spec, record in work:
             phase_notes: list[str] = []
             verbs._host_phase(home, spec, record.id, routed_record=record, note=note,
