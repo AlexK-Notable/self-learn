@@ -27,7 +27,10 @@
   });
   document.addEventListener("self-learn:refresh", event => {
     const editor = document.querySelector("[data-title-form]:not([hidden])");
-    if (editor) event.preventDefault(); // the title verb checks the displayed revision
+    // Preserve the displayed cursor and any appended pages across a ledger update.
+    if (editor || document.querySelector(".library-more") || document.querySelectorAll(".library-row").length > 50) {
+      event.preventDefault();
+    }
   });
   const directoryState = new WeakMap();
   document.addEventListener("htmx:beforeSwap", event => {
@@ -47,7 +50,7 @@
       continuations.delete(event.detail.xhr);
       const target = event.detail.xhr.getResponseHeader("HX-Retarget");
       const row = document.querySelectorAll(".library-row summary")[target ? 0 : count];
-      (row || document.querySelector(".library-more button"))?.focus();
+      (row || document.querySelector(".library-more button, .library-more a"))?.focus();
     }
   });
 })();

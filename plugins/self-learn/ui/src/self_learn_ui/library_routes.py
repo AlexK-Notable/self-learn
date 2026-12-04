@@ -33,19 +33,16 @@ def _browse(request: Request, scope: str, name: str, notice: str | None = None) 
         # An htmx filter request swaps the visible retry into the frame.
         code = 200 if request.headers.get("HX-Target") == "library-frame" else 503
         return routes._render(request, "bucket.html", ctx, status_code=code)
+    if fragment and (page.get("restarted") or (view == "place" and ctx["selected"] is None)):
+        return routes._render(request, "partials/library_rows.html", {**ctx, "stale": True})
     if view == "place" and ctx["selected"] is None:
         missing = "/?notice=not-found"
         if request.headers.get("HX-Request") == "true":
             return Response(headers={"HX-Redirect": missing})
         return RedirectResponse(missing, status_code=303)
-    if fragment and not page.get("restarted"):
-        return routes._render(request, "partials/library_rows.html", ctx)
-    response = routes._render(request, "partials/library_frame.html" if fragment else "bucket.html",
-                              {**ctx, "notice": notice})
     if fragment:
-        response.headers["HX-Retarget"] = "#library-frame"
-        response.headers["HX-Reswap"] = "outerHTML"
-    return response
+        return routes._render(request, "partials/library_rows.html", ctx)
+    return routes._render(request, "bucket.html", {**ctx, "notice": notice})
 
 
 @router.get("/bucket/{scope}/{name}", response_class=HTMLResponse)

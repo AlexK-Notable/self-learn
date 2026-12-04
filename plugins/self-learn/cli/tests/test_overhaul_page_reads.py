@@ -70,7 +70,12 @@ def test_library_pages_one_walk_per_request_and_scoped_counts(home, monkeypatch)
         {"record": skill, "kind": "recurrence-suspect", "nonce": nonce, "ts": "2026-10-03"}
         for nonce in ("one", "two")])
     first = answer(home, "library")
+    from support import commit_all
+    from self_learn import ledger_ops
+    commit_all(home, "seed library")
+    ledger_ops.update_lesson_title(home, first["rows"][0]["id"], 0, "Keep the signed copy")
     second = answer(home, "library", cursor=first["next_cursor"])
+    assert second["restarted"] is False
     assert n == 2
     assert [len(first["rows"]), len(second["rows"])] == [50, 31]
     assert {r["id"] for r in first["rows"] + second["rows"]} == ids
@@ -260,6 +265,8 @@ def test_rendering_health_never_requests_usage_filing(home, monkeypatch):
     monkeypatch.setattr(reads, "_file_usage_if_due", lambda *_: pytest.fail("page requested upkeep"))
     got = reads.answer(home, {"v": 1, "home": str(home), "read": "report", "args": {"no_upkeep": True}})
     assert got["ok"] and got["data"]["telemetry_filing"]["flush_state"] == "not-attempted"
+    health = reads.answer(home, {"v": 1, "home": str(home), "read": "health-detail", "args": {}})
+    assert health["ok"] and "checks" in health["data"]
 
 
 def test_placement_and_rechecks_use_the_actual_lesson_id(tmp_path, monkeypatch):
@@ -287,7 +294,18 @@ def test_placement_and_rechecks_use_the_actual_lesson_id(tmp_path, monkeypatch):
     assert read["links"]["placement"] == dict(run_id=run, case_id=cid, reason_excerpt=answer(
         home, "case-reason", case_id=cid)["because"])
     assert read["links"]["rechecks"][0]["date"] == day
+    from self_learn import decision_page
+    from support import commit_all
+    commit_all(home, "commit review fixtures")
+    walks = []
+    walk = decision_page._link_index
+    def counted(where):
+        walks.append(where)
+        return walk(where)
+    monkeypatch.setattr(decision_page, "_link_index", counted)
+    assert decision_page.lesson_links(home, {lesson})[lesson]["placement"]["case_id"] == cid
     unlinked = answer(home, "record", record_id=other_lesson)["links"]
+    assert walks == [home]
     assert unlinked["placement"] is None and unlinked["rechecks"] == []
     assert answer(home, "weekly-report", detail=True, date=day)["sections"][0]["refs"] == [
         {"id": lesson, "available": True, **title}]

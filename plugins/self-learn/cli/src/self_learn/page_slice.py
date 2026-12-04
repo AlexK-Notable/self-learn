@@ -6,11 +6,10 @@ import json
 import re
 from pathlib import Path
 
-from .report import ledger_head
 
 
-def page(home: Path, rows: list, selection: dict, cursor: str | None, limit: int) -> tuple[list, str | None, bool]:
-    stamp = hashlib.sha256(json.dumps([str(home.resolve()), ledger_head(home), selection, rows], sort_keys=True,
+def page(home: Path, rows: list, selection: dict, cursor: str | None, limit: int, *, keys: list) -> tuple[list, str | None, bool]:
+    stamp = hashlib.sha256(json.dumps([str(home.resolve()), selection, keys], sort_keys=True,
                                       separators=(",", ":")).encode()).hexdigest()[:24]
     restart = False
     offset = 0

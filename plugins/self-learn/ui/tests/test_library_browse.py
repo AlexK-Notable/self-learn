@@ -69,8 +69,8 @@ def test_first_page_filters_and_generation_restart(client, monkeypatch):
     assert 'data-lesson-id="lrn-00000033"' in more and 'data-lesson-id="lrn-00000051"' in more
     assert "Show more" not in more
     changed = client.get(url.replace("next", "changed"), headers=headers)
-    assert changed.headers["HX-Retarget"] == "#library-frame"
-    assert "Showing the first 50 again" in changed.text and changed.text.count("data-lesson-id=") == 50
+    assert "HX-Retarget" not in changed.headers
+    assert "Your displayed lessons are still here" in changed.text and changed.text.count("data-lesson-id=") == 0
     filtered = client.get("/lessons?kind=knowledge")
     assert calls[-1]["kind"] == "knowledge" and calls[-1]["cursor"] is None
     assert "2 matching" in filtered.text and filtered.text.count("data-lesson-id=") == 2
@@ -163,6 +163,10 @@ def test_normal_record_page_uses_projected_revision_and_full_wording(client, mon
     assert "<h1" in html and "Keep the <code>lot</code> column" in html
     assert 'name="expected_revision" value="3"' in html
     assert "Before editing the stock card" in html and "Preserve line 9." in html
+    assert f'data-key-action="up" href="/bucket/user/user"' in html
+    from_queue = client.get(f"/record/{ID}?queue=1").text
+    assert 'data-key-action="up" href="/bucket/user/user?queue=1"' in from_queue
+    assert from_queue.count("<h1") == 1
     if status == "pending":
         assert 'data-key-action="route"' in html
     elif status == "routed":
@@ -267,8 +271,8 @@ def test_place_disappearing_between_pages_navigates_out_of_the_list(client, monk
     assert 'id="library-selection">winter' in selected.text
     page["places"].pop(1)
     gone = client.get("/bucket/project/atlas?cursor=old", headers={"HX-Request": "true"})
-    assert gone.headers["HX-Redirect"] == "/?notice=not-found"
-    assert not gone.content
+    assert "HX-Redirect" not in gone.headers and "HX-Retarget" not in gone.headers
+    assert "Your displayed lessons are still here" in gone.text and "Reload the list" in gone.text
     page["places"][0]["counts"] = {}
     broken = client.get("/lessons")
     assert broken.status_code == 503 and "A lesson place is incomplete" in broken.text
