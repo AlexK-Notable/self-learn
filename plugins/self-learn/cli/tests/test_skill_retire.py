@@ -275,3 +275,25 @@ def test_the_draft_helper_is_shared(env):
     """``draft`` is imported from test_skill_write; a guard that this file
     builds on the same valid draft as that one."""
     assert set(draft()) == {"SKILL.md", "references/buttons.md"} and CASE != CASE2
+
+
+def test_unreadable_routed_lesson_blocks_retirement(env):
+    assert env.write().ok
+    _route_in(env)
+    path, = env.home.rglob(f"resolved/{RID}.md")
+    path.write_text("damaged record")
+    result = skill_writer.retire(env.home, NAME, case=CASE2, by="overseer", no_push=True)
+    assert not result.ok and RID in " ".join(result.problems)
+    assert env.skill_md().is_file() and env.row()["status"] == "live"
+
+
+def test_retirement_holds_when_neither_copy_identifies_the_route(env):
+    assert env.write().ok
+    _route_in(env)
+    path, = env.home.rglob(f"resolved/{RID}.md")
+    path.write_text("damaged")
+    commit_all(env.home, "damaged resolved record")
+    result = skill_writer.retire(env.home, NAME, case=CASE2, by="overseer", no_push=True)
+    assert not result.ok and result.kind == "target-busy"
+    assert path.relative_to(env.home).as_posix() in " ".join(result.problems)
+    assert env.skill_md().is_file() and env.row()["status"] == "live"

@@ -752,3 +752,33 @@ def test_coverage_record_carries_examined_and_population_counts(tmp_path):
     reloaded = pop.load_coverage(path)
     assert reloaded["examined_count"] == 1
     assert reloaded["population_count"] == 2
+
+
+def test_case_opened_during_phase_a_is_in_next_population(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from self_learn.overseer import run as runner
+    from support import make_home
+    from test_overseer_answered_questions import _deferred_case
+    from test_overseer_run import _enabled, _fake_two_phase, _silence_notifications
+
+    home = make_home(tmp_path)
+    _enabled(monkeypatch)
+    _fake_two_phase(monkeypatch)
+    _silence_notifications(monkeypatch)
+    invoke = runner.invocation.write_session
+    opened = []
+    class AfterPhaseA(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(minutes=5)
+    def phase(spec):
+        if spec.label == "phase-a":
+            assert not pop.population(home, "2000-01-01")
+            opened.append(_deferred_case(home, tmp_path)[1])
+            monkeypatch.setattr(runner, "datetime", AfterPhaseA)
+        return invoke(spec)
+    monkeypatch.setattr(runner.invocation, "write_session", phase)
+    result = runner.run(home, no_push=True)
+    assert result.status == "applied" and opened
+    cutoff = pop.load_coverage(home / "overseer/coverage.yaml")["last_run_at"]
+    assert opened[0] in {row["case"] for row in cases.list_cases(home, since=cutoff)}

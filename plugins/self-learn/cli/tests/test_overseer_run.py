@@ -277,8 +277,12 @@ def _fake_hook_reconsider_phases(monkeypatch, rid, parked):
 
 def test_stop_precedes_invocation(tmp_path, monkeypatch):
     home = make_home(tmp_path)
-    stopped = intents.RecoverResult(stopped=["deadbeef: mismatch"])
-    monkeypatch.setattr(overseer_run.intents, "recover", lambda home: stopped)
+    target = home / "example"
+    with intents.ledger_write(home):
+        pending = intents.begin(home, "example", [target], "example interrupted write")
+        target.write_text("completed value")
+        intents.complete(pending)
+        target.write_text("other value")
     called = []
     monkeypatch.setattr(overseer_run.invocation, "write_session", lambda spec: called.append(spec))
     result = overseer_run.run(home, dry_run=True, no_push=True)
@@ -1863,13 +1867,7 @@ def test_three_failed_phase_b_attempts_close_the_week_with_a_published_question(
 def test_a_close_out_the_cap_earned_but_no_run_wrote_is_written_before_the_hold(
     tmp_path, monkeypatch
 ):
-    """The close-out is checked BEFORE the same-week hold.
-
-    A week at the cap makes `week_done` true, so if the run that reached the
-    cap could not write its close-out -- or was killed between the two --
-    every later run would answer `held-week-done` and the question would
-    never be written, for ever.  That is the S-68 shape one level up.  The
-    close-out is retried, counts nothing of its own, and is idempotent."""
+    """A capped week stays due until the runner publishes its closing question."""
     home = make_home(tmp_path)
     _enabled(monkeypatch)
     _fake_phases_by_label(monkeypatch, b_limit=True)
@@ -1887,7 +1885,10 @@ def test_a_close_out_the_cap_earned_but_no_run_wrote_is_written_before_the_hold(
     # positive control: the cap IS reached and the close-out is NOT written
     assert overseer_run.week_attempts(home, week) == 3
     assert not overseer_run.week_closed(home, week)
-    assert overseer_run.week_done(home, overseer_run.week_boundary(time.time()))
+    from self_learn import serve
+    # First-run calendar tick after cooldown, in the week of these notes.
+    due_at = overseer_run.week_boundary(time.time()) + 60
+    assert serve._overseer_is_due(home, tmp_path / "empty-cache", due_at)
     monkeypatch.setattr(overseer_run, "_close_out_if_exhausted", real_close_out)
     monkeypatch.setattr(
         overseer_run.invocation, "write_session",
@@ -3218,3 +3219,32 @@ def test_both_phase_prompts_ask_for_quoted_or_block_free_text(tmp_path):
         assert "block scalar (`text: |`" in prompt
         assert "double-quoted string" in prompt
         assert 'a bare value that\ncontains ": " does not parse' in prompt
+
+
+def test_idle_scheduler_reuses_unchanged_manifest_tree(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    run_id = "abcd1234"
+    path = execution_evidence.manifest_path(home, run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = dict(version=1, actor="overseer", status="complete", run_id=run_id)
+    path.write_text(json.dumps(row))
+    commit_all(home, "completed example")
+    reads = []
+    original = execution_evidence.read_manifest
+    def count(*args, **kwargs):
+        reads.append(args[1])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(execution_evidence, "read_manifest", count)
+    assert not overseer_run.has_unfinished_work(home) and reads == [run_id]
+    (home / "unrelated").write_text("another change")
+    commit_all(home, "outside the runs tree")
+    assert not overseer_run.has_unfinished_work(home)
+    assert reads == [run_id]
+    path.write_text(json.dumps({**row, "status": "unfinished"}))
+    commit_all(home, "unfinished example")
+    assert overseer_run.has_unfinished_work(home)
+    other = path.with_name("abcd5678.json")
+    other.write_text(json.dumps({**row, "status": "unfinished", "run_id": other.stem}))
+    commit_all(home, "another unfinished example")
+    with pytest.raises(overseer_run.OverseerError, match="more than one"):
+        overseer_run.has_unfinished_work(home)

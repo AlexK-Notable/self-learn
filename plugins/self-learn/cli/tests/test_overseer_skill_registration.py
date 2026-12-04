@@ -310,3 +310,18 @@ def test_build_receipt_accepts_actual_name_and_case_stem(env, updating):
     closed = skill_requests.requests(env.home)[0]
     assert closed["state"] == "closed" and closed["answer"] == "built"
     assert closed["actual_name"] == NAME and NAME in lines[0]
+
+
+def test_resumed_decline_after_followup_keeps_request_open(env):
+    assert env.write().ok
+    row = request(env)
+    stage = env.tmp / "decision"
+    shown = work.stage_requests(env.home, stage, runner._write_stage)
+    answer(stage, row, "declined")
+    decisions = work.read_decisions(stage, shown)
+    amended = request(env)
+    assert amended["id"] == row["id"] and amended["followups"]
+    lines = work.settle(env.home, {"run_id": "old-run", "skills": {"requests": decisions}},
+                        complete=True)
+    assert skill_requests.requests(env.home)[0]["state"] == "open"
+    assert "open —" in lines[0] and "follow" in lines[0]

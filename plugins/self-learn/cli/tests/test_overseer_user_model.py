@@ -144,7 +144,9 @@ def test_o3b_started_add_is_recovered_without_duplicate(tmp_path):
         "action": "add",
         "container": "D",
         "title": "One durable reading",
-        "because": "The first owner commit landed before the process stopped",
+        "conditions": "nightly",
+        "basis": [],
+        "because": "The first owner commit landed before the process stopped  ",
         "source": "system-reading",
         "ref": "record:lrn-0123abcd",
     }

@@ -460,3 +460,46 @@ def test_allowed_git_commands_are_read_only(env):
         result = git(env.root, *prefix, *args)
         assert result.returncode == 0
     assert (index.read_bytes(), index.stat().st_mtime_ns) == before
+
+
+def test_draft_scans_reason_before_writing(env):
+    before = env.head(env.home)
+    with pytest.raises(ValueError, match="secret scan"):
+        scripts.draft(env.home, sk1.NAME, name="count", text=GOOD, usage="Count arguments.",
+                      note="token" + " = " + "x" * 24)
+    assert env.head(env.home) == before and not scripts.rows(env.home)
+
+
+def test_draft_resumes_stranded_body(env):
+    usage = "Count arguments."
+    path = scripts._held(env.home, {"skill": sk1.NAME, "name": "count",
+                                   "version": scripts.version(GOOD, usage)})
+    path.parent.mkdir(parents=True)
+    path.write_text(GOOD + "different")
+    with pytest.raises(ValueError, match="differ"):
+        held(env, usage=usage)
+    assert path.read_text() == GOOD + "different"
+    path.write_text(GOOD)
+    row = held(env, usage=usage)
+    assert json.loads((path.parent / "proposal.json").read_text()) == row
+    assert scripts.rows(env.home) == [row] and held(env, usage=usage) == row
+
+
+def test_interrupted_draft_is_covered_before_body_creation(env, monkeypatch):
+    class Stop(BaseException):
+        pass
+    write = scripts.fsops.atomic_write
+    def interrupt(path, *args, **kwargs):
+        result = write(path, *args, **kwargs)
+        if path.name == "draft":
+            raise Stop()
+        return result
+    with monkeypatch.context() as patch:
+        patch.setattr(scripts.fsops, "atomic_write", interrupt)
+        with pytest.raises(Stop):
+            held(env)
+    outstanding, = scripts.intents.intents_dir(env.home).glob("*.json")
+    assert {s["path"].split("/")[-1] for s in json.loads(outstanding.read_text())["steps"]} == {
+        scripts.INDEX, "draft", "proposal.json"}
+    result = held(env)
+    assert scripts.rows(env.home) == [result] and not outstanding.exists()

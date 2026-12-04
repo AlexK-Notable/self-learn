@@ -1143,3 +1143,58 @@ def test_a_question_naming_ledger_ids_is_kept_and_named(tmp_path):
         "-- a question is one plain sentence; the ids belong in its cases and statements, "
         "which the inbox shows beside it",
     ]
+
+
+@pytest.mark.parametrize("damage", ["worktree", "committed", "missing"])
+def test_publication_recovers_damaged_question_index(tmp_path, monkeypatch, damage):
+    home = make_home(tmp_path)
+    _, case = _deferred_case(home, tmp_path)
+    state = _phases(monkeypatch)
+    state["questions"] = [_user_ask("q-carry", [case])]
+    _run(home, first=True)
+    original = _row(home, "q-carry")
+    assert original
+    path = home / "overseer/open-questions.yaml"
+    damaged = b"questions: [{id: q-broken, cases: invalid}]"
+    if damage == "missing":
+        path.unlink()
+    else:
+        path.write_bytes(damaged)
+        if damage == "committed":
+            commit_all(home, "malformed index committed after the questions")
+    state["questions"] = []
+    result = _run(home)
+    assert _row(home, "q-carry") == original
+    assert "recovered" in Path(result.report).read_text().lower()
+    if damage != "missing":
+        assert any(p.read_bytes() == damaged for p in
+                   overseer_run.worker.cache_dir(home).rglob("*.damaged"))
+
+
+def test_question_publication_holds_without_a_valid_base(tmp_path):
+    home = make_home(tmp_path)
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"questions: [malformed")
+    with pytest.raises(overseer_run.OverseerError, match="no valid committed version"):
+        overseer_run._carry_forward(home, {"questions": []}, [], run_id="failed")
+    assert path.read_bytes() == b"questions: [malformed"
+
+
+def test_old_edition_does_not_show_receipt_for_reworded_ask(tmp_path):
+    from self_learn import weekly_facts
+    home = make_home(tmp_path)
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    old = _user_ask("q-edition", [], text="Use the smaller plan?")
+    new = {**old, "text": "Use the larger plan?"}
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    _dump(path, {"questions": [new]})
+    _write_jsonl(home, "choices.jsonl", [
+        _choice(old["id"], "yes", "other", now + timedelta(seconds=1), label="Choose it")])
+    assert weekly_facts.question_states(home, [old["id"]])[old["id"]]["state"] == "answered"
+    manifest = {"published_at": now.isoformat(), "questions": {"questions": [old]}}
+    historic = weekly_facts.question_states(home, {old["id"]: old["text"]},
+                                            report_id=day, manifest=manifest)
+    assert historic[old["id"]] == {"state": "closed", "answer": None, "at": None}

@@ -778,3 +778,21 @@ def test_cli_rename_is_refused_from_an_agent_shell(env, monkeypatch, capsys, mar
     assert cli.main([*argv, "--note", "asked"]) == 1
     assert "no standing grant" in capsys.readouterr().err
     assert env.snapshot() == before
+
+
+@pytest.mark.parametrize("after_first_step", [False, True])
+def test_retirement_request_follows_a_rename(env, monkeypatch, after_first_step):
+    from self_learn import skill_requests
+    assert env.write().ok
+    _route(env, RID_A)
+    if after_first_step:
+        with monkeypatch.context() as patch:
+            def crash(*args, **kwargs):
+                raise _Crash()
+            patch.setattr(skill_writer, "_move_plugin", crash)
+            with pytest.raises(_Crash):
+                _rename(env)
+    assert skill_requests.request_retire(env.home, NAME, by="human").ok
+    old, = skill_requests.pending_retire_requests(env.home)
+    assert _rename(env).ok
+    assert skill_requests.pending_retire_requests(env.home) == [{**old, "name": NEW}]

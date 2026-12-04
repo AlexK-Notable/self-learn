@@ -1909,3 +1909,84 @@ def test_sk_f_3_a_sheetless_rewrite_meeting_git_trouble_is_finished_by_the_resum
     assert len(calls) == 2
     assert "The rewritten closing line." in env.skill_md().read_text(encoding="utf-8")
     assert overseer_run._unfinished_manifest(env.home) is None
+
+
+@pytest.mark.parametrize("when", ["before-phase-a", "during-phase-a"])
+def test_preview_preserves_completed_pending_intent(env, monkeypatch, when):
+    from self_learn import intents, gitops
+    before = env.head(env.home)
+    path = env.home / "pending-example"
+    def interrupt():
+        with gitops.commit_lock(env.home):
+            intent = intents.begin(env.home, "fixture", [path], "pending example")
+            path.write_text("pending")
+            intents.complete(intent)
+    _phases(monkeypatch, lambda stage: None)
+    invoke = overseer_run.invocation.write_session
+    def phase(spec):
+        if when == "during-phase-a" and spec.label == "phase-a":
+            interrupt()
+        return invoke(spec)
+    monkeypatch.setattr(overseer_run.invocation, "write_session", phase)
+    if when == "before-phase-a":
+        interrupt()
+    result = _run(env, dry_run=True)
+    assert env.head(env.home) == before
+    assert result.status == "stopped" and list(intents.intents_dir(env.home).glob("*.json"))
+
+
+def test_rename_preview_uses_read_only_script_inspection(env, monkeypatch):
+    import test_skill_scripts as script_tests
+    from self_learn import skill_scripts
+    assert env.write().ok
+    assert env.write(name="second-skill").ok
+    script_tests.fake(monkeypatch)
+    draft = script_tests.held(env)
+    def busy(*args):
+        raise OSError("simulated host contention")
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_scripts, "_activate_locked", busy)
+        approved = skill_scripts.review(env.home, draft["id"], note="fixture review")
+    assert approved["state"] == "approved"
+    before = env.head(env.home), env.head(env.root)
+    assert skill_writer.rename_check(env.home, "second-skill", "new-name").ok
+    assert (env.head(env.home), env.head(env.root)) == before
+    assert not (env.skill_dir() / "scripts/count").exists()
+    assert skill_scripts.get(env.home, draft["id"])["state"] == "approved"
+
+
+def test_rewrite_guard_covers_the_bytes_shown_during_staging(env, monkeypatch):
+    assert env.write().ok
+    _lesson(env, RID)
+    write = overseer_run._write_stage
+    def write_then_edit(stage, path, text):
+        write(stage, path, text)
+        if path == stage / skills.OWNED_DIR / NAME / skills.FILES_DIR / "SKILL.md":
+            _person_edits(env, "Keep this concurrent edit.")
+    monkeypatch.setattr(overseer_run, "_write_stage", write_then_edit)
+    _phases(monkeypatch, _rewrite_b("Replacement paragraph."))
+    result = _run(env)
+    assert "Keep this concurrent edit." in env.skill_md().read_text()
+    assert "target-busy" in _report(result)
+
+
+def test_retirement_resumes_registry_write_after_host_removal(env, monkeypatch):
+    from self_learn import gitops
+    assert env.write().ok
+    _lesson(env, RID)
+    def retire_case(stage):
+        _dump(stage / "case-retire.yaml", _case([RID], outcome="retire", lessons=[]))
+        _dump(stage / "sheet-retire.yaml", {"version": 1, "items": []})
+    _phases(monkeypatch, retire_case)
+    update = skill_registry.with_update
+    def fail_after_removal(*args, **kwargs):
+        if not env.plugin_dir().exists():
+            raise gitops.GitOpsError("simulated registry failure")
+        return update(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_registry, "with_update", fail_after_removal)
+        first = _run(env)
+    assert not env.plugin_dir().exists() and env.row()["status"] == "live"
+    assert overseer_run.has_unfinished_work(env.home), _report(first)
+    second = _run(env)
+    assert second.run == first.run and env.row()["status"] == "retired"
