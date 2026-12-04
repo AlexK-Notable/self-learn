@@ -20,14 +20,14 @@
   {% if night_error %}{{ ui.state("error", "The linked nightly review could not be opened. " ~ night_error, return_url) }}{% endif %}
   {% if night and not shown_run %}
     <section aria-labelledby="linked-review" id="run-{{ night_id }}">
-      <h2 id="linked-review">Linked nightly review · {{ day_words(night.day) }}</h2>
+      <h2 id="linked-review">Linked nightly review · {{ night.day|calendar_words('heading') }}</h2>
       {% include "partials/decision_night.html" %}
     </section>
   {% endif %}
   {% if page is defined %}
   <div class="astra-grid decision-grid">
     <nav class="astra-rail decision-days" aria-labelledby="decision-days-title">
-      <h2 id="decision-days-title">Browse by day</h2>
+      <details open data-page-directory><summary id="decision-days-title">Browse by day</summary>
       <a class="astra-row" href="{{ decision_url(**dict(selection, day='all')) }}"{% if page.day == "all" %} aria-current="page"{% endif %}><span>All {{ days }} days</span><span class="astra-meta">{{ total }}</span></a>
       {% for week in weeks %}
       <details{% if page.day in week.days | map(attribute='date') or (loop.first and (not page.day or page.day == 'all')) %} open{% endif %}>
@@ -41,9 +41,10 @@
         {% if days < 30 %}<a href="{{ history_url }}">Browse 30 days</a>{% endif %}
         {% if custom_range %}<a href="/decisions">Latest 21 days</a>{% endif %}
       </div>
+      </details>
     </nav>
     <section class="astra-card decision-list" aria-labelledby="decision-list-title">
-      <h2 id="decision-list-title">{{ day_words(page.day) if page.day and page.day != "all" else ("All days" if page.day else "Recent decisions") }}</h2>
+      <h2 id="decision-list-title">{{ page.day|calendar_words('heading') if page.day and page.day != "all" else ("All days" if page.day else "Recent decisions") }}</h2>
       <div class="decision-tools">
         <form action="/decisions" method="get" data-decision-kind>
           {% for key in ("from", "to", "day") if selection[key] %}<input type="hidden" name="{{ key }}" value="{{ selection[key] }}">{% endfor %}

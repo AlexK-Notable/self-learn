@@ -45,8 +45,8 @@ def case_url(case_id: str, not_done: str | None = None) -> str:
 
 
 def day_words(day: str) -> str:
-    value = date.fromisoformat(day)
-    return f"{value:%a} · {value.day} {value:%b}"
+    from .rendering import calendar_words
+    return calendar_words(day)
 
 
 def kind_words(kind: str) -> str:
@@ -121,7 +121,7 @@ def _weeks(first: date, last: date, counts: dict[str, int]) -> list[dict]:
     for index in range(0, len(dates), 7):
         week = dates[index:index + 7]
         weeks.append({
-            "label": f"{week[-1].day} {week[-1]:%b} – {week[0].day} {week[0]:%b}",
+            "label": f"{day_words(str(week[-1]))} – {day_words(str(week[0]))}",
             "days": [{"date": str(d), "label": day_words(str(d)), "total": counts.get(str(d), 0)} for d in week],
         })
     return weeks

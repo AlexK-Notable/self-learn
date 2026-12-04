@@ -378,7 +378,7 @@ class TestBucketAndDetailWords:
         seed_record(sb.ledger, rec)
         resolve_record_directly(sb.ledger, sb.ledger / "skills" / "s", rec)
         client = _client(sb)
-        page = client.get("/bucket/skill/s").text
+        page = client.get("/bucket/skill/s?queue=1").text
         assert '<h1 class="place-title">s</h1>' in page
         assert "Nothing is waiting here." in page
         # the counts fill in after the page appeared (out of band, into the sentence)
@@ -390,7 +390,7 @@ class TestBucketAndDetailWords:
     def test_a_place_with_waiting_work_does_not_say_it_is_empty(self, tmp_path):
         sb = make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
-        page = _client(sb).get("/bucket/skill/s").text
+        page = _client(sb).get("/bucket/skill/s?queue=1").text
         assert 'class="record-row' in page  # positive control: the work renders
         assert "Nothing is waiting here." not in page
 
@@ -422,7 +422,8 @@ class TestBucketAndDetailWords:
         page = _client(sb).get(f"/record/{rec.id}").text
         assert f'<h1 class="resolved-title">{trigger}</h1>' in page
         assert "Run the sync script instead." in page  # positive control: the body renders
-        assert page.count(trigger) == 1
+        content = page.split('id="self-learn-ui-content"', 1)[1].split("</main>", 1)[0]
+        assert content.count(trigger) == 1
 
 
 @pytest.mark.parametrize("sightings, words", [(1, "1 sighting ·"), (2, "2 sightings ·")])
@@ -458,7 +459,7 @@ class TestGateR1Fold:
 
         monkeypatch.setattr(ledger_mod, "report", report)
         client = _client(sb)
-        page = client.get("/bucket/skill/s").text
+        page = client.get("/bucket/skill/s?queue=1").text
         assert "Nothing is waiting here." in page  # positive control: the sentence
         late = client.get("/bucket/skill/s/later?empty=1").text
         assert "2 earlier rules from here were later replaced or retired." in late
@@ -466,7 +467,7 @@ class TestGateR1Fold:
         monkeypatch.setattr(ledger_mod, "report",
                             lambda home, **kw: CliRead(data=None, error="boom"))
         failed_client = _client(sb)
-        failed = failed_client.get("/bucket/skill/s").text
+        failed = failed_client.get("/bucket/skill/s?queue=1").text
         assert "Nothing is waiting here." in failed
         failed_late = failed_client.get("/bucket/skill/s/later?empty=1").text
         assert "replaced or retired" not in failed_late

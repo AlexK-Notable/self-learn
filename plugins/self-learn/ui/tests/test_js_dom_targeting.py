@@ -1344,7 +1344,7 @@ def test_directory_refresh_can_be_claimed_and_focus_survives_swap(front1_page, f
     page = front1_page
     _wrap_event_source(page)
     _open(page, front1_server, "/decisions")
-    assert page.get_by_role("heading", name="Decisions").is_visible()
+    assert page.get_by_role("heading", name="Decisions", exact=True).is_visible()
     page.evaluate("""() => {
       document.querySelector("main").insertAdjacentHTML("beforeend",
         '<a data-record-id="sample-one" href="/record/sample-one">First lesson</a>');

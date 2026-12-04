@@ -21,7 +21,7 @@
 
 
 <div class="today-folio astra-meta">
-  <time datetime="{{ today.date().isoformat() }}">{{ today.strftime("%A") }}, {{ today.day }} {{ today.strftime("%B %Y") }}</time>
+  <time datetime="{{ today.date().isoformat() }}">{{ today.date().isoformat()|calendar_words('heading') }}</time>
 </div>
 {{ ui.page_header("Today", "Questions, follow-ups and overnight work.", "home-h") }}
 
@@ -47,7 +47,7 @@
           {% set follow = model.followups[0] %}
           {% set n = model.followups | length %}
           {% call ui.disclosure(n ~ (" follow-up" if n == 1 else " follow-ups") ~ " · " ~ (follow.action or "Open follow-up")) %}
-            {% if follow.unblocks_on %}<p>Waits on {{ follow.unblocks_on }}</p>{% endif %}
+            {% if follow.unblocks_on %}<p>Waits on {{ follow.unblocks_on|calendar_words }}</p>{% endif %}
             {% if follow.note %}<p>{{ follow.note }}</p>{% endif %}
             <a href="#followups">Review follow-ups →</a>
           {% endcall %}
@@ -67,7 +67,7 @@
       <p class="today-secondary">{% if places.active is not none %}{{ places.active }} active{% else %}Active count unavailable{% endif %}{% if places.total is not none %} · {{ places.total }} place{{ "" if places.total == 1 else "s" }}{% endif %}</p>
       <ul class="astra-list today-lines">
         {% for place in places.rows %}
-        <li{% if place.path %} title="{{ place.path }}"{% endif %}><a href="{{ place.href or ('/bucket/' ~ place.scope ~ '/' ~ (place.name | urlencode)) }}">{{ place.label or place.name }}</a><span class="astra-meta">{{ place.active if place.active is not none else "—" }}</span></li>
+        <li data-row{% if place.path %} title="{{ place.path }}"{% endif %}><a href="{{ place.href or ('/bucket/' ~ place.scope ~ '/' ~ (place.name | urlencode)) }}">{{ place.label or place.name }}</a><span class="astra-meta">{{ place.active if place.active is not none else "—" }}</span></li>
         {% endfor %}
       </ul>
       <a href="/lessons">Browse all places →</a>
@@ -75,9 +75,9 @@
     {% endcall %}
     {% call ui.card("Overnight health", id="today-health") %}
       {% if health_error %}{{ ui.state("error", health_error, "/#today-health") }}{% endif %}
-      {% if health_as_of %}<p class="astra-meta">As of <time datetime="{{ health_as_of }}">{{ health_as_of | humanize_ts }}</time></p>{% endif %}
+      {% if health_as_of %}<p class="astra-meta">As of <time datetime="{{ health_as_of }}">{{ health_as_of |calendar_words('instant') }}</time></p>{% endif %}
       {% for issue in health %}
-        <p>{{ issue.label }}{% if issue.detail is not none and issue.detail != "" %} · {{ issue.detail }}{% endif %}{% if issue.at %} <time class="astra-meta" datetime="{{ issue.at }}">{{ issue.at | humanize_ts }}</time>{% endif %}</p>
+        <p>{{ issue.label }}{% if issue.detail is not none and issue.detail != "" %} · {{ issue.detail }}{% endif %}{% if issue.at %} <time class="astra-meta" datetime="{{ issue.at }}">{{ issue.at |calendar_words('instant') }}</time>{% endif %}</p>
       {% else %}
         <p class="today-secondary">{{ home.jobs_line.text }}</p>
       {% endfor %}
@@ -96,7 +96,7 @@
     <div class="lesson-row home-row" data-row>
       <div class="home-row-main">
         <a class="home-row-what" href="/record/{{ row.id }}">{{ title_text(titles.get(row.id, row.title)) }}</a>
-        <p class="home-row-meta">For {{ row.place }}{% if row.source_text %} &middot; {{ row.source_text }}{% endif %}{% if row.created_at %} {{ row.created_at | humanize_ts }}{% endif %} &middot; {{ row.suggestion_text }}</p>
+        <p class="home-row-meta">For {{ row.place }}{% if row.source_text %} &middot; {{ row.source_text }}{% endif %}{% if row.created_at %} {{ row.created_at |calendar_words('instant') }}{% endif %} &middot; {{ row.suggestion_text }}</p>
       </div>
       <div class="home-row-side"><a class="btn-link" href="/record/{{ row.id }}">Open</a></div>
     </div>
@@ -153,7 +153,7 @@
       <div class="home-row-main">
         <p class="home-row-what">{{ row.action or "No action was written down." }}</p>
         {% if row.unblocks_on or row.note %}
-        <p class="home-row-meta">{% if row.unblocks_on %}Waits on: {{ row.unblocks_on }}{% endif %}{% if row.unblocks_on and row.note %} &middot; {% endif %}{% if row.note %}<span class="followup-note">{{ row.note }}</span>{% endif %}</p>
+        <p class="home-row-meta">{% if row.unblocks_on %}Waits on: {{ row.unblocks_on|calendar_words }}{% endif %}{% if row.unblocks_on and row.note %} &middot; {% endif %}{% if row.note %}<span class="followup-note">{{ row.note }}</span>{% endif %}</p>
         {% endif %}
       </div>
       <div class="home-row-side">
@@ -243,7 +243,7 @@
     <div class="job-row home-row{% if job.late %} job-row-late{% endif %}">
       <div class="home-row-main">
         <p class="home-row-what">{{ job.title }}{% if job.late %} <span class="badge badge-stale">needs a look</span>{% endif %}</p>
-        <p class="home-row-meta">{% if job.last_run %}Last ran {{ job.last_run | humanize_ts }}.{% elif not job.detail %}Has not run yet.{% endif %} {{ job.detail }}</p>
+        <p class="home-row-meta">{% if job.last_run %}Last ran {{ job.last_run |calendar_words('instant') }}.{% elif not job.detail %}Has not run yet.{% endif %} {{ job.detail }}</p>
         {% if job.key == "miner" %}
         {% if model.miner.ok %}
         {# 09 §11 Y-24: the run list and the near-misses stay here, under
@@ -254,7 +254,7 @@
             {% for run in model.miner.runs | reverse %}
             {# A run that only initialized records no counts: an em-dash,
                never the word "None" (not recorded is not zero). #}
-            <li><span class="job-run-day"{% if run.ts %} title="{{ run.ts }}"{% endif %}>{{ run.day_text or (run.ts | humanize_ts) }}</span> {{ run.status_label }}{% if run.trigger %} ({{ run.trigger }}){% endif %}: read {{ run.sessions_scanned if run.sessions_scanned is not none else "—" }}, new lessons {{ run.landed if run.landed is not none else "—" }}, folded in {{ run.folded if run.folded is not none else "—" }}, rules seen again {{ run.recurrences if run.recurrences is not none else "—" }}</li>
+            <li><time class="job-run-day"{% if run.ts %} datetime="{{ run.ts }}"{% endif %}>{{ run.day_text or (run.ts |calendar_words('instant')) }}</time> {{ run.status_label }}{% if run.trigger %} ({{ run.trigger }}){% endif %}: read {{ run.sessions_scanned if run.sessions_scanned is not none else "—" }}, new lessons {{ run.landed if run.landed is not none else "—" }}, folded in {{ run.folded if run.folded is not none else "—" }}, rules seen again {{ run.recurrences if run.recurrences is not none else "—" }}</li>
             {% endfor %}
           </ul>
         </details>
