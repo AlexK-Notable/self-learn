@@ -285,11 +285,11 @@ class TestHomeRoute:
     def test_home_leaves_charts_to_health_and_reads_without_upkeep(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path)
         report = _holding_report()
-        def cli_report(home, *, env):
-            assert env is not None  # selects the read-only command with --no-flush
+        def host_report(home, *, env=None):
+            assert env is None  # allow the no-upkeep read to use the host first
             return CliRead(data=report)
 
-        monkeypatch.setattr(ledger_mod, "report", cli_report)
+        monkeypatch.setattr(ledger_mod, "report", host_report)
         c = _client(sb)
         r = c.get("/")
         assert "Rules seen again (1)" in r.text
@@ -321,12 +321,13 @@ class TestHomeRoute:
         assert "Your inbox could not be read." in broken and "Try again" in broken
         assert "Your inbox is clear." not in broken
 
-    def test_a_quiet_place_is_folded_and_not_a_keyboard_row(self, tmp_path):
+    def test_a_quiet_place_is_folded_and_not_a_keyboard_row(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path, skills=("s", "t"))
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         quiet = make_behavior(scope="skill:t")  # a place with only a decided rule
         seed_record(sb.ledger, quiet)
         resolve_record_directly(sb.ledger, sb.ledger / "skills" / "t", quiet)
+        monkeypatch.setattr(ledger_mod, "library", lambda home, **args: None)
         html = _client(sb).get("/").text
         table = html.split('<table class="bucket-walk places-table">', 1)[1].split("</table>", 1)[0]
         assert 'href="/bucket/skill/s"' in table  # positive control: the waiting place is a row

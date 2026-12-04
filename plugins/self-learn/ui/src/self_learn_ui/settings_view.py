@@ -23,9 +23,7 @@ from .models import CliRead
 
 
 def read_settings(home: Path) -> CliRead:
-    # The older config-get fallback ticks the CLI watchdog. Use the same
-    # config projection via the read-only host/command transport instead.
-    return ledger._read(home, "config")
+    return ledger.settings(home)
 
 #: The group a row with no (or an unknown) ``group`` falls into, so a
 #: partial read or an older CLI never makes a setting disappear.

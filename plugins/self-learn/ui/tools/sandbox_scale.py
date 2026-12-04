@@ -7,17 +7,19 @@ import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import quote
 
 import yaml
 
 from self_learn import (
-    attention, attention_answers, cases, hosts, premise_sweep, serve, statements, workspace,
+    ask, attention, attention_answers, cases, hosts, lesson_title_job, premise_sweep, serve, statements, workspace,
 )
 from self_learn.compilers import compile_managed_file
 from self_learn.ledger_ops import (
-    create_record, defer_record, ensure_project_meta, resolve_record,
+    create_record, defer_record, ensure_project_meta, resolve_record, update_lesson_title,
 )
+from self_learn.invocation.fake import FakeBackend, Text
 from self_learn.records import Record
 from self_learn.telemetry import SCHEMA_VERSION
 
@@ -128,10 +130,15 @@ def lesson(ledger: Path, index: int, scope: str, target: Path | None, at: dateti
     )
     path = create_record(ledger, record, project_path=target.parent if scope == "project" else None)
     if index in (1, 2):
-        # The optional frontmatter is the fixture for a compatible future title read.
-        stored = Record.from_path(path)
-        stored._fm["display_title"] = title
-        stored.write(path)
+        commit(ledger, "sandbox: capture title specimen", at)
+    if index == 1:
+        # This is the newest capture so the host step selects it first.
+        with patch.object(ask, "_backend", FakeBackend([Text(title)])):
+            result = lesson_title_job.run_serve_step(ledger)
+        if not result or [r["id"] for r in result["updated"]] != [record.id]:
+            raise RuntimeError(f"Sandbox title job did not title {record.id}: {result}")
+    elif index == 2:
+        update_lesson_title(ledger, record.id, 0, title)
     return path
 
 
@@ -437,6 +444,7 @@ def seed_owner_world(root: Path, host: Path, ledger: Path, world: str, now: date
         "today": "/", "inbox": "/inbox", "lessons": "/lessons",
         "global": "/bucket/user/user", "worktree": lessons["worktree"],
         "pending": f"/record/{lessons['pending'][0]}", "resolved": f"/record/{lessons['active'][1]}",
+        "model_title": f"/record/{lessons['active'][1]}", "owner_title": f"/record/{lessons['active'][2]}",
         "legacy_title": f"/record/{lessons['active'][0]}",
         "deferred": f"/record/{lessons['deferred'][0]}", "retired": f"/record/{lessons['retired'][0]}",
         "rejected": f"/record/{lessons['rejected'][0]}", "replaced": f"/record/{lessons['replaced'][0]}",

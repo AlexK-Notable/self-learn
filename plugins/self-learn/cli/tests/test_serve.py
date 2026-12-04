@@ -518,6 +518,7 @@ def test_hp4_m2_real_worker_run_never_opens_a_followon_window_from_a_serve_tick(
     # = None") -- serve's OWN neutralisation is what must hold, not a
     # test-level kill switch already doing the job for it.
 
+    monkeypatch.setattr(serve.lesson_title_job, "serve_due", lambda *a, **k: False)
     rid = seed_pending(env)
     dirty = worker.cache_dir() / "worker.dirty"
     monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", f"{shim_writes(env, rid)}\ntouch {dirty}")

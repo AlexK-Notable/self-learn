@@ -62,7 +62,7 @@ def places(
             for r in rows(library.get("places"))
         ]
         totals = fields(library.get("totals"))
-        active, total = count(totals.get("active")), count(totals.get("places"))
+        active, total = count(totals.get("active")), count(library.get("place_count"))
     scoped = {
         (p["scope"], p["name"]): p for p in found
         if p["scope"] in ("user", "project", "skill") and isinstance(p["name"], str) and p["name"]
@@ -151,8 +151,8 @@ def health_exceptions(health: dict | None, home: models.HomeModel) -> list[dict]
     if health is None:
         return [dict(label=j.title, detail=j.detail, at=j.last_run) for j in home.jobs if j.late]
     exceptions = [
-        dict(label=j["job"], detail=j["state"], at=j.get("finished_at") or j.get("expected_at"))
-        for j in rows(health.get("jobs")) if j.get("job") and j.get("state") in ("late", "failed")
+        dict(label=j["job"], detail=j["state"], at=j.get("finished_at") or j.get("observed_at") or j.get("expected_at"))
+        for j in rows(health.get("jobs")) if j.get("job") and j.get("state") in ("late", "failed", "held")
     ]
     for warning in rows(health.get("warnings")):
         kind = warning.get("kind")

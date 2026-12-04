@@ -39,7 +39,7 @@ from self_learn_ui.runner import FakeRunner
 from conftest import _browser_or_sentinel
 from support import make_env
 from test_charts import REPORT, STATUS
-from test_health_weeks import DETAIL, SERIES
+from test_health_weeks import DETAIL, SERIES, nightly
 
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, Page
@@ -63,7 +63,8 @@ def health_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     mp = pytest.MonkeyPatch()
     mp.setattr(ledger, "report", lambda home: CliRead(data={**REPORT, "series": SERIES}))
     mp.setattr(ledger, "status", lambda home: CliRead(data=STATUS))
-    mp.setattr(ledger, "health_detail", lambda home: CliRead(data=DETAIL), raising=False)
+    mp.setattr(ledger, "health_detail", lambda home: DETAIL)
+    mp.setattr(ledger, "nightly_week", nightly)
     port = _free_port()
     env = EnvConfig(
         self_learn_home=sb.ledger, ui_port=port, ui_browser=None, pane_model="test-model",

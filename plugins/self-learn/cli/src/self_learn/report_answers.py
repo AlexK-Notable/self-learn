@@ -215,7 +215,7 @@ def _question(sources: _Sources, question: dict, items: Sequence[dict] | None,
         except ValueError:
             published = None
         asked = conversation._utc(row.get("asked_at"))
-        if published and asked and published < asked.date():
+        if published and asked and published < asked.astimezone().date():
             previous = next((r for r in reversed(history)
                              if (when := conversation._utc(r["at"])) and when < asked), None)
             question.update(state="answered" if previous else "closed", receipt=previous,

@@ -54,7 +54,9 @@ def case_reason(home: Path, case_id: str) -> dict:
     # A second paragraph belongs to the owner's explanation too.
     because = re.search(r"^- because: (.*?)(?=^- confidence:|\Z)", decision or "", re.M | re.S)
     reason = packet.redact_text(because[1].strip()) if because else None
-    return {"id": case_id, "question": line(view.sections.get("Identity and scope"), "question"),
+    outcome = view.frontmatter.get("outcome")
+    return {"id": case_id, "outcome": outcome if isinstance(outcome, str) and outcome else None,
+            "question": line(view.sections.get("Identity and scope"), "question"),
             "verb": line(decision, "verb"), "confidence": line(decision, "confidence"),
             "because": packet.plain_reason(reason),
             "excerpt": packet.redact_text("\n\n".join(f"## {k}\n{v}" for k, v in view.sections.items()))}
@@ -154,7 +156,8 @@ def decisions(home: Path, *, start: str, end: str, day: str | None, kind: str | 
                                 at=at, day=when, actor=source["by"], title=item["title"], run_id=source["run"],
                                 case_id=item.get("_case"), lesson_id=item.get("_lesson"),
                                 report_date=source["report"] if item["kind"] == "decided.overseer-run" else None,
-                                seen=item["seen"], available_actions=["workspace"])
+                                seen=item["seen"], available_actions=["workspace"],
+                                lesson_title=item.get("lesson_title"), **(item.get("lesson_title") or {}))
     for entry in archive_headers(home, start=start, end=end):
         if entry["run_id"] and entry["run_id"] in runs:
             continue

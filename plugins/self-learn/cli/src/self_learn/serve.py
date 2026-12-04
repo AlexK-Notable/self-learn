@@ -73,7 +73,7 @@ from pathlib import Path
 from typing import Any, Callable, cast
 
 from . import (
-    attribution, cache_gc, cases, gitops, intents, maintenance, miner, notices, overseer,
+    attribution, cache_gc, cases, gitops, intents, lesson_title_job, maintenance, miner, notices, overseer,
     premise_sweep, settings, steward, steward_inputs, worker,
 )
 from . import hosts as hosts_mod
@@ -2078,6 +2078,11 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             _log_stopped_refusal(
                 "overseer", getattr(overseer_record.result, "stopped", None) or []
             )
+        if _due_or_hold("titles", home, cache_dir, now, lambda: lesson_title_job.serve_due(home, now=time.time())):
+            ran.append(run_one_job(
+                cache_dir, Job("titles", "ask", lambda: lesson_title_job.run_serve_step(home)),
+                pid=pid, tick_secs=tick_secs, home=home,
+            ))
     # Gate r1 N-1: `run_one_job`'s own heartbeat write (inside the `with`
     # block above, when a job ran) records the job it just RAN as
     # `next_job` -- correct the instant that job finishes, but stale

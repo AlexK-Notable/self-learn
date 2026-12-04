@@ -22,6 +22,9 @@ PINNED_ITEM_KEYS = [
     "sightings",
     "has_proposal",
     "title",
+    "display_title",
+    "title_revision",
+    "title_origin",
     "proposal_fresh",
     "destination",
     "already_canon",
@@ -94,6 +97,7 @@ def test_list_json_no_proposal_defaults(home, capsys):
     (item,) = _list_json(capsys)
     assert item["kind"] is None
     assert item["title"] == "The fact line."
+    assert (item["display_title"], item["title_revision"], item["title_origin"]) == ("The fact line.", 0, "fallback")
     assert item["has_proposal"] is False
     assert item["proposal_fresh"] is False
     assert item["destination"] is None

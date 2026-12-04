@@ -131,6 +131,8 @@ def test_a_click_on_an_approve_option_arms_with_focus_on_cancel(page, server):
     an approve click at once (the old rule) -> red."""
     _open(page, server, ID_OO7)
     page.click('#ws-answer [data-option-index="1"]')
+    assert _answer_calls(server) == []
+    page.click("#ws-answer [data-confirm-choice]")
     page.wait_for_selector("#ws-answer [data-armed-answer]", timeout=_WAIT_MS)
     _wait_for(lambda: _focused(page, "data-armed-cancel"))
     assert _answer_calls(server) == []
@@ -168,6 +170,9 @@ def test_the_receipt_is_brought_into_view_at_1440x900(page, server, monkeypatch)
     monkeypatch.setattr(base, "OO7_PACKET", tall)
     page.set_viewport_size({"width": 1440, "height": 900})
     _open(page, server, ID_OO7)
+    page.locator("[data-packet-fold] > summary").click()
+    page.locator("[data-conversation-fold] > summary").click()
+    page.evaluate("() => window.scrollTo(0, 0)")
     top = page.evaluate("() => document.querySelector('#ws-answer').getBoundingClientRect().top")
     assert top > 900  # control: the answer bar starts below the fold
     page.click("h1")
@@ -203,6 +208,7 @@ def test_ctrl_enter_on_a_plain_draft_after_storage_lost_its_option_arms(page, se
     page.add_init_script(
         "Object.defineProperty(window, 'localStorage', {get() { throw new Error('blocked'); }});")
     _open(page, server, ID_OO7)
+    page.locator("[data-conversation-fold] > summary").click()
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     _wait_for(lambda: page.get_attribute("#ws-answer-form", "data-draft-option") == "opt-no")
     server.runner.queue_result(RunResult(3, stderr="refused for this test"))

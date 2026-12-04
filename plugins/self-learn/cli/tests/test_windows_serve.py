@@ -232,7 +232,7 @@ def test_a_stop_during_a_job_lets_it_finish_then_exits_0(host, monkeypatch, how)
     assert events == ["started", "finished"] and len(ticks) == 1
     if how == "stop-request":
         assert not host.stop_file.exists() and list(host.stop_file.parent.iterdir()) == []
-        assert [row["status"] for row in _journal(host.cache)] == ["stop-requested"]
+        assert [row["status"] for row in _journal(host.cache)] == ["job-finished", "stop-requested"]
 
 
 def test_an_idle_host_takes_a_stop_request_within_about_a_second(host, monkeypatch):
@@ -325,7 +325,9 @@ def test_a_bad_stop_file_is_discarded_and_never_stops_or_crashes_the_host(
     assert len(ticks) == 4, "a bad request never stops the host"
     assert list(host.stop_file.parent.iterdir()) == [], "discarded, claim included"
     assert f"discarded a stop request: {why}." in capsys.readouterr().err
-    assert _journal(host.cache) == []
+    assert [(row["status"], row["job"], row["ok"]) for row in _journal(host.cache)] == [
+        ("job-finished", "stand-in", True)
+    ] * len(ticks)
 
 
 def test_a_control_folder_that_fails_its_check_never_crashes_the_host(host, monkeypatch, capsys):

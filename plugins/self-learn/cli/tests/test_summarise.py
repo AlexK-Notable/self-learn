@@ -285,18 +285,17 @@ def test_a_pending_summary_moves_into_the_ledger_with_the_next_save(home):
 def _steward_run(home, n_cases=3, decided=2, outcomes=None):
     runs = home / "cases" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    # Minimal case files (frontmatter `outcome`), as the packet reads them.
+    from test_cases import _record
+
+    members = [f"case-0000{n:04x}" for n in range(n_cases)]
     for n, outcome in enumerate(outcomes or []):
-        folder = home / "cases" / "2026-10"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"case-0000{n:04x}.md").write_text(
-            f"---\nid: case-0000{n:04x}\noutcome: {outcome}\nrecords: []\n---\n\n## Decision\n"
-            f"- verb: {outcome}\n", encoding="utf-8")
+        parked = {"kind": "parked", "parked_reason": "hook", "parked_for": "overseer"} if outcome == "parked" else {}
+        members[n] = _record(home.parent, home, outcome=outcome, overrides={"decision.verb": outcome}, **parked)
     (runs / "run-a.json").write_text(json.dumps({
         "actor": "steward", "run_id": "run-a", "started_at": "2026-10-31T03:00:00Z",
         "completed_at": "2026-10-31T03:10:00Z",
         "decided": [f"lrn-0000000{n}" for n in range(decided)],
-        "cases": {f"case-0000{n:04x}": {"phase": "applied"} for n in range(n_cases)}}),
+        "cases": {case: {"phase": "applied"} for case in members}}),
         encoding="utf-8")
     items = [i for i in attention.collect(home, all_items=True)
              if i["kind"] == "decided.steward-run"]

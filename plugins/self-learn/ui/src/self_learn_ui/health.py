@@ -650,7 +650,7 @@ def _date(value: Any) -> date | None:
         return None
 
 
-def health_week(series: Any, week: int, windows: Any = None) -> dict:
+def health_week(series: Any, week: int) -> dict:
     """Select calendar dates from the producer's local history, newest week first."""
     received = series.get("rows") if isinstance(series, dict) else None
     by_date = {day: row for row in _list(received) if (day := _date(row.get("date"))) is not None}
@@ -662,21 +662,6 @@ def health_week(series: Any, week: int, windows: Any = None) -> dict:
         start = end - timedelta(days=min(6, (end - date.min).days))
         earlier = min(by_date) < start
         rows = [by_date[day] for day in sorted(by_date) if start <= day <= end]
-    run_window = next(
-        (window for window in _list(windows)
-         if start is not None and _date(window.get("start")) == start
-         and _date(window.get("end")) == end and not window.get("error")
-         and window.get("availability", "available") == "available"),
-        None,
-    )
-    nightly = False
-    if run_window is not None and isinstance(run_window.get("rows"), list):
-        run_rows = sorted(_list(run_window["rows"]), key=lambda row: _text(row.get("date")))
-        expected = [start + timedelta(days=i) for i in range(7)] if start is not None else []
-        if [_date(row.get("date")) for row in run_rows] == expected and all(
-            isinstance(row.get("decided"), dict) for row in run_rows
-        ):
-            rows, nightly = run_rows, True
     return {
         "week": week,
         "caption": (
@@ -685,11 +670,26 @@ def health_week(series: Any, week: int, windows: Any = None) -> dict:
         "earlier": earlier,
         "known": isinstance(received, list) and (not received or bool(by_date)),
         "rows": rows,
-        "nightly": nightly,
+        "nightly": False,
+        "end": end.isoformat() if end else None,
     }
 
 
-_WARNING_TARGETS = {"budget": "word-limits", "checks": "checks", "jobs": "jobs"}
+def apply_nightly_week(window: dict, nights: dict) -> None:
+    """Use a complete seven-date directory with at least one measured run.
+    Unmeasured days stay unknown in both the chart and its exact table."""
+    rows = _list(nights.get("rows"))
+    end = date.fromisoformat(window["end"])
+    expected = [(end - timedelta(days=i)).isoformat() for i in reversed(range(7))]
+    if [r.get("date") for r in rows] != expected:
+        return
+    projected = [{"date": r["date"], "decided": r.get("outcomes") if r.get("state") == "recorded" else None}
+                 for r in rows]
+    if any(isinstance(r["decided"], dict) for r in projected):
+        window.update(rows=projected, nightly=True)
+
+
+_WARNING_TARGETS = {"budget": "word-limits", "budgets": "word-limits", "checks": "checks", "jobs": "jobs"}
 
 
 def health_snapshot(data: Any, fallback: dict) -> dict:
@@ -706,7 +706,6 @@ def health_snapshot(data: Any, fallback: dict) -> dict:
         warnings.append({"target": "word-limits", "count": len(fallback["warnings"])})
     return {
         "as_of": _text(data.get("as_of")) or fallback["generated"],
-        "windows": data.get("windows"),
         "budgets": _list(data.get("budgets")) if isinstance(data.get("budgets"), list) else None,
         "jobs": _list(data.get("jobs")) if isinstance(data.get("jobs"), list) else None,
         "checks": data.get("checks") if isinstance(data.get("checks"), dict) else None,

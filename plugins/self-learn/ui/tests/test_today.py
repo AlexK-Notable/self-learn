@@ -46,13 +46,15 @@ def request_today(tmp_path, monkeypatch):
         {"scope": "skill", "bucket": "sample", "counts": {"routed": 3}},
         {"scope": "user", "bucket": "user", "counts": {"routed": 8}},
     ]
-    monkeypatch.setattr(ledger, "report", lambda home, *, env: CliRead(data=report))
+    monkeypatch.setattr(ledger, "report", lambda home: CliRead(data=report))
     monkeypatch.setattr(ledger, "mine_status", lambda home: CliRead(data={
         "last_run": "2026-11-28T04:00:00Z", "stale": False, "runs": [],
     }))
     monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(
         ok=True, next_job="Next overnight read at 04:00",
     ))
+    for name in ("library", "decisions", "weekly_archive", "health_detail"):
+        monkeypatch.setattr(ledger, name, lambda home, **kwargs: None)
     return client
 
 
@@ -96,9 +98,9 @@ def test_four_place_preview_uses_scoped_keys_totals_and_health_detail(tmp_path, 
     assert "16 active · 3 places" in old
     assert "/bucket/project/sample" in old and "/bucket/skill/sample" in old
 
-    def library(home, *, view, limit):
-        assert view == "active" and limit == 1
-        return {"totals": {"places": 45, "active": 230}, "places": [
+    def library(home, *, view, limit, overview):
+        assert view == "active" and limit == 1 and overview is True
+        return {"place_count": 45, "totals": {"active": 230}, "places": [
             {"scope": scope, "name": name, "label": label, "counts": {"active": n}}
             for scope, name, label, n in [
                 ("project", "quiet", "Quiet project", 1), ("skill", "sample", "Sample skill", 21),
@@ -171,7 +173,7 @@ def test_recent_overview_uses_three_dated_rows_and_old_full_item_link(tmp_path, 
     assert 'href="/inbox/att-0123456789ab"' in old and "Nightly review: 1 decision" in old
 
     def decisions(home, **args):
-        assert args.keys() == {"limit", "from", "to"}
+        assert args.keys() == {"limit", "from", "to", "day"} and args["day"] == "all"
         return {"rows": [
             {"item_id": f"att-{i:012x}", "actor": "steward", "at": f"2026-11-{day}T17:00:00Z",
              "run_id": f"run-{i}", "case_id": f"case-{i}", "title": f"Event {i}",

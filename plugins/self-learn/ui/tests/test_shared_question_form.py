@@ -176,6 +176,7 @@ def test_older_answered_ask_reopens_with_its_actual_choice_and_time(tmp_path, mo
     monkeypatch.setattr(reads, "answered", lambda *a, **kw: answered)
     client, runner, *_ = make_client(tmp_path, monkeypatch, reads)
     body = client.get(f"/inbox/{ID_OO7}").text
+    assert body.count('id="ws-meanwhile"') == 1 and '<div id="ws-meanwhile" hidden>' in body
     receipt = body.split("data-recorded data-answer-closed")[1].split("</div>")[0]
     assert "No, keep the manual note" in receipt and "as your choice" in receipt
     assert 'datetime="2026-10-26T14:05:00Z"' in receipt and "Change my answer" in receipt

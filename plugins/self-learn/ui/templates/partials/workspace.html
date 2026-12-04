@@ -5,6 +5,7 @@
   packet arrived inside 1.5 s, or fill in by htmx (#ws-packet) when it is
   slow. The answer bar and the ask panel never wait for the packet.
 #}
+{% from "partials/lesson_title.html" import title_words %}
 <article id="ws" class="ws" data-item-id="{{ item.id }}" data-item-class="{{ item.class }}"
          data-item-state="{{ item.state }}" data-item-title="{{ item.title }}"
          aria-labelledby="ws-question">
@@ -16,8 +17,10 @@
     <header class="ws-head">
       {% set chipset = {"class":"answered", "chip":"Answered"} if item.state == "answered" else item %}{% include "partials/workspace_chips.html" %}
       {% set wording = packet.question if packet and packet.question else item.title %}
-      <h2 id="ws-question">{{ item.display_title or wording }}</h2>
-      {% if item.display_title and wording != item.display_title %}<p>{{ wording }}</p>{% endif %}
+      {% set title = item.lesson_title.display_title if item.lesson_title else item.display_title %}
+      <h2 id="ws-question">{{ title_words(title or wording) }}</h2>
+      {% if item.lesson_title and item.lesson_title.title_origin == "fallback" %}<p>Original wording</p>{% endif %}
+      {% if title and wording != title %}<p>{{ wording }}</p>{% endif %}
       {% if opened_first %}<p class="ws-meta" data-opened-first>Most pressing item first.</p>{% endif %}
     </header>
 
@@ -43,7 +46,8 @@
       </div>
     </details>
     {% include "partials/workspace_answer.html" %}
-    {% if item.state != 'answered' %}{% include "partials/workspace_meanwhile.html" %}{% endif %}
+    {% if item.state == 'answered' %}<div id="ws-meanwhile" hidden></div>
+    {% else %}{% include "partials/workspace_meanwhile.html" %}{% endif %}
 
     {% if not item.seen %}
     {# §3.5: opening an item marks it seen once it has been shown for 1 s. #}

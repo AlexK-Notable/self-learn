@@ -645,7 +645,8 @@ class TestHealthPage:
         visible = re.sub(r'href="[^"]*"', "", sec)
         assert "lrn-" not in visible
 
-    def test_reach_budget_places_and_destinations_in_words(self, client) -> None:
+    def test_reach_budget_places_and_destinations_in_words(self, client, monkeypatch) -> None:
+        monkeypatch.setattr("self_learn_ui.ledger.health_detail", lambda home: {"as_of": "2026-11-02"})
         text = client.get("/report/body").text
         reach = text.split('aria-label="reach"', 1)[1].split("</details>", 1)[0]
         assert "Of 163 rules checked: 43 reach a place the assistant reads, 56 do not, and 64 could not be measured." in reach
@@ -662,7 +663,7 @@ class TestHealthPage:
         assert "By kind: 107 instructions files, 42 skills, 8 warning hooks." in text  # plurals (gate r2 n-6)
         assert "13 reference files are tracked. Reads of them are not being counted yet: the counting script is not installed." in text
         assert "script-missing" not in text.split("All counters, with their names", 1)[0]
-        assert '<time datetime="2026-11-01">2026-11-01</time>' in text
+        assert '<time datetime="2026-11-02">2026-11-02</time>' in text
 
     def test_the_two_seen_again_numbers_say_what_each_counts(self, client) -> None:
         text = client.get("/report/body").text

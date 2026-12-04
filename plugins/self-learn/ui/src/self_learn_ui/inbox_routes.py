@@ -1418,56 +1418,23 @@ async def inbox_conversation(request: Request, item_id: str) -> Response:
                    {"item": _view_item(item), **_conversation_ctx(request, item, data.rows)})
 
 
-_CASE_ID_RE = re.compile(r"case-[0-9a-f]{8}")
-
-
-@router.get("/inbox/case/{case_id}", response_class=HTMLResponse)
 async def inbox_case(request: Request, case_id: str, not_done: str | None = None) -> HTMLResponse:
-    """One case, told once, for a nightly review's "Why?" (humane UI lane 3,
-    gate r1 MAJOR 3: the packet's decision rows carry only a short reason, so
-    the full reason is read here when asked). Read-only: ``cases.show``'s
-    full view, which re-checks the freeze hash and refuses a tampered case.
-
-    Gate r2: everything shown passes ``attention_packet.redact_text``, as
-    every packet path does (MINOR A); the decision is worded as its line
-    words it -- the frontmatter ``outcome`` first, and ``not_done`` (one of
-    the CLI's reasons, passed by the line) says it was not carried out (NIT
-    C); "Because" reads without ids or line references, and an error is said
-    in words with the raw text folded for an agent (NIT D). The id must match
-    whole (NIT G)."""
-    if not _CASE_ID_RE.fullmatch(case_id):
+    """Compatibility renderer for the Decisions router's case permalink."""
+    if not re.fullmatch(r"case-[0-9a-f]{8}", case_id):
         return _render(request, "partials/workspace_case.html",
                        {"case": None, "case_error": "no such case"}, status_code=404)
-    reason = not_done if not_done in NOT_DONE_WORDS else None
-
-    def read() -> tuple[dict | None, str | None]:
-        from self_learn import cases
-        from self_learn.attention_packet import plain_reason, redact_text
-
-        try:
-            view = cases.show(_home(request), case_id, evidence_only=False)
-        except Exception as exc:  # noqa: BLE001 -- a missing or tampered case says so
-            return None, redact_text(str(exc))
-        sections = view.sections
-        decision = sections.get("Decision") or ""
-
-        def line(text: str, key: str) -> str | None:
-            for row in text.splitlines():
-                if row.strip().startswith(f"- {key}:"):
-                    return redact_text(row.strip()[len(key) + 3:].strip()) or None
-            return None
-
-        outcome = view.frontmatter.get("outcome")
-        body = "\n\n".join(f"## {k}\n{v}" for k, v in sections.items())
-        return {"id": case_id, "question": line(sections.get("Identity and scope") or "", "question"),
-                "verb": (outcome if isinstance(outcome, str) and outcome else None) or line(decision, "verb"),
-                "not_done": reason,
-                "confidence": line(decision, "confidence"), "because": plain_reason(line(decision, "because")),
-                "excerpt": redact_text(body)}, None
-
-    case, error = await asyncio.to_thread(read)
-    return _render(request, "partials/workspace_case.html", {"case": case, "case_error": error},
-                   status_code=200 if case else 404)
+    try:
+        case = await asyncio.to_thread(ledger.case_reason, _home(request), case_id)
+    except ledger.ReadFailed as exc:
+        return _render(request, "partials/workspace_case.html",
+                       {"case": None, "case_error": str(exc)}, status_code=503)
+    if case.get("error"):
+        return _render(request, "partials/workspace_case.html",
+                       {"case": None, "case_error": case["error"]}, status_code=404)
+    return _render(request, "partials/workspace_case.html", {
+        "case": {**case, "verb": case.get("outcome") or case.get("verb"),
+                 "not_done": not_done if not_done in NOT_DONE_WORDS else None},
+    })
 
 
 @router.get("/overseer-report", response_class=HTMLResponse)

@@ -154,6 +154,8 @@ class TestReportRecurrenceSuspects:
             {"id": rid, "nonce": nonce, "seen_at": ts, "basis": "origin-match",
                 # S-135: the rule's words and where it lives.
                 "title": "About to edit .storage while HA is running.",
+                "display_title": "About to edit .storage while HA is running.",
+                "title_revision": 0, "title_origin": "fallback",
                 "scope": "skill", "bucket": "s", "bucket_label": "s"}
         ]
 
@@ -210,6 +212,8 @@ class TestReportRecurrenceSuspects:
             {"id": rid, "nonce": nonce, "seen_at": ts, "basis": "origin-match",
                 # S-135: the rule's words and where it lives.
                 "title": "About to edit .storage while HA is running.",
+                "display_title": "About to edit .storage while HA is running.",
+                "title_revision": 0, "title_origin": "fallback",
                 "scope": "skill", "bucket": "s", "bucket_label": "s"}
         ]
 
@@ -244,6 +248,8 @@ class TestReportRecurrenceSuspects:
                 "seen_at": good_ts,
                 "basis": "origin-match",
                 "title": "About to edit .storage while HA is running.",
+                "display_title": "About to edit .storage while HA is running.",
+                "title_revision": 0, "title_origin": "fallback",
                 "scope": "skill",
                 "bucket": "s",
                 "bucket_label": "s",

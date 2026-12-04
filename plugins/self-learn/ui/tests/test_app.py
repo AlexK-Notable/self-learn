@@ -253,7 +253,7 @@ def test_decisions_requires_a_successfully_read_list(tmp_path, monkeypatch):
 
     client, _ = make_client(make_env(tmp_path))
     for data, status, sentence in (({"items": []}, 200, "There are no recent decisions."),
-                                   ({}, 503, "The decision list is unavailable.")):
+                                   ({}, 503, "the inbox could not be read")):
         monkeypatch.setattr(ledger, "attention", lambda home: ledger.CliRead(data=data))
         page = client.get("/decisions")
         assert page.status_code == status and sentence in page.text

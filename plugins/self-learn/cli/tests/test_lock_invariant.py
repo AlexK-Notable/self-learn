@@ -129,6 +129,8 @@ _STREAMS = ("buf", "fh", "f", "sys", "stderr", "stdout", "out", "handle", "proc"
 #: :func:`test_the_exemption_list_cannot_rot`), so a rename or a deletion
 #: cannot leave a stale exemption quietly widening the hole.
 NOT_REPO_TRUTH = {
+    "lesson_title_job._journal": "XDG cache: lesson-titles/journal.jsonl, cost and duration for title model calls",
+    "lesson_title_job._save_retry_state": "XDG cache: lesson-titles/retry.json, cooldown and refusal records",
     # S-194: the native Windows installer's writers. Each lands in
     # the user's Claude folder (settings.json and its backups, the skill and
     # commands junctions and the folders above them) or the installer's own
@@ -1035,6 +1037,10 @@ def _cmd_functions() -> list[str]:
 #: dispatch function is the same too-coarse granularity that let this class
 #: hide in the first place.
 _ARGV_FOR = {
+    "_cmd_title": [
+        ["title", "rename", "lrn-eeee0001", "--expected-revision", "0", "--", "Keep the original recording"],
+        ["title", "backfill", "--dry-run"],
+    ],
     "_cmd_bucket": [["bucket", "prune", "--dry-run"]],  # U-verbs Phase 2:
     # --dry-run so this held-lock probe never depends on there being an
     # actual empty bucket to remove in the fixture.
@@ -1397,3 +1403,27 @@ def commit_all_local(home: Path) -> None:
     from support import commit_all
 
     commit_all(home, "seed records")
+
+
+def test_guarded_report_answer_waits_for_the_ledger_lock(tmp_path, monkeypatch, capsys):
+    from test_attention_answers import _index, _report_question, _sudo_ask
+
+    home = make_env(tmp_path).ledger
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    _index(home, [_sudo_ask("q-held-report", [])])
+    q = _report_question(home, "q-held-report")
+    assert q["item_id"] and q["revision"] == 0
+    argv = ["attention", "answer", q["item_id"], "--option", "opt-no",
+            "--expected-revision", "0", "--question-version", q["question_version"],
+            "--submission-token", "held-report-submit", "--json"]
+    head = git(home, "rev-parse", "HEAD").stdout
+    before = git(home, "status", "--porcelain").stdout
+    holder, release = TestEveryCommandSurvivesAHeldLock._holder(tmp_path, home, monkeypatch)
+    try:
+        assert cli.main(argv) == gitops.EXIT_GIT_FAILED
+        assert "lock" in capsys.readouterr().err
+        assert git(home, "status", "--porcelain").stdout == before
+        assert git(home, "rev-parse", "HEAD").stdout == head
+    finally:
+        release.touch()
+        assert holder.wait() == 0

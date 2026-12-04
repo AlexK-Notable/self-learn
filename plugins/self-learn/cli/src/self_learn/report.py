@@ -35,6 +35,7 @@ from .primitives import names
 from . import attribution
 from . import domain
 from . import gitops
+from .lesson_titles import resolve_title
 from . import os_fit
 from . import scan
 from .compilers import _iso, compile_managed_text
@@ -636,6 +637,7 @@ def recurrence_suspects(
                 # and where it lives -- the front page's "rules seen
                 # again" rows were titled by dates alone.
                 "title": record_title_safe(record),
+                **resolve_title(record),
                 "scope": scope,
                 "bucket": bucket,
                 "bucket_label": (places.get((scope, bucket)) or {}).get("label", bucket),
@@ -2207,6 +2209,7 @@ def gather(
                             "scope": bucket.scope,
                             "bucket_label": place["label"],
                             "title": record_title_safe(record),
+                            **resolve_title(record),
                             "destination": (record.routing or {}).get("destination"),
                             "routed_days_ago": _days_since(
                                 (record.routing or {}).get("routed_at"), today

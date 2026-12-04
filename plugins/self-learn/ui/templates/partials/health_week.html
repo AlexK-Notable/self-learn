@@ -18,6 +18,7 @@
     </nav>
   </div>
   <p class="health-week-error" role="alert" hidden>Could not switch weeks. Choose the week again to retry.</p>
+  {% if nightly_error %}<p role="alert">Nightly run history is unavailable. {{ nightly_error }}</p>{% endif %}
   {% if week_error %}
     {{ ui.state("error", "Decision history could not be read. " ~ week_error) }}
     {{ week_link("health-week-retry", current_url, "Try again") }}
