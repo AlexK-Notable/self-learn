@@ -59,7 +59,7 @@ from typing import Any, cast
 
 from . import _package_data
 from . import prompt_platform
-from . import attribution, cache_gc, domain, intents, invocation, sentinel, settings, telemetry
+from . import attribution, cache_gc, domain, intents, invocation, model_failures, sentinel, settings, telemetry
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
@@ -1665,6 +1665,16 @@ def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
     needing.sort(key=lambda item: item[0])
     batch = [entry for _, entry in needing[: batch_cap(home)]]
     return batch, len(needing) - len(batch), total_pending, per_bucket
+
+
+def retry_due(home: Path) -> bool:
+    """A scheduled mine is also a chance to resume outstanding worker work."""
+    root = cache_dir(home)
+    if not any((root / name).is_file() for name in
+               ("worker.failures", "worker.dirty", "worker.attempts.json")):
+        return False
+    batch, _, _, _ = _enumerate(home)
+    return bool(batch)
 
 
 def _digest(home: Path, limit: int = 20) -> str:
@@ -3882,6 +3892,7 @@ def _invoke_claude(
     containment: invocation.Containment | None = None,
     charter_denials: list[dict[str, Any]] | None = None,
     evidence: RunEvidence | None = None,
+    outcomes: list[invocation.Outcome] | None = None,
 ) -> None:
     """One model invocation — round 1 (``label=""``) or the repair round
     (``label="repair "``), same exception handling shape as this project
@@ -3932,6 +3943,8 @@ def _invoke_claude(
         doctrine=None,
     )
     outcome = invocation.write_session(spec)
+    if outcomes is not None:
+        outcomes.append(outcome)
     if charter_denials is not None:
         charter_denials.extend(
             d for d in getattr(outcome, "denials", ()) if d.get("source") == "charter"
@@ -4070,20 +4083,28 @@ def _run_job(
                     log("run: stage disabled (SELF_LEARN_STAGE=0)")
                 prompt, roster = compose_batch_prompt(home, batch)
                 snap0 = _proposal_snapshot(home)  # S1 — Install-1's baseline now
-                _invoke_claude(
-                    prompt, invoke_timeout_secs(home), home, label="",
-                    containment=invocation.containment_for(
-                        "worker",
-                        allowed_tools=ALLOWED_TOOLS,
-                        disallowed_tools=DISALLOWED_TOOLS,
-                        home=home,
-                        stage_dir=stage_dir(),
-                        stage_on=stage_on,
-                        enforce=_enforce_scope(),
-                    ),
-                    charter_denials=charter_denials,
-                    evidence=evidence,
-                )  # S2
+                outcomes: list[invocation.Outcome] = []
+                for attempt in range(2):
+                    _invoke_claude(
+                        prompt, invoke_timeout_secs(home), home, label="",
+                        containment=invocation.containment_for(
+                            "worker",
+                            allowed_tools=ALLOWED_TOOLS,
+                            disallowed_tools=DISALLOWED_TOOLS,
+                            home=home,
+                            stage_dir=stage_dir(),
+                            stage_on=stage_on,
+                            enforce=_enforce_scope(),
+                        ),
+                        charter_denials=charter_denials,
+                        evidence=evidence, outcomes=outcomes,
+                    )  # S2
+                    if attempt or not outcomes or not model_failures.should_retry(outcomes[-1]):
+                        break
+                    if staged_paths() if stage_on else _written_since(home, snap0):
+                        break  # harvest partial output before scheduling the remaining work
+                    log("run: transient worker failure — retrying once after backoff")
+                    model_failures.backoff()
                 # S6 (moved here, §3.3): re-assert the sentinel hold after
                 # the invocation. A CONCURRENT short holder (e.g. the
                 # miner's landing phase) may have created-then-RELEASED
@@ -4333,6 +4354,8 @@ def _run_job(
                     snap0=snap0,
                     stage_on=stage_on,
                 )
+                if outcomes and not outcomes[-1].ok and result.valid_landed:
+                    _p("worker.dirty").touch()  # partial output landed; recheck remaining supply
                 result.eligible = len(batch)
                 result.leftovers = leftovers
                 result.suspects = suspects
