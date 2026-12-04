@@ -1014,7 +1014,11 @@ def test_a_re_driven_case_does_not_count_its_own_earlier_return_as_a_second(
         lambda spec: pytest.fail("a re-drive never asks the model again"),
     )
 
-    second = steward.run(home)
+    # The scheduler's retry before the night's slot: a run left waiting on
+    # the ledger alone no longer holds new work back (general review
+    # 2026-12-04 M1), so a run that may select would also select the
+    # sent-back A beside this re-drive; this test is about the re-drive.
+    second = steward.run(home, select_new=False)
 
     assert second.run_id == first.run_id
     rows = _dispositions(home, first.run_id)

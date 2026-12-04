@@ -662,12 +662,25 @@ def _routed(home: Path, name: str, *, require_readable: bool = False) -> list[tu
                 rel = path.relative_to(home).as_posix()
                 try:
                     blob = gitops._git_bytes(home, "show", f"HEAD:{rel}")
+                except gitops.GitOpsError:
+                    # git itself failed (a lock, a wedged process): that can
+                    # clear on its own, so the retirement is retried.
+                    raise _Refused(KIND_TARGET_BUSY, [
+                        f"retirement held: cannot verify the routes in {rel}"
+                    ])
+                try:
                     record = Record.from_text(blob.decode("utf-8"))
                     if record.id != path.stem:
                         raise ValueError("record id differs from filename")
-                except (*ledger_ops.UNREADABLE_RECORD_ERRORS, gitops.GitOpsError, ValueError):
-                    raise _Refused(KIND_TARGET_BUSY, [
-                        f"retirement held: cannot verify the routes in {rel}"
+                except (*ledger_ops.UNREADABLE_RECORD_ERRORS, ValueError):
+                    # General review 2026-12-04 m5: the committed copy is
+                    # unreadable too, which nothing mends on its own. As
+                    # `target-busy` the overseer re-dispatched it on each
+                    # resume until its attempt cap; a person must repair it.
+                    raise _Refused(KIND_NEEDS_PERSON, [
+                        f"retirement refused: the lesson record {rel} is unreadable on disk "
+                        "and in the last commit, so its route cannot be verified; repair "
+                        "the record, then retire again"
                     ])
             if record.status != "routed" or record.id in seen:
                 continue

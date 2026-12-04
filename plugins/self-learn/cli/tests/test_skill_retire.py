@@ -287,12 +287,37 @@ def test_unreadable_routed_lesson_blocks_retirement(env):
     assert env.skill_md().is_file() and env.row()["status"] == "live"
 
 
-def test_retirement_holds_when_neither_copy_identifies_the_route(env):
+def test_retirement_needs_a_person_when_neither_copy_identifies_the_route(env):
+    """General review 2026-12-04 m5: a lesson whose working copy AND
+    committed copy are both unreadable does not mend itself, but the hold
+    was labelled `target-busy`, a kind the overseer re-dispatches on each
+    resume of its run as "often clears on its own" until the attempt cap.
+    It is `needs-person` now: refused at once, and listed in the report for
+    a person to repair the record."""
     assert env.write().ok
     _route_in(env)
     path, = env.home.rglob(f"resolved/{RID}.md")
     path.write_text("damaged")
     commit_all(env.home, "damaged resolved record")
+    result = skill_writer.retire(env.home, NAME, case=CASE2, by="overseer", no_push=True)
+    assert not result.ok and result.kind == "needs-person"
+    assert path.relative_to(env.home).as_posix() in " ".join(result.problems)
+    assert "repair" in " ".join(result.problems)
+    assert env.skill_md().is_file() and env.row()["status"] == "live"
+
+
+def test_retirement_holds_when_git_cannot_show_the_committed_copy(env, monkeypatch):
+    """Control for the above: when git itself fails to show the committed
+    copy, that can clear on its own, so the hold stays `target-busy`."""
+    assert env.write().ok
+    _route_in(env)
+    path, = env.home.rglob(f"resolved/{RID}.md")
+    path.write_text("damaged")
+
+    def git_fails(*args, **kwargs):
+        raise gitops.GitOpsError("simulated: index.lock exists")
+
+    monkeypatch.setattr(gitops, "_git_bytes", git_fails)
     result = skill_writer.retire(env.home, NAME, case=CASE2, by="overseer", no_push=True)
     assert not result.ok and result.kind == "target-busy"
     assert path.relative_to(env.home).as_posix() in " ".join(result.problems)

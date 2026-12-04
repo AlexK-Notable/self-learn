@@ -772,6 +772,98 @@ class TestHostRebind:
             host_rebind(env.ledger, str(project_repo), moved)
             assert load_hosts(env.ledger).projects.count(moved) == 1
 
+    def _routed_then_moved(self, env, tmp_path, project_repo):
+        """A git-mode project with one placed lesson, then moved."""
+        host_add(env.ledger, project_repo, "project")
+        record = make_knowledge(scope="project", record_id="lrn-0000ab01")
+        create_record(env.ledger, record, project_path=project_repo)
+        verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
+        moved = tmp_path / "proj-moved"
+        project_repo.rename(moved)
+        return record, moved
+
+    def test_rebind_lands_over_a_hand_edited_region_and_names_the_adopt(
+        self, env, tmp_path, project_repo
+    ):
+        """General review 2026-12-04 m2: rebind refused, and rolled back,
+        when the moved project's managed region had been edited by hand. The
+        owner had no way out: `recompile --adopt` finds a region through the
+        bucket's recorded path, which is the very thing the rebind repairs.
+        Now the ledger half lands, the edited file is left exactly as it is,
+        and the rebind names the adopt command, which then works."""
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        claude_md = moved / "CLAUDE.md"
+        text = claude_md.read_text(encoding="utf-8")
+        assert f"({record.id})" in text  # positive control: the region is there
+        edited = text.replace(f"({record.id})", f"({record.id}) -- my own words")
+        claude_md.write_text(edited, encoding="utf-8")
+        commit_all(moved, "a hand edit inside self-learn's region")
+        resolved = claude_md.resolve()
+        # No way out before the rebind: the bucket still records the old,
+        # vanished path, so the new path's CLAUDE.md is no target to adopt.
+        early = verbs.recompile(env.ledger, adopt=resolved, no_push=True)
+        assert not any(entry.changed for entry in early.entries), early.entries
+        before = head(env.ledger)
+        warnings: list[str] = []
+
+        bucket = host_rebind(env.ledger, str(project_repo), moved, warnings=warnings)
+
+        assert bucket == env.ledger / "projects" / slug_for(moved)
+        assert git(env.ledger, "rev-parse", "HEAD^").stdout.strip() == before
+        assert claude_md.read_text(encoding="utf-8") == edited, "the hand edit is kept"
+        assert warnings == [
+            f"{resolved}: not rebuilt — self-learn's region there was edited by hand; "
+            f"run `self-learn recompile --adopt {resolved}` to keep the edit, then "
+            "`self-learn recompile`"
+        ]
+        # the named way out works now
+        adopted = verbs.recompile(env.ledger, adopt=resolved, no_push=True)
+        assert any(entry.changed for entry in adopted.entries), adopted.warnings
+        assert git(env.ledger, "status", "--porcelain").stdout == ""
+
+    def test_rebind_lands_over_uncommitted_edits_and_says_commit_them(
+        self, env, tmp_path, project_repo
+    ):
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        claude_md = moved / "CLAUDE.md"
+        dirty = claude_md.read_text(encoding="utf-8") + "\nan unrelated note\n"
+        claude_md.write_text(dirty, encoding="utf-8")
+        warnings: list[str] = []
+
+        host_rebind(env.ledger, str(project_repo), moved, warnings=warnings)
+
+        assert claude_md.read_text(encoding="utf-8") == dirty
+        assert warnings == [
+            f"{claude_md.resolve()}: not rebuilt — it has uncommitted changes; commit "
+            "them, then run `self-learn recompile`"
+        ]
+        assert moved.resolve() in load_hosts(env.ledger).projects
+
+    def test_a_failed_rebuild_is_reported_not_called_success(
+        self, env, tmp_path, project_repo, monkeypatch, capsys
+    ):
+        """General review 2026-12-04 m1: the rebind's host phase got a
+        throwaway warnings list, so a CLAUDE.md it failed to rebuild was
+        printed once to stderr and the CLI still said plain success."""
+        monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        (moved / "CLAUDE.md").unlink()
+        commit_all(moved, "the managed file is gone")
+
+        def fail(*args, **kwargs):
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(verbs, "_apply_target", fail)
+
+        rc = cli.main(["host", "rebind", str(project_repo), str(moved)])
+
+        out = capsys.readouterr().out
+        assert rc == cli.EXIT_BATCH_PARTIAL
+        assert "host rebind" in out  # the rebind itself landed
+        assert "not every project file was rebuilt" in out
+        assert "simulated disk full" in out and "self-learn recompile" in out
+        assert moved.resolve() in load_hosts(env.ledger).projects
+
     def test_rebind_cli(self, env, tmp_path, project_repo, monkeypatch, capsys):
         monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
         host_add(env.ledger, project_repo, "project")

@@ -1427,7 +1427,11 @@ def test_s1d_d1_a_redrive_after_the_release_never_sends_the_pre_hold_line(
     _overseer_decides(home, parked, [x], tmp_path)
     assert x in _eligible(home)  # control: released and undecided
 
-    third = steward.run(home)
+    # The scheduler's retry before the night's slot: a run waiting on the
+    # ledger alone no longer holds new work back (general review 2026-12-04
+    # M1), so a run that may select would decide the released X in a new run
+    # beside this re-drive; this test is about the re-drive.
+    third = steward.run(home, select_new=False)
 
     assert third.run_id == first.run_id
     rows = _packet(home, first.run_id)["dispositions"]
@@ -1539,7 +1543,10 @@ def test_s1d_r2_a_release_while_a_run_is_unfinished_makes_the_steward_due(
     time.sleep(1.1)
     _overseer_decides(home, parked, [x], tmp_path)
     time.sleep(1.1)
-    second = steward.run(home)
+    # The scheduler's retry before the night's slot (`select_new=False`): a
+    # run waiting on the ledger alone no longer holds new work back (general
+    # review 2026-12-04 M1), so only this retry selects nothing.
+    second = steward.run(home, select_new=False)
     assert second.run_id == first.run_id  # control: a resume, which selects nothing
     assert _head_manifest(home, first.run_id)["status"] == "complete"
     assert x in _eligible(home)

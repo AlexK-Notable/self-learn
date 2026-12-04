@@ -1432,9 +1432,34 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         journal = _journal_attempt_epoch(_steward_journal(cache_dir), now)
         if journal is not None:
             epochs.append(journal)
-        if not epochs:
+        if not epochs or now - max(epochs) >= steward.RETRY_SECS:
             return True
-        return now - max(epochs) >= steward.RETRY_SECS
+        if not all(steward._waiting_on_ledger(row) for row in unfinished):
+            return False
+        # A run whose only open work is decisions the ledger refused never
+        # holds up new work: the steward is due for new work on its normal
+        # schedule beside the two-hourly retry (`steward._run` selects the new
+        # inputs next to the waiting run).
+    return _steward_new_work_due(home, cache_dir, now, manifests, verified)
+
+
+def _steward_selects_new(home: Path, cache_dir: Path, now: float) -> bool:
+    """Whether the steward job about to run should select new inputs. Only
+    a scheduler run whose open work is all waiting on the ledger asks the
+    normal new-work question: such a run is due every two hours for its
+    retries, and new lessons must still wait for the nightly slot."""
+    manifests, verified = _scheduler_manifests(home, now)
+    unfinished = [row for row in manifests if row.get("status") != "complete"]
+    if not unfinished or not all(steward._waiting_on_ledger(row) for row in unfinished):
+        return True  # no waiting run, or a run that blocks selection anyway
+    return _steward_new_work_due(home, cache_dir, now, manifests, verified)
+
+
+def _steward_new_work_due(
+    home: Path, cache_dir: Path, now: float, manifests: list[dict], verified: bool,
+) -> bool:
+    """The new-work half of :func:`_steward_is_due`: the nightly slot, the
+    cooldown since the last selection, and whether anything is waiting."""
     # S-115: new work. The steward runs once a night, after the
     # mine (`_steward_slot`), and never twice within `steward.cooldown_secs`
     # of a start. Before, the 20-hour cooldown rolled from the last run, so
@@ -1918,7 +1943,16 @@ def _run_maintenance_job(home: Path, cache_dir: Path, now: float) -> "maintenanc
 
 
 def _run_steward_job(home: Path) -> "steward.RunResult":
-    return steward.run(home)
+    # Asked here, at the job's start, with the same clock the due check
+    # used moments before: whether new lessons are due beside a run that
+    # only waits on ledger refusals (`_steward_selects_new`).
+    try:
+        select_new = _steward_selects_new(home, worker.cache_dir(home), time.time())
+    except Exception as exc:  # noqa: BLE001 -- a scheduling hint never fails the job
+        print(f"serve: steward: new-work check failed, selecting anyway: {_short_cause(exc)}",
+              file=sys.stderr)
+        select_new = True
+    return steward.run(home, select_new=select_new)
 
 
 def _run_overseer_job(home: Path) -> "overseer_run.RunResult":

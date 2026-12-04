@@ -78,6 +78,28 @@ def _linux_process(pid: int) -> tuple[int, int] | None:
         return None
 
 
+#: General review 2026-12-04 m6: how old a sidecar with no recorded owner
+#: must be before its child, reparented to the user's service manager, is
+#: judged an orphan. A day: far past every session timeout (the longest
+#: default is 30 minutes), so a live session whose wrapper exited and left
+#: its `claude` to the manager is never taken for one.
+_OWNERLESS_SAFE_AGE_SECS = 24 * 3600.0
+
+
+def _is_user_manager(pid: int) -> bool:
+    """Whether *pid* is this user's own service manager (`systemd --user`),
+    the subreaper an orphan of a user service is handed to instead of pid
+    1. Any doubt reads as no."""
+    if pid <= 1:
+        return False
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
+        uid = os.stat(f"/proc/{pid}").st_uid
+    except (OSError, ValueError):
+        return False
+    return comm == "systemd" and uid == os.getuid()
+
+
 def write_sidecar(
     cache_dir: Path, surface: str, pid: int, cli: str, *, session_key: str | None = None
 ) -> None:
@@ -200,9 +222,16 @@ def _sweep_one(
         if owner == parent and (owner != os.getpid() or session_key is not None):
             return
         # Old sidecars have no owner. Preserve a child still attached to
-        # another parent, even when we cannot identify that parent.
+        # another parent, even when we cannot identify that parent -- except
+        # the user's service manager holding it past a day (general review
+        # 2026-12-04 m6): that is an orphan of a killed user service, which
+        # the systemd manager, not pid 1, adopts. The checks below still decide.
         if owner is None and pid != os.getpid() and parent not in (0, 1, os.getpid()):
-            return
+            if not (
+                _is_user_manager(parent)
+                and time.time() - started_at >= _OWNERLESS_SAFE_AGE_SECS
+            ):
+                return
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
