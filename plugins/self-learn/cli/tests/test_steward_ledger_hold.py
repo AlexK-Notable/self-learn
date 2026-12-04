@@ -1552,9 +1552,12 @@ def test_s1d_r2_a_release_while_a_run_is_unfinished_makes_the_steward_due(
 def test_s1d_r2_a_completed_run_with_nothing_new_is_not_due(tmp_path, monkeypatch):
     """The control for R2's change: measuring from the last selection must
     not make the steward due for work every run already saw. A run selects
-    X and sends it back (a bad line); nothing else changes: not due, even a
-    week later. And a lesson committed after that run started is new
-    work."""
+    X and sends it back (a bad line). D-5 (general review 2026-12-04): a
+    version sent back is owed one fresh decision, so that alone makes the
+    steward due. The second run's refusal of the same version parks it
+    (S-71 §4.2, one return per version); then nothing else changes: not
+    due, even a week later. And a lesson committed after that run started
+    is new work."""
     home = make_env(tmp_path).ledger
     x = _seed(home, "lrn-fa810001")
     _enable_steward(home)
@@ -1568,6 +1571,11 @@ def test_s1d_r2_a_completed_run_with_nothing_new_is_not_due(tmp_path, monkeypatc
     cache = tmp_path / "serve-cache"
     cache.mkdir()
     later = time.time() + 7 * 86400
+    assert serve._steward_is_due(home, cache, later) is True  # D-5: owed a fresh decision
+    time.sleep(1.1)
+    second = steward.run(home)
+    assert _packet(home, second.run_id)["dispositions"][x]["state"] != "returned"  # control
+    assert x not in _eligible(home)  # the second return handed it on
     assert serve._steward_is_due(home, cache, later) is False
 
     time.sleep(1.1)
