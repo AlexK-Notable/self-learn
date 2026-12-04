@@ -87,11 +87,11 @@
              reads the inbox once, not twice. #}
           <span id="nav-inbox" class="nav-inbox">
           {% if _here == "inbox" %}
-          <a href="/inbox" aria-current="page">Inbox</a>
+          <a href="/inbox" aria-current="page">Inbox{% if inbox %} ({{ inbox.label }}){% endif %}</a>
           {% elif _kind == "front" %}
-          <a class="status-item inbox-link" href="/inbox" title="What needs you, and what was decided for you" data-inbox-link>Inbox</a>
+          <a class="status-item inbox-link" href="/inbox" title="Items waiting for your answer" data-inbox-link>Inbox</a>
           {% else %}
-          <a class="status-item inbox-link" href="/inbox" title="What needs you, and what was decided for you" data-inbox-link data-background-read hx-get="/inbox/count" hx-trigger="load" hx-swap="outerHTML">Inbox</a>
+          <a class="status-item inbox-link" href="/inbox" title="Items waiting for your answer" data-inbox-link data-background-read hx-get="/inbox/count" hx-trigger="load" hx-swap="outerHTML">Inbox</a>
           {% endif %}
           </span>
           {% for page, label, href in [

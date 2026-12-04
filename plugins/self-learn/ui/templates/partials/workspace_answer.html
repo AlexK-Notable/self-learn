@@ -127,7 +127,7 @@
     {% if r.unread %}{% include "partials/workspace_after_unread.html" %}{% endif %}
   </div>
   {% elif item.answer %}
-  <p class="ws-last-answer">Your last answer{% if item.answer.at %}, {{ item.answer.at | humanize_ts }}{% endif %}: {{ item.answer.summary }} <span class="ws-meta">(recorded {{ how_words.get(item.answer.how, item.answer.how) }})</span></p>
+  <p class="ws-last-answer">Your last answer{% if item.answer.at %}, {{ item.answer.at |calendar_words('instant') }}{% endif %}: {{ item.answer.summary }} <span class="ws-meta">(recorded {{ how_words.get(item.answer.how, item.answer.how) }})</span></p>
   {% endif %}
 
   {# After a verb whose read after it failed (`r.unread`), the item as it
@@ -164,7 +164,7 @@
   {% set can_change = options | rejectattr("via", "equalto", "stop") | list %}
   <div class="ws-running" data-approved>
     {% if item.state == "running" and item.run %}
-    <p>Running in a terminal{% if item.run.at %} (started {{ item.run.at | humanize_ts }}){% endif %}.{% if item.run.claimed_by %} A session claimed it ({{ item.run.claimed_by }}).{% endif %}</p>
+    <p>Running in a terminal{% if item.run.at %} (started {{ item.run.at |calendar_words('instant') }}){% endif %}.{% if item.run.claimed_by %} A session claimed it ({{ item.run.claimed_by }}).{% endif %}</p>
     {% if item.run.claimed_by %}
     <p data-claimed-words>While that session holds the work, a different answer cannot reach it, so your other options are off.
     {% if can_stop %}<strong>Stop it</strong> closes that terminal: a step it is in the middle of stops there and is not undone, and anything it already changed stays changed. Then you can change your answer.{% else %}It is running in a session that self-learn's inbox did not open, so the page cannot stop it and leaves its hold on the work alone: tell it in its own terminal.{% endif %}</p>
@@ -277,7 +277,7 @@
     {% endif %}
     {% for o in options if o.disabled %}<p class="ws-meta">{{ o.label }} is off: {{ o.disabled }}</p>{% endfor %}
     {% if key_hints %}
-    <p class="ws-meta ws-key-hints" data-key-hints>Keys: {% for h in key_hints %}<kbd>{{ h.key }}</kbd> {{ h.does }}{% if not loop.last %} · {% endif %}{% endfor %}. A key only arms its option. {{ armed_how }}</p>
+    <details class="ws-meta ws-key-hints"><summary>Keyboard shortcuts</summary><p data-key-hints> {% for h in key_hints %}<kbd>{{ h.key }}</kbd> {{ h.does }}{% if not loop.last %} · {% endif %}{% endfor %}. A key only arms its option. {{ armed_how }}</p></details>
     {% endif %}
     {% endif %}
     {% if item.class != "approved" %}<div id="ws-run-result" aria-live="polite"></div>{% endif %}

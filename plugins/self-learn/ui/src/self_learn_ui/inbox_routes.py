@@ -586,13 +586,15 @@ def _time_group(item: dict, now: datetime) -> str:
 
 def _when_words(item: dict, now: datetime) -> str:
     """The list's time: "03:52" today, "Sat 31 Oct" before."""
+    from .rendering import calendar_words
+
     when = _when(item)
     if when is None:
         return ""
     local = when.astimezone()
     if local.date() == now.astimezone().date():
-        return local.strftime("%H:%M")
-    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')}"
+        return calendar_words(local.isoformat(), "clock")
+    return calendar_words(local.isoformat(), now=now)
 
 
 def _day_span(items: list[dict]) -> str:
@@ -967,6 +969,7 @@ def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, An
     reader_error = _unread(read)
     return {
         "groups": groups,
+        "inbox": inbox_link(read),
         "sections": list_sections(queue, selected),
         "selected_id": selected,
         "counts": data.get("counts") or {},
@@ -1230,18 +1233,18 @@ async def inbox(request: Request) -> Response:
 async def inbox_list(request: Request, selected: str | None = None) -> HTMLResponse:
     """The list alone (the page refreshes it on an ``attention`` envelope)."""
     read = await _doc(request)
-    return _render(request, "partials/workspace_list.html", _list_ctx(read, selected))
+    return _render(request, "partials/workspace_list.html", {**_list_ctx(read, selected), "refresh_count": True})
 
 
-def inbox_link(read: ledger.CliRead) -> dict[str, Any]:
+def inbox_link(read: ledger.CliRead | None) -> dict[str, Any]:
     """The front page's "Inbox (N)" (design r2 §4.7): N is the items that
-    need you plus the new decisions made for you; "?" when the inbox could
+    need you; "?" when the inbox could
     not be read (the inbox page then says why)."""
-    data = read.data if isinstance(read.data, dict) else None
-    if data is None or read.error or data.get("error"):
+    data = read.data if read and read.ok and isinstance(read.data, dict) else {}
+    counts = data.get("counts")
+    count = counts.get("needs_you") if isinstance(counts, dict) else None
+    if data.get("error") or data.get("state") == "broken" or type(count) is not int or count < 0:
         return {"count": 0, "label": "?"}
-    counts = data.get("counts") or {}
-    count = int(counts.get("needs_you") or 0) + int(counts.get("new") or 0)
     return {"count": count, "label": str(count)}
 
 
@@ -1418,25 +1421,6 @@ async def inbox_conversation(request: Request, item_id: str) -> Response:
                    {"item": _view_item(item), **_conversation_ctx(request, item, data.rows)})
 
 
-async def inbox_case(request: Request, case_id: str, not_done: str | None = None) -> HTMLResponse:
-    """Compatibility renderer for the Decisions router's case permalink."""
-    if not re.fullmatch(r"case-[0-9a-f]{8}", case_id):
-        return _render(request, "partials/workspace_case.html",
-                       {"case": None, "case_error": "no such case"}, status_code=404)
-    try:
-        case = await asyncio.to_thread(ledger.case_reason, _home(request), case_id)
-    except ledger.ReadFailed as exc:
-        return _render(request, "partials/workspace_case.html",
-                       {"case": None, "case_error": str(exc)}, status_code=503)
-    if case.get("error"):
-        return _render(request, "partials/workspace_case.html",
-                       {"case": None, "case_error": case["error"]}, status_code=404)
-    return _render(request, "partials/workspace_case.html", {
-        "case": {**case, "verb": case.get("outcome") or case.get("verb"),
-                 "not_done": not_done if not_done in NOT_DONE_WORDS else None},
-    })
-
-
 @router.get("/overseer-report", response_class=HTMLResponse)
 @router.get("/overseer-report/{date}", response_class=HTMLResponse)
 async def overseer_report(request: Request, date: str | None = None) -> HTMLResponse:
@@ -1477,7 +1461,7 @@ async def overseer_report(request: Request, date: str | None = None) -> HTMLResp
 async def inbox_seen_all(request: Request, selected: str | None = Form(None)) -> HTMLResponse:
     await _run_verb(request, ["attention", "seen", "--all-decided"])
     read = await _doc(request)
-    return _render(request, "partials/workspace_list.html", _list_ctx(read, selected))
+    return _render(request, "partials/workspace_list.html", {**_list_ctx(read, selected), "refresh_count": True})
 
 
 @router.post("/inbox/{item_id}/seen")

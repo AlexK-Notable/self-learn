@@ -102,7 +102,8 @@ async def home_needs_you(request: Request) -> HTMLResponse:
     data = view.fields(attention.data) if isinstance(attention, ledger.CliRead) and attention.ok else {}
     attention_ok = not data.get("error") and data.get("state") != "broken"
     counters = view.fields(data.get("counts")) if attention_ok else {}
-    count = view.count(counters.get("needs_you"))
+    inbox = inbox_routes.inbox_link(attention if isinstance(attention, ledger.CliRead) else None)
+    count = inbox["count"] if inbox["label"] != "?" else None
     decision_data = view.fields(decisions)
     if decisions is None:
         recent_ok = isinstance(data.get("items"), list) and attention_ok
@@ -111,7 +112,7 @@ async def home_needs_you(request: Request) -> HTMLResponse:
     recent = view.overnight(decision_data if decisions is not None else None, data) if recent_ok else []
     return routes._render(request, "partials/home_answer_tile.html", dict(
         count=count, approved=view.count(counters.get("approved")),
-        inbox={"label": "?" if count is None else str(count), "count": count or 0},
+        inbox=inbox,
         recent=recent, recent_error=not recent_ok,
     ))
 
