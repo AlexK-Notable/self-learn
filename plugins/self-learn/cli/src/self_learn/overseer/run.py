@@ -5068,13 +5068,27 @@ def _close_out_pending_week(
             f"of {cap}); it is closed and nothing was decided"
         ),
     )
-    report_path = _commit_failed_attempt(
-        home, None, coverage_path=None, coverage_before=None,
-        report_text=text, date=started[:10], run_id=run_id, week=week,
-        started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
-        closed_text=closed_text, write_note=False,
-    )
-    _notify_week_closed(home, week, attempts, kind, [run_id])
+    # Review B m3 (2026-12-04): the scheduler keeps this week due until the
+    # close-out is written. Journal the try BEFORE the write, so a write or
+    # a notification that raises still arms the two-hour cooldown instead
+    # of being re-entered on the next tick, and journal the failure as
+    # `failed`, so the health view shows it.
+    _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "close-out-attempt", "week": week})
+    try:
+        report_path = _commit_failed_attempt(
+            home, None, coverage_path=None, coverage_before=None,
+            report_text=text, date=started[:10], run_id=run_id, week=week,
+            started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
+            closed_text=closed_text, write_note=False,
+        )
+        _notify_week_closed(home, week, attempts, kind, [run_id])
+    except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
+        _journal(home, {
+            "at": chrono.now_iso(), "run": run_id, "status": "failed", "week": week,
+            "reason": (f"the close-out of the week that opened {week} could not be written "
+                       f"({type(exc).__name__}: {exc}); it is tried again after the two-hour pause")[:300],
+        })
+        raise
     _journal(home, {
         "at": chrono.now_iso(), "run": run_id, "status": "week-closed",
         "week": week, "attempts": attempts, "failure": kind,
