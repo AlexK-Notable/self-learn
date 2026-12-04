@@ -44,7 +44,7 @@ from ..invocation.contract import McpTool, McpToolset, ToolReply
 from ..primitives import fsops, names
 from .. import refs
 from ..scan import redact
-from . import spine as spine_mod
+from . import spine as spine_mod, waiting
 from .tracker import WORKER_LABEL, Project, Tracker, TrackerError, TrackerRefused
 
 __all__ = [
@@ -126,18 +126,35 @@ class Store:
 
     @classmethod
     def load(cls, path: Path) -> "Store":
+        def valid_item(key: str, item: object) -> bool:
+            if not isinstance(item, dict) or item.get("key") != key or item.get("status") not in (
+                "held", "approved", "filed", "skipped", "expired"
+            ):
+                return False
+            if not all(isinstance(item.get(k), str) for k in ("session", "title", "left_undone", "quote")):
+                return False
+            if type(item.get("line")) is not int or item["line"] < 1:
+                return False
+            if item["status"] == "approved":
+                decision = item.get("decision")
+                return isinstance(decision, dict) and all(isinstance(decision.get(k), str)
+                                                          for k in ("project", "title", "why"))
+            return True
+
+        def valid(doc: dict) -> bool:
+            items = doc.get("items")
+            return (doc.get("version", 1) == 1 and isinstance(items, dict)
+                    and all(valid_item(key, item) for key, item in items.items()))
+
         try:
-            doc = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            doc = {}
-        items = doc.get("items") if isinstance(doc, dict) else None
-        if not isinstance(items, dict):
-            items = {}
-        return cls(Path(path), {k: v for k, v in items.items() if isinstance(v, dict)})
+            doc = waiting.read_snapshot(path, valid)
+        except FileNotFoundError:
+            return cls(path, {})
+        return cls(path, doc["items"])
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fsops.private_write(self.path, json.dumps({"version": 1, "items": self.items}, indent=1, sort_keys=True) + "\n")
+        waiting.write_snapshot(self.path, json.dumps({"version": 1, "items": self.items}, indent=1, sort_keys=True) + "\n")
 
     def add(
         self,

@@ -39,7 +39,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, TypeGuard
+from typing import Any, Callable, Iterable, TypeGuard
 
 from ..primitives import chrono, fsops
 from . import contract
@@ -88,6 +88,31 @@ ORIGIN_RE = re.compile(r"transcript:[^\s#]+#L[1-9][0-9]*")
 STUCK_AFTER = contract.STUCK_AFTER
 
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def read_snapshot(path: Path, valid: Callable[[dict], bool]) -> dict:
+    """Read the primary, falling back to its mirror only for absent or damaged bytes.
+    An I/O error on an existing primary must never start a writable empty store.
+    """
+    def read(source: Path) -> dict:
+        doc = json.loads(source.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not valid(doc):
+            raise ValueError(f"invalid snapshot: {source.name}")
+        return doc
+
+    try:
+        return read(path)
+    except (FileNotFoundError, ValueError) as primary:
+        try:
+            return read(path.with_suffix(path.suffix + ".bak"))
+        except FileNotFoundError:
+            raise primary from None
+
+
+def write_snapshot(path: Path, text: str) -> None:
+    """A completed save leaves two private, atomically published copies."""
+    fsops.private_write(path, text)
+    fsops.private_write(path.with_suffix(path.suffix + ".bak"), text)
 
 
 def pending_dir(miner_dir: Path) -> Path:

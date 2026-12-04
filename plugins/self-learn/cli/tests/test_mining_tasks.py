@@ -285,6 +285,27 @@ def test_the_store_keeps_one_item_per_line_and_per_title(tmp_path):
     assert mt.Store.load(s.path).items.keys() == {"s1#L4"}
 
 
+def test_store_read_fault_preserves_queue_and_damage_recovers_latest_snapshot(tmp_path, monkeypatch):
+    path = tmp_path / "tasks.json"
+    queue = mt.Store(path, {"s1#L4": item()})
+    queue.save()
+    original = path.read_bytes()
+    read = Path.read_text
+
+    def fault(p, *args, **kw):
+        if p == path:
+            raise PermissionError("transient fault")
+        return read(p, *args, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", fault)
+        with pytest.raises(PermissionError):
+            mt.Store.load(path).save()
+    assert path.read_bytes() == original
+    path.write_text('{"items":[]}')
+    assert mt.Store.load(path).items == queue.items
+
+
 def test_an_item_waits_two_days_and_expires_after_thirty(tmp_path):
     s = mt.Store(tmp_path / "t.json", {
         "a#L1": item("a#L1", when=(NOW - timedelta(days=1)).isoformat()),
