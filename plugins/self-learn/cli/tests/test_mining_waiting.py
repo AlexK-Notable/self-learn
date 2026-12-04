@@ -254,7 +254,9 @@ def test_a_run_where_every_call_fails_still_drains(home, root, backend, tmp_path
     second = run(home)
     assert _called(backend) == [sid, broken] and len(second.landed) == 1 and _waiting() == []
     assert _rec(second)["waiting"]["landed_earlier"] == 1 and _rec(second)["totals"]["called"] == 1
-    assert str(bp) not in _failures()  # no call succeeded: nothing is counted
+    # review B MAJOR 2 (2026-12-04): a run where no call succeeded counts its
+    # sessions' failures like a partly failed run (they only order later runs)
+    assert _failures()[str(bp)]["failures"] == 1
 
 
 def test_a_run_with_no_new_sessions_drains_and_records_it(home, root, backend, tmp_path, monkeypatch):
@@ -766,14 +768,18 @@ def test_a_busy_lock_four_times_then_lands(home, root, backend, tmp_path, monkey
     assert len(pending(home)) == 1 and cursor(path)["lines"] == 7
 
 
-def test_an_outage_counts_nothing(home, root, backend, tmp_path):
+def test_an_outage_counts_each_failure_and_saves_nothing(home, root, backend, tmp_path):
+    # review B MAJOR 2 (2026-12-04): an outage used to count nothing, which
+    # left the mine retried every two hours; now each run counts, and the
+    # night's retries are bounded (tests/test_mining_all_failed_night.py)
     sids = [f"s{i}outage-0000" for i in range(2)]
+    paths = [write_session(root, s, session_rows(s, host(tmp_path))) for s in sids]
     for s in sids:
-        write_session(root, s, session_rows(s, host(tmp_path)))
         backend.answers[s] = [FakeOutcome(ok=False, failure="exit", detail="Not logged in", rc=1)]
     for _ in range(3):
         run(home)
-    assert _failures() == {} and _waiting() == []
+    assert {k: v["failures"] for k, v in _failures().items()} == {str(p): 3 for p in paths}
+    assert _waiting() == []
     for s in sids:
         backend.answers[s] = output([lesson()])
     run(home)
@@ -1597,7 +1603,14 @@ def test_an_invalid_waiting_file_keeps_its_output_and_says_so(home, root, backen
     assert _rec(result)["waiting"]["unreadable"] == [a.path.name]
     assert journal_last()["waiting"]["unreadable"] == [a.path.name]
     (o,) = [o for o in result.outcomes if o["outcome"] == "waiting-unreadable"]
-    assert "retried" in o["reason"]
+    # review B m9 (2026-12-04): only a read that failed for an I/O reason
+    # can succeed on a retry; damaged content needs a person, and says so
+    if bad == "unreadable":
+        assert "tried again" in o["reason"] and "a person" not in o["reason"]
+    else:
+        assert "a person" in o["reason"] and "tried again" not in o["reason"]
+    (row,) = [ln for ln in lines if "waiting-answer-unreadable" in ln]
+    assert ("tried again" in row) == (bad == "unreadable") and ("a person" in row) == (bad != "unreadable")
 
 
 def test_the_lock_flag_means_acquired_even_when_the_drain_then_fails(home, root, backend, tmp_path, monkeypatch):

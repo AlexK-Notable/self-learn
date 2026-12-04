@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
 import time
 import uuid
@@ -5067,13 +5068,27 @@ def _close_out_pending_week(
             f"of {cap}); it is closed and nothing was decided"
         ),
     )
-    report_path = _commit_failed_attempt(
-        home, None, coverage_path=None, coverage_before=None,
-        report_text=text, date=started[:10], run_id=run_id, week=week,
-        started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
-        closed_text=closed_text, write_note=False,
-    )
-    _notify_week_closed(home, week, attempts, kind, [run_id])
+    # Review B m3 (2026-12-04): the scheduler keeps this week due until the
+    # close-out is written. Journal the try BEFORE the write, so a write or
+    # a notification that raises still arms the two-hour cooldown instead
+    # of being re-entered on the next tick, and journal the failure as
+    # `failed`, so the health view shows it.
+    _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "close-out-attempt", "week": week})
+    try:
+        report_path = _commit_failed_attempt(
+            home, None, coverage_path=None, coverage_before=None,
+            report_text=text, date=started[:10], run_id=run_id, week=week,
+            started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
+            closed_text=closed_text, write_note=False,
+        )
+        _notify_week_closed(home, week, attempts, kind, [run_id])
+    except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
+        _journal(home, {
+            "at": chrono.now_iso(), "run": run_id, "status": "failed", "week": week,
+            "reason": (f"the close-out of the week that opened {week} could not be written "
+                       f"({type(exc).__name__}: {exc}); it is tried again after the two-hour pause")[:300],
+        })
+        raise
     _journal(home, {
         "at": chrono.now_iso(), "run": run_id, "status": "week-closed",
         "week": week, "attempts": attempts, "failure": kind,
@@ -6063,6 +6078,9 @@ def _write_manifest_truth(
             except execution_evidence.ExecutionEvidenceError:
                 previous = {}
             if previous.get("status") == "complete" and "answer_uses" in previous:
+                if previous["answer_uses"]:
+                    # a finalize rolled forward by recovery publishes here
+                    _start_answer_notices(home, cast(str, manifest["run_id"]))
                 return previous, report_path, latest
         index_rows: dict[str, Any] | None = None
         withdrawn_rows: list[dict[str, Any]] | None = None
@@ -6145,7 +6163,23 @@ def _write_manifest_truth(
         intents.complete(intent)
         gitops.stage_and_commit(home, paths, intent.commit_subject, None)
         intents.finish(intent)
+        if record.get("answer_uses"):
+            _start_answer_notices(home, cast(str, record["run_id"]))
     return record, report_path, latest
+
+
+def _start_answer_notices(home: Path, run_id: str) -> None:
+    """Review B m1 (2026-12-04): after a publication that cites answers, a
+    host whose Today notice file is missing or damaged starts it, every use
+    other publications made counted as shown, so Today announces only this
+    one's. A file that reads is left alone; a failure only logs."""
+    from .. import answer_delivery
+
+    try:
+        earlier = [r["delivery_key"] for r in report_impacts.history(home) if r.get("run_id") != run_id]
+        answer_delivery.ensure_baseline(home, earlier)
+    except (OSError, ValueError, TimeoutError) as exc:
+        print(f"self-learn overseer: the answer-notice file was not started ({exc})", file=sys.stderr)
 
 
 #: Why an id may not be asked again (fix round 1, gate r1 BLOCKER 1).

@@ -232,6 +232,10 @@ NOT_REPO_TRUTH = {
     "miner._save_cursors": "XDG cache: cursors.json",
     "miner._advance_cursors": "XDG cache: cursors.json",
     "miner.initialize_cursors": "XDG cache: cursors.json",
+    # review B MAJOR 2 (2026-12-04): how many runs tonight had every model
+    # call fail, so the night's mine is retried once and then waits.
+    "miner._night_failed": "XDG cache: night-failures.json (and miner.last-run on the night's last try)",
+    "miner._night_failures_clear": "XDG cache: night-failures.json",
     # U-cleanup-B (§8.1): miner.write_reader_settings is DELETED along with
     # the rest of the CLI settings-writer path — the reader round drives
     # the sdk seam directly now (options_kwargs(spec)["settings"] is None;

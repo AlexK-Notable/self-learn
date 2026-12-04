@@ -36,6 +36,7 @@ items.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -114,6 +115,36 @@ def read_snapshot(path: Path, valid: Callable[[dict], bool], *, recover_io: bool
             return read(path.with_suffix(path.suffix + ".bak"))
         except FileNotFoundError:
             raise primary from None
+
+
+def set_aside_damaged(path: Path, valid: Callable[[dict], bool]) -> str | None:
+    """Review B m6 (2026-12-04): when neither ``path`` nor its mirror reads
+    as a valid snapshot (an old single-copy writer torn by a crash), move
+    both aside under a dated name in the same folder and return that name,
+    so the caller can start clean and say so. A missing file, a valid one,
+    or one that cannot be read for an I/O reason is left alone (None)."""
+    try:
+        read_snapshot(path, valid)
+        return None
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None  # not damage: the next run reads it again
+    except ValueError:
+        pass
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = b""
+    stamp = time.strftime("%Y%m%d", time.gmtime())
+    name = f"{path.name}.damaged-{stamp}-{hashlib.sha256(raw).hexdigest()[:8]}"
+    for source, target in ((path, path.with_name(name)),
+                           (path.with_suffix(path.suffix + ".bak"), path.with_name(name + ".bak"))):
+        try:
+            os.replace(source, target)
+        except FileNotFoundError:
+            continue
+    return name
 
 
 def write_snapshot(path: Path, text: str) -> None:
@@ -220,7 +251,8 @@ def save(
         "cursor": cursor,
         "learn": sorted(set(learn)),
         "checked": checked,
-        "tasks": list(tasks),
+        # a task the contract would refuse is never saved (review B m4)
+        "tasks": [t for t in tasks if not contract.validate_checked_tasks([t])],
         "items": items,
     }
     folder = pending_dir(miner_dir)
@@ -278,7 +310,10 @@ def _valid(doc: object) -> bool:
     if not isinstance(learn, list) or not all(isinstance(u, str) and u for u in learn):
         return False
     checked = doc.get("checked")
-    if contract.validate_checked_tasks(doc.get("tasks", [])) or contract.validate_checked_output(checked):
+    # review B m4: the tasks are not part of this check; a bad task is left
+    # out on load (:func:`_readable_tasks`) and never makes the lessons,
+    # sightings and rule checks beside it unreadable
+    if contract.validate_checked_output(checked):
         return False
     assert isinstance(checked, dict)
     expected = {(kind, i) for kind in ITEM_KINDS for i in range(len(checked[kind]))}
@@ -297,23 +332,60 @@ def _valid(doc: object) -> bool:
     return seen == expected
 
 
+def _readable_tasks(doc: dict[str, Any]) -> None:
+    """Keep only the tasks that pass ``miner-output`` on their own; count the
+    rest in ``tasks_unreadable`` (they are never stored or filed)."""
+    tasks = doc.get("tasks", [])
+    if not contract.validate_checked_tasks(tasks):
+        return
+    kept = [t for t in tasks if not contract.validate_checked_tasks([t])] if isinstance(tasks, list) else []
+    doc["tasks"] = kept[:contract.MAX_TASKS]
+    doc["tasks_unreadable"] = int(doc.get("tasks_unreadable") or 0) + (
+        len(tasks) - len(doc["tasks"]) if isinstance(tasks, list) else 1)
+
+
+#: Review B m9 (2026-12-04): why a waiting answer did not read. Only an
+#: I/O failure can read on a later try; damaged content cannot.
+UNREADABLE_IO, UNREADABLE_DAMAGED = "io", "damaged"
+
+
+def unreadable_reason(kind: str) -> str:
+    """What a person reads about a waiting answer that did not read."""
+    if kind == UNREADABLE_IO:
+        return "this waiting answer could not be read from disk this time; it is tried again next run"
+    return ("this waiting answer is damaged and no valid copy of it survives, so trying again cannot "
+            "read it; its lessons wait until a person restores a valid copy or removes the file "
+            f"(it is left in place in the miner's {PENDING_DIR} folder)")
+
+
 def load_all(miner_dir: Path) -> tuple[list[Answer], list[str]]:
     """Every waiting answer, oldest first; and the names of the files that
     do not read as one (they are left where they are, and reported)."""
+    answers, broken = load_all_with_reasons(miner_dir)
+    return answers, list(broken)
+
+
+def load_all_with_reasons(miner_dir: Path) -> tuple[list[Answer], dict[str, str]]:
+    """:func:`load_all`, with each unreadable file's kind
+    (:data:`UNREADABLE_IO` or :data:`UNREADABLE_DAMAGED`)."""
     folder = pending_dir(miner_dir)
     if not folder.is_dir():
-        return [], []
+        return [], {}
     answers: list[Answer] = []
-    broken: list[str] = []
+    broken: dict[str, str] = {}
     paths = set(folder.glob("*.json")) | {p.with_suffix("") for p in folder.glob("*.json.bak")}
     for path in sorted(paths):
         if path.is_symlink() or path.is_dir():
             continue
         try:
             doc = read_snapshot(path, _valid, recover_io=True)
-        except (OSError, ValueError):
-            broken.append(path.name)
+        except OSError:
+            broken[path.name] = UNREADABLE_IO
             continue
+        except ValueError:
+            broken[path.name] = UNREADABLE_DAMAGED
+            continue
+        _readable_tasks(doc)
         answers.append(Answer(path, doc))
     answers.sort(key=lambda a: (a.doc["saved_ns"], a.path.name))
     return answers, broken
@@ -371,12 +443,11 @@ def preflight(miner_dir: Path) -> list[Row]:
     """``self-learn doctor miner``: how many answers and items wait, each
     stuck item (it keeps retrying; nothing drops it), and each file in
     ``pending/`` that does not read as a waiting answer. Reads only."""
-    answers, broken = load_all(miner_dir)
+    answers, broken = load_all_with_reasons(miner_dir)
     items = sum(len(a.waiting()) for a in answers)
     rows = [Row("OK", "waiting-answers", f"{len(answers)} waiting answer(s), {items} item(s) still to land")]
-    for name in broken:
-        rows.append(Row("WARN", "waiting-answer-unreadable",
-                        f"{PENDING_DIR}/{name} does not read as a waiting answer; it is left in place"))
+    for name, kind in broken.items():
+        rows.append(Row("WARN", "waiting-answer-unreadable", f"{PENDING_DIR}/{name}: {unreadable_reason(kind)}"))
     for st in stuck_items(answers):
         rows.append(Row(
             "WARN", "waiting-item-stuck",

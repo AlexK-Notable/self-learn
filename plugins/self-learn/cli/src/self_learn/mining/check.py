@@ -713,11 +713,12 @@ def check_tasks(
         if any(t["evidence"]["ref"]["line"] == ref.line for t in kept):
             ck.drop(path, "duplicate", f"line {ref.line} is an earlier task's evidence")
             continue
-        kept.append(
-            {
-                "title": " ".join(ck.text(item["title"], contract.TASK_TITLE_MAX).split()),
-                "left_undone": " ".join(ck.text(item["left_undone"], contract.TASK_LEFT_MAX).split()),
-                "evidence": evidence,
-            }
-        )
+        title = " ".join(ck.text(item["title"], contract.TASK_TITLE_MAX).split())
+        left = " ".join(ck.text(item["left_undone"], contract.TASK_LEFT_MAX).split())
+        if not title or not left:
+            # review B m4: whitespace passes the model contract's length but
+            # normalises to nothing, which the saved answer cannot hold
+            ck.drop(path, "bad-output", "the title or what was left undone is blank")
+            continue
+        kept.append({"title": title, "left_undone": left, "evidence": evidence})
     return kept, ck.drops

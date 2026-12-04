@@ -1,0 +1,93 @@
+"""Tool errors during the unfinished-work check (review B m7, 2026-12-04).
+
+Any tool error used to leave its item undecided without counting a check,
+so one bad argument from the model (two-letter words, a project that is not
+listed) kept the item re-checked, at cost, every night until it expired;
+and one unreadable transcript failed every search in its folder. Now only
+data that cannot be read leaves an item undecided, every undecided item
+counts a check, and an unreadable transcript is skipped and counted.
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from self_learn.mining import tasks as mt
+from self_learn.mining.tracker import TrackerError
+from test_mining_tasks import (  # noqa: F401 -- helpers
+    NOW, FakeOutcome, FakeTracker, _line, _spec_maker, decisions, file_it, item, no_live_znote,
+)
+
+
+def _tools(tmp_path, **kw):
+    rootdir = tmp_path / "projects"
+    own = rootdir / "-w-repo" / "s1.jsonl"
+    own.parent.mkdir(parents=True)
+    own.write_text(_line("assistant", "2026-11-01T10:00:00Z", "the README needs the dry-run flag", 1) + "\n"
+                   + _line("assistant", "2026-11-01T11:00:00Z", "README now documents dry-run", 2) + "\n")
+    it = item(transcript=str(own), project_dir="-w-repo", line=1, entry_ts="2026-11-01T10:00:00Z")
+    return mt.CheckTools({"T1": it}, rootdir, FakeTracker(), frozenset({"host-repo"}), **kw), rootdir
+
+
+def test_a_bad_argument_is_answered_but_never_poisons_the_item(tmp_path):
+    tools, _root = _tools(tmp_path)
+    assert tools.dispatch("search_later_sessions", {"item": "T1", "words": "a b"}).is_error
+    assert tools.dispatch("tracker_items", {"item": "T1", "project": "nope"}).is_error
+    assert tools.errors == set()
+
+    def broken(*a, **kw):
+        raise RuntimeError("synthetic: the store is gone")
+
+    tools.tracker.items = broken  # data that cannot be read does
+    assert tools.dispatch("tracker_items", {"item": "T1", "project": "host-repo"}).is_error
+    assert tools.errors == {"T1"}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+def test_an_unreadable_transcript_is_skipped_and_counted(tmp_path):
+    tools, rootdir = _tools(tmp_path)
+    locked = rootdir / "-w-repo" / "s2.jsonl"
+    locked.write_text(_line("assistant", "2026-11-02T10:00:00Z", "README dry-run elsewhere", 1) + "\n")
+    locked.chmod(0)
+    try:
+        reply = tools.dispatch("search_later_sessions", {"item": "T1", "words": "README dry-run"})
+    finally:
+        locked.chmod(0o600)
+    assert not reply.is_error and "README now documents dry-run" in reply.text
+    assert "1 later session file(s) could not be read" in reply.text
+    assert tools.errors == set()
+
+
+def test_an_item_whose_data_cannot_be_read_still_counts_its_checks(tmp_path):
+    s = mt.Store(tmp_path / "t.json", {"s1#L4": item()})
+
+    class Down(FakeTracker):
+        def search_notes(self, query, project=None, limit=5):
+            raise TrackerError("synthetic note outage")
+
+    def check(spec):
+        import asyncio
+
+        tools = {t.name: t for t in spec["toolset"].tools}
+        reply = asyncio.run(tools["search_notes"].handler({"item": "T1", "project": "host-repo",
+                                                           "query": "where is the export flag documented"}))
+        assert reply.is_error  # control: the data was unavailable
+        return FakeOutcome(ok=True, stdout=decisions(file_it()))
+
+    for n in range(mt.MAX_CHECKS):
+        rep = mt.night(s, tracker=Down(), root=tmp_path, make_spec=_spec_maker([]), call=check,
+                       run_id=f"r{n}", cap=5, now=NOW)
+        assert rep.skipped == int(n == mt.MAX_CHECKS - 1)
+    assert s.items["s1#L4"]["status"] == "skipped" and s.items["s1#L4"]["decision"]["reason"] == "unchecked"
+
+
+def test_an_incomplete_sender_sweep_is_never_counted_against_the_item(tmp_path, monkeypatch):
+    tools, _root = _tools(tmp_path)
+
+    def incomplete(*a, **kw):
+        raise mt.SenderIncomplete("sender evidence is incomplete")
+
+    monkeypatch.setattr(tools, "search_later_sessions", incomplete)
+    assert tools.dispatch("search_later_sessions", {"item": "T1", "words": "README"}).is_error
+    assert tools.held == {"T1"} and tools.errors == set()

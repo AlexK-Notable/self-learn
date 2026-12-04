@@ -627,11 +627,32 @@ def item_report_question(home: Path, item: dict | None, day: str | None = None) 
                             manifest = _weekly_manifest(home, run, candidate)
                             question = _report_questions(home, candidate, {subject: match[2]}, manifest=manifest)[0]
                             from . import report_impacts
-                            question["later_uses"] = report_impacts.for_answer(report_impacts.history(home), candidate, 1, subject)
+                            uses, error = _answer_uses(home)
+                            question["later_uses"] = report_impacts.for_answer(uses, candidate, 1, subject)
+                            if error:
+                                question["later_uses_error"] = error
                             return question
         except FileNotFoundError:
             continue
     return None
+
+
+#: Review B m2 (2026-12-04): what a report page says in place of the
+#: links between answers and later reports when their history cannot be read.
+ANSWER_LINKS_UNAVAILABLE = (
+    "Links between your answers and later reports are unavailable right now: their history could not be read."
+)
+
+
+def _answer_uses(home: Path) -> tuple[list[dict], str | None]:
+    """The committed answer-use history, or nothing and a plain note when it
+    cannot be read: one section of the page degrades, never the page."""
+    from . import report_impacts
+    try:
+        return report_impacts.history(home), None
+    except (OSError, ValueError) as exc:
+        print(f"self-learn: answer-use history unavailable: {exc}", file=sys.stderr)
+        return [], ANSWER_LINKS_UNAVAILABLE
 
 
 def _published_prompts(text: str) -> dict:
@@ -759,9 +780,11 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
     else:
         questions = _report_questions(home, report_id, prompts, manifest=data)
     from . import report_impacts
-    uses = report_impacts.history(home)
+    uses, links_error = _answer_uses(home)
     for question in questions:
         question["later_uses"] = report_impacts.for_answer(uses, report_day, edition or 1, question["subject_id"])
+        if links_error:
+            question["later_uses_error"] = links_error
     archived = bool(report_day and (edition or not run or data.get("status") not in ("complete", "closed")))
     archive_item = None
     if archived and report_day and not base.get("error"):
@@ -776,4 +799,6 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
               "findings": findings, "archive_chat": archived, "ask_item_id": archive_item if archived else (attention.item_id(OVERSEER_RUN, run) if run else None)}
     if edition:
         result["edition"] = edition
+    if links_error:
+        result["answer_links_error"] = links_error
     return result

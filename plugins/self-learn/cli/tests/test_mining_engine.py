@@ -1812,7 +1812,11 @@ def test_a_run_whose_lock_was_not_taken_counts_no_failure(home, root, backend, t
     assert len(run(home).landed) == 1 and _waiting() == []
 
 
-def test_a_run_where_no_call_succeeded_counts_no_failure(home, root, backend, tmp_path):
+def test_a_run_where_no_call_succeeded_counts_its_failures_and_the_night(home, root, backend, tmp_path):
+    # review B MAJOR 2 (2026-12-04): such a run used to count no failure and
+    # never mark the night run, so it was retried, and paid for, every two
+    # hours without bound. Now the failures count, and the second such run
+    # in one night marks the night run (tests/test_mining_all_failed_night.py).
     sids = ["s1logout-0000", "s2logout-0000"]
     paths = [write_session(root, sid, session_rows(sid, host(tmp_path))) for sid in sids]
     for sid in sids:
@@ -1820,13 +1824,14 @@ def test_a_run_where_no_call_succeeded_counts_no_failure(home, root, backend, tm
     marker = miner.miner_dir() / "miner.last-run"
     marker.touch()
     os.utime(marker, (1000, 1000))
-    for _ in range(3):
-        run(home)
-    assert marker.stat().st_mtime == 1000
+    run(home)
+    assert marker.stat().st_mtime == 1000  # the one retry tonight is still owed
+    run(home)
+    assert marker.stat().st_mtime > 1000  # the second all-failed run counts as the night's
+    run(home)
     assert len(backend.specs) == 6  # control: every call was made, and failed
-    f = miner.miner_dir() / engine.FAILURES_NAME
-    data = json.loads(f.read_text()) if f.exists() else {}
-    assert not any(str(p) in data for p in paths)
+    data = json.loads((miner.miner_dir() / engine.FAILURES_NAME).read_text())
+    assert all(data[str(p)]["failures"] == 3 for p in paths)
     for sid in sids:
         backend.answers[sid] = output([lesson()])
     assert len(run(home).landed) == 2

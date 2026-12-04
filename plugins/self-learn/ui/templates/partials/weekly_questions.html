@@ -1,6 +1,7 @@
 {% from "partials/question_answer.html" import question_answer %}
 <section id="questions" class="week-zone" data-report-questions>
 <h2>Your questions</h2>
+{% if view.answer_links_error %}<p class="in-short-note" data-answer-links-unavailable>{{ view.answer_links_error }}</p>{% endif %}
 {% for q in view.questions %}
 <article class="week-question" id="question-{{ q.subject_id }}">
 <h3>{{ q.prompt }}</h3>
