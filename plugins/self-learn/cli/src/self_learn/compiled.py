@@ -242,9 +242,24 @@ def load_record(home: Path | str, slug: str) -> dict:
         return {}
     try:
         data = _yaml().load(path.read_text(encoding="utf-8"))
-    except (YAMLError, OSError, UnicodeDecodeError) as exc:
+    except (YAMLError, OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+        # Some invalid YAML scalars fail in their Python constructor (e.g. a date).
         raise CompiledRecordError(f"unparseable {path}: {exc}") from exc
-    return dict(data) if data else {}
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise CompiledRecordError(f"{path}: expected a mapping")
+    targets = data.get("targets")
+    if targets is not None and (
+        not isinstance(targets, dict)
+        or any(
+            not isinstance(entry, dict)
+            or (entry.get("region") is not None and not isinstance(entry["region"], str))
+            for entry in targets.values()
+        )
+    ):
+        raise CompiledRecordError(f"{path}: expected targets to map paths to entries")
+    return data
 
 
 def entry_for(record_data: dict, key: str, *, region: str | None = None) -> dict | None:
@@ -339,10 +354,7 @@ def write_entry(
     path = compiled_record_path(home, slug)
     path.parent.mkdir(parents=True, exist_ok=True)
     y = _yaml()
-    if path.is_file():
-        data = y.load(path.read_text(encoding="utf-8")) or {}
-    else:
-        data = {}
+    data = load_record(home, slug)
     data["host"] = host
     data["mode"] = mode
     targets = data.get("targets")
@@ -386,7 +398,7 @@ def delete_entry(home: Path | str, slug: str, key: str) -> Path | None:
     if not path.is_file():
         return None
     y = _yaml()
-    data = y.load(path.read_text(encoding="utf-8")) or {}
+    data = load_record(home, slug)
     targets = data.get("targets") or {}
     migrate_legacy_entries(targets, key)
     if key not in targets:
@@ -404,7 +416,7 @@ def has_prefix(home: Path | str, slug: str, prefix: str) -> bool:
     path = compiled_record_path(home, slug)
     if not path.is_file():
         return False
-    data = _yaml().load(path.read_text(encoding="utf-8")) or {}
+    data = load_record(home, slug)
     return any(str(key).startswith(prefix) for key in (data.get("targets") or {}))
 
 
@@ -418,7 +430,7 @@ def rekey_prefix(home: Path | str, slug: str, old_prefix: str, new_prefix: str) 
     if not path.is_file():
         return None
     y = _yaml()
-    data = y.load(path.read_text(encoding="utf-8")) or {}
+    data = load_record(home, slug)
     targets = data.get("targets") or {}
     moved = [key for key in list(targets) if str(key).startswith(old_prefix)]
     if not moved:

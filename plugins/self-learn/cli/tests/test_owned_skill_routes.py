@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from self_learn import batch, cli, gitops, ledger_ops, skill_registry, skill_writer, steward, verbs
+from self_learn import batch, cli, compiled, gitops, ledger_ops, skill_registry, skill_writer, steward, verbs
 from self_learn.ledger_ops import create_record, find_record_path
 from self_learn.records import Record
 from support import commit_all, git, last_verb_sha, make_behavior
@@ -207,7 +207,9 @@ def test_b_an_agent_route_into_an_owned_skill_applies(env, tmp_path, actor):
 # ======================================= (c) a placed lesson rerouted in
 
 
-def _placed_in_claude_md_with_a_reconsider_case(env: Env, tmp_path: Path, actor: str) -> str:
+def _placed_in_claude_md_with_a_reconsider_case(
+    env: Env, tmp_path: Path, actor: str, outcome: str = "route",
+) -> str:
     """RID is a skill lesson whose first case (recorded while it was
     pending, the way the pipeline records one) chose `route`; it is placed
     in the skills root's CLAUDE.md; a `kind: reconsider` case by *actor*
@@ -218,7 +220,7 @@ def _placed_in_claude_md_with_a_reconsider_case(env: Env, tmp_path: Path, actor:
     prior = _record_case(env.home, setup, _case([RID], "route", "route"))
     verbs.route(env.home, RID, dest="claude-md", no_push=True)
     assert f"*({RID})*" in (env.root / "CLAUDE.md").read_text(encoding="utf-8")  # control
-    reconsider = _case([RID], "route", "route")
+    reconsider = _case([RID], outcome, outcome)
     reconsider.update(kind="reconsider", supersedes=prior)
     return _record_case(env.home, setup, reconsider, actor=actor)
 
@@ -281,7 +283,19 @@ def test_c_a_persons_reroute_into_an_owned_skill_applies_and_into_any_other_new_
     assert refused.value.exit_code == 1
     assert _untouched(env) == before
 
+    _pending(env, RID2)
+    verbs.route(env.home, RID2, dest=f"new-skill:{NAME}", no_push=True)
+    before_region = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    assert before_region
     moved = verbs.reroute(env.home, RID, dest=f"new-skill:{NAME}", by="human", no_push=True)
+    region = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    assert region and region != before_region
+    slug = verbs.host_slug(env.home, env.root, scope_kind="skill-root")
+    entry = compiled.entry_for(
+        compiled.load_record(env.home, slug), compiled.region_key(env.root, env.skill_md())
+    )
+    assert entry and entry["sha256"] == compiled.sha256_hex(region)
+    assert entry["based_on_sha256"] == compiled.sha256_hex(before_region)
     assert moved.commit_message == f"self-learn: reroute {RID} → new-skill:{NAME}"
     assert f"*({RID})*" in env.skill_md().read_text(encoding="utf-8")
     assert f"*({RID})*" not in (env.root / "CLAUDE.md").read_text(encoding="utf-8")
@@ -747,3 +761,94 @@ def test_sk_g_7_a_persons_edit_of_a_route_scaffold_shows_phase_b_a_real_diff(env
     # a stamp that is not the row's is not taken for the scaffold
     other = {**row, "created": {**row["created"], "at": "2020-01-01T00:00:00Z"}}
     assert skill_writer.files_at_last_write(env.home, FRESH, other) is None
+
+
+def test_existing_new_skill_refuses_a_committed_managed_edit(env):
+    _owned(env)
+    _pending(env, RID)
+    verbs.route(env.home, RID, dest=f"new-skill:{NAME}", no_push=True)
+    path = env.skill_md()
+    original = path.read_text()
+    assert RID in original
+    edited = original.replace(RID, "owner edit")
+    path.write_text(edited)
+    commit_all(env.root, "edit the managed section")
+    _pending(env, RID2)
+    with pytest.raises(verbs.DirtyTargetError, match="edited"):
+        verbs.route(env.home, RID2, dest=f"new-skill:{NAME}", no_push=True)
+    assert path.read_text() == edited
+    assert _record(env.home, RID2).status == "pending"
+
+
+@pytest.mark.parametrize("placement", ["skill", "rules", "shelf"])
+def test_reconsider_route_compares_the_whole_placement(env, tmp_path, placement):
+    _pending(env, RID, scope="project", project=True)
+    decision = _case([RID], "route", "route", scope="project")
+    prior = _record_case(env.home, tmp_path, decision)
+    old_paths = new_paths = None
+    actor = "steward"
+    if placement == "skill":
+        _owned(env)
+        assert env.write(name=FRESH).ok
+        old, new = f"new-skill:{NAME}", f"new-skill:{FRESH}"
+        target = env.skill_md(FRESH)
+    elif placement == "rules":
+        for name in ("old.txt", "new.txt"):
+            (env.root / name).touch()
+        commit_all(env.root, "seed files for rules globs")
+        old = new = "claude-md:rules:topic"
+        old_paths, new_paths = ["old.txt"], ["new.txt"]
+        target = env.root / ".claude/rules/topic.md"
+    else:
+        directory = env.root / "references"
+        directory.mkdir(exist_ok=True)
+        (directory / "old.md").write_text("# Shelf\n")
+        commit_all(env.root, "seed named shelf")
+        old, new = "reference:old.md", "reference"
+        target = directory / "LEARNINGS.md"
+        actor = "human"  # the steward cannot choose a shelf
+    verbs.route(env.home, RID, dest=old, rules_paths=old_paths, no_push=True)
+    reconsider = _record_case(env.home, tmp_path, dict(decision, kind="reconsider", supersedes=prior))
+    line = {"id": RID, "verb": "route", "dest": new}
+    if new_paths:
+        line["rules_paths"] = new_paths
+    sheet = _sheet(tmp_path, [line], case=reconsider)
+
+    moved, = batch.run(env.home, sheet, actor=actor, no_push=True).items
+    assert moved.state == "applied", moved.detail
+    assert RID in target.read_text()
+    if new_paths:
+        assert _record(env.home, RID).routing["rules_paths"] == new_paths
+    replay, = batch.run(env.home, sheet, actor=actor, no_push=True).items
+    assert replay.state == "already-applied"
+    if placement == "shelf":
+        explicit = _sheet(tmp_path, [dict(line, dest="reference:LEARNINGS.md")], case=reconsider)
+        assert batch.classify(env.home, explicit[0])
+        refused, = batch.run(env.home, explicit, actor="steward", no_push=True).items
+        assert (refused.state, refused.kind) == ("refused", "bad-line")
+        assert "reference shelf is refused for the steward" in refused.detail
+
+
+def test_reconsider_defer_checkpoints_the_host_result_before_the_next_line(env, tmp_path):
+    case = _placed_in_claude_md_with_a_reconsider_case(env, tmp_path, "steward", "defer")
+    _pending(env, RID2)
+    target = env.root / "CLAUDE.md"
+    assert RID in target.read_text()
+    sheet = _sheet(tmp_path, [{"id": RID, "verb": "defer"},
+                              {"id": RID2, "verb": "reject"}], case=case)
+    checkpoints = []
+
+    def checkpoint(partial):
+        item = partial.items[-1]
+        checkpoints.append((item.id, item.evidence, _record(env.home, RID2).status,
+                            RID in target.read_text()))
+        return {"state": "ok"}
+
+    result = batch.run(
+        env.home, sheet, no_push=True, actor="steward",
+        continuation=batch.BatchContinuation("run-apply", case, sheet.sheet_digest, {}),
+        checkpoint=checkpoint,
+    )
+    assert [i.state for i in result.items] == ["applied", "applied"]
+    assert checkpoints[0] == (RID, "host result returned by defer", "pending", False)
+    assert _record(env.home, RID).status == "deferred"

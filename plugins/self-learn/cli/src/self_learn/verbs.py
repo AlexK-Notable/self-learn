@@ -763,15 +763,19 @@ def _abort_if_region_unsound(
     this compiles what the LEDGER'S CURRENT records (this call's own new
     record not yet among them — pre-flight runs before ``resolve_record``
     marks it routed) would render for this exact target; a byte-for-byte
-    match means the on-disk region IS self-learn's own prior output, just
-    missing its ledger-side receipt, and is ADOPTED — printed, not
-    refused — instead of blocking every existing host's first post-
-    upgrade route. Content that does not match is genuinely foreign
-    (H-3) and still refuses, exactly as before this fold. Callers that
+    match also permits recovery when an obsolete receipt says ``edited``:
+    the incoming write will replace only bytes the current ledger already
+    renders. Unmatched bytes keep their normal provenance verdict. Callers that
     omit ``spec`` (or the non-``managed`` region kinds — REC5's row 2 is
     a ``managed``-only compiler comparison; ``reference``/``pointer``/
     ``script`` have no equivalent single-target render to compile
     against) keep the pre-M-3 behaviour byte-unchanged."""
+    slug = host_slug(home, host_path, scope_kind=scope_kind)
+    try:
+        record = compiled.load_record(home, slug)
+    except compiled.CompiledRecordError as exc:
+        # Even a fresh target must update this host's shared receipt file.
+        raise NeedsPerson(f"cannot read compile receipt: {exc}") from exc
     if not target.is_file():
         return  # nothing to hash yet — "fresh" or "missing", both proceed
     try:
@@ -782,9 +786,8 @@ def _abort_if_region_unsound(
         return
     if region is None:
         return  # region absent on disk — "fresh"/"missing", proceeds
-    slug = host_slug(home, host_path, scope_kind=scope_kind)
     entry = compiled.entry_for(
-        compiled.load_record(home, slug),
+        record,
         compiled.region_key(host_path, target, region_kind),
         region=region_kind,
     )
@@ -796,7 +799,7 @@ def _abort_if_region_unsound(
         # S-104: the steward's fold of exactly these bytes
         # (`fold_region`); the caller's write records them as based_on.
         return
-    if verdict == "unknown" and region_kind == "managed" and spec is not None:
+    if verdict in ("unknown", "edited") and region_kind == "managed" and spec is not None:
         try:
             expected = _expected_managed_region(home, spec)
         except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError):
@@ -809,8 +812,7 @@ def _abort_if_region_unsound(
             # write HERE; this function only decides refuse-vs-proceed.
             print(
                 f"self-learn: adopting {target} — self-learn-compiled "
-                "content with no compile record yet (first route under "
-                "U-hostmode); this route writes the record entry",
+                f"content matches the ledger render ({verdict} receipt)",
                 file=sys.stderr,
             )
             return
@@ -1011,8 +1013,8 @@ def _write_compile_record_entry(
     ledger commit as the resolution (REC9) — this function never opens a
     lock and never commits anything itself.
 
-    Returns ``None`` (writing nothing) when the destination is untracked
-    (``_region_kind_for`` — new-skill) or the target could not be
+    Returns ``None`` when the destination has no managed target yet
+    (including a new skill before its scaffold exists) or the target could not be
     resolved into region bytes (defensive: a compile-record failure must
     never break the resolution it is meant to make safer).
 
@@ -1030,8 +1032,7 @@ def _write_compile_record_entry(
     decided from the file as it stands before the host write) keeps no
     entry -- it is deleted (:func:`_resync_region_entry`'s ``delete``), so
     the next route to that topic reads ``fresh``, never ``edited``.
-    *predict_removal* ``False`` is ``recompile``'s, which calls this AFTER
-    its own host write and decides from what that write left on disk."""
+    A restore-region write keeps the rules file and passes ``predict_removal=False``."""
     region_kind = _region_kind_for(spec)
     if region_kind is None or spec.target is None:
         return None
@@ -1091,37 +1092,19 @@ def _warn_compile_receipt(target: Path, exc: Exception, warnings: list[str]) -> 
     warnings.append(warning)
 
 
-def _unrecorded_region_is_current(
-    home: Path, spec: TargetSpec, observed_hash: str | None
+def _canonical_region_needs_receipt(
+    home: Path, spec: TargetSpec, observed_hash: str | None, rendered: bytes | None,
 ) -> bool:
-    """S-102 (M2.4): True when *spec*'s managed region has no
-    compile-record entry (verdict ``unknown``) and the bytes on disk are
-    exactly the region the ledger's current records would render -- the
-    same equality :func:`_abort_if_region_unsound` already applies before
-    it lets such a region through as "adopting". Anything that cannot be
-    read answers False (write nothing); a region with an entry, a hand
-    edit, and a non-``managed`` kind all answer False too."""
-    if observed_hash is None or spec.target is None:
+    """A no-op render can repair provenance when disk already matches its output."""
+    if spec.target is None or rendered is None or compiled.sha256_hex(rendered) != observed_hash:
         return False
-    region_kind = _region_kind_for(spec)
-    if region_kind != "managed":
-        return False
+    slug = host_slug(home, spec.host_path, scope_kind=spec.scope_kind)
+    key = compiled.region_key(spec.host_path, spec.target, "managed")
     try:
-        slug = host_slug(home, spec.host_path, scope_kind=spec.scope_kind)
-        entry = compiled.entry_for(
-            compiled.load_record(home, slug),
-            compiled.region_key(spec.host_path, spec.target, region_kind),
-            region=region_kind,
-        )
-        if compiled.verdict_for(entry, observed_hash) != "unknown":
-            return False
-        expected = _expected_managed_region(home, spec)
-    except (
-        OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError,
-        HostsError,
-    ):
+        entry = compiled.entry_for(compiled.load_record(home, slug), key, region="managed")
+    except compiled.CompiledRecordError:
         return False
-    return expected is not None and compiled.sha256_hex(expected) == observed_hash
+    return compiled.verdict_for(entry, observed_hash) != "clean"
 
 
 def _adopt_list(adopt: "Path | str | Iterable[Path | str] | None") -> list[Path | str]:
@@ -2757,18 +2740,20 @@ def _resolve_target_unguarded(
                     "name or route to its skill-md through review"
                 )
         new_skill_mode = host_mode(home, root, registration="skills-root")
-        if check_dirty and new_skill_mode == "git":
-            # U-hostmode §8 OUT-7: new-skill scaffolds are explicitly NOT
-            # covered by the compile record (created once, whole files) —
-            # git mode keeps its unchanged paths_dirty gate; plain mode
-            # has no record-based gate for this destination.
-            for probe in (target, marketplace):
-                if probe.is_file():
-                    _abort_if_dirty(root, probe)
-        return TargetSpec(
+        spec = TargetSpec(
             "new-skill", "skill-root", bucket_dir, target, root,
             new_skill=name, mode=new_skill_mode,
         )
+        if check_dirty:
+            # Only the initial scaffold lacks a managed target to check.
+            # Later new-skill and skill-md writes share the same receipt.
+            if target.is_file():
+                _abort_if_unsound(
+                    home, root, spec.mode, target, "managed", scope_kind=spec.scope_kind, spec=spec,
+                )
+            if spec.mode == "git":
+                _abort_if_dirty(root, marketplace)
+        return spec
 
     if destination == "reference":
         if scope.startswith("skill:"):
@@ -5901,6 +5886,8 @@ def _retry_compile_receipt(
     """Record the compiler's actual output while both write locks are held."""
     assert spec.target is not None
     try:
+        if isinstance(result, NewSkillApplyResult):
+            result = result.section
         if not isinstance(result, SectionResult):
             raise CompileError("host compiler did not return the managed bytes")
         expected = compiled.region_bytes(result.text, "managed")
@@ -5913,11 +5900,19 @@ def _retry_compile_receipt(
             expected=expected, observed_hash=retry.observed_hash, by=retry.by,
             delete=removed, strict=True,
         )
-        if path is not None:
-            _commit_ledger(home, [path], f"self-learn: resync compile receipt for {record_id}")
     except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError,
             HostsError, gitops.GitOpsError) as exc:
         _warn_compile_receipt(spec.target, exc, warnings)
+        return
+    if path is not None:
+        try:
+            _commit_ledger(home, [path], f"self-learn: resync compile receipt for {record_id}")
+        except gitops.HalfWrittenError as exc:
+            raise gitops.HalfWrittenError(
+                f"host write landed; compile receipt {path} is written but uncommitted "
+                f"({exc}). Ledger reconciliation will commit it.",
+                repair="self-learn reconcile",
+            ) from exc
 
 
 def _host_phase(
@@ -6055,6 +6050,9 @@ def _host_phase(
             if retry is not None:
                 _retry_compile_receipt(home, spec, record_id, compile_result, retry, warnings)
         return compile_result, host_sha
+    except gitops.HalfWrittenError:
+        # The ledger receipt commit failed after the host write landed.
+        raise
     except _HOST_PHASE_ERRORS as exc:
         warning = (
             f"HOST PHASE FAILED after the ledger commit ({exc}) — canon is "
@@ -10841,7 +10839,7 @@ def reroute(
             # generic helper, reference via the pure-transform predictor
             # (+ its pointer surface, when the scope carries one).
             receipt_retries: dict[Path, _CompileReceiptRetry] = {}
-            if spec.destination in ("skill-md", "claude-md"):
+            if _region_kind_for(spec) == "managed":
                 record_path = _write_compile_record_entry(
                     home, spec, observed_hash, by=message, warnings=warnings,
                     receipt_retries=receipt_retries,
@@ -13198,25 +13196,6 @@ def _recompile_may_remove_rules(home: Path, spec: TargetSpec) -> bool:
     return compiled.verdict_for(entry, compiled.sha256_hex(region)) == "clean"
 
 
-def _drop_rules_entry(home: Path, spec: TargetSpec, *, by: str) -> Path | None:
-    """S-87: delete the compile-record entry of a rules file ``recompile``
-    found gone (:func:`_resync_region_entry`'s ``delete``); ``None`` when
-    there was none. Written, never committed: the caller batches it."""
-    assert spec.target is not None
-    return _resync_region_entry(
-        home,
-        host_path=spec.host_path,
-        scope_kind=spec.scope_kind,
-        mode=spec.mode,
-        target=spec.target,
-        region_kind="managed",
-        expected=None,
-        observed_hash=None,
-        by=by,
-        delete=True,
-    )
-
-
 #: S-133: the reason a regeneration leaves a warning hook whose
 #: file a person changed. ``recompile`` leaves the file alone too, as it
 #: does for every refused regeneration (it is kept out of the hook re-apply;
@@ -14163,255 +14142,84 @@ def recompile(
                 result.ledger_push = _push_ledger(home, no_push)
             return result
 
-        for (host_repo, target), spec in sorted(
+        for (_, target), spec in sorted(
             specs.items(), key=lambda kv: str(kv[0][1])
         ):
-            region_kind = _region_kind_for(spec)
-            if spec.mode != "git":
-                # U-hostmode §4.8.1: every plain host (user scope included)
-                # repairs through the SAME general path — no
-                # dotfiles-management leg, no
-                # special-cased user branch (USER2/CHEZ0). The soundness
-                # check `_resolve_target` skipped (`check_dirty=False`)
-                # runs HERE instead: plain mode has no `git status` to
-                # consult, so the compile record is the only instrument
-                # that can see a committed-equivalent hand edit
-                # (REC2/REC4), and recompile must never guess past one
-                # (H-3) — `--adopt` (its own run, S-83) is the named repair.
-                #
-                # G1 (D-DEPLOY §1.1): recompile is a writer like any other
-                # -- a plain host's target git tracks (or would not ignore)
-                # is left alone, loudly, before anything is read or written.
-                try:
-                    _refuse_unsafe_plain_write(spec)
-                except VerbError as exc:
-                    # `specs` holds skill-md/claude-md/new-skill specs only
-                    # (references go to `ref_work`), and each of those
-                    # always resolves a target.
-                    assert target is not None
-                    result.entries.append(
-                        RecompileEntry(target=target, changed=False, skipped=str(exc))
-                    )
-                    result.warnings.append(f"{target}: {exc}")
-                    continue
-                if region_kind is not None:
+            host_repo = spec.host_path
+            assert target is not None
+            # Serialize the host write and its receipt with routes to this ledger.
+            # A later writer must see both before it can publish newer bytes.
+            with _ledger_write(home, earlier_commits=span_commits) as recovered:
+                intents.announce_recovered(recovered)
+                region_kind = _region_kind_for(spec)
+                host_sha = None
+                if spec.mode == "git":
+                    with gitops.commit_lock(host_repo):
+                        if target.is_file() and gitops.paths_dirty(host_repo, target):
+                            result.entries.append(RecompileEntry(target, False, skipped="dirty"))
+                            result.warnings.append(f"{target}: uncommitted changes — commit/stash, then re-run")
+                            continue
+                        observed_hash = _observe_region_hash(spec)
+                        keep_rules = not _recompile_may_remove_rules(home, spec)
+                        snapshot = _snapshot_host_files(_host_write_candidates(spec))
+                        try:
+                            rendered, host_paths = _apply_target(
+                                home, spec, None, notes=result.warnings, keep_empty_rules=keep_rules,
+                            )
+                        except (CompileError, OSError, VerbError) as exc:
+                            result.entries.append(RecompileEntry(target, False, skipped=str(exc)))
+                            result.warnings.append(f"{target}: {exc}")
+                            continue
+                        if getattr(rendered, "changed", False) and host_paths:
+                            rel = names.relative_key(host_repo, target)
+                            try:
+                                gitops.stage(host_repo, host_paths)
+                                host_sha = gitops.commit(
+                                    host_repo, f"self-learn: recompile {rel}", paths=host_paths
+                                )
+                            except gitops.GitOpsError as exc:
+                                undone = _undo_host_write(spec.host_path, snapshot, host_paths)
+                                reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
+                                result.entries.append(RecompileEntry(target, False, skipped=reason))
+                                result.warnings.append(f"{target}: {reason}")
+                                continue
+                else:
                     try:
-                        _abort_if_unsound(
-                            home,
-                            spec.host_path,
-                            spec.mode,
-                            target,
-                            region_kind,
-                            scope_kind=spec.scope_kind,
-                            spec=spec,
-                        )
-                    except DirtyTargetError as exc:
-                        result.entries.append(
-                            RecompileEntry(target=target, changed=False, skipped=str(exc))
-                        )
+                        _refuse_unsafe_plain_write(spec)
+                        if region_kind is not None:
+                            _abort_if_unsound(
+                                home, spec.host_path, spec.mode, target, region_kind,
+                                scope_kind=spec.scope_kind, spec=spec,
+                            )
+                    except VerbError as exc:
+                        result.entries.append(RecompileEntry(target, False, skipped=str(exc)))
                         result.warnings.append(f"{target}: {exc}")
                         continue
-                # RESIDUAL-DEFECT FIX (2026-08-28, coordinator ruling on
-                # the U-hostmode Phase 1 build): observe the region hash
-                # BEFORE the render, so a change CAN be re-synced below.
-                # Bug this closes — a plain recompile past a "clean"
-                # verdict (e.g. right after `--adopt`, or any target
-                # whose record was never written by this leg to begin
-                # with) rendered canonical content whenever it differed
-                # from disk, same as always, but never told the compile
-                # record about it: the record kept whatever `sha256` it
-                # already held while the file moved on, so the NEXT
-                # verdict computation compared a stale record against
-                # fresh disk content and read `edited` — a false refusal
-                # on content this very tool just wrote. Confirmed by
-                # writing a hand edit, `recompile --adopt`ing it (which
-                # settles the record to the hand-edited bytes), then
-                # running a second, unadopted `recompile`: the render
-                # correctly restored canonical content, but the record
-                # still pointed at the adopted (now-overwritten) hash —
-                # a THIRD `recompile` verdicted `edited` against content
-                # that was, in fact, exactly canonical.
-                observed_hash = (
-                    _observe_region_hash(spec) if region_kind is not None else None
-                )
-                keep_rules = not _recompile_may_remove_rules(home, spec)
-                rules_go = not keep_rules and _rules_file_goes(home, spec)
-                compile_result, host_sha = _host_phase(
-                    home,
-                    spec,
-                    "recompile",
-                    routed_record=None,
-                    note=None,
-                    message=f"self-learn: recompile {target}",
-                    warnings=result.warnings,
-                    user_push=not no_push,
-                    keep_empty_rules=keep_rules,
-                )
-                changed = bool(getattr(compile_result, "changed", False))
-                if rules_go and region_kind is not None and target is not None and not target.exists():
-                    # S-87: the rules file is gone (removed just now, or
-                    # already absent with no live lesson to put back) --
-                    # its compile-record entry goes too, batched like
-                    # every other resync below.
-                    with _ledger_write(home, earlier_commits=span_commits) as recovered:
-                        intents.announce_recovered(recovered)
-                        record_path = _drop_rules_entry(home, spec, by=f"recompile {target}")
-                        if record_path is not None and record_path not in resync_touched:
-                            resync_touched.append(record_path)
-                elif region_kind is not None and (
-                    changed or _unrecorded_region_is_current(home, spec, observed_hash)
-                ):
-                    # The render just made disk and the ledger's
-                    # canonical content agree — re-sync the record to
-                    # match in the SAME breath, under the ledger's own
-                    # lock, so no verdict computed after this point can
-                    # ever see the record and disk disagree because of
-                    # a render THIS TOOL performed. A no-op render
-                    # (`changed=False`, the common "already clean" case)
-                    # skips this when the record is already truthful —
-                    # writing a no-op ledger commit would be its own
-                    # unwanted divergence from REC9's "the record rides
-                    # its OWN resolution's commit" shape.
-                    #
-                    # S-102 (M2.4): the one no-op render that
-                    # DOES write is a region with NO record entry at all
-                    # (verdict `unknown`) whose bytes already equal what
-                    # the ledger would render -- self-learn's own prior
-                    # output, missing only its receipt. Skipping it left
-                    # the target "unknown provenance" for ever, and the
-                    # selftest asked for a hand `--adopt` every night
-                    # (`_abort_if_region_unsound` already let this exact
-                    # state through as "adopting"; nothing then wrote it).
-                    with _ledger_write(home, earlier_commits=span_commits) as recovered:
-                        intents.announce_recovered(recovered)
-                        record_path = _write_compile_record_entry(
-                            home, spec, observed_hash, by=f"recompile {target}",
-                            predict_removal=False,
-                            warnings=result.warnings,
-                        )
-                        # U-hostmode M-10 (code gate r1 fold): §4.5/gate
-                        # B-3 rejected a second ledger commit under the
-                        # subject `self-learn: compile record …` — that
-                        # shape stays rejected. N-6 (code gate r2 fold):
-                        # this write's own commit is now BATCHED (see
-                        # `resync_touched` above), not fired here.
-                        if record_path is not None and record_path not in resync_touched:
-                            resync_touched.append(record_path)
-                result.entries.append(
-                    RecompileEntry(
-                        target=target,
-                        changed=changed,
-                        commit_sha=host_sha,
+                    observed_hash = _observe_region_hash(spec)
+                    keep_rules = not _recompile_may_remove_rules(home, spec)
+                    rendered, host_sha = _host_phase(
+                        home, spec, "recompile", routed_record=None, note=None,
+                        message=f"self-learn: recompile {target}", warnings=result.warnings,
+                        user_push=not no_push, keep_empty_rules=keep_rules,
                     )
-                )
+
+                changed = bool(getattr(rendered, "changed", False))
+                section = rendered.section if isinstance(rendered, NewSkillApplyResult) else rendered
+                if region_kind == "managed" and isinstance(section, SectionResult):
+                    removed = spec.variant == "rules" and section.text == "" and not target.exists()
+                    expected = compiled.region_bytes(section.text, "managed")
+                    if changed or removed or _canonical_region_needs_receipt(home, spec, observed_hash, expected):
+                        record_path = _resync_region_entry(
+                            home, host_path=spec.host_path, scope_kind=spec.scope_kind,
+                            mode=spec.mode, target=target, region_kind="managed",
+                            expected=expected, observed_hash=observed_hash,
+                            by=f"recompile {target}", delete=removed,
+                        )
+                        if record_path is not None and record_path not in resync_touched:
+                            resync_touched.append(record_path)
+                result.entries.append(RecompileEntry(target, changed, commit_sha=host_sha))
                 if host_sha is not None and host_repo not in touched_hosts:
                     touched_hosts.append(host_repo)
-                continue
-            if target.is_file() and gitops.paths_dirty(host_repo, target):
-                result.entries.append(
-                    RecompileEntry(target=target, changed=False, skipped="dirty")
-                )
-                result.warnings.append(
-                    f"{target}: uncommitted changes — commit/stash, then re-run"
-                )
-                continue
-            # D-2 (code gate r1 fold): observe the region hash BEFORE
-            # the render, same as the plain leg below — the compile
-            # record's own resync (after a successful commit) needs the
-            # PRE-render observation, not a later re-read (REC13's own
-            # reasoning, mode-agnostic: `_flock_lock`'s own docstring —
-            # "the compile record's `based_on_sha256` is the state THIS
-            # write is based on, never a later re-read").
-            observed_hash = (
-                _observe_region_hash(spec) if region_kind is not None else None
-            )
-            keep_rules = not _recompile_may_remove_rules(home, spec)
-            rules_go = not keep_rules and _rules_file_goes(home, spec)
-            # compile→commit under the HOST's lock (see :func:`_host_phase`:
-            # the compile writes the managed file into the host worktree, so
-            # a racing autostash there would stash it away mid-flight).
-            with gitops.commit_lock(host_repo):
-                snapshot = _snapshot_host_files(_host_write_candidates(spec))
-                try:
-                    compile_result, host_paths = _apply_target(
-                        home, spec, None, notes=result.warnings,
-                        keep_empty_rules=keep_rules,
-                    )
-                except (CompileError, OSError, VerbError) as exc:
-                    # SK2 fix round 1 (2026-10-31): `VerbError` too -- e.g.
-                    # `_apply_new_skill`'s refusal to re-seed an owned skill.
-                    # A refusal costs THIS target only; every later target
-                    # still repairs, and the steward's and the overseer's
-                    # recovery recompile (`only_records`) does not raise.
-                    # The plain leg already gets this from `_host_phase`.
-                    result.entries.append(
-                        RecompileEntry(target=target, changed=False, skipped=str(exc))
-                    )
-                    result.warnings.append(f"{target}: {exc}")
-                    continue
-                if not compile_result.changed:
-                    if rules_go and region_kind is not None and target is not None and not target.exists():
-                        # S-87: a rules file already absent with no live
-                        # lesson to put back keeps no compile-record entry.
-                        with _ledger_write(home, earlier_commits=span_commits) as recovered:
-                            intents.announce_recovered(recovered)
-                            record_path = _drop_rules_entry(home, spec, by=f"recompile {target}")
-                            if record_path is not None and record_path not in resync_touched:
-                                resync_touched.append(record_path)
-                    result.entries.append(
-                        RecompileEntry(target=target, changed=False)
-                    )
-                    continue
-                # Managed Git specs always carry both paths.
-                rel = names.relative_key(cast(Path, host_repo), cast(Path, target))
-                try:
-                    gitops.stage(host_repo, host_paths)
-                    sha = gitops.commit(
-                        host_repo, f"self-learn: recompile {rel}", paths=host_paths
-                    )
-                except gitops.GitOpsError as exc:
-                    # Sweep 2, R3: a refused commit costs THIS target --
-                    # put back and unstaged, skipped with the reason, no
-                    # compile-record resync (the record's based_on still
-                    # matches the restored region, so the next recompile
-                    # retries) -- and every later target still repairs.
-                    assert target is not None  # a managed spec always has one
-                    undone = _undo_host_write(spec.host_path, snapshot, host_paths)
-                    reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
-                    result.entries.append(
-                        RecompileEntry(target=target, changed=False, skipped=reason)
-                    )
-                    result.warnings.append(f"{target}: {reason}")
-                    continue
-            # D-2 (code gate r1 fold): re-sync the compile record here
-            # too — `edited` refuses in BOTH modes (REC2/REC4), so a
-            # git-mode render leaving the record stale is the exact same
-            # latent false-refusal channel the plain leg's own
-            # RESIDUAL-DEFECT FIX (above) closed for plain hosts. A
-            # SEPARATE standalone ledger commit (never riding the HOST's
-            # own commit just made — that landed in a DIFFERENT repo),
-            # same subject shape M-10 established for the plain leg.
-            if region_kind is not None:
-                with _ledger_write(home, earlier_commits=span_commits) as recovered:
-                    intents.announce_recovered(recovered)
-                    if rules_go and target is not None and not target.exists():
-                        # S-87: the rules file this run removed keeps no entry.
-                        record_path = _drop_rules_entry(home, spec, by=f"recompile {target}")
-                    else:
-                        record_path = _write_compile_record_entry(
-                            home, spec, observed_hash, by=f"recompile {target}",
-                            predict_removal=False,
-                            warnings=result.warnings,
-                        )
-                    # N-6 (code gate r2 fold): batched, not committed here
-                    # — see `resync_touched` above.
-                    if record_path is not None and record_path not in resync_touched:
-                        resync_touched.append(record_path)
-            result.entries.append(
-                RecompileEntry(target=target, changed=True, commit_sha=sha)
-            )
-            if host_repo not in touched_hosts:
-                touched_hosts.append(host_repo)
 
         # Reference targets: re-append every routed record (idempotent per
         # record id), commit the file ONCE if anything landed; ALSO the
@@ -14912,14 +14720,12 @@ def recompile(
         if resync_touched:
             with _ledger_write(home, earlier_commits=span_commits) as recovered:
                 intents.announce_recovered(recovered)
-                _commit_ledger(
-                    home,
-                    resync_touched,
-                    "self-learn: recompile resync record(s) "
-                    f"({len(resync_touched)})",
-                    # L6 fix r1: a job's recompile says so (`By: maintenance`),
-                    # so the hand-step census never counts it as a shell's.
-                    commit_note,
+                # A route between target spans can already have committed the
+                # shared host receipt. An empty batch is then complete.
+                gitops.stage_and_commit(
+                    home, resync_touched,
+                    f"self-learn: recompile resync record(s) ({len(resync_touched)})",
+                    commit_note, allow_empty=True,
                 )
 
         if not no_push:
