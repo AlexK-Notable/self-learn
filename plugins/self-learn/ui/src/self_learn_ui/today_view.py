@@ -6,7 +6,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from . import ledger, models
+from . import ledger, models, place_names
 from .rendering import calendar_words
 
 
@@ -38,6 +38,7 @@ def places(
     library: dict | None, home: models.HomeModel, report: ledger.CliRead, status_ok: bool,
 ) -> dict:
     """Adapt library places or the old joined status/report rows."""
+    found: list[dict[str, Any]]
     if library is None:
         old = (*home.places_waiting, *home.places_quiet, *home.places_gone)
         found = [
@@ -59,7 +60,7 @@ def places(
     else:
         found = [
             dict(scope=r.get("scope"), name=r.get("name"), label=r.get("label"),
-                 path=r.get("full_path"), active=count(fields(r.get("counts")).get("active")))
+                 path=r.get("full_path"), parent=r.get("parent"), active=count(fields(r.get("counts")).get("active")))
             for r in rows(library.get("places"))
         ]
         totals = fields(library.get("totals"))
@@ -68,6 +69,11 @@ def places(
         (p["scope"], p["name"]): p for p in found
         if p["scope"] in ("user", "project", "skill") and isinstance(p["name"], str) and p["name"]
     }
+    for place in scoped.values():
+        if place["scope"] == "project":
+            label = place["label"] if isinstance(place["label"], str) and place["label"] else place["name"]
+            place["label"] = place_names.short_name(label)
+            place["parent_tail"] = place_names.parent_tail(place.get("path") or label, parent=place.get("parent"))
     global_place = scoped.pop(("user", "user"), None)
     if global_place is None:
         global_place = dict(scope="user", name="user", label="Your instructions", href="/lessons",

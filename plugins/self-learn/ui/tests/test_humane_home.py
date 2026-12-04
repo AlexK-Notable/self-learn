@@ -496,9 +496,8 @@ class TestGateR1Fold:
         assert 'hx-swap-oob="true"' in oob
         assert "Inbox (2)" in oob
 
-    def test_the_bucket_page_names_a_shared_folder_by_its_path_like_home(self, tmp_path):
-        """NIT-2: two projects sharing a folder name are told apart by their
-        `~` path on the bucket page, as on Home (resolved together)."""
+    def test_shared_folder_names_keep_their_distinct_paths(self, tmp_path):
+        """Shared names keep distinct folder details on the bucket page."""
         from self_learn_ui.routes import _place
 
         sb = make_env(tmp_path)
@@ -515,8 +514,9 @@ class TestGateR1Fold:
         a = _place(found_a.place, "a-app")
         b = _place(found_b.place, "b-app")
         assert a["path"] and b["path"]  # positive control: both resolved
-        assert a["label"] == a["path"] and b["label"] == b["path"]
-        assert a["label"] != b["label"]
+        assert a["label"] == b["label"] == "app"
+        assert a["path"].endswith("/a/app") and b["path"].endswith("/b/app")
+        assert a["path"] != b["path"]
 
     def test_home_words_a_suggestion_as_its_bucket_row_arms_it(self):
         """NIT-3: a user-scope lesson whose proposal recommends waiting (the

@@ -144,12 +144,14 @@ def test_zero_missing_and_unclassified_outcomes_are_distinct():
 
 def test_short_title_preserves_wording_search_and_older_rows(page_client, monkeypatch):
     report = {**REPORT, "routed_live": [
-        {**REPORT["routed_live"][0], "display_title": "Read the exit status"},
+        {**REPORT["routed_live"][0], "display_title": "Read the exit status",
+         "scope": "project", "bucket_label": "/example/case-files/winter"},
         {**REPORT["routed_live"][1], "display_title": None},
     ]}
     monkeypatch.setattr(ledger, "report", lambda home: CliRead(data=report))
     text = page_client.get("/report/body").text.split('id="health-rules-list"', 1)[1].split("</table>", 1)[0]
     assert "Read the exit status" in text
+    assert "winter" in text and "/example/case-files/winter" not in text
     assert escape(report["routed_live"][1]["title"]) in text
     assert report["routed_live"][0]["title"] not in text
     filtered = page_client.get("/report/body", params={"q": report["routed_live"][0]["title"]})

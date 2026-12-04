@@ -67,7 +67,7 @@
       <p class="today-secondary">{% if places.active is not none %}{{ places.active }} active{% else %}Active count unavailable{% endif %}{% if places.total is not none %} · {{ places.total }} place{{ "" if places.total == 1 else "s" }}{% endif %}</p>
       <ul class="astra-list today-lines">
         {% for place in places.rows %}
-        <li data-row{% if place.path %} title="{{ place.path }}"{% endif %}><a href="{{ place.href or ('/bucket/' ~ place.scope ~ '/' ~ (place.name | urlencode)) }}">{{ place.label or place.name }}</a><span class="astra-meta">{{ place.active if place.active is not none else "—" }}</span></li>
+        <li data-row{% if place.path %} title="{{ place.path }}"{% endif %}><a href="{{ place.href or ('/bucket/' ~ place.scope ~ '/' ~ (place.name | urlencode)) }}"><span>{{ place.label or place.name }}</span>{% if place.parent_tail %}<small class="astra-meta">{{ place.parent_tail }}</small>{% endif %}</a><span class="astra-meta">{{ place.active if place.active is not none else "—" }}</span></li>
         {% endfor %}
       </ul>
       <a href="/lessons">Browse all places →</a>

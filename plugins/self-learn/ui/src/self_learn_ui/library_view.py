@@ -1,7 +1,7 @@
 """Presentation of a bounded host library response."""
 from urllib.parse import quote, urlencode
 
-from . import ledger
+from . import ledger, place_names
 
 VIEWS = {
     "active": "All active lessons", "pending": "Waiting", "postponed": "Postponed",
@@ -42,9 +42,8 @@ def browse_context(page: dict, scope: str, name: str, view: str, kind: str,
                 and all(isinstance(place.get(key), str) for key in ("scope", "name", "label"))):
             raise ledger.ReadFailed("A lesson place is incomplete.")
         # The host may use the entire path as the label of a worktree.
-        label = place["label"].replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        parent = (place.get("parent") or "").replace("\\", "/").rstrip("/")
-        places.append({**place, "label": label or place["label"], "parent_tail": "/".join(parent.split("/")[-2:])})
+        places.append({**place, "label": place_names.short_name(place["label"]),
+                       "parent_tail": place_names.parent_tail(place.get("full_path"), parent=place.get("parent"))})
     selected = next((p for p in places if (p["scope"], p["name"]) == (scope, name)), None)
 
     def sort_key(place: dict) -> tuple:
