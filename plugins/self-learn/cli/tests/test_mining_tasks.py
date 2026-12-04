@@ -497,8 +497,9 @@ def test_a_failed_check_call_is_not_counted_against_its_items(tmp_path):
                    call=lambda spec: FakeOutcome(ok=False, failure="timed out"), run_id="r1", cap=5, now=NOW)
     assert rep.failure and s.items["s1#L4"]["status"] == "held" and s.items["s1#L4"]["checks"] == 0
     for n in range(3):  # three answers with no decision for it: given up on
-        mt.night(s, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker([]),
-                 call=lambda spec: FakeOutcome(ok=True, stdout=decisions()), run_id=f"r{n}", cap=5, now=NOW)
+        rep = mt.night(s, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker([]),
+                       call=lambda spec: FakeOutcome(ok=True, stdout=decisions()), run_id=f"r{n}", cap=5, now=NOW)
+        assert rep.skipped == int(n == 2)
     assert s.items["s1#L4"]["status"] == "skipped" and s.items["s1#L4"]["decision"]["reason"] == "unchecked"
 
 

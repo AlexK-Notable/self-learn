@@ -709,6 +709,8 @@ def check_batch(
                     item["status"] = "skipped"
                     item["decision"] = {"file": False, "reason": "unchecked", "note": "no usable decision in three checks",
                                         "run": run_id, "at": _iso(now)}
+                    out.skipped += 1
+                    continue
             out.undecided += 1
             continue
         item["decision"] = {**dec, "run": run_id, "at": _iso(now)}
