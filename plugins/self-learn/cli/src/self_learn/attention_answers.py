@@ -1728,7 +1728,13 @@ def _unit_state(binary: str, unit: str) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise AnswerError(f"systemctl --user is-active {unit} failed: {exc}", EXIT_REFUSED) from exc
-    return str(proc.stdout or "").strip() or "unknown"
+    state = str(proc.stdout or "").strip()
+    if ((state in _STILL_RUNNING and proc.returncode in (0, 3))
+            or (state in {"inactive", "failed"} and proc.returncode in (0, 3))):
+        return state
+    diagnostic = str(proc.stderr or "").strip() or state or "no state returned"
+    raise AnswerError(f"systemctl could not verify {unit} (exit {proc.returncode}): {diagnostic}",
+                      EXIT_REFUSED)
 
 
 def _mark_run_stopped(home: Path, item_id: str, record: dict) -> None:
