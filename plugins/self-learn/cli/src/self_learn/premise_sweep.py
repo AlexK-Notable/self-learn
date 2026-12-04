@@ -517,9 +517,11 @@ def _written_rows(record: Record, env: premises.ProbeEnv, sweep: str) -> list[di
         if obs is None:  # defensive: observe() is None only without a probe
             continue
         kind = KIND_LEDGER if probe.get("kind") == "ledger" else KIND_PROBE
-        rows.append(
-            _row(sweep, record.id, str(premise.get("id")), kind, obs, sig=_premise_sig(premise))
-        )
+        row = _row(sweep, record.id, str(premise.get("id")), kind, obs, sig=_premise_sig(premise))
+        baseline = premise.get("baseline") or {}
+        row["baseline_sha"] = baseline.get("value_sha")
+        row["baseline_at"] = baseline.get("observed_at")
+        rows.append(row)
     return rows
 
 
@@ -1371,8 +1373,8 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
     in ONE ledger commit under the commit lock. *updates* are observation
     rows that were stably moved. The record is read again INSIDE the lock and
     each update is applied only if the premise is still ``refresh``, still
-    asks the same question (same signature) and still sits on a different
-    baseline; a lesson that changed meanwhile is left for the next sweep.
+    asks the same question (same signature) and still has the baseline
+    against which the sweep judged the observation; a lesson that changed meanwhile is left for the next sweep.
     Returns the premise ids refreshed (``"p1 p2"``) or ``None`` when nothing
     was written. Raises on a git failure; :func:`run` records it."""
     changed: list[str] = []
@@ -1401,7 +1403,9 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
                     and isinstance(row.get("value_sha"), str)
                 ):
                     old = premise.get("baseline") or {}
-                    if old.get("value_sha") != row["value_sha"]:
+                    if (old.get("value_sha") == row.get("baseline_sha")
+                            and old.get("observed_at") == row.get("baseline_at")
+                            and old.get("value_sha") != row["value_sha"]):
                         keep["baseline"] = premises.make_baseline(_obs(row))
                         changed.append(pid)
                         before = str(old.get("shown") or "")[:80] or f"hash {str(old.get('value_sha'))[:8]}"

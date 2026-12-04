@@ -1430,3 +1430,30 @@ def test_refresh_preserves_dirty_records_and_recovers_failed_commit(env, sw, mon
         assert git(env.ledger, "rev-parse", "HEAD").stdout != head
         assert not git(env.ledger, "status", "--porcelain", "--", str(path)).stdout
         assert reload_premises(path)[0]["baseline"]["shown"] == "missing"
+
+
+@pytest.mark.parametrize("change", ["value_sha", "observed_at"])
+def test_refresh_cannot_overwrite_an_intervening_baseline(env, sw, monkeypatch, change):
+    watched = sw.probe_home / "watched.txt"
+    watched.touch()
+    path = seed(env, A, [with_baseline(file_premise(watched, on_change="refresh"), sw)])
+    sw.sweep()
+    watched.unlink()
+    sw.sweep()
+    refresh = premise_sweep._refresh_record
+
+    def intervening(home, rid, updates):
+        record = Record.from_path(path)
+        premise, = record.premises
+        baseline = dict(premise["baseline"])
+        baseline[change] = "2026-12-01T01:00:00Z" if change == "observed_at" else "c" * len(baseline[change])
+        record.set_premises([{**premise, "baseline": baseline}])
+        record.write(path)
+        commit_all(home, "attended baseline")
+        return refresh(home, rid, updates)
+
+    monkeypatch.setattr(premise_sweep, "_refresh_record", intervening)
+    result = sw.sweep()
+    assert not result.errors
+    assert result.refreshed == []
+    assert git(env.ledger, "log", "-1", "--format=%s").stdout.strip() == "attended baseline"
