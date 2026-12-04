@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% import "partials/components.html" as ui %}
+{% block title %}Could not read the ledger · self-learn{% endblock %}
+{% block page_kind %}{{ {"": "front", "record":"detail", "bucket":"bucket"}.get(request.url.path.split("/")[1], request.url.path.split("/")[1]) }}{% endblock %}
+{% block content %}
+{{ ui.page_header("The ledger could not be read") }}
+{{ ui.state("error", message, retry) }}
+{% endblock %}

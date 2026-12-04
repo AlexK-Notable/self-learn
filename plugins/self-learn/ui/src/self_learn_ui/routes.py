@@ -587,7 +587,6 @@ def _usage_ctx(report_data: object) -> dict[str, Any] | None:
     }
 
 
-@router.get("/", response_class=HTMLResponse)
 def front(request: Request, notice: str | None = None) -> HTMLResponse:
     _note_reload(request)
     generation = _jobs_line_cache(request)["generation"]
@@ -876,7 +875,6 @@ def _hashable(value: Any) -> Hashable:
     return tuple(value) if isinstance(value, list) else value
 
 
-@router.get("/home/needs-you", response_class=HTMLResponse)
 async def home_needs_you(request: Request) -> HTMLResponse:
     """The Home page's "Needs your answer" tile, filled in after load from
     the inbox reader's own `counts.needs_you` (the front page never waits
@@ -1042,8 +1040,12 @@ def _archive_entries(
     return entries
 
 
-@router.get("/bucket/{scope}/{name}", response_class=HTMLResponse)
 def bucket_page(request: Request, scope: str, name: str, notice: str | None = None) -> Response:
+    return _render_bucket(request, scope, name, notice)
+
+
+def _render_bucket(request: Request, scope: str, name: str, notice: str | None = None,
+                   *, global_library: bool = False) -> Response:
     _note_reload(request)
     home = _home(request)
     # ONE read (the host service's `bucket` read with its queue): the
@@ -1057,6 +1059,8 @@ def bucket_page(request: Request, scope: str, name: str, notice: str | None = No
     # ledger is unchanged (`_bucket_page_read`).
     found = _bucket_page_read(request, scope, name, queue=True)
     if found is None:
+        if global_library:
+            return _render(request, "foundation_directory.html", {"kind": "lessons"})
         return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
     bucket, queue = found.bucket, found.queue
     assert queue is not None
@@ -1126,7 +1130,6 @@ def bucket_page(request: Request, scope: str, name: str, notice: str | None = No
     )
 
 
-@router.get("/bucket/{scope}/{name}/later", response_class=HTMLResponse)
 def bucket_later(request: Request, scope: str, name: str, empty: int = 0) -> Response:
     """The bucket page's slow sections, fetched by the page after it has
     appeared: the "Routed here" archive, the count of replaced rules and the
@@ -1196,7 +1199,6 @@ def _refresh_hub(request: Request) -> "ledger.RefreshHub | None":
     return getattr(request.app.state, "refresh_hub", None)
 
 
-@router.get("/record/{record_id}", response_class=HTMLResponse)
 def detail_page(
     request: Request, record_id: str, background_tasks: BackgroundTasks, dest: str | None = None
 ) -> Response:
@@ -1762,7 +1764,6 @@ def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
     }
 
 
-@router.get("/report", response_class=HTMLResponse)
 def report_page(request: Request) -> HTMLResponse:
     """The Health page (humane lane 2, 09 §2.7): `report --json` and
     `status --json`'s counted facts, arranged in a person's words by
@@ -1789,7 +1790,6 @@ def report_page(request: Request) -> HTMLResponse:
     return response
 
 
-@router.get("/report/body", response_class=HTMLResponse)
 def report_body(request: Request) -> HTMLResponse:
     """The Health page's body, fetched by the shell after it appeared. A
     failed read comes back as the body's own error strip (nothing else
@@ -1809,7 +1809,7 @@ def report_body(request: Request) -> HTMLResponse:
 # own argv and runs it through the SAME `VerbRunner` seam every other
 # write in this app uses (never a second mutation path).
 
-@router.get("/settings", response_class=HTMLResponse)
+
 def settings_page(request: Request, q: str = "") -> HTMLResponse:
     """Grouped by what a person is trying to do (the CLI's own `group`,
     `label` and `plain` fields; `settings_view` only arranges them). `?q=`
@@ -1937,7 +1937,6 @@ async def settings_set(
 # ------------------------------------------------------------------ cluster
 
 
-@router.get("/cluster/{scope}/{name}/{cluster_id}", response_class=HTMLResponse)
 def cluster_expand(request: Request, scope: str, name: str, cluster_id: str) -> HTMLResponse:
     home = _home(request)
     bucket = _find_bucket(home, scope, name)
@@ -2480,6 +2479,11 @@ def read_failed_response(request: Request, exc: Exception) -> Response:
     if (request.method != "GET" and request.headers.get("HX-Request") == "true"
             and _HX_TARGET_RE.fullmatch(target)):
         return _render(request, "partials/read_failed_bar.html", {"dom_id": target, "error": _NOT_READ_SENTENCE})
+    if request.method == "GET" and request.headers.get("HX-Request") != "true":
+        return _render(request, "read_error.html", {
+            "message": str(exc) or "The ledger could not be read.",
+            "retry": request.url.path + (f"?{request.url.query}" if request.url.query else ""),
+        }, status_code=503)
     text = markupsafe_escape(str(exc) or "the ledger could not be read")
     return HTMLResponse(
         "<!DOCTYPE html><title>Could not read the ledger</title>"
@@ -3265,7 +3269,7 @@ def _host_add_ctx(
     }
 
 
-def _host_add_target(request: Request, scope: str, name: str) -> tuple["ledger.Bucket", str] | Response:
+def _host_add_target(request: Request, scope: str, name: str) -> dict | Response:
     """Resolve bucket + server-derived project path, or an error Response.
     One `bucket` read without its clusters (blocking; the ``async``
     confirm runs this through :func:`asyncio.to_thread`); a read that
@@ -3276,13 +3280,35 @@ def _host_add_target(request: Request, scope: str, name: str) -> tuple["ledger.B
         # path being underivable (a stray meta.yaml in a skill bucket
         # must not arm registration; review 2026-07-17 host-add, F5).
         return HTMLResponse("registration arms for project buckets only", status_code=400)
+    adapter = getattr(ledger, "host_add_info", None)
+    if adapter is not None:
+        info = adapter(_home(request), scope, name)
+        if not isinstance(info, dict) or info.get("error"):
+            raise ledger.ReadFailed("Registration details could not be read.")
+        if info.get("registered") is True:
+            message = "This project is already registered."
+            if request.headers.get("HX-Target") == "host-add-bar":
+                return _render(request, "partials/read_failed_bar.html", {
+                    "dom_id": "host-add-bar", "error": message,
+                    "return_url": f"/bucket/{quote(scope, safe='')}/{quote(name, safe='')}",
+                })
+            return HTMLResponse(message, status_code=409)
+        if not info.get("path"):
+            return HTMLResponse("no registration candidate for this bucket", status_code=400)
+        if (info.get("registered") is not False or not isinstance(info["path"], str)
+                or info.get("default_mode") not in HOST_MODES
+                or not isinstance(info.get("needs_init"), bool)):
+            raise ledger.ReadFailed("Registration details are incomplete.")
+        return info
+    # Compatibility with releases that predate the host-add-info read.
     bucket = ledger.find_bucket(_home(request), scope, name, clusters=False)
     if bucket is None:
         return HTMLResponse("bucket not found", status_code=404)
     path = bucket.project_path
     if not path:
         return HTMLResponse("no registration candidate for this bucket", status_code=400)
-    return bucket, path
+    return {"path": path, "needs_init": _needs_init(path),
+            "default_mode": effective_default_mode(_home(request))}
 
 
 @router.post("/bucket/{scope}/{name}/host-add/arm", response_class=HTMLResponse)
@@ -3292,7 +3318,7 @@ def host_add_arm(
     resolved = _host_add_target(request, scope, name)
     if isinstance(resolved, Response):
         return resolved
-    _bucket, path = resolved
+    path = resolved["path"]
     rid = record_id if record_id and _RECORD_ID_RE.match(record_id) else None
     ctx = _host_add_ctx(
         scope=scope,
@@ -3304,11 +3330,11 @@ def host_add_arm(
         # mode is "git") the arm banner shows the git-init disclosure +
         # the real --init argv, and the confirm form carries the
         # server-rendered marker bit.
-        needs_init=_needs_init(path),
+        needs_init=resolved["needs_init"],
         # U-hostmode UIM1: the pre-selected consent choice, read from
         # hosts.default_mode — absent reads "git", byte-identical to
         # 50fa815's rendering (MODE1's own default).
-        mode=effective_default_mode(_home(request)),
+        mode=resolved["default_mode"],
     )
     return _render(request, "partials/host_add_bar.html", ctx)
 
@@ -3337,7 +3363,7 @@ async def host_add_confirm(
     resolved = await asyncio.to_thread(_host_add_target, request, scope, name)
     if isinstance(resolved, Response):
         return resolved
-    _bucket, path = resolved
+    path = resolved["path"]
     rid = record_id if record_id and _RECORD_ID_RE.match(record_id) else None
 
     # U-hostmode UIM2/UIM3: the posted mode choice is authoritative (the
@@ -3358,7 +3384,7 @@ async def host_add_confirm(
     # an init the live re-derivation would refuse: the re-derivation
     # gates every init, so the posted bits only ever WEAKEN execution
     # relative to what was read (UIM3).
-    use_init = chosen_mode == "git" and init_disclosed == "1" and _needs_init(path)
+    use_init = chosen_mode == "git" and init_disclosed == "1" and resolved["needs_init"]
 
     runner = request.app.state.runner
     result = await runner.run(build_host_add_argv(path, mode=chosen_mode, init=use_init))

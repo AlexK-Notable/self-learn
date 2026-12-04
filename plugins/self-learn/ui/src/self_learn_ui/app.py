@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 
 import markupsafe
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
 from starlette.staticfiles import StaticFiles
@@ -21,7 +23,8 @@ from starlette.staticfiles import StaticFiles
 from self_learn import verbs
 
 from . import _package_data, charts, ledger, models, pane, rendering
-from . import inbox_routes, summary_routes
+from . import decision_routes, health_routes, inbox_routes, library_routes
+from . import settings_routes, summary_routes, today_routes, weekly_routes
 from .ask_runner import AskRunner, build_ask_runner
 from .env import EnvConfig
 from .idle import ActivityTracker, IdleMonitor
@@ -217,7 +220,18 @@ def create_app(
 
     app.add_middleware(SecurityMiddleware, port=env.ui_port, token=token, tracker=tracker)
     app.include_router(router)
-    app.include_router(inbox_routes.router)
+    for pages in (today_routes, library_routes, decision_routes, weekly_routes,
+                  health_routes, settings_routes):
+        app.include_router(pages.router)
+    # The legacy functions remain importable by the old workspaces. Their
+    # URL registrations now belong to the page modules above.
+    delegated = {inbox_routes.inbox_case, inbox_routes.overseer_report}
+    app.include_router(APIRouter(routes=[
+        route for route in inbox_routes.router.routes if getattr(route, "endpoint", None) not in delegated
+    ]))
+    title_module = f"{__package__}.title_routes"
+    if find_spec(title_module) is not None:
+        app.include_router(import_module(title_module).router)
     app.include_router(summary_routes.router)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

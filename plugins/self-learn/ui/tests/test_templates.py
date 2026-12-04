@@ -106,3 +106,41 @@ def test_terminal_command_text_only_in_the_y11_exempt_surfaces() -> None:
         if command_literal.search(path.read_text(encoding="utf-8")):
             offenders.append(path.name)
     assert offenders == [], f"unsanctioned terminal-command text in: {offenders}"
+
+
+def test_component_callers_own_labels_targets_and_confirmation():
+    from self_learn_ui.app import _build_templates
+
+    env = _build_templates().env
+    page = env.from_string("""
+      {% import 'partials/components.html' as ui %}
+      {{ ui.page_header(title, "A deck", "heading") }}
+      {% call ui.card(title, "reading", "article") %}Exact wording{% endcall %}
+      {% call ui.rail("Places") %}{{ ui.list_row(title, "/lessons", true) }}{% endcall %}
+      {% call ui.disclosure("Evidence") %}Example evidence{% endcall %}
+      {{ ui.choices("Choose", "choice-a", options, "Confirm answer") }}
+      {% call ui.receipt("Saved", "2026-11-29", "typed", "receipt-a") %}Change answer{% endcall %}
+      {{ ui.state("error", "Offline", "/retry") }}{{ ui.status("progress", "Reading") }}
+      {{ ui.caption("Seven nights", "chart-caption") }}
+    """).render(title="<Example>", options=[{"id":"a", "label":"Use this"}])
+    for expected in ('id="heading">&lt;Example&gt;', 'id="article"', 'Exact wording',
+                     'aria-label="Places"', 'aria-current="page"', '<summary>Evidence',
+                     'type="radio" required name="choice-a" value="a"', '>Confirm answer</button>',
+                     'id="receipt-a"', 'datetime="2026-11-29"', 'typed', 'Change answer',
+                     'href="/retry"', 'id="progress"', 'id="chart-caption"'):
+        assert expected in page
+
+
+def test_confirmation_requires_an_available_radio_option():
+    from self_learn_ui.app import _build_templates
+
+    component = _build_templates().env.get_template("partials/components.html").module
+    available = {"id": "use", "label": "Use it"}
+    disabled = {"id": "wait", "label": "Wait", "disabled": True}
+    enabled_html = str(component.choices("Choose", "sample", [disabled, available], "Confirm"))
+    assert 'type="radio" required name="sample" value="use">' in enabled_html
+    assert 'class="astra-primary">Confirm</button>' in enabled_html
+    for options in ([], [disabled]):
+        html = str(component.choices("Choose", "sample", options, "Confirm"))
+        assert '<legend>Choose</legend>' in html
+        assert 'class="astra-primary" disabled>Confirm</button>' in html

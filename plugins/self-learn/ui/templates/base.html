@@ -43,6 +43,9 @@
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/static/style.css" />
     <link rel="stylesheet" href="/static/pygments.css" />
+    <link rel="stylesheet" href="/static/astra.css" />
+    {% block page_styles %}{% endblock %}
+    <script src="/static/theme.js"></script>
     <script src="/static/htmx-2.0.9.min.js" defer></script>
     <script src="/static/app.js" defer></script>
     {# Attention round (design r2 §4.7): page-specific scripts, e.g. the
@@ -67,25 +70,16 @@
       <span id="self-learn-ui-applying-text"></span>
     </div>
 
-    {# Humane lane 1 (proposal §2, S-136): ONE header for every
-       page. The page names itself through `page_kind` (the same value the
-       keymap footer filter reads); the header highlights the matching
-       place and, on the two pages whose level above is Home (a bucket,
-       Health), gives the Home link the `up` key action, so Esc still goes
-       up a level. A page with a deeper parent (a record's detail) adds its
-       own `crumbs` line with its own `up` link. Pages still carrying an old
-       `status_strip` block render nothing from it: base.html no longer
-       calls that block. #}
     <header class="site-header">
       {% block header %}
       {% set _kind = self.page_kind() | trim %}
-      {% set _here = {"front": "home", "bucket": "home", "detail": "home", "resolved": "home",
-                      "inbox": "inbox", "overseer-report": "weekly", "report": "health",
-                      "settings": "settings"}.get(_kind, "") %}
+      {% set _here = {"front":"today", "bucket":"lessons", "detail":"lessons", "resolved":"lessons",
+                      "library":"lessons", "overseer-report":"weekly-reports", "weekly":"weekly-reports",
+                      "report":"health"}.get(_kind, _kind) %}
       <div class="site-bar">
-        <span class="site-brand">self-learn</span>
+        <a class="site-brand" href="/">self-learn</a>
         <nav class="site-nav" aria-label="Pages">
-          <a href="/"{% if _here == "home" %} aria-current="page"{% endif %}{% if _kind in ("bucket", "report") %} data-key-action="up" title="Home (Esc goes back here)"{% endif %}>Home</a>
+          <a href="/"{% if _here == "today" %} aria-current="page"{% endif %}{% if _kind in ("bucket", "report") %} data-key-action="up" title="Home (Esc goes back here)"{% endif %}>Today</a>
           {# The inbox link's count is a background read
              (`data-background-read`: app.js never holds a key back for
              it). On Home the "Needs your answer" tile's one inbox read
@@ -100,15 +94,23 @@
           <a class="status-item inbox-link" href="/inbox" title="What needs you, and what was decided for you" data-inbox-link data-background-read hx-get="/inbox/count" hx-trigger="load" hx-swap="outerHTML">Inbox</a>
           {% endif %}
           </span>
-          <a href="/overseer-report"{% if _here == "weekly" %} aria-current="page"{% endif %}>Weekly report</a>
-          <a href="/report"{% if _here == "health" %} aria-current="page"{% endif %}>Health</a>
-          <a href="/settings"{% if _here == "settings" %} aria-current="page"{% endif %}>Settings</a>
+          {% for page, label, href in [
+            ("decisions", "Decisions", "/decisions"), ("lessons", "Lessons", "/lessons"),
+            ("weekly-reports", "Weekly reports", "/weekly-reports"), ("health", "Health", "/report"),
+            ("settings", "Settings", "/settings")] %}
+          <a href="{{ href }}"{% if _here == page %} aria-current="page"{% endif %}>{{ label }}</a>
+          {% endfor %}
         </nav>
         {% if jobs_line is defined and jobs_line %}
         {% include "partials/jobs_line.html" %}
         {% else %}
         <a class="jobs-line jobs-line-loading" href="/#jobs" data-background-read hx-get="/header/jobs" hx-trigger="load" hx-swap="outerHTML">Checking the jobs&hellip;</a>
         {% endif %}
+        <label class="theme-choice" hidden>Theme
+          <select id="site-theme">
+            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+          </select>
+        </label>
       </div>
       {% block crumbs %}{% endblock %}
       {% endblock %}
@@ -119,6 +121,11 @@
        guarantee the keyboard contract is live on load without adding
        this landmark to Tab-key navigation. #}
     <main id="self-learn-ui-content" tabindex="-1">
+      {% block record_heading %}
+        {% if self.page_kind() | trim == "detail" and model is defined and model.finding is defined %}
+          <h1 class="record-heading">{{ model.finding.title }}</h1>
+        {% endif %}
+      {% endblock %}
       {% block content %}{% endblock %}
     </main>
 

@@ -4,5 +4,5 @@
    message before it is read (the same marker as action_bar.html's error
    strip); the person reloads the page. #}
 <div id="{{ dom_id }}" class="action-bar" data-armed="false">
-  <p class="error-strip" role="alert" data-verb-error="true">{{ error }}</p>
+  <p class="error-strip" role="alert" data-verb-error="true">{{ error }}{% if return_url %} <a href="{{ return_url }}">Return to this place</a>{% endif %}</p>
 </div>
