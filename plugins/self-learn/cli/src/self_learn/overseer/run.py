@@ -4416,13 +4416,28 @@ def _model_result(home: Path, operation: dict[str, Any]) -> dict[str, Any] | Non
     action = payload.get("action", "add")
     if action == "add":
         baseline = set(operation.get("baseline") or [])
+        # Compare the writer's on-disk list form. Empty optional fields
+        # may be absent from the Markdown document when it is read back.
+        for key in ("conditions", "basis", "statements"):
+            try:
+                items = user_model._text_list(key, payload.get(key))
+            except user_model.UserModelUsageError:
+                return None
+            payload[key] = user_model._parse_scalar(user_model._fmt_list(items))
+        if not payload.get("held_since"):
+            payload.pop("held_since", None)  # writer supplies today's date
+        for key in ("because", "ref", "held_since"):
+            if isinstance(value := payload.get(key), str):
+                payload[key] = user_model._parse_scalar(value.strip())
+        if isinstance(title := payload.get("title"), str):
+            payload["title"] = title.rstrip()
         matches = [
             row for row in _model_entries(home)
             if row.get("id") not in baseline
             and all(
-                row.get(key) == value
+                row.get(key, [] if key in ("conditions", "basis", "statements") else None) == value
                 for key, value in payload.items()
-                if key not in {"action", "by", "held_since"}
+                if key not in {"action", "by", "recorded_by"}
             )
         ]
         if len(matches) == 1:
