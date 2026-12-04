@@ -2863,6 +2863,7 @@ def _rename_preflight(
                            **({"reference_pack": old_row["last_write"]["reference_pack"]}
                               if "reference_pack" in old_row["last_write"] else {})},
             "renamed_from": renamed_from,
+            **({"retire_requested": old_row["retire_requested"]} if "retire_requested" in old_row else {}),
         }
     else:
         assert new_row is not None
@@ -2946,6 +2947,8 @@ def _registry_rename_finish(registry: skill_registry.Registry, *, old: str, new:
         return
     if old not in (moved.get("renamed_from") or []) or row.get("created") != moved.get("created"):
         return
+    if "retire_requested" in row:
+        moved.setdefault("retire_requested", row["retire_requested"])
     del registry.skills[old]
 
 
