@@ -5906,6 +5906,8 @@ def _retry_compile_receipt(
     """Record the compiler's actual output while both write locks are held."""
     assert spec.target is not None
     try:
+        if isinstance(result, NewSkillApplyResult):
+            result = result.section
         if not isinstance(result, SectionResult):
             raise CompileError("host compiler did not return the managed bytes")
         expected = compiled.region_bytes(result.text, "managed")

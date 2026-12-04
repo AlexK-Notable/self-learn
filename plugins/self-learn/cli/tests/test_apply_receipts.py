@@ -62,3 +62,35 @@ def test_damaged_receipt_has_one_error_type_for_read_modify_write(tmp_path, oper
         else:
             compiled.rekey_prefix(tmp_path, "host", "files/", "new/")
     assert path.read_text() == "targets: ["
+
+
+def _fail_first_receipt_write(monkeypatch):
+    original = compiled.write_entry
+    calls = []
+
+    def write(*args, **kwargs):
+        calls.append(kwargs["sha256"])
+        if len(calls) == 1:
+            raise OSError("simulated first receipt write failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(compiled, "write_entry", write)
+    return calls
+
+
+def test_existing_skill_receipt_retry_uses_the_section_the_host_wrote(env, monkeypatch):
+    from test_skill_write import NAME
+
+    assert env.write().ok
+    _pending(env, RID)
+    calls = _fail_first_receipt_write(monkeypatch)
+    outcome = verbs.route(env.home, RID, dest=f"new-skill:{NAME}", no_push=True)
+    section = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    assert section and RID.encode() in section
+    digest = compiled.sha256_hex(section)
+    assert calls == [digest, digest], outcome.warnings
+    slug = verbs.host_slug(env.home, env.root, scope_kind="skill-root")
+    entry = compiled.entry_for(compiled.load_record(env.home, slug),
+                               compiled.region_key(env.root, env.skill_md()))
+    assert entry and entry["sha256"] == digest
+    assert env.status(env.home) == ""
