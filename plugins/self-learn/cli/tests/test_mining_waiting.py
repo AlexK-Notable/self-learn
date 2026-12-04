@@ -2333,6 +2333,26 @@ def _fork_sharing_a_moment(home, root, backend, tmp_path, monkeypatch, kind, too
     return rid
 
 
+@pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
+def test_fork_event_is_deduped_after_a_preintent_fault(home, root, backend, tmp_path, monkeypatch, kind):
+    _fork_sharing_a_moment(home, root, backend, tmp_path, monkeypatch, kind, True)
+    lookup = "_find_record" if kind == "fire" else "_live_record"
+    real = getattr(miner, lookup)
+    faults = []
+    def fault(*args):
+        if not faults:
+            faults.append(True)
+            raise OSError("synthetic pre-intent failure")
+        return real(*args)
+    with monkeypatch.context() as mp:
+        mp.setattr(miner, lookup, fault)
+        run(home)
+    assert faults and len(_events(home, kind)) == 1
+    assert [a.items[0]["state"] for a in _waiting()] == ["waiting"]
+    run(home)
+    assert len(_events(home, kind)) == 1 and not _waiting()
+
+
 @pytest.mark.parametrize("kind,tool,fault", [("fire", True, True), ("recurrence-suspect", True, True),
                                              ("fire", True, False), ("fire", False, True),
                                              ("recurrence-suspect", False, True)])

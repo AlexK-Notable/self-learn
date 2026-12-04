@@ -2189,11 +2189,13 @@ def _land_sighting(st: _Landing, sighting: dict, cwd: str | None) -> str:
             return DROPPED
         return _write_fold(st, record, path, fresh, _ref_origin(fresh[0]["ref"]))
     if record.status == "routed":
-        if ("recurrence-suspect", record.id, origin) in st.seen_events:
+        uuid = _ref_uuid(items[0]["ref"])
+        if (("recurrence-suspect", record.id, origin) in st.seen_events
+                or (uuid and ("recurrence-suspect", record.id, uuid) in st.seen_moments)):
             _outcome(result, origin, "recurrence-already-known", record=record.id,
                      reason="this recurrence-suspect is already spooled or tracked")
             return DROPPED
-        _write_event(st, "recurrence-suspect", record.id, origin, _ref_uuid(items[0]["ref"]),
+        _write_event(st, "recurrence-suspect", record.id, origin, uuid,
                      basis=_SIGHTING_BASIS)
         result.recurrences.append(record.id)
         _outcome(result, origin, "recurrence", record=record.id)
@@ -2229,11 +2231,12 @@ def _land_rule_check(st: _Landing, check: dict) -> str:
         _outcome(result, origin, "skipped-duplicate-moment", record=rid,
                  reason="this run already spooled a fire of this record there")
         return DROPPED
-    if ("fire", rid, origin) in st.seen_events:
+    uuid = _ref_uuid(situation)
+    if ("fire", rid, origin) in st.seen_events or (uuid and ("fire", rid, uuid) in st.seen_moments):
         st.moments.add(moment)
         _outcome(result, origin, "fire-already-known", record=rid, reason="this fire is already spooled or tracked")
         return DROPPED
-    _write_event(st, "fire", rid, origin, _ref_uuid(situation), **_fire_payload(check))
+    _write_event(st, "fire", rid, origin, uuid, **_fire_payload(check))
     st.moments.add(moment)
     result.fires += 1
     _outcome(result, origin, "fire-spooled", record=rid, check=check["outcome"])
