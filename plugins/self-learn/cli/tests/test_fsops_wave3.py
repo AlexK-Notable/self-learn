@@ -390,6 +390,12 @@ def test_write_host_marker_crash_leaves_no_marker_no_orphan_temp(tmp_path, monke
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     home = tmp_path / "ledger-home"
     home.mkdir()
+    # Host registration takes the ledger's Git lock before it writes the
+    # marker (G-1), so the ledger must be a real repository for the crash
+    # below to be reached at all.
+    from support import init_repo
+
+    init_repo(home)
     plain_host = tmp_path / "plain-host"
     plain_host.mkdir()
     marker = plain_host / hosts_mod.MARKER_FILENAME
