@@ -3714,12 +3714,13 @@ def _run_session_engine(
     else:
         report = DrainReport()
 
-    # ---- failing sessions: only a failed call or check counts. A run-wide
-    # failure is no session's: when no call succeeded (logged out, the
-    # service down), or the ledger lock was not taken, nothing is counted.
+    # ---- failing sessions: only a failed call or check counts, a run
+    # where every call failed included (review B MAJOR 2: that run is
+    # bounded by the night count below, not by leaving the counts alone).
+    # A ledger lock that was not taken is no session's failure: nothing is
+    # counted then.
     if not preview and calling:
-        any_call_ok = any(rec.ok for rec in calls.values())
-        run_wide = not any_call_ok or (bool(earlier or saved) and not report.drained)
+        run_wide = bool(earlier or saved) and not report.drained
         for s, plan, _halt in to_call:
             res = results.get(plan.session_id)
             key = str(s.path)
@@ -3781,6 +3782,9 @@ def _run_session_engine(
     # ---- journal
     if not all_failed:
         (miner_dir() / "miner.last-run").touch()
+        _night_failures_clear()
+    else:
+        summary["reason"] = _night_failed(run_id)
     waiting = _waiting_counts(report)
     if gated or report.gate_held:
         result.status = "held-gate"
@@ -3801,6 +3805,7 @@ def _run_session_engine(
     result.sessions_scanned = len(results)
     enriched = [_enrich_near_miss(o) for o in result.outcomes]
     _journal({**jbase, "status": result.status,
+              **({"reason": summary["reason"]} if all_failed and "reason" in summary else {}),
               "landing_uncommitted": result.landing_uncommitted,
               "sessions_scanned": len(results),
               "sessions_called": len(results),
@@ -3828,6 +3833,56 @@ def _run_session_engine(
         f"{result.fires} fire(s), {report.still_waiting} item(s) still waiting"
     )
     return result
+
+
+#: review B MAJOR 2: a run where every model call failed is retried once in
+#: the same night (after the serve loop's two-hour cooldown); the second
+#: such run counts as the night's run, so the mine waits for the next
+#: night's slot instead of paying for the same sessions every two hours.
+NIGHT_FAILURES_NAME = "night-failures.json"
+NIGHT_FAILED_RUNS = 2
+#: A first failure older than this belongs to an earlier night.
+NIGHT_FAILURE_WINDOW_SECS = 20 * 60 * 60
+
+
+def _night_failures_clear() -> None:
+    try:
+        (miner_dir() / NIGHT_FAILURES_NAME).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log(f"the all-failed night count was not cleared ({exc})")
+
+
+def _night_failed(run_id: str) -> str:
+    """Count a run where every call failed. The second in one night touches
+    ``miner.last-run`` (the night counts as run). Returns the run's reason,
+    in plain words."""
+    path = miner_dir() / NIGHT_FAILURES_NAME
+    now = time.time()
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = None
+    first = state.get("first_at") if isinstance(state, dict) else None
+    count = state.get("count") if isinstance(state, dict) else None
+    if not isinstance(first, (int, float)) or not isinstance(count, int) or now - first > NIGHT_FAILURE_WINDOW_SECS:
+        first, count = now, 0
+    count += 1
+    if count >= NIGHT_FAILED_RUNS:
+        (miner_dir() / "miner.last-run").touch()
+        _night_failures_clear()
+        reason = (f"every model call failed on {count} runs tonight; tonight's mine counts as failed "
+                  "and it will be tried again the next night")
+    else:
+        try:
+            fsops.private_write(path, json.dumps({"first_at": first, "count": count}) + "\n")
+        except OSError as exc:
+            log(f"run {run_id}: the all-failed night count was not saved ({exc})")
+        reason = ("every model call failed; the mine is tried once more tonight "
+                  "after the two-hour pause, then waits for the next night")
+    log(f"run {run_id}: {reason}")
+    return reason
 
 
 def _waiting_counts(report: DrainReport) -> dict:
