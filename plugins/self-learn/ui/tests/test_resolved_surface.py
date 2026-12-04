@@ -110,9 +110,9 @@ class TestLinkWalkReachability:
         bucket_html = c.get(bucket_link.group(1) + "/later").text  # the archive loads after the page
         archive = _archive_section(bucket_html)
         assert archive, "no archive section rendered on the bucket page"
-        record_link = re.search(r'href="(/record/lrn-[0-9a-f]{8})"', archive)
+        record_link = re.search(r'href="(/record/lrn-[0-9a-f]{8}\?queue=1)"', archive)
         assert record_link, "no record link found inside the archive section"
-        assert record_link.group(1) == f"/record/{routed.id}"
+        assert record_link.group(1) == f"/record/{routed.id}?queue=1"
 
         # follow_redirects=False: a redirect (the deleted P1-9c banner
         # path — M1's own regression) must fail this assertion outright,
@@ -268,7 +268,7 @@ class TestArchiveRowHonestyAndSelectionHygiene:
         # Control: the pending row's OWN data-row is still there — this
         # isn't passing because the page has no `data-row` rows at all.
         pending_row = re.search(
-            rf'<div class="record-row[^"]*" data-row>\s*<a href="/record/{pending.id}"',
+            rf'<div class="record-row[^"]*" data-row>\s*<a href="/record/{pending.id}\?queue=1"',
             page,
         )
         assert pending_row, "the pending row lost its own data-row attribute"
