@@ -151,6 +151,7 @@ class TestConfigGet:
         assert c_names == {
             "worker.autokick",
             "miner.autokick",
+            "titles.enabled",  # Owner-controlled automatic title job.
             "steward.enabled",
             "provider.name",
             # U8 (17-invocation-runbook.md §1): `invocation.backend_<surface>`

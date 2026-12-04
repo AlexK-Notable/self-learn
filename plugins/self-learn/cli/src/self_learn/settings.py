@@ -1198,6 +1198,16 @@ REGISTRY: tuple[Setting, ...] = (
         ),
     ),
     Setting(
+        name="titles.enabled",
+        env_var=None,
+        config_section="titles",
+        config_key="enabled",
+        kind="bool",
+        default=True,
+        description="automatically title lessons and weekly reports",
+        tier="C",
+    ),
+    Setting(
         name="steward.enabled",
         env_var=None,
         config_section="steward",
