@@ -10,19 +10,11 @@
 #}
 {% block title %}self-learn — Inbox{% if item %} · {{ item.title }}{% endif %}{% endblock %}
 {% block page_kind %}inbox{% endblock %}
-{% block extra_scripts %}<script src="/static/inbox.js" defer></script>{% endblock %}
-
-{% block status_strip %}
-<div class="status-strip">
-  <span class="brand">self-learn</span>
-  <a href="/" title="The lesson review pages">&larr; Lessons</a>
-  <span class="status-item">Inbox</span>
-  <a class="status-item" href="/overseer-report" title="The overseer's latest weekly report">weekly report</a>
-  <a class="status-item" href="/settings" title="Every setting, including which kinds of item reach this inbox">settings</a>
-</div>
-{% endblock %}
-
+{% import "partials/components.html" as ui %}
+{% block page_styles %}<link rel="stylesheet" href="/static/inbox.css">{% endblock %}
+{% block extra_scripts %}<script src="/static/question-answer.js" defer></script><script src="/static/inbox.js" defer></script>{% endblock %}
 {% block content %}
+{{ ui.page_header("Inbox", "Questions that need your judgement.") }}
 <div class="inbox" data-inbox data-selected="{{ item.id if item else '' }}" data-armed-how="{{ armed_how }}">
   {# Humane UI lane 3 (proposal §4): on a narrow window the list folds
      behind this button, so the open item is the first thing on screen. #}
@@ -45,8 +37,8 @@
       </section>
     {% else %}
       <section class="ws-empty" aria-labelledby="inbox-empty-h" data-inbox-empty>
-        <h1 id="inbox-empty-h">Nothing needs you, and nothing new.</h1>
-        <p>Decisions made for you still show here for a month. <a href="/overseer-report">Read the weekly report</a>.</p>
+        <h1 id="inbox-empty-h">Your inbox is clear</h1>
+        <p><a href="/">Back to Today</a></p>
       </section>
     {% endif %}
   </div>

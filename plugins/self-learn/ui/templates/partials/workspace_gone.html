@@ -13,6 +13,7 @@
 <section class="ws-empty" aria-labelledby="ws-gone-h" data-item-gone>
   <h1 id="ws-gone-h">This item is no longer open</h1>
   <p>It was answered, withdrawn, or the condition behind it cleared. Pick another item from the list.</p>
+  {% if successor %}<p><a href="/inbox/{{ successor.id }}">Open the item that took its place</a></p>{% endif %}
   <p><a class="btn" href="/inbox">Go to the most pressing item</a></p>
 </section>
 {% endif %}

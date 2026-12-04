@@ -371,6 +371,7 @@ def test_a_restored_draft_is_still_sent_as_the_agents_draft_with_its_option(page
     Mutation: restore the text only (skip applyDraftMeta in restoreUnsent)
     -> red."""
     _open(page, server, ID_OO7)
+    page.click("[data-conversation-fold] > summary")
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     # Positive control: before any reload the draft is wired into the form.
     assert page.input_value("#ws-reply-draft") == DRAFT_ID
@@ -406,6 +407,9 @@ def test_the_persons_own_answer_is_never_called_resolved_elsewhere(page, server)
     server.state.remove_on_answer = ID_OO7
     _open(page, server, ID_OO7)
     page.click('#ws-answer [data-option-index="3"]')  # "No, keep the manual note"
+    assert page.locator('[data-option-index="3"]').is_checked()
+    assert not _answer_calls(server)
+    page.click("[data-confirm-choice]")
     page.wait_for_selector("#ws-answer [data-answer-closed]", timeout=_WAIT_MS)
     assert _answer_calls(server)[-1][:5] == ["attention", "answer", ID_OO7, "--option", "opt-no"]
     time.sleep(0.8)  # the verb's own envelope has arrived by now
@@ -496,6 +500,7 @@ def test_typing_over_a_whole_draft_sends_the_persons_own_words(page, server):
     Mutations: drop the beforeinput detach -> red (--draft still sent);
     drop reattachDraft -> red (the id stays off for the draft's own text)."""
     _open(page, server, ID_OO7)
+    page.click("[data-conversation-fold] > summary")
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     assert page.input_value("#ws-reply-draft") == DRAFT_ID  # control
     box = page.locator("#ws-reply-text")
@@ -534,6 +539,7 @@ def test_typed_words_that_contain_a_short_draft_are_never_sent_as_it(page, serve
     draft -> red (the box passes through the draft's exact text while
     typing); re-attach a paste that only contains the draft -> red."""
     _open(page, server, ID_OO7)
+    page.click("[data-conversation-fold] > summary")
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     assert page.input_value("#ws-reply-draft") == DRAFT_ID  # control: the draft is wired
     page.locator("#ws-reply-text").focus()
@@ -559,6 +565,7 @@ def test_send_as_is_on_a_draft_card_keeps_the_boxs_own_words(page, server):
     words = "My own words, not sent yet."
     _open(page, server, ID_OO7)
     page.fill("#ws-reply-text", words)
+    page.click("[data-conversation-fold] > summary")
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] button[type="submit"]')
     _confirm_armed(page)  # the card's option approves (walk fixes gate r1 F2)
     page.wait_for_selector("#ws-answer [data-recorded]", timeout=_WAIT_MS)
@@ -577,6 +584,7 @@ def test_a_failed_answer_keeps_the_drafts_note_and_option(page, server):
     (`--draft`, `--option`) matches what the page says. Mutation: drop the
     afterSwap re-apply -> red (the note is hidden, the option gone)."""
     _open(page, server, ID_OO7)
+    page.click("[data-conversation-fold] > summary")
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     _wait_line(page, "as the agent's draft")  # control: the draft is wired
     server.runner.queue_result(RunResult(3, stderr="refused for this test"))
