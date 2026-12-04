@@ -29,6 +29,8 @@ from starlette.testclient import TestClient
 
 from self_learn_ui.app import create_app
 from self_learn_ui.env import load_env
+from self_learn_ui import settings_view
+from self_learn_ui.models import CliRead
 from self_learn_ui.runner import FakeRunner, RealRunner, RunResult
 
 from support import commit_all, make_env
@@ -66,6 +68,66 @@ def _write_config(home: Path, section: str, dotted_key: str, value: object) -> N
     node[dotted_key] = value
     with open(path, "w", encoding="utf-8") as fh:
         yaml.dump(data, fh)
+
+
+def test_settings_get_and_readback_use_the_pure_config_transport(tmp_path, monkeypatch):
+    from self_learn_ui import ledger
+
+    row = dict(name="sample.limit", group="limits", label="Sample limit", value=8, default=8,
+               source="config:sample.limit", kind="int", tier="A", description="Sample details")
+    sb = make_env(tmp_path)
+    calls = []
+
+    def read(argv, *, home, **kwargs):
+        assert home == sb.ledger
+        assert argv == ["read", "config", "--args", "{}"]
+        calls.append(argv)
+        return CliRead(data=[row])
+
+    def deny_write(argv):
+        pytest.fail(f"Settings GET invoked a verb: {argv}")
+
+    monkeypatch.setattr(ledger, "_ask_host", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ledger, "_invoke_json", read)
+    client, runner = make_client(sb)
+    monkeypatch.setattr(runner, "run", deny_write)
+    page = client.get("/settings?group=limits")
+    assert page.status_code == 200
+    assert 'data-settings-group="limits">' in page.text
+    fragment = client.get("/settings?setting=sample.limit")
+    assert fragment.status_code == 200
+    assert 'id="setting-row-sample-limit"' in fragment.text
+    assert 'name="value" aria-label="Sample limit" value="8"' in fragment.text
+    assert "Set in config.yaml" in fragment.text and "Default 8" in fragment.text
+    assert "Saved." not in fragment.text
+    assert len(calls) == 2
+
+
+def test_settings_readback_distinguishes_missing_row_and_failed_read(tmp_path, monkeypatch):
+    client, runner = make_client(make_env(tmp_path))
+    monkeypatch.setattr(settings_view, "read_settings", lambda home: CliRead(data=[]))
+    assert "No settings are available." in client.get("/settings").text
+    assert client.get("/settings?setting=sample.limit").status_code == 404
+    monkeypatch.setattr(settings_view, "read_settings", lambda home: CliRead(data=None, error="Read refused"))
+    response = client.get("/settings?setting=sample.limit")
+    assert response.status_code == 503 and response.text == "Read refused"
+    monkeypatch.setattr(settings_view, "read_settings", lambda home: CliRead(data=[None]))
+    assert "Settings are unavailable." in client.get("/settings").text
+    assert runner.calls == []
+
+
+def test_failed_preflight_refuses_before_the_runner(tmp_path, monkeypatch):
+    from self_learn_ui import ledger
+
+    client, runner = make_client(make_env(tmp_path))
+    page = client.get("/settings?group=runs")
+    assert 'data-settings-group="runs">' in page.text
+    assert 'id="setting-row-miner-enabled"' in page.text
+    monkeypatch.setattr(ledger, "settings", lambda home: CliRead(data=None, error="Config unreadable"))
+    response = client.post("/settings/set", data={"name": "miner.enabled", "value": "0"},
+                           headers={"HX-Request": "true"})
+    assert response.status_code == 503 and response.text == "Config unreadable"
+    assert runner.calls == []
 
 
 # ===================================================================== #
@@ -169,21 +231,20 @@ class TestSettingsPageRender:
         assert "Technical note" in row_html
         assert "title=\"suppress" not in row_html
 
-    def test_a_group_the_cli_marks_folded_is_closed_and_the_others_are_open(
+    def test_only_the_selected_group_opens_and_its_link_survives_reload(
         self, tmp_path: Path
     ) -> None:
         sb = make_env(tmp_path)
         c, _runner = make_client(sb)
         text = c.get("/settings").text
-        from self_learn.settings_plain import GROUPS  # noqa: PLC0415
-
-        for g in GROUPS:
-            start = text.index(f'id="group-{g.id}"')
-            opening = text[text.rindex("<", 0, start) : text.index(">", start)]
-            if g.folded:
-                assert opening.startswith("<details") and " open" not in opening, g.id
-            else:
-                assert opening.startswith("<section"), g.id
+        assert 'data-settings-group="runs">' in text
+        assert 'data-settings-group="time" hidden>' in text
+        for path in ("/settings?group=time", "/settings?group=unknown"):
+            page = c.get(path)
+            assert page.status_code == 200
+            selected = "time" if path.endswith("time") else "runs"
+            assert f'data-settings-group="{selected}">' in page.text
+        assert 'href="/settings?group=time"' in text
 
     def test_the_attention_classes_are_one_table_with_plain_choices(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path)
@@ -244,17 +305,15 @@ class TestSettingsPageRender:
     def test_degrades_to_an_error_strip_never_a_500_on_a_cli_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from self_learn_ui import ledger as ledger_mod
-        from self_learn_ui.models import CliRead
-
         sb = make_env(tmp_path)
         monkeypatch.setattr(
-            ledger_mod, "settings", lambda home, **kw: CliRead(data=None, error="boom: settings unreadable")
+            settings_view, "read_settings", lambda home: CliRead(data=None, error="boom: settings unreadable")
         )
         c, _runner = make_client(sb)
         r = c.get("/settings")
         assert r.status_code == 200
         assert "boom: settings unreadable" in r.text
+        assert 'href="/settings?">Try again' in r.text
 
 
 def _opening_tag(text: str, row_id: str) -> str:
@@ -271,9 +330,7 @@ class TestRowsTheCliSendsOddly:
     values read in words."""
 
     def _page(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit) -> str:
-        from self_learn_ui import ledger as ledger_mod  # noqa: PLC0415
-
-        real = ledger_mod.settings
+        real = settings_view.read_settings
 
         def patched(home, **kw):
             read = real(home, **kw)
@@ -282,7 +339,7 @@ class TestRowsTheCliSendsOddly:
                 edit(row)
             return read
 
-        monkeypatch.setattr(ledger_mod, "settings", patched)
+        monkeypatch.setattr(settings_view, "read_settings", patched)
         sb = make_env(tmp_path)
         c, _runner = make_client(sb)
         return c.get("/settings").text
@@ -372,8 +429,7 @@ class TestSettingsFind:
         text = self._get(tmp_path, "sleeps")
         start = text.index('id="group-time"')
         opening = text[text.rindex("<", 0, start) : text.index(">", start)]
-        assert opening.startswith("<details") and " open" in opening
-        # and a group with no match is hidden, not opened
+        assert opening.startswith("<section") and " hidden" not in opening
         start = text.index('id="group-bedrock"')
         assert " hidden" in text[text.rindex("<", 0, start) : text.index(">", start)]
 
@@ -384,13 +440,13 @@ class TestSettingsFind:
 
     def test_a_folded_groups_count_follows_the_search(self, tmp_path: Path) -> None:
         text = self._get(tmp_path, "sleeps")
-        assert "(1 of 11)" in text
+        assert "1 of 11 settings" in text
         text = self._get(tmp_path, "")
-        assert "(1 of 11)" not in text and "(11)" in text
+        assert 'data-total="11">11 settings' in text and "1 of 11 settings" not in text
 
     def test_show_all_only_when_a_search_is_on_the_page(self, tmp_path: Path) -> None:
-        assert "data-settings-clear" in self._get(tmp_path, "sleeps")
-        assert "data-settings-clear" not in self._get(tmp_path, "")
+        assert "data-settings-clear>Show all" in self._get(tmp_path, "sleeps")
+        assert "data-settings-clear hidden>Show all" in self._get(tmp_path, "")
 
     def test_the_status_line_counts_the_matches(self, tmp_path: Path) -> None:
         text = self._get(tmp_path, "sleeps")
@@ -620,7 +676,7 @@ class TestSettingsSetRealRunner:
 
 
 def _error_strip_text(html: str) -> str:
-    m = re.search(r'<p class="error-strip settings-row-error"[^>]*>(.*)</p>', html, re.S)
+    m = re.search(r'<p class="error-strip settings-row-error"[^>]*>(.*?)</p>', html, re.S)
     assert m is not None, html
     return m.group(1).strip()
 
