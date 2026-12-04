@@ -9366,21 +9366,41 @@ def _reconsider_retirement_records(
 RECONSIDER_RETIRING_VERBS = frozenset({"reject", "defer"})
 
 
+class EarlierRecordUnreadable(VerbError):
+    """The commit changed the lesson, but no copy of it from before that
+    commit could be read, so its earlier placement is unknown."""
+
+
 def _record_before_commit(home: Path, record_id: str, sha: str) -> tuple[str, Record] | None:
     """The lesson's ledger path and record as they stood just before the
-    commit *sha* changed it, or ``None`` when the commit did not touch it
-    or the earlier bytes cannot be read."""
+    commit *sha* changed it, or ``None`` when the commit did not touch it.
+    A commit that touched it whose earlier bytes cannot be read raises
+    :class:`EarlierRecordUnreadable` (general review 2026-12-04 m3): the
+    two used to share ``None``, and recovery then called a retirement
+    finished that it had never looked at."""
     changed = gitops.git_path_list(home, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha)
+    problems: list[str] = []
     for rel in changed:
         if not rel.endswith(f"/{record_id}.md"):
             continue
+        if gitops._git(home, "cat-file", "-e", f"{sha}^:{rel}").returncode != 0:  # noqa: SLF001
+            # A path the commit created has no earlier copy; the path it
+            # moved the lesson from, also listed, has.
+            continue
         shown = gitops._git(home, "show", f"{sha}^:{rel}")  # noqa: SLF001
         if shown.returncode != 0:
+            problems.append(f"{rel}: {(shown.stderr or '').strip() or 'git show failed'}")
             continue
         try:
             return rel, Record.from_text(shown.stdout)
-        except RecordError:
+        except RecordError as exc:
+            problems.append(f"{rel}: {exc}")
             continue
+    if problems:
+        raise EarlierRecordUnreadable(
+            f"commit {sha[:12]} changed it, but its record from before that commit "
+            f"could not be read ({'; '.join(problems)})"
+        )
     return None
 
 
@@ -9404,6 +9424,13 @@ def finish_reconsider_retirement(home: Path | str, record_id: str, sha: str, *, 
         before = _record_before_commit(home, record_id, sha)
     except gitops.GitOpsError as exc:
         return [f"{record_id}: its earlier placement could not be read ({exc})"]
+    except EarlierRecordUnreadable as exc:
+        # Never "finished": the placed line may still be in the host file,
+        # and the refusal keeps the item unresolved so the next run retries.
+        return [
+            f"{record_id}: {exc}; its placed line may still be in its host file, "
+            "so the retirement is not finished and is retried"
+        ]
     if before is None or before[1].status != "routed":
         return []
     rel, record = before

@@ -97,3 +97,32 @@ def test_recovery_after_a_completed_defer_changes_nothing(env, tmp_path, monkeyp
             else _overseer_recover(env, monkeypatch, case, sha))
     assert done[1].state == "applied", (done[1].state, done[1].detail)
     assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("runner", ["steward", "overseer"])
+def test_recovery_that_cannot_read_the_earlier_record_stays_pending(
+    env, tmp_path, monkeypatch, runner
+):
+    """General review 2026-12-04 m3: `_record_before_commit` returned the
+    same `None` for "the commit did not touch the lesson" and "it did, but
+    its earlier bytes could not be read", and recovery recorded the second
+    as `applied` with "host retirement finished" while the placed line was
+    still in the host file. Now it is `unresolved-host`, saying what may be
+    left there, so the next run retries it."""
+    case, sha, target = _crashed_defer(env, tmp_path, monkeypatch, runner)
+    real_git = gitops._git
+
+    def unreadable_before(home, *args, **kwargs):
+        if args[:1] == ("show",) and str(args[1]).startswith(f"{sha}^:"):
+            return real_git(home, "show", f"{sha}^:no-such-path", **kwargs)
+        return real_git(home, *args, **kwargs)
+
+    monkeypatch.setattr(gitops, "_git", unreadable_before)
+    done = (_steward_recover(env, monkeypatch, tmp_path, case, sha) if runner == "steward"
+            else _overseer_recover(env, monkeypatch, case, sha))
+
+    assert done[1].state == "unresolved-host", (done[1].state, done[1].detail)
+    assert "could not be read" in (done[1].detail or "")
+    assert "may still be in its host file" in (done[1].detail or "")
+    assert done[1].evidence != "ledger mutation proven; host retirement finished"
+    assert f"({RID})" in target.read_text(encoding="utf-8")  # nothing claimed it left
