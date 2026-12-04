@@ -94,3 +94,34 @@ def test_existing_skill_receipt_retry_uses_the_section_the_host_wrote(env, monke
                                compiled.region_key(env.root, env.skill_md()))
     assert entry and entry["sha256"] == digest
     assert env.status(env.home) == ""
+
+
+def test_uncommitted_retry_stops_the_sheet_and_reconciliation_finishes_it(env, tmp_path, monkeypatch):
+    from self_learn import gitops, reconcile
+
+    _pending(env, RID, scope="project", project=True)
+    _pending(env, RID2, scope="project", project=True)
+    _fail_first_receipt_write(monkeypatch)
+    original = gitops.commit
+
+    def commit(repo, message, *args, **kwargs):
+        if repo == env.home and "resync compile receipt" in message:
+            raise gitops.GitOpsError("simulated ledger commit failure")
+        return original(repo, message, *args, **kwargs)
+
+    monkeypatch.setattr(gitops, "commit", commit)
+    sheet = _sheet(tmp_path, [{"id": RID, "verb": "route", "dest": "claude-md"},
+                              {"id": RID2, "verb": "reject"}])
+    stopped, tail = batch.run(env.home, sheet, no_push=True).items
+    assert (stopped.rc, stopped.state) == (gitops.EXIT_HALF_WRITTEN, "stopped")
+    assert "uncommitted" in stopped.detail and "reconcil" in stopped.detail
+    assert tail.state == "not-attempted"
+    assert _record(env.home, RID).status == "routed"
+    region = compiled.region_bytes((env.root / "CLAUDE.md").read_text(), "managed")
+    assert region and RID.encode() in region
+    path = _receipt_path(env)
+    assert path.name in env.status(env.home)
+    entry = compiled.load_record(env.home, path.stem)["targets"]["CLAUDE.md"]
+    assert entry["sha256"] == compiled.sha256_hex(region)
+    reconcile.reconcile(env.home, no_push=True)  # the miner's normal orphan recovery
+    assert env.status(env.home) == ""

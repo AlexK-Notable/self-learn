@@ -5920,11 +5920,19 @@ def _retry_compile_receipt(
             expected=expected, observed_hash=retry.observed_hash, by=retry.by,
             delete=removed, strict=True,
         )
-        if path is not None:
-            _commit_ledger(home, [path], f"self-learn: resync compile receipt for {record_id}")
     except (OSError, UnicodeDecodeError, compiled.CompiledRecordError, CompileError,
             HostsError, gitops.GitOpsError) as exc:
         _warn_compile_receipt(spec.target, exc, warnings)
+        return
+    if path is not None:
+        try:
+            _commit_ledger(home, [path], f"self-learn: resync compile receipt for {record_id}")
+        except gitops.HalfWrittenError as exc:
+            raise gitops.HalfWrittenError(
+                f"host write landed; compile receipt {path} is written but uncommitted "
+                f"({exc}). Ledger reconciliation will commit it.",
+                repair="self-learn reconcile",
+            ) from exc
 
 
 def _host_phase(
@@ -6062,6 +6070,9 @@ def _host_phase(
             if retry is not None:
                 _retry_compile_receipt(home, spec, record_id, compile_result, retry, warnings)
         return compile_result, host_sha
+    except gitops.HalfWrittenError:
+        # The ledger receipt commit failed after the host write landed.
+        raise
     except _HOST_PHASE_ERRORS as exc:
         warning = (
             f"HOST PHASE FAILED after the ledger commit ({exc}) — canon is "
