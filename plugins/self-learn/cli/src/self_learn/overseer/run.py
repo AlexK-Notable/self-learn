@@ -6201,6 +6201,45 @@ class Carried:
     dropped: tuple[str, ...] = ()
 
 
+def _publication_base(home: Path, path: Path, parse: Callable[[str], Any],
+                      notes: list[str]) -> tuple[Any, str | None]:
+    """Validate current bytes, or recover the newest valid committed version.
+    A missing working file starts empty only if HEAD also has no such file.
+    """
+    rel = path.relative_to(home).as_posix()
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = None
+        if not gitops._git_ok(home, "ls-tree", "HEAD", "--", rel).stdout:
+            return None, None
+    if raw is not None:
+        try:
+            return parse(raw.decode("utf-8")), None
+        except (UnicodeError, ValueError, YAMLError, conversation.ConversationError):
+            pass
+    revisions = gitops._git_ok(home, "log", "--first-parent", "--format=%H %ct", "--", rel)
+    for revision in revisions.stdout.splitlines():
+        rev, seconds = revision.split()
+        blob = gitops._git(home, "show", f"{rev}:{rel}", binary=True)
+        if blob.returncode:
+            break  # do not cross a deletion or an unreadable revision
+        try:
+            parsed = parse(blob.stdout.decode("utf-8"))
+        except (UnicodeError, ValueError, YAMLError, conversation.ConversationError):
+            continue
+        message = f"{path.name}: recovered from commit {rev[:12]}"
+        if raw is not None:
+            folder = worker.cache_dir(home) / "overseer" / "recovery"
+            folder.mkdir(parents=True, exist_ok=True)
+            backup = folder / f"{path.name}-{hashlib.sha256(raw).hexdigest()[:20]}.damaged"
+            fsops.atomic_write(backup, raw, mode=0o600, preserve_mode=False)
+            message += f"; original bytes in overseer/recovery/{backup.name}"
+        notes.append(message)
+        return parsed, chrono.now_iso(datetime.fromtimestamp(int(seconds), timezone.utc))
+    raise OverseerError(f"{path.name}: no valid committed version for publication")
+
+
 def _carry_forward(
     home: Path, index: dict[str, Any], withdraw: list[dict[str, str]], *, run_id: str,
 ) -> Carried:
@@ -6212,8 +6251,8 @@ def _carry_forward(
     the index and are appended to `overseer/withdrawn.yaml` with their `why`
     and the whole row (so a reopen puts back exactly what was asked).
     Called under the finalize's lock, so it sees every answer and reopen
-    made while the run was in progress. A previous index or withdrawn file
-    that cannot be read carries nothing and withdraws nothing.
+    made while the run was in progress. Publication requires a validated
+    previous index. An unreadable withdrawal file keeps those asks open.
 
     Fix round 1 (gate r1 BLOCKER 1, MINOR 6): a re-emitted id the user
     may no longer be asked (:func:`_reask_problems`, read again here, under
@@ -6224,21 +6263,20 @@ def _carry_forward(
     now = chrono.now_iso()
     now_dt = conversation._utc(now) or datetime.now(timezone.utc)  # noqa: SLF001
     new_rows = [dict(row) for row in index.get("questions") or [] if isinstance(row, dict)]
-    try:
-        previous = conversation._load_questions(home)  # noqa: SLF001
-    except conversation.ConversationError:
-        notes = [
-            f"withdraw {entry['id']}: not applied -- the question index could not be read"
-            for entry in withdraw
-        ]
-        return Carried({"questions": new_rows}, None, [], notes)
+    notes: list[str] = []
+    previous, recovered_at = _publication_base(home, home / "overseer/open-questions.yaml",
+                                               conversation._parse_questions, notes)
+    previous = previous or []
+    if recovered_at:
+        for row in previous:
+            if row.get("kind") == "ask":
+                row.setdefault("asked_at", recovered_at)
     prior = [row for row in previous if conversation.asks_the_user(row)]
     answered = conversation._answered_ids(home, {row["id"] for row in prior}, previous)  # noqa: SLF001
     choices = conversation.choice_rows(home)
     outcomes = conversation.outcome_rows(home)
     index_floor = _index_floor(home)
     by_id = {row["id"]: row for row in prior}
-    notes: list[str] = []
     reask = _reask_problems(
         home, previous, choices=choices, outcomes=outcomes, answered=answered,
     )
