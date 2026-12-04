@@ -11,6 +11,10 @@
   "register" (item 1); plain words for undo/redo with the verb's line in a
   fold (item 5); "Run it now" only when nothing is running (item 7).
 #}
+{% if question and (question.question_version or question.state in ('closed','unknown') or question.receipt) and item.class != 'approved' and item.state != 'awaiting-sudo' and not item.undo %}
+{% from "partials/question_answer.html" import question_answer %}
+{{ question_answer(question, 'ws-answer', answer_result) }}
+{% else %}
 {% set r = answer_result %}
 {% set how_words = {
   "typed": "as your words",
@@ -25,7 +29,15 @@
 <section id="ws-answer" class="ws-section ws-answer" aria-labelledby="ws-answer-h" data-answer-bar>
   <h2 id="ws-answer-h">{% if item.class == "decided" %}Undo or overturn{% elif item.class == "approved" %}Being carried out{% else %}Answer{% endif %}</h2>
 
-  {% if r and r.state == "recorded" %}
+  {% if r and r.state == "legacy-receipt" %}
+  <div class="ws-recorded" role="status" data-recorded data-answer-closed>
+    <p><strong>{{ r.label or 'This question was answered.' }}</strong></p>
+    {% if r.sent_text %}<blockquote>{{ r.sent_text }}</blockquote>{% endif %}
+    <p class="ws-meta">{% if r.at %}<time datetime="{{ r.at }}">{{ r.at | exact_time }}</time>{% endif %}
+      {% if r.origin %} · Recorded {{ how_words.get(r.origin, r.origin) }}{% endif %}</p>
+    <button class="btn" hx-get="/inbox/{{ item.id }}/change" hx-target="#ws-answer" hx-swap="outerHTML" data-change-answer>Change my answer</button>
+  </div>
+  {% elif r and r.state == "recorded" %}
   <div class="ws-recorded" role="status" data-recorded>
     {# Walk 2 (D3): the receipt names the decision and what happens next,
        in plain words; (D5) how it was recorded is always the verb's own
@@ -255,10 +267,14 @@
       {% elif o.via == "fix" %}
       <button type="button" class="{{ cls }}" data-option-index="{{ loop.index }}" data-arm="local" data-arm-says="{{ o.does or 'It runs this fix now.' }}" hx-post="/inbox/{{ item.id }}/fix" hx-vals='{"option": "{{ o.id }}"}' hx-target="#ws-run-result" hx-swap="innerHTML">{{ label }}</button>
       {% else %}
-      <button type="submit" name="option" value="{{ o.id }}" class="{{ cls }}" data-option-index="{{ loop.index }}" data-arm="server" data-effect="{{ o.effect or 'other' }}"{% if o.note == "required" %} data-note-required{% endif %}{% if o.disabled %} disabled title="{{ o.disabled }}"{% endif %}>{{ label }}</button>
+      <label class="inbox-choice"><input type="radio" name="option" value="{{ o.id }}" data-option-index="{{ loop.index }}"
+          data-effect="{{ o.effect or 'other' }}"{% if o.note == "required" %} data-note-required{% endif %}{% if o.disabled %} disabled{% endif %}> {{ label }}</label>
       {% endif %}
       {% endfor %}
     </div>
+    {% if options | rejectattr('via', 'in', ('run --login','check-login','stop','fix')) | list %}
+    <button type="submit" class="btn btn-primary" data-confirm-choice name="intent" value="choice" disabled>Confirm answer</button>
+    {% endif %}
     {% for o in options if o.disabled %}<p class="ws-meta">{{ o.label }} is off: {{ o.disabled }}</p>{% endfor %}
     {% if key_hints %}
     <p class="ws-meta ws-key-hints" data-key-hints>Keys: {% for h in key_hints %}<kbd>{{ h.key }}</kbd> {{ h.does }}{% if not loop.last %} · {% endif %}{% endfor %}. A key only arms its option. {{ armed_how }}</p>
@@ -275,7 +291,7 @@
          do, which never contradicts it. #}
       <span class="ws-meta" id="ws-reply-line" data-provenance-line data-origin="{{ provenance.origin or '' }}" aria-live="polite">{{ provenance.line }}</span>
       {% if has_plan and item.class == "needs-you" %}<span class="ws-meta" id="ws-reply-plan">{{ plan_line }}</span>{% endif %}
-      <button type="submit" class="btn" data-send-reply>Send</button>
+      <button type="submit" class="btn" name="intent" value="words" data-send-reply>Send</button>
     </div>
   </form>
   {% endif %}
@@ -291,3 +307,4 @@
 {% if oob_meanwhile %}{% set meanwhile_oob = true %}{% include "partials/workspace_meanwhile.html" %}{% endif %}
 {% if oob_chips %}{% set chipset = oob_chips %}{% set chipset_oob = true %}{% include "partials/workspace_chips.html" %}{% endif %}
 {% if oob_list %}{% include "partials/workspace_list.html" %}{% endif %}
+{% endif %}
