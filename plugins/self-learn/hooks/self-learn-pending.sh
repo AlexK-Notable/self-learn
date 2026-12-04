@@ -50,9 +50,8 @@ command -v timeout >/dev/null 2>&1 || _degraded "timeout is not on PATH"
 # BLOCKER 1; extended fold r1 MAJOR 1). --fast exits 5 for a missing /
 # not-a-repo home while still printing the valid JSON that carries
 # home_state, so a GENERIC non-zero check would misfire on that
-# legitimate shape — the rc is captured and only rc 124 (this `timeout`
-# actually firing) gets its own degraded line; every other rc (0, 5,
-# ...) falls through exactly as before. Without capturing rc via a
+# legitimate shape — the rc is captured so a timeout or failure without JSON can be
+# reported while exit 5 still renders the home-state message. Without capturing rc via a
 # plain assignment-then-test, `set -e` would kill the script on the
 # substitution itself — so the home warning below was DEAD CODE in
 # exactly the state it exists to report (doc 13 §7.1 B-1).
@@ -64,7 +63,10 @@ if [ "$rc" -eq 124 ]; then
   # dependency guard above.
   _degraded "self-learn status timed out after 4s"
 fi
-[ -n "$out" ] || exit 0
+if [ -z "$out" ]; then
+  [ "$rc" -eq 0 ] || _degraded "self-learn status --fast failed (exit $rc)"
+  exit 0
+fi
 
 # A wrong/unset SELF_LEARN_HOME used to render a silent, confident "0
 # pending" forever — the records invisible with no error anywhere (audit
