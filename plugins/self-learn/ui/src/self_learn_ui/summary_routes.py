@@ -79,10 +79,11 @@ def when_words(at: object, now: datetime | None = None) -> str | None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     local = parsed.astimezone()
     today = (now or datetime.now(timezone.utc)).astimezone().date()
-    clock = local.strftime("%H:%M")
+    from .rendering import calendar_words
+    clock = calendar_words(at, "clock")
     if local.date() == today:
         return f"today at {clock}"
-    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')} at {clock}"
+    return f"{calendar_words(at, now=now)} at {clock}"
 
 
 def _cost_words(record: dict) -> str | None:

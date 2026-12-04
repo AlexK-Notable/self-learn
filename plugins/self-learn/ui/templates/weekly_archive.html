@@ -10,14 +10,15 @@
 <div class="archive-grid"><section>
 <h2>Report archive</h2>
 {% if error %}{{ ui.state("error", error, retry) }}
-{% elif not rows %}{{ ui.state("empty", "No earlier reports." if before else "No dated reports have been published.") }}
-{% else %}
+{% elif latest_notice %}<p>{{ latest_notice }}</p>{% endif %}
+{% if not rows and not error %}{{ ui.state("empty", "No earlier reports." if before else "No dated reports have been published.") }}
+{% elif rows %}
 {% for row in rows %}{% set expandable = before or not loop.first %}{% include "partials/weekly_archive_row.html" %}{% endfor %}
 {% endif %}
 <nav aria-label="Archive pages">{% if before %}<a href="/weekly-reports">Newest reports</a>{% endif %}
 {% if older %}<a href="/weekly-reports?before={{ older }}">Older reports →</a>{% endif %}</nav>
 </section><aside><h2>This week</h2>
-{% if rows and not before %}<time datetime="{{ rows[0].date }}">{{ rows[0].date }}</time>{% if rows[0].headline %}<h3>{{ rows[0].headline }}</h3>{% endif %}<p>{{ rows[0].gist or '' }}</p>{% endif %}
+{% if rows and not before %}<time datetime="{{ rows[0].date }}">{{ rows[0].date|calendar_words }}</time>{% if rows[0].headline %}<h3>{{ rows[0].headline }}</h3>{% endif %}<p>{{ rows[0].gist or '' }}</p>{% endif %}
 <a class="astra-primary" href="/overseer-report">Open latest report</a>
 <h2>System health</h2><p>Nightly reviews, checks and word limits.</p><a href="/report">Open Health →</a>
 </aside></div></div>

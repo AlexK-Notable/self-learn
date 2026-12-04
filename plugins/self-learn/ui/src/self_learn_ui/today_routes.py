@@ -47,9 +47,7 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
     reads = routes._gather(
         request, list=lambda: routes._list_read(request),
         status=lambda: routes._status_read(request),
-        report=lambda: routes._read(
-            request, "today-report", lambda: ledger.report(routes._home(request)),
-        ),
+        report=lambda: routes._report_read(request),
         mine=lambda: routes._mine_read(request),
         host=lambda: routes._host_state_read(request),
         library=lambda: _projection(request, "library", view="active", overview=True, limit=1),

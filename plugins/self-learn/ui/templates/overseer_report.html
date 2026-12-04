@@ -5,11 +5,11 @@
 {% block page_kind %}weekly{% endblock %}
 {% block page_styles %}<link rel="stylesheet" href="/static/inbox.css"><link rel="stylesheet" href="/static/weekly.css">{% endblock %}
 {% block extra_scripts %}<script defer src="/static/question-answer.js"></script><script defer src="/static/weekly.js"></script>{% endblock %}
-{% block crumbs %}{% call ui.crumbs("Report location") %}<a href="/weekly-reports" data-key-action="up">Weekly reports</a>{% if view and view.date %} / {{ view.date }}{% endif %}{% endcall %}{% endblock %}
+{% block crumbs %}{% call ui.crumbs("Report location") %}<a href="/weekly-reports" data-key-action="up">Weekly reports</a>{% if view and view.date %} / {{ view.date|calendar_words }}{% endif %}{% endcall %}{% endblock %}
 {% block content %}
 <div class="week-page">
 {% if view %}
-{{ ui.page_header(view.title, 'The overseer’s Sunday review' ~ (' · ' ~ view.date if view.date else '')) }}
+{{ ui.page_header(view.title, view.date|calendar_words('heading') if view.date else 'The overseer’s Sunday review') }}
 <div class="week-grid" data-week-reader="{{ canonical }}">
 <article>
 <section class="week-publication" id="publication">
@@ -42,6 +42,8 @@
 <div class="week-body report-body rv-body">
 {% if view.preamble %}{{ view.preamble }}{% endif %}
 {% for sec in view.sections %}
+{% if sec.key == "questions" %}{% include "partials/weekly_questions.html" %}
+{% else %}
 {% if sec.folded %}<details class="week-zone" id="{{ sec.key }}" data-report-folded>
 <summary><h2>{{ sec.title }}{% if sec.count %} ({{ sec.count }}){% endif %}</h2></summary>
 {% else %}<section class="week-zone" id="{{ sec.key }}"><h2>{{ sec.title }}</h2>{% endif %}
@@ -51,9 +53,9 @@
 {% if ref.title_origin == 'fallback' %}<small>Original wording</small>{% endif %}
 {% else %}<code>{{ ref.id }}</code> · Lesson unavailable{% endif %}</p>{% endfor %}
 {% if sec.folded %}</details>{% else %}</section>{% endif %}
+{% endif %}
 {% endfor %}
 </div>
-{% include "partials/weekly_questions.html" %}
 <section class="week-zone" id="ask-report"><details {% if view.ask_item_id %}data-week-load="/weekly-reports/conversation/{{ view.ask_item_id }}"{% endif %}>
 <summary>Ask about this report or challenge a finding</summary>
 {% if view.ask_item_id %}<p>Your message opens a conversation about this run.</p>
@@ -79,7 +81,7 @@
 </article>
 <aside class="week-rail"><nav aria-label="In this report"><h2>In this report</h2>
 {% for sec in view.sections %}<a href="#{{ sec.key }}">{{ sec.title }}</a>{% endfor %}
-<a href="#questions">Your questions</a><a href="#in-short-box">In short</a>
+<a href="#in-short-box">In short</a>
 <a href="#ask-report">Ask about this report ↓</a>
 <a href="/weekly-reports">← All weekly reports</a>
 {% if canonical != reader_url %}<a href="{{ canonical }}">Dated permalink</a>{% endif %}

@@ -29,7 +29,9 @@ def test_archive_spends_one_bounded_read_and_expands_one_dated_receipt(tmp_path,
 
     def archive(home, before, limit):
         calls.append((before, limit))
-        return {"rows": [{"date": day, "open": 1, "answered": 0, "closed": 0, "unknown": 0}
+        return {"rows": [{"date": day, "open": 1, "answered": 0, "closed": 0, "unknown": 0,
+                          **({"headline": "Review the signed sample", "gist": "The sample held."}
+                             if day == days[0] else {"excerpt": "The older sample."})}
                          for day in days if not before] or [{"date": "2026-11-15"}],
                 "next": None if before else days[-1]}
 
@@ -44,6 +46,8 @@ def test_archive_spends_one_bounded_read_and_expands_one_dated_receipt(tmp_path,
     monkeypatch.setattr(ledger, "weekly_report", report)
     page = client.get("/weekly-reports").text
     assert calls == [(None, 12)]
+    assert "Review the signed sample" in page and "The sample held." in page
+    assert "Report excerpt" in page and "The older sample." in page
     assert 'href="/overseer-report/2026-11-29"' in page and "1 open" in page
     assert 'data-week-load="/weekly-reports/2026-11-22/preview"' in page
     assert "A signed sample." not in page and RECEIPT["exact_text"] not in page
@@ -60,8 +64,8 @@ def test_full_reader_uses_published_and_current_facts_and_exact_subjects(tmp_pat
     q = dict(question(), subject_id="q-proof")
     other = dict(q, subject_id="um-proof@r1", state="answered", receipt=RECEIPT, can_change=True)
     text = ("## Examined\n- Sample <script>test</script>\n## Examined\n- Another sample\n"
-            "## Questions for you\n- q-proof: Choice?\n- um-proof@r1: Words?\n- A historical question.")
-    projection = {"date": "2026-11-29", "headline": "The signed sample", "published_facts": {"questions": 6},
+            "## Questions for you\n- q-proof: Choice?\n- um-proof@r1: Words?\n- A historical question.\n## A new section\n- A final observation.")
+    projection = {"date": "2026-11-29", "headline": "The signed sample", "gist": "The sample passed review.", "published_facts": {"questions": 6},
               "questions": [q, other], "summary": {"ref": "2026-11-29", "availability": "available"},
               "sections": [{"key": "examined", "title": "Examined", "refs": [
                   {"available": True, "id": "lrn-12345678", "display_title": "Check `sample`", "title_origin": "fallback"}]}],
@@ -69,12 +73,14 @@ def test_full_reader_uses_published_and_current_facts_and_exact_subjects(tmp_pat
     monkeypatch.setattr(ledger, "weekly_report", lambda home, date, *, detail=True:
                         ledger.WeeklyReport(text, None, detail=projection))
     page = client.get("/overseer-report/2026-11-29").text
-    assert "The signed sample" in page and "Questions · 1 open" in page
+    assert "<h1>The signed sample</h1>" in page and "Questions · 1 open" in page
+    assert page.index("<h1>The signed sample</h1>") < page.index("Sunday 29 November 2026") < page.index("The sample passed review.")
     assert 'class="rv-tile-value">6</span>' in page and 'href="#examined-2"' in page
     assert 'id="question-um-proof@r1"' in page and 'id="question-q-proof"' in page
     assert 'id="qa-1"' in page and 'id="qa-2"' in page and "Change my answer" in page
     assert 'href="/record/lrn-12345678">Check <code>sample</code>' in page and "Original wording" in page
     assert RECEIPT["exact_text"] in page and "A historical question." in page
+    assert page.index("data-report-questions") < page.index("<h2>A new section</h2>")
     assert 'data-week-load="/weekly-reports/conversation/att-000000000123"' in page
     assert 'id="original-report"' in page and '<script>test</script>' not in page
 
@@ -220,6 +226,14 @@ def test_latest_only_publication_refreshes_its_existing_url(tmp_path, monkeypatc
     latest = client.get("/overseer-report").text
     assert 'data-week-reader="/overseer-report"' in latest and "One sample." in latest
     assert "Dated permalink" not in latest
+    monkeypatch.setattr(ledger, "weekly_archive", lambda home, **kw: {"rows": [
+        {"date": "2026-11-29", "latest_only": True, "headline": "Review the sample register",
+         "gist": "The signed pages matched."},
+    ]})
+    archive = client.get("/weekly-reports").text
+    assert 'href="/overseer-report">Review the sample register</a>' in archive
+    assert 'href="/overseer-report/2026-11-29"' not in archive
+    assert 'href="/overseer-report"' in client.get("/home/weekly").text
     dates.append("2026-11-29")
     dated = client.get("/overseer-report").text
     assert 'data-week-reader="/overseer-report/2026-11-29"' in dated and "Dated permalink" in dated

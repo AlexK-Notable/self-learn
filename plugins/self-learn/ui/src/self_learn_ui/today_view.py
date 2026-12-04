@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from . import ledger, models
+from .rendering import calendar_words
 
 
 def fields(value: object) -> dict[str, Any]:
@@ -88,8 +89,9 @@ def weekly(archive: dict | None, legacy: ledger.WeeklyReport | None = None) -> d
         day = _date(head.get("date"))
         if day is None:
             return {"error": "The latest report date could not be read."}
-        return dict(day=day, href=f"/overseer-report/{day}", headline=head.get("headline"),
-                    gist=head.get("gist"), open=count(head.get("open")),
+        return dict(day=day, href="/overseer-report" if head.get("latest_only") else f"/overseer-report/{day}",
+                    headline=head.get("headline"),
+                    gist=head.get("gist"), excerpt=head.get("excerpt"), open=count(head.get("open")),
                     answered=count(head.get("answered")), closed=count(head.get("closed")),
                     unknown=count(head.get("unknown")))
     if legacy is None or not legacy.read:
@@ -142,7 +144,7 @@ def overnight(decisions: dict | None, attention: dict) -> list[dict]:
                 href = f"/inbox/{quote(item, safe='')}"
         recent.append(dict(
             href=href, id=item, title=display_title(row, row.get("title") or item),
-            day=local.date().isoformat(), time=local.strftime("%H:%M"), instant=local,
+            day=local.date().isoformat(), time=calendar_words(local.isoformat(), "clock"), instant=local,
         ))
     return sorted(recent, key=lambda r: (r["instant"], r["id"]), reverse=True)[:3]
 

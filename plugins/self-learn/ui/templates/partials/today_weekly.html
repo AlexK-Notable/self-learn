@@ -11,9 +11,9 @@
   {% elif weekly.empty %}
     <p class="today-secondary">No weekly report has been published yet.</p>
   {% else %}
-    {% if weekly.day %}<time class="today-kicker" datetime="{{ weekly.day }}">{{ weekly.day }} · Overseer</time>{% endif %}
-    {% if weekly.headline %}<h3>{{ weekly.headline }}</h3>{% endif %}
-    {% if weekly.gist %}<p>{{ weekly.gist }}</p>{% endif %}
+    {% if weekly.day %}<time class="today-kicker" datetime="{{ weekly.day }}">{{ weekly.day|calendar_words }} · Overseer</time>{% endif %}
+    <h3>{{ weekly.headline or 'Weekly report' }}</h3>
+    {% if weekly.gist %}<p>{{ weekly.gist }}</p>{% elif weekly.excerpt %}<p><small>Report excerpt</small> · {{ weekly.excerpt }}</p>{% endif %}
     {% if weekly.open is number and weekly.open > 0 %}
       <p><a href="{{ weekly.href }}#questions">{{ weekly.open }} open {{ "question" if weekly.open == 1 else "questions" }} →</a></p>
     {% elif weekly.answered is number and weekly.answered > 0 %}

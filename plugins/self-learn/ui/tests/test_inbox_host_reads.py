@@ -262,11 +262,11 @@ def test_an_undo_recorded_then_unreadable_is_still_done(tmp_path, monkeypatch):
 def test_a_weekly_report_that_could_not_be_read_is_503(tmp_path, monkeypatch):
     """Mutation: answer 200/404 for a read that was never made -> red."""
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
-    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None: ledger.WeeklyReport(
+    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None, *, detail: ledger.WeeklyReport(
         text="# r\n", error=None, dates=("2026-10-25",)))
     ok = client.get("/overseer-report")
-    assert ok.status_code == 200 and "/overseer-report/2026-10-25" in ok.text  # control
-    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None: ledger.WeeklyReport(
+    assert ok.status_code == 200 and 'href="/weekly-reports"' in ok.text  # control
+    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None, *, detail: ledger.WeeklyReport(
         text=None, error="the report could not be read: OSError: gone", read=False))
     failed = client.get("/overseer-report/2026-10-25")
     assert failed.status_code == 503 and "OSError: gone" in failed.text

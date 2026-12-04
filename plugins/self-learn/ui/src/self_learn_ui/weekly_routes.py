@@ -34,6 +34,7 @@ def _document(request: Request, date: str | None):
 @router.get("/weekly-reports", response_class=HTMLResponse)
 def weekly_reports(request: Request, before: str | None = None) -> HTMLResponse:
     error = None
+    latest_notice = None
     status = 200
     page: dict = {}
     if before is not None and not _day(before):
@@ -49,14 +50,15 @@ def weekly_reports(request: Request, before: str | None = None) -> HTMLResponse:
                 dates = [d for d in legacy.dates if _day(d) and (not before or d < before)]
                 page = {"rows": [{"date": d} for d in dates[:12]],
                         "next": dates[11] if len(dates) > 12 else None}
-                if not legacy.read or (legacy.error and not dates and
+                latest_notice = legacy.error
+                if not legacy.read or (legacy.error and
                                        legacy.error != "no weekly report has been written yet"):
                     error, status = legacy.error or "Archive unavailable.", 503
             else:
                 error, status = str(exc), 503
     return routes._render(request, "weekly_archive.html", {
         "rows": page.get("rows", []), "older": page.get("next"), "before": before,
-        "error": error, "retry": request.url.path + ("?before=" + before if before and _day(before) else ""),
+        "error": error, "latest_notice": latest_notice, "retry": request.url.path + ("?before=" + before if before and _day(before) else ""),
     }, status_code=status)
 
 

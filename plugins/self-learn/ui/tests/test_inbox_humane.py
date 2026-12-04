@@ -104,17 +104,15 @@ def test_the_fold_label_names_the_days():
         it["updated_at"] = it["since"] = f"{day}T19:00:00Z"
         return it
 
-    def local(day: str) -> datetime:
-        return datetime.fromisoformat(day + "T19:00:00+00:00").astimezone()
+    from self_learn_ui.rendering import calendar_words
 
-    span = inbox_routes._day_span  # noqa: SLF001
-    a, b = local("2026-10-26"), local("2026-10-31")
-    assert span([at("2026-10-31"), at("2026-10-26")]) == f"{a.day}–{b.day} {b.strftime('%b')}"
-    c, d = local("2026-09-28"), local("2026-10-03")
-    assert span([at("2026-10-03"), at("2026-09-28")]) == (
-        f"{c.day} {c.strftime('%b')} – {d.day} {d.strftime('%b')}")
-    e = local("2026-11-01")
-    assert span([at("2026-11-01"), at("2026-11-01")]) == f"{e.day} {e.strftime('%b')}"
+    def local(day: str) -> str:
+        return calendar_words(day + "T19:00:00+00:00")
+
+    span = inbox_routes._day_span
+    assert span([at("2026-10-31"), at("2026-10-26")]) == f"{local('2026-10-26')} – {local('2026-10-31')}"
+    assert span([at("2026-10-03"), at("2026-09-28")]) == f"{local('2026-09-28')} – {local('2026-10-03')}"
+    assert span([at("2026-11-01"), at("2026-11-01")]) == local("2026-11-01")
 
 
 def test_the_unseen_mark_is_one_dot_with_its_word_for_a_screen_reader(tmp_path, monkeypatch):
@@ -360,12 +358,12 @@ def test_the_weekly_report_has_a_title_in_words_and_the_run_folded(tmp_path, mon
     """Mutations: keep the raw first line as the heading -> red; drop the
     "About this run" fold -> red."""
     page = _report_client(tmp_path, monkeypatch, "- none").get("/overseer-report").text
-    assert "<h1>Weekly report · Sunday 1 November</h1>" in page
+    assert "<h1>Weekly report</h1>" in page and "Sunday 1 November 2026" in page
     about = page[page.index("data-about-run"):].split("</details>")[0]
     assert "<code>92d6fec6</code>" in about and "claude-x" in about
-    head = page[page.index("rv-head"):page.index("data-about-run")]
-    assert "92d6fec6" not in head and "Overseer report —" not in page
-    assert "/overseer-report/2026-10-25" in page  # the earlier reports menu
+    head = page[page.index('<div class="astra-head"'):page.index('<div class="week-grid"')]
+    assert "92d6fec6" not in head and "Overseer report —" not in head and "Overseer report —" in page.split('id="original-report"')[1]
+    assert 'href="/weekly-reports"' in page  # archive holds earlier dates
     assert "data-in-short-slot" in page
 
 
@@ -374,13 +372,13 @@ def test_nothing_needs_you_is_said_first_and_questions_are_never_folded(tmp_path
     questions -> red."""
     none = _report_client(tmp_path, monkeypatch, "- none").get("/overseer-report").text
     assert "Nothing needs you this week." in none
-    assert none.index("Nothing needs you this week.") < none.index("<h2>Examined</h2>")
+    assert none.index("Questions · 0 open") < none.index("<h2>What was re-checked</h2>")
     asked = _report_client(tmp_path, monkeypatch, "- Should the npm hook warn on pnpm too?").get(
         "/overseer-report").text
     q = asked[asked.index("data-report-questions"):].split("</section>")[0]
     assert "Should the npm hook warn on pnpm too?" in q and 'href="/inbox"' in q
     assert "<details" not in q
-    assert asked.index("data-report-questions") < asked.index("<h2>Examined</h2>")
+    assert asked.index("Questions · Status unavailable") < asked.index("<h2>What was re-checked</h2>") < asked.index("data-report-questions")
     assert "Nothing needs you this week." not in asked
 
 
@@ -409,7 +407,7 @@ def test_refused_folds_with_its_count(tmp_path, monkeypatch):
     """Mutation: draw Refused open -> red."""
     page = _report_client(tmp_path, monkeypatch, "- none").get("/overseer-report").text
     folded = page[page.index("data-report-folded"):]
-    assert "Refused / could not do (3)" in folded.split("</summary>")[0]
+    assert "What it could not do (3)" in folded.split("</summary>")[0]
 
 
 def test_the_tiles_count_from_the_runs_record(tmp_path, monkeypatch):
@@ -423,11 +421,11 @@ def test_the_tiles_count_from_the_runs_record(tmp_path, monkeypatch):
     tiles = page[page.index("data-report-tiles"):].split("</ul>")[0]
     assert '<span class="rv-tile-value">35</span><span class="rv-tile-of"> of 70</span>' in tiles
     assert '<span class="rv-tile-value">6</span>' in tiles and "1 more dropped" in tiles
-    assert "finished" in page
+    assert "<dt>Finished</dt>" in page
     other = tmp_path / "x"
     other.mkdir()
     no_record = _report_client(other, monkeypatch, "- none").get("/overseer-report").text
-    assert "<h1>Weekly report · Sunday 1 November</h1>" in no_record  # control
+    assert "<h1>Weekly report</h1>" in no_record and "Sunday 1 November 2026" in no_record  # control
     assert "data-report-tiles" not in no_record
 
 
@@ -444,13 +442,22 @@ def test_a_path_holding_a_hash_is_one_placeholder(tmp_path, monkeypatch):
 
 
 def _questions_page(tmp_path, monkeypatch, states: dict, date: str | None = None) -> str:
-    from self_learn import weekly_facts
-
-    monkeypatch.setattr(weekly_facts, "question_states", lambda home, ids: {
-        i: states.get(i, {"state": "closed", "answer": None, "at": None}) for i in ids})
+    from self_learn_ui import ledger
     client = _report_client(tmp_path, monkeypatch,
                             "- q-hook-activation: register the generated hooks?\n"
                             "- um-c4e5@r1: confirm or correct the reading.")
+    reader = ledger.weekly_report
+    def weekly(home, date=None, *, detail):
+        from dataclasses import replace
+        view = reader(home, date, detail=detail)
+        rows = []
+        for subject in ("q-hook-activation", "um-c4e5@r1"):
+            item = states.get(subject, {"state": "closed"})
+            receipt = ({"exact_text": item["answer"], "revision": 1, "at": item["at"]}
+                       if item.get("answer") else None)
+            rows.append(dict(subject_id=subject, state=item["state"], receipt=receipt))
+        return replace(view, detail={**(view.detail or {}), "questions": rows})
+    monkeypatch.setattr(ledger, "weekly_report", weekly)
     if date:
         home = tmp_path / "home"
         (home / "overseer" / f"{date}-report.md").write_text(
@@ -465,11 +472,11 @@ def test_answered_questions_show_their_answer_and_ask_nothing(tmp_path, monkeypa
     page = _questions_page(tmp_path, monkeypatch, {
         "q-hook-activation": {"state": "answered", "answer": "yes to both: hooks on.",
                               "at": "2026-10-06T05:34:13Z"}}, date="2026-10-04")
-    q = page[page.index("data-report-questions"):].split("</section>")[0]
-    assert "The questions it asked" in q and 'data-asking="no"' in q
+    q = page.split("data-report-questions", 1)[1].split('id="ask-report"', 1)[0]
+    assert "Your questions" in q and 'data-recorded' in q
     assert "register the generated hooks?" in q  # control: the questions are listed
-    assert "You answered" in q and "“yes to both: hooks on.”" in q
-    assert "No longer asked; no answer is on record." in q
+    assert "<blockquote>yes to both: hooks on.</blockquote>" in q and "Revision 1" in q
+    assert "This question is closed." in q
     assert 'href="/inbox"' not in q and "Questions for you" not in q
     assert "q-hook-activation:" not in q  # the id is not running text
 
@@ -478,8 +485,8 @@ def test_an_open_question_still_asks_to_be_answered(tmp_path, monkeypatch):
     """Gate r1 MINOR 6, the other side. Mutation: never ask -> red."""
     page = _questions_page(tmp_path, monkeypatch, {
         "um-c4e5@r1": {"state": "open", "answer": None, "at": None}})
-    q = page[page.index("data-report-questions"):].split("</section>")[0]
-    assert "Questions for you" in q and 'href="/inbox"' in q and "(still open)" in q
+    q = page.split("data-report-questions", 1)[1].split('id="ask-report"', 1)[0]
+    assert 'id="question-um-c4e5@r1"' in q and 'href="/inbox"' in q and "Questions · 1 open" in page
 
 
 # ------------------------------------------------------------ gate r2 fold

@@ -345,7 +345,7 @@ def test_shells_answer_without_waiting_for_the_slow_reads(tmp_path, reads):
         assert health.status_code == 200
         assert 'hx-get="/report/body"' in health.text and "Counting the ledger" in health.text
         assert 'data-lazy-section' in health.text and 'data-background-read' in health.text
-        bucket = client.get("/bucket/skill/s")
+        bucket = client.get("/bucket/skill/s?queue=1")
         assert bucket.status_code == 200
         assert 'hx-get="/bucket/skill/s/later' in bucket.text and "Reading what was routed" in bucket.text
         assert "report" not in reads.calls and "status" not in reads.calls
@@ -430,18 +430,18 @@ def test_a_bucket_page_viewed_again_reads_its_bucket_once_until_the_ledger_chang
     sb = _bucket_env(tmp_path)
     bucket = Counted(monkeypatch, "bucket_page")
     with _client(sb) as client:
-        first = client.get("/bucket/skill/s")
+        first = client.get("/bucket/skill/s?queue=1")
         assert first.status_code == 200
-        assert client.get("/bucket/skill/s").status_code == 200
+        assert client.get("/bucket/skill/s?queue=1").status_code == 200
         assert len(bucket.calls) == 1
         client.app.state.refresh_hub.force_refresh("front")  # a verb finished, or the watcher
-        client.get("/bucket/skill/s")
+        client.get("/bucket/skill/s?queue=1")
         assert len(bucket.calls) == 2
         (sb.ledger / "note.txt").write_text("x")
         commit_all(sb.ledger, "outside write")  # a commit nobody announced
-        client.get("/bucket/skill/s")
+        client.get("/bucket/skill/s?queue=1")
         assert len(bucket.calls) == 3
-        client.get("/bucket/skill/s")
+        client.get("/bucket/skill/s?queue=1")
         assert len(bucket.calls) == 3  # control: remembered again under the new state
 
 
@@ -452,8 +452,8 @@ def test_a_bucket_read_that_could_not_be_made_is_not_kept(tmp_path, reads, monke
     bucket = Counted(monkeypatch, "bucket_page")
     bucket.fail = 1
     with _client(sb) as client:
-        assert client.get("/bucket/skill/s").status_code == 503
-        assert client.get("/bucket/skill/s").status_code == 200
+        assert client.get("/bucket/skill/s?queue=1").status_code == 503
+        assert client.get("/bucket/skill/s?queue=1").status_code == 200
         assert len(bucket.calls) == 2
 
 
@@ -477,11 +477,11 @@ def test_a_bucket_page_whose_list_failed_inside_is_not_kept(tmp_path, reads, mon
 
     monkeypatch.setattr(ledger, "bucket_page", bucket_page)
     with _client(sb) as client:
-        first = client.get("/bucket/skill/s")
+        first = client.get("/bucket/skill/s?queue=1")
         assert "the lesson list could not be read" in first.text  # control: the failure was shown
-        client.get("/bucket/skill/s")
+        client.get("/bucket/skill/s?queue=1")
         assert len(calls) == 2
-        client.get("/bucket/skill/s")
+        client.get("/bucket/skill/s?queue=1")
         assert len(calls) == 2  # the good answer is kept
 
 
@@ -493,7 +493,8 @@ def test_a_weekly_report_that_could_not_be_read_from_its_file_is_not_kept(tmp_pa
     found = [ledger.WeeklyReport(text=None, error="the report could not be read: OSError: busy")]
     calls: list = []
 
-    def weekly(home, date=None):
+    def weekly(home, date=None, *, detail):
+        assert detail is True
         calls.append(date)
         return found.pop(0) if found else ledger.WeeklyReport(text=None, error="no weekly report has been written yet")
 
@@ -503,7 +504,7 @@ def test_a_weekly_report_that_could_not_be_read_from_its_file_is_not_kept(tmp_pa
         client.get("/overseer-report")
         assert len(calls) == 2
         client.get("/overseer-report")
-        assert len(calls) == 2  # "no report yet" is an answer, and is kept
+        assert len(calls) == 3  # the detailed projection includes current receipts
 
 
 def test_the_bucket_s_archive_is_read_once_per_ledger_state(tmp_path, reads, monkeypatch):
@@ -567,14 +568,15 @@ def test_home_reads_the_host_state_once_per_ledger_state(tmp_path, reads, monkey
         assert len(calls) == 2
 
 
-def test_the_weekly_report_page_is_read_once_per_ledger_state(tmp_path, reads, monkeypatch):
+def test_the_weekly_reader_refreshes_receipts_on_every_view(tmp_path, reads, monkeypatch):
     """Mutations: read it directly -> more calls, red; keep a failed read
     -> the second view is 503 without asking, red."""
     sb = _bucket_env(tmp_path)
     found: list = [ledger.WeeklyReport(text=None, error="down", read=False)]
     calls: list = []
 
-    def weekly(home, date=None):
+    def weekly(home, date=None, *, detail):
+        assert detail is True
         calls.append(date)
         return found.pop(0) if found else ledger.WeeklyReport(text="# r\n", error=None, dates=())
 
@@ -583,9 +585,9 @@ def test_the_weekly_report_page_is_read_once_per_ledger_state(tmp_path, reads, m
         assert client.get("/overseer-report").status_code == 503
         assert client.get("/overseer-report").status_code == 200
         assert client.get("/overseer-report").status_code == 200
-        assert calls == [None, None]
+        assert calls == [None, None, None]
         client.get("/overseer-report/2026-10-25")
-        assert calls == [None, None, "2026-10-25"]  # each date is its own read
+        assert calls == [None, None, None, "2026-10-25"]  # each date is its own read
 
 
 def test_an_entry_past_every_expiry_is_dropped_when_anything_is_stored():
