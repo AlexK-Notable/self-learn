@@ -3978,14 +3978,26 @@ def _cmd_host_inner(args: argparse.Namespace, home) -> int:
                 )
         return EXIT_OK
     if args.host_command == "rebind":
+        rebuild_warnings: list[str] = []
         try:
-            bucket = hosts_mod.host_rebind(home, args.ref, args.new_path, note=args.note)
+            bucket = hosts_mod.host_rebind(
+                home, args.ref, args.new_path, note=args.note, warnings=rebuild_warnings
+            )
         except (hosts_mod.HostsError, LedgerOpsError) as exc:
             print(f"self-learn host rebind: {exc}", file=sys.stderr)
             return EXIT_USAGE
         target = Path(args.new_path).expanduser().resolve()
         print(f"host rebind: {args.ref} → {target}")
         print(f"  bucket: {bucket}")
+        if rebuild_warnings:
+            # The rebind landed, but some of the project's files were not
+            # rebuilt: never plain success (general review 2026-12-04 m1).
+            # 8, as for a sheet: the ledger DID change and part of the work
+            # was refused.
+            print("  not every project file was rebuilt:")
+            for line in rebuild_warnings:
+                print(f"  - {line}")
+            return EXIT_BATCH_PARTIAL
         return EXIT_OK
 
     if args.host_command == "remove":

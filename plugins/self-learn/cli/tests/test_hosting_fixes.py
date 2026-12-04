@@ -772,6 +772,41 @@ class TestHostRebind:
             host_rebind(env.ledger, str(project_repo), moved)
             assert load_hosts(env.ledger).projects.count(moved) == 1
 
+    def _routed_then_moved(self, env, tmp_path, project_repo):
+        """A git-mode project with one placed lesson, then moved."""
+        host_add(env.ledger, project_repo, "project")
+        record = make_knowledge(scope="project", record_id="lrn-0000ab01")
+        create_record(env.ledger, record, project_path=project_repo)
+        verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
+        moved = tmp_path / "proj-moved"
+        project_repo.rename(moved)
+        return record, moved
+
+    def test_a_failed_rebuild_is_reported_not_called_success(
+        self, env, tmp_path, project_repo, monkeypatch, capsys
+    ):
+        """General review 2026-12-04 m1: the rebind's host phase got a
+        throwaway warnings list, so a CLAUDE.md it failed to rebuild was
+        printed once to stderr and the CLI still said plain success."""
+        monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        (moved / "CLAUDE.md").unlink()
+        commit_all(moved, "the managed file is gone")
+
+        def fail(*args, **kwargs):
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(verbs, "_apply_target", fail)
+
+        rc = cli.main(["host", "rebind", str(project_repo), str(moved)])
+
+        out = capsys.readouterr().out
+        assert rc == cli.EXIT_BATCH_PARTIAL
+        assert "host rebind" in out  # the rebind itself landed
+        assert "not every project file was rebuilt" in out
+        assert "simulated disk full" in out and "self-learn recompile" in out
+        assert moved.resolve() in load_hosts(env.ledger).projects
+
     def test_rebind_cli(self, env, tmp_path, project_repo, monkeypatch, capsys):
         monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
         host_add(env.ledger, project_repo, "project")

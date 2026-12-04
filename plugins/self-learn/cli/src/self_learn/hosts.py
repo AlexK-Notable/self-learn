@@ -1880,7 +1880,8 @@ def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
 
 
 def host_rebind(
-    home: Path | str, ref: str, new_path: Path | str, *, note: str | None = None
+    home: Path | str, ref: str, new_path: Path | str, *, note: str | None = None,
+    warnings: list[str] | None = None,
 ) -> Path:
     """``host rebind <slug-or-old-path> <new-path>`` (audit 2026-07-16
     MAJOR 5): a moved/renamed project used to strand its bucket behind an
@@ -1911,7 +1912,13 @@ def host_rebind(
     every mutation of this verb is inside it.
 
     From an agent's shell it runs only with an authority in force
-    (S-109)."""
+    (S-109).
+
+    *warnings*, when given, receives one line for each project file the
+    rebind could not rebuild after its ledger commit (a host write that
+    failed), each naming the command that settles it.
+    The rebind itself landed; the caller must not report plain success
+    while the list is not empty (general review 2026-12-04 m1)."""
     attribution.refuse_unless_authorized("host rebind", HostModeAgentRefusal)
     home = Path(home)
     if not home.is_dir():
@@ -1920,11 +1927,12 @@ def host_rebind(
     with intents.ledger_write(home) as recovered:
         intents.announce_recovered(recovered)
         refuse_shared_registry(home)
-        return _rebind_locked(home, ref, new_path, note)
+        return _rebind_locked(home, ref, new_path, note,
+                              warnings if warnings is not None else [])
 
 
 def _rebind_locked(
-    home: Path, ref: str, new_path: Path | str, note: str | None,
+    home: Path, ref: str, new_path: Path | str, note: str | None, warnings: list[str],
 ) -> Path:
     bucket = _project_bucket_for(home, ref)
     hosts = load_hosts(home)
@@ -2080,8 +2088,16 @@ def _rebind_locked(
         _commit_or_half_written(home, [home / step["path"] for step in intent.steps], message, note)
         intents.finish(intent)
         for spec, record in work:
+            phase_notes: list[str] = []
             verbs._host_phase(home, spec, record.id, routed_record=record, note=note,
-                              message=message, warnings=[], user_push=False)
+                              message=message, warnings=phase_notes, user_push=False)
+            # `_host_phase` swallows a failed host write into its notes (and
+            # prints it); a rebind used to pass a throwaway list and report
+            # success over a CLAUDE.md or shelf it never rebuilt.
+            warnings.extend(
+                f"{spec.target or spec.host_path}: {line}" for line in phase_notes
+                if line.startswith("HOST PHASE FAILED")
+            )
     return new_bucket if new_bucket is not None else target
 
 
