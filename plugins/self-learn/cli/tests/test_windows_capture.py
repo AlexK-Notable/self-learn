@@ -55,7 +55,7 @@ SUBFORMS = {
     # S-179: the launcher is registered only on Windows.
     **({"skill script run": {L}} if os.name == "nt" else {}),
     # The inbox (S-197): what each subcommand touches.
-    **dict.fromkeys(("attention seen", "attention packet", "attention feedback"), {L, D}),
+    **dict.fromkeys(("attention seen", "attention answer-notice", "attention packet", "attention feedback"), {L, D}),
     **dict.fromkeys(("attention answer", "attention undo"), {L, C, D}),
     **dict.fromkeys(("attention run", "attention stop", "attention claim", "attention done"), {L, B, D}),
     "attention fix": {L, B, V, D},
@@ -332,6 +332,7 @@ skill script review: --note
 skill script deactivate: --note
 skill script activate: --note
 attention: --all --json
+attention answer-notice:
 attention seen: --all-decided
 attention packet: --json
 attention feedback: --note --wanted

@@ -129,6 +129,7 @@ _STREAMS = ("buf", "fh", "f", "sys", "stderr", "stdout", "out", "handle", "proc"
 #: :func:`test_the_exemption_list_cannot_rot`), so a rename or a deletion
 #: cannot leave a stale exemption quietly widening the hole.
 NOT_REPO_TRUTH = {
+    "answer_delivery.deliver": "per-ledger XDG cache: leased and acknowledged Today notices under a private host lock",
     "lesson_title_job._journal": "XDG cache: lesson-titles/journal.jsonl, cost and duration for title model calls",
     "lesson_title_job._save_retry_state": "XDG cache: lesson-titles/retry.json, cooldown and refusal records",
     # S-194: the native Windows installer's writers. Each lands in

@@ -69,6 +69,7 @@ ATTENTION_ROWS = {
     "attention answer": {L, C, D}, "attention undo": {L, C, D},
     "attention run": {L, B, D}, "attention stop": {L, B, D}, "attention claim": {L, B, D},
     "attention done": {L, B, D},
+    "attention answer-notice": {L, D},
     "attention fix": {L, B, V, D},
     "attention check-login": {L, S, D},
 }

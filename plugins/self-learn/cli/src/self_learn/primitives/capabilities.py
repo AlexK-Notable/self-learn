@@ -86,7 +86,7 @@ REQUIRES = {
     "skill script review": frozenset({"ledger", "canon", "sdk"}),
     # `seen` and `packet` read the ledger (`seen` writes a cache file only);
     # `feedback` commits a row and a setting.
-    **dict.fromkeys(("attention seen", "attention packet", "attention feedback"),
+    **dict.fromkeys(("attention seen", "attention answer-notice", "attention packet", "attention feedback"),
                     frozenset({"ledger", "desktop"})),
     # An answer or an undo applies the decision through the ledger and canon
     # verbs in process (a retire, a route, a skill change).

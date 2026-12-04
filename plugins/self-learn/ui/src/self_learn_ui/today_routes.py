@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import inbox_routes, ledger, models, routes, today_view as view
 
@@ -125,4 +126,19 @@ def home_weekly(request: Request) -> HTMLResponse:
             keep=lambda report: report.read and report.text is not None,
         )
     weekly = archive if archive and archive.get("error") else view.weekly(archive, legacy)
-    return routes._render(request, "partials/today_weekly.html", {"weekly": weekly})
+    return routes._render(request, "partials/today_weekly.html", {
+        "weekly": weekly, "pending_uses": (archive or {}).get("pending_answer_uses", []),
+    })
+
+
+@router.post("/today/answer-notice/{operation}")
+async def answer_notice(request: Request, operation: str, key: str = Form(""), client: str = Form("")):
+    if (operation not in ("claim", "ack") or not re.fullmatch(r"[0-9a-f]{24}", key)
+            or not re.fullmatch(r"[0-9a-f-]{32,36}", client)):
+        return JSONResponse({"error": "Invalid notice request."}, status_code=400)
+    result = await inbox_routes._run_verb(request, ["attention", "answer-notice", operation, key, client],
+                                          publish=False)
+    data = inbox_routes._run_json(result)
+    if not result.ok or not data:
+        return JSONResponse({"error": "Could not read the local notice state."}, status_code=503)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})

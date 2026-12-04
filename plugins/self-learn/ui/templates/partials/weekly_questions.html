@@ -6,6 +6,8 @@
 <h3>{{ q.prompt }}</h3>
 {% if q.state == "answered" and not q.receipt %}<p>Answered · receipt details unavailable.</p>{% endif %}
 {{ question_answer(q, "qa-" ~ loop.index) }}
+{% for use in q.later_uses %}<div id="receipt-{{ use.id }}"><p>Revision {{ use.revision }} · {{ use.receipt.option_label or '' }} {{ use.receipt.exact_text or '' }}</p>
+<a href="/overseer-report/{{ use.report_date }}{% if use.edition > 1 %}/{{ use.edition }}{% endif %}#{{ use.finding_anchor }}">{{ use.report_date|calendar_words }} · {{ use.action_text }} →</a></div>{% endfor %}
 {% if not q.item_id and q.state in ('unknown','open') %}<a href="/inbox">Check in Inbox →</a>{% endif %}
 </article>
 {% endfor %}

@@ -894,7 +894,12 @@ def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
             out[:] = [e for e in out if not (e.get("kind") == "lesson" and e.get("id") == item["_lesson"])]
             out.insert(0, hook)
     if item["kind"] == "decided.overseer-run":
-        report = _report(home, (item.get("source") or {}).get("report"), limits, f"evidence[{len(out)}]")
+        if "_archive_text" in item:
+            report = {"kind": "report", "date": item["source"]["report"],
+                      "section": "Dated publication", "excerpt": limits.clip(
+                          item["_archive_text"], "report.excerpt", 8000)}
+        else:
+            report = _report(home, (item.get("source") or {}).get("report"), limits, f"evidence[{len(out)}]")
         if report is not None:
             out.append(report)
     for path in look_at:
@@ -1065,7 +1070,10 @@ def _build(home: Path, item_id: str, decided_reader: DecidedReader | None, items
         items = attention.collect(home, all_items=True)
     item = next((i for i in items if i["id"] == item_id), None)
     if item is None:
-        raise UnknownItem(item_id)
+        from .inbox_page import archive_conversation
+        item = archive_conversation(home, item_id)
+        if item is None:
+            raise UnknownItem(item_id)
     limits = _Limits()
     named = list(item.get("_look_at") or [])
     if bounded and named:
@@ -1431,7 +1439,10 @@ def _pointers(home: Path, item: dict) -> list[dict]:
             {"label": "the host's heartbeat", "path": str(cache / "serve.heartbeat")},
         ]
     if item["kind"] == "decided.overseer-run":
-        out.append({"label": "the weekly report", "path": str(home / "overseer" / "latest-report.md")})
+        day = (item.get("source") or {}).get("report")
+        dated = home / "overseer" / f"{day}-report.md" if isinstance(day, str) and _REPORT_DATE_RE.fullmatch(day) else None
+        path = item.get("_archive_path") or (dated if dated and dated.is_file() else home / "overseer" / "latest-report.md")
+        out.append({"label": "the weekly report", "path": str(path)})
     if item["kind"] == "conflict.case-tampered":
         from . import cases
 

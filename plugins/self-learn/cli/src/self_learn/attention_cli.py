@@ -59,6 +59,11 @@ def add_parser(subparsers) -> argparse.ArgumentParser:
     seen_p.add_argument("ids", nargs="*", metavar="ID")
     seen_p.add_argument("--all-decided", action="store_true", dest="all_decided")
 
+    notice = commands.add_parser("answer-notice", help="reserve or acknowledge one local Today notice")
+    notice.add_argument("operation", choices=("claim", "ack"))
+    notice.add_argument("key")
+    notice.add_argument("client")
+
     packet_p = commands.add_parser("packet", help="one item's full context packet")
     packet_p.add_argument("id", metavar="ID")
     packet_p.add_argument("--json", action="store_true", dest="as_json")
@@ -94,6 +99,14 @@ def dispatch(args) -> int:
         return _list(home, args)
     if command == "seen":
         return _seen(home, args)
+    if command == "answer-notice":
+        from .answer_delivery import deliver
+        try:
+            print(json.dumps(deliver(home, args.operation, args.key, args.client)))
+        except (ValueError, OSError, TimeoutError) as exc:
+            print(str(exc), file=sys.stderr)
+            return EXIT_FAILED
+        return EXIT_OK
     if command == "packet":
         return _packet(home, args)
     if command == "feedback":

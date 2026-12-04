@@ -104,3 +104,5 @@
 .today-grid .astra-rail .astra-card { padding-block: 12px 4px; }
 .today-grid #places .today-lines li { padding-block: 7px; }
 .today-grid #today-health p { font-size: 14px; }
+
+.today-answer-slot { min-height: 1px; }
