@@ -899,7 +899,14 @@ async def _item_data(request: Request, item_id: str, **parts: Any) -> ledger.Inb
     # Older UI read clients have neither the optional keyword nor the result field.
     if parts.pop("question", False) and hasattr(ledger.InboxItem, "report_question"):
         parts["report_question"] = True
-    data = await asyncio.to_thread(lambda: ledger.inbox_item(home, item_id, **parts))
+    try:
+        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
+    except ledger.ReadFailed as exc:
+        if "report_question" not in parts or "unknown argument report_question" not in str(exc):
+            raise
+        del parts["report_question"]
+        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
+
     if data.list is not None and _count_cache(request)["generation"] == generation:
         _seed_count(request, data.list)
     return data
