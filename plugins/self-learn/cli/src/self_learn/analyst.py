@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -58,7 +58,6 @@ from ruamel.yaml.error import YAMLError
 from . import invocation, prompt_platform, provider, settings
 from .primitives import chrono
 from .ledger_ops import (
-    ROSTER_UNAVAILABLE,
     LedgerOpsError,
     ProposalError,
     bucket_dir_for_scope,
@@ -248,7 +247,7 @@ def analyze(
     # genuinely absent (a caller other than `teach.py` that didn't supply
     # it) or a skill scope names a skill no host registers.
     from .ledger_ops import QueueEntry
-    from .worker import compose_single_prompt
+    from .worker import _roster_sha_dishonest, compose_single_prompt
 
     try:
         record_path = find_record_path(home, record.id)
@@ -266,6 +265,7 @@ def analyze(
     timeout = _timeout(home)
     spec = invocation.SessionSpec(
         surface="analyst",
+        sidecar_key=uuid.uuid4().hex,
         prompt=prompt,
         cwd=home,
         timeout=timeout,
@@ -336,24 +336,9 @@ def analyze(
     # validate_proposal: a well-shaped-but-wrong sha or a false
     # "unavailable" claim would otherwise reach the validator looking
     # legitimate (X3 only proves shape, never the value).
-    gates = proposal.get("gates")
-    if isinstance(gates, dict):
-        t3 = gates.get("t3")
-        if isinstance(t3, dict):
-            claimed = t3.get("roster_sha")
-            if claimed == ROSTER_UNAVAILABLE:
-                if roster.sha != ROSTER_UNAVAILABLE:
-                    raise AnalystError(
-                        f"analyst proposal claims gates.t3.roster_sha "
-                        f"{ROSTER_UNAVAILABLE!r} but this run's roster WAS "
-                        f"composed (real sha {roster.sha!r}) — X3 Leg B"
-                    )
-            elif isinstance(claimed, str) and claimed != roster.sha:
-                raise AnalystError(
-                    f"analyst proposal's gates.t3.roster_sha {claimed!r} "
-                    f"does not match this run's composed roster sha "
-                    f"{roster.sha!r} — X3 Leg A"
-                )
+    refusal = _roster_sha_dishonest(proposal, roster)
+    if refusal is not None:
+        raise AnalystError(f"analyst proposal invalid: {refusal}")
 
     # U-composer §3.7/F1 — analyst.analyze is the PRODUCER: "where a
     # fabricated quote first arrives from the model, before any other

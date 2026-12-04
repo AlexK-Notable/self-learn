@@ -129,6 +129,7 @@ _STREAMS = ("buf", "fh", "f", "sys", "stderr", "stdout", "out", "handle", "proc"
 #: :func:`test_the_exemption_list_cannot_rot`), so a rename or a deletion
 #: cannot leave a stale exemption quietly widening the hole.
 NOT_REPO_TRUTH = {
+    "answer_delivery.deliver": "per-ledger XDG cache: leased and acknowledged Today notices under a private host lock",
     "lesson_title_job._journal": "XDG cache: lesson-titles/journal.jsonl, cost and duration for title model calls",
     "lesson_title_job._save_retry_state": "XDG cache: lesson-titles/retry.json, cooldown and refusal records",
     # S-194: the native Windows installer's writers. Each lands in
@@ -231,6 +232,10 @@ NOT_REPO_TRUTH = {
     "miner._save_cursors": "XDG cache: cursors.json",
     "miner._advance_cursors": "XDG cache: cursors.json",
     "miner.initialize_cursors": "XDG cache: cursors.json",
+    # review B MAJOR 2 (2026-12-04): how many runs tonight had every model
+    # call fail, so the night's mine is retried once and then waits.
+    "miner._night_failed": "XDG cache: night-failures.json (and miner.last-run on the night's last try)",
+    "miner._night_failures_clear": "XDG cache: night-failures.json",
     # U-cleanup-B (§8.1): miner.write_reader_settings is DELETED along with
     # the rest of the CLI settings-writer path — the reader round drives
     # the sdk seam directly now (options_kwargs(spec)["settings"] is None;
@@ -304,6 +309,7 @@ NOT_REPO_TRUTH = {
     "serve._log_job_crash": "XDG cache: cache_dir()/serve.journal.jsonl, one row per crashed job with no journal of its own (2026-09-27, fail-state audit finding 6)",
     "serve._write_holds": "XDG cache: cache_dir()/serve.holds.json (U1/A13 -- which job a failing due check is currently holding, and its cause, so the heartbeat and `doctor`'s serve row can name it and the notification fires once per cause; no ledger path, no commit)",
     "serve._write_stranded": "XDG cache: cache_dir()/steward/stranded.json (S-115 -- the last stranded-lesson census, read by the session-start status; rebuildable by the next census, no ledger path, no commit)",
+    "serve._attempt_epoch": "XDG cache: first-seen timestamp of an invalid attempt, scoped to its source and row",
     "serve._store_review_overdue": "XDG cache: cache_dir()/steward/review-overdue.json (S-120 -- the last answer to 'is a premise review overdue', keyed with the ledger HEAD and UTC day, read by the heartbeat preview so it never walks the ledger; rebuildable by the next due check or premise sweep, no ledger path, no commit)",
     # L6 (2026-10-31): serve's re-exec rows (`reexec`, `reexec-refused`,
     # `reexec-failed`) in the same serve.journal.jsonl `_log_job_crash`

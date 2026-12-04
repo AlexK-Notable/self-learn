@@ -16,12 +16,14 @@ An examine-only run spools no telemetry of its own; every applied sheet uses
 
 from __future__ import annotations
 
+import copy
 import json
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
 import time
 import uuid
@@ -39,7 +41,7 @@ from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import notices as project_notices
 from .. import report as report_mod
-from .. import report_titles
+from .. import report_impacts, report_titles
 from ..ledger import discover_buckets, resolve_home
 from ..ledger_ops import DEFAULT_DEFER_DAYS
 from ..primitives import chrono, fsops, names, procs
@@ -110,7 +112,7 @@ _CASE_ID_RE = re.compile(r"^case-[0-9a-f]{8}$")
 #: values and cannot drift apart.
 INITIAL_VIEW_KEYS = ("id", "what_i_would_do", "why", "what_evidence_decides_it", "confidence")
 INITIAL_CONFIDENCE = ("clear", "close-call")
-FINDING_KEYS = ("case", "kind", "text", "ref", "holds")
+FINDING_KEYS = ("case", "kind", "text", "ref", "holds", "acted_on")
 FINDING_KINDS = ("examined", "dependency-moved")
 #: S-106 (hand-maintenance cures, lane D): the optional phase B file
 #: of one-line project notices, and the phase B input listing the projects a
@@ -318,6 +320,7 @@ class RunResult:
     #: staged, and how many of them the runner dropped before the ledger.
     decisions_staged: int = 0
     decisions_dropped: int = 0
+    hold_reason: str | None = None
 
     @property
     def status_text(self) -> str:
@@ -325,7 +328,7 @@ class RunResult:
         counts when any was dropped -- ``applied (0 of 3; 3 dropped)`` --
         so a run whose every decision was dropped does not read as a plain
         ``applied``. ``status`` stays the machine value."""
-        return _status_text(self.status, self.decisions_staged, self.decisions_dropped)
+        return self.hold_reason or _status_text(self.status, self.decisions_staged, self.decisions_dropped)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -912,7 +915,10 @@ weigh them as evidence of where the user's line falls."""
 
 def _phase_b_prompt(
     stage: Path, selected: tuple[str, ...], parked: tuple[str, ...], *, discovery: bool = True,
+    report_receipts: bool = False,
 ) -> str:
+    citation_field = ", acted_on?" if report_receipts else ""
+    citation_doctrine = formats.ANSWER_USE_DOCTRINE + "\n" if report_receipts else ""
     return f"""You are the self-learn overseer. The evidence-first view is complete.
 Read skill-reference/PACK.md, EXAMPLES.md and STATUS.md first. Draft, rewrite and reorganise
 every skill against this pack and the available native examples. Report its version and guidance
@@ -1025,8 +1031,8 @@ Every text field is secret-scanned: an evidence item whose quote or ref matches 
 a trace) and the case records with its remaining evidence; a hit in any other field refuses the
 case. Quote the part of a line that proves the point and leave out long tokens, hashes or ids
 that are not the point (a folder path is fine).
-findings.yaml is {{findings: [{{case, kind: examined|dependency-moved, text, ref?, holds?}}]}}.
-On an examined finding, holds is true when the steward's decision stands as it was decided and
+findings.yaml is {{findings: [{{case, kind: examined|dependency-moved, text, ref?, holds?{citation_field}}}]}}.
+{citation_doctrine}On an examined finding, holds is true when the steward's decision stands as it was decided and
 false when it does not; the weekly report counts these, so give it on every examined finding.
 A finding's case must be one of the selected cases; the runner drops a finding that names any
 other case, a parked case included (what you found about a parked case goes in its successor
@@ -1838,6 +1844,7 @@ def _stage_citing(home: Path, stage: Path, answers: list[dict[str, Any]]) -> int
 def _full_inputs(
     home: Path, stage: Path, selected: tuple[str, ...], parked_rows: list[dict[str, Any]],
     *, answers_since: str | None, notes: list[str] | None = None,
+    offered_receipts: set[tuple] | None = None,
 ) -> dict[str, Any]:
     """Write phase B's inputs; answer the user-model document it was given
     (which a `kind: reading` question was validated against until readings
@@ -1863,9 +1870,11 @@ def _full_inputs(
     ]
     clicked = _ask_feedback(asks_now, conversation.feedback_rows(home))
     answers = _question_answers(home, since=answers_since)
+    receipts = report_impacts.staged_answers(home)
     answers_text = _yaml_text({
         "answers": answers,
         "choices": _choice_answers(home),
+        "report_receipts": receipts,
         "feedback": [
             {"ask": q_id, **row} for q_id, rows in clicked.items() for row in rows
         ],
@@ -1878,6 +1887,8 @@ def _full_inputs(
                 "answers.yaml: the user's option choices and feedback clicks were left out "
                 "of phase B's inputs -- the secret scan matched them"
             )
+    elif offered_receipts is not None:
+        offered_receipts.update(tuple(r[k] for k in report_impacts.SOURCE_KEYS) for r in receipts)
     _write_stage(stage, stage / "answers.yaml", answers_text)
     _stage_citing(home, stage, answers)
     _stage_open_asks(home, stage)
@@ -2982,6 +2993,8 @@ def _finalize_model_report(
         runner_notes.append(
             f"report: ran to {model_line_count} lines (guide is {_REPORT_LINE_GUIDE})"
         )
+    if not lines[0].startswith("# "):
+        lines.insert(0, "")
     lines[0] = f"# Overseer report — {date}   run {run_id}   actor overseer   model {model}"
     examined_at = next(i for i, line in enumerate(lines) if line.startswith("## Examined")) + 1
     facts = [
@@ -3089,7 +3102,7 @@ def _record_push_failure(
 
 
 def _validate_findings(
-    data: dict[str, Any], selected: tuple[str, ...]
+    data: dict[str, Any], selected: tuple[str, ...], *, offered_receipts: set[tuple] | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...], list[str]]:
     """Validate findings.yaml ENTRY BY ENTRY (2026-09-27, run a3c1df7c; the
     user's words: "Make the fix."): a malformed finding costs that finding,
@@ -3128,6 +3141,16 @@ def _validate_findings(
         elif "holds" in finding and not isinstance(finding.get("holds"), bool):
             # Humane UI lane 5: the optional verdict is true or false only.
             problem = "holds must be true or false"
+        elif "acted_on" in finding:
+            ref = finding["acted_on"]
+            citation_problem = None
+            if not report_impacts.valid_reference(ref):
+                citation_problem = "malformed answer citation"
+            elif offered_receipts is not None and tuple(ref[k] for k in report_impacts.SOURCE_KEYS) not in offered_receipts:
+                citation_problem = "answer reference absent from the run inputs"
+            if citation_problem:
+                dropped.append(f"{label}: ignored {citation_problem}")
+                finding = {k: v for k, v in finding.items() if k != "acted_on"}
         if problem is not None:
             dropped.append(f"{label}: dropped — {problem}")
             continue
@@ -4416,13 +4439,28 @@ def _model_result(home: Path, operation: dict[str, Any]) -> dict[str, Any] | Non
     action = payload.get("action", "add")
     if action == "add":
         baseline = set(operation.get("baseline") or [])
+        # Compare the writer's on-disk list form. Empty optional fields
+        # may be absent from the Markdown document when it is read back.
+        for key in ("conditions", "basis", "statements"):
+            try:
+                items = user_model._text_list(key, payload.get(key))
+            except user_model.UserModelUsageError:
+                return None
+            payload[key] = user_model._parse_scalar(user_model._fmt_list(items))
+        if not payload.get("held_since"):
+            payload.pop("held_since", None)  # writer supplies today's date
+        for key in ("because", "ref", "held_since"):
+            if isinstance(value := payload.get(key), str):
+                payload[key] = user_model._parse_scalar(value.strip())
+        if isinstance(title := payload.get("title"), str):
+            payload["title"] = title.rstrip()
         matches = [
             row for row in _model_entries(home)
             if row.get("id") not in baseline
             and all(
-                row.get(key) == value
+                row.get(key, [] if key in ("conditions", "basis", "statements") else None) == value
                 for key, value in payload.items()
-                if key not in {"action", "by", "held_since"}
+                if key not in {"action", "by", "recorded_by"}
             )
         ]
         if len(matches) == 1:
@@ -4538,22 +4576,42 @@ def _maintain_manifest(
             lines.append(f"{operation_id}: refused — {outcome['error']}")
 
 
+_manifest_cache: tuple[Path, str, list[dict[str, Any]]] | None = None
+
+
 def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
-    """Read overseer recipes from committed Git truth, never the cache/index."""
-    rows = gitops._git(  # noqa: SLF001 -- committed discovery seam
-        home, "ls-tree", "-r", "--name-only", "HEAD", "--", "cases/runs"
-    ).stdout.splitlines()
+    """Calendar facts and unfinished recipes from the committed runs tree."""
+    global _manifest_cache
+    repo = home.resolve()
+    lookup = gitops._git(repo, "ls-tree", "HEAD", "--", "cases/runs")
+    if lookup.returncode or not lookup.stdout:
+        return []  # a new ledger can have no committed runs yet
+    tree = lookup.stdout
+    cached = _manifest_cache
+    if cached is not None and cached[:2] == (repo, tree):
+        return cached[2]
+    # Pin the scan even if HEAD moves after the fast check.
+    head = gitops.head_sha(repo)
+    tree = gitops._git_ok(repo, "ls-tree", head, "--", "cases/runs").stdout
+    rows = gitops._git_ok(repo, "ls-tree", "-r", "--name-only", head, "--", "cases/runs").stdout.splitlines()
+    cacheable = True
     found: list[dict[str, Any]] = []
     for relpath in rows:
         if not relpath.startswith("cases/runs/") or not relpath.endswith(".json"):
             continue
         run_id = Path(relpath).stem
         try:
-            manifest = execution_evidence.read_manifest(home, run_id)
+            manifest = execution_evidence.read_manifest(repo, run_id, at=head)
         except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError):
+            cacheable = False
             continue
         if manifest.get("version") == 1 and manifest.get("actor") == "overseer":
+            if manifest.get("status") in _TERMINAL_RUN_STATUSES:
+                fields = ("run_id", "status", "week", "started", "trigger", "attempt_count")
+                manifest = {k: manifest.get(k) for k in fields}
             found.append(manifest)
+    if cacheable:
+        _manifest_cache = (repo, tree, found)
     return found
 
 
@@ -4572,7 +4630,7 @@ def _unfinished_manifest(home: Path) -> dict[str, Any] | None:
     ]
     if len(unfinished) > 1:
         raise OverseerError("more than one unfinished overseer manifest")
-    return unfinished[0] if unfinished else None
+    return copy.deepcopy(unfinished[0]) if unfinished else None
 
 
 def has_unfinished_work(home: Path | str) -> bool:
@@ -4761,29 +4819,18 @@ def week_closed(home: Path | str, week: str) -> bool:
         for record in _run_records_for_week(Path(home), week)
     ):
         return True
-    return (failures_dir(home, week) / "closed.md").is_file()
+    return _committed_closeout(Path(home), week)
+
+
+def _committed_closeout(home: Path, week: str) -> bool:
+    rel = (failures_dir(home, week) / "closed.md").relative_to(home).as_posix()
+    lookup = gitops._git(home, "ls-tree", "HEAD", "--", rel)
+    return lookup.returncode == 0 and bool(lookup.stdout)
 
 
 def week_done(home: Path | str, boundary_epoch: float) -> bool:
-    """Whether the overseer week that opened at ``boundary_epoch`` is DONE
-    (S-68): a run for that week completed, or its attempts reached the
-    cap. Read from committed evidence only — the cache is a projection any
-    restart can lose.
-
-    The evidence is a completed run — coverage's `last_run_at` at or after
-    the boundary, or a committed overseer run record that started at or
-    after it and is `complete` — or, since U3, a week whose attempts
-    reached `runs.attempt_cap`: counted from the committed failure notes
-    plus the committed run record, and recorded on that record as
-    `status: closed` / `outcome: attempts-exhausted`.
-
-    This answer HOLDS the scheduler, so `overseer.run` must perform a
-    pending close-out BEFORE it consults this — otherwise a week that
-    reached the cap but whose close-out write failed would be held for
-    ever with its question never written (the S-68 shape, one level up).
-
-    An unreadable timestamp never claims the week is done: the safe
-    direction is to attempt the work, which the attempt cap bounds."""
+    """A reviewed or explicitly closed week is done. Reaching the attempt
+    cap alone leaves publication of the close-out due on the next tick."""
     resolved = Path(home)
     last_run_at = _coverage_last_run_at(resolved)
     if last_run_at is not None:
@@ -4805,7 +4852,7 @@ def week_done(home: Path | str, boundary_epoch: float) -> bool:
         epoch = _iso_epoch(started)
         if epoch is not None and epoch >= boundary_epoch:
             return True
-    return week_attempts(resolved, key) >= attempt_cap(resolved)
+    return _committed_closeout(resolved, key)
 
 
 # ------------------------------------- failure notes and close-out (S-68)
@@ -4944,9 +4991,9 @@ def _close_out_questions(
 def _close_out_if_exhausted(
     home: Path, *, week: str, attempts: int, cap: int, kind: str,
     detail: str | None, unfinished: list[str] | None = None,
-    manual: bool = False,
+    manual: bool = False, applied: int = 0,
 ) -> tuple[str | None, list[str]]:
-    """Ruling 2, for an attempt that failed before any run record existed.
+    """Build the close-out note and questions for an exhausted attempt.
 
     Answers (close-out note text, question lines) — ``(None, [])`` while the
     week still has attempts left, or when a previous run already wrote this
@@ -4960,11 +5007,11 @@ def _close_out_if_exhausted(
     return (
         _closed_note_text(
             week=week, attempts=attempts, kind=kind, detail=detail,
-            unfinished=units,
+            unfinished=units, applied=applied,
         ),
         _close_out_questions(
             week=week, attempts=attempts, kind=kind, detail=detail,
-            unfinished=units,
+            unfinished=units, applied=applied,
         ),
     )
 
@@ -5021,13 +5068,27 @@ def _close_out_pending_week(
             f"of {cap}); it is closed and nothing was decided"
         ),
     )
-    report_path = _commit_failed_attempt(
-        home, None, coverage_path=None, coverage_before=None,
-        report_text=text, date=started[:10], run_id=run_id, week=week,
-        started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
-        closed_text=closed_text, write_note=False,
-    )
-    _notify_week_closed(home, week, attempts, kind, [run_id])
+    # Review B m3 (2026-12-04): the scheduler keeps this week due until the
+    # close-out is written. Journal the try BEFORE the write, so a write or
+    # a notification that raises still arms the two-hour cooldown instead
+    # of being re-entered on the next tick, and journal the failure as
+    # `failed`, so the health view shows it.
+    _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "close-out-attempt", "week": week})
+    try:
+        report_path = _commit_failed_attempt(
+            home, None, coverage_path=None, coverage_before=None,
+            report_text=text, date=started[:10], run_id=run_id, week=week,
+            started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
+            closed_text=closed_text, write_note=False,
+        )
+        _notify_week_closed(home, week, attempts, kind, [run_id])
+    except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
+        _journal(home, {
+            "at": chrono.now_iso(), "run": run_id, "status": "failed", "week": week,
+            "reason": (f"the close-out of the week that opened {week} could not be written "
+                       f"({type(exc).__name__}: {exc}); it is tried again after the two-hour pause")[:300],
+        })
+        raise
     _journal(home, {
         "at": chrono.now_iso(), "run": run_id, "status": "week-closed",
         "week": week, "attempts": attempts, "failure": kind,
@@ -5412,6 +5473,7 @@ def _publish_manifest(
     path = execution_evidence.manifest_path(home, cast(str, manifest["run_id"]))
     paths = [coverage_path, path]
     journal = _manifest_journal(home, manifest)
+    paths += _write_discovery_week(home, intent, manifest)
     intents.add_step(intent, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fsops.atomic_write(path, _manifest_text(manifest), fsync=True)
@@ -5423,7 +5485,6 @@ def _publish_manifest(
         fsops.atomic_write(journal[0], journal[1], fsync=True)
         paths.append(journal[0])
     paths += _write_skill_drafts(home, intent, manifest)
-    paths += _write_discovery_week(home, intent, manifest)
     intents.complete(intent)
     gitops.stage_and_commit(
         home, paths, intent.commit_subject, None
@@ -5478,13 +5539,16 @@ def _write_discovery_week(
         return []
     week = str((manifest.get("skills") or {}).get("week") or manifest.get("week"))
     path = discovery_mod.week_path(home, week)
+    notes = manifest.setdefault("runner_notes", [])
     try:
-        existing: str | None = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        existing = None
+        merged, _ = _publication_base(home, path, lambda text: discovery_mod.week_text(text, week, entry), notes)
+    except (OSError, OverseerError, gitops.GitOpsError) as exc:
+        notes.append(f"{path.name}: weekly discovery publication held ({type(exc).__name__}); "
+                     "this run's decisions are preserved in its manifest.")
+        return []
     intents.add_step(intent, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fsops.atomic_write(path, discovery_mod.week_text(existing, week, entry), fsync=True)
+    fsops.atomic_write(path, merged or discovery_mod.week_text(None, week, entry), fsync=True)
     return [path]
 
 
@@ -5649,6 +5713,42 @@ def _candidate_establishes(
     return False
 
 
+def _verified_item_commit(home: Path, run_id: str, case_id: str, recipe: dict, row: dict,
+                          fields: dict, after: str) -> str | None:
+    """Verify the original item at its mutation commit without changing host or ledger."""
+    n = row["n"]
+    ref = execution_evidence.ExecutionRef(
+        run_id=run_id, case_id=case_id,
+        sheet_sha=recipe["sheet_sha"], sheet_digest=recipe["sheet_digest"],
+        item=n, record_id=row["id"], verb=row["verb"], actor="overseer",
+    )
+    if fields.get("collapse"):
+        sha = execution_evidence.find_compound_proof_commit(
+            home, ref, after=after
+        )
+    else:
+        sha = execution_evidence.find_mutation_commit(home, ref, after=after)
+    if sha is None:
+        return None
+    # The canonical trailer/compound lookup is necessary but not enough:
+    # require the candidate to have changed this record and require the
+    # current ledger to classify the exact original item as established.
+    changed = gitops._git(  # noqa: SLF001 -- candidate content verification
+        home, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
+    ).stdout.splitlines()
+    if not any(row["id"] in path for path in changed):
+        raise OverseerError(
+            f"mutation proof {sha[:8]} did not change {row['id']}"
+        )
+    if not _candidate_establishes(
+        home, _record_at_commit(home, sha, row["id"]), fields
+    ):
+        raise OverseerError(
+            f"mutation proof {sha[:8]} does not establish original item {n}"
+        )
+    return sha
+
+
 def _mutation_proven_completed(
     home: Path,
     manifest: dict[str, Any],
@@ -5663,36 +5763,10 @@ def _mutation_proven_completed(
         n = int(row["n"])
         if n in completed:
             continue
-        ref = execution_evidence.ExecutionRef(
-            run_id=manifest["run_id"], case_id=case_id,
-            sheet_sha=recipe["sheet_sha"], sheet_digest=recipe["sheet_digest"],
-            item=n, record_id=row["id"], verb=row["verb"], actor="overseer",
-        )
         fields = YAML(typ="safe").load(recipe["sheet"])["items"][n - 1]
-        if fields.get("collapse"):
-            sha = execution_evidence.find_compound_proof_commit(
-                home, ref, after=after
-            )
-        else:
-            sha = execution_evidence.find_mutation_commit(home, ref, after=after)
+        sha = _verified_item_commit(home, manifest["run_id"], case_id, recipe, row, fields, after)
         if sha is None:
             continue
-        # The canonical trailer/compound lookup is necessary but not enough:
-        # require the candidate to have changed this record and require the
-        # current ledger to classify the exact original item as established.
-        changed = gitops._git(  # noqa: SLF001 -- candidate content verification
-            home, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
-        ).stdout.splitlines()
-        if not any(row["id"] in path for path in changed):
-            raise OverseerError(
-                f"mutation proof {sha[:8]} did not change {row['id']}"
-            )
-        if not _candidate_establishes(
-            home, _record_at_commit(home, sha, row["id"]), fields
-        ):
-            raise OverseerError(
-                f"mutation proof {sha[:8]} does not establish original item {n}"
-            )
         evidence = "ledger mutation verified against original item"
         if row["verb"] == "replace":
             # E1 fold 1 (gate D1): established only when the state read
@@ -5718,10 +5792,19 @@ def _mutation_proven_completed(
             )
             continue
         if row["verb"] in batch._HOST_OUTCOME_VERBS:  # noqa: SLF001 -- shared executor contract
+            # a-apply hand-off (2026-12-04): a reconsider reject/defer
+            # takes the placed lesson's line out after its ledger commit;
+            # a deferred lesson has left `resolved/`, where the recompile
+            # below looks. Finish that retirement first (a no-op when the
+            # lesson was not placed or its line already left).
+            refused = (
+                verbs.finish_reconsider_retirement(home, row["id"], sha, verb=row["verb"])
+                if row["verb"] in verbs.RECONSIDER_RETIRING_VERBS else []
+            )
             # Sweep 2, R2 (2026-09-27): this item's own target(s) only --
             # see steward._recovered_items.
             recomp = verbs.recompile(home, no_push=True, only_records=[row["id"]])
-            refused = verbs.recompile_refusals(recomp, row["id"])
+            refused = refused + verbs.recompile_refusals(recomp, row["id"])
             if refused:
                 completed[n] = batch.ItemResult(
                     n=n, id=row["id"], verb=row["verb"], rc=1,
@@ -5966,12 +6049,9 @@ def _write_manifest_truth(
         home, manifest,
         status_name="closed" if closed else ("complete" if complete else "unfinished"),
     )
-    report_path = _dated_report_path(
-        home, cast(str, manifest["date"]), cast(str, manifest["run_id"])
-    )
     latest = home / "overseer" / "latest-report.md"
     questions_path = home / "overseer" / "open-questions.yaml"
-    paths = [path, report_path, latest]
+    paths = [path, latest]
     if complete:
         paths.append(questions_path)
     journal = _manifest_journal(home, manifest)
@@ -5990,6 +6070,18 @@ def _write_manifest_truth(
     if cursor is not None:
         paths.append(cursor[0])
     with intents.ledger_write(home):
+        report_path = _dated_report_path(home, manifest["date"], manifest["run_id"])
+        paths.append(report_path)
+        if any(f.get("acted_on") for f in manifest.get("findings", [])):
+            try:
+                previous = execution_evidence.read_manifest(home, manifest["run_id"], at="HEAD")
+            except execution_evidence.ExecutionEvidenceError:
+                previous = {}
+            if previous.get("status") == "complete" and "answer_uses" in previous:
+                if previous["answer_uses"]:
+                    # a finalize rolled forward by recovery publishes here
+                    _start_answer_notices(home, cast(str, manifest["run_id"]))
+                return previous, report_path, latest
         index_rows: dict[str, Any] | None = None
         withdrawn_rows: list[dict[str, Any]] | None = None
         applied: list[dict[str, str]] = []
@@ -6024,6 +6116,15 @@ def _write_manifest_truth(
             home, manifest,
             status_name="closed" if closed else ("complete" if complete else "unfinished"),
         )
+        prior: list[dict] = []
+        additions: list[dict] = []
+        impact_index = None
+        if complete and "answer_uses" not in record and any(f.get("acted_on") for f in record.get("findings", [])):
+            prior, additions = report_impacts.publication(home, record, report_path)
+            if additions:
+                impact_index = home / report_impacts.INDEX
+                paths.append(impact_index)
+            record["answer_uses"] = [r["id"] for r in [*prior, *additions] if r["run_id"] == record["run_id"]]
         intent = intents.begin(
             home, "overseer-run-finalize", paths,
             f"self-learn: overseer finalize {manifest['run_id']}",
@@ -6031,6 +6132,8 @@ def _write_manifest_truth(
         for target in paths:
             intents.add_step(intent, target)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if impact_index is not None:
+            fsops.atomic_write(impact_index, json.dumps([*prior, *additions], ensure_ascii=False, indent=2) + "\n", fsync=True)
         record = report_titles.publication_facts(record, text)
         fsops.atomic_write(path, _manifest_text(record), fsync=True)
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -6060,7 +6163,23 @@ def _write_manifest_truth(
         intents.complete(intent)
         gitops.stage_and_commit(home, paths, intent.commit_subject, None)
         intents.finish(intent)
+        if record.get("answer_uses"):
+            _start_answer_notices(home, cast(str, record["run_id"]))
     return record, report_path, latest
+
+
+def _start_answer_notices(home: Path, run_id: str) -> None:
+    """Review B m1 (2026-12-04): after a publication that cites answers, a
+    host whose Today notice file is missing or damaged starts it, every use
+    other publications made counted as shown, so Today announces only this
+    one's. A file that reads is left alone; a failure only logs."""
+    from .. import answer_delivery
+
+    try:
+        earlier = [r["delivery_key"] for r in report_impacts.history(home) if r.get("run_id") != run_id]
+        answer_delivery.ensure_baseline(home, earlier)
+    except (OSError, ValueError, TimeoutError) as exc:
+        print(f"self-learn overseer: the answer-notice file was not started ({exc})", file=sys.stderr)
 
 
 #: Why an id may not be asked again (fix round 1, gate r1 BLOCKER 1).
@@ -6185,6 +6304,45 @@ class Carried:
     dropped: tuple[str, ...] = ()
 
 
+def _publication_base(home: Path, path: Path, parse: Callable[[str], Any],
+                      notes: list[str]) -> tuple[Any, str | None]:
+    """Validate current bytes, or recover the newest valid committed version.
+    A missing working file starts empty only if HEAD also has no such file.
+    """
+    rel = path.relative_to(home).as_posix()
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = None
+        if not gitops._git_ok(home, "ls-tree", "HEAD", "--", rel).stdout:
+            return None, None
+    if raw is not None:
+        try:
+            return parse(raw.decode("utf-8")), None
+        except (UnicodeError, ValueError, YAMLError, conversation.ConversationError):
+            pass
+    revisions = gitops._git_ok(home, "log", "--first-parent", "--format=%H %ct", "--", rel)
+    for revision in revisions.stdout.splitlines():
+        rev, seconds = revision.split()
+        blob = gitops._git(home, "show", f"{rev}:{rel}", binary=True)
+        if blob.returncode:
+            break  # do not cross a deletion or an unreadable revision
+        try:
+            parsed = parse(blob.stdout.decode("utf-8"))
+        except (UnicodeError, ValueError, YAMLError, conversation.ConversationError):
+            continue
+        message = f"{path.name}: recovered from commit {rev[:12]}"
+        if raw is not None:
+            folder = worker.cache_dir(home) / "overseer" / "recovery"
+            folder.mkdir(parents=True, exist_ok=True)
+            backup = folder / f"{path.name}-{hashlib.sha256(raw).hexdigest()[:20]}.damaged"
+            fsops.atomic_write(backup, raw, mode=0o600, preserve_mode=False)
+            message += f"; original bytes in overseer/recovery/{backup.name}"
+        notes.append(message)
+        return parsed, chrono.now_iso(datetime.fromtimestamp(int(seconds), timezone.utc))
+    raise OverseerError(f"{path.name}: no valid committed version for publication")
+
+
 def _carry_forward(
     home: Path, index: dict[str, Any], withdraw: list[dict[str, str]], *, run_id: str,
 ) -> Carried:
@@ -6196,8 +6354,8 @@ def _carry_forward(
     the index and are appended to `overseer/withdrawn.yaml` with their `why`
     and the whole row (so a reopen puts back exactly what was asked).
     Called under the finalize's lock, so it sees every answer and reopen
-    made while the run was in progress. A previous index or withdrawn file
-    that cannot be read carries nothing and withdraws nothing.
+    made while the run was in progress. Publication requires a validated
+    previous index. An unreadable withdrawal file keeps those asks open.
 
     Fix round 1 (gate r1 BLOCKER 1, MINOR 6): a re-emitted id the user
     may no longer be asked (:func:`_reask_problems`, read again here, under
@@ -6208,21 +6366,20 @@ def _carry_forward(
     now = chrono.now_iso()
     now_dt = conversation._utc(now) or datetime.now(timezone.utc)  # noqa: SLF001
     new_rows = [dict(row) for row in index.get("questions") or [] if isinstance(row, dict)]
-    try:
-        previous = conversation._load_questions(home)  # noqa: SLF001
-    except conversation.ConversationError:
-        notes = [
-            f"withdraw {entry['id']}: not applied -- the question index could not be read"
-            for entry in withdraw
-        ]
-        return Carried({"questions": new_rows}, None, [], notes)
+    notes: list[str] = []
+    previous, recovered_at = _publication_base(home, home / "overseer/open-questions.yaml",
+                                               conversation._parse_questions, notes)
+    previous = previous or []
+    if recovered_at:
+        for row in previous:
+            if row.get("kind") == "ask":
+                row.setdefault("asked_at", recovered_at)
     prior = [row for row in previous if conversation.asks_the_user(row)]
     answered = conversation._answered_ids(home, {row["id"] for row in prior}, previous)  # noqa: SLF001
     choices = conversation.choice_rows(home)
     outcomes = conversation.outcome_rows(home)
     index_floor = _index_floor(home)
     by_id = {row["id"]: row for row in prior}
-    notes: list[str] = []
     reask = _reask_problems(
         home, previous, choices=choices, outcomes=outcomes, answered=answered,
     )
@@ -6623,9 +6780,10 @@ def _apply_skill_retire(
         return
     outcome = skills_mod.apply_retire(home, case_id, step, case_name=str(recipe["case_name"]))
     line = _failure_detail(outcome.line) or outcome.line
-    raw.update(state=outcome.state, line=line)
+    retry = outcome.state == "refused" and outcome.kind in _RETRIED_REFUSAL_KINDS
+    raw.update(state="retry" if retry else outcome.state, line=line, kind=outcome.kind)
     _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "skill-retire", "skill": step.name,
-        "case": case_id, "state": outcome.state})
+        "case": case_id, "state": raw["state"]})
     if outcome.state == "refused":
         refusals.append(line)
     else:
@@ -7094,6 +7252,9 @@ def _execute_manifest(
         # sheet halted: the resume finishes the sheet first).
         if not pair_refused and not halted:
             _apply_skill_retire(home, run_id, case_id, recipe, result, refusals, cue_outcomes)
+            retirement = recipe.get('skill') or {}
+            if retirement.get('action') == 'retire' and retirement.get('state') == 'retry':
+                retry_pending.append(retirement['line'])
         for item in result.items:
             if item.state in ("refused", "stopped", "unresolved-host"):
                 items_not_landed += 1
@@ -7131,11 +7292,13 @@ def _execute_manifest(
                 effect = effects_mod.effect_row(
                     home, lesson=item_result.id, verb=sheet_item.verb,
                     destination=dest if isinstance(dest, str) else None,
-                    hook_activation=gate,
+                    hook_activation=gate, case=case_id,
                 )
+                # F-01: the case is part of the row's identity, so the
+                # Inbox attaches a correction to the case that applied it.
                 if not any(
-                    (row.get("lesson"), row.get("verb"), row.get("destination"))
-                    == (effect["lesson"], effect["verb"], effect["destination"])
+                    (row.get("case"), row.get("lesson"), row.get("verb"), row.get("destination"))
+                    == (effect.get("case"), effect["lesson"], effect["verb"], effect["destination"])
                     for row in attention_effects
                 ):
                     attention_effects.append(effect)
@@ -7474,6 +7637,18 @@ def _execute_manifest(
         manifest["remaining"] = list(manifest.get("remaining") or []) + [
             "observations/questions/report finalization"
         ]
+        if not closed and not manual and attempts >= cap:
+            manifest.update(failure="no-progress", failure_detail=_failure_detail(reason))
+            closed_text, questions = _close_out_if_exhausted(
+                home, week=week, attempts=attempts, cap=cap, kind="no-progress",
+                detail=manifest["failure_detail"], unfinished=manifest["remaining"],
+                applied=application_count,
+            )
+            if closed_text is not None:
+                closed = True
+                manifest["outcome"] = "attempts-exhausted"
+                status_name = "closed"
+                decision = EXIT_PARTIAL if application_count else EXIT_REFUSED
         partial_text = _report_text(
             hand_steps=cast("dict[str, Any] | None", manifest.get("hand_steps")),
             date=cast(str, manifest["date"]), run_id=run_id,
@@ -7676,10 +7851,17 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     trigger = TRIGGER_MANUAL if manual else TRIGGER_SCHEDULED
     trigger_field = {"trigger": TRIGGER_MANUAL} if manual else {}
     started = chrono.now_iso()
-    recovered = intents.recover(home)
-    if recovered.stopped:
-        _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": "; ".join(recovered.stopped)[:300]})
-        return RunResult("stopped", EXIT_STOPPED, run_id)
+    if dry_run:
+        snapshot = intents.classify_status(home)
+        if snapshot.probe != "ok" or snapshot.intents:
+            reason = "preview held: ledger busy, unreadable or awaiting intent recovery"
+            _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": reason})
+            return RunResult("stopped", EXIT_STOPPED, run_id, hold_reason=reason)
+    else:
+        recovered = intents.recover(home)
+        if recovered.stopped:
+            _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": "; ".join(recovered.stopped)[:300]})
+            return RunResult("stopped", EXIT_STOPPED, run_id)
 
     boundary_no_push = no_push
     enabled, _enabled_source = settings.resolve_setting(home, settings.by_name("overseer.enabled"))
@@ -7707,16 +7889,8 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             # A manual run is never held by a done or closed week and never
             # writes a week's close-out (2026-09-24); committed unfinished
             # work is still resumed first, exactly as for a scheduled run.
-            pending_close_out = (
-                not manual
-                and unfinished is None
-                and attempts_before >= cap
-                and not week_closed(home, week)
-            )
-            held = (
-                not manual and unfinished is None and not pending_close_out
-                and week_done(home, boundary)
-            )
+            held = not manual and unfinished is None and week_done(home, boundary)
+            pending_close_out = not manual and unfinished is None and not held and attempts_before >= cap
         except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
             _journal(home, {
                 "at": chrono.now_iso(), "run": run_id, "status": "attempt-start",
@@ -7724,12 +7898,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             })
             raise
         if pending_close_out:
-            # The close-out is checked BEFORE `held`, and deliberately so:
-            # a week at the cap makes `week_done` true, so a close-out whose
-            # write failed (or a process killed between the cap and the
-            # write) would otherwise be held for ever with its question
-            # never written — the exact shape S-68 exists to end, one level
-            # up. It counts nothing of its own and is idempotent.
+            # The scheduler keeps an unpublished close-out due.
             return _close_out_pending_week(
                 home, run_id=run_id, week=week, attempts=attempts_before, cap=cap,
             )
@@ -7811,7 +7980,9 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     # phase S and phase B are shown (`_question_answers`).
     previous_last_run = previous.get("last_run_at")
     answers_since = previous_last_run if isinstance(previous_last_run, str) and previous_last_run else None
-    since = previous.get("last_run_at") or chrono.now_iso(datetime.now(timezone.utc) - timedelta(days=7))
+    # A case opened after this snapshot belongs to the next weekly window.
+    cutoff = datetime.now(timezone.utc)
+    since = previous.get("last_run_at") or chrono.now_iso(cutoff - timedelta(days=7))
     all_week = cases.list_cases(home, since=since)
     week_rows = cases.list_cases(home, since=since, only_ok=True)
     excluded = sum(1 for row in all_week if not row.get("frozen_ok", True))
@@ -7895,7 +8066,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             )
             _journal(home, {"at": chrono.now_iso(), "run": run_id,
                 "status": "coverage-row-dropped", "case": row.get("case")})
-    now_dt = datetime.now(timezone.utc)
     try:
         # 2026-09-28 (fail-state audit finding 9): a bad entry in either
         # phase-A file costs that entry (a selected case left without a
@@ -7917,7 +8087,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             for line in phase_a_drops:
                 _journal(home, {"at": chrono.now_iso(), "run": run_id,
                     "status": "phase-a-entry-dropped", "reason": line})
-        coverage_text = _coverage_text(previous, selection, coverage_rows, offered, now_dt, trigger)
+        coverage_text = _coverage_text(previous, selection, coverage_rows, offered, cutoff, trigger)
     except (OverseerError, population_mod.CoverageError) as exc:
         detail = _failure_detail(exc)
         _commit_phase_a_failure(
@@ -7966,8 +8136,12 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     # The cost falls on a writer that waits past
     # `gitops.COMMIT_LOCK_TIMEOUT`: a clean refusal (a person's verb), or
     # one discarded model call for a worker batch -- never a lesson.
-    lock_context = intents.ledger_write(home)
+    lock_context = gitops.commit_lock(home) if dry_run else intents.ledger_write(home)
     with _DeferredNotice() as deferred_notice, lock_context:
+        if dry_run and any(intents.intents_dir(home).glob("*.json")):
+            reason = "preview held: an interrupted write awaits ledger recovery"
+            _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": reason})
+            return RunResult("stopped", EXIT_STOPPED, run_id, model_calls, hold_reason=reason)
         if not dry_run:
             coverage_before = coverage_path.read_bytes() if coverage_path.is_file() else None
             intent = intents.begin(home, "overseer-run", [coverage_path], f"self-learn: overseer run {started[:10]}")
@@ -7987,9 +8161,10 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         skill_state = skills_mod.writing_state(home)
         input_notes: list[str] = []
         try:
+            offered_receipts: set[tuple] = set()
             model_doc = _full_inputs(
                 home, stage, selected, parked_rows, answers_since=answers_since,
-                notes=input_notes,
+                notes=input_notes, offered_receipts=offered_receipts,
             )
             # SK3: the skills self-learn owns, the vetoes and the steward's
             # skill proposals, as phase B's inputs (never raises for the
@@ -8021,9 +8196,10 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                 model_calls=model_calls, guard=guard, trigger=trigger,
                 kind="invocation", reason=f"phase B inputs could not be prepared: {exc}",
             )
-        formats.write(stage, "B")
+        formats.write(stage, "B", report_receipts=bool(offered_receipts))
         prompt_b = _phase_b_prompt(
             stage, selected, tuple(row["case"] for row in parked_rows), discovery=discovery_on,
+            report_receipts=bool(offered_receipts),
         )
         if prompt_platform.windows():
             from .. import prompts_windows
@@ -8335,7 +8511,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                 _journal(home, {"at": chrono.now_iso(), "run": run_id,
                     "status": "file-dropped", "file": "findings.yaml", "reason": str(exc)})
             findings, examined_ids, finding_drops = _validate_findings(
-                findings_data, selected,
+                findings_data, selected, offered_receipts=offered_receipts,
             )
             review = review_counts(findings_data, findings, parsed=not findings_parse,
                                    withheld="findings.yaml" in withheld)
@@ -8383,7 +8559,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     ],
                 }
                 coverage_text = _coverage_text(
-                    previous, examined_selection, coverage_rows, offered, now_dt, trigger,
+                    previous, examined_selection, coverage_rows, offered, cutoff, trigger,
                 )
                 if not dry_run:
                     fsops.atomic_write(coverage_path, coverage_text, fsync=True)

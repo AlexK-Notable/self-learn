@@ -1167,36 +1167,42 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
             fallback_group=run_id,
             cwd=spec.cwd,
         )
-        write_event_log(
-            surface,
-            run_id,
-            meta={
-                "surface": surface,
-                "model_observations": model_observations,
-                "run_id": run_id,
-                "session_id": outcome.session_id if outcome is not None else None,
-                "cost_usd": outcome.cost_usd if outcome is not None else None,
-                "turns": outcome.turns if outcome is not None else None,
-                "failure": outcome.failure if outcome is not None else "exit",
-                # 2026-09-27 (fail-state audit finding 4).
-                "failure_class": outcome.failure_class if outcome is not None else None,
-                # 2026-09-26: prompt-cache counts (`SdkOutcome.usage_*`).
-                "usage_first_response": (
-                    outcome.usage_first_response if outcome is not None else None
-                ),
-                "usage_session": outcome.usage_session if outcome is not None else None,
-                # 2026-09-28: the transcript copy (`session_copies`).
-                "transcript": transcript,
-            },
-            events=events,
-        )
-        # `E-5`/`F-3`/`MS4` -- retention now runs at session END, not
-        # START: a STARTING session must never unlink a running
-        # session's in-flight log. The CLI's own call site never has a
-        # second in-flight run in this process (`run_sync` blocks), so
-        # this is a pure timing move, not a behaviour change to what
-        # ends up retained.
-        prune_event_logs(surface)
+        try:
+            write_event_log(
+                surface,
+                run_id,
+                meta={
+                    "surface": surface,
+                    "model_observations": model_observations,
+                    "run_id": run_id,
+                    "session_id": outcome.session_id if outcome is not None else None,
+                    "cost_usd": outcome.cost_usd if outcome is not None else None,
+                    "turns": outcome.turns if outcome is not None else None,
+                    "failure": outcome.failure if outcome is not None else "exit",
+                    # 2026-09-27 (fail-state audit finding 4).
+                    "failure_class": outcome.failure_class if outcome is not None else None,
+                    # 2026-09-26: prompt-cache counts (`SdkOutcome.usage_*`).
+                    "usage_first_response": (
+                        outcome.usage_first_response if outcome is not None else None
+                    ),
+                    "usage_session": outcome.usage_session if outcome is not None else None,
+                    # 2026-09-28: the transcript copy (`session_copies`).
+                    "transcript": transcript,
+                },
+                events=events,
+            )
+            # `E-5`/`F-3`/`MS4` -- retention now runs at session END, not
+            # START: a STARTING session must never unlink a running
+            # session's in-flight log. The CLI's own call site never has a
+            # second in-flight run in this process (`run_sync` blocks), so
+            # this is a pure timing move, not a behaviour change to what
+            # ends up retained.
+            prune_event_logs(surface)
+        except OSError as exc:
+            try:
+                spec.log(f"run: sdk backend: event log I/O failed ({exc})")
+            except OSError:
+                pass  # the diagnostic may use the same unavailable disk
 
     assert outcome is not None
     # U-kl4: attach the resolved child pid (if any) to the outcome the

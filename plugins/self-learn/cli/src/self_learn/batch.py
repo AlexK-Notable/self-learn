@@ -42,7 +42,7 @@ from ruamel.yaml import YAML
 
 from . import cases, execution_evidence, gitops, intents, sentinel, verbs
 from .cases import CASE_ID_RE
-from .compilers import CompileError
+from .compilers import CompileError, DEFAULT_REFERENCE_BASENAME
 from .scan import refusal_text
 from .ledger_ops import (
     LIVE_STATUSES,
@@ -1210,13 +1210,23 @@ def classify(
             # rollback is `hook deactivate`, not the gate). A placed-only
             # hook is at the gate's state only while the gate is off.
             return registered or not hook_activation
-        if want_dest == "reference" and want_ref is not None:
-            return routing.get("reference_file") == want_ref
+        if want_dest == "reference":
+            # A forbidden shelf decision must reach the actor's refusal even
+            # when the lesson already occupies exactly that shelf.
+            if actor in REFERENCE_REFUSED_ACTORS:
+                return False
+            return (routing.get("reference_file") or DEFAULT_REFERENCE_BASENAME) == (
+                want_ref or DEFAULT_REFERENCE_BASENAME
+            )
+        if want_dest == "new-skill":
+            return routing.get("new_skill") == want_ref
         if want_dest == "claude-md":
             # U3b: a re-decision may move a lesson between claude-md's own
             # variants (a CLAUDE.md line -> a path-scoped rule); the same
             # destination word is not the same place.
-            return _claude_md_qualifier(routing) == want_ref
+            if _claude_md_qualifier(routing) != want_ref:
+                return False
+            return f.get("rules_paths") is None or list(routing.get("rules_paths") or ()) == f["rules_paths"]
         return True
     if verb == "reject":
         return record.status == "rejected"
@@ -2270,7 +2280,7 @@ _STOP_CODES = frozenset({5, 6, 7})
 # effects. Their owner-returned result must be receipted before a dependent
 # item starts; a mutation trailer proves only the ledger leg.
 _HOST_OUTCOME_VERBS = frozenset(
-    {"route", "reject", "retire", "supersede", "replace"}
+    {"route", "reject", "defer", "retire", "supersede", "replace"}
 )
 
 
@@ -3378,11 +3388,9 @@ def _run_items(
                         # says routed, the host file may not), and only a
                         # runner can report that obligation -- so the sheet
                         # halts. One that failed with HEAD still where it was
-                        # wrote nothing at all: every one of these five verbs
-                        # commits the ledger before it touches a host file
-                        # (`_execute_route`, `reject`, `_retire_impl`,
-                        # `supersede`), so an unchanged HEAD proves the host
-                        # was never reached. That is an ordinary refusal, and
+                        # wrote nothing at all: these verbs commit the ledger
+                        # before touching the host. An unchanged HEAD proves
+                        # the host was never reached. That is an ordinary refusal, and
                         # it is already receipted above; the rest of the sheet
                         # runs. (The steward's first real run, 2026-09-21,
                         # lost five prepared cases to a halt over a route

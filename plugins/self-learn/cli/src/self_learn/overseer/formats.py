@@ -152,6 +152,8 @@ def closed_sets() -> dict[str, Any]:
         "findings": {
             "entry_keys": list(run.FINDING_KEYS),
             "kind": list(run.FINDING_KINDS),
+            "acted_on": {"receipt_fields": list(run.report_impacts.SOURCE_KEYS),
+                         "result_fields": [["result: kept"], ["sheet", "item"]]},
         },
         # S-117: an ask is the only kind, and every ask
         # states its default (a system or register ask takes the runner's).
@@ -624,7 +626,14 @@ every proposal parked.
     return [str(line) for line in text.splitlines()]
 
 
-def _rules(phase: str) -> str:
+ANSWER_USE_DOCTRINE = """When an earlier answer affects a decision, carry its exact receipt into the finding.
+Copy source_date, source_edition, question_id, answer_ref and revision from answers.yaml's
+report_receipts into acted_on. For a decision you examined and upheld because of that
+answer, add result: kept. For an applied change, add sheet (its filename) and item (its
+one-based number). Omit acted_on for discussion, refusals and proposals alone."""
+
+
+def _rules(phase: str, *, report_receipts: bool = False) -> str:
     from . import discovery, run
 
     lines = [
@@ -805,6 +814,8 @@ def _rules(phase: str) -> str:
             lesson_writing.inlined(),
             lesson_writing.AGENT_SHEET_NOTE,
         ]
+    if phase == "B" and report_receipts:
+        lines.extend(["", "## Decisions that used a report answer", "", ANSWER_USE_DOCTRINE])
     return "\n".join(lines) + "\n"
 
 
@@ -1350,7 +1361,7 @@ def skill_examples() -> dict[str, str]:
     }
 
 
-def write(workspace: Path, phase: str) -> Path:
+def write(workspace: Path, phase: str, *, report_receipts: bool = False) -> Path:
     """Write the formats for *phase* (``"A"``, ``"S"`` or ``"B"``) into
     ``<workspace>/formats/``; phase B adds its files to phase A's. Phase A
     sees no case or sheet vocabulary: it is blind to the steward's
@@ -1376,7 +1387,7 @@ def write(workspace: Path, phase: str) -> Path:
         files["closed-sets.yaml"] = _dump(
             {key: sets[key] for key in ("selection", "initial_views")}
         )
-    files["README.md"] = _rules(phase)
+    files["README.md"] = _rules(phase, report_receipts=report_receipts)
     if phase == "B" and prompt_platform.windows():
         from .. import prompts_windows
 

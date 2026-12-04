@@ -479,6 +479,18 @@ def role_of(
     return "relay"
 
 
+def needs_sender_retry(entry: dict, sent: provenance.SentIndex) -> bool:
+    """Could a missing delivery change who gets credit for these words?"""
+    if sent.complete:
+        return False
+    role = role_of(entry, sent=sent)
+    if role not in ("user", "agent") or entry.get("promptSource") == provenance.SUGGESTION_ACCEPTED:
+        return False
+    wrapped = provenance.is_hc_delivered(_raw_text(entry))
+    # Untagged words can lose user credit; a wrapped delivery can gain it.
+    return (role == "user" and not wrapped) or (role == "agent" and wrapped)
+
+
 def _typed(entry: dict, text: str, sent: provenance.SentIndex | None) -> str:
     """Rule 10: a typed turn is the person's unless an agent wrote it."""
     return "agent" if provenance.agent_written(entry, text, sent) else "user"
@@ -589,11 +601,12 @@ def _role(
     """:func:`role_of` with rule 10 in full: for an entry the other rules
     call ``user``, the caller's ``sent`` when it passes one (a run that
     swept its sends once, R2), else the sends under ``roots``, swept now."""
+    if sent is not None:
+        return role_of(e, in_subagent_file=in_subagent_file, sent=sent)
     role = role_of(e, in_subagent_file=in_subagent_file)
-    if role != "user":
+    if role != "user" and not (role == "agent" and provenance.is_hc_delivered(_raw_text(e))):
         return role
-    if sent is None:
-        sent = reader.index() if reader else sent_index(roots)
+    sent = reader.index() if reader else sent_index(roots)
     return role_of(e, in_subagent_file=in_subagent_file, sent=sent)
 
 
@@ -786,9 +799,7 @@ def _match(quote: str, text: str) -> str | None:
 
 
 def _anchor(quote: str) -> str:
-    """The longest run of letters/digits in ``quote``: a cheap raw-line
-    prefilter -- folding never changes such a run, so a line whose raw
-    JSON lacks it cannot match."""
+    """The longest ASCII alphanumeric run in an ellipsis-separated piece."""
     runs = re.findall(r"[A-Za-z0-9]+", quote)
     return max(runs, key=len) if runs else ""
 
@@ -797,11 +808,8 @@ def _find_in(lines: Sequence[str], quote: str, roles: tuple[str, ...] | None = N
     """1-based lines whose entry text contains ``quote`` (exactly or
     folded), limited to entries whose :func:`role_of` is in ``roles``
     when given."""
-    anchor = _anchor(quote)
     hits: list[int] = []
     for i, raw in enumerate(lines, 1):
-        if anchor and anchor not in raw:
-            continue
         e = _entry(raw)
         if e is None or (roles is not None and role_of(e) not in roles):
             continue

@@ -78,8 +78,8 @@ def _unfinished(monkeypatch, last_attempt: float) -> None:
 def _night(monkeypatch, *, target: float, mine_finished: float | None) -> None:
     """Today's mine target (and so yesterday's, a day before it) and when
     the mine last finished."""
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now: target)
-    monkeypatch.setattr(serve, "_day_target", lambda now, days: target + days * 24 * HOUR)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now, home=None: target)
+    monkeypatch.setattr(serve, "_day_target", lambda now, days, home=None: target + days * 24 * HOUR)
     monkeypatch.setattr(
         serve.miner, "last_run_iso",
         lambda: None if mine_finished is None else _iso(mine_finished),
@@ -149,6 +149,52 @@ def test_with_the_cache_lost_the_committed_attempt_is_the_retry_clock(tmp_path, 
     _unfinished(monkeypatch, NOW - HOUR)
     assert serve._steward_is_due(home, cache, NOW) is False
     assert serve._steward_is_due(home, cache, NOW - HOUR + steward.RETRY_SECS) is True
+
+
+def _waiting_run(monkeypatch, *, started: float, last_attempt: float, waiting: bool) -> None:
+    """One unfinished run; `waiting` says whether its only open work is
+    decisions the ledger refused (`steward._waiting_on_ledger`)."""
+    monkeypatch.setattr(serve.steward, "committed_manifests", lambda actual: [{
+        "run_id": "run-waiting", "status": "unfinished",
+        "started_at": _iso(started), "last_attempt_at": _iso(last_attempt),
+    }])
+    monkeypatch.setattr(serve.steward, "_waiting_on_ledger", lambda manifest: waiting)
+
+
+def test_a_run_waiting_on_the_ledger_does_not_hold_new_work_past_its_slot(
+    tmp_path, monkeypatch
+):
+    """General review 2026-12-04 M1: a run whose only open work is a
+    decision the ledger refused waits up to seven days. Before, any open run
+    made the due check answer only the two-hour retry, and the run selected
+    nothing new. Now the night's new work is due beside it, and the job is
+    told to select it; a run with other open work still holds it (control)."""
+    home, cache = _home(tmp_path, monkeypatch)
+    _night(monkeypatch, target=NOW - 2 * HOUR, mine_finished=NOW - HOUR)
+    _one_new_lesson(monkeypatch, tmp_path, committed=NOW - 30 * 60)
+    # the waiting run took yesterday's slot and was re-driven an hour ago
+    _waiting_run(monkeypatch, started=NOW - 26 * HOUR, last_attempt=NOW - HOUR, waiting=True)
+    assert serve._steward_is_due(home, cache, NOW) is True
+    assert serve._steward_selects_new(home, cache, NOW) is True
+    # control: the same run with open work of its own blocks until its retry
+    _waiting_run(monkeypatch, started=NOW - 26 * HOUR, last_attempt=NOW - HOUR, waiting=False)
+    assert serve._steward_is_due(home, cache, NOW) is False
+
+
+def test_a_retry_of_a_waiting_run_selects_nothing_new_before_the_slot(tmp_path, monkeypatch):
+    """The two-hourly retry of a waiting run re-drives its refused decision
+    only: a lesson mined after tonight's run waits for tomorrow's slot, as it
+    would with no run open."""
+    home, cache = _home(tmp_path, monkeypatch)
+    _night(monkeypatch, target=NOW - 20 * HOUR, mine_finished=NOW - 19 * HOUR)
+    _one_new_lesson(monkeypatch, tmp_path, committed=NOW - HOUR)
+    # the waiting run took tonight's slot; its last re-drive was 3 h ago
+    _waiting_run(monkeypatch, started=NOW - 19 * HOUR, last_attempt=NOW - 3 * HOUR, waiting=True)
+    assert serve._steward_is_due(home, cache, NOW) is True, "the retry is due"
+    assert serve._steward_selects_new(home, cache, NOW) is False
+    # control: once the next night's slot opens the same lesson is selected
+    _night(monkeypatch, target=NOW - 2 * HOUR, mine_finished=NOW - HOUR)
+    assert serve._steward_selects_new(home, cache, NOW) is True
 
 
 def test_the_retry_interval_is_the_miners_attempt_cooldown():
@@ -288,7 +334,7 @@ def test_the_heartbeat_preview_names_the_instant_the_unfinished_run_becomes_due(
     _unfinished(monkeypatch, attempt)
     _journal(cache, {"ts": _iso(attempt), "run_id": "run-held", "status": "attempt-start"})
     monkeypatch.setattr(serve.steward, "last_run_iso", lambda actual: _iso(NOW - 30 * HOUR))
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now: now + 60)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now, home=None: now + 60)
 
     preview = serve._describe_next(home, cache, NOW)
     steward_at = preview.split("steward at ", 1)[1].split(" ", 1)[0]
@@ -335,9 +381,9 @@ def _tonight_done(monkeypatch) -> None:
     tonight's slot is open; every other day's target is noon + 6 h of that
     day (always later than NOW + 11 h for tomorrow, whatever the zone)."""
     target = NOW - 2 * HOUR
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now: target)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now, home=None: target)
     monkeypatch.setattr(serve.miner, "last_run_iso", lambda: _iso(target + 600))
-    monkeypatch.setattr(serve, "_target_for", lambda when: when + 6 * HOUR)
+    monkeypatch.setattr(serve, "_target_for", lambda when, home=None: when + 6 * HOUR)
 
 
 def test_the_preview_after_a_completed_run_names_the_next_nights_slot(tmp_path, monkeypatch):
@@ -531,3 +577,27 @@ def test_both_jobs_take_one_census_each(tmp_path, monkeypatch):
 
 def test_a_tick_with_no_job_takes_no_census(tmp_path, monkeypatch):
     assert _tick_with(monkeypatch, tmp_path, premises=False, steward_due=False) == []
+
+
+def test_unchanged_completed_slot_skips_manifest_and_queue_walks(tmp_path, monkeypatch):
+    from support import make_home
+    home = make_home(tmp_path)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    now = time.time()
+    calls = []
+    def manifests(h):
+        calls.append("manifests")
+        return [{"status": "complete", "started_at": _iso(now - 30)}]
+    monkeypatch.setattr(serve.settings, "resolve_setting", lambda h, setting: (True, "test")
+                        if setting.name == "steward.enabled" else (3600, "test"))
+    monkeypatch.setattr(serve.steward, "committed_manifests", manifests)
+    monkeypatch.setattr(serve, "_eligible_input_paths", lambda h: calls.append("queue") or [])
+    assert not serve._steward_is_due(home, cache, now)
+    assert not serve._steward_is_due(home, cache, now + 60)
+    assert calls == ["manifests"]
+    from support import commit_all
+    (home / "change").touch()
+    commit_all(home, "new head")
+    assert not serve._steward_is_due(home, cache, now + 61)
+    assert calls == ["manifests", "manifests"]

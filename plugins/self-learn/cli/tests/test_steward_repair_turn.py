@@ -362,7 +362,7 @@ def test_a_status_refusal_is_collected_only_when_the_status_is_known_unchanged(t
 # ------------------------------------------------------------ §4.6
 
 
-def test_the_sent_back_block_sits_just_before_the_open_cases(tmp_path, monkeypatch):
+def test_the_sent_back_block_sits_just_before_the_lesson_briefs(tmp_path, monkeypatch):
     home = make_env(tmp_path).ledger
     run = steward_prompt.RunContext(
         run_id="run-000000000001", stage_dir=tmp_path / "stage", packet_index=1,
@@ -378,9 +378,7 @@ def test_the_sent_back_block_sits_just_before_the_open_cases(tmp_path, monkeypat
 
     assert [name for name, _ in plain.blocks] == list(steward_prompt._BLOCK_ORDER)
     names = [name for name, _ in packet.blocks]
-    # 2026-09-26: `open_cases` moved with the per-packet part; the sent-back
-    # block still sits just before it.
-    at = steward_prompt._BLOCK_ORDER.index("open_cases")
+    at = steward_prompt._BLOCK_ORDER.index("briefs")
     assert names == [*steward_prompt._BLOCK_ORDER[:at], "sent_back",
                      *steward_prompt._BLOCK_ORDER[at:]]
     body = dict(packet.blocks)["sent_back"]

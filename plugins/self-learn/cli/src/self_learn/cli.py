@@ -335,7 +335,13 @@ def _cmd_grant(args: argparse.Namespace) -> int:
             return EXIT_OK
         if args.grant_command == "revoke":
             ended = grants.revoke(home, args.id, note=args.note)
-            print(f"grant revoke: {args.id} {'ended' if ended else 'was already revoked; nothing changed'}")
+            current = grants.active(home)
+            status = "ended" if ended else "was already revoked"
+            if current is None:
+                print(f"grant revoke: {args.id} {status}. No standing grant is in force.")
+            else:
+                print(f"grant revoke: {args.id} {status}. {current.id} ({current.statement}) "
+                      f"is in force. To end that grant, run `self-learn grant revoke {current.id}`.")
             return EXIT_OK
         if args.grant_command == "list":
             rows = grants.list_rows(home)
@@ -2167,6 +2173,11 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 f"{len(result.folded)} folded, {len(result.recurrences)} "
                 f"recurrence(s), {result.fires} fire(s)"
             )
+            engine_info = engine if isinstance(engine := getattr(result, "engine", None), dict) else {}
+            for line in engine_info.get("notices") or ():
+                print(f"mine run: {line}")
+            if result.status == "failed" and engine_info.get("reason"):
+                print(f"mine run: {engine_info['reason']}")
         if result.status == "landed-uncommitted":
             # BLOCKER B (c): records written, commit failed, cursors gone.
             # Round 7 MAJOR 4: no longer data loss — name the recovery.
@@ -2389,6 +2400,7 @@ def _cmd_steward(args: argparse.Namespace) -> int:
                     "abandoned": result.abandoned,
                     "abandoned_units": result.abandoned_units,
                     "close_out_error": result.close_out_error,
+                    "ledger_held": result.ledger_held,
                     "coverage": result.coverage,
                     "stopped": result.stopped,
                 }
@@ -2422,6 +2434,10 @@ def _cmd_steward(args: argparse.Namespace) -> int:
         for line in result.recompile_skipped:
             # 2026-09-28: the post-run recompile's skips, one pass.
             print(f"steward run: recompile skipped {line}")
+        for line in result.ledger_held:
+            # A decision the ledger refused with a retried kind waits up to
+            # seven days; without this line an owner saw only "1 unfinished".
+            print(f"steward run: held by a ledger refusal — {line}")
     if result.status == "stopped":
         _print_unattended_stop("steward", result.stopped)
         return gitops.EXIT_GIT_FAILED
@@ -2479,9 +2495,10 @@ def _cmd_doctor_miner(home: Path) -> int:
     :func:`mining.waiting.preflight`. A stuck item is a WARN, never a FAIL, so this verb
     always exits 0. The miner's cache folder is read where
     `miner.miner_dir` writes it, never created."""
-    from .mining import waiting as mining_waiting
+    from .mining import sources as mining_sources, waiting as mining_waiting
 
-    for row in mining_waiting.preflight(worker.cache_dir() / "miner"):
+    mdir = worker.cache_dir() / "miner"
+    for row in [*mining_waiting.preflight(mdir), *mining_sources.preflight(mdir)]:
         print(f"doctor: {row.verdict} {row.name} — {row.detail}")
     return EXIT_OK
 
@@ -3967,14 +3984,26 @@ def _cmd_host_inner(args: argparse.Namespace, home) -> int:
                 )
         return EXIT_OK
     if args.host_command == "rebind":
+        rebuild_warnings: list[str] = []
         try:
-            bucket = hosts_mod.host_rebind(home, args.ref, args.new_path, note=args.note)
+            bucket = hosts_mod.host_rebind(
+                home, args.ref, args.new_path, note=args.note, warnings=rebuild_warnings
+            )
         except (hosts_mod.HostsError, LedgerOpsError) as exc:
             print(f"self-learn host rebind: {exc}", file=sys.stderr)
             return EXIT_USAGE
         target = Path(args.new_path).expanduser().resolve()
         print(f"host rebind: {args.ref} → {target}")
         print(f"  bucket: {bucket}")
+        if rebuild_warnings:
+            # The rebind landed, but some of the project's files were not
+            # rebuilt: never plain success (general review 2026-12-04 m1).
+            # 8, as for a sheet: the ledger DID change and part of the work
+            # was refused.
+            print("  not every project file was rebuilt:")
+            for line in rebuild_warnings:
+                print(f"  - {line}")
+            return EXIT_BATCH_PARTIAL
         return EXIT_OK
 
     if args.host_command == "remove":
@@ -4503,7 +4532,8 @@ def _cmd_title(args: argparse.Namespace) -> int:
             print(f"Unreadable: {record_id}")
         for record_id, reason in result["skipped"].items():
             print(f"Skipped {record_id}: {reason}")
-        print(f"{result['remaining']} readable lessons still need titles.")
+        noun = "reports" if args.reports else "lessons"
+        print(f"{result['remaining']} readable {noun} still need titles.")
     return int(args.title_command == "backfill" and args.apply and bool(result["skipped"]))
 
 

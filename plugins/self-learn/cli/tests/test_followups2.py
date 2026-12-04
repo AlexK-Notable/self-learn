@@ -572,3 +572,22 @@ def test_a_login_terminal_not_found_names_claude_as_the_command(tmp_path, monkey
     result = answers.run(tmp_path, login["id"], login=True)
     assert result.exit == answers.EXIT_NO_TERMINAL and result.to_json()["command"] == "claude"
     assert result.to_json()["brief"] is None
+
+
+@pytest.mark.parametrize("after_stop", [False, True])
+def test_stop_keeps_ownership_when_systemctl_cannot_verify(tmp_path, monkeypatch, after_stop):
+    from support import make_home
+
+    home = make_home(tmp_path)
+    _, item_id = _launched(home, tmp_path, monkeypatch)
+    answers.claim(home, item_id, "ours")
+    shim = tmp_path / "shim-bin" / "systemctl"
+    shim.write_text("#!/bin/sh\n" + (
+        'if [ "$2" = stop ]; then echo stopping > "$SHIM_STATE"; exit 0; fi\n'
+        'read state < "$SHIM_STATE"; if [ "$state" = active ]; then echo active; exit 0; fi\n'
+        if after_stop else ""
+    ) + "echo 'Connection unavailable' >&2\nexit 1\n")
+    with pytest.raises(answers.AnswerError, match="Connection unavailable"):
+        answers.stop(home, item_id)
+    assert attention._claim(home, item_id, datetime.now(timezone.utc))["session"] == "ours"
+    assert not attention._run_record(home, item_id).get("stopped_at")

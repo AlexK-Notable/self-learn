@@ -418,6 +418,7 @@ _SHEET_KEYS = {
 
 #: The steward's own direct calls into `cases`, by what they do.
 _STEWARD_CASES_CALLS = {
+    "holds_from_rows": "read: groups already-loaded case rows without accessing the ledger",
     "record": "writes a case -- driven in test 1c",
     "observe": "adds an observation: a note for the overseer, or the runner's own "
                "`abandoned` line on its own case -- driven in test 1c (allowed)",
@@ -1134,7 +1135,7 @@ def test_finding_4_the_next_attempts_brief_no_longer_lists_a_held_input(tmp_path
     by_hand: list[str] = []
 
     def write(spec):
-        prompts.append(spec.prompt)
+        prompts.append(Path(spec.append_system_prompt_file).read_text() + "\n\n" + spec.prompt)
         if not by_hand:
             by_hand.append(_person_parks(home, [x], tmp_path))
         return _ok()  # writes no case at all
@@ -1146,7 +1147,7 @@ def test_finding_4_the_next_attempts_brief_no_longer_lists_a_held_input(tmp_path
     assert _ids(prompts[0]) == [x, y]  # control: both were inputs at first
     last = prompts[-1]
     assert _ids(last) == [y], _ids(last)
-    held_block = last.split(steward_prompt.HELD_TITLE, 1)[1][:600]
+    held_block = last.split("=== open_cases ===", 1)[1].split("=== output_contract ===", 1)[0]
     assert f"- {x}: {by_hand[0]} (authority-unclear)" in held_block
     row = _packet(home, first.run_id)["dispositions"][x]
     assert row["state"] == "held", row
@@ -1337,7 +1338,7 @@ def test_risk_4_a_tampered_parked_case_still_holds_its_lesson_and_says_so(
     prompts: list[str] = []
 
     def write(spec):
-        prompts.append(spec.prompt)
+        prompts.append(Path(spec.append_system_prompt_file).read_text() + "\n\n" + spec.prompt)
         return _write_decision_stage(spec)
 
     monkeypatch.setattr(steward.invocation, "write_session", write)
@@ -1426,7 +1427,11 @@ def test_s1d_d1_a_redrive_after_the_release_never_sends_the_pre_hold_line(
     _overseer_decides(home, parked, [x], tmp_path)
     assert x in _eligible(home)  # control: released and undecided
 
-    third = steward.run(home)
+    # The scheduler's retry before the night's slot: a run waiting on the
+    # ledger alone no longer holds new work back (general review 2026-12-04
+    # M1), so a run that may select would decide the released X in a new run
+    # beside this re-drive; this test is about the re-drive.
+    third = steward.run(home, select_new=False)
 
     assert third.run_id == first.run_id
     rows = _packet(home, first.run_id)["dispositions"]
@@ -1538,7 +1543,10 @@ def test_s1d_r2_a_release_while_a_run_is_unfinished_makes_the_steward_due(
     time.sleep(1.1)
     _overseer_decides(home, parked, [x], tmp_path)
     time.sleep(1.1)
-    second = steward.run(home)
+    # The scheduler's retry before the night's slot (`select_new=False`): a
+    # run waiting on the ledger alone no longer holds new work back (general
+    # review 2026-12-04 M1), so only this retry selects nothing.
+    second = steward.run(home, select_new=False)
     assert second.run_id == first.run_id  # control: a resume, which selects nothing
     assert _head_manifest(home, first.run_id)["status"] == "complete"
     assert x in _eligible(home)
@@ -1551,9 +1559,12 @@ def test_s1d_r2_a_release_while_a_run_is_unfinished_makes_the_steward_due(
 def test_s1d_r2_a_completed_run_with_nothing_new_is_not_due(tmp_path, monkeypatch):
     """The control for R2's change: measuring from the last selection must
     not make the steward due for work every run already saw. A run selects
-    X and sends it back (a bad line); nothing else changes: not due, even a
-    week later. And a lesson committed after that run started is new
-    work."""
+    X and sends it back (a bad line). D-5 (general review 2026-12-04): a
+    version sent back is owed one fresh decision, so that alone makes the
+    steward due. The second run's refusal of the same version parks it
+    (S-71 §4.2, one return per version); then nothing else changes: not
+    due, even a week later. And a lesson committed after that run started
+    is new work."""
     home = make_env(tmp_path).ledger
     x = _seed(home, "lrn-fa810001")
     _enable_steward(home)
@@ -1567,6 +1578,11 @@ def test_s1d_r2_a_completed_run_with_nothing_new_is_not_due(tmp_path, monkeypatc
     cache = tmp_path / "serve-cache"
     cache.mkdir()
     later = time.time() + 7 * 86400
+    assert serve._steward_is_due(home, cache, later) is True  # D-5: owed a fresh decision
+    time.sleep(1.1)
+    second = steward.run(home)
+    assert _packet(home, second.run_id)["dispositions"][x]["state"] != "returned"  # control
+    assert x not in _eligible(home)  # the second return handed it on
     assert serve._steward_is_due(home, cache, later) is False
 
     time.sleep(1.1)

@@ -294,14 +294,15 @@ def _read(path: Path) -> object:
 
 
 def saved(home: Path | str, kind: str, sha256: str) -> dict | None:
-    """The summary saved for this exact text: the ledger's, else one
-    waiting in the cache while the ledger was STOPPED; ``None`` when there
-    is none. Reads files only."""
-    for path in (summary_path(home, kind, sha256), pending_path(home, kind, sha256)):
-        record = _valid(_read(path), kind, sha256)
-        if record is not None:
-            return record
-    return None
+    """Newest valid generation for this source. Pending wins a same-second tie."""
+    matches = (_valid(_read(path), kind, sha256)
+               for path in (pending_path(home, kind, sha256), summary_path(home, kind, sha256)))
+    return max((r for r in matches if r is not None), key=_generation_time, default=None)
+
+
+def _generation_time(record: dict) -> float:
+    stamp = chrono.to_dt(record.get("created_at"))
+    return stamp.timestamp() if stamp else float("-inf")
 
 
 def newest_for_ref(home: Path | str, kind: str, ref: str) -> dict | None:
@@ -317,7 +318,7 @@ def newest_for_ref(home: Path | str, kind: str, ref: str) -> dict | None:
             record = _valid(_read(path), kind)
             if record is not None and record.get("ref") == ref:
                 found.append(record)
-    found.sort(key=lambda r: str(r.get("created_at") or ""))
+    found.sort(key=_generation_time)
     return found[-1] if found else None
 
 
@@ -407,6 +408,10 @@ def save(home: Path | str, record: dict) -> str:
     try:
         with intents.ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
+            previous = saved(home, kind, sha)
+            if previous and _generation_time(previous) > _generation_time(record):
+                record = previous
+            obsolete: list[Path] = []
             waiting_rows: list[tuple[Path, Path, dict]] = []
             for waiting in sorted((_cache(home) / "pending").glob("*/*.json")):
                 if waiting.parent.name not in KINDS or _SHA_RE.fullmatch(waiting.stem) is None:
@@ -414,8 +419,12 @@ def save(home: Path | str, record: dict) -> str:
                 old = _valid(_read(waiting), waiting.parent.name, waiting.stem)
                 if old is None or (waiting.parent.name, waiting.stem) == (kind, sha):
                     continue
-                waiting_rows.append(
-                    (waiting, summary_path(home, waiting.parent.name, waiting.stem), old))
+                dest = summary_path(home, waiting.parent.name, waiting.stem)
+                committed = _valid(_read(dest), waiting.parent.name, waiting.stem)
+                if committed and _generation_time(committed) > _generation_time(old):
+                    obsolete.append(waiting)
+                else:
+                    waiting_rows.append((waiting, dest, old))
             paths = [target, *(dest for _w, dest, _o in waiting_rows)]
             before = {path: (path.read_bytes() if path.is_file() else None) for path in paths}
             # One recorded transaction (intents): a commit that fails after
@@ -440,6 +449,8 @@ def save(home: Path | str, record: dict) -> str:
                 intents.finish(intent)
                 raise
             intents.finish(intent)
+            for waiting in obsolete:
+                _drop_cache(waiting)
             for waiting, _dest, _old in waiting_rows:
                 _drop_cache(waiting)
             _drop_cache(pending_path(home, kind, sha))

@@ -61,6 +61,7 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -68,6 +69,10 @@ from ruamel.yaml.error import YAMLError
 from . import config as _config
 from . import attribution, gitops, intents
 from .primitives import chrono, fsops, names, procs, yamlio
+
+if TYPE_CHECKING:
+    from .records import Record
+    from .verbs import TargetSpec
 
 __all__ = [
     "HOST_KINDS",
@@ -279,6 +284,17 @@ def _parse_mode(path: Path, where: str, raw: object) -> str:
     return raw
 
 
+def _registry_entry(entry):
+    """Ignore surrounding padding that hides an absolute path. An absolute
+    name starting at column one may legitimately end in a space on POSIX."""
+    value = entry.get("path") if isinstance(entry, dict) else entry
+    if isinstance(value, str) and value[:1].isspace():
+        trimmed = value.strip()
+        if Path(trimmed).is_absolute() or _WINDOWS_SPELLED.match(trimmed) or trimmed.startswith("~/"):
+            return {**entry, "path": trimmed} if isinstance(entry, dict) else trimmed
+    return entry
+
+
 def _registry_path(registry: Path, where: str, value: str) -> Path:
     try:
         if "\0" in value:
@@ -310,6 +326,11 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
         return Hosts()
     if not isinstance(data, dict):
         raise HostsError(f"{path} must be a YAML mapping, got {type(data).__name__}")
+
+    data = dict(data)  # the parsed YAML object may be shared by the read cache
+    data["skills_root"] = _registry_entry(data.get("skills_root"))
+    if isinstance(data.get("projects"), list):
+        data["projects"] = [_registry_entry(entry) for entry in data["projects"]]
 
     if os.name == "nt":
         from .primitives._capture_windows import local_registry
@@ -415,8 +436,8 @@ def refuse_shared_registry(home: Path | str) -> None:
     if isinstance(projects, list):
         entries += [(f"projects[{i}]", entry) for i, entry in enumerate(projects)]
     for where, entry in entries:
+        entry = _registry_entry(entry)
         value = entry.get("path") if isinstance(entry, dict) else entry
-        value = value.strip() if isinstance(value, str) else value  # as load_hosts reads it
         if isinstance(value, str) and value and _other_platform_path(value):
             raise HostsError(
                 f"{path}: {where} is {value!r}, a path from another platform; a "
@@ -712,15 +733,10 @@ def host_path_problem(
     is data, and data that only gets checked when it is written is data
     nobody checks.
 
-    ``mode`` (M-12, code gate r1 fold): the CARRIED mode, when a caller
-    already knows it and ``path`` is not (yet, or ever going to be)
-    registered under it — :func:`host_rebind`'s own case: the new path
-    is unregistered by definition (rebind is what registers it), so the
-    default ``host_mode`` lookup below reads "unregistered ⇒ git" no
-    matter what the OLD entry's mode was, and a plain host could never
-    be rebound to a repo-less directory. ``None`` (the default) keeps
-    every other caller's behaviour byte-identical: look the mode up in
-    the registry, exactly as before.
+    ``mode`` supplies the mode chosen by a caller. Rebind carries the
+    source registration's mode to an unregistered destination and checks
+    it against any existing destination registration. Without an explicit
+    mode, validation reads the registration at the supplied path.
 
     ``check_marker`` (N-2, code gate r2 fold): ``False`` skips the PLAIN-
     mode marker-presence check — :func:`host_add`'s own case for a NEW
@@ -940,15 +956,6 @@ def host_add(
     From an agent's shell it runs only with an authority in force
     (:func:`attribution.refuse_unless_authorized`; S-109)."""
     attribution.refuse_unless_authorized("host add", HostModeAgentRefusal)
-    if os.name == "nt":
-        _validate_add_arguments(Path(home), kind, mode, init)
-        refuse_shared_registry(Path(home))  # before the lock and its recovery
-        # Registering a plain host nests its host lock inside this ledger lock.
-        # Future Windows host writers must share this order.
-        # Take the lock before the registry read that supplies the new contents.
-        with intents.ledger_write(home) as recovered:
-            intents.announce_recovered(recovered)
-            return _host_add(home, path, kind, init=init, mode=mode, note=note)
     return _host_add(home, path, kind, init=init, mode=mode, note=note)
 
 
@@ -968,6 +975,15 @@ def _host_add(
     home = Path(home)
     _validate_add_arguments(home, kind, mode, init)
     refuse_shared_registry(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        refuse_shared_registry(home)
+        return _add_locked(home, path, kind, init, mode, note)
+
+
+def _add_locked(
+    home: Path, path: Path | str, kind: str, init: bool, mode: str, note: str | None,
+) -> HostAddResult:
     if os.name == "nt":
         from .primitives._capture_windows import checked_path, verify_project
 
@@ -1098,14 +1114,11 @@ def _host_add(
     # point, between the write landing and the commit — exactly the
     # ordinary orphan shape, just with a recorded subject that survives
     # the round-trip instead of reconcile's generic one.
-    with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP before opening its own
-        intents.announce_recovered(recovered)
-        refuse_shared_registry(home)  # again under the lock, before its first write
-        intent = intents.begin(home, "host_add", [hosts_path(home)], message)
-        yaml_path = save_hosts(home, hosts)
-        intents.complete(intent)
-        _commit_or_half_written(home, [yaml_path], message, note)
-        intents.finish(intent)
+    intent = intents.begin(home, "host_add", [hosts_path(home)], message)
+    yaml_path = save_hosts(home, hosts)
+    intents.complete(intent)
+    _commit_or_half_written(home, [yaml_path], message, note)
+    intents.finish(intent)
     return HostAddResult(hosts=hosts, marker_restored=False)
 
 
@@ -1175,6 +1188,16 @@ def _host_set_mode(
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
     refuse_shared_registry(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        refuse_shared_registry(home)
+        return _set_mode_locked(home, path, mode, registration, note, subject_suffix)
+
+
+def _set_mode_locked(
+    home: Path, path: Path | str, mode: str, registration: str | None,
+    note: str | None, subject_suffix: str,
+) -> HostSetModeResult:
     target = Path(path).expanduser()
     if os.name == "nt":
         linked = _windows_host_link_problem(target, f"host {target}")
@@ -1259,14 +1282,11 @@ def _host_set_mode(
         )
 
     message = f"self-learn: host set-mode {kind} {target} {old_mode} → {mode}{subject_suffix}"
-    with intents.ledger_write(home) as recovered:
-        intents.announce_recovered(recovered)
-        refuse_shared_registry(home)  # again under the lock, before its first write
-        intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
-        yaml_path = save_hosts(home, hosts)
-        intents.complete(intent)
-        _commit_or_half_written(home, [yaml_path], message, note)
-        intents.finish(intent)
+    intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
+    yaml_path = save_hosts(home, hosts)
+    intents.complete(intent)
+    _commit_or_half_written(home, [yaml_path], message, note)
+    intents.finish(intent)
     unexcluded: tuple[str, ...] = ()
     unexclude_error: str | None = None
     if mode == "git":
@@ -1564,10 +1584,15 @@ def apply_policy(home: Path | str) -> PolicyResult:
             return result
         for change in pending:
             try:
-                done = _host_set_mode(
-                    home, change.path, change.new_mode, registration=change.kind,
-                    note=_policy_note(change), subject_suffix=" (policy)",
-                )
+                refuse_shared_registry(home)
+                with intents.ledger_write(home) as recovered:
+                    intents.announce_recovered(recovered)
+                    if change not in policy_changes(load_hosts(home)):
+                        continue
+                    done = _host_set_mode(
+                        home, change.path, change.new_mode, registration=change.kind,
+                        note=_policy_note(change), subject_suffix=" (policy)",
+                    )
             except (HostsError, gitops.GitOpsError) as exc:
                 result.failed.append(f"{change.text()}: not changed — {exc}")
                 continue
@@ -1682,10 +1707,13 @@ def register_plain_project(home: Path | str, path: str, *, note: str) -> HostAdd
     the agent-shell check: the act is the overseer's (its commit says ``By:
     overseer``), whatever shell started the run. *note* is the commit body
     (the case, the reason, and the undo command)."""
-    problem = registration_problem(home, path)
-    if problem is not None:
-        raise RegistrationRefused(problem)
-    return _host_add(home, os.path.realpath(path.strip()), "project", mode="plain", note=note)
+    refuse_shared_registry(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        problem = registration_problem(home, path)
+        if problem is not None:
+            raise RegistrationRefused(problem)
+        return _host_add(home, os.path.realpath(path.strip()), "project", mode="plain", note=note)
 
 
 def _commit_or_half_written(
@@ -1726,17 +1754,195 @@ def _project_bucket_for(home: Path, ref: str) -> Path | None:
     return by_path if by_path.is_dir() else None
 
 
+def _bucket_merge_files(source: Path, destination: Path, target: Path) -> list[Path]:
+    """Preflight the whole merge before moving even the first lesson."""
+    from .ledger_ops import bucket_project_path
+
+    recorded = bucket_project_path(destination)
+    if recorded is None or not _same_path(recorded, target):
+        raise HostsError(f"{destination} does not record {target} as its project")
+    existing_ids = {p.name for folder in ("pending", "resolved")
+                    for p in (destination / folder).glob("lrn-*.md")}
+    files = []
+    for directory in (destination, source):
+        for path in [directory, *directory.rglob("*")]:
+            if fsops.is_link(path) or not (path.is_file() or path.is_dir()):
+                raise HostsError(f"cannot merge a linked or special bucket entry: {path}")
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        other = destination / relative
+        if relative == Path("meta.yaml"):
+            continue
+        if path.is_dir() and not other.is_file():
+            continue
+        if other.exists() or (relative.parent in (Path("pending"), Path("resolved"))
+                              and path.name in existing_ids):
+            raise HostsError(f"bucket merge conflict at {relative}; both histories were kept")
+        files.append(path)
+    return files
+
+
+def _merge_bucket(source: Path, destination: Path, files: list[Path]) -> None:
+    # The scoped commit records both ends of each rename, including tracked
+    # deletions. A pending file that was never staged moves the same way.
+    for path in files:
+        new = destination / path.relative_to(source)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(new)
+    (source / "meta.yaml").unlink(missing_ok=True)
+    for directory in sorted(source.rglob("*"), reverse=True):
+        directory.rmdir()
+    source.rmdir()
+
+
+def _rebind_receipts(home: Path, old: Path, target: Path, mode: str) -> None:
+    from . import compiled
+    from .ledger_ops import _dump_yaml
+
+    source = compiled.compiled_record_path(home, slug_for(old))
+    if not source.is_file():
+        return
+    destination = compiled.compiled_record_path(home, slug_for(target))
+    prior = compiled.load_record(home, slug_for(old))
+    current = compiled.load_record(home, slug_for(target))
+    # A receipt written at the new path is the later observation. Keep old
+    # entries for regions that no writer has visited there yet.
+    data = {**prior, **current, "host": str(target), "mode": mode}
+    data["targets"] = {**(prior.get("targets") or {}), **(current.get("targets") or {})}
+    _dump_yaml(data, destination)
+    source.unlink()
+
+
+def _rebind_skip_line(target: Path, exc: Exception) -> str:
+    """The owner's line for a target the rebind left as it was, with the
+    exact command that settles it."""
+    from . import verbs
+
+    cause = getattr(exc, "cause", None)
+    if cause == "region":
+        return (
+            f"{target}: not rebuilt — self-learn's region there was edited by hand; "
+            f"run `self-learn recompile --adopt {target}` to keep the edit, then "
+            "`self-learn recompile`"
+        )
+    if isinstance(exc, verbs.DirtyTargetError):
+        return (
+            f"{target}: not rebuilt — it has uncommitted changes; commit them, then "
+            "run `self-learn recompile`"
+        )
+    return f"{target}: not rebuilt ({exc}); run `self-learn recompile`"
+
+
+def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
+                         intent: intents.Intent, old_path: Path | None,
+                         skipped: list[str]) -> list[tuple[TargetSpec, Record]]:
+    """Predict the merged project regions for the ledger commit, then return
+    the same host operations for its post-commit phase. The caller holds
+    the project lock across both. Hooks and skill scaffolds live elsewhere.
+
+    A target the write-time gate refuses -- a CLAUDE.md with uncommitted
+    edits, a region edited by hand -- or a named shelf that is gone is left
+    as it is and named in *skipped*, as ``recompile`` skips one: the ledger
+    half of the rebind still lands (general review 2026-12-04 m2). Before,
+    any such target rolled the whole rebind back, and a hand-edited region
+    could not be adopted first, since ``recompile --adopt`` finds a region
+    through the bucket's recorded path, the one the rebind is there to fix.
+    The target is adoptable at its new path once the rebind lands."""
+    from . import compiled, compilers, domain, verbs
+    from .records import Record
+
+    work = []
+    refused: set[Path] = set()
+    managed: set[Path] = set()
+    shelves: dict[Path, str] = {}
+    pointers: dict[Path, str] = {}
+    regions: dict[tuple[Path, str], bytes | None] = {}
+    for path in sorted((bucket / "resolved").glob("lrn-*.md")):
+        record = Record.from_path(path)
+        routing = record.routing or {}
+        dest = routing.get("destination")
+        if dest not in ("claude-md", "reference") or record.scope != "project":
+            continue
+        ref_name = routing.get("reference_file")
+        if dest == "reference" and ref_name and old_path is not None:
+            old_ref = Path(ref_name)
+            if old_ref.is_absolute() and old_ref.is_relative_to(old_path):
+                ref_name = str(target / old_ref.relative_to(old_path))
+                intents.add_step(intent, path)
+                record.set_routing({**routing, "reference_file": ref_name})
+                record.write(path)
+        if dest == "reference" and not domain.is_canon_live(record):
+            continue
+        unchecked = verbs._resolve_target(
+            home, bucket, record.scope, dest, ref_name, check_dirty=False,
+            variant=routing.get("variant"), rules_topic=routing.get("rules_topic"),
+        )
+        if unchecked.target is not None and unchecked.target in refused:
+            continue
+        try:
+            spec = verbs._resolve_target(
+                home, bucket, record.scope, dest, ref_name,
+                variant=routing.get("variant"), rules_topic=routing.get("rules_topic"),
+            )
+        except verbs.DirtyTargetError as exc:
+            # Only the write-time soundness gate is skipped; every other
+            # refusal (registry, plain-host guard) still refuses the rebind.
+            if unchecked.target is not None:
+                refused.add(unchecked.target)
+            skipped.append(_rebind_skip_line(
+                unchecked.target or unchecked.pointer_surface or unchecked.host_path, exc
+            ))
+            continue
+        if spec.target is not None:
+            if spec.target in managed:
+                continue
+            managed.add(spec.target)
+            regions[spec.target, "managed"] = (
+                None if verbs._rules_file_goes(home, spec) else verbs._expected_managed_region(home, spec)
+            )
+        else:
+            assert spec.refs_dir is not None and spec.pointer_surface is not None
+            shelf = compilers.reference_target_path(spec.refs_dir, spec.ref_name)
+            if shelf.name == compilers.FORBIDDEN_REFERENCE_BASENAME:
+                raise HostsError(f"cannot rebuild reference shelf {shelf}")
+            if spec.ref_name and not shelf.is_file():
+                skipped.append(
+                    f"{shelf}: not rebuilt — the reference shelf {record.id} names is not "
+                    "on disk; restore it, then run `self-learn recompile`"
+                )
+                continue
+            if shelf not in shelves:
+                shelves[shelf] = shelf.read_text(encoding="utf-8") if shelf.is_file() else compilers._LEARNINGS_HEADER
+            if record.id not in shelves[shelf]:
+                shelves[shelf] = shelves[shelf].rstrip("\n") + "\n\n" + compilers._reference_block(record) + "\n"
+            surface = spec.pointer_surface
+            if surface not in pointers:
+                pointers[surface] = verbs._read_text_or_none(surface) or ""
+            pointers[surface] = verbs._predicted_pointer_text(home, spec, shelf, pointers[surface])
+        work.append((spec, record))
+
+    regions.update({(p, "reference"): t.encode("utf-8") for p, t in shelves.items()})
+    regions.update({(p, "pointer"): compiled.region_bytes(t, "pointer") for p, t in pointers.items()})
+    for (path, kind), expected in regions.items():
+        verbs._resync_region_entry(
+            home, host_path=target, scope_kind="project", mode=mode, target=path,
+            region_kind=kind, expected=expected, observed_hash=verbs._observe_region_hash_at(path, kind),
+            by="host rebind", delete=expected is None, intent=intent, strict=True,
+        )
+    return work
+
+
 def host_rebind(
-    home: Path | str, ref: str, new_path: Path | str, *, note: str | None = None
+    home: Path | str, ref: str, new_path: Path | str, *, note: str | None = None,
+    warnings: list[str] | None = None,
 ) -> Path:
     """``host rebind <slug-or-old-path> <new-path>`` (audit 2026-07-16
     MAJOR 5): a moved/renamed project used to strand its bucket behind an
     impossible command — the route refused with ``host not registered —
     self-learn host add /old/path``, and ``host add`` then refused because
     /old/path no longer exists. Rebind is the repair: it rewrites the
-    bucket's ``meta.yaml``, RENAMES the bucket to the new path's slug (so
-    later captures land in the same bucket instead of forking a second
-    one), and rewrites the matching hosts.yaml entries — all in ONE ledger
+    bucket's ``meta.yaml``, moves its records into the new path's bucket
+    (including when capture already created that bucket), and rewrites the matching hosts.yaml entries — all in ONE ledger
     commit, pinned subject ``self-learn: host rebind <old> → <new>``.
 
     The MODE carries over from the old entry unchanged — rebind is a path
@@ -1759,14 +1965,28 @@ def host_rebind(
     every mutation of this verb is inside it.
 
     From an agent's shell it runs only with an authority in force
-    (S-109)."""
-    from . import gitops
+    (S-109).
 
+    *warnings*, when given, receives one line for each project file the
+    rebind could not rebuild after its ledger commit (a target it skipped,
+    or a host write that failed), each naming the command that settles it.
+    The rebind itself landed; the caller must not report plain success
+    while the list is not empty (general review 2026-12-04 m1)."""
     attribution.refuse_unless_authorized("host rebind", HostModeAgentRefusal)
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
     refuse_shared_registry(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        refuse_shared_registry(home)
+        return _rebind_locked(home, ref, new_path, note,
+                              warnings if warnings is not None else [])
+
+
+def _rebind_locked(
+    home: Path, ref: str, new_path: Path | str, note: str | None, warnings: list[str],
+) -> Path:
     bucket = _project_bucket_for(home, ref)
     hosts = load_hosts(home)
     old_path: Path | None = None
@@ -1788,13 +2008,15 @@ def host_rebind(
     old_mode = (
         host_mode(home, old_path, registration="project") if old_path is not None else "git"
     )
-    # U-hostmode M-12 (code gate r1 fold): `new_path` is unregistered by
-    # definition (rebind is what registers it), so without `mode=`,
-    # `validate_host_path`'s default registry lookup would read
-    # "unregistered ⇒ git" regardless of `old_mode` — a plain host could
-    # never be rebound to a repo-less directory. Rebind is a path move,
-    # never a mode change (this docstring's own claim), so the OLD
-    # entry's mode is exactly what the NEW path must be validated as.
+    target = Path(new_path).expanduser().resolve()
+    if is_project_host(hosts, target):
+        target_mode = hosts.project_modes.get(names.registration_key(target), "git")
+        if old_path is not None and is_project_host(hosts, old_path) and target_mode != old_mode:
+            raise HostsError(
+                f"{target} is already registered in {target_mode} mode; the moved project "
+                f"is registered in {old_mode} mode. Resolve the mode with `host set-mode`."
+            )
+        old_mode = target_mode  # an unregistered source carries no mode
     target = validate_host_path(home, new_path, "project", mode=old_mode)
     if old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target):
         raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
@@ -1812,45 +2034,46 @@ def host_rebind(
 
     # Everything above this line is READ-ONLY (validation + lookups); the
     # refusals above are therefore honest "nothing was written" refusals.
-    # Everything below MUTATES, so the lock opens here (BLOCKER 1).
+    # The registry snapshot and all subsequent writes share the ledger lock.
+    merge_files: list[Path] | None = None
     new_bucket = bucket
     if bucket is not None:
         new_bucket = names.component_path(home / "projects", slug_for(target))
         if new_bucket != bucket and new_bucket.exists():
-            raise HostsError(
-                f"a bucket for {target} already exists ({new_bucket}) — "
-                "merge it by hand; rebind never fuses two histories"
-            )
+            merge_files = _bucket_merge_files(bucket, new_bucket, target)
     message = f"self-learn: host rebind {old_path or ref} → {target}"
-    with intents.ledger_write(home) as recovered:  # BLOCKER 4 + round 7 BLOCKER 1; S-62 checks for a pre-existing STOP first
-        intents.announce_recovered(recovered)
-        # M-W (D7): this verb `git mv`s an ENTIRE project bucket, rewrites
-        # its meta.yaml, and rewrites hosts.yaml — a SIGKILL between any
-        # two of those leaves a staged rename `reconcile._BLOCKING_CODES`
-        # refuses to touch, exactly like collapse's rename (see
-        # `_execute_route`'s own comment). Per-FILE steps, not one
-        # directory-level step: `git mv <dir> <newdir>` is not guaranteed
-        # to be a single atomic filesystem rename for every git version/
-        # filesystem pairing, and a per-file `{path, old_sha, new_sha}`
-        # check is correct regardless of how git happened to shape the
-        # partial state a crash left behind. An UNTRACKED bucket (the
-        # `bucket.rename` fallback below) has its per-file old bytes
-        # captured inline by `intents.begin` itself (untracked content is
-        # not in git's object store for `recover()` to fall back to).
-        intent_paths: list[Path] = [hosts_path(home)]
-        if bucket is not None:
-            assert new_bucket is not None
-            if new_bucket != bucket:
-                bucket_files = [p for p in bucket.rglob("*") if p.is_file()]
-                intent_paths += bucket_files
-                intent_paths += [new_bucket / p.relative_to(bucket) for p in bucket_files]
-            intent_paths.append(new_bucket / "meta.yaml")
-        seen: set[str] = set()
-        intent_paths = [p for p in intent_paths if not (str(p) in seen or seen.add(str(p)))]
-        refuse_shared_registry(home)  # again under the lock, before its first write
+    # M-W (D7): this verb `git mv`s an ENTIRE project bucket, rewrites
+    # its meta.yaml, and rewrites hosts.yaml — a SIGKILL between any
+    # two of those leaves a staged rename `reconcile._BLOCKING_CODES`
+    # refuses to touch, exactly like collapse's rename (see
+    # `_execute_route`'s own comment). Per-FILE steps, not one
+    # directory-level step: `git mv <dir> <newdir>` is not guaranteed
+    # to be a single atomic filesystem rename for every git version/
+    # filesystem pairing, and a per-file `{path, old_sha, new_sha}`
+    # check is correct regardless of how git happened to shape the
+    # partial state a crash left behind. An UNTRACKED bucket (the
+    # `bucket.rename` fallback below) has its per-file old bytes
+    # captured inline by `intents.begin` itself (untracked content is
+    # not in git's object store for `recover()` to fall back to).
+    intent_paths: list[Path] = [hosts_path(home)]
+    if bucket is not None:
+        assert new_bucket is not None
+        if new_bucket != bucket:
+            bucket_files = [p for p in bucket.rglob("*") if p.is_file()]
+            intent_paths += bucket_files
+            intent_paths += [new_bucket / p.relative_to(bucket) for p in bucket_files]
+        intent_paths.append(new_bucket / "meta.yaml")
+    from . import compiled, verbs
+    from .ledger_ops import UNREADABLE_RECORD_ERRORS
+
+    receipts: list[Path] = []
+    if old_path is not None and bucket != new_bucket:
+        receipts = [compiled.compiled_record_path(home, slug_for(p)) for p in (old_path, target)]
+        intent_paths.extend(receipts)
+    intent_paths = list(dict.fromkeys(intent_paths))
+    with gitops.host_lock(target, old_mode):
         intent = intents.begin(home, "host_rebind", intent_paths, message)
 
-        touched: list[Path] = []
         if bucket is not None:
             # `new_bucket` was reassigned to a real `Path` above, under
             # this SAME `bucket is not None` condition on the SAME
@@ -1859,25 +2082,19 @@ def host_rebind(
             # the statements in between; the assert documents the
             # invariant instead of leaving a live false-positive.
             assert new_bucket is not None
-            if new_bucket != bucket:
+            if merge_files is not None:
+                _merge_bucket(bucket, new_bucket, merge_files)
+            elif new_bucket != bucket:
                 proc = gitops._git(  # noqa: SLF001 — same module family
                     home, "mv", names.git_arg(home, bucket), names.git_arg(home, new_bucket)
                 )
                 if proc.returncode != 0:  # untracked bucket: a plain move is fine
                     bucket.rename(new_bucket)
             _dump_meta(new_bucket, target)
-            touched += [new_bucket, bucket]
 
-        projects = [
-            target
-            if (old_path is not None
-                and names.registration_key(Path(p).resolve()) == names.registration_key(old_path.resolve()))
-            else p
-            for p in hosts.projects
-        ]
-        if target not in projects and old_path is not None:
-            # the old path was never registered (the stranded case) —
-            # rebinding a bucket means naming its host: register the new one.
+        projects = [p for p in hosts.projects if not _same_path(p, target)
+                    and (old_path is None or not _same_path(p, old_path))]
+        if old_path is not None or is_project_host(hosts, target):
             projects.append(target)
         skills_root = hosts.skills_root
         skills_root_mode = hosts.skills_root_mode
@@ -1900,20 +2117,43 @@ def host_rebind(
             skills_root = target
         if old_mode != "git" and (old_was_project or not root_moves):
             new_modes[names.registration_key(target.resolve())] = old_mode
-        touched.append(
-            save_hosts(
-                home,
-                Hosts(
-                    skills_root=skills_root,
-                    projects=projects,
-                    skills_root_mode=skills_root_mode,
-                    project_modes=new_modes,
-                ),
-            )
+        save_hosts(
+            home,
+            Hosts(
+                skills_root=skills_root,
+                projects=projects,
+                skills_root_mode=skills_root_mode,
+                project_modes=new_modes,
+            ),
         )
+        try:
+            if receipts and old_path is not None:
+                _rebind_receipts(home, old_path, target, old_mode)
+            skipped: list[str] = []
+            work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path,
+                                         skipped)
+                    if new_bucket is not None and bucket != new_bucket else [])
+        except (HostsError, verbs.VerbError, compiled.CompiledRecordError, OSError, ValueError,
+                verbs.CompileError, *UNREADABLE_RECORD_ERRORS) as exc:
+            # No host writes yet. Restore the intent's pre-images now so a
+            # refusal also leaves both ledger histories in their prior places.
+            intents.recover_or_raise(home)
+            raise HostsError(f"cannot rebuild the rebound project: {exc}") from exc
         intents.complete(intent)
-        _commit_or_half_written(home, touched, message, note)
+        _commit_or_half_written(home, [home / step["path"] for step in intent.steps], message, note)
         intents.finish(intent)
+        warnings.extend(dict.fromkeys(skipped))
+        for spec, record in work:
+            phase_notes: list[str] = []
+            verbs._host_phase(home, spec, record.id, routed_record=record, note=note,
+                              message=message, warnings=phase_notes, user_push=False)
+            # `_host_phase` swallows a failed host write into its notes (and
+            # prints it); a rebind used to pass a throwaway list and report
+            # success over a CLAUDE.md or shelf it never rebuilt.
+            warnings.extend(
+                f"{spec.target or spec.host_path}: {line}" for line in phase_notes
+                if line.startswith("HOST PHASE FAILED")
+            )
     return new_bucket if new_bucket is not None else target
 
 
@@ -2028,14 +2268,21 @@ def host_remove(
 
     Lock before the first mutation (audit 2026-07-16 round 7 BLOCKER 1),
     like the other two: hosts.yaml is tracked."""
-    from . import gitops
-
     attribution.refuse_unless_authorized("host remove", HostModeAgentRefusal)
     _check_registration(registration)
     home = Path(home)
     if not home.is_dir():
         raise HostsError(f"ledger home {home} does not exist")
     refuse_shared_registry(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        refuse_shared_registry(home)
+        return _remove_locked(home, path, registration, gate_only, note)
+
+
+def _remove_locked(
+    home: Path, path: Path | str, registration: str | None, gate_only: bool, note: str | None,
+) -> Hosts:
     target = Path(path).expanduser().resolve()
     hosts = load_hosts(home)
     projects = [p for p in hosts.projects
@@ -2092,14 +2339,11 @@ def host_remove(
         if registration is None
         else f"self-learn: host remove {registration} {target}"
     )
-    with intents.ledger_write(home) as recovered:  # BLOCKER 4 + round 7 BLOCKER 1; S-62 checks for a pre-existing STOP first
-        intents.announce_recovered(recovered)
-        refuse_shared_registry(home)  # again under the lock, before its first write
-        intent = intents.begin(home, "host_remove", [hosts_path(home)], message)
-        yaml_path = save_hosts(home, hosts)
-        intents.complete(intent)
-        _commit_or_half_written(home, [yaml_path], message, note)
-        intents.finish(intent)
+    intent = intents.begin(home, "host_remove", [hosts_path(home)], message)
+    yaml_path = save_hosts(home, hosts)
+    intents.complete(intent)
+    _commit_or_half_written(home, [yaml_path], message, note)
+    intents.finish(intent)
     return hosts
 
 

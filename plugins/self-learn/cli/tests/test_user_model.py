@@ -521,3 +521,19 @@ def test_r2_b1_lapse_multiline_changed_condition_refused(tmp_path):
     assert not any(
         e["id"] == "um-ffff" for entries in doc["containers"].values() for e in entries
     )
+
+
+def test_steward_recovers_an_add_with_scalar_list_fields(tmp_path):
+    from self_learn import steward
+
+    home = make_home(tmp_path)
+    payload = dict(container="C", title="Timing", because="Observed twice ", source="system-reading", recorded_by="steward",
+                   ref="case-1234abcd", conditions="while editing", basis="two examples",
+                   statements="stmt-1234abcd")
+    entry_id = user_model.add_entry(home, by="steward", **payload)
+    operation = {"kind": "model", "payload": payload, "baseline": []}
+    assert steward._maintenance_result(home, operation) == {
+        "state": "applied", "id": entry_id, "recovered": True,
+    }
+    operation["baseline"] = [entry_id]
+    assert steward._maintenance_result(home, operation) is None

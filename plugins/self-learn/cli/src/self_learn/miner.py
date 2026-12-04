@@ -61,12 +61,13 @@ from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
 from .hosts import HostsError, capture_host_path, load_hosts
 from .import_common import existing_origins
 from .ledger import discover_buckets, home_state, home_state_message, resolve_home
-from .ledger_ops import LedgerOpsError, create_record, record_title
+from .ledger_ops import LedgerOpsError, bucket_dir_for_scope, bucket_project_path, create_record, record_title
 from .mining import check as check_mod
 from .mining import engine as engine_mod
 from .mining import tasks as mining_tasks
 from .mining import tools as mining_tools
 from .mining import uuids as mining_uuids
+from .mining import sources as mining_sources
 from .mining import waiting as mining_waiting
 from .overseer import run as overseer_run
 from .records import (
@@ -408,18 +409,70 @@ def _cursors_path() -> Path:
     return miner_dir() / "cursors.json"
 
 
+def _valid_cursors(doc: dict) -> bool:
+    return all(
+        key.startswith("__") or (isinstance(entry, dict)
+            and all(type(entry.get(k, 0)) is int and entry.get(k, 0) >= 0 for k in ("lines", "size"))
+            and isinstance(entry.get("halt", False), bool))
+        for key, entry in doc.items()
+    )
+
+
 def _load_cursors() -> dict:
+    valid = _valid_cursors
     try:
-        data = json.loads(_cursors_path().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        path = _cursors_path()
+        cursors = mining_waiting.read_snapshot(path, valid)
+        if not cursors.get("__initialized__"):
+            # Historical snapshots can be empty or contain only per-file cursors.
+            # A surviving initialization marker proves this is an established miner.
+            try:
+                mirror = json.loads(path.with_suffix(".json.bak").read_text(encoding="utf-8"))
+            except (ValueError, FileNotFoundError):
+                pass
+            else:
+                if isinstance(mirror, dict) and valid(mirror) and mirror.get("__initialized__"):
+                    return mirror
+        return cursors
+    except FileNotFoundError:
         return {}
 
 
 def _save_cursors(cursors: dict) -> None:
-    _cursors_path().write_text(
-        json.dumps(cursors, indent=0, sort_keys=True), encoding="utf-8"
-    )
+    mining_waiting.write_snapshot(_cursors_path(), json.dumps(cursors, indent=0, sort_keys=True))
+
+
+def _recover_damaged_state(run_id: str) -> list[str]:
+    """Review B m6 (2026-12-04): a cursor file or an unfinished-work store
+    that neither copy of reads (an old single-copy write torn by a crash) is
+    set aside under a dated name in the miner's cache and started again, so
+    no person has to repair it. Returns one plain line per file, for the
+    run's result.
+
+    Cursors start from the beginning of every transcript, never seeded at
+    each file's end: that is the one position that cannot skip a line no run
+    has mined. Re-reading is bounded by the judged-uuid store (a session
+    whose moments are all judged is not called) and by the landing, which
+    lands no lesson whose origin a record already holds."""
+    notes: list[str] = []
+    aside = mining_waiting.set_aside_damaged(_cursors_path(), _valid_cursors)
+    if aside is not None:
+        now = _now_iso()
+        _save_cursors({"__initialized__": now, "__recovered__": now})
+        notes.append(
+            f"the miner's cursor file (cursors.json) was damaged; it was set aside as {aside} and every "
+            "transcript is read again from its start (sessions already judged are skipped, and a lesson "
+            "a record already holds is not landed again)"
+        )
+    aside = mining_tasks.Store.set_aside_if_damaged(mining_tasks.store_path(miner_dir()))
+    if aside is not None:
+        notes.append(
+            f"the unfinished-work store (tasks.json) was damaged; it was set aside as {aside} and started "
+            "empty (the items it held are dropped; they would have expired after 30 days)"
+        )
+    for line in notes:
+        log(f"run {run_id}: {line}")
+    return notes
 
 
 def _complete_lines(path: Path) -> list[str] | None:
@@ -790,6 +843,8 @@ def _advance_cursors(processed: list[tuple[SessionSlice, bool]]) -> None:
     persisted so the REST of that session (including future appends) is
     never mined (audit 2026-07-15: exclusion state must survive cursor
     splits — it was slice-local before)."""
+    if not processed:
+        return
     cursors = _load_cursors()
     for s, halt in processed:
         entry: dict = {"lines": s.start_line + len(s.lines), "size": s.stat_size,
@@ -1194,10 +1249,7 @@ class MineResult:
     #: True iff the landing commit failed — the records are on disk and
     #: untracked. Drives ``status`` (and thus `mine status` + the CLI exit).
     landing_uncommitted: bool = False
-    #: FW-53: ledger files skipped by the reconciliation index because
-    #: they failed to decode as UTF-8 — degrade (skip, count, land the
-    #: rest), never wedge the whole run, but never silently either;
-    #: journaled every time it is non-empty.
+    #: Ledger-relative paths that planning could not read or parse.
     corrupt_records: list[str] = field(default_factory=list)
     #: U-cursorhold O-3: distinct session ids whose cursor this run HELD
     #: (withheld from the advance) because a cap drop cited them and they
@@ -1404,14 +1456,34 @@ def _sighting_key(origin: str, *, legacy: bool = False) -> str:
     return f"uuid:{found.uuid}" if found.uuid else f"{transcript_lines.FORMAT}:{_ref_origin(found.to_dict())}"
 
 
-def _rejected_counter_bump(rid: str, origin: str) -> int:
+def _sighting_counts(path: Path, home: Path | None) -> dict:
+    def valid(doc: dict) -> bool:
+        return all(v == "landed" or (isinstance(v, list) and all(isinstance(o, str) for o in v))
+                   for v in doc.values())
+    try:
+        return mining_waiting.read_snapshot(path, valid)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        # Earlier releases could leave only a damaged primary. The ledger
+        # still proves which copies landed. Counts without a surviving
+        # snapshot restart with fresh sightings.
+        rebuilt = {}
+        for _, record in _resurface_records(home or resolve_home()):
+            for entry in record.evidence:
+                rid = entry.get(RESURFACES_KEY) if isinstance(entry, dict) else None
+                if isinstance(rid, str) and rid != record.id:
+                    rebuilt[rid] = "landed"
+        mining_waiting.write_snapshot(path, json.dumps(rebuilt, indent=0, sort_keys=True))
+        log("run: rebuilt damaged resurfacing counts from the ledger; unrecorded counts restart")
+        return rebuilt
+
+
+def _rejected_counter_bump(rid: str, origin: str, home: Path | None = None) -> int:
     """Q4 resurfacing counter (cache-side). Returns fresh-sighting count;
     -1 once the resurfaced candidate has already landed."""
     path = miner_dir() / "rejected-sightings.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = _sighting_counts(path, home)
     entry = data.get(rid)
     if entry == "landed":
         return -1
@@ -1419,20 +1491,15 @@ def _rejected_counter_bump(rid: str, origin: str) -> int:
     if origin not in sightings:
         sightings.add(_sighting_key(origin))
     data[rid] = sorted(sightings)
-    fsops.atomic_write(path, json.dumps(data, indent=0, sort_keys=True))  # whole or not at all
+    mining_waiting.write_snapshot(path, json.dumps(data, indent=0, sort_keys=True))
     return len(sightings)
 
 
-def _rejected_mark_landed(rid: str) -> None:
+def _rejected_mark_landed(rid: str, home: Path | None = None) -> None:
     path = miner_dir() / "rejected-sightings.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = _sighting_counts(path, home)
     data[rid] = "landed"
-    # atomic (fix round 5): a resurface replayed after a stop marks it
-    # again, and a torn file would forget every other record's count
-    fsops.atomic_write(path, json.dumps(data, indent=0, sort_keys=True))
+    mining_waiting.write_snapshot(path, json.dumps(data, indent=0, sort_keys=True))
 
 
 def _valid_skill_scope(home: Path, scope: str) -> bool:
@@ -1797,12 +1864,16 @@ def _land_lesson(st: _Landing, lesson: dict, cwd: str | None) -> str:
 
 
 def _write_lesson(st: _Landing, lesson: dict, cwd: str | None, *, output: str = "lesson",
-                  target: str | None = None, extra: dict | None = None) -> str:
+                  target: str | None = None, extra: dict | None = None, project_path: Path | None = None) -> str:
     """The write half of a lesson's landing: the record, its scan and
     scope checks (each a property of the lesson itself), then the intent
     and ``create_record``. ``output``/``target``: ``resurface`` and the
     rejected record it resurfaces."""
     home, result = st.home, st.result
+    verification = lesson.get("verification")
+    if verification and not verification["quote"].strip():
+        # An answer saved by the earlier checker can still be awaiting its write.
+        lesson = {**lesson, "verification": None}
     ev = lesson["evidence"]
     main = [e for e in ev if not e["ref"].get("subagent_file")]
     primary = (main or ev)[0]
@@ -1830,8 +1901,7 @@ def _write_lesson(st: _Landing, lesson: dict, cwd: str | None, *, output: str = 
         _outcome(result, origin, "scan-refused", rule=hits[0].rule)
         log(f"run: lesson {origin} refused by secret scan ({hits[0].rule})")
         return DROPPED
-    project_path = None
-    if record.scope == "project":
+    if record.scope == "project" and project_path is None:
         where = primary["ref"].get("cwd") or cwd
         if not where:
             _outcome(result, origin, "dropped-invalid", reason="no cwd for project scope")
@@ -1864,11 +1934,12 @@ def _find_record_path(home: Path, rid: str) -> tuple[Record, Path] | None:
     for bucket in discover_buckets(home):
         for sub in ("pending", "resolved"):
             path = bucket.path / sub / f"{rid}.md"
-            if path.is_file():
-                try:
-                    return Record.from_path(path), path
-                except (RecordError, UnicodeDecodeError):
-                    return None
+            try:
+                return Record.from_path(path), path
+            except FileNotFoundError:
+                continue
+            except (OSError, RecordError, UnicodeDecodeError) as exc:
+                raise _LandingHeld(f"target record {rid} is unreadable") from exc
     return None
 
 
@@ -1942,13 +2013,57 @@ def _is_resurface_of(record: Record, rejected_id: str) -> bool:
     )
 
 
+def _resurface_records(home: Path) -> Iterable[tuple[Path, Record]]:
+    """Every pending and resolved lesson that reads. A file that does not
+    is skipped (review B m5): the run lists it among its unreadable records
+    (`mining.tools.load_records`), and one bad file no longer fails every
+    rejected lesson's resurfacing."""
+    for bucket in discover_buckets(home):
+        for sub in ("pending", "resolved"):
+            for path in (bucket.path / sub).glob("lrn-*.md"):
+                try:
+                    record = Record.from_path(path)
+                except (OSError, ValueError, RecordError):
+                    continue
+                yield path, record
+
+
+def _existing_resurface(home: Path, rejected_id: str) -> list[Path]:
+    """Ledger evidence survives loss of the cache and changes of transcript origin."""
+    return [path for path, record in _resurface_records(home) if _is_resurface_of(record, rejected_id)]
+
+
 def _own_resurface_paths(home: Path, rejected_id: str, origin: str) -> list[Path]:
     """The files of the records holding ``origin`` that are the rejected
     record's own resurfaced copy; empty when another record holds it."""
     return [path for record, path in _origin_holders(home, origin) if _is_resurface_of(record, rejected_id)]
 
 
-def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: str | None) -> str:
+def _resurface_evidence(home: Path, rejected: Record, path: Path, items: list[dict],
+                        cwd: str | None) -> tuple[Path | None, list[dict]]:
+    if rejected.scope != "project":
+        return None, items
+    bucket = path.parent.parent
+    project = bucket_project_path(bucket)
+    if (project is None or not project.is_absolute()
+            or bucket_dir_for_scope(home, "project", project_path=project) != bucket):
+        raise _LandingHeld("cannot identify the project of the rejected lesson")
+    project = project.resolve()
+    projects = {p.resolve() for p in load_hosts(home).projects} | {project}
+    matched = []
+    for item in items:
+        where = item["ref"].get("cwd") or cwd
+        if where:
+            place = capture_host_path(home, Path(where)).resolve()
+            owner = max((p for p in projects if place.is_relative_to(p)),
+                        key=lambda p: len(p.parts), default=None)
+            if owner == project:
+                matched.append(item)
+    return project, matched
+
+
+def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: str | None,
+               project: Path | None) -> str:
     """Doc 12 §8 Q4 for a sighting: a rejected lesson sighted
     :data:`REJECTED_RESURFACE_SIGHTINGS` times since is landed again as a
     new pending record, and the rejected record is marked resurfaced."""
@@ -1961,8 +2076,12 @@ def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: s
         # answer -- leaves it unmarked, so a later sighting resurfaces it
         # (fix round 6)
         if _own_resurface_paths(st.home, rejected.id, origin):
-            _rejected_mark_landed(rejected.id)
+            _rejected_mark_landed(rejected.id, st.home)
         _outcome(st.result, origin, "skipped-known-origin", reason="a record already holds this origin")
+        return DROPPED
+    if _existing_resurface(st.home, rejected.id):
+        _rejected_mark_landed(rejected.id, st.home)
+        _outcome(st.result, origin, "dropped-rejected", sightings=0)
         return DROPPED
     cited = {("lesson", _ref_moment(e["ref"])) for e in items}
     if cited and cited <= st.moments:
@@ -1971,10 +2090,11 @@ def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: s
     if len(st.result.landed) >= st.cap:
         _outcome(st.result, origin, "waiting-cap", reason=f"the run's lesson cap ({st.cap}) was reached")
         return CAPPED
-    landed = _write_lesson(st, lesson, cwd, output="resurface", target=rejected.id, extra={"sightings": n})
+    landed = _write_lesson(st, lesson, cwd, output="resurface", target=rejected.id, extra={"sightings": n},
+                           project_path=project)
     if landed != LANDED:
         return landed
-    _rejected_mark_landed(rejected.id)
+    _rejected_mark_landed(rejected.id, st.home)
     _outcome(st.result, origin, "resurfaced", record=rejected.id, sightings=n)
     return LANDED
 
@@ -2108,6 +2228,12 @@ def _land_sighting(st: _Landing, sighting: dict, cwd: str | None) -> str:
     record, path = found
     # a fork and its parent can both report one moment: it lands once per run
     items = [e for e in sighting["evidence"] if ("sighting", record.id, _ref_moment(e["ref"])) not in st.moments]
+    project = None
+    if items and record.status == "rejected":
+        project, items = _resurface_evidence(home, record, path, items, cwd)
+        if not items:
+            _outcome(result, first, "dropped-rejected", reason="sighting outside the rejected lesson's project")
+            return DROPPED
     if not items:
         _outcome(result, first, "skipped-duplicate-moment", record=record.id,
                  reason="this run already landed a sighting of this record there")
@@ -2124,22 +2250,24 @@ def _land_sighting(st: _Landing, sighting: dict, cwd: str | None) -> str:
             return DROPPED
         return _write_fold(st, record, path, fresh, _ref_origin(fresh[0]["ref"]))
     if record.status == "routed":
-        if ("recurrence-suspect", record.id, origin) in st.seen_events:
+        uuid = _ref_uuid(items[0]["ref"])
+        if (("recurrence-suspect", record.id, origin) in st.seen_events
+                or (uuid and ("recurrence-suspect", record.id, uuid) in st.seen_moments)):
             _outcome(result, origin, "recurrence-already-known", record=record.id,
                      reason="this recurrence-suspect is already spooled or tracked")
             return DROPPED
-        _write_event(st, "recurrence-suspect", record.id, origin, _ref_uuid(items[0]["ref"]),
+        _write_event(st, "recurrence-suspect", record.id, origin, uuid,
                      basis=_SIGHTING_BASIS)
         result.recurrences.append(record.id)
         _outcome(result, origin, "recurrence", record=record.id)
         return LANDED
     if record.status == "rejected":
-        n = _rejected_counter_bump(record.id, origin)
+        n = _rejected_counter_bump(record.id, origin, home)
         if n < 0 or n < REJECTED_RESURFACE_SIGHTINGS:
             # FW-34 §1.1: counts only, never the rejected record's id
             _outcome(result, origin, "dropped-rejected", sightings=max(n, 0))
             return DROPPED
-        return _resurface(st, record, items, n, cwd)
+        return _resurface(st, record, items, n, cwd, project)
     _outcome(result, origin, "skipped-resolved", record=record.id, reason=f"the sighted record is {record.status}")
     return DROPPED
 
@@ -2154,7 +2282,7 @@ def _land_rule_check(st: _Landing, check: dict) -> str:
     rid = str(check["record"])
     situation = check["situation"]["ref"]
     origin = _ref_origin(situation)
-    found = _find_record(home, rid)
+    found = _find_record_path(home, rid)
     if found is None or found[0].status != "routed":
         _outcome(result, origin, "fire-skipped", record=rid,
                  reason="the record is gone" if found is None else f"the record is {found[0].status}, not routed")
@@ -2164,11 +2292,12 @@ def _land_rule_check(st: _Landing, check: dict) -> str:
         _outcome(result, origin, "skipped-duplicate-moment", record=rid,
                  reason="this run already spooled a fire of this record there")
         return DROPPED
-    if ("fire", rid, origin) in st.seen_events:
+    uuid = _ref_uuid(situation)
+    if ("fire", rid, origin) in st.seen_events or (uuid and ("fire", rid, uuid) in st.seen_moments):
         st.moments.add(moment)
         _outcome(result, origin, "fire-already-known", record=rid, reason="this fire is already spooled or tracked")
         return DROPPED
-    _write_event(st, "fire", rid, origin, _ref_uuid(situation), **_fire_payload(check))
+    _write_event(st, "fire", rid, origin, uuid, **_fire_payload(check))
     st.moments.add(moment)
     result.fires += 1
     _outcome(result, origin, "fire-spooled", record=rid, check=check["outcome"])
@@ -2228,19 +2357,29 @@ def _finish_intent(st: _Landing, intent: dict, kind: str, item: dict, cwd: str |
                 _outcome(result, origin, "skipped-known-origin", record=rid,
                          reason="another record already holds this origin")
                 return DROPPED
-            _rejected_mark_landed(rejected.id)
+            _rejected_mark_landed(rejected.id, st.home)
             st.acknowledged.extend(own)
             _outcome(result, origin, "already-written", record=rid, reason=reason_done)
             return LANDED
         if len(result.landed) >= st.cap:
             _outcome(result, origin, "waiting-cap", reason=f"the run's lesson cap ({st.cap}) was reached")
             return CAPPED
+        copies = _existing_resurface(home, rejected.id)
+        if copies:
+            st.acknowledged.extend(copies)
+            _rejected_mark_landed(rejected.id, st.home)
+            _outcome(result, origin, "already-written", record=rid, reason=reason_done)
+            return LANDED
         recorded = intent.get("sightings")
         n = recorded if isinstance(recorded, int) else REJECTED_RESURFACE_SIGHTINGS
-        landed = _write_lesson(st, _resurfaced_lesson(rejected, item["evidence"], n), cwd,
-                               output="resurface", target=rejected.id, extra={"sightings": n})
+        project, evidence = _resurface_evidence(home, rejected, found[1], item["evidence"], cwd)
+        if not any(_ref_origin(e["ref"]) == origin for e in evidence):
+            _outcome(result, origin, "dropped-rejected", reason="sighting outside the rejected lesson's project")
+            return DROPPED
+        landed = _write_lesson(st, _resurfaced_lesson(rejected, evidence, n), cwd,
+                               output="resurface", target=rejected.id, extra={"sightings": n}, project_path=project)
         if landed == LANDED:
-            _rejected_mark_landed(rejected.id)
+            _rejected_mark_landed(rejected.id, st.home)
             _outcome(result, origin, "resurfaced", record=rejected.id, sightings=n)
         return landed
     if output == "fold":
@@ -2366,6 +2505,8 @@ def _drain_waiting(
             try:
                 # direct calls, never a table: the lock walker follows calls
                 if entry["state"] == "writing":
+                    # A previous save may have stopped between publishing its two copies.
+                    answer.mark()
                     state = _finish_intent(st, entry["intent"], entry["kind"], item, answer.cwd)
                 elif entry["kind"] == "lessons":
                     state = _land_lesson(st, item, answer.cwd)
@@ -2434,7 +2575,7 @@ def _finish_drain(home: Path, answers: list[mining_waiting.Answer], report: Drai
         except OSError as exc:
             log(f"run: the state of a waiting answer of {answer.session} was not saved ({exc})")
     for answer in answers:
-        if answer.done() and answer.learned:
+        if answer.done() and answer.learned and (not answer.doc.get("tasks") or answer.tasks_stored):
             try:
                 answer.remove()
             except OSError as exc:
@@ -2971,6 +3112,9 @@ def _run_locked(
 
     # Read once: one run, one opt-in (M-5, scheduled jobs).
     mined_scheduled = mined_scheduled_jobs(home)
+    recovered = _recover_damaged_state(run_id)
+    if recovered:
+        base = {**base, "recovered": recovered}
 
     # First-activation forward-only pin (§8 R2, audit B2): seed cursors at
     # the current end of every existing transcript and stop — history is
@@ -3026,14 +3170,20 @@ def _run_locked(
             if slices
             else provenance.SentIndex()
         )
+    # review B MAJOR 1: a sender source unreadable on several runs in a row
+    # is skipped, and said so, instead of holding every session for ever
+    settled = mining_sources.settle(miner_dir(), sent.unread) if slices else mining_sources.current(miner_dir())
+    if slices and settled.skipped:
+        sent.tolerate(mining_sources.names(settled.skipped))
     # new-miner plan §1: the session engine does the judging; everything above
     # (lock, healing, seeding, sweeps, walk, the sends) and the landing commit are shared
     result = _run_session_engine(
-        home, slices, sent, mined_scheduled, run_id, base, t0, preview=False, no_push=no_push
+        home, slices, sent, mined_scheduled, run_id, base, t0, preview=False, no_push=no_push,
+        sources=settled, notices=recovered,
     )
     # S-155: unfinished work found on earlier nights is checked and filed,
     # still under the miner's lock; it never changes the run's outcome
-    _tasks_night(home, run_id, result)
+    _tasks_night(home, run_id, result, sent=sent if slices else None)
     return result
 
 
@@ -3089,7 +3239,8 @@ def _own_folders_prefix() -> str:
     return mining_tasks.folder_slug(miner_dir().parent.parent)
 
 
-def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = None) -> None:
+def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = None,
+                 sent: provenance.SentIndex | None = None) -> None:
     """S-155's nightly step: check the ripe items, file the approved ones
     (``mining.tasks.night``). Off with ``miner.tasks_enabled``; any failure is
     logged and leaves every item where it was."""
@@ -3109,7 +3260,7 @@ def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = 
             run_id=run_id,
             cap=store.remaining(settings.resolve_int(home, "miner.tasks_per_night")),
             log=log,
-            skip_prefix=_own_folders_prefix(),
+            skip_prefix=_own_folders_prefix(), sent=sent,
         )
         mining_tasks.append_night(miner_dir(), run_id, rep)
     except Exception as exc:  # noqa: BLE001 -- the tasks step never fails the mining run
@@ -3248,6 +3399,8 @@ def _run_session_engine(
     preview: bool,
     no_push: bool,
     missing: Sequence[str] = (),
+    sources: "mining_sources.Settled | None" = None,
+    notices: Sequence[str] = (),
 ) -> MineResult:
     """The session engine in place of the digest step (plan §1): plan each
     slice, call each session, check each answer, and -- unless ``preview``
@@ -3268,19 +3421,36 @@ def _run_session_engine(
     result = MineResult(status="preview" if preview else "idle", run_id=run_id)
     summary: dict = {"run_id": run_id, "preview": preview, "missing": len(missing)}
     result.engine = summary
+    # review B MAJOR 1: a sender source this run goes on without is said,
+    # every run, in the result, the journal and the log
+    skipped_sources = sources.notices() if sources is not None else []
+    for line in skipped_sources:
+        log(f"run {run_id}: {line}")
+    if skipped_sources or notices:
+        summary["notices"] = [*notices, *skipped_sources]
+        jbase["notices"] = summary["notices"]
     # the waiting answers earlier runs saved; a preview never loads them
     # (`mining.waiting.load_all` is not called on a preview)
     earlier: list[mining_waiting.Answer] = []
     unreadable: list[str] = []
     if not preview:
-        earlier, unreadable = mining_waiting.load_all(mdir)
-        for name in unreadable:
-            # its cursor and the store already moved: say so where a person looks
+        earlier, unread_kinds = mining_waiting.load_all_with_reasons(mdir)
+        unreadable = list(unread_kinds)
+        for name, kind in unread_kinds.items():
+            # its cursor and the store already moved: say so where a person
+            # looks, and truthfully (review B m9): only an I/O failure can
+            # read on a later try
             _outcome(result, f"pending:{name}", "waiting-unreadable",
-                     reason="this waiting answer does not read; its output waits on a manual repair")
+                     reason=mining_waiting.unreadable_reason(kind))
+        bad_tasks = sum(int(a.doc.get("tasks_unreadable") or 0) for a in earlier)
+        if bad_tasks:
+            log(f"run {run_id}: {bad_tasks} task(s) in waiting answers do not read and are left out; "
+                "their lessons land as usual")
+        damaged = sum(1 for k in unread_kinds.values() if k == mining_waiting.UNREADABLE_DAMAGED)
         if unreadable:
-            log(f"run {run_id}: {len(unreadable)} waiting answer file(s) do not read; they are left in "
-                "place and their output waits on a manual repair (self-learn doctor miner)")
+            log(f"run {run_id}: {len(unreadable)} waiting answer file(s) do not read and are left in place; "
+                f"{len(unreadable) - damaged} could not be read from disk and are tried again next run, "
+                f"{damaged} are damaged and wait for a person to restore or remove them (self-learn doctor miner)")
 
     gate_seen: dict = {}
 
@@ -3305,6 +3475,18 @@ def _run_session_engine(
         already full), and the answers wait for the first run after it
         opens."""
         answers = earlier + new
+        for answer in answers:
+            tasks = answer.doc.get("tasks", [])
+            if tasks:
+                try:
+                    found = mining_tasks.Store.load(mining_tasks.store_path(mdir))
+                    n = found.add(tasks, session=answer.session, transcript=answer.doc["transcript"],
+                                  cwd=answer.cwd, run_id=answer.run_id)
+                    found.save()
+                    answer.tasks_stored = True
+                    summary["tasks_found"] = summary.get("tasks_found", 0) + n
+                except (OSError, ValueError) as exc:
+                    log(f"run {run_id}: tasks of {answer.session} await another store write ({type(exc).__name__})")
         report = DrainReport(found=len(earlier), unreadable=list(unreadable))
         if answers and gate_closed():
             report.gate_held = True
@@ -3344,10 +3526,19 @@ def _run_session_engine(
                 f"{mining_waiting.STUCK_AFTER} or more runs (self-learn doctor miner)")
         return report
 
-    def after_landing(report: DrainReport, saved_ids: set[str]) -> None:
-        if result.landed or result.folded or saved_ids:
+    def after_landing(report: DrainReport, answers: list[mining_waiting.Answer]) -> None:
+        saved_ids = {a.session for a in answers} - {a.session for a in answers if not a.done()}
+        if report.unreadable:
+            saved_ids.clear()  # an unreadable answer could belong to any session
+        recovered = {
+            path.stem for _answer, entry, state, _last, paths in report.terminal
+            if state == LANDED and entry.get("intent", {}).get("output") in ("lesson", "resurface", "fold")
+            for path in paths if RECORD_ID_RE.fullmatch(path.stem)
+        }
+        records = result.landed + result.folded + sorted(recovered)
+        if records or saved_ids:
             try:
-                _score_canaries(home, result.landed + result.folded, saved_ids)
+                _score_canaries(home, records, saved_ids)
             except Exception as exc:  # noqa: BLE001 — canary scoring never crashes a run
                 log(f"run {run_id}: canary scoring skipped ({exc})")
         if report.drained or telemetry.read_spooled(("fire", "recurrence-suspect")):
@@ -3377,7 +3568,7 @@ def _run_session_engine(
             summary["waiting"] = report.as_dict()
             _journal({**jbase, "status": status, "reason": reason[:300], "waiting": _waiting_counts(report),
                       "duration_secs": round(time.time() - t0, 1)})
-            after_landing(report, set())
+            after_landing(report, earlier)
         log(f"run {run_id}: {status} — {reason}")
         return result
 
@@ -3405,16 +3596,22 @@ def _run_session_engine(
     processed: list[tuple[SessionSlice, bool]] = []  # skipped: their cursors advance
     to_call: list[tuple[SessionSlice, engine_mod.Plan, bool]] = []
     deferred = 0
+    provenance_held = 0
     seen: set[str] = set()
     halted_by_reason: Counter[str] = Counter()
     claimed: frozenset[str] = frozenset()
     plan_judged: dict[str, frozenset[str]] = {}
-    index, _index_info = steward_inputs.refresh_index(home, copy_to=folder.path / "copies" if preview else None)
+    enrich = bool(slices) and (preview or not gate_closed())
+    index = steward_inputs.refresh_index(home, copy_to=folder.path / "copies" if preview else None)[0] if enrich else None
     # a session that failed in earlier runs waits behind those that have not
     failing = engine_mod.Failures.load(mdir)
     try:
         search_mode = index.mode()[0] if index is not None else "lexical-only"
-        records = mining_tools.load_records(home)
+        records = mining_tools.load_records(home, result.corrupt_records)
+        if result.corrupt_records:
+            jbase["corrupt_records"] = result.corrupt_records
+            log(f"run {run_id}: skipped {len(result.corrupt_records)} unreadable record(s); paths in the journal")
+        known_records = frozenset(records) | {Path(path).stem for path in result.corrupt_records}
         for s in sorted(slices, key=lambda s: failing.count(str(s.path), s.start_line) > 0):
             if s.session_id in seen or len(to_call) >= cfg.max_sessions:
                 # one file per session id a run (the other is judged next
@@ -3431,13 +3628,18 @@ def _run_session_engine(
             # session already planned for a call this run read as judged,
             # so the fork's spine shows them as mined and one lands once
             judged = snapshot | claimed if claimed else snapshot
-            plan = engine_mod.plan_session(
-                s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
-                spine_tokens=cfg.spine_tokens, index=index, records=records,
-                # a preview's tools read its own copy of the index, never the live file
-                index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
-                if preview else None,
-            )
+            try:
+                plan = engine_mod.plan_session(
+                    s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
+                    spine_tokens=cfg.spine_tokens, index=index, records=records,
+                    # a preview's tools read its own copy of the index, never the live file
+                    index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
+                    if preview else None,
+                )
+            except engine_mod.IncompleteProvenance:
+                deferred += 1
+                provenance_held += 1
+                continue
             plans.append(plan)
             if plan.skip is not None:
                 processed.append((s, hp.halt))
@@ -3449,6 +3651,10 @@ def _run_session_engine(
     finally:
         if index is not None:
             index.close()
+    held_text = sources.held_text() if sources is not None and sources.held else ""
+    if provenance_held:
+        log(f"run {run_id}: {provenance_held} session(s) deferred until sender evidence can be read"
+            + (f": {held_text}" if held_text else ""))
     if halted_by_reason:
         log(
             f"run {run_id}: halted {sum(halted_by_reason.values())} sessions, the rest of each never mined ("
@@ -3461,6 +3667,10 @@ def _run_session_engine(
 
     # Flood gate (§8 Q3): nothing is called and no cursor moves; no
     # waiting answer lands either (`drain` checks the gate for every run)
+    if provenance_held and not to_call:
+        return stop("failed", "sender evidence is incomplete; session cursors retained for retry"
+                    + (f" (unreadable: {held_text}; a source still unreadable on run "
+                       f"{mining_sources.SKIP_AFTER} is skipped)" if held_text else ""))
     gated = bool(to_call) and not preview and gate_closed()
     calling = bool(to_call) and not gated
 
@@ -3504,7 +3714,7 @@ def _run_session_engine(
                 continue
             res = engine_mod.check_session(
                 plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
-                judged_uuids=plan_judged.get(plan.session_id, snapshot), known_records=frozenset(records),
+                judged_uuids=plan_judged.get(plan.session_id, snapshot), known_records=known_records,
                 search_mode=search_mode, sent=sent,
             )
             results[plan.session_id] = res
@@ -3538,7 +3748,7 @@ def _run_session_engine(
                     halted=halt, cwd=_slice_cwd(s),
                     cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
                             "line_format": transcript_lines.FORMAT},
-                    learn=learn, checked=res.checked,
+                    learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
                 )
             except OSError as exc:
                 log(f"run {run_id}: the answer of {sid} was not saved ({exc}); it is called again next run")
@@ -3551,32 +3761,22 @@ def _run_session_engine(
             _advance_cursors([(s, halt)])
             for drop in res.checked["drops"]:
                 _outcome(result, f"transcript:{sid}", "dropped-check", reason=drop["reason"], item=drop["item"])
-            if tasks_on and res.tasks:
-                # S-155: the session's unfinished work waits in the cache for
-                # its check; a store that cannot be written never fails the run
-                try:
-                    found = mining_tasks.Store.load(mining_tasks.store_path(mdir))
-                    n = found.add(res.tasks, session=sid, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
-                    if n:
-                        found.save()
-                        summary["tasks_found"] = summary.get("tasks_found", 0) + n
-                except Exception as exc:  # noqa: BLE001
-                    log(f"run {run_id}: the unfinished work of {sid} was not kept ({type(exc).__name__})")
         if not gated:
             _advance_cursors(processed)
 
         # ---- land: every waiting answer, earlier runs' first
         report = drain(list(saved.values()), cap_for(len(results), home=home))
-        after_landing(report, set(saved))
+        after_landing(report, earlier + list(saved.values()))
     else:
         report = DrainReport()
 
-    # ---- failing sessions: only a failed call or check counts. A run-wide
-    # failure is no session's: when no call succeeded (logged out, the
-    # service down), or the ledger lock was not taken, nothing is counted.
+    # ---- failing sessions: only a failed call or check counts, a run
+    # where every call failed included (review B MAJOR 2: that run is
+    # bounded by the night count below, not by leaving the counts alone).
+    # A ledger lock that was not taken is no session's failure: nothing is
+    # counted then.
     if not preview and calling:
-        any_call_ok = any(rec.ok for rec in calls.values())
-        run_wide = not any_call_ok or (bool(earlier or saved) and not report.drained)
+        run_wide = bool(earlier or saved) and not report.drained
         for s, plan, _halt in to_call:
             res = results.get(plan.session_id)
             key = str(s.path)
@@ -3636,7 +3836,11 @@ def _run_session_engine(
     summary["waiting"] = report.as_dict()
 
     # ---- journal
-    (miner_dir() / "miner.last-run").touch()
+    if not all_failed:
+        (miner_dir() / "miner.last-run").touch()
+        _night_failures_clear()
+    else:
+        summary["reason"] = _night_failed(run_id)
     waiting = _waiting_counts(report)
     if gated or report.gate_held:
         result.status = "held-gate"
@@ -3657,6 +3861,7 @@ def _run_session_engine(
     result.sessions_scanned = len(results)
     enriched = [_enrich_near_miss(o) for o in result.outcomes]
     _journal({**jbase, "status": result.status,
+              **({"reason": summary["reason"]} if all_failed and "reason" in summary else {}),
               "landing_uncommitted": result.landing_uncommitted,
               "sessions_scanned": len(results),
               "sessions_called": len(results),
@@ -3684,6 +3889,56 @@ def _run_session_engine(
         f"{result.fires} fire(s), {report.still_waiting} item(s) still waiting"
     )
     return result
+
+
+#: review B MAJOR 2: a run where every model call failed is retried once in
+#: the same night (after the serve loop's two-hour cooldown); the second
+#: such run counts as the night's run, so the mine waits for the next
+#: night's slot instead of paying for the same sessions every two hours.
+NIGHT_FAILURES_NAME = "night-failures.json"
+NIGHT_FAILED_RUNS = 2
+#: A first failure older than this belongs to an earlier night.
+NIGHT_FAILURE_WINDOW_SECS = 20 * 60 * 60
+
+
+def _night_failures_clear() -> None:
+    try:
+        (miner_dir() / NIGHT_FAILURES_NAME).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log(f"the all-failed night count was not cleared ({exc})")
+
+
+def _night_failed(run_id: str) -> str:
+    """Count a run where every call failed. The second in one night touches
+    ``miner.last-run`` (the night counts as run). Returns the run's reason,
+    in plain words."""
+    path = miner_dir() / NIGHT_FAILURES_NAME
+    now = time.time()
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = None
+    first = state.get("first_at") if isinstance(state, dict) else None
+    count = state.get("count") if isinstance(state, dict) else None
+    if not isinstance(first, (int, float)) or not isinstance(count, int) or now - first > NIGHT_FAILURE_WINDOW_SECS:
+        first, count = now, 0
+    count += 1
+    if count >= NIGHT_FAILED_RUNS:
+        (miner_dir() / "miner.last-run").touch()
+        _night_failures_clear()
+        reason = (f"every model call failed on {count} runs tonight; tonight's mine counts as failed "
+                  "and it will be tried again the next night")
+    else:
+        try:
+            fsops.private_write(path, json.dumps({"first_at": first, "count": count}) + "\n")
+        except OSError as exc:
+            log(f"run {run_id}: the all-failed night count was not saved ({exc})")
+        reason = ("every model call failed; the mine is tried once more tonight "
+                  "after the two-hour pause, then waits for the next night")
+    log(f"run {run_id}: {reason}")
+    return reason
 
 
 def _waiting_counts(report: DrainReport) -> dict:
@@ -3862,7 +4117,6 @@ def file_reviewed_run(home: Path | str, run_id: str, *, file_cap: int | None = N
         reviewed = mining_tasks.Store.load(reviewed_path)
         live = mining_tasks.Store.load(mining_tasks.store_path(miner_dir()))
         taken = 0
-        mine: set[str] = set()
         for key, item in reviewed.items.items():
             same = any(
                 k == key or (i.get("session") == item.get("session")
@@ -3871,10 +4125,10 @@ def file_reviewed_run(home: Path | str, run_id: str, *, file_cap: int | None = N
             )
             if not same:
                 live.items[key] = {**item, "reviewed_run": run_id}
-                mine.add(key)
                 taken += 1
         live.save()
         cap = live.remaining(settings.resolve_int(home, "miner.tasks_per_night")) if file_cap is None else file_cap
+        mine = {key for key, item in live.items.items() if item.get("reviewed_run") == run_id}
         filed = mining_tasks.file_approved(live, tracker, cap, run_id=run_id, only=mine)
         live.save()
         log(f"file-from {run_id}: took {taken} item(s), filed {len(filed.filed)}"
@@ -3944,6 +4198,8 @@ def backfill_tasks(
         root = transcripts_root(home)
         slices = _backfill_slices(home, days)
         sent = provenance.sweep(provenance.sender_dirs([root])) if slices else provenance.SentIndex()
+        # the nightly verdict on unreadable sources, never a counted run
+        sent.tolerate(mining_sources.tolerated(miner_dir()))
         mined_scheduled = mined_scheduled_jobs(home)
         index, _info = steward_inputs.refresh_index(home, copy_to=folder.path / "copies")
         plans: list[tuple[SessionSlice, engine_mod.Plan]] = []
@@ -3953,11 +4209,15 @@ def backfill_tasks(
                 if len(plans) >= max_sessions:
                     break
                 hp = halt_point(s, mined_scheduled=mined_scheduled)
-                plan = engine_mod.plan_session(
-                    s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
-                    spine_tokens=cfg.spine_tokens, index=index, records=records,
-                    index_file=index.path if index is not None else folder.path / "copies" / "no-index",
-                )
+                try:
+                    plan = engine_mod.plan_session(
+                        s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
+                        spine_tokens=cfg.spine_tokens, index=index, records=records,
+                        index_file=index.path if index is not None else folder.path / "copies" / "no-index",
+                    )
+                except engine_mod.IncompleteProvenance:
+                    log(f"backfill {run_id}: deferred a session because sender evidence was unavailable")
+                    continue
                 if plan.skip is None:
                     plans.append((s, plan))
         finally:
@@ -4013,7 +4273,7 @@ def backfill_tasks(
                 store, tracker=tracker, root=root,
                 make_spec=_task_spec_maker(home, run_id, stage), call=call, run_id=run_id, cap=cap,
                 max_batches=len(new_keys) // mining_tasks.CHECK_BATCH + 2, dry_run=dry_run, log=log,
-                skip_prefix=_own_folders_prefix(),
+                skip_prefix=_own_folders_prefix(), sent=sent if slices else None,
             )
         except Exception as exc:  # noqa: BLE001 -- the report is still written
             rep = mining_tasks.NightReport(dry_run=dry_run, failure=f"the check step raised {type(exc).__name__}")

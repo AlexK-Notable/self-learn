@@ -303,6 +303,32 @@ def test_e2_at_most_parallel_calls_in_flight_and_the_warm_up_first(home, root, t
     assert all(t >= first_end for t in starts[1:])
 
 
+def test_sender_read_failure_holds_the_recipient_cursor(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1sender-0000"
+    rows = session_rows(sid, host(tmp_path))
+    path = write_session(root, sid, rows)
+    sender = root / "another" / "orchestrator.jsonl"
+    sender.parent.mkdir()
+    sender.write_text(json.dumps({"type": "assistant", "timestamp": rows[1]["timestamp"],
+                                 "sessionId": "orchestrator", "message": {"content": [
+                                     {"type": "tool_use", "name": "Bash", "input": {
+                                         "command": 'hc send worker "stop. you never ran make check, the log is empty"'}}]}}) + "\n")
+    backend.answers[sid] = output([lesson()])
+    read = provenance._file_sends
+
+    def fault(p, *args):
+        if p == sender:
+            raise PermissionError("synthetic sender read failure")
+        return read(p, *args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(provenance, "_file_sends", fault)
+        run(home)
+    assert cursor(path) is None and not pending(home)
+    run(home)
+    assert cursor(path)["lines"] == len(rows) and not pending(home)
+
+
 def test_e2_parallel_is_clamped_to_eight(home, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "50")
     monkeypatch.setenv("SELF_LEARN_MINER_SPINE_TOKENS", "10")
@@ -336,6 +362,19 @@ def test_e3_the_runaway_guard_stops_calls_and_keeps_their_cursors(home, root, tm
         else:
             assert cursor(p) is None and rows[p.stem]["out_status"] is None
     assert contract.validate_run(rec) == []
+
+
+def test_partial_retry_price_stops_the_next_session(home, root, backend, tmp_path, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
+    monkeypatch.setenv("SELF_LEARN_MINER_MAX_RUN_USD", "0.65")
+    for sid in ["s1retrycost-0000", "s2retrycost-0000"]:
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers["s1retrycost-0000"] = [
+        FakeOutcome(ok=False, failure="exit", detail="API Error: 529 overloaded", rc=1),
+        FakeOutcome(ok=True, stdout=output(), cost_usd=0.1)]
+    result = run(home)
+    assert result.engine["cost_usd"] == 0.1
+    assert len(backend.specs) == 2 and result.engine["not_run"] == 1
 
 
 def test_e3_an_unreported_cost_counts_as_a_heavy_call():
@@ -458,7 +497,7 @@ def test_e5_a_sighting_of_a_routed_record_spools_a_recurrence_suspect(home, root
 
 
 def _flagged(monkeypatch, rid: str, turn: int = 2) -> None:
-    def fake(index, stretches, *, cwd, entries=(), provider=None):
+    def fake(index, stretches, *, cwd, entries=(), provider=None, records=None):
         return flags_mod.FlagResult((flags_mod.Flag(rid, turn, 4, 5, 0.9, None, 1.0, "rule"),), "lexical-only", "")
     monkeypatch.setattr(engine.flags_mod, "flag_rules", fake)
 
@@ -1312,6 +1351,21 @@ def test_a_subagent_line_s_origin_is_read_by_the_steward(home, root, tmp_path):
 # ------------------------------------------- branches the gate found untested
 
 
+def test_malformed_target_waits_while_unrelated_work_lands(home, root, backend, tmp_path):
+    rid = "lrn-a07ea011"
+    target = put_record(home, rid)
+    original = target.read_bytes()
+    target.write_text("damaged frontmatter")
+    sid = "s1badrec-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()], sightings=[_sighting(sid, rid)])
+    first = run(home)
+    assert len(first.landed) == 1 and any(target.name in name for name in first.corrupt_records)
+    assert len(_waiting()) == 1
+    target.write_bytes(original)
+    assert run(home).folded == [rid] and not _waiting()
+
+
 def test_a_rule_check_against_a_record_not_routed_spools_no_fire(home, root, backend, tmp_path, monkeypatch):
     rid = "lrn-0000f1b1"
     put_record(home, rid)  # pending, not routed
@@ -1349,6 +1403,38 @@ def test_max_sessions_per_run_defers_the_rest_behind_their_cursors(home, root, b
     assert _called(backend, 2) == sids[2:] and cursor(paths[2])["lines"] == 7
 
 
+def test_project_resurfacing_counts_only_the_rejected_records_project(home, root, backend, tmp_path):
+    from self_learn.ledger_ops import create_record
+
+    from self_learn.hosts import load_hosts, save_hosts
+
+    project = Path(host(tmp_path))
+    other = tmp_path / "other-project"
+    other.mkdir()
+    hosts = load_hosts(home)
+    hosts.projects.append(other)
+    save_hosts(home, hosts)
+    rid = "lrn-a07ea001"
+    rejected = Record.create(type="behavior", scope="project", source="teach", kind="anti-pattern",
+                             trigger="Preparing to deploy", instruction="Check the build before deploying",
+                             record_id=rid)
+    path = create_record(home, rejected, project_path=project)
+    rejected.set_status("rejected")
+    resolved = path.parent.parent / "resolved" / path.name
+    resolved.parent.mkdir(exist_ok=True)
+    rejected.write(resolved)
+    path.unlink()
+    commit_all(home, "reject project lesson")
+    for n, cwd in enumerate([project, project, other, project]):
+        sid = f"s{n}project-0000"
+        write_session(root, sid, session_rows(sid, str(cwd)))
+        backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
+        result = run(home)
+        assert len(backend.specs) == n + 1
+        assert len(result.landed) == int(n == 3)
+    assert len(list(path.parent.glob("lrn-*.md"))) == 1
+
+
 def test_a_rejected_lesson_resurfaces_on_its_third_sighting_and_only_once(home, root, backend, tmp_path):
     rid = "lrn-0000f1b2"
     put_record(home, rid, status="rejected")
@@ -1367,6 +1453,20 @@ def test_a_rejected_lesson_resurfaces_on_its_third_sighting_and_only_once(home, 
             assert [o["outcome"] for o in result.outcomes] == ["dropped-rejected"]
 
 
+def test_canary_waits_for_its_sessions_last_lesson(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1canwait-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()])
+    monkeypatch.setenv("CLAUDE_SESSION_ID", sid)
+    miner.plant_canary(lesson()["trigger"])
+    with monkeypatch.context() as mp:
+        mp.setenv("SELF_LEARN_MINE_CAP_MAX", "0")
+        assert not run(home).landed
+    assert miner._load_canaries()[0]["status"] == "open"
+    assert len(run(home).landed) == 1
+    assert miner._load_canaries()[0]["status"] == "caught"
+
+
 def test_a_capped_lesson_of_a_halted_session_waits_too(home, root, backend, tmp_path, monkeypatch):
     sid = "s1caphlt-0000"
     rows = session_rows(sid, host(tmp_path)) + [
@@ -1381,6 +1481,15 @@ def test_a_capped_lesson_of_a_halted_session_waits_too(home, root, backend, tmp_
     assert [a.doc["halted"] for a in _waiting()] == [True]
     again = run(home)
     assert len(backend.specs) == 1 and len(again.landed) == 1 and _waiting() == []
+
+
+def test_damaged_cursor_snapshot_does_not_reseed_backlog(home, root, backend, tmp_path):
+    sid = "s1backlog-0000"
+    path = write_session(root, sid, session_rows(sid, host(tmp_path)))
+    miner._cursors_path().write_text("{")
+    result = run(home)
+    assert result.status == "ok" and len(backend.specs) == 1
+    assert cursor(path)["lines"] == 7
 
 
 def test_a_second_file_with_the_same_session_id_waits_for_the_next_run(home, root, backend, tmp_path):
@@ -1515,7 +1624,7 @@ def test_a_second_fire_that_failed_spools_once_and_the_first_not_again(home, roo
     put_record(home, r1, status="routed")
     put_record(home, r2, status="routed")
 
-    def fake(index, stretches, *, cwd, entries=(), provider=None):
+    def fake(index, stretches, *, cwd, entries=(), provider=None, records=None):
         return flags_mod.FlagResult(tuple(flags_mod.Flag(r, 2, 4, 5, 0.9, None, 1.0, "rule") for r in (r1, r2)),
                                     "lexical-only", "")
 
@@ -1703,20 +1812,56 @@ def test_a_run_whose_lock_was_not_taken_counts_no_failure(home, root, backend, t
     assert len(run(home).landed) == 1 and _waiting() == []
 
 
-def test_a_run_where_no_call_succeeded_counts_no_failure(home, root, backend, tmp_path):
+def test_a_run_where_no_call_succeeded_counts_its_failures_and_the_night(home, root, backend, tmp_path):
+    # review B MAJOR 2 (2026-12-04): such a run used to count no failure and
+    # never mark the night run, so it was retried, and paid for, every two
+    # hours without bound. Now the failures count, and the second such run
+    # in one night marks the night run (tests/test_mining_all_failed_night.py).
     sids = ["s1logout-0000", "s2logout-0000"]
     paths = [write_session(root, sid, session_rows(sid, host(tmp_path))) for sid in sids]
     for sid in sids:
         backend.answers[sid] = [FakeOutcome(ok=False, failure="exit", detail="Not logged in", rc=1)]
-    for _ in range(3):
-        run(home)
+    marker = miner.miner_dir() / "miner.last-run"
+    marker.touch()
+    os.utime(marker, (1000, 1000))
+    run(home)
+    assert marker.stat().st_mtime == 1000  # the one retry tonight is still owed
+    run(home)
+    assert marker.stat().st_mtime > 1000  # the second all-failed run counts as the night's
+    run(home)
     assert len(backend.specs) == 6  # control: every call was made, and failed
-    f = miner.miner_dir() / engine.FAILURES_NAME
-    data = json.loads(f.read_text()) if f.exists() else {}
-    assert not any(str(p) in data for p in paths)
+    data = json.loads((miner.miner_dir() / engine.FAILURES_NAME).read_text())
+    assert all(data[str(p)]["failures"] == 3 for p in paths)
     for sid in sids:
         backend.answers[sid] = output([lesson()])
     assert len(run(home).landed) == 2
+
+
+def test_gated_sessions_skip_flagging_and_open_sessions_share_records(home, root, backend, tmp_path, monkeypatch):
+    loads = []
+    load = flags_mod.load_records
+
+    def count(h):
+        loads.append(h)
+        return load(h)
+
+    monkeypatch.setattr(flags_mod, "load_records", count)
+    flags = []
+    flag = flags_mod.flag_rules
+
+    def count_flags(*a, **kw):
+        flags.append(True)
+        return flag(*a, **kw)
+
+    monkeypatch.setattr(flags_mod, "flag_rules", count_flags)
+    for sid in ["s1flagct-0000", "s2flagct-0000"]:
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+    with monkeypatch.context() as mp:
+        mp.setattr(miner, "pending_gate", lambda **kw: 0)
+        assert run(home).status == "held-gate"
+    assert not flags
+    assert run(home).status == "ok" and len(flags) == 2
+    assert not loads
 
 
 def test_a_preview_s_tools_read_its_own_copy_of_the_lesson_index(home, root, tmp_path, monkeypatch):

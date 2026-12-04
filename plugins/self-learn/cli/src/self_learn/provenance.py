@@ -256,11 +256,26 @@ class Send:
 
 
 class SentIndex:
-    """Sends in time order (sign 3)."""
+    """Sends in time order (sign 3).
 
-    def __init__(self, sends: Iterable[Send] = ()) -> None:
+    ``unread`` names each sender source the sweep could not read (a brief
+    file, a transcript, a folder it could not list, the Hermes database)
+    with a plain reason. ``complete`` is False while any is unread, unless
+    the caller has decided to go on without them (:meth:`tolerate`)."""
+
+    def __init__(self, sends: Iterable[Send] = (), *, complete: bool = True,
+                 unread: dict[str, str] | None = None) -> None:
+        self.unread: dict[str, str] = dict(unread or {})
+        self.complete = complete and not self.unread
         self._sends = sorted(sends, key=lambda s: s.at)
         self._times = [s.at for s in self._sends]
+
+    def tolerate(self, sources: Iterable[str]) -> None:
+        """Count the sweep complete when every unread source is one of
+        ``sources``: the caller goes on without them (the miner does so for
+        a source unreadable on several runs in a row, and says so)."""
+        if self.unread and set(self.unread) <= set(sources):
+            self.complete = True
 
     def __len__(self) -> int:
         return len(self._sends)
@@ -659,6 +674,8 @@ def _hermes_sends(configured: Path, generation: int, budget: PacketBudget | None
         except OSError:
             if budget is not None:
                 raise NotSmall("cannot verify Hermes stamps")
+            # An unrestricted read can still query SQLite. Unknown metadata
+            # rules out reusing or saving a cached result for this read.
             return None
 
     stamp = stamps()
@@ -677,8 +694,11 @@ def _hermes_sends(configured: Path, generation: int, budget: PacketBudget | None
     if budget is not None and after != stamp:
         raise NotSmall("Hermes database changed during query")
     if found is None:
-        if budget is not None and stamp is not None and stamp[0] is not None:
-            raise NotSmall("could not read Hermes database")
+        if stamp is None or stamp[0] is not None:
+            if budget is not None:
+                raise NotSmall("could not read Hermes database")
+            raise OSError("the Hermes database could not be queried (its layout may have changed, "
+                          "or it is locked or damaged)")
         return []
     # A view can repeat text across rows.
     cacheable = (size <= HERMES_BYTES and len(found) <= 4096
@@ -835,21 +855,22 @@ def _fingerprint(path: Path) -> Fingerprint | None:
 
 
 def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
-                  unread: list[Path] | None = None, budget: PacketBudget | None = None) -> list[Send]:
+                  unread: list[tuple[Path, str]] | None = None, budget: PacketBudget | None = None) -> list[Send]:
     """The text of each FILE the sends named. A file that passed every test
-    but could not be opened or read is appended to ``unread``: its text is
-    missing for a reason its fingerprint does not record (no file handles
-    left, an I/O error), so the next sweep must try again."""
+    but could not be opened, read or decoded is appended to ``unread`` with
+    the reason: its text is missing for a reason its fingerprint does not
+    record (no file handles left, an I/O error), so the next sweep must try
+    again."""
     out: list[tuple[Path, Send]] = []
     conflicted: set[Path] = set()
 
-    def incomplete(path: Path, *, changed: bool = False) -> None:
+    def incomplete(path: Path, *, changed: bool = False, reason: str = "could not be read") -> None:
         if budget is not None:
             raise NotSmall("changing or unreadable sender brief")
         if changed:
             conflicted.add(path)
         if unread is not None:
-            unread.append(path)
+            unread.append((path, "changed while it was being read" if changed else reason))
 
     for send in sends:
         try:
@@ -861,8 +882,8 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
                 continue
             try:
                 before = _fingerprint(path)
-            except OSError:
-                incomplete(path)
+            except OSError as exc:
+                incomplete(path, reason=_reason(exc))
                 continue
             if path in deps and deps[path] != before:
                 incomplete(path, changed=True)
@@ -876,6 +897,7 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
             if budget is not None:
                 budget.charge(before[1], quote=False)
             body = None
+            failure = "could not be read"
             try:
                 fd = fsops.open_regular(path, policy="provenance")
                 with os.fdopen(fd, "rb") as fh:
@@ -888,15 +910,15 @@ def _expand_files(sends: Iterable[Send], deps: dict[Path, Fingerprint | None],
                     if budget is not None and (opened.st_size > limit or len(raw) > limit):
                         raise NotSmall("growing sender brief")
                     body = raw.decode("utf-8").rstrip("\n")
-            except (OSError, ValueError):
-                pass  # Check the fingerprint even when opening, reading or decoding failed.
+            except (OSError, ValueError) as exc:
+                failure = _reason(exc)  # Check the fingerprint even when opening, reading or decoding failed.
             try:
                 after = _fingerprint(path)
-            except OSError:
-                incomplete(path)
+            except OSError as exc:
+                incomplete(path, reason=_reason(exc))
                 continue
             if body is None or after != before:
-                incomplete(path, changed=after != before)
+                incomplete(path, changed=after != before, reason=failure)
                 continue
             if len(body.encode("utf-8")) > 1024 * 1024:
                 continue
@@ -1245,6 +1267,18 @@ def _entry_current(entry: _Entry | None, st: os.stat_result) -> bool:
         return False
 
 
+def _reason(exc: BaseException) -> str:
+    """A plain reason for a source the sweep could not read: never the
+    source's text, only what kind of failure it was."""
+    if isinstance(exc, UnicodeError):
+        return "its text is not UTF-8"
+    if isinstance(exc, sqlite3.Error):
+        return f"the database could not be queried: {str(exc)[:120]}"
+    if isinstance(exc, OSError):
+        return (exc.strerror or str(exc) or type(exc).__name__)[:120].lower()
+    return f"{type(exc).__name__}"
+
+
 def _same_transcript(a: os.stat_result, b: os.stat_result) -> bool:
     # A same-size rewrite that restores mtime within one filesystem clock
     # tick can leave every field equal on either platform.
@@ -1254,7 +1288,7 @@ def _same_transcript(a: os.stat_result, b: os.stat_result) -> bool:
 
 def _file_sends(
     path: Path, budget: PacketBudget | None = None, roots: Sequence[Path] = (),
-) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], bool, os.stat_result | None]:
+) -> tuple[tuple[Send, ...], dict[Path, Fingerprint | None], list[tuple[Path, str]], os.stat_result | None]:
     codex = path.name.startswith("rollout-")
     agy = path.name == "transcript_full.jsonl"
     pi = ".pi" in path.parts
@@ -1305,9 +1339,9 @@ def _file_sends(
                 continue
         stable = budget is not None or _same_transcript(opened, os.fstat(fh.fileno()))
     deps: dict[Path, Fingerprint | None] = {}
-    unread: list[Path] = []
+    unread: list[tuple[Path, str]] = []
     sends += _expand_files(sends, deps, unread, budget)
-    return tuple(sends), deps, bool(unread), opened if stable else None
+    return tuple(sends), deps, unread, opened if stable else None
 
 
 @dataclass
@@ -1317,6 +1351,11 @@ class _SweepCache:
     disk: dict[str, _Entry] | None = None
     files: int = 0
     parsed: int = 0
+    #: Each source this sweep could not read, by name, with the reason.
+    unread: dict[str, str] = dataclasses.field(default_factory=dict)
+
+    def miss(self, source: Path | str, reason: str) -> None:
+        self.unread.setdefault(str(source), reason)
 
     def sends(self, key: str, st: os.stat_result, budget: PacketBudget | None, roots: Sequence[Path]) -> tuple[Send, ...]:
         with _DISK_LOCK:
@@ -1356,6 +1395,12 @@ class _SweepCache:
             stable = opened is not None and _same_transcript(opened, _path_stat(path))
         except OSError:
             stable = False
+        # A transcript still being written is read as it stood: a send
+        # explains a delivery only if it was on disk before the delivery,
+        # and every delivery being mined was on disk before this sweep
+        # began. It is not cached, so the next sweep reads it again.
+        for brief, reason in unread:
+            self.miss(brief, reason)
         if budget is not None and (not stable or opened is None or not _same_transcript(st, opened)):
             raise NotSmall("sender transcript changed")
         with _DISK_LOCK:
@@ -1493,7 +1538,10 @@ def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache
             if d.name == ".hermes":
                 if directory:
                     db_sends = _hermes_sends(d / "state.db", cache.generation, budget)
-                    sends += db_sends + _expand_files(db_sends, {}, budget=budget)
+                    unread: list[tuple[Path, str]] = []
+                    sends += db_sends + _expand_files(db_sends, {}, unread, budget=budget)
+                    for brief, reason in unread:
+                        cache.miss(brief, reason)
                 continue
             if directory:
                 candidates = _session_stats(d) if budget is None else _session_stats(d, budget)
@@ -1511,10 +1559,17 @@ def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache
                     except _ROW_ERRORS as exc:
                         if budget is not None:
                             raise NotSmall("cannot verify sender file") from exc
+                        cache.miss(key, _reason(exc))
                         continue
         except _ROW_ERRORS as exc:
             if budget is not None:
                 raise NotSmall("incomplete sender store listing") from exc
+            if d.name == ".hermes":
+                cache.miss(d / "state.db", str(exc) if "Hermes database" in str(exc) else _reason(exc))
+            else:
+                where = getattr(exc, "filename", None)
+                cache.miss(where if isinstance(where, (str, Path)) and where else d,
+                           "the folder could not be listed: " + _reason(exc))
             continue
 
         # Scope the previous rows to this root's listing, outside the lock.
@@ -1540,4 +1595,4 @@ def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache
         _disk_save(final=False)
     else:
         budget.check()
-    return SentIndex(sends)
+    return SentIndex(sends, unread=cache.unread)

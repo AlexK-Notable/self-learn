@@ -306,3 +306,21 @@ def test_the_library_still_refuses_an_agent_with_no_authority_in_force(env, tmp_
         host_add(env.ledger, proj, "project", mode="git")
     with pytest.raises(settings.AgentSettingRefusal):
         settings.config_set(env.ledger, "steward.enabled", "1", note="x")
+
+
+def test_revoke_reports_remaining_authority(env, tmp_path, capsys):
+    words = ["Synthetic first instruction.", "Synthetic second instruction."]
+    session = _transcript(env.ledger, tmp_path, [_typed(w) for w in words])
+    recorded = []
+    for index, text in enumerate(words, 1):
+        stmt = statements.add(env.ledger, verbatim=text, recorded_by="human",
+                              source={"message_ref": f"transcript:{session}#L{index}", "surface": "conversation"})
+        recorded.append(grants.add(env.ledger, statement=stmt)[0])
+    older, newer = recorded
+    assert grants.active(env.ledger) == newer
+    capsys.readouterr()
+    assert cli.main(["grant", "revoke", newer.id]) == 0
+    message = capsys.readouterr().out
+    assert older.id in message and older.statement in message and "in force" in message
+    assert cli.main(["grant", "revoke", older.id]) == 0
+    assert "no standing grant is in force" in capsys.readouterr().out.lower()

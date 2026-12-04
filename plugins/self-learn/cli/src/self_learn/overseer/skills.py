@@ -414,7 +414,7 @@ def _stage_owned(
             withheld.append(rel)
             text = _stub(hits[0].rule, "the skills root")
         write(stage, folder / FILES_DIR / rel, text)
-    current = skill_writer.deployed_authored_sha256(home, name)
+    current = skill_writer._authored_sha(deployed)
     recorded = (row.get("last_write") or row.get("registered") or {}).get("authored_sha256")
     diff = _changed_since_last_write(home, name, row, deployed, current, recorded)
     hits = scan.scan(diff)
@@ -422,8 +422,7 @@ def _stage_owned(
         withheld.append(DIFF_FILE)
         diff = _stub(hits[0].rule, "the skills root's history")
     write(stage, folder / DIFF_FILE, diff)
-    if current is not None:
-        staged.expect[name] = current
+    staged.expect[name] = current
     if withheld:
         staged.withheld.add(name)
     write(stage, folder / ROW_FILE, _yaml_text({
@@ -1293,6 +1292,7 @@ def apply_retire(home: Path | str, case_id: str, step: SkillStep, *, case_name: 
         f"{step.name} ({case_name}): not retired"
         + (f" [{result.kind}]" if result.kind else "")
         + ": " + short_hashes("; ".join(result.problems)),
+        kind=result.kind,
     )
 
 

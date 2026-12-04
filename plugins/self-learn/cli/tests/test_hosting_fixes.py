@@ -666,19 +666,203 @@ class TestHostRebind:
         with pytest.raises(HostsError, match="IS the ledger home"):
             host_rebind(env.ledger, str(project_repo), env.ledger)
 
-    def test_rebind_refuses_to_fuse_two_buckets(self, env, tmp_path, project_repo):
-        other = tmp_path / "other-repo"
-        init_repo(other)
-        (other / "README.md").write_text("o\n", encoding="utf-8")
-        commit_all(other, "seed")
-        for repo in (project_repo, other):
-            create_record(
-                env.ledger,
-                make_knowledge(scope="project", record_id=None),
-                project_path=repo,
-            )
-        with pytest.raises(HostsError, match="already exists"):
-            host_rebind(env.ledger, str(project_repo), other)
+    @pytest.mark.parametrize("mode", ["plain", "git"])
+    def test_rebind_merges_captured_and_routed_lessons(self, env, tmp_path, project_repo, mode):
+        from self_learn import compiled
+
+        host_add(env.ledger, project_repo, "project", mode=mode)
+        routed = make_knowledge(scope="project", record_id="lrn-0000ee01")
+        create_record(env.ledger, routed, project_path=project_repo)
+        verbs.route(env.ledger, routed.id, dest="claude-md", no_push=True)
+        reference = make_knowledge(scope="project", record_id="lrn-0000ee04")
+        create_record(env.ledger, reference, project_path=project_repo)
+        verbs.route(env.ledger, reference.id, dest="reference", no_push=True)
+        if mode == "git":
+            named = make_knowledge(scope="project", record_id="lrn-0000ee05")
+            shelf = project_repo / "references" / "notes.md"
+            shelf.write_text("# Project notes\n")
+            commit_all(project_repo, "add reference shelf")
+            create_record(env.ledger, named, project_path=project_repo)
+            verbs.route(env.ledger, named.id, dest=f"reference:{shelf}", no_push=True)
+        pending = make_knowledge(scope="project", record_id="lrn-0000ee02")
+        create_record(env.ledger, pending, project_path=project_repo)
+        moved = tmp_path / "moved"
+        project_repo.rename(moved)
+        # A missing managed file must be rebuilt as part of rebind.
+        (moved / "CLAUDE.md").unlink()
+        (moved / "references" / "LEARNINGS.md").unlink()
+        if mode == "git":
+            commit_all(moved, "remove managed file")
+        fresh = make_knowledge(scope="project", record_id="lrn-0000ee03")
+        create_record(env.ledger, fresh, project_path=moved)
+        commit_all(env.ledger, "captures on both paths")
+        before = head(env.ledger)
+        bucket = host_rebind(env.ledger, str(project_repo), moved)
+        assert head(env.ledger) != before and git(env.ledger, "rev-parse", "HEAD^").stdout.strip() == before
+        assert (bucket / "resolved" / f"{routed.id}.md").is_file()
+        assert sorted(p.stem for p in (bucket / "pending").glob("*.md")) == [pending.id, fresh.id]
+        assert routed.id in (moved / "CLAUDE.md").read_text()
+        assert reference.id in (moved / "references" / "LEARNINGS.md").read_text()
+        assert "LEARNINGS.md" in (moved / "CLAUDE.md").read_text()
+        if mode == "git":
+            named_record = Record.from_path(bucket / "resolved" / f"{named.id}.md")
+            assert Path(named_record.routing["reference_file"]) == moved / "references" / "notes.md"
+        receipts = compiled.load_record(env.ledger, slug_for(moved))
+        for key in ("CLAUDE.md", "CLAUDE.md#pointer", "references/LEARNINGS.md"):
+            assert compiled.entry_for(receipts, key)
+        assert not (env.ledger / "projects" / slug_for(project_repo)).exists()
+        assert not compiled.compiled_record_path(env.ledger, slug_for(project_repo)).exists()
+        assert git(env.ledger, "status", "--porcelain").stdout == ""
+
+    def test_rebind_duplicate_id_across_states_preserves_both_buckets(self, env, project_repo, tmp_path):
+        host_add(env.ledger, project_repo, "project")
+        record = make_knowledge(scope="project")
+        path = create_record(env.ledger, record, project_path=project_repo)
+        verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
+        old = path.parent.parent / "resolved" / path.name
+        moved = tmp_path / "moved"
+        project_repo.rename(moved)
+        pending = create_record(env.ledger, make_knowledge(scope="project"), project_path=moved)
+        pending.rename(pending.with_name(old.name))
+        commit_all(env.ledger, "conflicting record name")
+        before = head(env.ledger)
+        with pytest.raises(HostsError, match="bucket merge conflict"):
+            host_rebind(env.ledger, str(project_repo), moved)
+        assert head(env.ledger) == before
+        assert old.is_file() and pending.with_name(old.name).is_file()
+        assert git(env.ledger, "status", "--porcelain").stdout == ""
+
+    def test_interrupted_merge_recovers_on_retry(self, env, tmp_path, project_repo, monkeypatch):
+        from self_learn import hosts
+
+        moved = tmp_path / "moved"
+        host_add(env.ledger, project_repo, "project")
+        old = create_record(env.ledger, make_knowledge(), project_path=project_repo)
+        project_repo.rename(moved)
+        fresh = create_record(env.ledger, make_knowledge(), project_path=moved)
+        commit_all(env.ledger, "two captures")
+        before = head(env.ledger)
+
+        def interrupt(*args):
+            # Both lessons have reached the destination, before the final commit.
+            assert (fresh.parent / old.name).is_file() and fresh.is_file()
+            raise OSError("interrupted merge")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hosts, "_dump_meta", interrupt)
+            with pytest.raises(OSError, match="interrupted merge"):
+                host_rebind(env.ledger, str(project_repo), moved)
+        bucket = host_rebind(env.ledger, str(project_repo), moved)
+        assert sorted(p.name for p in (bucket / "pending").glob("*.md")) == sorted([old.name, fresh.name])
+        assert git(env.ledger, "rev-parse", "HEAD^").stdout.strip() == before
+        assert git(env.ledger, "status", "--porcelain").stdout == ""
+
+    @pytest.mark.parametrize("conflict", [False, True])
+    def test_rebind_registered_target(self, env, tmp_path, project_repo, conflict):
+        host_add(env.ledger, project_repo, "project")
+        moved = tmp_path / "moved"
+        project_repo.rename(moved)
+        host_add(env.ledger, moved, "project", mode="plain" if conflict else "git")
+        before = head(env.ledger)
+        if conflict:
+            with pytest.raises(HostsError, match="mode"):
+                host_rebind(env.ledger, str(project_repo), moved)
+            assert head(env.ledger) == before
+        else:
+            host_rebind(env.ledger, str(project_repo), moved)
+            assert load_hosts(env.ledger).projects.count(moved) == 1
+
+    def _routed_then_moved(self, env, tmp_path, project_repo):
+        """A git-mode project with one placed lesson, then moved."""
+        host_add(env.ledger, project_repo, "project")
+        record = make_knowledge(scope="project", record_id="lrn-0000ab01")
+        create_record(env.ledger, record, project_path=project_repo)
+        verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
+        moved = tmp_path / "proj-moved"
+        project_repo.rename(moved)
+        return record, moved
+
+    def test_rebind_lands_over_a_hand_edited_region_and_names_the_adopt(
+        self, env, tmp_path, project_repo
+    ):
+        """General review 2026-12-04 m2: rebind refused, and rolled back,
+        when the moved project's managed region had been edited by hand. The
+        owner had no way out: `recompile --adopt` finds a region through the
+        bucket's recorded path, which is the very thing the rebind repairs.
+        Now the ledger half lands, the edited file is left exactly as it is,
+        and the rebind names the adopt command, which then works."""
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        claude_md = moved / "CLAUDE.md"
+        text = claude_md.read_text(encoding="utf-8")
+        assert f"({record.id})" in text  # positive control: the region is there
+        edited = text.replace(f"({record.id})", f"({record.id}) -- my own words")
+        claude_md.write_text(edited, encoding="utf-8")
+        commit_all(moved, "a hand edit inside self-learn's region")
+        resolved = claude_md.resolve()
+        # No way out before the rebind: the bucket still records the old,
+        # vanished path, so the new path's CLAUDE.md is no target to adopt.
+        early = verbs.recompile(env.ledger, adopt=resolved, no_push=True)
+        assert not any(entry.changed for entry in early.entries), early.entries
+        before = head(env.ledger)
+        warnings: list[str] = []
+
+        bucket = host_rebind(env.ledger, str(project_repo), moved, warnings=warnings)
+
+        assert bucket == env.ledger / "projects" / slug_for(moved)
+        assert git(env.ledger, "rev-parse", "HEAD^").stdout.strip() == before
+        assert claude_md.read_text(encoding="utf-8") == edited, "the hand edit is kept"
+        assert warnings == [
+            f"{resolved}: not rebuilt — self-learn's region there was edited by hand; "
+            f"run `self-learn recompile --adopt {resolved}` to keep the edit, then "
+            "`self-learn recompile`"
+        ]
+        # the named way out works now
+        adopted = verbs.recompile(env.ledger, adopt=resolved, no_push=True)
+        assert any(entry.changed for entry in adopted.entries), adopted.warnings
+        assert git(env.ledger, "status", "--porcelain").stdout == ""
+
+    def test_rebind_lands_over_uncommitted_edits_and_says_commit_them(
+        self, env, tmp_path, project_repo
+    ):
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        claude_md = moved / "CLAUDE.md"
+        dirty = claude_md.read_text(encoding="utf-8") + "\nan unrelated note\n"
+        claude_md.write_text(dirty, encoding="utf-8")
+        warnings: list[str] = []
+
+        host_rebind(env.ledger, str(project_repo), moved, warnings=warnings)
+
+        assert claude_md.read_text(encoding="utf-8") == dirty
+        assert warnings == [
+            f"{claude_md.resolve()}: not rebuilt — it has uncommitted changes; commit "
+            "them, then run `self-learn recompile`"
+        ]
+        assert moved.resolve() in load_hosts(env.ledger).projects
+
+    def test_a_failed_rebuild_is_reported_not_called_success(
+        self, env, tmp_path, project_repo, monkeypatch, capsys
+    ):
+        """General review 2026-12-04 m1: the rebind's host phase got a
+        throwaway warnings list, so a CLAUDE.md it failed to rebuild was
+        printed once to stderr and the CLI still said plain success."""
+        monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+        record, moved = self._routed_then_moved(env, tmp_path, project_repo)
+        (moved / "CLAUDE.md").unlink()
+        commit_all(moved, "the managed file is gone")
+
+        def fail(*args, **kwargs):
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(verbs, "_apply_target", fail)
+
+        rc = cli.main(["host", "rebind", str(project_repo), str(moved)])
+
+        out = capsys.readouterr().out
+        assert rc == cli.EXIT_BATCH_PARTIAL
+        assert "host rebind" in out  # the rebind itself landed
+        assert "not every project file was rebuilt" in out
+        assert "simulated disk full" in out and "self-learn recompile" in out
+        assert moved.resolve() in load_hosts(env.ledger).projects
 
     def test_rebind_cli(self, env, tmp_path, project_repo, monkeypatch, capsys):
         monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
@@ -1274,3 +1458,83 @@ class TestHomeStateRepoRoot:
         after_head = git(parent, "rev-parse", "HEAD").stdout.strip()
         assert after_head == before_head  # no new commit landed
         assert git(parent, "status", "--porcelain").stdout.strip() == ""
+
+def test_plain_registration_checks_ledger_before_writing_its_marker(env, tmp_path, monkeypatch):
+    import os
+    from self_learn import hosts
+
+    home = tmp_path / "uninitialized"
+    home.mkdir()
+    project = tmp_path / "plain"
+    project.mkdir()
+    marker = project / hosts.MARKER_FILENAME
+    with pytest.raises(gitops.GitOpsError):
+        host_add(home, project, "project", mode="plain")
+    assert not marker.exists()
+
+    replace = os.replace
+
+    def fail_marker_replace(source, destination):
+        if Path(destination) == marker:
+            raise OSError("injected marker-write failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_marker_replace)
+    with pytest.raises(OSError, match="injected marker-write failure"):
+        host_add(env.ledger, project, "project", mode="plain")
+    assert not marker.exists()
+    assert not list(project.glob(f".{marker.name}.*.tmp"))
+    assert project not in load_hosts(env.ledger).projects
+
+
+@pytest.mark.parametrize("verb", ["add", "remove", "set-mode", "rebind"])
+def test_registry_write_keeps_change_committed_while_waiting_for_lock(
+    env, project_repo, tmp_path, monkeypatch, verb
+):
+    from contextlib import contextmanager
+    from self_learn import hosts, intents
+
+    extra = tmp_path / "concurrent"
+    extra.mkdir()
+    moved = tmp_path / "moved"
+    if verb != "add":
+        host_add(env.ledger, project_repo, "project")
+    if verb == "rebind":
+        project_repo.rename(moved)
+    original = intents.ledger_write
+    arrived = False
+
+    @contextmanager
+    def competing_writer(home, **kwargs):
+        nonlocal arrived
+        if not arrived:
+            arrived = True
+            hosts.host_add(home, extra, "project", mode="plain")
+        with original(home, **kwargs) as recovered:
+            yield recovered
+
+    monkeypatch.setattr(intents, "ledger_write", competing_writer)
+    if verb == "add":
+        host_add(env.ledger, project_repo, "project")
+    elif verb == "remove":
+        host_remove(env.ledger, project_repo)
+    elif verb == "set-mode":
+        hosts.host_set_mode(env.ledger, project_repo, "plain")
+    else:
+        host_rebind(env.ledger, str(project_repo), moved)
+    assert arrived and extra in load_hosts(env.ledger).projects
+
+@pytest.mark.parametrize("mapping", [False, True])
+def test_padded_absolute_paths_in_registry(env, project_repo, mapping):
+    padded = f"  {project_repo}  "
+    entry = {"path": padded, "mode": "plain"} if mapping else padded
+    (env.ledger / "hosts.yaml").write_text(json.dumps({"skills_root": entry, "projects": [entry]}))
+    registry = load_hosts(env.ledger)
+    assert registry.skills_root == project_repo and registry.projects == [project_repo]
+
+
+def test_registered_directory_with_significant_final_space(env, tmp_path):
+    repo = tmp_path / "final space "
+    repo.mkdir()
+    host_add(env.ledger, repo, "project", mode="plain")
+    assert repo in load_hosts(env.ledger).projects

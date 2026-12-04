@@ -42,9 +42,9 @@ from typing import Any, Callable, Container, Iterable, Mapping, Sequence
 
 from ..invocation.contract import McpTool, McpToolset, ToolReply
 from ..primitives import fsops, names
-from .. import refs
+from .. import provenance, refs
 from ..scan import redact
-from . import spine as spine_mod
+from . import spine as spine_mod, waiting
 from .tracker import WORKER_LABEL, Project, Tracker, TrackerError, TrackerRefused
 
 __all__ = [
@@ -113,6 +113,28 @@ def _norm(title: str) -> str:
 # ---------------------------------------------------------------- the store
 
 
+def _valid_store_item(key: str, item: object) -> bool:
+    if not isinstance(item, dict) or item.get("key") != key or item.get("status") not in (
+        "held", "approved", "filed", "skipped", "expired"
+    ):
+        return False
+    if not all(isinstance(item.get(k), str) for k in ("session", "title", "left_undone", "quote")):
+        return False
+    if type(item.get("line")) is not int or item["line"] < 1:
+        return False
+    if item["status"] == "approved":
+        decision = item.get("decision")
+        return isinstance(decision, dict) and all(isinstance(decision.get(k), str)
+                                                  for k in ("project", "title", "why"))
+    return True
+
+
+def _valid_store(doc: dict) -> bool:
+    items = doc.get("items")
+    return (doc.get("version", 1) == 1 and isinstance(items, dict)
+            and all(_valid_store_item(key, item) for key, item in items.items()))
+
+
 class Store:
     """``<miner dir>/tasks.json``: every item found, keyed
     ``<session>#L<line>``, with where it stands: ``held`` (waiting for its
@@ -127,17 +149,21 @@ class Store:
     @classmethod
     def load(cls, path: Path) -> "Store":
         try:
-            doc = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            doc = {}
-        items = doc.get("items") if isinstance(doc, dict) else None
-        if not isinstance(items, dict):
-            items = {}
-        return cls(Path(path), {k: v for k, v in items.items() if isinstance(v, dict)})
+            doc = waiting.read_snapshot(path, _valid_store)
+        except FileNotFoundError:
+            return cls(path, {})
+        return cls(path, doc["items"])
+
+    @staticmethod
+    def set_aside_if_damaged(path: Path) -> str | None:
+        """Review B m6: a store neither copy of which reads is moved aside
+        under a dated name (see :func:`waiting.set_aside_damaged`); the next
+        load starts empty. Its items are cache data and expire anyway."""
+        return waiting.set_aside_damaged(path, _valid_store)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fsops.private_write(self.path, json.dumps({"version": 1, "items": self.items}, indent=1, sort_keys=True) + "\n")
+        waiting.write_snapshot(self.path, json.dumps({"version": 1, "items": self.items}, indent=1, sort_keys=True) + "\n")
 
     def add(
         self,
@@ -232,7 +258,12 @@ class Store:
 # ----------------------------------------------------------- the check's tools
 
 
-def _entry_texts(entry: Mapping[str, Any]) -> list[tuple[str, str]]:
+class SenderIncomplete(ValueError):
+    """Who wrote a typed turn cannot be told yet (the sender sweep could not
+    read a source): data unavailable, unlike a bad tool argument."""
+
+
+def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = None) -> list[tuple[str, str]]:
     """``(role label, text)`` pairs a search may match in one transcript
     row: what the person typed, what the assistant wrote, and the gist of
     each tool call (its command, path or description). Tool output is left
@@ -246,7 +277,10 @@ def _entry_texts(entry: Mapping[str, Any]) -> list[tuple[str, str]]:
     if kind == "user":
         # who wrote it, as the miner's spine labels it: only `YOU` is the
         # person; an agent's brief and the harness's text are not
-        label = {"user": "YOU", "agent": "AGENT-WRITTEN"}.get(refs.role_of(dict(entry)), "RELAY")
+        role = refs.role_of(dict(entry), sent=sent)
+        if sent is not None and refs.needs_sender_retry(dict(entry), sent):
+            raise SenderIncomplete("sender evidence is incomplete")
+        label = {"user": "YOU", "agent": "AGENT-WRITTEN"}.get(role, "RELAY")
         if isinstance(content, str):
             out.append((label, content))
         elif isinstance(content, list):
@@ -278,6 +312,11 @@ def _excerpt(text: str, words: Sequence[str], width: int = 320) -> str:
     return ("…" if start else "") + " ⏎ ".join(piece.splitlines()) + ("…" if start + width < len(text) else "")
 
 
+def _search_terms(words: str) -> list[str]:
+    phrases = re.findall(r'"([^"]{3,})"', words)
+    return [w.casefold() for w in (phrases or _WORD_RE.findall(words))]
+
+
 def _family(project_dir: str) -> str:
     """The transcript folder of a repository and of its worktrees share this
     prefix: a worktree's folder name continues with ``--claude-worktrees-``."""
@@ -296,7 +335,22 @@ class CheckTools:
     #: its cache root): never searched, except an item's own folder
     skip_prefix: str = ""
     max_hits: int = 25
-    _calls: int = field(default=0)
+    sender_index: Callable[[], provenance.SentIndex] | None = None
+
+    _later: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
+    _tracker: set[tuple[str, str]] = field(default_factory=set)
+    _notes: set[tuple[str, str]] = field(default_factory=set)
+    errors: set[str] = field(default_factory=set)
+    #: items whose search met an incomplete sender sweep: undecided, uncounted
+    held: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        if self.sender_index is None:
+            self.sender_index = refs.TranscriptRead([self.root]).index
+
+    def searched(self, item: str, project: str) -> bool:
+        return (len(self._later.get(item, ())) >= 2 and (item, project) in self._tracker
+                and ((item, project) in self._notes or (item, "") in self._notes))
 
     DEFINITIONS = (
         {
@@ -329,9 +383,10 @@ class CheckTools:
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "item": {"type": "string", "pattern": "^T[0-9]{1,2}$"},
                     "words": {"type": "string", "maxLength": 200, "default": ""},
                 },
-                "required": ["project"],
+                "required": ["item", "project"],
                 "additionalProperties": False,
             },
         },
@@ -344,10 +399,11 @@ class CheckTools:
             "input_schema": {
                 "type": "object",
                 "properties": {
+                    "item": {"type": "string", "pattern": "^T[0-9]{1,2}$"},
                     "query": {"type": "string", "minLength": 5, "maxLength": 300},
                     "project": {"type": "string", "maxLength": 80, "default": ""},
                 },
-                "required": ["query"],
+                "required": ["item", "query"],
                 "additionalProperties": False,
             },
         },
@@ -365,20 +421,39 @@ class CheckTools:
         return McpToolset("tasks", tuple(tools))
 
     def dispatch(self, name: str, args: Mapping[str, Any]) -> ToolReply:
-        self._calls += 1
+        item = str(args.get("item", ""))
+        project = str(args.get("project", "") or "")
         try:
+            if item not in self.items:
+                raise ValueError(f"no item {item!r} in this check")
             if name == "search_later_sessions":
-                text = self.search_later_sessions(str(args.get("item", "")), str(args.get("words", "")),
+                text = self.search_later_sessions(item, str(args.get("words", "")),
                                                   bool(args.get("all_folders", False)))
+                terms = _search_terms(str(args.get("words", "")))
+                self._later.setdefault(item, set()).add(tuple(sorted(set(terms))))
             elif name == "tracker_items":
-                text = self.tracker_items(str(args.get("project", "")), str(args.get("words", "") or ""))
+                text = self.tracker_items(project, str(args.get("words", "") or ""))
+                self._tracker.add((item, project))
             elif name == "search_notes":
-                text = self.search_notes(str(args.get("query", "")), str(args.get("project", "") or ""))
+                text = self.search_notes(str(args.get("query", "")), project)
+                self._notes.add((item, project))
             else:
                 return ToolReply(f"no tool {name}", is_error=True)
-        except (ValueError, TrackerError) as exc:
+        except SenderIncomplete as exc:
+            # who wrote a turn cannot be told yet: the run's problem, never
+            # counted against the item (like a failed call)
+            self.held.add(item)
+            return ToolReply(redact(str(exc))[0][:1000], is_error=True)
+        except TrackerError as exc:
+            # review B m7: data that cannot be read leaves the item undecided
+            self.errors.add(item)
+            return ToolReply(redact(str(exc))[0][:1000], is_error=True)
+        except ValueError as exc:
+            # a bad argument (no such item or project, words too short) is
+            # the model's to correct; it never stops the item being decided
             return ToolReply(redact(str(exc))[0][:1000], is_error=True)
         except Exception as exc:  # noqa: BLE001 -- a tool never crashes the session
+            self.errors.add(item)
             return ToolReply(f"{name}: data unavailable ({type(exc).__name__})", is_error=True)
         return ToolReply(redact(text)[0])
 
@@ -388,8 +463,7 @@ class CheckTools:
         item = self.items.get(item_id)
         if item is None:
             raise ValueError(f"no item {item_id} in this check")
-        phrase = re.findall(r'"([^"]{3,})"', words)
-        terms = [p.casefold() for p in phrase] or [w.casefold() for w in _WORD_RE.findall(words)]
+        terms = _search_terms(words)
         if not terms:
             raise ValueError("give at least one word of three or more characters")
         after = _parse(item.get("entry_ts"))
@@ -398,6 +472,7 @@ class CheckTools:
         family = _family(str(item.get("project_dir") or own.parent.name))
         rarest = max(terms, key=len).encode("utf-8")
         files: list[Path] = []
+        unreadable = 0
         if os.name == "nt":
             # Windows: a folder's name proves nothing there (two working
             # directories can share one); the files are chosen by the working
@@ -416,18 +491,32 @@ class CheckTools:
                 mine = d.name == family or d.name.startswith(family + "--claude-worktrees-")
                 if not mine and (not all_folders or (self.skip_prefix and d.name.startswith(self.skip_prefix))):
                     continue
-                for f in d.glob("*.jsonl"):
+                try:
+                    listed = list(d.iterdir())
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    unreadable += 1  # review B m7: one folder never fails the search
+                    continue
+                for f in listed:
+                    if f.suffix != ".jsonl" or f.is_dir():
+                        continue
                     try:
                         if f.stat().st_mtime >= after_epoch - 60:
                             files.append(f)
-                    except OSError:
+                    except FileNotFoundError:
                         continue
+                    except OSError:
+                        unreadable += 1
         hits: list[tuple[float, str]] = []
         scanned = 0
         for f in files:
             try:
                 raw = f.read_bytes()
+            except FileNotFoundError:
+                continue
             except OSError:
+                unreadable += 1  # review B m7: skipped and counted, never the whole search
                 continue
             scanned += 1
             if rarest not in raw.lower():
@@ -448,7 +537,8 @@ class CheckTools:
                 ts = _parse(entry.get("timestamp"))
                 if not same and (ts is None or ts.timestamp() <= after_epoch):
                     continue
-                for role, text in _entry_texts(entry):
+                sent = self.sender_index() if entry.get("type") == "user" and self.sender_index else None
+                for role, text in _entry_texts(entry, sent):
                     if all(t in text.casefold() for t in terms):
                         when = ts.astimezone().strftime("%Y-%m-%d %H:%M") if ts else "?"
                         tag = "same session" if same else f"session {f.stem}"
@@ -456,6 +546,8 @@ class CheckTools:
                                      f"{tag}, {when}, L{n}, {role}: {_excerpt(text, terms)}"))
         hits.sort(key=lambda h: h[0])
         head = f"{len(hits)} match(es) in {scanned} later session file(s)"
+        if unreadable:
+            head += f" ({unreadable} later session file(s) could not be read and were skipped)"
         if not hits:
             return head + "."
         shown = hits[: self.max_hits]
@@ -491,7 +583,7 @@ _INSTRUCTIONS = """\
 This call checks unfinished work that the nightly read found in past Claude
 Code sessions, before any of it is filed in the person's znote tracker. The
 person does not read these items; agents and the weekly project summaries do.
-A wrong item misleads them. For each item below, decide whether to file it.
+A wrong item misleads them. For each item below, decide whether to file it. Pass its item id to every search.
 
 File an item only when every one of these holds:
 
@@ -621,12 +713,14 @@ def check_batch(
     k: int = 0,
     now: datetime | None = None,
     skip_prefix: str = "",
+    sender_index: Callable[[], provenance.SentIndex] | None = None,
 ) -> CheckOutcome:
     """One check call over ``items`` (at most :data:`CHECK_BATCH`); each
     item's ``status`` and ``decision`` are set in place."""
     now = now or _now()
     batch = {f"T{n}": i for n, i in enumerate(items[:CHECK_BATCH], 1)}
-    tools = CheckTools(batch, root, tracker, frozenset(p.id for p in projects), skip_prefix=skip_prefix)
+    tools = CheckTools(batch, root, tracker, frozenset(p.id for p in projects),
+                       skip_prefix=skip_prefix, sender_index=sender_index)
     toolset = tools.toolset()
     spec = make_spec(check_prompt(batch, projects), toolset, k)
     out = CheckOutcome()
@@ -646,6 +740,17 @@ def check_batch(
         decisions = {}
     for tid, item in batch.items():
         dec = decisions.get(tid)
+        if tid in tools.held:
+            out.undecided += 1
+            continue
+        if tid in tools.errors:
+            # review B m7: its data could not be read; this counts toward
+            # MAX_CHECKS like a missing decision, so it is not re-checked
+            # every night until it expires
+            dec = None
+        elif dec and dec["file"] and not tools.searched(tid, dec["project"]):
+            out.undecided += 1
+            continue
         if dec is None:
             if out.failure is None:  # a failed call is the run's, not the item's
                 item["checks"] = int(item.get("checks") or 0) + 1
@@ -653,6 +758,8 @@ def check_batch(
                     item["status"] = "skipped"
                     item["decision"] = {"file": False, "reason": "unchecked", "note": "no usable decision in three checks",
                                         "run": run_id, "at": _iso(now)}
+                    out.skipped += 1
+                    continue
             out.undecided += 1
             continue
         item["decision"] = {**dec, "run": run_id, "at": _iso(now)}
@@ -796,6 +903,7 @@ def night(
     now: datetime | None = None,
     log: Callable[[str], None] = lambda _m: None,
     skip_prefix: str = "",
+    sent: provenance.SentIndex | None = None,
 ) -> NightReport:
     """The checked-and-filed half of one night: approved items left from an
     earlier night are filed first, then up to ``max_batches`` check calls
@@ -830,13 +938,24 @@ def night(
             rep.failure = f.failure
             log(f"tasks: filing stopped ({f.failure}); the rest wait")
             return rep
-    for k in range(max_batches):
-        batch = store.ripe(now, settle_days)[:CHECK_BATCH]
+    sender_index = refs.TranscriptRead([root]).index if sent is None else lambda: sent
+    attempted = set()
+    # review B MAJOR 1 (c): while the run's sender sweep is incomplete (a
+    # source that cannot be read is still new) the check waits, as the
+    # mining does, and costs nothing; once the miner goes on without the
+    # source, so does the check
+    batches = max_batches
+    if sent is not None and not sent.complete:
+        log("tasks: the check waits until every sender source can be read, or is skipped; items wait")
+        batches = 0
+    for k in range(batches):
+        batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted][:CHECK_BATCH]
+        attempted.update(item["key"] for item in batch)
         if not batch:
             break
         try:
             o = check_batch(batch, projects=projects, tracker=tracker, root=root, make_spec=make_spec, call=call,
-                            run_id=run_id, k=k, now=now, skip_prefix=skip_prefix)
+                            run_id=run_id, k=k, now=now, skip_prefix=skip_prefix, sender_index=sender_index)
         except Exception as exc:  # noqa: BLE001 -- the step keeps what it did; the rest waits
             rep.failure = f"the check raised {type(exc).__name__}"
             log(f"tasks: {rep.failure}; its items wait for the next night")

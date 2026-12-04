@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Container, Mapping, Sequence
 
-from .. import invocation, lesson_writing, provenance, settings, worker
+from .. import invocation, lesson_writing, provenance, refs, settings, worker
 from ..invocation import failure_class
 from ..primitives import fsops
 from ..records import Record
@@ -331,6 +331,10 @@ def _first_cwd(entries: Sequence[dict[str, Any] | None]) -> str | None:
     return None
 
 
+class IncompleteProvenance(Exception):
+    """Sender evidence needed to judge a transcript was unavailable."""
+
+
 def plan_session(
     path: Path,
     start_line: int,
@@ -362,6 +366,9 @@ def plan_session(
     if first > last:
         plan.skip = "nothing-new"
         return plan
+    if not sent.complete and any(entry and refs.needs_sender_retry(entry, sent)
+                                 for entry in session.entries[:last]):
+        raise IncompleteProvenance()
     reason = spine_mod.skip_reason(session, first, last, judged_uuids=judged_uuids, sent=sent)
     if reason is not None:
         plan.skip = reason
@@ -397,7 +404,7 @@ def _flags(
     cwd = _first_cwd(entries)
     kwargs: dict[str, Any] = {} if provider is None else {"provider": provider}
     result = flags_mod.flag_rules(
-        index, work, cwd=Path(cwd) if cwd else Path("/nonexistent"), entries=entries, **kwargs
+        index, work, cwd=Path(cwd) if cwd else Path("/nonexistent"), entries=entries, records=records, **kwargs
     )
     return spine_flags(result, records), result.mode, result.note
 
@@ -474,7 +481,10 @@ class CallRecord:
     def counted_usd(self) -> float:
         """Cost for the runaway guard: an unreported cost counts as a heavy
         call."""
-        return HEAVY_CALL_USD * max(1, self.attempts) if self.cost_usd is None else self.cost_usd
+        if self.cost_usd is None:
+            return HEAVY_CALL_USD * max(1, self.attempts)
+        missing = sum(attempt["cost_usd"] is None for attempt in self.attempt_log)
+        return self.cost_usd + HEAVY_CALL_USD * missing
 
     def to_json(self) -> dict:
         return {

@@ -40,8 +40,7 @@ Three receipted steps, each independently observable:
    check so a mixed-item settings file (this command registered under
    both the right matcher and a wrong one) is never silently accepted;
    keeps a timestamped backup, pruned to the last five, built from the
-   SAME bytes this call already read once at the top — never a re-read
-   at write time. An idempotent match's receipt shows the entry AS
+   same bytes used for the merge and rechecked before registration. An idempotent match's receipt shows the entry AS
    ACTUALLY REGISTERED (fold r2, item F / Astra 9's second half — a
    grouped item with a sibling command or an extra key like
    ``timeout`` reads back exactly, never the freshly rendered snippet
@@ -58,11 +57,9 @@ Three receipted steps, each independently observable:
    record with NOTHING to replay (``doctor-checked``, ``replay:
    "skipped-no-examples"`` — fold r2, item G / Astra 8: the label
    itself, not only the detail text, must never read as though a
-   replay happened when none did). Either way the step then requires
-   :func:`selfcheck._check_hooks`'s own byte-identity detection to
-   report the registration live regardless, and the receipt never
-   claims more than that — Claude Code's own reload of ``settings.json``
-   is never observed, and the receipt says so in those words (FW-154).
+   replay happened when none did). Both paths verify the guard's approved
+   bytes and registration. The receipt reports unrelated installation-wide
+   failures as warnings. Claude Code's own reload is unobserved (FW-154).
 
 Before step 1 ever places anything, the script at the ledger path is
 byte-compared against the record's own approved bytes
@@ -89,7 +86,7 @@ it. Phase 2 performs the writes, in order — for ``activate``: the
 backup file, the symlink placement (a check that requires the LIVE
 symlink, the example replay, sits between placement and the settings
 write — it must abort BEFORE registering, per this module's own stated
-purpose above), the settings replace, the doctor verdict; for
+purpose above), the settings replace and the registration check. For
 ``deactivate``: the settings replace, THEN the symlink removal (the
 REVERSE of ``activate``'s order — a half-state where the registration
 is gone but the guard symlink still sits inert is strictly safer than
@@ -149,22 +146,11 @@ filesystem mutation, every other function here only decides WHAT
 should happen — lock-reachable on its own, with no ``NOT_REPO_TRUTH``
 exemption needed.
 
-**The concurrent-editor bound.** A human hand-editing ``settings.json``
-in an editor at the same moment this module runs is NOT serialised by
-the commit lock — that lock only ever holds off another self-learn
-call. This module's own discipline is read-once-then-atomic-replace:
-settings.json is read exactly once, at the top of Phase 1, and every
-later decision (the merge, the backup bytes) is computed from that one
-read. Stated plainly, the bound is NOT reassuring: a concurrent
-editor's write landing between this read and this call's own replace
-is silently LOST — self-learn's replace wins, unconditionally, and the
-human's edit is recoverable from neither the live file nor this call's
-own backup (which captured the bytes BEFORE the human's edit, not
-after). The reverse also holds: this call's own registration can be
-overwritten by a slower-finishing concurrent human edit landing after
-it. Atomic replacement guarantees the file is never observed
-half-written; it guarantees nothing about which of two racing writers'
-content survives."""
+**Concurrent settings editors.** Activation checks the original bytes again
+after replay, immediately before registration. Rollback restores the original
+bytes when it still owns the latest version. After a later edit it reverses
+only its event change where that change can still be identified. An external
+editor can still race the final comparison and atomic replacement."""
 
 from __future__ import annotations
 
@@ -176,7 +162,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from .hook_compiler import command_for, hook_event, replay_examples, settings_snippet
+from .hook_compiler import LOCALE_PIN_LINE, command_for, hook_event, locale_problem, replay_examples, settings_snippet
 from .ledger_ops import read_proposal, require_status
 from .primitives import fsops
 from .records import Record
@@ -244,6 +230,8 @@ class _Progress:
     link_removed: bool = False
     start_bytes: bytes | None = None
     settings_written: bool = False
+    settings_after: bytes | None = None
+    settings_conflict: bool = False
     backup_path: Path | None = None
     backup_written: bool = False
     #: Native Windows only (the rule file stands where Linux places the
@@ -269,7 +257,7 @@ def _restore_landed(settings_path: Path, expected_bytes: bytes | None) -> bool:
     but somehow left the wrong bytes on disk must not be reported as a
     success either way this function is ever called."""
     if expected_bytes is None:
-        return not settings_path.exists()
+        return not os.path.lexists(settings_path)
     try:
         return settings_path.read_bytes() == expected_bytes
     except OSError:
@@ -300,28 +288,10 @@ def _undo(progress: _Progress) -> list[str]:
         return _undo_windows(progress)
     residual: list[str] = []
     if progress.settings_written:
-        write_exc: Exception | None = None
-        try:
-            if progress.start_bytes is not None:
-                _write_claude_runtime(
-                    settings_path=progress.settings_path, settings_bytes=progress.start_bytes
-                )
-            else:
-                _write_claude_runtime(settings_path=progress.settings_path, unlink_settings=True)
-        except Exception as exc:  # noqa: BLE001 - reported, never raised
-            write_exc = exc
-        # Fold r3, N6: decide by reading the bytes back, not by whether
-        # the write call above raised.
-        if not _restore_landed(progress.settings_path, progress.start_bytes):
-            detail = (
-                write_exc
-                if write_exc is not None
-                else "the file on disk does not match the expected restored bytes"
-            )
-            residual.append(
-                f"settings.json restore failed: {detail} — the registration "
-                "change made by this call may still be live"
-            )
+        _restore_settings(progress, residual)
+        if progress.settings_conflict:
+            residual.append("kept the hook and backup because the edited registration may still run")
+            return residual
     if progress.link_placed:
         try:
             _write_claude_runtime(link=progress.link, unlink=True)
@@ -430,20 +400,8 @@ def _classify_symlink(link: Path, target: Path) -> str:
 
 
 def _read_settings(settings_path: Path) -> tuple[bytes | None, dict, str | None]:
-    """Parse ``settings.json``, returning its RAW bytes too: those bytes
-    are the ONLY legitimate backup source for this call —
-    :func:`_write_claude_runtime` never re-reads the file for its own
-    backup, so a concurrent editor's write landing between this read
-    and the eventual replace is silently LOST — it is captured in
-    neither the live file (self-learn's atomic replace overwrites it)
-    nor this call's own backup (which holds the bytes from BEFORE that
-    edit) — see the module docstring's concurrent-editor paragraph for
-    the fully honest statement of that bound (fold r2, nit 6: the OLD
-    text here claimed the opposite direction). ``(None, {}, None)``
-    when the file is absent (nothing registered yet — a real,
-    legitimate empty state); ``(bytes, {}, problem)`` when the file
-    EXISTS but does not parse or is not a JSON object — a hard refusal
-    the caller must never treat as "empty" (13 §7.4)."""
+    """Return the original bytes and parsed object, or a parsing problem.
+    A missing file is the legitimate empty configuration."""
     if not settings_path.is_file():
         return None, {}, None
     raw = settings_path.read_bytes()
@@ -773,6 +731,20 @@ def _write_claude_runtime(
 # --------------------------------------------------------------- verbs
 
 
+def _report_hook_health(home: Path, claude_dir: Path, steps: list[StepReceipt]) -> None:
+    """The whole-installation report is advisory once this guard has verified."""
+    from . import selfcheck
+
+    try:
+        verdict, message = selfcheck._check_hooks(home, claude_dir)
+    except (OSError, ValueError) as exc:
+        message = f"could not complete the hooks check: {exc}"
+    else:
+        if verdict is selfcheck.Verdict.PASS:
+            return
+    steps.append(StepReceipt("warning", f"Installation-wide hook warning: {message}"))
+
+
 def activate(
     home: Path | str,
     record_id: str,
@@ -810,7 +782,7 @@ def activate(
     # uses for `.ledger_ops._generate_hook_script`. `selfcheck` is
     # deferred for the identical reason one hop further out:
     # `selfcheck.py` imports names FROM `verbs` at its own top level.
-    from . import selfcheck, verbs
+    from . import verbs
 
     warnings: list[str] = []
     location = verbs._hook_script_location(home, record, warnings)  # noqa: SLF001
@@ -864,6 +836,7 @@ def activate(
     entry_json: str | None = None
     script_sha256: str | None = None
     entry_event: str | None = None
+    snippet: str | None = None
     matcher = None
     changed = False
     new_settings_bytes: bytes | None = None
@@ -984,9 +957,14 @@ def activate(
                 "before registering (13 §7.4):\n  " + "\n  ".join(mismatches)
             )
 
+        # Replays run external examples. A permission approval or another
+        # editor may have changed the file while they ran.
+        if not _restore_landed(settings_path, start_bytes):
+            raise HookActivationError("settings.json changed during activation; retry with its new contents")
         # (3) settings replace
         if changed:
             assert new_settings_bytes is not None
+            progress.settings_after = new_settings_bytes
             progress.settings_written = True
             _write_claude_runtime(settings_path=settings_path, settings_bytes=new_settings_bytes)
             backup_note = str(backup_path) if backup_path is not None else (
@@ -1009,12 +987,36 @@ def activate(
                 )
             )
 
-        # (4) doctor verdict
-        verdict, message = selfcheck._check_hooks(home, claude_dir)  # noqa: SLF001
-        if verdict is not selfcheck.Verdict.PASS:
-            raise HookActivationError(
-                f"registration did not verify as live: {message}"
-            )
+        # Read the registered event and matcher back from disk. A global PASS
+        # alone cannot prove that this command is present.
+        assert command is not None and snippet is not None and entry_event is not None
+        _report_hook_health(home, claude_dir, steps)
+        _raw, registered, problem = _read_settings(settings_path)
+        if problem is None:
+            _, missing = _merge_snippet(registered, snippet, command)
+            if missing:
+                problem = f"{command} is missing from {entry_event}"
+            elif not any(
+                h.get("type") == "command" and h.get("command") == command
+                for item in registered["hooks"][entry_event]
+                if isinstance(item, dict) and item.get("matcher") == matcher
+                for h in item.get("hooks", []) if isinstance(h, dict)
+            ):
+                problem = f"{command} has no command handler under {matcher!r}"
+            elif _classify_symlink(link, script_abs) != "matches" or not link.is_file():
+                problem = f"{link} does not resolve to {script_abs}"
+            elif not link.stat().st_mode & 0o100 or not os.access(link, os.X_OK):
+                problem = f"{link} is not executable"
+            elif link.read_bytes() != current_script.encode("utf-8"):
+                problem = f"{link} differs from the approved bytes"
+            elif LOCALE_PIN_LINE in current_script:
+                problem = locale_problem()
+        if not problem and steps[-1].step == "warning":
+            # The doctor may have failed on this guard's replay. Only treat
+            # its report as advisory once the same guard still passes.
+            problem = "; ".join(replay_examples(link, examples, meta, record_id))
+        if problem:
+            raise HookActivationError(f"registration did not verify as live: {problem}")
 
         reload_caveat = "Claude Code's own reload of settings.json was NOT observed (FW-154)"
         if n_examples:
@@ -1030,14 +1032,13 @@ def activate(
             replay_status = "skipped-no-examples"
             replay_note = (
                 "no examples recorded on this record — replay skipped; "
-                "doctor verdict governs"
+                "registration and script checks govern"
             )
         steps.append(
             StepReceipt(
                 step_label,
-                f"{replay_note}; the doctor confirms the approved bytes at "
-                "the host path and that the symlink resolves — it does not "
-                "read the bytes through the symlink itself; " + reload_caveat,
+                f"{replay_note}; verified the registration, executable link and approved "
+                "bytes through the link; " + reload_caveat,
             )
         )
         return ActivationResult(
@@ -1170,6 +1171,7 @@ def deactivate(
     try:
         if settings_changed:
             assert new_settings_bytes is not None
+            progress.settings_after = new_settings_bytes
             progress.settings_written = True
             _write_claude_runtime(settings_path=settings_path, settings_bytes=new_settings_bytes)
             steps.append(
@@ -1732,19 +1734,70 @@ def _restore_rule(progress: _Progress, residual: list[str]) -> bool:
     return False
 
 
+def _undo_settings_bytes(progress: _Progress) -> bytes | None:
+    """Inverse of this write against the file currently on disk."""
+    before = progress.start_bytes
+    after = progress.settings_after
+    path = progress.settings_path
+    if after is None or _restore_landed(path, after) or _restore_landed(path, before):
+        return before
+    raw, current, problem, bom, crlf = _read_settings_style(path)
+    if problem:
+        raise HookActivationError(problem)
+    if raw is None:
+        return None  # the editor deliberately removed the file
+    prior = json.loads(before) if before else {}
+    old_hooks = prior.get("hooks", {})
+    written = json.loads(after).get("hooks", {})
+    hooks = dict(current.get("hooks", {}))
+    for event in old_hooks.keys() | written.keys():
+        old = old_hooks.get(event, [])
+        new = written.get(event, [])
+        if old == new:
+            continue
+        actual = hooks.get(event, [])
+        if actual == old:
+            continue
+        if actual == new:
+            restored = list(old)
+        elif new[:len(old)] == old and len(new) == len(old) + 1 and actual.count(new[-1]) == 1:
+            # Activation appends an event item. Later independent items survive.
+            restored = list(actual)
+            restored.remove(new[-1])
+        else:
+            raise HookActivationError(f"another editor changed the {event} registration; kept its version")
+        if restored or event in old_hooks:
+            hooks[event] = restored
+        else:
+            hooks.pop(event, None)
+    if hooks or "hooks" in prior:
+        current["hooks"] = hooks
+    else:
+        current.pop("hooks", None)
+    if not _restore_landed(path, raw):
+        raise HookActivationError("settings.json changed during rollback; kept its latest version")
+    return _render_settings(current, bom, crlf)
+
+
 def _restore_settings(progress: _Progress, residual: list[str]) -> bool:
-    """:func:`_undo`'s settings restore, read back; whether it landed."""
+    """Restore our settings change and confirm the resulting bytes."""
+    try:
+        expected = _undo_settings_bytes(progress)
+    except (ValueError, OSError, HookActivationError) as exc:
+        progress.settings_conflict = True
+        residual.append(f"settings.json restore failed: {exc}")
+        return False
     write_exc: Exception | None = None
     try:
-        if progress.start_bytes is not None:
-            _write_claude_runtime(settings_path=progress.settings_path, settings_bytes=progress.start_bytes)
+        if expected is not None:
+            _write_claude_runtime(settings_path=progress.settings_path, settings_bytes=expected)
         else:
             _write_claude_runtime(settings_path=progress.settings_path, unlink_settings=True)
-    except Exception as exc:  # noqa: BLE001 - reported, never raised
+    except Exception as exc:
         write_exc = exc
-    if _restore_landed(progress.settings_path, progress.start_bytes):
+    if _restore_landed(progress.settings_path, expected):
         return True
-    detail = write_exc if write_exc is not None else "the file on disk does not match the expected restored bytes"
+    detail = write_exc or "the file on disk does not match the expected restored bytes"
     residual.append(f"settings.json restore failed: {detail}")
     return False
 
@@ -1956,7 +2009,7 @@ def _activate_rule(
 ) -> ActivationResult:
     """:func:`activate` on native Windows: the rule file instead of the
     symlink, the exec-form entry instead of the shell command."""
-    from . import hook_rules, selfcheck, verbs
+    from . import hook_rules, verbs
     from .hook_compiler import hook_mode
 
     record_id = record.id
@@ -2101,9 +2154,14 @@ def _activate_rule(
             )
         n_examples = len(placed.examples)
 
+        # Replays run external examples. A permission approval or another
+        # editor may have changed the file while they ran.
+        if not _restore_landed(settings_path, start_bytes):
+            raise HookActivationError("settings.json changed during activation; retry with its new contents")
         # (3) settings replace
         if changed:
             assert new_settings_bytes is not None
+            progress.settings_after = new_settings_bytes
             progress.settings_written = True
             _write_claude_runtime(settings_path=settings_path, settings_bytes=new_settings_bytes)
             backup_note = str(backup_path) if backup_path is not None else (
@@ -2129,17 +2187,35 @@ def _activate_rule(
                 )
             )
 
-        # (4) doctor verdict: this record's own registration, exactly, and
-        # the hooks row as a whole (M4).
+        # Verify the exact registration first. Other hooks have a separate
+        # installation-wide diagnostic below.
         _raw, after, problem, _bom, _crlf = _read_settings_style(settings_path)
         if problem is not None:
             raise HookActivationError(f"registration did not verify as live: {problem}")
         own, own_detail = record_registration(record, meta, name, claude_dir, after, artifact=artifact)
         if own != "registered":
             raise HookActivationError(f"registration did not verify as live: {own_detail}")
-        verdict, message = selfcheck._check_hooks(home, claude_dir)  # noqa: SLF001
-        if verdict is not selfcheck.Verdict.PASS:
-            raise HookActivationError(f"registration did not verify as live: {message}")
+        if not _script_bytes_match(script_abs, meta.get("script")):
+            raise HookActivationError(f"registration did not verify as live: {script_abs} drifted")
+        # A second shell-form invocation of this very guard would still run
+        # alongside its Windows evaluator. Other guards have their own check.
+        import shlex
+        for items in after.get("hooks", {}).values():
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                for handler in item.get("hooks", []):
+                    cmd = handler.get("command") if isinstance(handler, dict) else None
+                    if isinstance(cmd, str) and cmd.strip():
+                        try:
+                            token = shlex.split(cmd)[0]
+                        except ValueError:
+                            token = cmd
+                        if Path(token).name == name:
+                            raise HookActivationError(
+                                f"registration did not verify as live: {cmd} uses Linux's shell form"
+                            )
+        _report_hook_health(home, claude_dir, steps)
 
         reload_caveat = "Claude Code's own reload of settings.json was NOT observed (FW-154)"
         if n_examples:
@@ -2154,12 +2230,12 @@ def _activate_rule(
             replay_status = "skipped-no-examples"
             replay_note = (
                 "no examples recorded on this record — replay skipped; "
-                "doctor verdict governs"
+                "registration and script checks govern"
             )
         steps.append(
             StepReceipt(
                 step_label,
-                f"{replay_note}; the doctor confirms the approved bytes at the "
+                f"{replay_note}; verified the approved bytes at the "
                 "host path, the rule file, the exact entry and the program it "
                 "runs; " + reload_caveat,
             )
@@ -2249,6 +2325,7 @@ def _deactivate_rule(
     try:
         if settings_changed:
             assert new_settings_bytes is not None
+            progress.settings_after = new_settings_bytes
             progress.settings_written = True
             _write_claude_runtime(settings_path=settings_path, settings_bytes=new_settings_bytes)
             steps.append(

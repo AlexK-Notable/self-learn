@@ -7,6 +7,7 @@ CLI-level via cli.main (the console entry's target), like test_list_cli.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -489,3 +490,22 @@ def test_route_bad_dest_is_usage_error(home, capsys):
     assert rc == 64
     assert "--dest must be one of" in capsys.readouterr().err
     assert all_pending(home) == []
+
+
+def test_documented_exit_codes_cover_parse_and_explicit_route_failure(home, monkeypatch):
+    from self_learn import verbs
+
+    def refuse(*args, **kwargs):
+        raise verbs.VerbError("synthetic route refusal")
+
+    assert run_cli(DOD_ARGS + ["--type", "invalid"]) == 2
+    assert all_pending(home) == []
+    monkeypatch.setattr(verbs, "route_direct", refuse)
+    assert run_cli(DOD_ARGS + ["--route", "--dest", "skill-md", "--no-push"]) == 4
+    path, _ = sole_record(home)
+    from support import git
+    assert git(home, "ls-files", "--error-unmatch", str(path)).returncode == 0
+    contract = (Path(__file__).resolve().parents[2] / "commands" / "teach.md").read_text()
+    assert "- **2**" in contract
+    fallback = contract.split("- **4**", 1)[1].split("- **5**", 1)[0]
+    assert "explicit" in fallback and "--dest" in fallback

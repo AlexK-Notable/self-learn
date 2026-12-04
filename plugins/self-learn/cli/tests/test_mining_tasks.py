@@ -119,6 +119,25 @@ def file_it(tid="T1", project="host-repo", title="Document the --dry-run flag in
             "why": "export.sh gained a --dry-run flag that the README never mentions.", "note": "no later session"}
 
 
+def searched_reply(toolset, stdout, cost=0.05):
+    import asyncio
+
+    tools = {tool.name: tool for tool in toolset.tools}
+    for decision in json.loads(stdout or '{"decisions": []}')["decisions"]:
+        if not decision.get("file"):
+            continue
+        tid, project = decision["id"], decision["project"]
+        for name, args in [
+            ("search_later_sessions", {"words": "README"}),
+            ("search_later_sessions", {"words": "export.sh"}),
+            ("tracker_items", {"project": project}),
+            ("search_notes", {"project": project, "query": decision["title"]}),
+        ]:
+            reply = asyncio.run(tools[name].handler({"item": tid, **args}))
+            assert not reply.is_error, reply.text
+    return FakeOutcome(ok=True, stdout=stdout, cost_usd=cost)
+
+
 class CheckBackend(Backend):
     """The engine tests' backend, which also answers the unfinished-work
     check (its prompt has no SESSION header) with ``check_answer``."""
@@ -129,7 +148,7 @@ class CheckBackend(Backend):
     def text_session(self, spec):
         if "self-learn unfinished-work check." in spec.prompt:
             self.check_prompts.append(spec)
-            return FakeOutcome(ok=True, stdout=self.check_answer, cost_usd=0.05)
+            return searched_reply(spec.mcp_toolset, self.check_answer)
         return super().text_session(spec)
 
 
@@ -194,6 +213,21 @@ def test_the_schema_and_the_method_carry_tasks_only_while_it_is_on():
 
 
 # ================================================= the session call's tasks
+
+
+def test_task_handoff_retries_after_store_write_failure(home, root, cbackend, fake_tracker, tmp_path, monkeypatch):
+    sid = "s1handoff-0000"
+    write_session(root, sid, task_rows(sid, host(tmp_path)))
+    cbackend.answers[sid] = answer(tasks=[task()])
+    def fault(self):
+        raise OSError("synthetic write failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(mt.Store, "save", fault)
+        assert run(home).status == "ok"
+    run(home)
+    assert len(cbackend.specs) == 1
+    assert list(store().items) == [f"{sid}#L4"]
 
 
 def test_a_found_task_is_kept_in_the_store_and_lessons_land_as_before(home, root, cbackend, fake_tracker, tmp_path):
@@ -285,6 +319,27 @@ def test_the_store_keeps_one_item_per_line_and_per_title(tmp_path):
     assert mt.Store.load(s.path).items.keys() == {"s1#L4"}
 
 
+def test_store_read_fault_preserves_queue_and_damage_recovers_latest_snapshot(tmp_path, monkeypatch):
+    path = tmp_path / "tasks.json"
+    queue = mt.Store(path, {"s1#L4": item()})
+    queue.save()
+    original = path.read_bytes()
+    read = Path.read_text
+
+    def fault(p, *args, **kw):
+        if p == path:
+            raise PermissionError("transient fault")
+        return read(p, *args, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", fault)
+        with pytest.raises(PermissionError):
+            mt.Store.load(path).save()
+    assert path.read_bytes() == original
+    path.write_text('{"items":[]}')
+    assert mt.Store.load(path).items == queue.items
+
+
 def test_an_item_waits_two_days_and_expires_after_thirty(tmp_path):
     s = mt.Store(tmp_path / "t.json", {
         "a#L1": item("a#L1", when=(NOW - timedelta(days=1)).isoformat()),
@@ -348,7 +403,7 @@ def test_night_checks_ripe_items_files_approved_ones_and_respects_the_cap(tmp_pa
          "note": "session s9 added it"},
     )
     rep = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker(made),
-                   call=lambda spec: FakeOutcome(ok=True, stdout=answer_text, cost_usd=0.1),
+                   call=lambda spec: searched_reply(spec["toolset"], answer_text, 0.1),
                    run_id="r1", cap=1, now=NOW)
     assert rep.ripe == 3 and rep.checked == 3 and rep.approved == 2 and rep.skipped == 1
     assert rep.filed == ["W-900"]
@@ -372,12 +427,56 @@ def test_night_checks_ripe_items_files_approved_ones_and_respects_the_cap(tmp_pa
     assert tr.created[1]["quote"] is None  # the assistant's words are never stored as the person's
 
 
+@pytest.mark.parametrize("fault", ["same-query", "notes-for-other-item", "wrong-project", "notes-unavailable", "partial-search"])
+def test_search_receipts_belong_to_the_approved_item_and_project(tmp_path, fault):
+    import asyncio
+
+    class TrackerWithFault(FakeTracker):
+        def search_notes(self, query, project=None, limit=5):
+            if fault == "notes-unavailable":
+                raise TrackerError("synthetic note outage")
+            return super().search_notes(query, project, limit)
+
+    tracker = TrackerWithFault(projects_list=[Project(p, p, "") for p in ("host-repo", "other")])
+    queue = mt.Store(tmp_path / "tasks.json", {k: item(k) for k in ("s1#L4", "s2#L4")})
+    def check(spec):
+        tools = {t.name: t for t in spec["toolset"].tools}
+        # review B m7 (2026-12-04): a search with a bad argument no longer
+        # poisons the item, so "partial" is one real search and one refused
+        good = ["README"] if fault == "partial-search" else ["README", "readme" if fault == "same-query" else "export.sh"]
+        for words in good:
+            assert not asyncio.run(tools["search_later_sessions"].handler({"item": "T1", "words": words})).is_error
+        if fault == "partial-search":
+            assert asyncio.run(tools["search_later_sessions"].handler({"item": "T1", "words": ""})).is_error
+        project = "other" if fault == "wrong-project" else "host-repo"
+        assert not asyncio.run(tools["tracker_items"].handler({"item": "T1", "project": project})).is_error
+        reply = asyncio.run(tools["search_notes"].handler({
+            "item": "T2" if fault == "notes-for-other-item" else "T1", "project": "host-repo",
+            "query": "where is the export flag documented"}))
+        assert reply.is_error == (fault == "notes-unavailable")
+        return FakeOutcome(ok=True, stdout=decisions(file_it()))
+    rep = mt.night(queue, tracker=tracker, root=tmp_path, make_spec=_spec_maker([]), call=check,
+                   run_id="missing-search", cap=2, now=NOW)
+    assert rep.ripe == 2 and not tracker.created and queue.items["s1#L4"]["status"] == "held"
+
+
+def test_approval_without_searches_is_held_for_retry(tmp_path):
+    queue = mt.Store(tmp_path / "tasks.json", {"s1#L4": item()})
+    tracker = FakeTracker()
+    for _ in range(mt.MAX_CHECKS):
+        rep = mt.night(queue, tracker=tracker, root=tmp_path, make_spec=_spec_maker([]),
+                       call=lambda spec: FakeOutcome(ok=True, stdout=decisions(file_it())),
+                       run_id="unsearched", cap=1, now=NOW)
+        assert rep.ripe == 1 and queue.items["s1#L4"]["status"] == "held"
+        assert not tracker.created
+
+
 def test_a_title_the_project_already_has_is_skipped_not_filed(tmp_path):
     s = mt.Store(tmp_path / "t.json", {"s1#L4": item()})
     tr = FakeTracker(existing={"host-repo": [{"id": "W-5", "stage": "task", "status": "accepted",
                                               "title": "Document the --dry-run flag in the export README"}]})
     rep = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker([]),
-                   call=lambda spec: FakeOutcome(ok=True, stdout=decisions(file_it())), run_id="r1", cap=5, now=NOW)
+                   call=lambda spec: searched_reply(spec["toolset"], decisions(file_it())), run_id="r1", cap=5, now=NOW)
     assert rep.filed == [] and rep.duplicates == 1 and tr.created == []
     assert s.items["s1#L4"]["status"] == "skipped" and s.items["s1#L4"]["decision"]["reason"] == "already-tracked"
 
@@ -401,8 +500,9 @@ def test_a_failed_check_call_is_not_counted_against_its_items(tmp_path):
                    call=lambda spec: FakeOutcome(ok=False, failure="timed out"), run_id="r1", cap=5, now=NOW)
     assert rep.failure and s.items["s1#L4"]["status"] == "held" and s.items["s1#L4"]["checks"] == 0
     for n in range(3):  # three answers with no decision for it: given up on
-        mt.night(s, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker([]),
-                 call=lambda spec: FakeOutcome(ok=True, stdout=decisions()), run_id=f"r{n}", cap=5, now=NOW)
+        rep = mt.night(s, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker([]),
+                       call=lambda spec: FakeOutcome(ok=True, stdout=decisions()), run_id=f"r{n}", cap=5, now=NOW)
+        assert rep.skipped == int(n == 2)
     assert s.items["s1#L4"]["status"] == "skipped" and s.items["s1#L4"]["decision"]["reason"] == "unchecked"
 
 
@@ -410,7 +510,7 @@ def test_dry_run_checks_and_files_nothing(tmp_path):
     s = mt.Store(tmp_path / "t.json", {"s1#L4": item()})
     tr = FakeTracker()
     rep = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker([]),
-                   call=lambda spec: FakeOutcome(ok=True, stdout=decisions(file_it())), run_id="r1", cap=5,
+                   call=lambda spec: searched_reply(spec["toolset"], decisions(file_it())), run_id="r1", cap=5,
                    dry_run=True, now=NOW)
     assert rep.approved == 1 and rep.filed == [] and tr.created == []
 
@@ -424,6 +524,19 @@ def _line(kind, ts, text, n, **extra):
     else:
         msg = {"role": "assistant", "content": [{"type": "text", "text": text}]}
     return json.dumps({"type": kind, "uuid": f"u{n}", "timestamp": ts, "message": msg, **extra})
+
+
+def test_later_session_search_identifies_the_agent_who_sent_a_brief(tmp_path, monkeypatch):
+    from test_provenance_hc import ORDER, ORCH, bash, typed as delivery, write
+    from self_learn import provenance
+
+    rootdir = tmp_path / "projects"
+    write(rootdir, ORCH, [bash(f'hc send worker "{ORDER}"', 8)])
+    recipient = write(rootdir, "recipient", [delivery(ORDER, 10)])
+    monkeypatch.setattr(provenance, "sender_dirs", lambda roots: [rootdir])
+    found = item(transcript=str(recipient), project_dir=recipient.parent.name, line=0, entry_ts=None)
+    tools = mt.CheckTools({"T1": found}, rootdir, FakeTracker(), frozenset({"host-repo"}))
+    assert "AGENT-WRITTEN: " + ORDER in tools.search_later_sessions("T1", "lockfile")
 
 
 def test_search_later_sessions_reads_only_after_the_item_and_in_its_folders(tmp_path):
@@ -596,6 +709,18 @@ def test_the_cap_counts_what_was_filed_in_the_last_day(tmp_path):
         f"f{n}#L1": item(f"f{n}#L1", status="filed", filed_at=recent) for n in range(4)
     } | {"g#L1": item("g#L1", status="filed", filed_at=old)})
     assert s.remaining(5, NOW) == 1 and s.remaining(3, NOW) == 0
+
+
+def test_retry_reviewed_run_after_tracker_outage(home, root, fake_tracker):
+    run_id = "0000abcd"
+    path = miner.miner_dir() / "runs" / run_id / mt.STORE_NAME
+    mt.Store(path, {"s1#L4": item(status="approved", decision=file_it())}).save()
+    fake_tracker.fail_create = True
+    assert miner.file_reviewed_run(home, run_id)["status"] == "failed"
+    assert store().items["s1#L4"]["status"] == "approved"
+    fake_tracker.fail_create = False
+    retry = miner.file_reviewed_run(home, run_id)
+    assert retry["taken"] == 0 and len(retry["filed"]) == 1
 
 
 def test_file_from_files_only_the_items_of_its_own_run(home, root, cbackend, fake_tracker, tmp_path):

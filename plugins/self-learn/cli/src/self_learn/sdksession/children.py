@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -68,6 +69,37 @@ def sidecar_path(cache_dir: Path, surface: str, session_key: str | None = None) 
     return cache_dir / f"{surface}.sdk-child.{session_key}.pid"
 
 
+def _linux_process(pid: int) -> tuple[int, int] | None:
+    """Current parent and kernel start tick. The comm field can contain spaces and parentheses."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+        return int(fields[1]), int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+#: General review 2026-12-04 m6: how old a sidecar with no recorded owner
+#: must be before its child, reparented to the user's service manager, is
+#: judged an orphan. A day: far past every session timeout (the longest
+#: default is 30 minutes), so a live session whose wrapper exited and left
+#: its `claude` to the manager is never taken for one.
+_OWNERLESS_SAFE_AGE_SECS = 24 * 3600.0
+
+
+def _is_user_manager(pid: int) -> bool:
+    """Whether *pid* is this user's own service manager (`systemd --user`),
+    the subreaper an orphan of a user service is handed to instead of pid
+    1. Any doubt reads as no."""
+    if pid <= 1:
+        return False
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
+        uid = os.stat(f"/proc/{pid}").st_uid
+    except (OSError, ValueError):
+        return False
+    return comm == "systemd" and uid == os.getuid()
+
+
 def write_sidecar(
     cache_dir: Path, surface: str, pid: int, cli: str, *, session_key: str | None = None
 ) -> None:
@@ -89,10 +121,18 @@ def write_sidecar(
         except Exception as exc:  # noqa: BLE001 - the session goes on without a sidecar
             _containment_windows.sidecar_failed(pid, exc)
         return
-    path.write_text(
-        json.dumps({"pid": pid, "started_at": time.time(), "cli": cli}),
-        encoding="utf-8",
-    )
+    record = {"pid": pid, "started_at": time.time(), "cli": cli}
+    process = _linux_process(pid)
+    if process and process[0] == os.getpid():
+        record.update(owner=process[0], start_tick=process[1])
+    # A parallel sweep must never see a half-written keyed sidecar.
+    tmp = tempfile.NamedTemporaryFile(dir=cache_dir, delete=False)
+    try:
+        with tmp:
+            tmp.write(json.dumps(record).encode("utf-8"))
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def read_sidecar(cache_dir: Path, surface: str, session_key: str | None = None) -> dict[str, Any] | None:
@@ -170,6 +210,28 @@ def _sweep_one(
             clear=lambda: clear_sidecar(cache_dir, surface, session_key),
         )
         return
+    process = _linux_process(pid)
+    if process is None and "owner" in record:
+        return  # ownership could not be verified on this pass
+    if process is not None:
+        parent, start_tick = process
+        if "start_tick" in record and record["start_tick"] != start_tick:
+            clear_sidecar(cache_dir, surface, session_key)
+            return  # the recorded child exited and its PID was reused
+        owner = record.get("owner")
+        if owner == parent and (owner != os.getpid() or session_key is not None):
+            return
+        # Old sidecars have no owner. Preserve a child still attached to
+        # another parent, even when we cannot identify that parent -- except
+        # the user's service manager holding it past a day (general review
+        # 2026-12-04 m6): that is an orphan of a killed user service, which
+        # the systemd manager, not pid 1, adopts. The checks below still decide.
+        if owner is None and pid != os.getpid() and parent not in (0, 1, os.getpid()):
+            if not (
+                _is_user_manager(parent)
+                and time.time() - started_at >= _OWNERLESS_SAFE_AGE_SECS
+            ):
+                return
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
@@ -186,7 +248,8 @@ def _sweep_one(
         if messages.orphan_cmdline_mismatch is not None:
             log(messages.orphan_cmdline_mismatch(surface, pid))
         return
-    if not (started_at < process_start):
+    owner_exited = process is not None and "owner" in record and record["owner"] != process[0]
+    if not owner_exited and not (started_at < process_start):
         clear_sidecar(cache_dir, surface, session_key)
         if messages.orphan_not_stale is not None:
             log(messages.orphan_not_stale(surface, pid))

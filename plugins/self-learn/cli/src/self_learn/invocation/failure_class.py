@@ -46,6 +46,7 @@ __all__ = [
     "is_login_failure",
     "LOGIN_FIX",
     "API_KEY_FIX",
+    "CREDIT_FIX",
     "hold_fix",
 ]
 
@@ -54,6 +55,13 @@ FAILURE_CLASSES = ("transient", "safeguard", "environment", "content", "unclassi
 _CONTENT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd"})
 
 _SAFEGUARD = re.compile(r"safeguards? flagged|flagged by (?:our|the) safeguards", re.I)
+
+_QUOTA = re.compile(
+    r"\busage limit (?:reached|exceeded)|\binsufficient_quota\b"
+    r"|\b(?:hit|reached) your (?:(?:weekly|session|usage) )?limit\b"
+    r"|\bquota (?:exceeded|exhausted)\b",
+    re.I,
+)
 
 _ENVIRONMENT = re.compile(
     r"does not support (?:this|the) model"
@@ -129,14 +137,26 @@ LOGIN_FIX = "run `claude`, then `/login`"
 _API_KEY = re.compile(r"invalid (?:x-)?api[ -]?key", re.I)
 API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wrong key"
 
+#: An account out of credit (general review 2026-12-04 m4): the API's
+#: `insufficient_quota`, or "credit balance is too low". Unlike a usage
+#: window, nothing resets it; only paying does. Still a hold, never a
+#: counted attempt, and the owner is told, with this step.
+_CREDIT_OUT = re.compile(r"\binsufficient_quota\b|credit balance", re.I)
+CREDIT_FIX = (
+    "the account is out of credit and needs topping up (add credit to the Anthropic "
+    "account); it does not reset on its own"
+)
+
 #: The other environment causes and their one step, after the key and
 #: the login. First match wins: a model-not-found cause that also says
 #: "update" is still a model-name problem.
 _OTHER_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Before the usage window: `insufficient_quota` matches `_QUOTA` too.
+    (_CREDIT_OUT, CREDIT_FIX),
+    (_QUOTA, "wait for the account quota to reset"),
     # A 403 is not a login `_LOGIN` names, but its step is the same one it
     # had before the map was unified (gate r1 MINOR 1): log in again.
     (re.compile(r"api error:? *403\b", re.I), LOGIN_FIX),
-    (re.compile(r"credit balance", re.I), "add credit to the Anthropic account"),
     (re.compile(r"not[ _]found|\b404\b", re.I), "check the configured model name"),
     (re.compile(r"update|upgrade|version|too old|does not support|unsupported|not supported", re.I),
      "update Claude Code (`claude update`)"),
@@ -171,7 +191,7 @@ def classify(failure: str | None, detail: str | None, result_subtype: str | None
         return "content"
     if _SAFEGUARD.search(text):
         return "safeguard"
-    if failure in ("not-found", "unavailable") or _ENVIRONMENT.search(text):
+    if failure in ("not-found", "unavailable") or _ENVIRONMENT.search(text) or _QUOTA.search(text):
         return "environment"
     if _TRANSIENT.search(text):
         return "transient"

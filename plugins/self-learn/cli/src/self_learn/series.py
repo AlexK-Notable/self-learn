@@ -104,24 +104,19 @@ def _history_bytes(home: Path, *args: str, stdin: bytes | None = None) -> bytes 
 def _queue_by_day(home: Path, day_ends: list[datetime]) -> tuple[list[tuple[int, int]] | None, str | None]:
     """``[(pending, deferred)]`` per day end, or ``(None, why)``."""
     start = int(day_ends[0].timestamp()) - 86400
-    log = _git(home, "log", "--format=%H %ct", f"--since={start}", "HEAD")
-    base = _git(home, "rev-list", "-1", f"--before={start}", "HEAD")
+    log = _git(home, "log", "--first-parent", "--format=%H %ct", f"--since={start}", "HEAD")
+    base = _git(home, "rev-list", "--first-parent", "-1", f"--before={start}", "HEAD")
     if log is None or base is None:
         return None, "the ledger's git history could not be read"
     commits = [(int(ct), sha) for sha, ct in (ln.split() for ln in log.splitlines() if ln.strip())]
     if base.strip():
         commits.append((start, base.strip()))
-    commits.sort()
+    # Git gives descendants before parents. Keep that precedence on a tie.
+    commits.sort(key=lambda row: row[0], reverse=True)
     chosen: list[str | None] = []
     for end in day_ends:
         cut = end.timestamp()
-        best = None
-        for ct, sha in commits:
-            if ct <= cut:
-                best = sha
-            else:
-                break
-        chosen.append(best)
+        chosen.append(next((sha for ct, sha in commits if ct <= cut), None))
     blobs_by_commit: dict[str, list[str]] = {}
     for sha in {c for c in chosen if c}:
         tree = _history_bytes(home, "ls-tree", "-r", "-z", sha)

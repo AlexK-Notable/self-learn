@@ -61,10 +61,11 @@ before / after / if …) → behavior; a declarative sentence → knowledge.
 Scan-then-write (02 §2): the composed body and every evidence quote are
 scanned BEFORE anything touches disk.
 
-Exit codes: 0 created (or routed) · 2 usage/validation (nothing written;
-includes a missing routing-doctrine file, pre-spawn) · 3 secret scan
-refusal (nothing written) · 4 analyst failure — the record was safely
-captured to ``pending/`` as a normal teach (never lost). A route that
+Exit codes: 0 committed, 2 argument parsing, 64 input validation,
+3 secret scan refusal, 4 analysis or route failed but committed to pending,
+5 missing ledger, 6 pre-write Git failure, 7 written but uncommitted.
+Windows can also refuse a destination unavailable on this machine (1).
+A route that
 commits but fails to push still exits 0: the commit is kept, the push
 failure is loud, and ``self-learn push`` retries it.
 """
@@ -575,16 +576,11 @@ def _run_teach(args: argparse.Namespace) -> int:
     # a non-zero exit (that skips the worker kick, and a person who reads a
     # failure re-runs teach and writes the lesson twice). The statement leg
     # reports its own failure, with the command that retries it.
-    if os.name == "nt":
-        try:
-            _record_statement(statement, message_ref)
-        except Exception as exc:
-            # This optional write runs after the capture committed. Report its
-            # failure and let the caller emit the receipt for that commit.
-            print(f"self-learn teach: the lesson was captured, but --statement failed: {exc}\n"
-                  f"{_statement_retry_hint(statement, message_ref)}", file=sys.stderr)
-    else:
+    try:
         _record_statement(statement, message_ref)
+    except Exception as exc:
+        print(f"self-learn teach: the lesson was captured, but --statement failed: {exc}\n"
+              f"{_statement_retry_hint(statement, message_ref)}", file=sys.stderr)
     return code
 
 

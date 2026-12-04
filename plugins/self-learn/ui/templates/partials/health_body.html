@@ -48,7 +48,7 @@
           <tr><td class="health-rule">{{ job.job }}</td>
             <td data-label="Last recorded">{% if job.finished_at %}Finished {{ job.finished_at |calendar_words('instant') }}{% elif job.observed_at %}Observed {{ job.observed_at |calendar_words('instant') }}{% elif job.started_at %}Started {{ job.started_at |calendar_words('instant') }}{% else %}Unknown{% endif %}</td>
             <td data-label="State">{{ job.state | capitalize if job.state else "Unknown" }}</td>
-            <td data-label="Result">{{ job.result if job.result is defined and job.result is not none else "Unknown" }}</td></tr>
+            <td data-label="Result">{{ job.result if job.result is defined and job.result is not none else "Unknown" }}{% if job.notes %}<ul class="health-job-notes">{% for line in job.notes %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}</td></tr>
         {% endfor %}
         </tbody>
       </table></div>

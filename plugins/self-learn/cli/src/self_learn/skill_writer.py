@@ -632,7 +632,7 @@ def routed_lessons(home: Path | str, name: str) -> list[str]:
     return sorted({record_id for record_id, _destination, _file in _routed(Path(home), name)})
 
 
-def _routed(home: Path, name: str) -> list[tuple[str, str, Path | None]]:
+def _routed(home: Path, name: str, *, require_readable: bool = False) -> list[tuple[str, str, Path | None]]:
     """``(lesson id, destination, file)`` for every lesson
     :func:`routed_lessons` counts. *file* is the references file a
     ``reference`` lesson's entry lives in (the shelf, or the file its
@@ -657,7 +657,31 @@ def _routed(home: Path, name: str) -> list[tuple[str, str, Path | None]]:
             try:
                 record = Record.from_path(path)
             except ledger_ops.UNREADABLE_RECORD_ERRORS:
-                continue
+                if not require_readable:
+                    continue
+                rel = path.relative_to(home).as_posix()
+                try:
+                    blob = gitops._git_bytes(home, "show", f"HEAD:{rel}")
+                except gitops.GitOpsError:
+                    # git itself failed (a lock, a wedged process): that can
+                    # clear on its own, so the retirement is retried.
+                    raise _Refused(KIND_TARGET_BUSY, [
+                        f"retirement held: cannot verify the routes in {rel}"
+                    ])
+                try:
+                    record = Record.from_text(blob.decode("utf-8"))
+                    if record.id != path.stem:
+                        raise ValueError("record id differs from filename")
+                except (*ledger_ops.UNREADABLE_RECORD_ERRORS, ValueError):
+                    # General review 2026-12-04 m5: the committed copy is
+                    # unreadable too, which nothing mends on its own. As
+                    # `target-busy` the overseer re-dispatched it on each
+                    # resume until its attempt cap; a person must repair it.
+                    raise _Refused(KIND_NEEDS_PERSON, [
+                        f"retirement refused: the lesson record {rel} is unreadable on disk "
+                        "and in the last commit, so its route cannot be verified; repair "
+                        "the record, then retire again"
+                    ])
             if record.status != "routed" or record.id in seen:
                 continue
             routing = record.routing or {}
@@ -1912,7 +1936,7 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
         )
     assert row is not None
     root = _skills_root(home)
-    routed = routed_lessons(home, name)
+    routed = sorted({rid for rid, _, _ in _routed(home, name, require_readable=True)})
     if routed:
         raise _Refused(
             KIND_NEEDS_PERSON,
@@ -2042,7 +2066,8 @@ def _apply_retire(home: Path, plan: _RetirePlan, *, case: str | None, by: str, n
             name=name, ok=False, kind=KIND_GIT,
             problems=(
                 f"the skill was removed from the skills root, but the registry row could not be "
-                f"marked retired ({exc}); run the same retire again to finish it",
+                f"marked retired ({exc}); " + ("the overseer will retry this step" if by == "overseer"
+                                               else "repeat the retirement to finish it"),
             ),
             host_sha=host_sha, unlinked=unlinked,
         )
@@ -2132,8 +2157,8 @@ def retire(
 #    whole except ``new_skill`` (``routed_at`` keeps the compiler's line
 #    order; ``by`` still names who placed the lesson), and the old block
 #    is displaced into the lesson's ``history`` (``event: routing``), as
-#    ``reroute`` does. A ``new-skill`` target has no compile record
-#    (U-hostmode §8 OUT-7), so nothing else in the ledger names the path;
+#    ``reroute`` does. Step 3a already moved the shared managed-section
+#    receipt for an existing SKILL.md. Only the initial scaffold is exempt;
 # 5. the managed section is compared with what the compiler writes for
 #    the lessons now routed to the new name, and recompiled (one more
 #    skills-root commit) only when they differ, which only an interrupted
@@ -2735,6 +2760,7 @@ def _rename_preflight(
     by: str,
     now: str,
     expect_sha: str | None,
+    enforce_scripts: bool = True,
 ) -> _RenamePlan:
     """Decide the rename from the state on disk; raises :class:`_Refused`.
     Writes nothing.
@@ -2751,7 +2777,7 @@ def _rename_preflight(
 
         if (refusal := skill_hook_refusal(home, old)) is not None:
             raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
-    _scripts_inactive(home, old)
+    _scripts_inactive(home, old, enforce=enforce_scripts)
     for value in (old, new):
         if not _valid_name(value):
             raise _Refused(
@@ -2852,6 +2878,7 @@ def _rename_preflight(
                            **({"reference_pack": old_row["last_write"]["reference_pack"]}
                               if "reference_pack" in old_row["last_write"] else {})},
             "renamed_from": renamed_from,
+            **({"retire_requested": old_row["retire_requested"]} if "retire_requested" in old_row else {}),
         }
     else:
         assert new_row is not None
@@ -2935,6 +2962,8 @@ def _registry_rename_finish(registry: skill_registry.Registry, *, old: str, new:
         return
     if old not in (moved.get("renamed_from") or []) or row.get("created") != moved.get("created"):
         return
+    if "retire_requested" in row:
+        moved.setdefault("retire_requested", row["retire_requested"])
     del registry.skills[old]
 
 
@@ -3291,7 +3320,7 @@ def rename_check(
     try:
         _rename_preflight(
             Path(home), old, new, case=_PLACEHOLDER_CASE, by="overseer", now=chrono.now_iso(),
-            expect_sha=expect_sha,
+            expect_sha=expect_sha, enforce_scripts=False,
         )
     except _Refused as refused:
         return RenameCheck(old=old, new=new, ok=False, kind=refused.kind, problems=refused.problems)
@@ -3349,9 +3378,9 @@ def rename(
 
 
 
-def _scripts_inactive(home: Path, name: str) -> None:
+def _scripts_inactive(home: Path, name: str, *, enforce: bool = True) -> None:
     from . import skill_scripts
-    for notice in skill_scripts.audit(home):
+    for notice in skill_scripts.audit(home, enforce=enforce):
         print(notice)
     try:
         entries = skill_scripts.rows(home)

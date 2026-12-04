@@ -1143,3 +1143,133 @@ def test_a_question_naming_ledger_ids_is_kept_and_named(tmp_path):
         "-- a question is one plain sentence; the ids belong in its cases and statements, "
         "which the inbox shows beside it",
     ]
+
+
+@pytest.mark.parametrize("damage", ["worktree", "committed", "missing"])
+def test_publication_recovers_damaged_question_index(tmp_path, monkeypatch, damage):
+    home = make_home(tmp_path)
+    _, case = _deferred_case(home, tmp_path)
+    state = _phases(monkeypatch)
+    state["questions"] = [_user_ask("q-carry", [case])]
+    _run(home, first=True)
+    original = _row(home, "q-carry")
+    assert original
+    path = home / "overseer/open-questions.yaml"
+    damaged = b"questions: [{id: q-broken, cases: invalid}]"
+    if damage == "missing":
+        path.unlink()
+    else:
+        path.write_bytes(damaged)
+        if damage == "committed":
+            commit_all(home, "malformed index committed after the questions")
+    state["questions"] = []
+    result = _run(home)
+    assert _row(home, "q-carry") == original
+    assert "recovered" in Path(result.report).read_text().lower()
+    if damage != "missing":
+        assert any(p.read_bytes() == damaged for p in
+                   overseer_run.worker.cache_dir(home).rglob("*.damaged"))
+
+
+def test_question_publication_holds_without_a_valid_base(tmp_path):
+    home = make_home(tmp_path)
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"questions: [malformed")
+    with pytest.raises(overseer_run.OverseerError, match="no valid committed version"):
+        overseer_run._carry_forward(home, {"questions": []}, [], run_id="failed")
+    assert path.read_bytes() == b"questions: [malformed"
+
+
+def test_old_edition_does_not_show_receipt_for_reworded_ask(tmp_path):
+    from self_learn import weekly_facts
+    home = make_home(tmp_path)
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    old = _user_ask("q-edition", [], text="Use the smaller plan?")
+    new = {**old, "text": "Use the larger plan?"}
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    _dump(path, {"questions": [new]})
+    _write_jsonl(home, "choices.jsonl", [
+        _choice(old["id"], "yes", "other", now + timedelta(seconds=1), label="Choose it")])
+    assert weekly_facts.question_states(home, [old["id"]])[old["id"]]["state"] == "answered"
+    manifest = {"published_at": now.isoformat(), "questions": {"questions": [old]}}
+    historic = weekly_facts.question_states(home, {old["id"]: old["text"]},
+                                            report_id=day, manifest=manifest)
+    assert historic[old["id"]] == {"state": "closed", "answer": None, "at": None}
+
+
+def test_the_overseer_effect_names_the_case_that_applied_it(tmp_path, monkeypatch):
+    """F-01 (general review 2026-12-04): the overseer's effect row carries
+    the id of the case whose sheet applied it, so an Inbox correction of
+    that effect attaches to that case by exact id rather than by a search
+    of the run's cases for the lesson's name."""
+    home = make_home(tmp_path)
+    rid, parked = _seed_parked_hook(home, tmp_path)
+    _enabled(monkeypatch)
+    _fake_hook_phases(monkeypatch, rid, parked)
+    claude_dir = tmp_path / "claude"
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(claude_dir))
+    claude_dir.mkdir()
+    (claude_dir / "settings.json").write_bytes(b'{"existing": true}\n')
+    _silence_notifications(monkeypatch)
+    (home / "config.yaml").write_text("overseer:\n  hook_activation: true\n", encoding="utf-8")
+    commit_all(home, "enable hook activation")
+
+    result = overseer_run.run(home, dry_run=False, no_push=True)
+
+    assert result.status == "applied", result
+    manifest = json.loads((home / "cases" / "runs" / f"{result.run}.json").read_text("utf-8"))
+    (row,) = manifest["attention_effects"]
+    assert row["lesson"] == rid
+    case = manifest["cases"][row["case"]]
+    applied = case.get("result", {}).get("items") or [
+        item for item in case.get("items") or [] if isinstance(item, dict)]
+    assert any(item.get("id") == rid and item.get("verb") == "route" for item in applied)
+
+
+def test_report_pages_project_each_edition_with_its_own_wording(tmp_path):
+    """E15 (page callers): the archive list and a numbered edition's detail
+    pass each edition's own prompt, date and run manifest, so an answer
+    given to later wording is neither shown nor counted beside an older
+    edition's wording. Positive control: the edition that published the
+    answered wording counts it."""
+    from self_learn import inbox_page
+    home = make_home(tmp_path)
+    old = _user_ask("q-edition", [], text="Use the smaller plan?")
+    new = {**old, "text": "Use the larger plan?"}
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    _dump(path, {"questions": [new]})
+    then = NOW - timedelta(days=7)
+    old_day, new_day = then.date().isoformat(), NOW.date().isoformat()
+    runs = home / "cases" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+
+    def publish(name: str, day: str, run: str, ask: dict, at: datetime) -> str:
+        text = (f"# Overseer report — {day}   run {run}   actor overseer   model testing\n\n"
+                f"## In short\nA week.\n\n## Questions for you\n- {ask['id']}: {ask['text']}\n")
+        (home / "overseer" / name).write_text(text, encoding="utf-8")
+        (runs / f"{run}.json").write_text(json.dumps({
+            "date": day, "actor": "overseer", "status": "complete", "published_at": _iso(at),
+            "questions": {"questions": [ask]}}), encoding="utf-8")
+        return text
+
+    publish(f"{old_day}-report.md", old_day, "aaaa1111", old, then)
+    second = publish(f"{old_day}-report-2.md", old_day, "bbbb2222", old, then + timedelta(hours=1))
+    latest = publish(f"{new_day}-report.md", new_day, "cccc3333", new, NOW - timedelta(minutes=5))
+    (home / "overseer" / "latest-report.md").write_text(latest, encoding="utf-8")
+    _write_jsonl(home, "choices.jsonl", [
+        _choice(old["id"], "yes", "other", datetime.now(timezone.utc) + timedelta(seconds=2),
+                label="Choose it")])
+
+    archive = inbox_page.weekly_archive(home, None, 5)
+    counted = {(row["date"], row.get("edition", 1)): row["answered"] for row in archive["rows"]}
+    assert counted[(new_day, 1)] == 1  # the answered wording
+    assert counted[(old_day, 1)] == 0 and counted[(old_day, 2)] == 0
+
+    detail = inbox_page.weekly_detail(home, old_day, {"text": second, "edition": 2, "error": None})
+    (question,) = detail["questions"]
+    assert question["prompt"] == old["text"]
+    assert question["state"] != "answered" and not question.get("answer")

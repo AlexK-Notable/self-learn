@@ -544,25 +544,24 @@ def test_the_claim_goes_to_the_first_case_in_apply_order(tmp_path):
 # ------------------------------- gate fold F2: the live freeze-hash check
 
 
-def test_a_case_tampered_after_indexing_does_not_cover_the_lesson(tmp_path):
-    """The case index's `only_ok` is computed when the index is (re)built;
-    a case file changed afterwards with its mtime set back is still
-    `frozen_ok` there. "Covers" re-reads the file through
-    `cases.require_reconsider_predecessor`, so a tampered predecessor
-    covers nothing: the card line appears."""
+def test_a_case_tampered_after_indexing_does_not_cover_the_lesson(tmp_path, monkeypatch):
+    """A case can change after the caller reads the index. Even a good row
+    returned from that older snapshot cannot authorize the new contents."""
     covered = Covered(tmp_path, "lrn-d0f00015")
     home, rid = covered.home, covered.rid
     record = Record.from_path(ledger_ops.find_record_path(home, rid))
     assert steward._deferred_unresolved(home, record) is None  # control: covered
     path = next((home / "cases").glob(f"*/{covered.prior}.md"))
+    good_rows = cases.list_cases(home, only_ok=True)
+    assert any(row["case"] == covered.prior for row in good_rows)
     before = path.stat()
     text = path.read_text(encoding="utf-8")
     assert text.count("the evidence settles it") == 1
     path.write_text(text.replace("the evidence settles it", "the evidence says otherwise"),
                     encoding="utf-8")
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-    (row,) = [r for r in cases.list_cases(home, only_ok=True) if r["case"] == covered.prior]
-    assert row.get("frozen_ok", True), "the index still trusts it (the shape under test)"
+    assert not any(row["case"] == covered.prior for row in cases.list_cases(home, only_ok=True))
+    monkeypatch.setattr(cases, "list_cases", lambda *args, **kwargs: good_rows)
     with pytest.raises(cases.CaseError, match="freeze-hash"):
         cases.require_reconsider_predecessor(home, covered.prior, [rid])
     line = steward._deferred_unresolved(home, record)

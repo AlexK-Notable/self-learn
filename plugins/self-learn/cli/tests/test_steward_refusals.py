@@ -307,7 +307,7 @@ def test_an_own_mistake_is_sent_back_once_then_parked_ledger_refused(
     # The block, not its title: steward-method.md §12 (in every brief's method
     # block) names the title so the model knows what the block is.
     assert "=== sent_back ===" not in prompts[0], "nothing was sent back yet"
-    assert "=== open_cases ===" in prompts[0], "positive control: the brief rendered"
+    assert "=== briefs ===" in prompts[0], "positive control: the brief rendered"
     row = _dispositions(home, first.run_id)[rid]
     assert row["state"] == "returned", row
     assert row["kind"] == "status"
@@ -325,7 +325,7 @@ def test_an_own_mistake_is_sent_back_once_then_parked_ledger_refused(
     assert calls == [[rid], [rid]], "the next run decided the lesson again"
     brief = prompts[2]
     assert _REPAIR_HEADER not in brief
-    sent_back = brief.split("=== sent_back ===", 1)[1].split("=== open_cases ===", 1)[0]
+    sent_back = brief.split("=== sent_back ===", 1)[1].split("=== briefs ===", 1)[0]
     assert sent_back.lstrip().startswith(steward_prompt.SENT_BACK_TITLE)
     assert f"- {rid} (earlier case {row['case']}):" in sent_back
     assert f"the ledger said: {row['reason']}" in sent_back
@@ -1014,7 +1014,11 @@ def test_a_re_driven_case_does_not_count_its_own_earlier_return_as_a_second(
         lambda spec: pytest.fail("a re-drive never asks the model again"),
     )
 
-    second = steward.run(home)
+    # The scheduler's retry before the night's slot: a run left waiting on
+    # the ledger alone no longer holds new work back (general review
+    # 2026-12-04 M1), so a run that may select would also select the
+    # sent-back A beside this re-drive; this test is about the re-drive.
+    second = steward.run(home, select_new=False)
 
     assert second.run_id == first.run_id
     rows = _dispositions(home, first.run_id)
@@ -1169,3 +1173,31 @@ def test_a_held_case_whose_receipt_did_not_land_is_re_driven(tmp_path, monkeypat
     row = _dispositions(home, result.run_id)[rid]
     assert row["state"] == "unfinished", row
     assert result.unfinished == [rid]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_git_refusal_before_case_record_is_retried_from_the_original_recipe(tmp_path, monkeypatch, wrapped):
+    home = make_env(tmp_path).ledger
+    rid = _seed(home, "lrn-b0000030")
+    _enable_steward(home)
+    calls = []
+    monkeypatch.setattr(steward.invocation, "write_session",
+                        _writer(_one_line_each("reject", "reject"), calls=calls))
+    real = cases.record
+    attempts = []
+
+    def record(*args, **kwargs):
+        attempts.append(kwargs.get("reserved_id"))
+        if len(attempts) == 1:
+            error = gitops.GitOpsError("temporary commit failure")
+            if wrapped:
+                raise cases.CaseError("case write failed") from error
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cases, "record", record)
+    first = steward.run(home)
+    assert _dispositions(home, first.run_id)[rid]["kind"] == "git"
+    second = steward.run(home)
+    assert second.decided == [rid] and attempts == [attempts[0], attempts[0]]
+    assert calls == [[rid]]

@@ -459,7 +459,7 @@ def test_g_every_external_command_is_timeout_wrapped(tmp_path):
     result = _run(["--legacy-miner"], env, trace=True)
     assert result.returncode == 0, (result.stdout, result.stderr)
     trace = result.stderr
-    assert "timeout 60 uv sync" in trace, trace
+    assert "timeout 600 uv sync" in trace, trace
     # `run()`'s `eval "$*"` puts THREE copies of each site's command line in
     # a `bash -x` trace (the `run '...'` call, the `eval '...'` call, and
     # the actual execution) -- a raw substring count would need `== 9`,
@@ -558,3 +558,12 @@ def test_desktop_temp_is_cleaned_up_when_generation_fails(tmp_path):
     apps_dir = fake_home / ".local" / "share" / "applications"
     stray = list(apps_dir.glob(".self-learn-ui.desktop.tmp.*"))
     assert stray == [], f"the failed .desktop generation left a temp file behind: {stray}"
+
+
+@pytest.mark.parametrize("rc", [1, 124])
+def test_sync_failure_explains_partial_install(tmp_path, rc):
+    env, _, log = _install_env(tmp_path, shim_overrides={"uv": f"exit {rc}"})
+    result = _run([], env)
+    assert result.returncode == rc
+    assert "uv sync" in result.stderr and "unit links" in result.stderr
+    assert log.read_text() == ""

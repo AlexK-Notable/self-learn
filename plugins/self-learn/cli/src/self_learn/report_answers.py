@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import attention, statements, user_model, workspace
+from . import attention, intents, statements, user_model, workspace
 from .overseer import conversation
 from .weekly_facts import QUESTION_ID_RE
 
@@ -81,7 +81,8 @@ class _Sources:
         self.withdrawn = {r["id"]: r for r in conversation.load_withdrawn(home)}
         self.said = statements.list_statements(home)
         self.chose = journal(conversation.choices_path(home))
-        self.outcomes = journal(home / "attention" / "outcomes.jsonl")
+        # F-03: the published view, as the Inbox reads it.
+        self.outcomes = intents.published_rows(home, lambda: journal(home / "attention" / "outcomes.jsonl"))
         self.by_id = {s["id"]: s for s in self.said}
         if any(not row.get("id") for row in self.chose):
             raise ValueError("choice missing its ID")

@@ -124,7 +124,7 @@ def test_the_packet_verb_exit_codes(tmp_path, monkeypatch, capsys):
     }), encoding="utf-8")
     report = home / "overseer" / "latest-report.md"
     report.parent.mkdir(parents=True)
-    report.write_text("# report\n\n## Hooks\n- none\n\n## Catalogue health\n- fine\n", encoding="utf-8")
+    report.write_text("# Overseer report — 2026-10-25   run abcd1234   actor overseer   model testing\n\n## Hooks\n- none\n\n## Catalogue health\n- fine\n", encoding="utf-8")
     item_id = attention.item_id("decided.overseer-run", "abcd1234")
     assert cli.main(["attention", "packet", item_id, "--json"]) == 0
     packet = json.loads(capsys.readouterr().out)
@@ -345,3 +345,42 @@ def test_the_plan_is_secret_scanned_and_bounded(tmp_path, monkeypatch):
     assert len(packet["plan"]["files"]) == 30
     assert all(len(f["content"]) <= attention_packet.MAX_TEXT_CHARS for f in packet["plan"]["files"])
     assert "plan.files[0].content" in packet["limits"]["truncated"]
+
+
+def test_file_excerpt_knows_when_all_utf8_text_fit(tmp_path):
+    path = tmp_path / "evidence"
+    path.write_text("café…")
+    evidence = attention_packet._file(str(path), attention_packet._Limits(), "file")
+    assert evidence["excerpt"] == "café…"
+    assert not evidence["truncated"]
+
+
+def test_file_excerpt_reads_only_its_allowance(tmp_path, monkeypatch):
+    import os
+
+    limit = attention_packet.MAX_TEXT_CHARS * 2
+    path = tmp_path / "evidence"
+    path.write_bytes(b"x" * (limit + 100))
+    original = os.fdopen
+    reads = []
+
+    class Reader:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.stream.close()
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, n=-1):
+            reads.append(n)
+            return self.stream.read(n)
+
+    monkeypatch.setattr(os, "fdopen", lambda *args, **kwargs: Reader(original(*args, **kwargs)))
+    assert attention_packet._file(str(path), attention_packet._Limits(), "file")["truncated"]
+    assert reads == [limit + 1]

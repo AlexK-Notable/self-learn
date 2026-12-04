@@ -1357,6 +1357,7 @@ def test_cli_steward_run_exit_codes_and_json(monkeypatch, capsys, tmp_path):
         "abandoned": [],
         "abandoned_units": [],
         "close_out_error": None,
+        "ledger_held": [],
         "coverage": {},
         "stopped": [],
     }
@@ -1384,6 +1385,7 @@ def test_cli_steward_run_exit_codes_and_json(monkeypatch, capsys, tmp_path):
         "abandoned": ["lrn-deadbeef"],
         "abandoned_units": [],
         "close_out_error": None,
+        "ledger_held": [],
         "coverage": {},
         "stopped": [],
     }
@@ -2727,7 +2729,7 @@ def test_a_sheet_that_applied_and_refused_does_not_halt_later_cases_or_maintenan
     assert dispositions[other_id]["state"] == "applied"
 
 
-def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
+def test_a_ledger_refusal_is_retried_and_parked_after_the_retry_window(
     tmp_path, monkeypatch
 ):
     """The ledger refuses an item of an accepted decision at dispatch, every
@@ -2736,12 +2738,13 @@ def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
     steward's judgment, so the record is not stamped `refused` (terminal:
     it would drop out of every later run while still pending --
     lrn-351ba705, 2026-09-21). S-68: the case stays `unfinished`, each run
-    re-drives it with no new model call, and at the cap the record is
+    re-drives it with no new model call, and after a week the record is
     parked for the overseer carrying the LEDGER'S refusal text."""
     home = make_home(tmp_path)
     rid = _seed_fresh_proposals(home, 1)[0]
     _enable_steward(home)
-    monkeypatch.setattr(overseer_notify, "send", lambda *a, **k: None)
+    notices = []
+    monkeypatch.setattr(overseer_notify, "send", lambda home, kind, summary, ids: notices.append(summary))
     calls = 0
 
     def invoke(spec):
@@ -2768,18 +2771,27 @@ def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
     first = steward.run(home)
     second = steward.run(home)
     third = steward.run(home)
+    assert third.unfinished == [rid] and third.abandoned == []
+    packet = _head_manifest(home, first.run_id)["packets"][0]
+    assert packet["attempt_count"] == 1
+    assert packet["retry_since"]
+    # Resume an otherwise identical packet whose first refusal is a week old.
+    steward._update_manifest(home, first.run_id, reason="age the test refusal",
+                             update=lambda current: current["packets"][0].update(
+                                 retry_since="2000-01-01T00:00:00Z"))
+    expired = steward.run(home)
 
     assert calls == 1, "the decision stands; no run asked the model again"
     assert dispatched == ["reject", "reject", "reject"], "every run re-drove the refused item"
     assert first.status == "partial" and first.unfinished == [rid] and first.decided == []
     assert second.unfinished == [rid] and second.abandoned == []
-    assert third.abandoned == [rid]
+    assert expired.abandoned == [rid]
     assert [row["id"] for row in ledger_ops.list_items(home)] == [rid], "nothing was written"
     rows = cases.list_cases(home, record_id=rid, parked_for="overseer", parked_reason="attempts-exhausted")
     assert len(rows) == 1
     assert first.run_id is not None
     disposition = _head_manifest(home, first.run_id)["packets"][0]["dispositions"][rid]
-    assert disposition["state"] == "abandoned" and disposition["attempts"] == 3
+    assert disposition["state"] == "abandoned" and disposition["attempts"] == 1
     assert "simulated ledger refusal" in disposition["reason"], disposition["reason"]
     assert f"reject {rid}:" in disposition["reason"]
     view = cases.show(home, rows[0]["case"], evidence_only=False)
@@ -2789,7 +2801,93 @@ def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
     # the question tells the overseer the steward DID decide and the ledger refused
     assert "the ledger refused the decision's items" in view.sections["Identity and scope"]
     # the record was NOT dropped as a bookkeeping unit beside its own parking
-    assert third.abandoned_units == []
+    assert expired.abandoned_units == []
+    assert any("ledger refused" in notice for notice in notices)
+    assert all("decided none" not in notice for notice in notices)
+
+
+def test_a_decision_waiting_on_a_ledger_refusal_does_not_hold_up_new_lessons(
+    tmp_path, monkeypatch
+):
+    """General review 2026-12-04 M1: a decision the ledger refuses with a
+    retried kind (`target-busy`: a CLAUDE.md with uncommitted edits) is
+    re-driven for seven days. Before, the run it sat in stayed open the whole
+    week and `_run` selected nothing new while any run was open, so every
+    lesson captured that week waited. Now a lesson committed meanwhile is
+    decided on the next run, beside the re-drive, which still asks the model
+    nothing; when the window ends the refused one is parked for the
+    overseer; and the run's summary names the held decision and why."""
+    home = make_home(tmp_path)
+    held = _seed_fresh_proposals(home, 1)[0]
+    _enable_steward(home)
+    monkeypatch.setattr(overseer_notify, "send", lambda *args, **kwargs: None)
+    briefed: list[list[str]] = []
+
+    def invoke(spec):
+        briefed.append(re.findall(r"^### brief: (lrn-[0-9a-f]{8})$", spec.prompt, re.M))
+        return _write_decision_stage(spec)
+
+    real_dispatch = steward.batch._dispatch
+    dispatched: list[str] = []
+
+    def refuse_the_held_one(actual_home, item, **kwargs):
+        dispatched.append(item.id)
+        if item.id != held:
+            return real_dispatch(actual_home, item, **kwargs)
+        return steward.batch.ItemResult(
+            n=item.n, id=item.id, verb=item.verb, rc=1, state="refused",
+            detail="simulated ledger refusal: CLAUDE.md has uncommitted edits",
+            kind="target-busy",
+        )
+
+    monkeypatch.setattr(steward.invocation, "write_session", invoke)
+    monkeypatch.setattr(steward.batch, "_dispatch", refuse_the_held_one)
+
+    first = steward.run(home)
+    assert first.unfinished == [held] and first.decided == []
+    waiting_run = first.run_id
+    assert waiting_run is not None
+    # positive control: the first run is now open, waiting on the ledger only
+    manifest = _head_manifest(home, waiting_run)
+    assert manifest["status"] != "complete"
+    assert steward._waiting_on_ledger(manifest)
+    assert len(first.ledger_held) == 1
+    line = first.ledger_held[0]
+    assert line.startswith(f"{held}: decided, but the ledger refused")
+    assert "CLAUDE.md has uncommitted edits" in line and "parked for the overseer" in line
+
+    fresh = _seed_fresh_proposals(home, 1, offset=1)[0]
+    # A scheduler retry before the night's slot (`serve._steward_selects_new`
+    # False) re-drives the refused decision only.
+    retry = steward.run(home, select_new=False)
+    assert briefed == [[held]] and retry.run_id == waiting_run
+    assert retry.unfinished == [held] and dispatched.count(held) == 2
+    second = steward.run(home)
+
+    assert briefed == [[held], [fresh]], "only the new lesson went to the model"
+    assert second.decided == [fresh], "the new lesson was decided beside the waiting run"
+    assert second.unfinished == [held]
+    assert dispatched.count(held) == 3, "the refused decision was re-driven too"
+    assert second.run_id != waiting_run
+    assert _head_manifest(home, second.run_id)["status"] == "complete"
+    assert any(row.startswith(f"{held}:") for row in second.ledger_held)
+    assert [row["id"] for row in ledger_ops.list_items(home)] == [held], (
+        "the new lesson's decision landed; only the refused one is still pending"
+    )
+
+    # The window ends: the refused decision is parked for the overseer.
+    steward._update_manifest(home, waiting_run, reason="age the test refusal",
+                             update=lambda current: current["packets"][0].update(
+                                 retry_since="2000-01-01T00:00:00Z"))
+    expired = steward.run(home)
+
+    assert expired.abandoned == [held]
+    assert expired.ledger_held == []
+    assert len(briefed) == 2, "no further model call"
+    assert len(cases.list_cases(
+        home, record_id=held, parked_for="overseer", parked_reason="attempts-exhausted"
+    )) == 1
+    assert _head_manifest(home, waiting_run)["status"] == "complete"
 
 
 def test_a_preview_refusal_leaves_the_lesson_unfinished_and_the_next_run_applies_it(

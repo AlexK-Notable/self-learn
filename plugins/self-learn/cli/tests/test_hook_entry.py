@@ -84,7 +84,9 @@ CASES = [
            stdout=UNREADABLE),
     status("status-empty-output"),
     status("status-malformed-output", child_output=b'{"total_unreadable": 1} invalid'),
-    status("status-failure", child_exit=7),
+    status("status-failure", child_exit=7, stdout=DEGRADED + "self-learn status --fast failed (exit 7)\n"),
+    status("status-failure-empty-lines", child_exit=1, child_output=b"\n\n",
+           stdout=DEGRADED + "self-learn status --fast failed (exit 1)\n"),
     status("status-home", child_exit=5, child_output=payload({
         "home_state": "missing", "home": "/work/ledger", "total_unreadable": 2,
     }), stdout=(
@@ -222,7 +224,8 @@ LINUX_DEPS = [
     read("read-no-jq", event(), missing="jq"),
     read("read-no-timeout", event(), missing="timeout"),
     read("read-no-cat", event(), missing="cat"),
-    status("status-nonexec", path_stub="nonexec"),
+    status("status-nonexec", path_stub="nonexec",
+           stdout=DEGRADED + "self-learn status --fast failed (exit 126)\n"),
     read("read-nonexec", event(), path_stub="nonexec"),
     status("status-command-directory", path_stub="directory", stdout=DEGRADED + "self-learn is not on PATH\n"),
     read("read-command-directory", event(), path_stub="directory"),

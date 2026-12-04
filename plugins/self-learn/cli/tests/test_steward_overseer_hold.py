@@ -333,7 +333,7 @@ def _extra_line_session(free: str, held: str, prompts: list[str]):
     """The model decides P, and its sheet also rejects H as P's duplicate --
     first pass and repair alike."""
     def write(spec):
-        prompts.append(spec.prompt)
+        prompts.append(Path(spec.append_system_prompt_file).read_text() + "\n\n" + spec.prompt)
         stage = _stage_dir(spec)
         _dump_yaml(stage / "cases" / "dupe.yaml", _case([free], "reject", "reject"))
         _dump_yaml(stage / "sheets" / "dupe.yaml", {"version": 1, "case": "$CASE_ID", "items": [

@@ -105,3 +105,20 @@ def test_a_report_already_in_shape_is_left_byte_for_byte(tmp_path):
     report.write_text(text, encoding="utf-8")
     assert overseer_run._repair_report_headings(report) == []
     assert report.read_text(encoding="utf-8") == text
+
+
+def test_titleless_report_keeps_examined_and_completes(tmp_path, monkeypatch):
+    home, result = _run_with_report(tmp_path, monkeypatch,
+                                    lambda text: text[text.index("## Examined"):])
+    assert result.status == "applied"
+    assert _heading_order(_published(home)) == list(PUBLISHED_HEADINGS)
+
+
+def test_render_failure_at_cap_publishes_runner_closeout(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise ValueError("synthetic render failure")
+    monkeypatch.setattr(overseer_run, "_finalize_model_report", fail)
+    monkeypatch.setattr(overseer_run, "attempt_cap", lambda home: 1)
+    home, result = _run_with_report(tmp_path, monkeypatch, lambda text: text)
+    assert result.status == "closed" and not overseer_run.has_unfinished_work(home)
+    assert "synthetic render failure" in _published(home)

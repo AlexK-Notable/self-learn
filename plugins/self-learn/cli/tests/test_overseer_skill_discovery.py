@@ -817,3 +817,43 @@ def test_the_phase_b_prompt_carries_the_dispositions_rule_both_ways(tmp_path):
     assert f"Write {discovery.DISPOSITIONS_FILE} giving every candidate" in on
     assert "Skill discovery is off this run" in off
     assert f"Write {discovery.DISPOSITIONS_FILE} giving" not in off
+
+
+@pytest.mark.parametrize("committed_damage", [False, True])
+def test_week_publication_recovers_damaged_history(tmp_path, committed_damage):
+    from self_learn import intents
+    home = make_home(tmp_path)
+    week = "2026-10-25"
+    path = discovery.week_path(home, week)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    info = {"candidates": [_candidate()], "dispositions": []}
+    old = discovery.week_entry("aaaa0001", "t", info)
+    path.write_text(discovery.week_text(None, week, old))
+    commit_all(home, "first weekly publication")
+    damaged = b"runs: [damaged"
+    path.write_bytes(damaged)
+    if committed_damage:
+        commit_all(home, "damaged weekly history")
+    with intents.ledger_write(home):
+        intent = intents.begin(home, "test", [], "second weekly publication")
+        overseer_run._write_discovery_week(home, intent, {
+            "run_id": "aaaa0002", "week": week, "skills": {"discovery": info}})
+    assert [row["run"] for row in _load(path)["runs"]] == ["aaaa0001", "aaaa0002"]
+    assert any(p.read_bytes() == damaged for p in
+               overseer_run.worker.cache_dir(home).rglob("*.damaged"))
+
+
+def test_unrecoverable_discovery_week_is_preserved_and_reported(tmp_path):
+    from self_learn import intents
+    home = make_home(tmp_path)
+    week = "2026-10-25"
+    path = discovery.week_path(home, week)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"invalid")
+    manifest = {"run_id": "aaaa0002", "week": week,
+                "skills": {"discovery": {"candidates": [_candidate()]}}}
+    with intents.ledger_write(home):
+        intent = intents.begin(home, "test", [], "weekly publication")
+        paths = overseer_run._write_discovery_week(home, intent, manifest)
+    assert paths == [] and path.read_bytes() == b"invalid"
+    assert any("held" in n for n in manifest["runner_notes"])

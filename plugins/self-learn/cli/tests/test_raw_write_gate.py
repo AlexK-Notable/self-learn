@@ -366,10 +366,6 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
         "append-only XDG cache run journal (JSONL); NOT_REPO_TRUTH",
         "keep",
     ),
-    ("cli", "miner.py", "_save_cursors"): (
-        "XDG cache JSON bookkeeping (cursors.json); NOT_REPO_TRUTH",
-        "keep",
-    ),
     ("cli", "miner.py", "_save_canaries"): (
         "XDG cache JSON bookkeeping (canaries.json); NOT_REPO_TRUTH",
         "keep",

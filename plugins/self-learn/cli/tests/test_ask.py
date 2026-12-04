@@ -976,3 +976,23 @@ def test_json_without_stream_prints_only_the_final_object(tmp_path, monkeypatch,
     assert len(lines) == 1, lines
     assert json.loads(lines[0]) == {"ev": "done", "text": "because", "item": "att-00000001",
                                     "exit": 0}
+
+
+def test_older_report_turn_keeps_its_edition_and_records_a_conversation(home, monkeypatch):
+    day = "2026-03-08"
+    folder = home / "overseer"
+    folder.mkdir(exist_ok=True)
+    (folder / f"{day}-report.md").write_text("The original review considered the intake list.")
+    (folder / f"{day}-report-2.md").write_text("The second review considered the signed register.")
+    from self_learn import inbox_page
+
+    report = inbox_page.weekly_report(home, day, edition=2)
+    item = inbox_page.weekly_detail(home, day, {**report, "edition": 2})["ask_item_id"]
+    code, events, backend, error = _turn(monkeypatch, home, item, [Text("It considered the signed register.")])
+    assert code == 0, error
+    assert backend.prompts and events[-1]["ev"] == "done"
+    packet = (ask.workspace_dir(home, item) / "packet.md").read_text()
+    assert "The second review considered the signed register." in packet and "the intake list" not in packet
+    rows = workspace.rows(home, item)
+    assert rows[0]["kind"] == "header" and rows[0]["subject"].startswith(f"weekly-report/{day}/2/")
+    assert [(r["role"], r["kind"]) for r in rows[1:]] == [("user", "question"), ("agent", "answer")]

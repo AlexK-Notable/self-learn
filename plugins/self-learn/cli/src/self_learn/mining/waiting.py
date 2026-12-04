@@ -2,7 +2,7 @@
 (new-miner R2, fix round 4; the user's design).
 
 When a session's answer passes the checker, the engine writes it here
-before landing anything: one JSON file per session answer, in
+before landing anything. Each answer and its recovery copy live in
 ``<miner dir>/pending/``, never inside a run folder (run folders are pruned
 to the newest 30; a waiting answer is kept until every item in it has
 landed or been dropped on purpose). Once the file is on disk, the session's
@@ -11,18 +11,21 @@ asked about those lines again, whatever happens to the landing.
 
 Every run that is not a preview lands the waiting answers under the ledger
 lock, oldest first, one item at a time. An item's state is written back to
-its file (a whole-file atomic rewrite) after its write completes, so a crash
+both files using atomic replacement. Before a side effect, both copies record
+the precise write intent. A crash
 between the two replays the item, and its landing's own deduplication
 (known origin, the target record's evidence, spooled and tracked events)
 makes the replay a no-op. A file whose items have all landed or been
-dropped is removed.
+dropped is retired together with its recovery copy after its checked tasks
+have reached the task queue and its judged UUIDs have reached their store.
 
 A file holds: ``contract``, ``session``, ``transcript`` (the file's path),
 ``run_id`` (the run that saved it), ``method_version``, ``saved_ns`` (the
 order answers drain in), ``saved_at``, ``halted``, ``cwd``, ``cursor`` (the
 entry the session's cursor takes at save), ``learn`` (what the judged-uuid
 store learns from it), ``checked`` (the ``miner-output/1`` document,
-verbatim) and ``items``: one per lesson, sighting and rule check of
+verbatim), ``tasks`` (checked task discoveries, absent in older answers)
+and ``items``: one per lesson, sighting and rule check of
 ``checked``, in that order, each ``{kind, index, state, failures}`` plus,
 once it has one, ``outcome``, ``reason`` and ``error``. Files are mode 0600:
 they hold redacted transcript text, as run folders do.
@@ -33,13 +36,14 @@ items.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, TypeGuard
+from typing import Any, Callable, Iterable, TypeGuard
 
 from ..primitives import chrono, fsops
 from . import contract
@@ -90,6 +94,65 @@ STUCK_AFTER = contract.STUCK_AFTER
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
+def read_snapshot(path: Path, valid: Callable[[dict], bool], *, recover_io: bool = False) -> dict:
+    """Read the primary, falling back to its mirror only for absent or damaged bytes.
+    An I/O error on an existing primary must never start a writable empty store.
+    """
+    def read(source: Path) -> dict:
+        if source.is_symlink():
+            raise OSError(f"refusing linked snapshot: {source.name}")
+        doc = json.loads(source.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not valid(doc):
+            raise ValueError(f"invalid snapshot: {source.name}")
+        return doc
+
+    try:
+        return read(path)
+    except (OSError, ValueError) as primary:
+        if isinstance(primary, OSError) and not isinstance(primary, FileNotFoundError) and not recover_io:
+            raise
+        try:
+            return read(path.with_suffix(path.suffix + ".bak"))
+        except FileNotFoundError:
+            raise primary from None
+
+
+def set_aside_damaged(path: Path, valid: Callable[[dict], bool]) -> str | None:
+    """Review B m6 (2026-12-04): when neither ``path`` nor its mirror reads
+    as a valid snapshot (an old single-copy writer torn by a crash), move
+    both aside under a dated name in the same folder and return that name,
+    so the caller can start clean and say so. A missing file, a valid one,
+    or one that cannot be read for an I/O reason is left alone (None)."""
+    try:
+        read_snapshot(path, valid)
+        return None
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None  # not damage: the next run reads it again
+    except ValueError:
+        pass
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = b""
+    stamp = time.strftime("%Y%m%d", time.gmtime())
+    name = f"{path.name}.damaged-{stamp}-{hashlib.sha256(raw).hexdigest()[:8]}"
+    for source, target in ((path, path.with_name(name)),
+                           (path.with_suffix(path.suffix + ".bak"), path.with_name(name + ".bak"))):
+        try:
+            os.replace(source, target)
+        except FileNotFoundError:
+            continue
+    return name
+
+
+def write_snapshot(path: Path, text: str) -> None:
+    """A completed save leaves two private, atomically published copies."""
+    fsops.private_write(path, text)
+    fsops.private_write(path.with_suffix(path.suffix + ".bak"), text)
+
+
 def pending_dir(miner_dir: Path) -> Path:
     return Path(miner_dir) / PENDING_DIR
 
@@ -104,6 +167,7 @@ class Answer:
     #: save, or re-learned by a later run. Until then a finished answer
     #: is kept (fix round 5).
     learned: bool = field(default=False, compare=False)
+    tasks_stored: bool = field(default=False, compare=False)
 
     @property
     def session(self) -> str:
@@ -139,11 +203,11 @@ class Answer:
         return not self.waiting()
 
     def mark(self) -> None:
-        """Write the items' states back: one whole-file atomic rewrite
-        (temp file, fsync, rename)."""
-        fsops.private_write(self.path, _dumps(self.doc))
+        """Publish the current state to both private snapshots."""
+        write_snapshot(self.path, _dumps(self.doc))
 
     def remove(self) -> None:
+        self.path.with_suffix(".json.bak").unlink(missing_ok=True)
         self.path.unlink(missing_ok=True)
 
 
@@ -163,6 +227,7 @@ def save(
     cursor: dict[str, Any],
     learn: Iterable[str],
     checked: dict[str, Any],
+    tasks: Iterable[dict] = (),
 ) -> Answer:
     """Write one session's checked output as a waiting answer, atomically
     and fsync'd, before anything of it lands; raises ``OSError`` when it
@@ -186,12 +251,14 @@ def save(
         "cursor": cursor,
         "learn": sorted(set(learn)),
         "checked": checked,
+        # a task the contract would refuse is never saved (review B m4)
+        "tasks": [t for t in tasks if not contract.validate_checked_tasks([t])],
         "items": items,
     }
     folder = pending_dir(miner_dir)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{ns:020d}-{_SLUG_RE.sub('_', session)[:80]}.json"
-    fsops.private_write(path, _dumps(doc))
+    write_snapshot(path, _dumps(doc))
     return Answer(path, doc)
 
 
@@ -243,6 +310,9 @@ def _valid(doc: object) -> bool:
     if not isinstance(learn, list) or not all(isinstance(u, str) and u for u in learn):
         return False
     checked = doc.get("checked")
+    # review B m4: the tasks are not part of this check; a bad task is left
+    # out on load (:func:`_readable_tasks`) and never makes the lessons,
+    # sightings and rule checks beside it unreadable
     if contract.validate_checked_output(checked):
         return False
     assert isinstance(checked, dict)
@@ -262,25 +332,60 @@ def _valid(doc: object) -> bool:
     return seen == expected
 
 
+def _readable_tasks(doc: dict[str, Any]) -> None:
+    """Keep only the tasks that pass ``miner-output`` on their own; count the
+    rest in ``tasks_unreadable`` (they are never stored or filed)."""
+    tasks = doc.get("tasks", [])
+    if not contract.validate_checked_tasks(tasks):
+        return
+    kept = [t for t in tasks if not contract.validate_checked_tasks([t])] if isinstance(tasks, list) else []
+    doc["tasks"] = kept[:contract.MAX_TASKS]
+    doc["tasks_unreadable"] = int(doc.get("tasks_unreadable") or 0) + (
+        len(tasks) - len(doc["tasks"]) if isinstance(tasks, list) else 1)
+
+
+#: Review B m9 (2026-12-04): why a waiting answer did not read. Only an
+#: I/O failure can read on a later try; damaged content cannot.
+UNREADABLE_IO, UNREADABLE_DAMAGED = "io", "damaged"
+
+
+def unreadable_reason(kind: str) -> str:
+    """What a person reads about a waiting answer that did not read."""
+    if kind == UNREADABLE_IO:
+        return "this waiting answer could not be read from disk this time; it is tried again next run"
+    return ("this waiting answer is damaged and no valid copy of it survives, so trying again cannot "
+            "read it; its lessons wait until a person restores a valid copy or removes the file "
+            f"(it is left in place in the miner's {PENDING_DIR} folder)")
+
+
 def load_all(miner_dir: Path) -> tuple[list[Answer], list[str]]:
     """Every waiting answer, oldest first; and the names of the files that
     do not read as one (they are left where they are, and reported)."""
+    answers, broken = load_all_with_reasons(miner_dir)
+    return answers, list(broken)
+
+
+def load_all_with_reasons(miner_dir: Path) -> tuple[list[Answer], dict[str, str]]:
+    """:func:`load_all`, with each unreadable file's kind
+    (:data:`UNREADABLE_IO` or :data:`UNREADABLE_DAMAGED`)."""
     folder = pending_dir(miner_dir)
     if not folder.is_dir():
-        return [], []
+        return [], {}
     answers: list[Answer] = []
-    broken: list[str] = []
-    for path in sorted(folder.glob("*.json")):
-        if not path.is_file() or path.is_symlink():
+    broken: dict[str, str] = {}
+    paths = set(folder.glob("*.json")) | {p.with_suffix("") for p in folder.glob("*.json.bak")}
+    for path in sorted(paths):
+        if path.is_symlink() or path.is_dir():
             continue
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            broken.append(path.name)
+            doc = read_snapshot(path, _valid, recover_io=True)
+        except OSError:
+            broken[path.name] = UNREADABLE_IO
             continue
-        if not _valid(doc):
-            broken.append(path.name)
+        except ValueError:
+            broken[path.name] = UNREADABLE_DAMAGED
             continue
+        _readable_tasks(doc)
         answers.append(Answer(path, doc))
     answers.sort(key=lambda a: (a.doc["saved_ns"], a.path.name))
     return answers, broken
@@ -338,12 +443,11 @@ def preflight(miner_dir: Path) -> list[Row]:
     """``self-learn doctor miner``: how many answers and items wait, each
     stuck item (it keeps retrying; nothing drops it), and each file in
     ``pending/`` that does not read as a waiting answer. Reads only."""
-    answers, broken = load_all(miner_dir)
+    answers, broken = load_all_with_reasons(miner_dir)
     items = sum(len(a.waiting()) for a in answers)
     rows = [Row("OK", "waiting-answers", f"{len(answers)} waiting answer(s), {items} item(s) still to land")]
-    for name in broken:
-        rows.append(Row("WARN", "waiting-answer-unreadable",
-                        f"{PENDING_DIR}/{name} does not read as a waiting answer; it is left in place"))
+    for name, kind in broken.items():
+        rows.append(Row("WARN", "waiting-answer-unreadable", f"{PENDING_DIR}/{name}: {unreadable_reason(kind)}"))
     for st in stuck_items(answers):
         rows.append(Row(
             "WARN", "waiting-item-stuck",

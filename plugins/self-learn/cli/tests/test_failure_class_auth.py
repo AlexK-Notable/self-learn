@@ -71,3 +71,53 @@ def test_the_live_message_reads_as_an_environment_hold_cause():
     cause = model_failures.hold_cause(_failed(LIVE))
     assert "Failed to authenticate" in cause
     assert "OAuth session expired" in cause
+
+
+@pytest.mark.parametrize("message", [
+    "Claude AI usage limit reached|1800000000",
+    "You've hit your limit · resets 4pm",
+    "You’ve reached your weekly limit",
+])
+def test_subscription_exhaustion_holds_the_run(message):
+    assert model_failures.failure_fields(_failed(message))["failure_class"] == "environment"
+    assert "reset" in (failure_class.hold_fix(message) or "")
+    assert failure_class.classify("exit", message, "error_max_turns") == "content"
+
+
+@pytest.mark.parametrize("message", [
+    "API Error: 429 insufficient_quota",
+    "Error: {'type': 'insufficient_quota', 'message': 'You exceeded your current quota'}",
+    "Your credit balance is too low to access the Anthropic API.",
+])
+def test_credit_exhaustion_holds_the_run_and_asks_for_a_top_up(message):
+    """General review 2026-12-04 m4: an account out of credit is not a
+    usage window, and nothing resets it, yet `insufficient_quota` was told
+    "wait for the account quota to reset". It is still a hold (no attempt
+    is counted, the owner is told once per cause); the step now says the
+    account is out of credit and needs topping up."""
+    assert model_failures.failure_fields(_failed(message))["failure_class"] == "environment"
+    fix = failure_class.hold_fix(message) or ""
+    assert fix == failure_class.CREDIT_FIX
+    assert "out of credit" in fix and "top" in fix
+    assert "reset" not in fix.replace("does not reset", "")
+
+
+def test_steward_resumes_after_a_quota_hold_longer_than_the_attempt_cap(tmp_path, monkeypatch):
+    from self_learn import steward
+    from test_failstate_steward import _two, _stage, _states
+    from test_heading_evidence import KEPT_ITEM, _case
+    from test_steward import _head_manifest
+
+    home, first, second = _two(tmp_path, monkeypatch, "d1")
+    monkeypatch.setattr(steward.invocation, "write_session",
+                        lambda spec: _failed("You've hit your weekly limit"))
+    for _ in range(4):
+        held = steward.run(home)
+        assert held.held and not held.abandoned
+        assert _head_manifest(home, held.run_id)["packets"][0]["attempt_count"] == 0
+
+    staged = {rid: _case(rid, [KEPT_ITEM]) for rid in (first, second)}
+    monkeypatch.setattr(steward.invocation, "write_session", lambda spec: _stage(spec, staged))
+    recovered = steward.run(home)
+    assert recovered.run_id == held.run_id
+    assert _states(home, recovered.run_id) == {first: "applied", second: "applied"}

@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import json
 import threading
+import sys
 from pathlib import Path
 
 import pytest
@@ -1032,16 +1033,14 @@ def test_r2_s2_crash_between_successor_and_predecessor_write_recovers_fully(tmp_
 # --------------------------------------------------------------- S3
 
 
-def test_r2_s3_update_index_is_a_full_rebuild_so_a_bypassed_writers_row_self_heals(tmp_path, monkeypatch):
+def test_r2_s3_a_bypassed_writers_row_self_heals_on_the_next_write(tmp_path, monkeypatch):
     """Gate r2 S3 / probe C: the old incremental upsert propagated a
     STALE row AND erased `_index_is_stale`'s own signal (rewriting the
     file gave it a newer mtime than every case file, so the count/mtime
     checks never fired again). Reproduces the gate's own sequence:
     writer A's presentation lands with its OWN index update bypassed
     (simulating any writer whose upsert never ran); writer B then writes
-    NORMALLY. `_update_index` now always delegates to a full
-    `rebuild_index`, so B's own (unbypassed) call picks up A's real
-    on-disk state too."""
+    NORMALLY. Its refresh must pick up both changed files."""
     home = make_home(tmp_path)
     c1 = _record(tmp_path, home)
     real_update_index = cases._update_index
@@ -1325,3 +1324,54 @@ def test_u14_reserved_observation_id_is_repeat_safe_and_collision_checked(tmp_pa
             by="steward",
             reserved_id="obs-deadbeef",
         )
+
+
+def test_case_observation_reindexes_only_the_changed_file(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    changed = _record(tmp_path, home)
+    unchanged = _record(tmp_path, home, actor="human")
+    read = []
+    real = cases._index_row
+
+    def track(path, home):
+        read.append(path.stem)
+        return real(path, home)
+
+    monkeypatch.setattr(cases, "_index_row", track)
+    cases.observe(home, changed, "examined", text="checked", by="steward")
+    assert {row["case"] for row in cases.list_cases(home)} == {changed, unchanged}
+    assert read == [changed]
+
+
+def test_index_rebuild_recovers_when_git_change_detection_fails(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    case_id = _record(tmp_path, home)
+    def unavailable(*args, **kwargs):
+        raise cases.gitops.GitOpsError("could not read HEAD")
+    monkeypatch.setattr(cases.gitops, "_git", unavailable)
+    cache = worker.cache_dir(home)
+    cases.rebuild_index(cache, home)
+    assert [r["case"] for r in cases.list_cases(home, only_ok=True)] == [case_id]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses Linux case directory notifications")
+def test_warm_case_reads_skip_the_file_walk_and_detect_direct_edits(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    case_id = _record(tmp_path, home)
+    path = next((home / "cases").glob(f"*/{case_id}.md"))
+    assert cases.list_cases(home)[0]["frozen_ok"]
+    inspected = []
+    real = Path.stat
+
+    def track(self, *args, **kwargs):
+        if self == path:
+            inspected.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", track)
+    assert cases.list_cases(home)[0]["case"] == case_id
+    assert inspected == []
+    text = path.read_text()
+    assert "settled" in text
+    path.write_text(text.replace("settled", "broken"))
+    assert cases.list_cases(home)[0]["frozen_ok"] is False

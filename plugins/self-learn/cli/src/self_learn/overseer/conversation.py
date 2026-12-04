@@ -59,7 +59,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, TextIO
 
-from ruamel.yaml import YAML
+from ruamel.yaml import YAML, YAMLError
 
 from .. import attribution, cases, consent, gitops, grant_uses, hosts, intents, sentinel, settings, statements, user_model
 from ..primitives import chrono, fsops
@@ -343,11 +343,15 @@ def _load_questions(home: Path) -> list[dict]:
     2026-09-24 is `{id, cases}` and reads as `kind: reading`."""
     path = home / "overseer" / "open-questions.yaml"
     try:
-        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        return _parse_questions(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
-    except Exception as exc:  # noqa: BLE001 - one stable surface error
+    except (OSError, UnicodeError, YAMLError) as exc:
         raise ConversationError(f"overseer open: cannot read {path.name}: {exc}") from exc
+
+
+def _parse_questions(text: str) -> list[dict]:
+    data = YAML(typ="safe").load(text)
     if not isinstance(data, dict) or set(data) != {"questions"} or not isinstance(data["questions"], list):
         raise ConversationError("overseer open: open-questions.yaml must contain only a questions list")
     rows: list[dict] = []
@@ -466,8 +470,10 @@ def choice_rows(home: Path | str) -> list[dict]:
 
 
 def outcome_rows(home: Path | str) -> list[dict]:
-    """`attention/outcomes.jsonl`: approved work done or failed."""
-    return _jsonl(Path(home) / "attention" / "outcomes.jsonl")
+    """`attention/outcomes.jsonl`: approved work done or failed, as
+    published (F-03): a completion whose write intent is still open is not
+    done yet."""
+    return intents.published_rows(home, lambda: _jsonl(Path(home) / "attention" / "outcomes.jsonl"))
 
 
 def feedback_rows(home: Path | str) -> list[dict]:
@@ -610,10 +616,12 @@ def _answered_ids(home: Path, ids: set[str], rows: list[dict] | None = None) -> 
     if not ids:
         return set()
     try:
-        index_floor = datetime.fromtimestamp(
-            int((home / "overseer" / "open-questions.yaml").stat().st_mtime),
-            tz=timezone.utc,
-        )
+        try:
+            index_floor = datetime.fromtimestamp(
+                int((home / "overseer" / "open-questions.yaml").stat().st_mtime), tz=timezone.utc,
+            )
+        except FileNotFoundError:
+            index_floor = None
         said = statements.list_statements(home)
         if rows is None:
             rows = _load_questions(home)

@@ -591,3 +591,29 @@ def test_two_summaries_ending_together_keep_both_journal_rows(monkeypatch, home)
     rows = [json.loads(line) for line in
             summarise.journal_path(home).read_text(encoding="utf-8").splitlines()]
     assert sorted(r["n"] for r in rows) == [0, 1]
+
+
+def test_summary_source_changes_when_only_the_run_receipt_changes(home):
+    item = _steward_run(home, n_cases=1, outcomes=["route"])
+    packet = attention_packet.build(home, item["id"])
+    first = summarise.source_from_packet(item["id"], packet)
+    row = packet["run"]["decisions"][0]
+    row.update(carried_out=False, not_done="Placement refused by owner")
+    packet["run"]["counts"] = {"refused": 1}
+    second = summarise.source_from_packet(item["id"], packet)
+    assert second.sha256 != first.sha256
+    assert "Placement refused by owner" in second.text
+
+
+def test_reload_and_flush_choose_the_newest_summary(home):
+    record = {"schema": 1, "kind": "overseer-report", "ref": "2026-10-25",
+              "source_sha256": "a" * 64, "text": "first", "created_at": "2026-10-25T10:00:00Z"}
+    summarise.save(home, record)
+    pending = summarise.pending_path(home, record["kind"], record["source_sha256"])
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(json.dumps({**record, "text": "replacement", "created_at": "2026-10-25T11:00:00Z"}))
+    assert summarise.saved(home, record["kind"], record["source_sha256"])["text"] == "replacement"
+    pending.write_text(json.dumps({**record, "text": "stale", "created_at": "2026-10-25T09:00:00Z"}))
+    summarise.save(home, {**record, "source_sha256": "b" * 64})
+    assert not pending.exists()
+    assert summarise.saved(home, record["kind"], record["source_sha256"])["text"] == "first"

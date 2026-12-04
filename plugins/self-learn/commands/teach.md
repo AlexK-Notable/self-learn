@@ -177,19 +177,22 @@ The COMPLETE contract — every code `teach` can return. The distinction
 that matters in all of them: *was the record written, and is it safe?*
 
 - **0** — created (or routed) **and committed**. Report the record id in
-  one line only if the user is mid-conversation about it. This is the only
-  code that means "safe".
-- **64** — usage/validation error; nothing was written. Fix the flags
-  and retry. (A22, fold r1, 2026-09-04 — was a private 2; unified with
-  the rest of the CLI's own usage-error code.)
+  one line only if the user is mid-conversation about it.
+- **1** — a platform gate refused the operation (for example, an unavailable
+  hook destination on Windows). Read the refusal before retrying.
+- **2** — the argument parser rejected the flags, such as conflicting scopes
+  or an invalid choice. Correct the invocation and retry. Nothing was written.
+- **64** — the command rejected the inputs after argument parsing. Read its
+  validation message, correct the inputs and retry. Nothing was written.
 - **3** — the secret scan refused: something in the composed text (usually
   the quote) looks like a credential. Read the span the CLI printed (span +
   rule), then either **shorten/rephrase the quote** and retry, or re-run
   with `--redact` to store it with the span replaced.
   There is no bypass flag — that is deliberate.
-- **4** — (only with `--route` and no `--dest`) the one-shot analyst
-  failed; the record was **safely captured to pending/ and committed** as a
-  normal teach. Nothing is lost.
+- **4** — the analyst or route failed, including a route with an explicit
+  `--dest`. The lesson was **captured to pending/ and committed**. Use
+  `self-learn route <id>` after addressing the cause. Repeating teach
+  would capture the lesson again.
 - **5** — the ledger home is missing or is not a git repo. **Nothing was
   written.** The CLI names the home it tried; do not create it by hand and
   do not retry into a different one — show the user the message.
@@ -217,8 +220,7 @@ The distinction 6-vs-7 is the whole point: one integer per STATE, not per
 cause. 6 and 7 are both "git failed"; they are different codes because
 "nothing was written" and "the write landed, the commit did not" call for
 opposite actions from you (retry vs. repair). 6 and 7 mean the same in
-`/self-learn:review`; 3 and 4 do not (here a scan refusal and an analyst
-failure, there a failed push and a rebase conflict), so read each surface's
+`/self-learn:review`; 3 and 4 do not (here a scan refusal and a route fallback, there a failed push and a rebase conflict), so read each surface's
 own table.
 
 Do not go beyond the capture: no editing of SKILL.md/CLAUDE.md, no git

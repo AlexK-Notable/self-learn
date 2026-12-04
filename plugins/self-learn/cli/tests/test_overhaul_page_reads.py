@@ -427,3 +427,50 @@ def test_dashboard_fallback_reads_bypass_the_watchdog(home, monkeypatch, capsys)
         assert cli.main(["read", name, "--args", "{}"]) == 0
         assert json.loads(capsys.readouterr().out) is not None
     assert kicks == [True]
+
+
+def test_window_metrics_count_only_dated_pairs_and_bound_the_cohort(home, monkeypatch):
+    seed(home, 1)
+    seed(home, 2, replaced="lrn-00000001")
+    result = health_page.nightly_week(home, date(2026, 10, 5))
+    metrics = result["metrics"]
+    assert metrics["triage"]["hours"] == 24 and metrics["triage"]["pairs"] == 2
+    assert metrics["replacement"]["eligible"] == 2
+    assert metrics["replacement"]["percent"] is None and metrics["replacement"]["reason"]
+    older = health_page.nightly_week(home, date(2025, 1, 5))
+    assert older["metrics"]["triage"]["hours"] is None
+    assert older["metrics"]["replacement"]["eligible"] == 0
+
+    from support import commit_all
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-10-07T18:00:00Z")
+    commit_all(home, "self-learn: supersede lrn-00000002 with lrn-00000001")
+    before = health_page.nightly_week(home, date(2026, 10, 5))["metrics"]["replacement"]
+    after = health_page.nightly_week(home, date(2026, 10, 8))["metrics"]["replacement"]
+    assert (before["percent"], before["known"]) == (0, 2)
+    assert (after["replaced"], after["eligible"], after["percent"]) == (1, 2, 50)
+
+
+def test_inbox_run_selects_its_own_edition_or_reports_it_missing(home):
+    day = str(date.today())
+    runs = home / "cases/runs"
+    runs.mkdir(parents=True)
+    folder = home / "overseer"
+    folder.mkdir()
+    for number, run in enumerate(["11111111", "22222222"], 1):
+        (runs / f"{run}.json").write_text(json.dumps({
+            "date": day, "actor": "overseer", "run_id": run, "status": "complete",
+            "progress_at": day + "T12:00:00Z"}))
+        text = f"# Overseer report — {day}   run {run}   actor overseer   model testing\n\n## Hooks\nEdition {number}\n"
+        name = f"{day}-report" + ("" if number == 1 else "-2") + ".md"
+        (folder / name).write_text(text)
+        if number == 1:
+            (folder / "latest-report.md").write_text(text)
+    from self_learn import attention
+    item = attention.item_id("decided.overseer-run", "22222222")
+    page = inbox_page.item_page(home, item, with_packet=True, with_report=True)
+    assert "Edition 2" in page["report"]["text"]
+    assert "Edition 2" in next(e["excerpt"] for e in page["packet"]["evidence"] if e["kind"] == "report")
+    (folder / f"{day}-report-2.md").unlink()
+    page = inbox_page.item_page(home, item, with_packet=True, with_report=True)
+    assert page["report"]["error"] and page["report"]["text"] is None
+    assert all(e["kind"] != "report" for e in page["packet"]["evidence"])

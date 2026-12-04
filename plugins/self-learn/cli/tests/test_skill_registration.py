@@ -580,7 +580,7 @@ def test_build_names_and_duplicate_requests(env):
 
 
 def test_registered_mixed_routes_share_managed_section(env):
-    from self_learn import verbs
+    from self_learn import compiled, verbs
     import test_overseer_skill_build as build
     seed(env)
     register(env)
@@ -589,7 +589,15 @@ def test_registered_mixed_routes_share_managed_section(env):
     build._lesson(env, sk1.RID2)
     assert skill_writer.write(env.home, NAME, sk1.draft(), case=None, by="human", no_push=True).ok
     assert verbs.route(env.home, sk1.RID, dest="skill-md", no_push=True)
+    slug = verbs.host_slug(env.home, env.root, scope_kind="skill")
+    key = compiled.region_key(env.root, env.skill_md())
+    first_hash = compiled.load_record(env.home, slug)["targets"][key]["sha256"]
     assert verbs.route(env.home, sk1.RID2, dest=f"new-skill:{NAME}", no_push=True)
+    section = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    assert section
+    entry = compiled.load_record(env.home, slug)["targets"][key]
+    assert entry["based_on_sha256"] == first_hash
+    assert entry["sha256"] == compiled.sha256_hex(section) != first_hash
     assert sk1.RID in env.skill_md().read_text() and sk1.RID2 in env.skill_md().read_text()
     third = "lrn-0000cccc"
     create_record(env.home, make_behavior(scope="skill:" + NAME, record_id=third))

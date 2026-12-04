@@ -859,11 +859,11 @@ def test_the_stewards_input_lists_typed_questions_since_its_last_run_not_replies
         {"role": "agent", "origin": "agent", "kind": "answer", "text": "an agent's answer"},
     ])
 
-    rows = steward._workspace_questions(home, "2026-06-01T00:00:00Z")
+    rows = steward._workspace_question_rows(home, "2026-06-01T00:00:00Z")
 
     assert [r["text"] for r in rows] == ["never restart my desktop"]
     assert rows[0]["ref"] == f"workspace:{item}#T2" and rows[0]["title"] == "Install the package?"
-    assert len(steward._workspace_questions(home, None)) == 2  # control: the older one counts with no floor
+    assert len(steward._workspace_question_rows(home, None)) == 2  # control: the older one counts with no floor
     packet = steward_prompt.assemble(
         home, tmp_path / "cache", steward_prompt.RunContext(
             run_id="r", stage_dir=tmp_path / "stage", packet_index=1, packet_count=1,
@@ -878,7 +878,7 @@ def test_the_stewards_input_lists_typed_questions_since_its_last_run_not_replies
     # recorded it) is not shown again. Mutation: drop the cited filter -> red.
     statements.add(home, verbatim="never restart my desktop", recorded_by="agent",
                    source={"message_ref": f"workspace:{item}#T2", "surface": "inbox"})
-    assert steward._workspace_questions(home, "2026-06-01T00:00:00Z") == []
+    assert steward._workspace_question_rows(home, "2026-06-01T00:00:00Z") == []
 
 
 def test_more_questions_than_fit_say_how_many_were_left_out(tmp_path):
@@ -1631,3 +1631,140 @@ def test_weekly_binding_agrees_with_answer_after_class_override(tmp_path, monkey
     assert q["item_id"] == initial["item_id"] and q["revision"] == 1
     result = answers.answer(home, q["item_id"], option="opt-no", **_guard(q, "review-override-token"))
     assert result.receipt["revision"] == 2 and result.receipt["option_id"] == "opt-no"
+
+
+def test_overturn_goes_to_the_case_that_applied_the_effect(tmp_path):
+    home = make_home(tmp_path)
+    lesson, origin = _deferred_case(home, tmp_path)
+    other_stage = tmp_path / "other-case.yaml"
+    _dump_yaml(other_stage, _steward_case([lesson], "reject", "reject", scope="user"))
+    other = cases.record(home, other_stage, actor="steward")
+    assert other != origin
+    runs = home / "cases" / "runs"
+    runs.mkdir(exist_ok=True)
+    at = _iso()
+    (runs / "run-aaaaaaaaaaaa.json").write_text(json.dumps({
+        "actor": "steward", "completed_at": at,
+        "cases": {other: {"case": f"See also {lesson}"},
+                  origin: {"result": {"items": [{"id": lesson, "verb": "route", "state": "applied"}]}}},
+        "attention_effects": [{"lesson": lesson, "verb": "route", "hook_activated": True, "at": at}],
+    }))
+    hook = _item(home, f"{lesson}@{at}", "decided.hook-activated")
+    reply = answers.answer(home, hook["id"], text="Please reverse this decision.")
+    assert reply.statement in _observations(home, origin)
+    assert reply.statement not in _observations(home, other)
+
+
+def test_retry_finishes_a_pre_intent_completion_without_absorbing_edits(tmp_path):
+    home = make_home(tmp_path)
+    item = _approved(home, tmp_path)
+    answers.claim(home, item, "ours")
+    row = {"id": "out-abcdef12", "at": _iso(), "item": item, "subject": "q-restart-daemon",
+           "result": "done", "note": "finished", "session": "ours", "by": "agent"}
+    path = answers.outcomes_path(home)
+    path.parent.mkdir(exist_ok=True)
+    line = json.dumps(row, sort_keys=True) + "\n"
+    path.write_text("unrelated edit\n" + line)
+    with pytest.raises(answers.AnswerError):
+        answers.done(home, item, session="ours", note="finished")
+    assert answers._claim_path(home, item).exists()
+    path.write_text(line)
+    assert answers.done(home, item, session="ours", note="finished") == row["id"]
+    assert git(home, "show", "HEAD:attention/outcomes.jsonl").stdout == line
+    assert not answers._claim_path(home, item).exists()
+
+
+def test_interrupted_completion_stays_pending_until_recovery(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    approved = _approved(home, tmp_path)
+    answers.claim(home, approved, "ours")
+    with monkeypatch.context() as patch:
+        def refuse(*args, **kwargs):
+            raise answers.gitops.GitOpsError("commit unavailable")
+        patch.setattr(answers.gitops, "stage_and_commit", refuse)
+        with pytest.raises(answers.gitops.GitOpsError):
+            answers.done(home, approved, session="ours", note="finished")
+    assert answers._claim_path(home, approved).exists()
+    assert any(i["id"] == approved for i in attention.collect(home, all_items=True))
+    receipt = answers.done(home, approved, session="ours", note="finished")
+    rows = git(home, "show", "HEAD:attention/outcomes.jsonl").stdout.splitlines()
+    assert [json.loads(row)["id"] for row in rows] == [receipt]
+    assert not answers._claim_path(home, approved).exists()
+    assert answers.done(home, approved, session="ours", note="finished") == receipt
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process interleaving")
+def test_concurrent_claimants_receive_only_one_permission(tmp_path, monkeypatch):
+    import multiprocessing
+
+    home = make_home(tmp_path)
+    approved = _approved(home, tmp_path)
+    ctx = multiprocessing.get_context("fork")
+    entered, release = ctx.Event(), ctx.Event()
+    second_entered = ctx.Event()
+    results = ctx.Queue()
+    write = answers._write_claim
+
+    def delayed_write(home, item_id, session):
+        if session == "first":
+            entered.set()
+            assert release.wait(10)
+        else:
+            second_entered.set()
+        return write(home, item_id, session)
+    monkeypatch.setattr(answers, "_write_claim", delayed_write)
+
+    def attempt(session):
+        try:
+            answers.claim(home, approved, session)
+        except answers.AnswerError as exc:
+            results.put((session, exc.exit_code))
+        else:
+            results.put((session, 0))
+
+    first, second = (ctx.Process(target=attempt, args=(s,)) for s in ("first", "second"))
+    first.start()
+    try:
+        assert entered.wait(10)
+        second.start()
+        second_entered.wait(1)
+    finally:
+        release.set()
+    for process in (first, second):
+        process.join(10)
+        assert process.exitcode == 0
+    assert dict(results.get(timeout=2) for _ in range(2)) == {"first": 0, "second": answers.EXIT_REFUSED}
+
+
+def test_steward_packet_progress_ranks_only_reachable_phases():
+    assert set(steward._PACKET_PHASE_RANK) == {
+        "pending", "invoking", "unfinished", "prepared", "complete", "refused", "abandoned",
+    }
+
+
+def test_every_outcome_reader_hides_an_uncommitted_completion(tmp_path, monkeypatch):
+    """F-03 hand-off: the overseer's conversation reader and the report
+    answers reader read the same published-outcome view as the Inbox, so an
+    approval whose completion was appended but not committed is not
+    reported as done anywhere until recovery publishes it."""
+    from self_learn import report_answers
+
+    home = make_home(tmp_path)
+    approved = _approved(home, tmp_path)
+    answers.claim(home, approved, "ours")
+    with monkeypatch.context() as patch:
+        def refuse(*args, **kwargs):
+            raise answers.gitops.GitOpsError("commit unavailable")
+        patch.setattr(answers.gitops, "stage_and_commit", refuse)
+        with pytest.raises(answers.gitops.GitOpsError):
+            answers.done(home, approved, session="ours", note="finished")
+    # Positive control: the row is really on disk, written but unpublished.
+    on_disk = [json.loads(line) for line in
+               (home / "attention" / "outcomes.jsonl").read_text("utf-8").splitlines()]
+    assert [row["item"] for row in on_disk] == [approved]
+    assert attention._outcomes(home) == []
+    assert conversation.outcome_rows(home) == []
+    assert report_answers._Sources(home).outcomes == []
+    receipt = answers.done(home, approved, session="ours", note="finished")
+    assert [row["id"] for row in conversation.outcome_rows(home)] == [receipt]
+    assert [row["id"] for row in report_answers._Sources(home).outcomes] == [receipt]

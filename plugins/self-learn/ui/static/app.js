@@ -1562,6 +1562,9 @@
     // leg (e) retired — see the docblock above.
     if (document.querySelector("[data-verb-success]")) return true; // leg (f)
     if (document.querySelector("[data-setting-dirty]")) return true; // leg (g)
+    // The host already delivered this notice. Give the reader time to follow
+    // its link. Dismiss releases the ordinary pending background refresh.
+    if (document.querySelector(".today-answer-slot p:not([hidden])")) return true;
     return false;
   }
 

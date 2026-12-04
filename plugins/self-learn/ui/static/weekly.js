@@ -38,6 +38,14 @@
   document.querySelectorAll("details[data-week-load]").forEach(details =>
     details.addEventListener("toggle", () => loadDisclosure(details)));
   const ask = document.querySelector("#ask-report details");
+  ask?.addEventListener("click", event => {
+    const chip = event.target.closest("[data-ask-chip]");
+    const box = ask.querySelector("[data-ask-box]");
+    if (chip && !chip.disabled && box && !box.disabled) {
+      box.value = chip.textContent.trim();
+      box.form.requestSubmit();
+    }
+  });
   function openTarget() {
     const target = document.getElementById(decodeHash());
     if (target?.matches("details")) target.open = true;

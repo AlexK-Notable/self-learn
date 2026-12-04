@@ -39,6 +39,7 @@ file (``cases.decided_text``).
 from __future__ import annotations
 
 import contextvars
+import json
 from itertools import islice
 import re
 import sys
@@ -232,6 +233,47 @@ def weekly_report(home: Path, date: str | None = None, *, edition: int | None = 
         return {"text": None, "error": f"the report could not be read: {exc}"}
 
 
+def run_report(home: Path, date: str | None, item_id: str) -> dict:
+    """Resolve an inbox publication by the run in its own heading."""
+    from . import attention, report_titles, weekly_facts
+
+    if not date or not _DATE_RE.fullmatch(date):
+        return {"text": None, "error": NO_SUCH_REPORT}
+    editions = report_titles.publication_paths(home).get(date, {})
+    legacy = None
+    for path in (*editions.values(), home / "overseer/latest-report.md"):
+        if not path.is_file() or path.resolve() != home.resolve() / path.relative_to(home):
+            continue
+        try:
+            with path.open(encoding="utf-8", newline="") as stream:
+                first = stream.readline(1024)
+                header = weekly_facts.parse_heading(first) or {}
+                if header.get("date") == date and header.get("run") and attention.item_id(
+                    OVERSEER_RUN, str(header["run"])
+                ) == item_id:
+                    return {"text": first + stream.read(), "error": None}
+                if not header and path == editions.get(1) and len(editions) == 1:
+                    legacy = first + stream.read()
+        except (OSError, ValueError):
+            continue
+    # A headerless dated archive predates numbered editions. It can still
+    # be attributed when exactly one published run names this day.
+    if legacy is not None:
+        ids = []
+        for manifest in (home / "cases/runs").glob("*.json"):
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (isinstance(data, dict) and data.get("actor") == "overseer"
+                    and data.get("status") in {"complete", "closed"}
+                    and (data.get("date") or data.get("week")) == date):
+                ids.append(attention.item_id(OVERSEER_RUN, str(data.get("run_id") or manifest.stem)))
+        if ids == [item_id]:
+            return {"text": legacy, "error": None}
+    return {"text": None, "error": NO_SUCH_REPORT}
+
+
 def report_dates(home: Path) -> list[str]:
     """The dated reports present, newest first."""
     folder = Path(home) / "overseer"
@@ -341,7 +383,16 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
                                  draft_id=reply.get("draft_id"), option=reply.get("option"))
     if with_report or report_date is not None:
         date = report_date if report_date is not None else _report_date_of(listed)
-        out["report"] = None if date is None else {"date": date, **weekly_report(home, date)}
+        if date is None:
+            out["report"] = None
+        else:
+            report = run_report(home, date, item_id)
+            if report_date and listed is None and report["error"] == NO_SUCH_REPORT:
+                # Explicit date-only reads may request another week's archive.
+                item = attention.find(home, item_id)
+                if _report_date_of(item) != date:
+                    report = weekly_report(home, date)
+            out["report"] = {"date": date, **report}
     if with_question:
         selected = listed or out.get("answered") or out.get("successor")
         out["report_question"] = item_report_question(home, selected, day=report_date)
@@ -410,9 +461,11 @@ _QUESTION_LINE = re.compile(r"[-*+]\s+(q-[a-z0-9-]+|um-[0-9a-z]+@r\d+):\s*(.*)")
 _ARCHIVE_TAIL_BYTES = 8192
 
 
-def _archive_subjects(path: Path) -> tuple[list[str], int] | None:
+def _archive_subjects(path: Path) -> tuple[dict[str, str], int] | None:
     """Older publications have no compact index. Inspect only the bounded tail
-    containing the published question list. Missing/truncated means unknown."""
+    containing the published question list. Missing/truncated means unknown.
+    The subjects map each published question id to the wording this edition
+    gave it (E15: an answer is counted only beside the wording it answered)."""
     with path.open("rb") as handle:
         offset = max(0, handle.seek(0, 2) - _ARCHIVE_TAIL_BYTES)
         handle.seek(offset)
@@ -423,23 +476,28 @@ def _archive_subjects(path: Path) -> tuple[list[str], int] | None:
                       tail.decode("utf-8"), re.M | re.S)
     if block is None:
         return None
-    subjects, loose = [], 0
+    subjects: dict[str, str] = {}
+    loose = 0
     for line in block[1].splitlines():
         words = line.strip()
         if not words or words.strip("-*+ .").lower() in ("none", "none this week", "no questions"):
             continue
         match = _QUESTION_LINE.fullmatch(words)
         if match:
-            subjects.append(match[1])
+            subjects.setdefault(match[1], match[2])
         elif re.match(r"^[-*+]\s+", words):
             loose += 1
         else:
             # Wrapped or unstructured prose does not establish a question count.
             return None
-    return list(dict.fromkeys(subjects)), loose
+    return subjects, loose
 
 
-def _question_states(home: Path, subjects: list[str]) -> dict:
+def _question_states(home: Path, subjects: list[str] | dict[str, str], *,
+                     report_id: str | None = None, manifest: dict | None = None) -> dict:
+    """Read-only answer states. Given an edition's ``{subject: prompt}``,
+    date and run manifest, the states are that edition's own (E15): an
+    answer given to other wording is not shown or counted beside it."""
     from . import weekly_facts
     from .overseer import conversation
     if not subjects:
@@ -448,7 +506,7 @@ def _question_states(home: Path, subjects: list[str]) -> dict:
         conversation._load_questions(home)
     except (OSError, ValueError, conversation.ConversationError):
         return {}
-    return weekly_facts.question_states(home, subjects)
+    return weekly_facts.question_states(home, subjects, report_id=report_id, manifest=manifest)
 
 
 def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
@@ -482,14 +540,23 @@ def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
                 entry["error"] = str(exc)
         subjects.append(found)
         rows.append({**entry, **labels, "excerpt": excerpt})
-    states = _question_states(home, [q for found in subjects if found for q in found[0]])
     for row, found in zip(rows, subjects):
+        # E15: each edition is projected with its own wording, date and run
+        # manifest; one lookup by subject id combined the editions.
+        states = _question_states(
+            home, found[0], report_id=row["date"],
+            manifest=_weekly_manifest(home, row.get("run_id"), row["date"]),
+        ) if found else {}
         for key in ("open", "answered", "closed", "unknown"):
             row[key] = None if found is None else sum(
                 states.get(q, {}).get("state", "unknown") == key for q in found[0])
         if found is not None:
             row["unknown"] += found[1]
-    return {"rows": rows, "next": rows[-1]["date"] if len(days) > limit else None}
+    result = {"rows": rows, "next": rows[-1]["date"] if len(days) > limit else None}
+    if limit == 1 and not before:
+        from . import answer_delivery
+        result["pending_answer_uses"] = answer_delivery.pending(home)
+    return result
 
 
 def summary_state(home: Path, kind: str, ref: str, *, text: str | None = None,
@@ -558,11 +625,34 @@ def item_report_question(home: Path, item: dict | None, day: str | None = None) 
                         if match and match[1] == subject:
                             run = heading.get("run") if heading.get("date") == candidate else None
                             manifest = _weekly_manifest(home, run, candidate)
-                            return _report_questions(home, candidate, {subject: match[2]},
-                                                     manifest=manifest)[0]
+                            question = _report_questions(home, candidate, {subject: match[2]}, manifest=manifest)[0]
+                            from . import report_impacts
+                            uses, error = _answer_uses(home)
+                            question["later_uses"] = report_impacts.for_answer(uses, candidate, 1, subject)
+                            if error:
+                                question["later_uses_error"] = error
+                            return question
         except FileNotFoundError:
             continue
     return None
+
+
+#: Review B m2 (2026-12-04): what a report page says in place of the
+#: links between answers and later reports when their history cannot be read.
+ANSWER_LINKS_UNAVAILABLE = (
+    "Links between your answers and later reports are unavailable right now: their history could not be read."
+)
+
+
+def _answer_uses(home: Path) -> tuple[list[dict], str | None]:
+    """The committed answer-use history, or nothing and a plain note when it
+    cannot be read: one section of the page degrades, never the page."""
+    from . import report_impacts
+    try:
+        return report_impacts.history(home), None
+    except (OSError, ValueError) as exc:
+        print(f"self-learn: answer-use history unavailable: {exc}", file=sys.stderr)
+        return [], ANSWER_LINKS_UNAVAILABLE
 
 
 def _published_prompts(text: str) -> dict:
@@ -576,6 +666,75 @@ def _published_prompts(text: str) -> dict:
             if match:
                 prompts[match[1]] = match[2]
     return prompts
+
+
+def archive_subject(day: str, edition: int, run: str | None) -> str:
+    return f"weekly-report/{day}/{edition}/{run or 'unmarked'}"
+
+
+def archive_conversation(home: Path, item_id: str) -> dict | None:
+    """Resolve a discussion by its actual dated file, including same-day editions."""
+    from . import attention, report_titles
+
+    for row in archive_headers(home, include_latest=True):
+        day, edition, run = row["date"], row.get("edition", 1), row["run_id"]
+        subject = archive_subject(day, edition, run)
+        if attention.item_id(OVERSEER_RUN, subject) != item_id or row["error"]:
+            continue
+        path = home / "overseer" / (f"{day}-report.md" if edition == 1 else f"{day}-report-{edition}.md")
+        if not path.is_file() or not report_titles.local_path(home, path):
+            return None
+        text = path.read_text(encoding="utf-8")
+        from . import weekly_facts
+        heading = weekly_facts.parse_heading(text) or {}
+        if run != (heading.get("run") if heading.get("date") == day else None):
+            return None
+        return attention._new_item(OVERSEER_RUN, subject, title=f"Weekly report for {day}",
+                                   since=day, by="overseer", run=run, report=day,
+                                   options=[], archive_text=text, archive_path=str(path))
+    return None
+
+
+def _finding_links(home: Path, data: dict, impacts: list[dict], run: str | None) -> list[dict]:
+    from . import attention, cases, decision_page
+    from .overseer.run import _observation_id
+
+    if not run:
+        return []
+    rows = []
+    known_lessons = None
+    for n, finding in enumerate(data.get("findings") or [], 1):
+        if not isinstance(finding, dict):
+            continue
+        anchor = _observation_id(run, n)
+        use = next((r for r in impacts if r["finding_anchor"] == anchor), None)
+        cid = finding.get("case")
+        case = None
+        if isinstance(cid, str) and cases.CASE_ID_RE.fullmatch(cid):
+            try:
+                case = cases.show(home, cid, evidence_only=False)
+            except (cases.CaseError, OSError, ValueError):
+                pass
+        fm = case.frontmatter if case else {}
+        origin = fm.get("run_id")
+        decision = None
+        if isinstance(origin, str) and re.fullmatch(r"(?:run-)?[0-9a-f]{6,32}", origin):
+            try:
+                original = decision_page.manifest(home, origin)
+            except (OSError, ValueError):
+                original = {}
+            if original.get("actor") == "steward" and cid in (original.get("cases") or {}):
+                decision = {"run": origin, "day": attention._local_day(original.get("completed_at"))}
+        explicit = re.fullmatch(r"(?:record:|lesson:)?(lrn-[0-9a-f]{8})", str(finding.get("ref", "")))
+        refs = [explicit[1] if explicit else None, finding.get("lesson"), *(fm.get("records") or [])]
+        lesson_ids = [r for r in refs if isinstance(r, str) and re.fullmatch(r"lrn-[0-9a-f]{8}", r)]
+        if lesson_ids and known_lessons is None:
+            known_lessons = attention._lesson_paths(home)
+        if use or case or lesson_ids:
+            rows.append(dict(case_id=cid if case else None, text=finding.get("text"), anchor=anchor,
+                             lesson_ids=[r for r in dict.fromkeys(lesson_ids) if r in (known_lessons or {})],
+                             decision=decision, use=use))
+    return rows
 
 
 def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
@@ -615,15 +774,31 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
     # Answer and summary writes address a date. A second publication on that
     # date keeps its own exact text and points the reader to the live Inbox.
     if edition:
-        states = _question_states(home, list(prompts))
+        states = _question_states(home, prompts, report_id=report_day, manifest=data)
         questions = [{"subject_id": subject, "prompt": prompt, **states.get(subject, {"state": "unknown"})}
                      for subject, prompt in prompts.items()]
     else:
         questions = _report_questions(home, report_id, prompts, manifest=data)
+    from . import report_impacts
+    uses, links_error = _answer_uses(home)
+    for question in questions:
+        question["later_uses"] = report_impacts.for_answer(uses, report_day, edition or 1, question["subject_id"])
+        if links_error:
+            question["later_uses_error"] = links_error
+    archived = bool(report_day and (edition or not run or data.get("status") not in ("complete", "closed")))
+    archive_item = None
+    if archived and report_day and not base.get("error"):
+        suffix = f"-{edition}" if edition else ""
+        path = home / "overseer" / f"{report_day}-report{suffix}.md"
+        if report_titles.local_path(home, path) and path.is_file() and path.read_text(encoding="utf-8") == text:
+            archive_item = attention.item_id(OVERSEER_RUN, archive_subject(report_day, edition or 1, run))
+    impacts = [r for r in uses if r["run_id"] == run and r["report_date"] == report_day]
+    findings = _finding_links(home, data, impacts, run)
     result = {**base, "report_id": report_id, "date": report_day, "run_id": run, **report_titles.labels(home, report_day, run), "published_facts": facts, "sections": sections, "questions": questions,
-              "impacts": [], "summary": summary_state(home, "overseer-report", report_id, text=text) if text and not edition else None,
-              "ask_item_id": attention.item_id(OVERSEER_RUN, run) if run and data.get("status") in
-                             ("complete", "closed") else None}
+              "impacts": impacts, "summary": summary_state(home, "overseer-report", report_id, text=text) if text and not edition else None,
+              "findings": findings, "archive_chat": archived, "ask_item_id": archive_item if archived else (attention.item_id(OVERSEER_RUN, run) if run else None)}
     if edition:
         result["edition"] = edition
+    if links_error:
+        result["answer_links_error"] = links_error
     return result
