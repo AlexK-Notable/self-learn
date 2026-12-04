@@ -39,6 +39,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -294,22 +295,85 @@ def append_outcome(home: Path | str, row: dict) -> str:
                           EXIT_USAGE)
     target = outcomes_path(home)
     full = {"id": "out-" + uuid.uuid4().hex[:8], "at": chrono.now_iso(), **row}
-    with intents.ledger_write(home) as recovered:
-        intents.announce_recovered(recovered)
-        if gitops.paths_dirty(home, target):
-            raise AnswerError("the outcomes file contains uncommitted changes", EXIT_REFUSED)
-        prior = target.read_text(encoding="utf-8") if target.exists() else ""
-        if prior and not prior.endswith("\n"):
-            prior += "\n"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        subject = f"self-learn: attention outcome {full['id']} ({full['result']} on {full.get('item')})"
-        intent = intents.begin(home, "attention-outcome", [target], subject)
-        full["intent"] = intent.id
-        fsops.atomic_write(target, prior + json.dumps(full, sort_keys=True) + "\n", fsync=True)
-        intents.complete(intent)
-        gitops.stage_and_commit(home, [target], subject, full.get("note"))
-        intents.finish(intent)
-    return str(full["id"])
+    # review B m8 (2026-12-04): an uncommitted change refuses only when it
+    # touches this item; one that cannot be read as outcome rows (a hand
+    # edit) is waited on a bounded number of times, then refused
+    for attempt in range(OUTCOME_DIRTY_RETRIES + 1):
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+            carried: list[dict] | None = (
+                _uncommitted_outcomes(home, target) if gitops.paths_dirty(home, target) else [])
+            if carried is None and attempt == OUTCOME_DIRTY_RETRIES:
+                raise AnswerError(
+                    "attention/outcomes.jsonl has uncommitted changes that are not outcome rows; "
+                    "commit or undo them in the ledger, then record this again", EXIT_REFUSED)
+            if carried and any(r.get("item") in (full.get("item"), full.get("source_item")) for r in carried):
+                raise AnswerError(
+                    "attention/outcomes.jsonl already holds an uncommitted outcome for this item; "
+                    "commit or undo that row first", EXIT_REFUSED)
+            if carried is not None:  # None: released below, then tried again
+                prior = target.read_text(encoding="utf-8") if target.exists() else ""
+                if prior and not prior.endswith("\n"):
+                    prior += "\n"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                subject = f"self-learn: attention outcome {full['id']} ({full['result']} on {full.get('item')})"
+                body = full.get("note")
+                if carried:
+                    # the other items' receipts an older writer left uncommitted
+                    # are committed with this one; they were already on disk
+                    body = (f"{body}\n\n" if body else "") + "Also commits the uncommitted outcome rows " + ", ".join(
+                        str(r.get("id")) for r in carried) + "."
+                intent = intents.begin(home, "attention-outcome", [target], subject)
+                full["intent"] = intent.id
+                fsops.atomic_write(target, prior + json.dumps(full, sort_keys=True) + "\n", fsync=True)
+                intents.complete(intent)
+                gitops.stage_and_commit(home, [target], subject, body)
+                intents.finish(intent)
+                return str(full["id"])
+        time.sleep(OUTCOME_DIRTY_WAIT_SECS)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+#: Review B m8: how often, and how far apart, a completion waits on an
+#: uncommitted change to the outcomes file it cannot read as outcome rows.
+OUTCOME_DIRTY_RETRIES = 3
+OUTCOME_DIRTY_WAIT_SECS = 1.0
+
+
+def _uncommitted_outcomes(home: Path, target: Path) -> list[dict] | None:
+    """The uncommitted change to ``target`` as the whole outcome rows it
+    appends to the committed file, or None when it is anything else (an
+    edit, a removal, a row that does not read as a receipt)."""
+    rel = target.relative_to(home).as_posix()
+    tracked = gitops._git_ok(home, "ls-tree", "HEAD", "--", rel).stdout.strip()
+    committed = intents._head_show(home, rel) if tracked else b""
+    if committed is None:
+        return None
+    try:
+        current = target.read_bytes()
+    except OSError:
+        return None
+    if not current.startswith(committed):
+        return None
+    extra = current[len(committed):]
+    if committed and not committed.endswith(b"\n"):
+        if not extra.startswith(b"\n"):
+            return None
+        extra = extra[1:]
+    if not extra.endswith(b"\n"):
+        return None
+    rows: list[dict] = []
+    try:
+        for line in extra.decode("utf-8").splitlines():
+            row = json.loads(line)
+            if (not isinstance(row, dict) or not re.fullmatch(r"out-[0-9a-f]{8}", str(row.get("id")))
+                    or row.get("result") not in ("done", "failed") or not isinstance(row.get("item"), str)
+                    or (isinstance(row.get("note"), str) and workspace.secret_rule(row["note"]))):
+                return None
+            rows.append(row)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return rows
 
 
 def _seal(home: Path, item: dict, row: dict) -> int:
