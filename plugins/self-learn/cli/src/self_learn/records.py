@@ -404,7 +404,11 @@ class Record:
         # a cached parse must not hide a missing/unreadable file. The cached
         # snapshot is private; even the first caller receives an independent
         # object graph, including nested round-trip YAML state.
-        text = Path(path).read_text(encoding="utf-8")
+        return cls.from_cached_text(Path(path).read_text(encoding="utf-8"))
+
+    @classmethod
+    def from_cached_text(cls, text: str) -> "Record":
+        """Read a header from a file snapshot that the caller already holds."""
         if cls is not Record:
             # Preserve custom subclass constructors/from_text overrides; only
             # the concrete record schema has a known serializable state.

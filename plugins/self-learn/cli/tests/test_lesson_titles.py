@@ -86,7 +86,7 @@ def test_backfill_uses_a_single_fenced_turn_and_resumes(home, monkeypatch, capsy
     first = apply()
     assert first["updated"] == [{"id": RID, "title": ANSWER, "revision": 1, "origin": "model"}]
     assert first["remaining"] == 1 and first["damaged"] == [damaged.stem]
-    assert attention._lesson_words(home, RID) == ANSWER
+    assert attention._lesson_display(home, RID)["display_title"] == ANSWER
     spec, = backend.specs
     assert (spec.model, spec.max_turns, spec.containment.allowed_tools, spec.mcp_toolset) == ("haiku", 1, "", None)
     assert '"Trigger"' in spec.prompt and '"Instruction"' in spec.prompt and '"place": "user"' in spec.prompt
@@ -185,7 +185,7 @@ def test_rename_is_idempotent_attributed_and_keeps_frozen_bytes(home, capsys):
     assert updated.status == "routed" and sha_anchor(updated.body) == anchor and entry_line(updated) == compiled
     assert "By: human" in git(home, "log", "-1", "--format=%B").stdout
     assert "title_actor: human" in path.read_text()
-    assert attention._lesson_words(home, RID) == LITERAL
+    assert attention._lesson_display(home, RID)["display_title"] == LITERAL
 
 
 @pytest.mark.parametrize("concurrent", ["rename", "revise", "model-title"])
@@ -324,3 +324,41 @@ def test_replacement_is_eligible_and_model_metadata_passes_full_file_scan(home, 
     assert Record.from_path(predecessor).display_title == LITERAL
     assert Record.from_path(path).display_title == "Station logs include tide height"
     assert not scan(path.read_text())
+
+
+
+def test_public_attention_keeps_the_item_id_and_title_origin_across_rename(home, monkeypatch):
+    from self_learn.primitives.chrono import now_iso
+
+    path = capture(home)
+    runs = home / "cases" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / "run-54d75dd2606a.json").write_text(json.dumps({
+        "actor": "steward", "completed_at": now_iso(),
+        "attention_effects": [{"lesson": RID, "hook_activated": True}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(attention, "_systemctl_active", lambda _unit: True)
+
+    def hook():
+        data = attention.read(home, all_items=True)
+        return next(item for item in data["items"] if item["kind"] == "decided.hook-activated")
+
+    old = hook()
+    assert old["refs"] == [RID] and old["lesson_title"]["title_origin"] == "fallback"
+    ledger_ops.update_lesson_title(home, RID, 0, LITERAL)
+    read_text = type(path).read_text
+    reads = []
+
+    def count_reads(file, *args, **kwargs):
+        if file == path:
+            reads.append(file)
+        return read_text(file, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", count_reads)
+    new = hook()
+    assert reads == [path]
+    assert new["id"] == old["id"] and new["refs"] == [RID]
+    assert new["lesson_title"] == {
+        "display_title": LITERAL, "title_revision": 1, "title_origin": "owner",
+    }
+    assert LITERAL in new["title"]
