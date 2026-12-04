@@ -409,17 +409,34 @@ def _cursors_path() -> Path:
 
 
 def _load_cursors() -> dict:
+    def valid(doc: dict) -> bool:
+        return all(
+            key.startswith("__") or (isinstance(entry, dict)
+                and all(type(entry.get(k, 0)) is int and entry.get(k, 0) >= 0 for k in ("lines", "size"))
+                and isinstance(entry.get("halt", False), bool))
+            for key, entry in doc.items()
+        )
+
     try:
-        data = json.loads(_cursors_path().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        path = _cursors_path()
+        cursors = mining_waiting.read_snapshot(path, valid)
+        if not cursors.get("__initialized__"):
+            # Historical snapshots can be empty or contain only per-file cursors.
+            # A surviving initialization marker proves this is an established miner.
+            try:
+                mirror = json.loads(path.with_suffix(".json.bak").read_text(encoding="utf-8"))
+            except (ValueError, FileNotFoundError):
+                pass
+            else:
+                if isinstance(mirror, dict) and valid(mirror) and mirror.get("__initialized__"):
+                    return mirror
+        return cursors
+    except FileNotFoundError:
         return {}
 
 
 def _save_cursors(cursors: dict) -> None:
-    _cursors_path().write_text(
-        json.dumps(cursors, indent=0, sort_keys=True), encoding="utf-8"
-    )
+    mining_waiting.write_snapshot(_cursors_path(), json.dumps(cursors, indent=0, sort_keys=True))
 
 
 def _complete_lines(path: Path) -> list[str] | None:
@@ -790,6 +807,8 @@ def _advance_cursors(processed: list[tuple[SessionSlice, bool]]) -> None:
     persisted so the REST of that session (including future appends) is
     never mined (audit 2026-07-15: exclusion state must survive cursor
     splits — it was slice-local before)."""
+    if not processed:
+        return
     cursors = _load_cursors()
     for s, halt in processed:
         entry: dict = {"lines": s.start_line + len(s.lines), "size": s.stat_size,

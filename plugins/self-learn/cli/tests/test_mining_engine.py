@@ -1483,6 +1483,15 @@ def test_a_capped_lesson_of_a_halted_session_waits_too(home, root, backend, tmp_
     assert len(backend.specs) == 1 and len(again.landed) == 1 and _waiting() == []
 
 
+def test_damaged_cursor_snapshot_does_not_reseed_backlog(home, root, backend, tmp_path):
+    sid = "s1backlog-0000"
+    path = write_session(root, sid, session_rows(sid, host(tmp_path)))
+    miner._cursors_path().write_text("{")
+    result = run(home)
+    assert result.status == "ok" and len(backend.specs) == 1
+    assert cursor(path)["lines"] == 7
+
+
 def test_a_second_file_with_the_same_session_id_waits_for_the_next_run(home, root, backend, tmp_path):
     sid = "s1twinid-0000"
     a = write_session(root, sid, session_rows(sid, host(tmp_path)))
