@@ -43,9 +43,9 @@
   </ol>
   <nav class="decision-pagination" aria-label="Nightly review pages">
     {% if night.offset %}<a href="{{ decision_url(run=night_id, offset=[0, night.offset - 8] | max) }}#run-{{ night_id }}"
-       hx-get="{{ fragment }}?offset={{ [0, night.offset - 8] | max }}" hx-target="closest .decision-night" hx-swap="outerHTML" data-night-paging>← Previous eight</a>{% endif %}
+       hx-get="{{ fragment }}?offset={{ [0, night.offset - 8] | max }}" hx-target="closest .decision-night" hx-swap="outerHTML settle:0ms" data-night-paging>← Previous eight</a>{% endif %}
     {% if night.next is not none %}<a href="{{ decision_url(run=night_id, offset=night.next) }}#run-{{ night_id }}"
-       hx-get="{{ fragment }}?offset={{ night.next }}" hx-target="closest .decision-night" hx-swap="outerHTML" data-night-paging>Next eight →</a>{% endif %}
+       hx-get="{{ fragment }}?offset={{ night.next }}" hx-target="closest .decision-night" hx-swap="outerHTML settle:0ms" data-night-paging>Next eight →</a>{% endif %}
   </nav>
   {% else %}
     {{ ui.state("empty", "The review recorded no cases.") }}

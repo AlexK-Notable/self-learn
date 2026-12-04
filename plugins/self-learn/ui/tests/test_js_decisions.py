@@ -44,6 +44,8 @@ def page(browser, decision_client):
 
 def test_nested_why_pages_by_eight_and_keeps_focus(page):
     page.goto(ORIGIN + "/decisions")
+    # A visible group must already be wired when the first Why receives Enter.
+    page.evaluate("htmx.config.defaultSettleDelay = 1000")
     run = page.locator(f"#run-{RUN}")
     run.locator("summary").first.press("Enter")
     expect(run.get_by_role("heading", name="Decisions 1–8 of 73")).to_be_visible()

@@ -13,8 +13,9 @@
     {% set label = title.display_title or row.title or kind_words(row.kind) %}
     {% if nightly %}
       {% set fragment = '/decisions/run/' ~ (row.run_id | urlencode) %}
+      {# Wire the new case disclosures as soon as their review becomes visible. #}
       <details id="run-{{ row.run_id }}" class="decision-run"{% if selected %} open{% else %}
-          hx-get="{{ fragment }}" hx-trigger="toggle once" hx-target="find .decision-night" hx-swap="outerHTML" data-background-read{% endif %}>
+          hx-get="{{ fragment }}" hx-trigger="toggle once" hx-target="find .decision-night" hx-swap="outerHTML settle:0ms" data-background-read{% endif %}>
         <summary class="decision-title" data-focus-key="run-{{ row.run_id }}">{{ title_words(label) }}</summary>
         {% if selected %}
           {% include "partials/decision_night.html" %}
