@@ -1,0 +1,13 @@
+<div class="week-row">
+<time datetime="{{ row.date }}">{{ row.date }}</time>
+<div><h3><a href="/overseer-report/{{ row.date }}">{{ row.headline or ('Weekly report · ' ~ row.date) }}</a></h3>
+{% if row.gist %}<p>{{ row.gist }}</p>{% endif %}
+{% if row.error %}<p role="note">{{ row.error }}</p>{% endif %}
+{% if expandable %}
+<details data-week-load="/weekly-reports/{{ row.date }}/preview"><summary>Preview report</summary>
+<div data-week-target aria-live="polite"><a href="/overseer-report/{{ row.date }}">Read the full report</a></div>
+</details>{% endif %}</div>
+<div class="week-counts">{% if row.open is not number %}{{ ui.badge("Question counts unavailable") }}
+{% elif not (row.open or row.answered or row.closed or row.unknown) %}{{ ui.badge("No questions") }}
+{% else %}{% for key in ("open","answered","closed","unknown") if row[key] %}{{ ui.badge(row[key] ~ " " ~ key) }}{% endfor %}{% endif %}</div>
+</div>
