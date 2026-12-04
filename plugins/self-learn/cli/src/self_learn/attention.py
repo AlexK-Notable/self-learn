@@ -558,7 +558,14 @@ def _choices(home: Path) -> list[dict]:
 
 
 def _outcomes(home: Path) -> list[dict]:
-    return _jsonl(home / "attention" / "outcomes.jsonl")
+    # Readers run no Git commands. A new row is published when its write
+    # intent is finished (including recovery). Check both sides of the read
+    # so neither a concurrent append nor a rollback exposes a partial row.
+    directory = home / ".intents"
+    pending = {path.stem for path in directory.glob("*.json")}
+    rows = _jsonl(home / "attention" / "outcomes.jsonl")
+    pending.update(path.stem for path in directory.glob("*.json"))
+    return [row for row in rows if row.get("intent") not in pending]
 
 
 def _plan_has_sudo(plan: object) -> bool:

@@ -1653,3 +1653,41 @@ def test_overturn_goes_to_the_case_that_applied_the_effect(tmp_path):
     reply = answers.answer(home, hook["id"], text="Please reverse this decision.")
     assert reply.statement in _observations(home, origin)
     assert reply.statement not in _observations(home, other)
+
+
+def test_retry_finishes_a_pre_intent_completion_without_absorbing_edits(tmp_path):
+    home = make_home(tmp_path)
+    item = _approved(home, tmp_path)
+    answers.claim(home, item, "ours")
+    row = {"id": "out-abcdef12", "at": _iso(), "item": item, "subject": "q-restart-daemon",
+           "result": "done", "note": "finished", "session": "ours", "by": "agent"}
+    path = answers.outcomes_path(home)
+    path.parent.mkdir(exist_ok=True)
+    line = json.dumps(row, sort_keys=True) + "\n"
+    path.write_text("unrelated edit\n" + line)
+    with pytest.raises(answers.AnswerError):
+        answers.done(home, item, session="ours", note="finished")
+    assert answers._claim_path(home, item).exists()
+    path.write_text(line)
+    assert answers.done(home, item, session="ours", note="finished") == row["id"]
+    assert git(home, "show", "HEAD:attention/outcomes.jsonl").stdout == line
+    assert not answers._claim_path(home, item).exists()
+
+
+def test_interrupted_completion_stays_pending_until_recovery(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    approved = _approved(home, tmp_path)
+    answers.claim(home, approved, "ours")
+    with monkeypatch.context() as patch:
+        def refuse(*args, **kwargs):
+            raise answers.gitops.GitOpsError("commit unavailable")
+        patch.setattr(answers.gitops, "stage_and_commit", refuse)
+        with pytest.raises(answers.gitops.GitOpsError):
+            answers.done(home, approved, session="ours", note="finished")
+    assert answers._claim_path(home, approved).exists()
+    assert any(i["id"] == approved for i in attention.collect(home, all_items=True))
+    receipt = answers.done(home, approved, session="ours", note="finished")
+    rows = git(home, "show", "HEAD:attention/outcomes.jsonl").stdout.splitlines()
+    assert [json.loads(row)["id"] for row in rows] == [receipt]
+    assert not answers._claim_path(home, approved).exists()
+    assert answers.done(home, approved, session="ours", note="finished") == receipt
