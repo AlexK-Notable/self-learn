@@ -235,3 +235,76 @@ def test_analyst_uses_shared_roster_check(env, monkeypatch):
     monkeypatch.setattr(worker, "_roster_sha_dishonest", lambda proposal, roster: "shared refusal")
     with pytest.raises(analyst.AnalystError, match="shared refusal"):
         analyst.analyze(env.home, make_behavior())
+
+
+def _ownerless_sweep(tmp_path, monkeypatch, *, parent_is_manager, age_secs):
+    """One live child recorded in an owner-less sidecar (a pre-branch one,
+    or one whose resolved child was not a direct child), its parent faked:
+    the user's service manager (an orphan of a killed host service) or some
+    other live process. Returns the pids `kill_child` was asked to kill and
+    whether the sidecar is left."""
+    import json
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    import pytest
+    from self_learn.invocation_sdk.lifecycle import CLI_SHUTDOWN_MESSAGES
+    from self_learn.sdksession import children
+
+    if not Path("/proc/self/stat").exists():
+        pytest.skip("Linux process ownership")
+    killed: list[int] = []
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                          stdin=subprocess.PIPE) as child:
+        try:
+            path = children.sidecar_path(tmp_path, "worker", "one")
+            path.write_text(json.dumps({
+                "pid": child.pid, "started_at": time.time() - age_secs, "cli": sys.executable,
+            }), encoding="utf-8")
+            fake_parent = 424242
+            real = children._linux_process
+            monkeypatch.setattr(children, "_linux_process", lambda pid: (
+                (fake_parent, real(pid)[1]) if pid == child.pid else real(pid)))
+            monkeypatch.setattr(children, "_is_user_manager",
+                                lambda pid: parent_is_manager and pid == fake_parent,
+                                raising=False)
+            monkeypatch.setattr(children.teardown, "kill_child",
+                                lambda pid, *args: killed.append(pid))
+            children.sweep_orphans(tmp_path, "worker", lambda line: None,
+                                   pid_alive=lambda pid: True, messages=CLI_SHUTDOWN_MESSAGES,
+                                   process_start=time.time())
+            return killed, path.is_file(), child.pid
+        finally:
+            child.stdin.close()
+            child.wait()
+
+
+def test_an_old_ownerless_orphan_of_the_user_manager_is_swept(tmp_path, monkeypatch):
+    """General review 2026-12-04 m6: under a systemd user service an
+    orphaned `claude` is reparented to `systemd --user`, not pid 1, and a
+    sidecar with no owner was then kept, and its child left running, for
+    ever. Rule: no owner recorded, the parent is init or the user's service
+    manager, and the sidecar is older than a day (far past any session's
+    timeout), then the usual checks (the command line, older than this
+    process) decide."""
+    killed, kept, pid = _ownerless_sweep(
+        tmp_path, monkeypatch, parent_is_manager=True, age_secs=25 * 3600)
+    assert killed == [pid] and not kept
+
+
+def test_a_young_ownerless_child_of_the_user_manager_is_left(tmp_path, monkeypatch):
+    """Control: inside the safe age it may still belong to a live session
+    whose wrapper exited, so it is left, sidecar and all."""
+    killed, kept, _pid = _ownerless_sweep(
+        tmp_path, monkeypatch, parent_is_manager=True, age_secs=3600)
+    assert killed == [] and kept
+
+
+def test_an_old_ownerless_child_of_another_parent_is_left(tmp_path, monkeypatch):
+    """Control: a child attached to some other live process is that
+    process's, however old the sidecar."""
+    killed, kept, _pid = _ownerless_sweep(
+        tmp_path, monkeypatch, parent_is_manager=False, age_secs=25 * 3600)
+    assert killed == [] and kept
