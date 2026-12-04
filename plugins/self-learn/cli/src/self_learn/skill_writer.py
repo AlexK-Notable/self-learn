@@ -632,7 +632,7 @@ def routed_lessons(home: Path | str, name: str) -> list[str]:
     return sorted({record_id for record_id, _destination, _file in _routed(Path(home), name)})
 
 
-def _routed(home: Path, name: str) -> list[tuple[str, str, Path | None]]:
+def _routed(home: Path, name: str, *, require_readable: bool = False) -> list[tuple[str, str, Path | None]]:
     """``(lesson id, destination, file)`` for every lesson
     :func:`routed_lessons` counts. *file* is the references file a
     ``reference`` lesson's entry lives in (the shelf, or the file its
@@ -657,7 +657,18 @@ def _routed(home: Path, name: str) -> list[tuple[str, str, Path | None]]:
             try:
                 record = Record.from_path(path)
             except ledger_ops.UNREADABLE_RECORD_ERRORS:
-                continue
+                if not require_readable:
+                    continue
+                rel = path.relative_to(home).as_posix()
+                try:
+                    blob = gitops._git_bytes(home, "show", f"HEAD:{rel}")
+                    record = Record.from_text(blob.decode("utf-8"))
+                    if record.id != path.stem:
+                        raise ValueError("record id differs from filename")
+                except (*ledger_ops.UNREADABLE_RECORD_ERRORS, gitops.GitOpsError, ValueError):
+                    raise _Refused(KIND_TARGET_BUSY, [
+                        f"retirement held: cannot verify the routes in {rel}"
+                    ])
             if record.status != "routed" or record.id in seen:
                 continue
             routing = record.routing or {}
@@ -1912,7 +1923,7 @@ def _retire_preflight(home: Path, name: str) -> _RetirePlan | None:
         )
     assert row is not None
     root = _skills_root(home)
-    routed = routed_lessons(home, name)
+    routed = sorted({rid for rid, _, _ in _routed(home, name, require_readable=True)})
     if routed:
         raise _Refused(
             KIND_NEEDS_PERSON,
