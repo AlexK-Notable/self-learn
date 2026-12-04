@@ -2983,6 +2983,8 @@ def _finalize_model_report(
         runner_notes.append(
             f"report: ran to {model_line_count} lines (guide is {_REPORT_LINE_GUIDE})"
         )
+    if not lines[0].startswith("# "):
+        lines.insert(0, "")
     lines[0] = f"# Overseer report — {date}   run {run_id}   actor overseer   model {model}"
     examined_at = next(i for i, line in enumerate(lines) if line.startswith("## Examined")) + 1
     facts = [
@@ -4960,9 +4962,9 @@ def _close_out_questions(
 def _close_out_if_exhausted(
     home: Path, *, week: str, attempts: int, cap: int, kind: str,
     detail: str | None, unfinished: list[str] | None = None,
-    manual: bool = False,
+    manual: bool = False, applied: int = 0,
 ) -> tuple[str | None, list[str]]:
-    """Ruling 2, for an attempt that failed before any run record existed.
+    """Build the close-out note and questions for an exhausted attempt.
 
     Answers (close-out note text, question lines) — ``(None, [])`` while the
     week still has attempts left, or when a previous run already wrote this
@@ -4976,11 +4978,11 @@ def _close_out_if_exhausted(
     return (
         _closed_note_text(
             week=week, attempts=attempts, kind=kind, detail=detail,
-            unfinished=units,
+            unfinished=units, applied=applied,
         ),
         _close_out_questions(
             week=week, attempts=attempts, kind=kind, detail=detail,
-            unfinished=units,
+            unfinished=units, applied=applied,
         ),
     )
 
@@ -7535,6 +7537,18 @@ def _execute_manifest(
         manifest["remaining"] = list(manifest.get("remaining") or []) + [
             "observations/questions/report finalization"
         ]
+        if not closed and not manual and attempts >= cap:
+            manifest.update(failure="no-progress", failure_detail=_failure_detail(reason))
+            closed_text, questions = _close_out_if_exhausted(
+                home, week=week, attempts=attempts, cap=cap, kind="no-progress",
+                detail=manifest["failure_detail"], unfinished=manifest["remaining"],
+                applied=application_count,
+            )
+            if closed_text is not None:
+                closed = True
+                manifest["outcome"] = "attempts-exhausted"
+                status_name = "closed"
+                decision = EXIT_PARTIAL if application_count else EXIT_REFUSED
         partial_text = _report_text(
             hand_steps=cast("dict[str, Any] | None", manifest.get("hand_steps")),
             date=cast(str, manifest["date"]), run_id=run_id,
