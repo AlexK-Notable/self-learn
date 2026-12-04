@@ -124,7 +124,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -172,6 +172,19 @@ def intents_dir(home: Path | str) -> Path:
 
         return checked_path(Path(home), Path(home) / ".intents")
     return Path(home) / ".intents"
+
+
+def published_rows(home: Path | str, read: Callable[[], list[dict]]) -> list[dict]:
+    """The rows *read* returns, without any row whose ``intent`` is still
+    open (F-03): an append made under a write intent is published only once
+    that intent is finished, by its writer or by recovery. Readers run no
+    Git commands; the open intents are listed on both sides of the read, so
+    neither a concurrent append nor a rollback exposes a partial row."""
+    directory = intents_dir(home)
+    pending = {path.stem for path in directory.glob("*.json")}
+    rows = read()
+    pending.update(path.stem for path in directory.glob("*.json"))
+    return [row for row in rows if row.get("intent") not in pending]
 
 
 def _now_iso() -> str:

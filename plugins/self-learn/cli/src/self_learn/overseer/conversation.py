@@ -470,8 +470,10 @@ def choice_rows(home: Path | str) -> list[dict]:
 
 
 def outcome_rows(home: Path | str) -> list[dict]:
-    """`attention/outcomes.jsonl`: approved work done or failed."""
-    return _jsonl(Path(home) / "attention" / "outcomes.jsonl")
+    """`attention/outcomes.jsonl`: approved work done or failed, as
+    published (F-03): a completion whose write intent is still open is not
+    done yet."""
+    return intents.published_rows(home, lambda: _jsonl(Path(home) / "attention" / "outcomes.jsonl"))
 
 
 def feedback_rows(home: Path | str) -> list[dict]:

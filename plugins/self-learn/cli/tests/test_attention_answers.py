@@ -1740,3 +1740,31 @@ def test_steward_packet_progress_ranks_only_reachable_phases():
     assert set(steward._PACKET_PHASE_RANK) == {
         "pending", "invoking", "unfinished", "prepared", "complete", "refused", "abandoned",
     }
+
+
+def test_every_outcome_reader_hides_an_uncommitted_completion(tmp_path, monkeypatch):
+    """F-03 hand-off: the overseer's conversation reader and the report
+    answers reader read the same published-outcome view as the Inbox, so an
+    approval whose completion was appended but not committed is not
+    reported as done anywhere until recovery publishes it."""
+    from self_learn import report_answers
+
+    home = make_home(tmp_path)
+    approved = _approved(home, tmp_path)
+    answers.claim(home, approved, "ours")
+    with monkeypatch.context() as patch:
+        def refuse(*args, **kwargs):
+            raise answers.gitops.GitOpsError("commit unavailable")
+        patch.setattr(answers.gitops, "stage_and_commit", refuse)
+        with pytest.raises(answers.gitops.GitOpsError):
+            answers.done(home, approved, session="ours", note="finished")
+    # Positive control: the row is really on disk, written but unpublished.
+    on_disk = [json.loads(line) for line in
+               (home / "attention" / "outcomes.jsonl").read_text("utf-8").splitlines()]
+    assert [row["item"] for row in on_disk] == [approved]
+    assert attention._outcomes(home) == []
+    assert conversation.outcome_rows(home) == []
+    assert report_answers._Sources(home).outcomes == []
+    receipt = answers.done(home, approved, session="ours", note="finished")
+    assert [row["id"] for row in conversation.outcome_rows(home)] == [receipt]
+    assert [row["id"] for row in report_answers._Sources(home).outcomes] == [receipt]
