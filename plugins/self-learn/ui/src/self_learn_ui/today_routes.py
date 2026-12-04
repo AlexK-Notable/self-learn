@@ -115,7 +115,7 @@ async def home_needs_you(request: Request) -> HTMLResponse:
     ))
 
 
-@router.get("/home/weekly", response_class=HTMLResponse)
+@router.get("/home/weekly", response_class=HTMLResponse)  # credential-scan: allow (a route, not a home path)
 def home_weekly(request: Request) -> HTMLResponse:
     archive = _projection(request, "weekly_archive", limit=1)
     legacy = None

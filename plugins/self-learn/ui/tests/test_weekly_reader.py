@@ -255,7 +255,7 @@ def test_latest_only_publication_refreshes_its_existing_url(tmp_path, monkeypatc
     archive = client.get("/weekly-reports").text
     assert 'href="/overseer-report">Review the sample register</a>' in archive
     assert 'href="/overseer-report/2026-11-29"' not in archive
-    assert 'href="/overseer-report"' in client.get("/home/weekly").text
+    assert 'href="/overseer-report"' in client.get("/home/weekly").text  # credential-scan: allow (a route, not a home path)
     dates.append("2026-11-29")
     dated = client.get("/overseer-report").text
     assert 'data-week-reader="/overseer-report/2026-11-29"' in dated and "Dated permalink" in dated

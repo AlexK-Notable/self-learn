@@ -1,6 +1,6 @@
 <section id="today-weekly" class="astra-card" aria-labelledby="today-weekly-h"
   {% if weekly is undefined or weekly.error %}
-  data-background-read data-lazy-section hx-get="/home/weekly" hx-swap="outerHTML"
+  data-background-read data-lazy-section hx-get="/home/weekly" hx-swap="outerHTML" {# credential-scan: allow (a route, not a home path) #}
   hx-trigger="{{ 'load, ' if weekly is undefined else '' }}retry-lazy"{% endif %}>
   <h2 id="today-weekly-h">The Sunday report</h2>
   {% if weekly is undefined %}

@@ -135,7 +135,7 @@ def test_legacy_and_compact_weekly_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(ledger, "weekly_report", lambda home: ledger.WeeklyReport(
         "# Overseer report — 2026-11-29   run deadbeef", None, ("2026-11-29",),
     ))
-    legacy = client.get("/home/weekly").text
+    legacy = client.get("/home/weekly").text  # credential-scan: allow (a route, not a home path)
     assert 'href="/overseer-report/2026-11-29"' in legacy
     assert 'href="/weekly-reports"' in legacy
 
@@ -149,18 +149,18 @@ def test_legacy_and_compact_weekly_paths(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ledger, "weekly_report", no_body)
     monkeypatch.setattr(ledger, "weekly_archive", archive, raising=False)
-    compact = client.get("/home/weekly").text
+    compact = client.get("/home/weekly").text  # credential-scan: allow (a route, not a home path)
     assert "Keep the leading zeros" in compact and "A label on a paper form was restored." in compact
     assert 'href="/overseer-report/2026-11-29#questions">1 open question' in compact
 
     monkeypatch.setattr(ledger, "weekly_archive", lambda home, **kw: {"rows": [
         {"date": "2026-11-29", "open": 0, "answered": 2, "closed": 1},
     ]})
-    answered = client.get("/home/weekly").text
+    answered = client.get("/home/weekly").text  # credential-scan: allow (a route, not a home path)
     assert 'href="/overseer-report/2026-11-29#questions">Read your answers' in answered
 
     monkeypatch.setattr(ledger, "weekly_archive", lambda home, **kw: {"error": "Archive unavailable"})
-    failure = client.get("/home/weekly").text
+    failure = client.get("/home/weekly").text  # credential-scan: allow (a route, not a home path)
     assert "Archive unavailable" in failure and "Try again" in failure
     assert "No weekly report has been published yet" not in failure
 
