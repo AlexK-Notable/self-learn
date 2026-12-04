@@ -1691,3 +1691,46 @@ def test_interrupted_completion_stays_pending_until_recovery(tmp_path, monkeypat
     assert [json.loads(row)["id"] for row in rows] == [receipt]
     assert not answers._claim_path(home, approved).exists()
     assert answers.done(home, approved, session="ours", note="finished") == receipt
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process interleaving")
+def test_concurrent_claimants_receive_only_one_permission(tmp_path, monkeypatch):
+    import multiprocessing
+
+    home = make_home(tmp_path)
+    approved = _approved(home, tmp_path)
+    ctx = multiprocessing.get_context("fork")
+    entered, release = ctx.Event(), ctx.Event()
+    second_entered = ctx.Event()
+    results = ctx.Queue()
+    write = answers._write_claim
+
+    def delayed_write(home, item_id, session):
+        if session == "first":
+            entered.set()
+            assert release.wait(10)
+        else:
+            second_entered.set()
+        return write(home, item_id, session)
+    monkeypatch.setattr(answers, "_write_claim", delayed_write)
+
+    def attempt(session):
+        try:
+            answers.claim(home, approved, session)
+        except answers.AnswerError as exc:
+            results.put((session, exc.exit_code))
+        else:
+            results.put((session, 0))
+
+    first, second = (ctx.Process(target=attempt, args=(s,)) for s in ("first", "second"))
+    first.start()
+    try:
+        assert entered.wait(10)
+        second.start()
+        second_entered.wait(1)
+    finally:
+        release.set()
+    for process in (first, second):
+        process.join(10)
+        assert process.exitcode == 0
+    assert dict(results.get(timeout=2) for _ in range(2)) == {"first": 0, "second": answers.EXIT_REFUSED}

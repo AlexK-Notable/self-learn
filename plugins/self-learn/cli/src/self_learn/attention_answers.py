@@ -40,7 +40,7 @@ import shlex
 import shutil
 import subprocess
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1811,6 +1811,11 @@ def stop(home: Path | str, item_id: str) -> str:
     item = _approved_for(_items(home), item_id)
     if item is None or item["kind"] != "approved.pending":
         raise AnswerError(f"{item_id} is not approved work being carried out", EXIT_UNKNOWN)
+    with _claim_lock(home, item["id"]):
+        return _stop_claimed(home, item)
+
+
+def _stop_claimed(home: Path, item: dict) -> str:
     claim_row = attention._claim(home, item["id"], _now())  # noqa: SLF001
     if claim_row is None:
         raise AnswerError(
@@ -1864,7 +1869,7 @@ def stop(home: Path | str, item_id: str) -> str:
             )
         message = STOPPED_MESSAGE
     _mark_run_stopped(home, item["id"], record)
-    _clear_claim(home, item["id"])
+    _clear_claim(home, item["id"], claim_row["session"])
     _try_seal(home, item, {"role": "user", "origin": "clicked", "kind": "stop", "text": None,
                            "option": None})
     return message
@@ -1926,9 +1931,34 @@ def _write_claim(home: Path, item_id: str, session: str) -> None:
     )
 
 
-def _clear_claim(home: Path, item_id: str) -> None:
+@contextmanager
+def _claim_lock(home: Path, item_id: str):
+    if os.name == "nt":
+        # The Windows claim writer and stop verb lock the named job.
+        yield
+        return
+    path = _claim_path(home, item_id).with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locks.open_lock(path, purpose="private") as fh:
+        try:
+            lease = locks.acquire(fh.fileno(), path=path, wait=gitops.COMMIT_LOCK_TIMEOUT)
+        except BlockingIOError as exc:
+            raise AnswerError("another session is updating this claim", EXIT_REFUSED) from exc
+        try:
+            yield
+        finally:
+            lease.release()
+
+
+def _clear_claim(home: Path, item_id: str, session: str) -> None:
     """Remove a claim once its work is done (cache only)."""
-    _claim_path(home, item_id).unlink(missing_ok=True)
+    target = _claim_path(home, item_id)
+    try:
+        owner = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(owner, dict) and owner.get("session") == session:
+        target.unlink(missing_ok=True)
 
 
 def _approved_or_refuse(home: Path, item_id: str, code: int = EXIT_UNKNOWN) -> dict:
@@ -1949,23 +1979,24 @@ def claim(home: Path | str, item_id: str, session: str) -> dict:
     if not session:
         raise AnswerError("claim needs --session (your $CLAUDE_CODE_SESSION_ID)", EXIT_USAGE)
     item = _approved_or_refuse(home, item_id)
-    current = attention._claim(home, item["id"], _now())  # noqa: SLF001
-    if current is not None and current.get("session") != session:
-        raise AnswerError(
-            f"{item['id']} is claimed by session {current.get('session')} (since "
-            f"{current.get('at')}); one session carries it out", EXIT_REFUSED,
-        )
-    _write_claim(home, item["id"], session)
-    # Gate r2 NIT 2: the person may have changed their answer between the
-    # read above and the write. `answer` reads the claim again after its
-    # commit; reading the items again here means one side always sees the
-    # other. Changed: the claim goes, and the session changes nothing.
-    try:
-        _approved_or_refuse(home, item["id"])
-    except AnswerError:
-        _clear_claim(home, item["id"])
-        raise
-    return item
+    with _claim_lock(home, item["id"]):
+        current = attention._claim(home, item["id"], _now())  # noqa: SLF001
+        if current is not None and current.get("session") != session:
+            raise AnswerError(
+                f"{item['id']} is claimed by session {current.get('session')} (since "
+                f"{current.get('at')}); one session carries it out", EXIT_REFUSED,
+            )
+        _write_claim(home, item["id"], session)
+        # Gate r2 NIT 2: the person may have changed their answer between the
+        # read above and the write. `answer` reads the claim again after its
+        # commit; reading the items again here means one side always sees the
+        # other. Changed: the claim goes, and the session changes nothing.
+        try:
+            _approved_or_refuse(home, item["id"])
+        except AnswerError:
+            _clear_claim(home, item["id"], session)
+            raise
+        return item
 
 
 def done(home: Path | str, item_id: str, *, session: str, note: str | None,
@@ -1978,6 +2009,18 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
     home = Path(home)
     if not (note or "").strip():
         raise AnswerError("done needs --note saying what you did or found", EXIT_USAGE)
+    # Accept the id of the originating ask as well as the approval itself.
+    active = _approved_for(_items(home), item_id, home)
+    canonical = active["id"] if active else next(
+        (r["item"] for r in reversed(attention._outcomes(home)) if r.get("source_item") == item_id),
+        item_id)
+    if not workspace.ITEM_ID_RE.fullmatch(canonical):
+        raise AnswerError("unknown approval", EXIT_UNKNOWN)
+    with _claim_lock(home, canonical):
+        return _finish_claim(home, item_id, session=session, note=note, failed=failed)
+
+
+def _finish_claim(home: Path, item_id: str, *, session: str, note: str | None, failed: bool) -> str:
     stopped = _ledger_stopped(home)
     if stopped and not (failed and _held_approval(home, item_id) is not None):
         raise _held()
@@ -1999,7 +2042,7 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
                 prior_id = row["item"]
                 current = attention._claim(home, prior_id, _now())
                 if current and current.get("session") == session:
-                    _clear_claim(home, prior_id)
+                    _clear_claim(home, prior_id, session)
                 return row["id"]
             break
         raise
@@ -2018,7 +2061,7 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
         # the person's again at once (not "running" until the claim lapses),
         # and the session's finding is kept as a pending transcript row.
         _clear_held_approval(home, item["id"])
-        _clear_claim(home, item["id"])
+        _clear_claim(home, item["id"], session)
         _try_seal(home, item, {
             "role": "system", "origin": "system", "kind": "note",
             "text": "The agent stopped and changed nothing more: " + str(note),
@@ -2036,7 +2079,7 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
         "result": "failed" if failed else "done", "note": note, "session": session,
         "by": _actor(),
     })
-    _clear_claim(home, item["id"])
+    _clear_claim(home, item["id"], session)
     _try_seal(home, item, {
         "role": "system", "origin": "system", "kind": "note",
         "text": ("The agent stopped and changed nothing more: " if failed
