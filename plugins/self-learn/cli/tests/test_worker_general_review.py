@@ -176,3 +176,15 @@ def test_batch_shares_repeated_canon_bytes(env):
     for entry in batch:
         block = prompt.split(f"--- record {entry.record.id} ---", 1)[1].split("--- record ", 1)[0]
         assert str(reference) in block
+
+
+def test_serve_preserves_another_workers_window_without_sleeping(env, monkeypatch):
+    from self_learn import serve
+
+    window = worker.cache_dir() / "worker.window"
+    window.write_text("4242")
+    sleeps = []
+    monkeypatch.setattr(worker.time, "sleep", sleeps.append)
+    assert serve._run_worker_job(env.home).status == "idle"
+    assert window.read_text() == "4242"
+    assert not sleeps

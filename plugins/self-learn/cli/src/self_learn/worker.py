@@ -3969,7 +3969,8 @@ def _invoke_claude(
 
 
 def run(
-    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None
+    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None,
+    manage_window: bool = True,
 ) -> RunResult:
     """One worker run (:func:`_run_job`) under the ``worker`` job actor
     (S-109): a worker auto-kicked from an agent's command line still commits
@@ -3979,11 +3980,12 @@ def run(
     the push policy data, not ambience (BLOCKER D,
     ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
     with attribution.job("worker"):
-        return _run_job(home, coalesce=coalesce, no_push=no_push)
+        return _run_job(home, coalesce=coalesce, no_push=no_push, manage_window=manage_window)
 
 
 def _run_job(
-    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None
+    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None,
+    manage_window: bool = True,
 ) -> RunResult:
     """``no_push=None`` reads the process boundary once
     (:func:`no_push_requested`) and then threads the answer as a parameter
@@ -4034,7 +4036,8 @@ def _run_job(
     if no_push is None:
         no_push = no_push_requested()
     cache_dir().mkdir(parents=True, exist_ok=True)
-    _register_running_pid()  # fold r2 MINOR 1: bound the marker's life to child startup
+    if manage_window:
+        _register_running_pid()
     if coalesce:
         time.sleep(coalesce_secs(home))
 
@@ -4050,7 +4053,8 @@ def _run_job(
         # window) with the same discipline as the verbs:
         # skip-if-held-by-other, release iff owned; a crashed run goes
         # stale at the 2 h TTL.
-        _cache_clear("worker.window")
+        if manage_window:
+            _cache_clear("worker.window")
         hold = sentinel.hold()
         sentinel.heartbeat()
         try:

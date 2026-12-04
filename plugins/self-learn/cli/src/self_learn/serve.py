@@ -1718,7 +1718,9 @@ def _run_worker_job(home: Path) -> "worker.RunResult":
     Without that, `serve` scheduling this job is exactly the setsid
     `Popen` `HP4` exists to replace — just launched by the producer it
     called instead of by `serve` itself."""
-    return worker.run(home, coalesce=True, no_push=False)
+    # The host owns no detached coalescing window. Leave a racing teach's
+    # marker alone and acquire the regular worker lock immediately.
+    return worker.run(home, manage_window=False, no_push=False)
 
 
 #: S-112: the host policy's attempt marker in the cache, and how
