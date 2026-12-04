@@ -61,7 +61,7 @@ from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
 from .hosts import HostsError, capture_host_path, load_hosts
 from .import_common import existing_origins
 from .ledger import discover_buckets, home_state, home_state_message, resolve_home
-from .ledger_ops import LedgerOpsError, create_record, record_title
+from .ledger_ops import LedgerOpsError, bucket_dir_for_scope, bucket_project_path, create_record, record_title
 from .mining import check as check_mod
 from .mining import engine as engine_mod
 from .mining import tasks as mining_tasks
@@ -1797,7 +1797,7 @@ def _land_lesson(st: _Landing, lesson: dict, cwd: str | None) -> str:
 
 
 def _write_lesson(st: _Landing, lesson: dict, cwd: str | None, *, output: str = "lesson",
-                  target: str | None = None, extra: dict | None = None) -> str:
+                  target: str | None = None, extra: dict | None = None, project_path: Path | None = None) -> str:
     """The write half of a lesson's landing: the record, its scan and
     scope checks (each a property of the lesson itself), then the intent
     and ``create_record``. ``output``/``target``: ``resurface`` and the
@@ -1834,8 +1834,7 @@ def _write_lesson(st: _Landing, lesson: dict, cwd: str | None, *, output: str = 
         _outcome(result, origin, "scan-refused", rule=hits[0].rule)
         log(f"run: lesson {origin} refused by secret scan ({hits[0].rule})")
         return DROPPED
-    project_path = None
-    if record.scope == "project":
+    if record.scope == "project" and project_path is None:
         where = primary["ref"].get("cwd") or cwd
         if not where:
             _outcome(result, origin, "dropped-invalid", reason="no cwd for project scope")
@@ -1952,7 +1951,31 @@ def _own_resurface_paths(home: Path, rejected_id: str, origin: str) -> list[Path
     return [path for record, path in _origin_holders(home, origin) if _is_resurface_of(record, rejected_id)]
 
 
-def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: str | None) -> str:
+def _resurface_evidence(home: Path, rejected: Record, path: Path, items: list[dict],
+                        cwd: str | None) -> tuple[Path | None, list[dict]]:
+    if rejected.scope != "project":
+        return None, items
+    bucket = path.parent.parent
+    project = bucket_project_path(bucket)
+    if (project is None or not project.is_absolute()
+            or bucket_dir_for_scope(home, "project", project_path=project) != bucket):
+        raise _LandingHeld("cannot identify the project of the rejected lesson")
+    project = project.resolve()
+    projects = {p.resolve() for p in load_hosts(home).projects} | {project}
+    matched = []
+    for item in items:
+        where = item["ref"].get("cwd") or cwd
+        if where:
+            place = capture_host_path(home, Path(where)).resolve()
+            owner = max((p for p in projects if place.is_relative_to(p)),
+                        key=lambda p: len(p.parts), default=None)
+            if owner == project:
+                matched.append(item)
+    return project, matched
+
+
+def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: str | None,
+               project: Path | None) -> str:
     """Doc 12 §8 Q4 for a sighting: a rejected lesson sighted
     :data:`REJECTED_RESURFACE_SIGHTINGS` times since is landed again as a
     new pending record, and the rejected record is marked resurfaced."""
@@ -1975,7 +1998,8 @@ def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: s
     if len(st.result.landed) >= st.cap:
         _outcome(st.result, origin, "waiting-cap", reason=f"the run's lesson cap ({st.cap}) was reached")
         return CAPPED
-    landed = _write_lesson(st, lesson, cwd, output="resurface", target=rejected.id, extra={"sightings": n})
+    landed = _write_lesson(st, lesson, cwd, output="resurface", target=rejected.id, extra={"sightings": n},
+                           project_path=project)
     if landed != LANDED:
         return landed
     _rejected_mark_landed(rejected.id)
@@ -2112,6 +2136,12 @@ def _land_sighting(st: _Landing, sighting: dict, cwd: str | None) -> str:
     record, path = found
     # a fork and its parent can both report one moment: it lands once per run
     items = [e for e in sighting["evidence"] if ("sighting", record.id, _ref_moment(e["ref"])) not in st.moments]
+    project = None
+    if items and record.status == "rejected":
+        project, items = _resurface_evidence(home, record, path, items, cwd)
+        if not items:
+            _outcome(result, first, "dropped-rejected", reason="sighting outside the rejected lesson's project")
+            return DROPPED
     if not items:
         _outcome(result, first, "skipped-duplicate-moment", record=record.id,
                  reason="this run already landed a sighting of this record there")
@@ -2143,7 +2173,7 @@ def _land_sighting(st: _Landing, sighting: dict, cwd: str | None) -> str:
             # FW-34 §1.1: counts only, never the rejected record's id
             _outcome(result, origin, "dropped-rejected", sightings=max(n, 0))
             return DROPPED
-        return _resurface(st, record, items, n, cwd)
+        return _resurface(st, record, items, n, cwd, project)
     _outcome(result, origin, "skipped-resolved", record=record.id, reason=f"the sighted record is {record.status}")
     return DROPPED
 
@@ -2241,8 +2271,12 @@ def _finish_intent(st: _Landing, intent: dict, kind: str, item: dict, cwd: str |
             return CAPPED
         recorded = intent.get("sightings")
         n = recorded if isinstance(recorded, int) else REJECTED_RESURFACE_SIGHTINGS
-        landed = _write_lesson(st, _resurfaced_lesson(rejected, item["evidence"], n), cwd,
-                               output="resurface", target=rejected.id, extra={"sightings": n})
+        project, evidence = _resurface_evidence(home, rejected, found[1], item["evidence"], cwd)
+        if not any(_ref_origin(e["ref"]) == origin for e in evidence):
+            _outcome(result, origin, "dropped-rejected", reason="sighting outside the rejected lesson's project")
+            return DROPPED
+        landed = _write_lesson(st, _resurfaced_lesson(rejected, evidence, n), cwd,
+                               output="resurface", target=rejected.id, extra={"sightings": n}, project_path=project)
         if landed == LANDED:
             _rejected_mark_landed(rejected.id)
             _outcome(result, origin, "resurfaced", record=rejected.id, sightings=n)

@@ -1349,6 +1349,38 @@ def test_max_sessions_per_run_defers_the_rest_behind_their_cursors(home, root, b
     assert _called(backend, 2) == sids[2:] and cursor(paths[2])["lines"] == 7
 
 
+def test_project_resurfacing_counts_only_the_rejected_records_project(home, root, backend, tmp_path):
+    from self_learn.ledger_ops import create_record
+
+    from self_learn.hosts import load_hosts, save_hosts
+
+    project = Path(host(tmp_path))
+    other = tmp_path / "other-project"
+    other.mkdir()
+    hosts = load_hosts(home)
+    hosts.projects.append(other)
+    save_hosts(home, hosts)
+    rid = "lrn-a07ea001"
+    rejected = Record.create(type="behavior", scope="project", source="teach", kind="anti-pattern",
+                             trigger="Preparing to deploy", instruction="Check the build before deploying",
+                             record_id=rid)
+    path = create_record(home, rejected, project_path=project)
+    rejected.set_status("rejected")
+    resolved = path.parent.parent / "resolved" / path.name
+    resolved.parent.mkdir(exist_ok=True)
+    rejected.write(resolved)
+    path.unlink()
+    commit_all(home, "reject project lesson")
+    for n, cwd in enumerate([project, project, other, project]):
+        sid = f"s{n}project-0000"
+        write_session(root, sid, session_rows(sid, str(cwd)))
+        backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
+        result = run(home)
+        assert len(backend.specs) == n + 1
+        assert len(result.landed) == int(n == 3)
+    assert len(list(path.parent.glob("lrn-*.md"))) == 1
+
+
 def test_a_rejected_lesson_resurfaces_on_its_third_sighting_and_only_once(home, root, backend, tmp_path):
     rid = "lrn-0000f1b2"
     put_record(home, rid, status="rejected")
