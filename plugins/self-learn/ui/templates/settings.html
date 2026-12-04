@@ -1,89 +1,84 @@
 {% extends "base.html" %}
+{% import "partials/components.html" as ui %}
 {% block title %}self-learn — settings{% endblock %}
 {% block page_kind %}settings{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/settings.css">{% endblock %}
 {% block extra_scripts %}<script src="/static/settings.js" defer></script>{% endblock %}
-
-{# U-target: keyboard dispatch is scoped per page kind; this page adds no
-   [data-key-action] anywhere in it, so it gains no new global binding --
-   deliberate, not an oversight (dispatch pin). #}
-
-{% block status_strip %}
-<div class="status-strip">
-  <span class="brand">self-learn</span>
-  <a href="/" title="Back to the front page">&larr; Front</a>
-  <span class="status-item">settings</span>
-</div>
+{% block crumbs %}
+{% call ui.crumbs("Breadcrumb") %}<a href="/">Personal workspace</a><span aria-hidden="true">/</span><span>Settings</span>{% endcall %}
 {% endblock %}
 
 {% block content %}
-{# Y-11 (09 §11, template-source guard test_terminal_command_text_only_
-   in_the_y11_exempt_surfaces): no surface text here spells out a
-   runnable `self-learn …` command line. #}
 <div class="settings-page">
-<h1 class="settings-title">Settings</h1>
-<p class="settings-intro">Saving a setting writes it to your config.yaml and
-commits it, the same way the command line does. Each setting says where its
-current value comes from.</p>
-
-{% if settings_error %}
-<div class="error-strip" role="alert"><p>{{ settings_error }}</p></div>
-{% endif %}
-
-{% if groups %}
-<form class="settings-find" method="get" action="/settings" role="search">
-  <label for="settings-q">Find a setting</label>
-  <input id="settings-q" type="search" name="q" value="{{ query }}" autocomplete="off"
-         placeholder="Try “model” or “night”" data-settings-find>
-  <button type="submit">Find</button>
-  {% if query %}<a class="settings-find-clear" href="/settings" data-settings-clear>Show all</a>{% endif %}
-</form>
-<p class="settings-find-status" role="status" aria-live="polite" data-settings-status>
-  {%- if query -%}
-  {{ shown }} {{ "setting matches" if shown == 1 else "settings match" }} “{{ query }}”.
-  {%- endif -%}
-</p>
-<nav class="settings-chips" aria-label="Jump to a group">
-  {% for group in groups %}
-  <a class="settings-chip" href="#group-{{ group.id }}" data-settings-chip="{{ group.id }}"{% if group.hidden %} hidden{% endif %}>{{ group.title }}</a>
-  {% endfor %}
-</nav>
-{% endif %}
-
-<div id="settings-groups">
-{% for group in groups %}
-{% if group.folded %}
-<details class="settings-group settings-group-folded" id="group-{{ group.id }}" data-settings-group {% if group.open %}open{% endif %}{% if group.hidden %} hidden{% endif %}>
-  <summary><h2>{{ group.title }}</h2> <span class="settings-group-count" data-settings-count data-total="{{ group.count }}">({% if query and group.shown < group.count %}{{ group.shown }} of {% endif %}{{ group.count }})</span></summary>
-{% else %}
-<section class="settings-group" id="group-{{ group.id }}" aria-labelledby="group-{{ group.id }}-h" data-settings-group{% if group.hidden %} hidden{% endif %}>
-  <h2 id="group-{{ group.id }}-h">{{ group.title }}</h2>
-{% endif %}
-  {% if group.intro %}<p class="settings-group-intro">{{ group.intro }}</p>{% endif %}
-  {% if group.rows %}
-  <ul class="settings-list">
-    {% for row in group.rows %}
-    {% include "partials/settings_row.html" %}
-    {% endfor %}
-  </ul>
-  {% endif %}
-  {% if group.class_rows %}
-  <div class="settings-classes" data-settings-classes{% if group.classes_hidden %} hidden{% endif %}>
-    <h3>Where each kind of item goes</h3>
-    <p class="settings-group-intro">Each kind of inbox item can wait for you, show as decided, stay silent, or follow its kind's default. A “Didn't need me” click on an item sets it.</p>
-    <ul class="settings-list">
-      {% for row in group.class_rows %}
-      {% include "partials/settings_row.html" %}
-      {% endfor %}
-    </ul>
+  <div class="settings-heading">
+    {{ ui.page_header("Settings", (total ~ " settings in " ~ (groups | length) ~ " groups.") if groups else none) }}
+    {% if groups %}
+    <div>
+      <form class="settings-find" method="get" action="/settings" role="search">
+        <input type="hidden" name="group" value="{{ selected }}">
+        <label for="settings-q">Find a setting</label>
+        <input id="settings-q" type="search" name="q" value="{{ query }}" autocomplete="off"
+               placeholder="Try “model” or “night”" data-settings-find>
+        <button type="submit">Find</button>
+        <a href="/settings?group={{ selected }}" data-settings-clear{% if not query %} hidden{% endif %}>Show all</a>
+      </form>
+      <p class="settings-find-status" role="status" data-settings-status>
+        {%- if query %}{{ shown }} {{ "setting matches" if shown == 1 else "settings match" }} “{{ query }}”.{% endif -%}
+      </p>
+    </div>
+    {% endif %}
   </div>
+  {% if settings_error %}
+    {{ ui.state("error", settings_error, "/settings?" ~ request.url.query) }}
+  {% elif not groups %}
+    {{ ui.state("empty", "No settings are available.") }}
+  {% else %}
+    <noscript><p>Enable JavaScript to save settings.</p></noscript>
+    <div class="settings-grid">
+      {% call ui.rail("Settings groups") %}
+      <h3>Settings groups</h3>
+      <nav class="settings-chips" aria-label="Choose a settings group">
+        {% for group in groups %}
+        <a class="astra-row settings-chip" href="/settings?group={{ group.id }}"
+           data-settings-chip="{{ group.id }}" data-focus-key="settings-{{ group.id }}"
+           {% if group.id == selected %} aria-current="page"{% endif %}>
+          <span>{{ group.title }}</span><small class="astra-meta">{{ group.count }}</small>
+        </a>
+        {% endfor %}
+      </nav>
+      {% endcall %}
+      <div>
+        <div id="settings-groups">
+          {% for group in groups %}
+          <section class="astra-card settings-group" id="group-{{ group.id }}" aria-labelledby="group-{{ group.id }}-h"
+                   data-settings-group="{{ group.id }}"{% if (query and not group.shown) or (not query and group.id != selected) %} hidden{% endif %}>
+            <h2 id="group-{{ group.id }}-h">{{ group.title }}</h2>
+            <p class="settings-group-count" data-settings-count data-total="{{ group.count }}">{{ group.shown ~ " of " if query and group.shown < group.count else "" }}{{ group.count }} {{ "setting" if group.count == 1 else "settings" }}</p>
+            {% if group.intro %}<p class="settings-group-intro">{{ group.intro }}</p>{% endif %}
+            <ul class="settings-list">
+              {% for row in group.rows %}{% include "partials/settings_row.html" %}{% endfor %}
+            </ul>
+            {% if group.class_rows %}
+            <section class="settings-classes" data-settings-classes{% if group.classes_hidden %} hidden{% endif %}>
+              <h3>Where each kind of item goes</h3>
+              <p class="settings-group-intro">Each kind of inbox item can wait for you, show as decided, stay silent, or follow its kind's default. A “Didn't need me” click on an item sets it.</p>
+              <ul class="settings-list">
+                {% for row in group.class_rows %}{% include "partials/settings_row.html" %}{% endfor %}
+              </ul>
+            </section>
+            {% endif %}
+            {% if group.editable %}
+            <div class="settings-group-save" data-group-actions hidden>
+              <button type="button" class="astra-primary" data-group-save disabled>Save group</button>
+              <p role="status" data-group-status tabindex="-1"></p>
+            </div>
+            {% endif %}
+          </section>
+          {% endfor %}
+        </div>
+        <p class="settings-none" data-settings-none{% if not (query and shown == 0) %} hidden{% endif %}>No setting matches what you typed.</p>
+      </div>
+    </div>
   {% endif %}
-{% if group.folded %}
-</details>
-{% else %}
-</section>
-{% endif %}
-{% endfor %}
-</div>
-<p class="settings-none" data-settings-none{% if not (query and shown == 0) %} hidden{% endif %}>No setting matches what you typed. <a href="/settings">Show all settings</a>.</p>
 </div>
 {% endblock %}
