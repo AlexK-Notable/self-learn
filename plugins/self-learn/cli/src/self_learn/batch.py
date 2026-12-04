@@ -2280,7 +2280,7 @@ _STOP_CODES = frozenset({5, 6, 7})
 # effects. Their owner-returned result must be receipted before a dependent
 # item starts; a mutation trailer proves only the ledger leg.
 _HOST_OUTCOME_VERBS = frozenset(
-    {"route", "reject", "retire", "supersede", "replace"}
+    {"route", "reject", "defer", "retire", "supersede", "replace"}
 )
 
 
@@ -3388,11 +3388,9 @@ def _run_items(
                         # says routed, the host file may not), and only a
                         # runner can report that obligation -- so the sheet
                         # halts. One that failed with HEAD still where it was
-                        # wrote nothing at all: every one of these five verbs
-                        # commits the ledger before it touches a host file
-                        # (`_execute_route`, `reject`, `_retire_impl`,
-                        # `supersede`), so an unchanged HEAD proves the host
-                        # was never reached. That is an ordinary refusal, and
+                        # wrote nothing at all: these verbs commit the ledger
+                        # before touching the host. An unchanged HEAD proves
+                        # the host was never reached. That is an ordinary refusal, and
                         # it is already receipted above; the rest of the sheet
                         # runs. (The steward's first real run, 2026-09-21,
                         # lost five prepared cases to a halt over a route

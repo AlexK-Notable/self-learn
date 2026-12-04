@@ -207,7 +207,9 @@ def test_b_an_agent_route_into_an_owned_skill_applies(env, tmp_path, actor):
 # ======================================= (c) a placed lesson rerouted in
 
 
-def _placed_in_claude_md_with_a_reconsider_case(env: Env, tmp_path: Path, actor: str) -> str:
+def _placed_in_claude_md_with_a_reconsider_case(
+    env: Env, tmp_path: Path, actor: str, outcome: str = "route",
+) -> str:
     """RID is a skill lesson whose first case (recorded while it was
     pending, the way the pipeline records one) chose `route`; it is placed
     in the skills root's CLAUDE.md; a `kind: reconsider` case by *actor*
@@ -218,7 +220,7 @@ def _placed_in_claude_md_with_a_reconsider_case(env: Env, tmp_path: Path, actor:
     prior = _record_case(env.home, setup, _case([RID], "route", "route"))
     verbs.route(env.home, RID, dest="claude-md", no_push=True)
     assert f"*({RID})*" in (env.root / "CLAUDE.md").read_text(encoding="utf-8")  # control
-    reconsider = _case([RID], "route", "route")
+    reconsider = _case([RID], outcome, outcome)
     reconsider.update(kind="reconsider", supersedes=prior)
     return _record_case(env.home, setup, reconsider, actor=actor)
 
@@ -825,3 +827,28 @@ def test_reconsider_route_compares_the_whole_placement(env, tmp_path, placement)
         refused, = batch.run(env.home, explicit, actor="steward", no_push=True).items
         assert (refused.state, refused.kind) == ("refused", "bad-line")
         assert "reference shelf is refused for the steward" in refused.detail
+
+
+def test_reconsider_defer_checkpoints_the_host_result_before_the_next_line(env, tmp_path):
+    case = _placed_in_claude_md_with_a_reconsider_case(env, tmp_path, "steward", "defer")
+    _pending(env, RID2)
+    target = env.root / "CLAUDE.md"
+    assert RID in target.read_text()
+    sheet = _sheet(tmp_path, [{"id": RID, "verb": "defer"},
+                              {"id": RID2, "verb": "reject"}], case=case)
+    checkpoints = []
+
+    def checkpoint(partial):
+        item = partial.items[-1]
+        checkpoints.append((item.id, item.evidence, _record(env.home, RID2).status,
+                            RID in target.read_text()))
+        return {"state": "ok"}
+
+    result = batch.run(
+        env.home, sheet, no_push=True, actor="steward",
+        continuation=batch.BatchContinuation("run-apply", case, sheet.sheet_digest, {}),
+        checkpoint=checkpoint,
+    )
+    assert [i.state for i in result.items] == ["applied", "applied"]
+    assert checkpoints[0] == (RID, "host result returned by defer", "pending", False)
+    assert _record(env.home, RID).status == "deferred"
