@@ -45,12 +45,22 @@ def _week_context(request: Request, series: Any, error: str | None = None) -> di
     week, q, show_all = _selection(request)
     window = health.health_week(series, week)
     nightly_error = None
-    if window["rows"]:
+    if window["end"] and window["end"] >= "0001-01-07":
         try:
             nights = ledger.nightly_week(routes._home(request), end=window["end"])
         except ledger.ReadFailed as exc:
             nightly_error = str(exc)
         else:
+            start = nights.get("from")
+            if start and nights.get("to") == window["end"]:
+                window["metrics"] = nights.get("metrics")
+                earliest = nights.get("earliest")
+                if earliest:
+                    window["earlier"] |= earliest < start
+                    if not window["rows"] and earliest <= window["end"]:
+                        days = nights.get("case_days") or []
+                        if len(days) == 7 and days[0].get("date") == start and days[-1].get("date") == window["end"]:
+                            window.update(rows=days, caption=f"{health.calendar_words(start)} – {health.calendar_words(window['end'])}")
             health.apply_nightly_week(window, nights)
     return {
         "window": window,

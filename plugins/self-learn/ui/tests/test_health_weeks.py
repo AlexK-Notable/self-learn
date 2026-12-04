@@ -185,3 +185,21 @@ def test_missing_legacy_series_and_rules_have_their_own_availability(page_client
     assert "The list of rules in use is unavailable." in text
     assert "Decision history is unavailable." in _section(text, "nights")
     assert "No rule is in use yet." not in text
+
+
+def test_dated_read_reaches_the_first_recorded_week_and_prints_coverage(page_client, monkeypatch):
+    from datetime import date, timedelta
+    def dated(home, *, end):
+        last = date.fromisoformat(end)
+        days = [str(last - timedelta(days=n)) for n in reversed(range(7))]
+        return {"from": days[0], "to": end, "earliest": "2026-10-25",
+                "case_days": [{"date": day, "decided": {"kept": 2}} for day in days],
+                "rows": [], "metrics": {"triage": dict(start=days[0], end=end, hours=0, pairs=2),
+                    "replacement": dict(start="2026-08-03", end=end, percent=None, known=1,
+                                        eligible=2, reason="A retirement has no date.")}}
+    monkeypatch.setattr(ledger, "nightly_week", dated)
+    assert "Previous week" in _section(page_client.get("/report/body?week=3").text, "nights")
+    oldest = _section(page_client.get("/report/body?week=4").text, "nights")
+    assert "Sun 25 Oct" in oldest and oldest.count('scope="row"') == 7
+    assert "0 hours" in oldest and "2 dated pairs" in oldest and "A retirement has no date." in oldest
+    assert "Previous week" not in oldest and "Latest week" in oldest
