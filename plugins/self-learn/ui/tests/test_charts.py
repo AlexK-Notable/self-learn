@@ -462,10 +462,10 @@ class TestHealthPage:
         assert tiles == [
             ("Rules in use", "3"),
             ("Waiting for a decision", "2"),
-            ("Typical wait", "1 day"),
-            ("Rules later corrected", "22"),
+            ("Median time to decision", "1 day"),
+            ("Replaced or retired after placement", "22"),
         ]
-        assert "of 211 put to use, 10%: replaced later by a better rule" in text
+        assert "10.4% of 211 ever put to use" in text
 
     def test_rules_are_listed_by_their_words_not_their_ids(self, client) -> None:
         text = client.get("/report/body").text
@@ -662,7 +662,7 @@ class TestHealthPage:
         assert "By kind: 107 instructions files, 42 skills, 8 warning hooks." in text  # plurals (gate r2 n-6)
         assert "13 reference files are tracked. Reads of them are not being counted yet: the counting script is not installed." in text
         assert "script-missing" not in text.split("All counters, with their names", 1)[0]
-        assert "Counted on 2026-11-01." in text
+        assert '<time datetime="2026-11-01">2026-11-01</time>' in text
 
     def test_the_two_seen_again_numbers_say_what_each_counts(self, client) -> None:
         text = client.get("/report/body").text
@@ -708,17 +708,20 @@ class TestHealthModelUnits:
     def test_missing_numbers_are_not_known_never_zero(self) -> None:
         tiles = {t["label"]: t["value"] for t in health.build_health({"routed_live": []}, {}, {}, [])["tiles"]}
         assert tiles["Waiting for a decision"] == "not known"
-        assert tiles["Rules later corrected"] == "not known"
+        assert tiles["Replaced or retired after placement"] == "not known"
 
     def test_status_failed_typical_wait_is_not_known_not_none_yet(self) -> None:
         # gate r1 m-2: with `status` unreadable the page must not claim no
         # lesson was ever decided
         tiles = {t["label"]: t for t in health.build_health(REPORT, None, None, None)["tiles"]}
-        assert tiles["Typical wait"]["value"] == "not known"
-        assert "no lesson has been decided" not in tiles["Typical wait"]["note"]
-        # a readable status whose metric is None really means none yet
-        ok = {t["label"]: t for t in health.build_health(REPORT, {"pending_total": 0}, None, [])["tiles"]}
-        assert ok["Typical wait"]["value"] == "none yet"
+        assert tiles["Median time to decision"]["value"] == "not known"
+        assert "no lesson has been decided" not in tiles["Median time to decision"]["note"]
+        # Only an explicit null median means no lesson has been decided.
+        for metrics in ({"pending_total": 0}, {"time_to_triage_median_days": "unavailable"}):
+            partial = {t["label"]: t for t in health.build_health(REPORT, metrics, None, [])["tiles"]}
+            assert partial["Median time to decision"]["value"] == "not known"
+        ok = {t["label"]: t for t in health.build_health(REPORT, {"time_to_triage_median_days": None}, None, [])["tiles"]}
+        assert ok["Median time to decision"]["value"] == "none yet"
 
     def test_a_missing_recurrence_count_is_not_known_not_zero(self) -> None:
         report = {"routed_live": [

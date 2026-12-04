@@ -1,0 +1,32 @@
+{% import "partials/components.html" as ui %}
+{% macro week_link(id, url, label) -%}
+<a id="{{ id }}" href="{{ url }}" data-week-link data-focus-key="{{ id }}"
+   hx-get="/report" hx-target="#nights" hx-swap="outerHTML" hx-push-url="true"
+   hx-sync="#health-body:drop" data-background-read>{{ label }}</a>
+{%- endmacro %}
+<section id="nights" class="health-panel" aria-label="what got decided"
+         data-week="{{ window.week }}">
+  <h2 id="health-week-heading" tabindex="-1" data-focus-key="health-week-heading">
+    {{ "Nightly decisions" if window.nightly else "Decisions by date" }}
+  </h2>
+  <div class="health-week-meta">
+    {% if window.caption %}<p class="astra-meta">{{ window.caption }}</p>{% endif %}
+    <nav aria-label="Decision history">
+      {% if previous_url %}{{ week_link("health-previous", previous_url, "← Previous week") }}{% endif %}
+      {% if next_url %}{{ week_link("health-next", next_url, "Next week →") }}{% endif %}
+      {% if window.week > 1 %}{{ week_link("health-latest", latest_url, "Latest week") }}{% endif %}
+    </nav>
+  </div>
+  <p class="health-week-error" role="alert" hidden>Could not switch weeks. Choose the week again to retry.</p>
+  {% if week_error %}
+    {{ ui.state("error", "Decision history could not be read. " ~ week_error) }}
+    {{ week_link("health-week-retry", current_url, "Try again") }}
+  {% elif week_chart %}
+    <p class="health-week-source">{{ "Recorded by run date." if window.nightly else "Cases opened on these local dates, across all actors." }}</p>
+    {{ week_chart }}
+  {% elif window.known %}
+    {{ ui.state("empty", "There are no recorded dates for this week.") }}
+  {% else %}
+    {{ ui.state("unavailable", "Decision history is unavailable.") }}
+  {% endif %}
+</section>
