@@ -554,6 +554,18 @@ def _evidence(v: _V, path: str, d: object, extra: Sequence[str] = ()) -> dict[st
     return o
 
 
+def validate_checked_tasks(tasks: object) -> list[str]:
+    v = _V()
+    for i, task in enumerate(v.array("tasks", tasks, 0, MAX_TASKS) or []):
+        path = _idx("tasks", i)
+        obj = v.obj(path, task, ("title", "left_undone", "evidence"))
+        if obj is not None:
+            v.string(_join(path, "title"), obj.get("title"), 1, TASK_TITLE_MAX)
+            v.string(_join(path, "left_undone"), obj.get("left_undone"), 1, TASK_LEFT_MAX)
+            _evidence(v, _join(path, "evidence"), obj.get("evidence"))
+    return v.errors
+
+
 def _checked_lesson(v: _V, path: str, d: object) -> str | None:
     if not isinstance(d, dict):
         v.err(path, "not an object")

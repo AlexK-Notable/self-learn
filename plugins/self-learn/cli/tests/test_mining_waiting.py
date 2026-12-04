@@ -84,7 +84,10 @@ def _pending_hashes() -> dict[str, str]:
     folder = mining_waiting.pending_dir(miner.miner_dir())
     if not folder.exists():
         return {}
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
+    primary = {name: digest for name, digest in hashes.items() if name.endswith(".json")}
+    assert hashes == {**primary, **{name + ".bak": digest for name, digest in primary.items()}}
+    return primary
 
 
 def _crash_at_landed_mark(m) -> None:
@@ -1431,6 +1434,9 @@ def test_a_fold_replayed_after_its_record_was_routed_is_not_a_recurrence(home, r
     rec.write(dest)
     rp.unlink()
     commit_all(home, "route folded record")
+    (answer,) = _waiting()
+    assert answer.items[0]["intent"]["output"] == "fold"
+    answer.path.write_text("{")
     again = run(home)
     assert [o["outcome"] for o in again.outcomes] == ["already-written"]
     assert not _events(home, "recurrence-suspect") and len(backend.specs) == 1 and _waiting() == []
@@ -1493,7 +1499,7 @@ def test_a_resurface_replayed_after_a_stop_before_its_mark_lands_once(home, root
         write_session(root, s, session_rows(s, host(tmp_path)))
         backend.answers[s] = output(sightings=[_sighting(s, rid)])
     with monkeypatch.context() as m:
-        m.setattr(miner, "_rejected_mark_landed", lambda r: (_ for _ in ()).throw(RuntimeError("killed")))
+        m.setattr(miner, "_rejected_mark_landed", lambda *args: (_ for _ in ()).throw(RuntimeError("killed")))
         first = run(home)
     assert [o["outcome"] for o in first.outcomes][-2:] == ["landed", "land-failed"]  # control
     second = run(home)
@@ -1543,12 +1549,21 @@ def test_an_event_spool_is_durable_before_its_item_is_marked(home, root, backend
     assert path in before and str(Path(path).parent) in before
 
 
+def test_damaged_waiting_answer_recovers_before_landing(home, root, backend, tmp_path, monkeypatch):
+    _, _, _, answer = _saved_while_busy(home, root, backend, tmp_path, monkeypatch)
+    answer.path.write_text("{")
+    assert len(run(home).landed) == 1
+    assert not _waiting() and len(backend.specs) == 1
+    assert not list(answer.path.parent.iterdir())
+
+
 @pytest.mark.parametrize("bad", ["missing-item", "duplicate-item", "missing-cursor", "missing-learn",
                                  "future-contract", "bad-json", "unreadable", "checked-invalid"])
 def test_an_invalid_waiting_file_keeps_its_output_and_says_so(home, root, backend, tmp_path, monkeypatch, capsys,
                                                              bad):
     _sid, _path, _rows, a = _saved_while_busy(home, root, backend, tmp_path, monkeypatch)
     d = json.loads(a.path.read_text())
+    a.path.with_suffix(".json.bak").unlink()  # a legacy answer with no surviving mirror
     if bad == "missing-item":
         d["items"] = []
     elif bad == "duplicate-item":
@@ -1582,7 +1597,7 @@ def test_an_invalid_waiting_file_keeps_its_output_and_says_so(home, root, backen
     assert _rec(result)["waiting"]["unreadable"] == [a.path.name]
     assert journal_last()["waiting"]["unreadable"] == [a.path.name]
     (o,) = [o for o in result.outcomes if o["outcome"] == "waiting-unreadable"]
-    assert "manual repair" in o["reason"]
+    assert "retried" in o["reason"]
 
 
 def test_the_lock_flag_means_acquired_even_when_the_drain_then_fails(home, root, backend, tmp_path, monkeypatch):
@@ -1720,6 +1735,7 @@ def test_a_field_the_replay_reads_that_is_wrong_makes_the_file_unreadable(home, 
     assert a.items[0]["state"] == "writing" and a.items[0]["intent"]["output"] == "fold"  # control
     d = json.loads(a.path.read_text())
     e = d["items"][0]
+    a.path.with_suffix(".json.bak").unlink()  # exercise the case where neither copy can recover it
     if bad == "missing-record":
         del e["intent"]["record"]
     elif bad == "null-record":
@@ -1930,6 +1946,24 @@ def test_a_lesson_at_a_rejected_record_s_third_sighting_leaves_it_unmarked(home,
     assert [o["outcome"] for o in third.outcomes] == ["landed", "resurfaced"] and len(pending(home)) == 2
 
 
+def test_rejected_counter_read_fault_preserves_other_markers(home, monkeypatch):
+    miner._rejected_mark_landed("lrn-a0000001")
+    path = miner.miner_dir() / "rejected-sightings.json"
+    read = Path.read_text
+    def fault(p, *args, **kw):
+        if p == path:
+            raise OSError("transient read fault")
+        return read(p, *args, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", fault)
+        with pytest.raises(OSError):
+            miner._rejected_counter_bump("lrn-b0000002", "one")
+    assert miner._rejected_counter_bump("lrn-b0000002", "one") == 1
+    path.write_text("{")
+    assert miner._rejected_counter_bump("lrn-b0000002", "two") == 2
+    assert miner._rejected_counter_bump("lrn-a0000001", "new") == -1
+
+
 def test_a_resurface_decided_again_after_its_mark_was_lost_marks_the_rejected_record(home, root, backend,
                                                                                     tmp_path, monkeypatch):
     rid = "lrn-0000abda"
@@ -1939,7 +1973,7 @@ def test_a_resurface_decided_again_after_its_mark_was_lost_marks_the_rejected_re
         write_session(root, s, session_rows(s, host(tmp_path)))
         backend.answers[s] = output(sightings=[_sighting(s, rid)])
     with monkeypatch.context() as m:
-        m.setattr(miner, "_rejected_mark_landed", lambda r: (_ for _ in ()).throw(RuntimeError("killed")))
+        m.setattr(miner, "_rejected_mark_landed", lambda *args: (_ for _ in ()).throw(RuntimeError("killed")))
         run(home)
     (a,) = _waiting()
     assert len(pending(home)) == 1 and _rejected_marks()[rid] != "landed"  # control: copy landed, mark lost
@@ -1989,6 +2023,7 @@ def test_a_writing_lesson_whose_intent_names_a_record_is_unreadable(home, root, 
         d["items"][0]["intent"]["record"] = "lrn-66660011"
     else:
         d["items"][0]["failures"] = True
+    a.path.with_suffix(".json.bak").unlink()  # legacy answer with no recovery copy
     a.path.write_text(json.dumps(d))
     before = a.path.read_bytes()
     r = run(home)
@@ -2076,6 +2111,22 @@ def _three_sightings(home, root, backend, tmp_path, monkeypatch, rid, *, lose_ma
                           lambda *a: (_ for _ in ()).throw(OSError("synthetic counter write failure")))
             run(home)
     return rp
+
+
+@pytest.mark.parametrize("lost", ["{}", "{"])
+def test_lost_landed_marker_is_rebuilt_for_new_origins(home, root, backend, tmp_path, monkeypatch, lost):
+    rid = "lrn-7777a015"
+    _three_sightings(home, root, backend, tmp_path, monkeypatch, rid, lose_mark=False)
+    assert len(pending(home)) == 1 and _rejected_marks()[rid] == "landed"
+    path = miner.miner_dir() / "rejected-sightings.json"
+    path.with_suffix(".json.bak").unlink(missing_ok=True)  # pre-mirror cache
+    path.write_text(lost)
+    for n in range(3):
+        sid = f"s{n}neworigin-0000"
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+        backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
+        assert not run(home).landed
+    assert len(pending(home)) == 1 and _rejected_marks()[rid] == "landed"
 
 
 def _fourth_sighting(home, root, backend, tmp_path, rid):
@@ -2230,6 +2281,7 @@ def test_a_resurface_intent_s_count_must_be_a_count(home, root, backend, tmp_pat
     else:
         intent["sightings"] = {"bool": True, "negative": -1, "text": "three"}[bad]
     a.path.write_text(json.dumps(a.doc))
+    a.path.with_suffix(".json.bak").write_bytes(a.path.read_bytes())  # neither copy has a valid count
     before = a.path.read_bytes()
     r = run(home)
     assert _rec(r)["waiting"]["unreadable"] == [a.path.name]
@@ -2297,6 +2349,26 @@ def _fork_sharing_a_moment(home, root, backend, tmp_path, monkeypatch, kind, too
         else:
             backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
     return rid
+
+
+@pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
+def test_fork_event_is_deduped_after_a_preintent_fault(home, root, backend, tmp_path, monkeypatch, kind):
+    _fork_sharing_a_moment(home, root, backend, tmp_path, monkeypatch, kind, True)
+    lookup = "_find_record_path" if kind == "fire" else "_live_record"
+    real = getattr(miner, lookup)
+    faults = []
+    def fault(*args):
+        if not faults:
+            faults.append(True)
+            raise OSError("synthetic pre-intent failure")
+        return real(*args)
+    with monkeypatch.context() as mp:
+        mp.setattr(miner, lookup, fault)
+        run(home)
+    assert faults and len(_events(home, kind)) == 1
+    assert [a.items[0]["state"] for a in _waiting()] == ["waiting"]
+    run(home)
+    assert len(_events(home, kind)) == 1 and not _waiting()
 
 
 @pytest.mark.parametrize("kind,tool,fault", [("fire", True, True), ("recurrence-suspect", True, True),

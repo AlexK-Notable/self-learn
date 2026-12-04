@@ -203,6 +203,11 @@ def test_nearby_and_elsewhere_return_corrected_refs(session, roots):
     assert (v.outcome, v.ref.line) == ("elsewhere_in_file", 80)
 
 
+def test_moved_quote_uses_the_same_casefold_as_direct_comparison(session, roots):
+    v = refs.check_quote(session, "THE RETRY LOOP NEVER STOPPED", roots=roots)
+    assert (v.outcome, v.ref.line) == ("nearby", 13)
+
+
 def test_stitched(session, roots):
     v = refs.check_quote(session, "First part of a longer thought… A second part that sits", roots=roots)
     assert v.outcome == "stitched"

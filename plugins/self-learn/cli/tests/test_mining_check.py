@@ -298,6 +298,12 @@ def test_c11_a_failed_verification_is_nulled_and_the_lesson_kept(roots):
     assert (v["ref"]["line"], v["how"], v["verdict"]) == (18, "re-ran it", "exact")  # control
 
 
+def test_blank_verification_cannot_verify_a_lesson(roots):
+    res = run(spine_of(roots), output([lesson(verification={"line": 18, "quote": " ", "how": "passed"})]), roots)
+    assert res.checked["lessons"][0]["verification"] is None
+    assert reasons(res) == [("L1.verification", "verification-unchecked")]
+
+
 def test_c12_a_rule_check_for_an_unflagged_record_is_dropped(roots):
     flag = SpineFlag(REC, "user", 2, "lexical", "Trigger: t — Instruction: i")
     sp = spine_of(roots, flags=[flag])

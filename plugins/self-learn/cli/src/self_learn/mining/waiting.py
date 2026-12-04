@@ -2,7 +2,7 @@
 (new-miner R2, fix round 4; the user's design).
 
 When a session's answer passes the checker, the engine writes it here
-before landing anything: one JSON file per session answer, in
+before landing anything. Each answer and its recovery copy live in
 ``<miner dir>/pending/``, never inside a run folder (run folders are pruned
 to the newest 30; a waiting answer is kept until every item in it has
 landed or been dropped on purpose). Once the file is on disk, the session's
@@ -11,18 +11,21 @@ asked about those lines again, whatever happens to the landing.
 
 Every run that is not a preview lands the waiting answers under the ledger
 lock, oldest first, one item at a time. An item's state is written back to
-its file (a whole-file atomic rewrite) after its write completes, so a crash
+both files using atomic replacement. Before a side effect, both copies record
+the precise write intent. A crash
 between the two replays the item, and its landing's own deduplication
 (known origin, the target record's evidence, spooled and tracked events)
 makes the replay a no-op. A file whose items have all landed or been
-dropped is removed.
+dropped is retired together with its recovery copy after its checked tasks
+have reached the task queue and its judged UUIDs have reached their store.
 
 A file holds: ``contract``, ``session``, ``transcript`` (the file's path),
 ``run_id`` (the run that saved it), ``method_version``, ``saved_ns`` (the
 order answers drain in), ``saved_at``, ``halted``, ``cwd``, ``cursor`` (the
 entry the session's cursor takes at save), ``learn`` (what the judged-uuid
 store learns from it), ``checked`` (the ``miner-output/1`` document,
-verbatim) and ``items``: one per lesson, sighting and rule check of
+verbatim), ``tasks`` (checked task discoveries, absent in older answers)
+and ``items``: one per lesson, sighting and rule check of
 ``checked``, in that order, each ``{kind, index, state, failures}`` plus,
 once it has one, ``outcome``, ``reason`` and ``error``. Files are mode 0600:
 they hold redacted transcript text, as run folders do.
@@ -39,7 +42,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, TypeGuard
+from typing import Any, Callable, Iterable, TypeGuard
 
 from ..primitives import chrono, fsops
 from . import contract
@@ -90,6 +93,35 @@ STUCK_AFTER = contract.STUCK_AFTER
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
+def read_snapshot(path: Path, valid: Callable[[dict], bool], *, recover_io: bool = False) -> dict:
+    """Read the primary, falling back to its mirror only for absent or damaged bytes.
+    An I/O error on an existing primary must never start a writable empty store.
+    """
+    def read(source: Path) -> dict:
+        if source.is_symlink():
+            raise OSError(f"refusing linked snapshot: {source.name}")
+        doc = json.loads(source.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not valid(doc):
+            raise ValueError(f"invalid snapshot: {source.name}")
+        return doc
+
+    try:
+        return read(path)
+    except (OSError, ValueError) as primary:
+        if isinstance(primary, OSError) and not isinstance(primary, FileNotFoundError) and not recover_io:
+            raise
+        try:
+            return read(path.with_suffix(path.suffix + ".bak"))
+        except FileNotFoundError:
+            raise primary from None
+
+
+def write_snapshot(path: Path, text: str) -> None:
+    """A completed save leaves two private, atomically published copies."""
+    fsops.private_write(path, text)
+    fsops.private_write(path.with_suffix(path.suffix + ".bak"), text)
+
+
 def pending_dir(miner_dir: Path) -> Path:
     return Path(miner_dir) / PENDING_DIR
 
@@ -104,6 +136,7 @@ class Answer:
     #: save, or re-learned by a later run. Until then a finished answer
     #: is kept (fix round 5).
     learned: bool = field(default=False, compare=False)
+    tasks_stored: bool = field(default=False, compare=False)
 
     @property
     def session(self) -> str:
@@ -139,11 +172,11 @@ class Answer:
         return not self.waiting()
 
     def mark(self) -> None:
-        """Write the items' states back: one whole-file atomic rewrite
-        (temp file, fsync, rename)."""
-        fsops.private_write(self.path, _dumps(self.doc))
+        """Publish the current state to both private snapshots."""
+        write_snapshot(self.path, _dumps(self.doc))
 
     def remove(self) -> None:
+        self.path.with_suffix(".json.bak").unlink(missing_ok=True)
         self.path.unlink(missing_ok=True)
 
 
@@ -163,6 +196,7 @@ def save(
     cursor: dict[str, Any],
     learn: Iterable[str],
     checked: dict[str, Any],
+    tasks: Iterable[dict] = (),
 ) -> Answer:
     """Write one session's checked output as a waiting answer, atomically
     and fsync'd, before anything of it lands; raises ``OSError`` when it
@@ -186,12 +220,13 @@ def save(
         "cursor": cursor,
         "learn": sorted(set(learn)),
         "checked": checked,
+        "tasks": list(tasks),
         "items": items,
     }
     folder = pending_dir(miner_dir)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{ns:020d}-{_SLUG_RE.sub('_', session)[:80]}.json"
-    fsops.private_write(path, _dumps(doc))
+    write_snapshot(path, _dumps(doc))
     return Answer(path, doc)
 
 
@@ -243,7 +278,7 @@ def _valid(doc: object) -> bool:
     if not isinstance(learn, list) or not all(isinstance(u, str) and u for u in learn):
         return False
     checked = doc.get("checked")
-    if contract.validate_checked_output(checked):
+    if contract.validate_checked_tasks(doc.get("tasks", [])) or contract.validate_checked_output(checked):
         return False
     assert isinstance(checked, dict)
     expected = {(kind, i) for kind in ITEM_KINDS for i in range(len(checked[kind]))}
@@ -270,15 +305,13 @@ def load_all(miner_dir: Path) -> tuple[list[Answer], list[str]]:
         return [], []
     answers: list[Answer] = []
     broken: list[str] = []
-    for path in sorted(folder.glob("*.json")):
-        if not path.is_file() or path.is_symlink():
+    paths = set(folder.glob("*.json")) | {p.with_suffix("") for p in folder.glob("*.json.bak")}
+    for path in sorted(paths):
+        if path.is_symlink() or path.is_dir():
             continue
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = read_snapshot(path, _valid, recover_io=True)
         except (OSError, ValueError):
-            broken.append(path.name)
-            continue
-        if not _valid(doc):
             broken.append(path.name)
             continue
         answers.append(Answer(path, doc))

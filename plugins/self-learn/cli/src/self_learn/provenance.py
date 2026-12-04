@@ -258,7 +258,8 @@ class Send:
 class SentIndex:
     """Sends in time order (sign 3)."""
 
-    def __init__(self, sends: Iterable[Send] = ()) -> None:
+    def __init__(self, sends: Iterable[Send] = (), *, complete: bool = True) -> None:
+        self.complete = complete
         self._sends = sorted(sends, key=lambda s: s.at)
         self._times = [s.at for s in self._sends]
 
@@ -659,6 +660,8 @@ def _hermes_sends(configured: Path, generation: int, budget: PacketBudget | None
         except OSError:
             if budget is not None:
                 raise NotSmall("cannot verify Hermes stamps")
+            # An unrestricted read can still query SQLite. Unknown metadata
+            # rules out reusing or saving a cached result for this read.
             return None
 
     stamp = stamps()
@@ -677,8 +680,10 @@ def _hermes_sends(configured: Path, generation: int, budget: PacketBudget | None
     if budget is not None and after != stamp:
         raise NotSmall("Hermes database changed during query")
     if found is None:
-        if budget is not None and stamp is not None and stamp[0] is not None:
-            raise NotSmall("could not read Hermes database")
+        if stamp is None or stamp[0] is not None:
+            if budget is not None:
+                raise NotSmall("could not read Hermes database")
+            raise OSError("could not read Hermes database")
         return []
     # A view can repeat text across rows.
     cacheable = (size <= HERMES_BYTES and len(found) <= 4096
@@ -1317,6 +1322,7 @@ class _SweepCache:
     disk: dict[str, _Entry] | None = None
     files: int = 0
     parsed: int = 0
+    complete: bool = True
 
     def sends(self, key: str, st: os.stat_result, budget: PacketBudget | None, roots: Sequence[Path]) -> tuple[Send, ...]:
         with _DISK_LOCK:
@@ -1356,6 +1362,8 @@ class _SweepCache:
             stable = opened is not None and _same_transcript(opened, _path_stat(path))
         except OSError:
             stable = False
+        if not stable or unread:
+            self.complete = False
         if budget is not None and (not stable or opened is None or not _same_transcript(st, opened)):
             raise NotSmall("sender transcript changed")
         with _DISK_LOCK:
@@ -1493,7 +1501,10 @@ def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache
             if d.name == ".hermes":
                 if directory:
                     db_sends = _hermes_sends(d / "state.db", cache.generation, budget)
-                    sends += db_sends + _expand_files(db_sends, {}, budget=budget)
+                    unread: list[Path] = []
+                    sends += db_sends + _expand_files(db_sends, {}, unread, budget=budget)
+                    if unread:
+                        cache.complete = False
                 continue
             if directory:
                 candidates = _session_stats(d) if budget is None else _session_stats(d, budget)
@@ -1511,10 +1522,12 @@ def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache
                     except _ROW_ERRORS as exc:
                         if budget is not None:
                             raise NotSmall("cannot verify sender file") from exc
+                        cache.complete = False
                         continue
         except _ROW_ERRORS as exc:
             if budget is not None:
                 raise NotSmall("incomplete sender store listing") from exc
+            cache.complete = False
             continue
 
         # Scope the previous rows to this root's listing, outside the lock.
@@ -1540,4 +1553,4 @@ def _sweep(dirs: Iterable[Path], budget: PacketBudget | None, cache: _SweepCache
         _disk_save(final=False)
     else:
         budget.check()
-    return SentIndex(sends)
+    return SentIndex(sends, complete=cache.complete)
