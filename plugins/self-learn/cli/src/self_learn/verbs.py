@@ -9361,6 +9361,76 @@ def _reconsider_retirement_records(
     return _shelf_retirement_records(home, retire.reference, record_id, by=by)
 
 
+#: The verbs whose reconsider form retires a placed lesson's host entry
+#: after their ledger commit (:func:`_reconsider_retirement_if_routed`).
+RECONSIDER_RETIRING_VERBS = frozenset({"reject", "defer"})
+
+
+def _record_before_commit(home: Path, record_id: str, sha: str) -> tuple[str, Record] | None:
+    """The lesson's ledger path and record as they stood just before the
+    commit *sha* changed it, or ``None`` when the commit did not touch it
+    or the earlier bytes cannot be read."""
+    changed = gitops.git_path_list(home, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha)
+    for rel in changed:
+        if not rel.endswith(f"/{record_id}.md"):
+            continue
+        shown = gitops._git(home, "show", f"{sha}^:{rel}")  # noqa: SLF001
+        if shown.returncode != 0:
+            continue
+        try:
+            return rel, Record.from_text(shown.stdout)
+        except RecordError:
+            continue
+    return None
+
+
+def finish_reconsider_retirement(home: Path | str, record_id: str, sha: str, *, verb: str) -> list[str]:
+    """Crash recovery for a reconsider ``reject``/``defer`` (a-apply
+    hand-off, general review 2026-12-04): the verb commits the ledger
+    first -- a deferred lesson moves back to ``pending/`` -- and only then
+    takes the placed lesson's entry out of its host file. A process that
+    died in between left the host holding a lesson the ledger no longer
+    places, and an ordinary or narrowed recompile cannot find that
+    placement any more (it walks ``resolved/``). This reads the lesson as
+    it stood before the verb's commit *sha* and, when it was placed, runs
+    the verb's own retirement host phase for that placement, under the
+    same ledger and host locks. It is idempotent: a host whose entry
+    already left compiles to the same bytes, and a reference shelf no
+    longer naming the lesson is left alone. Returns the refusals that keep
+    the host result unestablished (empty when the host now holds what the
+    commit implies)."""
+    home = Path(home)
+    try:
+        before = _record_before_commit(home, record_id, sha)
+    except gitops.GitOpsError as exc:
+        return [f"{record_id}: its earlier placement could not be read ({exc})"]
+    if before is None or before[1].status != "routed":
+        return []
+    rel, record = before
+    message = gitops._git(home, "log", "-1", "--format=%s", sha).stdout.strip()  # noqa: SLF001
+    warnings: list[str] = []
+    post_notes: list[str] = []
+    try:
+        retire, preflight_warnings = _reconsider_retirement_preflight(
+            home, record, home / rel, verb=verb,
+        )
+        warnings.extend(preflight_warnings)
+        if retire.reference is not None:
+            shelf = retire.reference[0]
+            if not shelf.is_file() or record_id not in shelf.read_text(encoding="utf-8"):
+                return []
+        with _ledger_write(home) as recovered, _reconsider_retirement_lock(retire):
+            intents.announce_recovered(recovered)
+            _retirement_host_phase(
+                home, retire, record_id, note=None,
+                message=message or f"self-learn: {verb} {record_id}",
+                warnings=warnings, post_notes=post_notes, user_push=False,
+            )
+    except (VerbError, SheetLineError, HostsError, gitops.GitOpsError, OSError) as exc:
+        return [f"{record_id}: {exc}"]
+    return []
+
+
 def reject(
     home: Path | str,
     record_id: str,

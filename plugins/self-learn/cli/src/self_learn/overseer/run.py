@@ -5777,10 +5777,19 @@ def _mutation_proven_completed(
             )
             continue
         if row["verb"] in batch._HOST_OUTCOME_VERBS:  # noqa: SLF001 -- shared executor contract
+            # a-apply hand-off (2026-12-04): a reconsider reject/defer
+            # takes the placed lesson's line out after its ledger commit;
+            # a deferred lesson has left `resolved/`, where the recompile
+            # below looks. Finish that retirement first (a no-op when the
+            # lesson was not placed or its line already left).
+            refused = (
+                verbs.finish_reconsider_retirement(home, row["id"], sha, verb=row["verb"])
+                if row["verb"] in verbs.RECONSIDER_RETIRING_VERBS else []
+            )
             # Sweep 2, R2 (2026-09-27): this item's own target(s) only --
             # see steward._recovered_items.
             recomp = verbs.recompile(home, no_push=True, only_records=[row["id"]])
-            refused = verbs.recompile_refusals(recomp, row["id"])
+            refused = refused + verbs.recompile_refusals(recomp, row["id"])
             if refused:
                 completed[n] = batch.ItemResult(
                     n=n, id=row["id"], verb=row["verb"], rc=1,

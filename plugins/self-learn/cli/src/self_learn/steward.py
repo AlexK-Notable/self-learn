@@ -5140,6 +5140,26 @@ def _recovered_items(
                     detail=f"{verbs.RESTORE_REGION_SUBJECT}{item.id}" if restores else None,
                     evidence="ledger mutation and host result established by recompile",
                 )
+        elif item.verb in verbs.RECONSIDER_RETIRING_VERBS:
+            # a-apply hand-off (2026-12-04): a reconsider reject/defer of a
+            # placed lesson takes its line out of the host only after the
+            # ledger commit; a deferred lesson has left `resolved/`, so no
+            # recompile finds that placement. Finish the verb's own host
+            # retirement from the lesson as it stood before the commit.
+            refused = verbs.finish_reconsider_retirement(home, item.id, sha, verb=item.verb)
+            completed[item.n] = batch.ItemResult(
+                n=item.n,
+                id=item.id,
+                verb=item.verb,
+                rc=1 if refused else 0,
+                sha=sha,
+                state="unresolved-host" if refused else "applied",
+                detail=refused[0] if refused else None,
+                evidence=(
+                    "ledger mutation proven; host retirement not established"
+                    if refused else "ledger mutation proven; host retirement finished"
+                ),
+            )
         else:
             completed[item.n] = batch.ItemResult(
                 n=item.n,
