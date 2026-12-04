@@ -344,22 +344,46 @@ def _readable_tasks(doc: dict[str, Any]) -> None:
         len(tasks) - len(doc["tasks"]) if isinstance(tasks, list) else 1)
 
 
+#: Review B m9 (2026-12-04): why a waiting answer did not read. Only an
+#: I/O failure can read on a later try; damaged content cannot.
+UNREADABLE_IO, UNREADABLE_DAMAGED = "io", "damaged"
+
+
+def unreadable_reason(kind: str) -> str:
+    """What a person reads about a waiting answer that did not read."""
+    if kind == UNREADABLE_IO:
+        return "this waiting answer could not be read from disk this time; it is tried again next run"
+    return ("this waiting answer is damaged and no valid copy of it survives, so trying again cannot "
+            "read it; its lessons wait until a person restores a valid copy or removes the file "
+            f"(it is left in place in the miner's {PENDING_DIR} folder)")
+
+
 def load_all(miner_dir: Path) -> tuple[list[Answer], list[str]]:
     """Every waiting answer, oldest first; and the names of the files that
     do not read as one (they are left where they are, and reported)."""
+    answers, broken = load_all_with_reasons(miner_dir)
+    return answers, list(broken)
+
+
+def load_all_with_reasons(miner_dir: Path) -> tuple[list[Answer], dict[str, str]]:
+    """:func:`load_all`, with each unreadable file's kind
+    (:data:`UNREADABLE_IO` or :data:`UNREADABLE_DAMAGED`)."""
     folder = pending_dir(miner_dir)
     if not folder.is_dir():
-        return [], []
+        return [], {}
     answers: list[Answer] = []
-    broken: list[str] = []
+    broken: dict[str, str] = {}
     paths = set(folder.glob("*.json")) | {p.with_suffix("") for p in folder.glob("*.json.bak")}
     for path in sorted(paths):
         if path.is_symlink() or path.is_dir():
             continue
         try:
             doc = read_snapshot(path, _valid, recover_io=True)
-        except (OSError, ValueError):
-            broken.append(path.name)
+        except OSError:
+            broken[path.name] = UNREADABLE_IO
+            continue
+        except ValueError:
+            broken[path.name] = UNREADABLE_DAMAGED
             continue
         _readable_tasks(doc)
         answers.append(Answer(path, doc))
@@ -419,12 +443,11 @@ def preflight(miner_dir: Path) -> list[Row]:
     """``self-learn doctor miner``: how many answers and items wait, each
     stuck item (it keeps retrying; nothing drops it), and each file in
     ``pending/`` that does not read as a waiting answer. Reads only."""
-    answers, broken = load_all(miner_dir)
+    answers, broken = load_all_with_reasons(miner_dir)
     items = sum(len(a.waiting()) for a in answers)
     rows = [Row("OK", "waiting-answers", f"{len(answers)} waiting answer(s), {items} item(s) still to land")]
-    for name in broken:
-        rows.append(Row("WARN", "waiting-answer-unreadable",
-                        f"{PENDING_DIR}/{name} does not read as a waiting answer; it is left in place"))
+    for name, kind in broken.items():
+        rows.append(Row("WARN", "waiting-answer-unreadable", f"{PENDING_DIR}/{name}: {unreadable_reason(kind)}"))
     for st in stuck_items(answers):
         rows.append(Row(
             "WARN", "waiting-item-stuck",

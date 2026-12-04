@@ -1603,7 +1603,14 @@ def test_an_invalid_waiting_file_keeps_its_output_and_says_so(home, root, backen
     assert _rec(result)["waiting"]["unreadable"] == [a.path.name]
     assert journal_last()["waiting"]["unreadable"] == [a.path.name]
     (o,) = [o for o in result.outcomes if o["outcome"] == "waiting-unreadable"]
-    assert "retried" in o["reason"]
+    # review B m9 (2026-12-04): only a read that failed for an I/O reason
+    # can succeed on a retry; damaged content needs a person, and says so
+    if bad == "unreadable":
+        assert "tried again" in o["reason"] and "a person" not in o["reason"]
+    else:
+        assert "a person" in o["reason"] and "tried again" not in o["reason"]
+    (row,) = [ln for ln in lines if "waiting-answer-unreadable" in ln]
+    assert ("tried again" in row) == (bad == "unreadable") and ("a person" in row) == (bad != "unreadable")
 
 
 def test_the_lock_flag_means_acquired_even_when_the_drain_then_fails(home, root, backend, tmp_path, monkeypatch):

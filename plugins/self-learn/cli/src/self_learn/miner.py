@@ -3434,18 +3434,23 @@ def _run_session_engine(
     earlier: list[mining_waiting.Answer] = []
     unreadable: list[str] = []
     if not preview:
-        earlier, unreadable = mining_waiting.load_all(mdir)
-        for name in unreadable:
-            # its cursor and the store already moved: say so where a person looks
+        earlier, unread_kinds = mining_waiting.load_all_with_reasons(mdir)
+        unreadable = list(unread_kinds)
+        for name, kind in unread_kinds.items():
+            # its cursor and the store already moved: say so where a person
+            # looks, and truthfully (review B m9): only an I/O failure can
+            # read on a later try
             _outcome(result, f"pending:{name}", "waiting-unreadable",
-                     reason="no valid copy of this waiting answer could be read; it will be retried")
+                     reason=mining_waiting.unreadable_reason(kind))
         bad_tasks = sum(int(a.doc.get("tasks_unreadable") or 0) for a in earlier)
         if bad_tasks:
             log(f"run {run_id}: {bad_tasks} task(s) in waiting answers do not read and are left out; "
                 "their lessons land as usual")
+        damaged = sum(1 for k in unread_kinds.values() if k == mining_waiting.UNREADABLE_DAMAGED)
         if unreadable:
-            log(f"run {run_id}: {len(unreadable)} waiting answer file(s) do not read; they are left in "
-                "place for another recovery attempt (self-learn doctor miner)")
+            log(f"run {run_id}: {len(unreadable)} waiting answer file(s) do not read and are left in place; "
+                f"{len(unreadable) - damaged} could not be read from disk and are tried again next run, "
+                f"{damaged} are damaged and wait for a person to restore or remove them (self-learn doctor miner)")
 
     gate_seen: dict = {}
 
