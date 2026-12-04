@@ -2173,7 +2173,7 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 f"{len(result.folded)} folded, {len(result.recurrences)} "
                 f"recurrence(s), {result.fires} fire(s)"
             )
-            engine_info = result.engine if isinstance(result.engine, dict) else {}
+            engine_info = engine if isinstance(engine := getattr(result, "engine", None), dict) else {}
             for line in engine_info.get("notices") or ():
                 print(f"mine run: {line}")
             if result.status == "failed" and engine_info.get("reason"):

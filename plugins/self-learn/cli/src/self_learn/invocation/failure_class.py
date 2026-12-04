@@ -143,7 +143,7 @@ API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wro
 #: counted attempt, and the owner is told, with this step.
 _CREDIT_OUT = re.compile(r"\binsufficient_quota\b|credit balance", re.I)
 CREDIT_FIX = (
-    "the account is out of credit: top it up (add credit to the Anthropic "
+    "the account is out of credit and needs topping up (add credit to the Anthropic "
     "account); it does not reset on its own"
 )
 
