@@ -344,12 +344,28 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
 
 
 def archive_headers(home: Path, *, start: str = "", end: str = "9999", before: str | None = None,
-                    limit: int | None = None):
+                    limit: int | None = None, include_latest: bool = False):
     """Read only one bounded heading per requested date. The body stays on disk."""
     from . import weekly_facts
 
-    dates = (d for d in report_dates(home) if start <= d <= end and (before is None or d < before))
-    for day in islice(dates, limit):
+    dates = report_dates(home)
+    latest = None
+    if include_latest:
+        path = home / "overseer" / "latest-report.md"
+        try:
+            with path.open("rb") as stream:
+                heading = weekly_facts.parse_heading(stream.readline(1024).decode("utf-8")) or {}
+        except (ValueError, OSError):
+            heading = {}
+        latest_day = heading.get("date")
+        if latest_day and latest_day not in dates:
+            latest = heading
+            dates = sorted([*dates, latest_day], reverse=True)
+    selected = (d for d in dates if start <= d <= end and (before is None or d < before))
+    for day in islice(selected, limit):
+        if latest and latest["date"] == day:
+            yield {"date": day, "run_id": latest.get("run"), "error": None, "latest_only": True}
+            continue
         error = None
         try:
             with (home / "overseer" / f"{day}-report.md").open("rb") as handle:
@@ -422,7 +438,7 @@ def _question_states(home: Path, subjects: list[str]) -> dict:
 def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
     from . import report_titles
 
-    headers = list(archive_headers(home, before=before, limit=limit + 1))
+    headers = list(archive_headers(home, before=before, limit=limit + 1, include_latest=True))
     rows = []
     subjects = []
     for entry in headers[:limit]:
@@ -431,7 +447,7 @@ def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
         excerpt = None
         if not entry["error"]:
             try:
-                path = home / "overseer" / f"{entry['date']}-report.md"
+                path = home / "overseer" / ("latest-report.md" if entry.get("latest_only") else f"{entry['date']}-report.md")
                 found = _archive_subjects(path)
                 if not labels["gist"]:
                     with path.open("rb") as stream:

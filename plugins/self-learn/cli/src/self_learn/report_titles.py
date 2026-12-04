@@ -79,7 +79,7 @@ class ReportCandidate:
         text = self.path.read_text(encoding="utf-8")
         heading = weekly_facts.parse_heading(text) or {}
         linked_run = heading.get("run") if heading.get("date") == self.day else None
-        if self.run != linked_run:
+        if self.run != linked_run or (self.path.name == "latest-report.md" and heading.get("date") != self.day):
             raise ValueError("The publication changed.")
         return text
 
@@ -93,7 +93,7 @@ class ReportCandidate:
             raise ledger_ops.LedgerOpsError("Invalid report headline or gist.")
         with intents.ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
-            source = home / "overseer" / f"{self.day}-report.md"
+            source = self.path
             path = facts_path(home, self.day, self.run)
             if (path.resolve() != path or source.resolve() != source
                     or source.read_text(encoding="utf-8") != self.text):
@@ -116,11 +116,11 @@ class ReportCandidate:
 
 def inventory(home: Path) -> tuple[list[ReportCandidate], list[str]]:
     candidates, damaged = [], []
-    for entry in reversed(list(inbox_page.archive_headers(home))):
+    for entry in reversed(list(inbox_page.archive_headers(home, include_latest=True))):
         day, run = entry["date"], entry["run_id"]
         try:
             path = facts_path(home, day, run)
-            source = home / "overseer" / f"{day}-report.md"
+            source = home / "overseer" / ("latest-report.md" if entry.get("latest_only") else f"{day}-report.md")
             if entry["error"] or path.resolve() != path or source.resolve() != source:
                 raise ValueError
             data = _facts(path, day, run)
