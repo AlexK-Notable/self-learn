@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import attention, attribution, cases, consent, gitops, intents, settings, statements, workspace
+from . import report_answers
 from .primitives import chrono, fsops
 
 __all__ = [
@@ -146,12 +147,14 @@ class AnswerResult:
     warnings: list[str] = field(default_factory=list)
     registration: str | None = None
 
+    receipt: dict | None = None
+
     def to_json(self) -> dict[str, Any]:
         return {
             "item": self.item, "statement": self.statement, "choice": self.choice,
             "state": self.state, "transcript_row": self.transcript_row, "run": self.run,
             "recorded_as": self.recorded_as, "warnings": list(self.warnings),
-            "registration": self.registration,
+            "registration": self.registration, "receipt": self.receipt,
         }
 
 
@@ -812,16 +815,97 @@ def answer(
     note: str | None = None,
     launch: bool = True,
     words_from: int | None = None,
+    expected_revision: int | None = None,
+    question_version: str | None = None,
+    submission_token: str | None = None,
 ) -> AnswerResult:
-    """``self-learn attention answer`` (design r2 §3.4.1, §3.4.4). Raises
-    :class:`AnswerError` with the exit code of §4.6 when refused; nothing is
-    recorded then, except where the message says otherwise.
-
-    *words_from* (walk fixes, item 3) is the transcript row of words the
-    person already typed and sent on this item: an option is sent with
-    them as its note, citing the statement that already records them, so
-    they are never typed twice nor recorded as a second statement."""
+    """Record an answer under the commit lock. The two screens use the same
+    optional form precondition and submission key. Legacy callers still use
+    the current binding and the original answer rules."""
     home = Path(home)
+    guarded = any(v is not None for v in (expected_revision, question_version, submission_token))
+    token_key = fingerprint = None
+    if guarded:
+        if (type(expected_revision) is not int or expected_revision < 0
+                or not re.fullmatch(r"[a-f0-9]{64}", question_version or "")
+                or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", submission_token or "")
+                or not workspace.ITEM_ID_RE.fullmatch(item_id)):
+            raise AnswerError("a report answer needs its item, revision, question version and "
+                              "submission token", EXIT_USAGE)
+        token_key = report_answers.digest(submission_token)
+        fingerprint = report_answers.digest([item_id, expected_revision, question_version, option,
+                                             text, draft_id, ref, session, confirm, note, words_from,
+                                             _actor()])
+    try:
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+            if token_key:
+                previous = _previous_submission(home, item_id, token_key, fingerprint)
+                if previous is not None:
+                    return previous
+            return _record_answer(
+                home, item_id, option=option, text=text, draft_id=draft_id, ref=ref, session=session,
+                confirm=confirm, note=note, launch=launch, words_from=words_from,
+                expected_revision=expected_revision, question_version=question_version,
+                token_key=token_key, fingerprint=fingerprint,
+            )
+    except intents.LedgerStoppedError:
+        # Outside the ledger lock, workspace.append can keep this one repair
+        # click pending on the host. No other stopped answer may be held.
+        if (not guarded and not _agent() and option and not (text or "").strip()
+                and draft_id is None and ref is None and words_from is None):
+            item = _find(home, item_id)
+            if item and item["kind"] == "broken.stopped":
+                return _approve_while_stopped(home, item, option)
+        raise _held() from None
+
+
+def _previous_submission(home: Path, item_id: str, token_key: str,
+                         fingerprint: str | None) -> AnswerResult | None:
+    # A missing journal is the first submission. Fail closed on damage:
+    # best-effort workspace.rows could silently skip the first submission.
+    try:
+        rows = report_answers.journal(workspace.transcript_path(home, item_id))
+    except (OSError, ValueError) as exc:
+        raise AnswerError("Cannot verify the previous submission. Refresh before answering.",
+                          EXIT_REFUSED) from exc
+    for row in reversed(rows):
+        if row.get("submission_key") != token_key:
+            continue
+        if row.get("request_hash") != fingerprint:
+            raise AnswerError("This submission token was used for a different answer.", EXIT_REFUSED)
+        if row.get("kind") == "answer-receipt":
+            try:
+                result = AnswerResult(**row["result"])
+                result.receipt = report_answers.receipt_by_ref(
+                    home, result.choice or result.statement, row["answer_revision"])
+                return result
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise AnswerError("The original receipt cannot be read. No answer was retried.",
+                                  EXIT_REFUSED) from exc
+        raise AnswerError("This submission started but has no completion receipt. Check the "
+                          "workspace before making another decision.", EXIT_REFUSED)
+    return None
+
+
+def _record_answer(
+    home: Path,
+    item_id: str,
+    *,
+    option: str | None = None,
+    text: str | None = None,
+    draft_id: str | None = None,
+    ref: str | None = None,
+    session: str | None = None,
+    confirm: bool = False,
+    note: str | None = None,
+    launch: bool = True,
+    words_from: int | None = None,
+    expected_revision: int | None,
+    question_version: str | None,
+    token_key: str | None,
+    fingerprint: str | None,
+) -> AnswerResult:
     agent = _agent()
     if isinstance(text, str) and not text.strip():
         text = None
@@ -864,11 +948,26 @@ def answer(
             f"the reply matched the secret scan ({rule}); nothing was recorded. Leave the "
             "secret out and send it again", EXIT_USAGE,
         )
-    stopped = _ledger_stopped(home)
-    items = _items(home)
-    item = _find(home, item_id, items)
+    try:
+        items = _items(home)
+        item = _find(home, item_id, items)
+    except Exception as exc:  # a failed preflight must never fall through to a write
+        raise AnswerError("Cannot read the current Inbox item. Refresh before answering.",
+                          EXIT_REFUSED) from exc
     if item is None:
-        raise AnswerError(f"unknown or closed item {item_id}", EXIT_UNKNOWN)
+        raise AnswerError(f"unknown or closed item {item_id}", EXIT_REFUSED if token_key else EXIT_UNKNOWN)
+    subject = str(item.get("subject") or "")
+    is_question = (report_answers.QUESTION_ID_RE.fullmatch(subject) is not None and
+                   (item["kind"].startswith("ask.") or item["kind"] in
+                    ("decided.ask-default", "decided.reading", "approved.pending")))
+    if token_key or item["kind"] == "decided.reading":
+        binding = report_answers.project_questions(home, None, [{"subject_id": subject}],
+                                                   items=items)[0]
+        if (not is_question or binding["item_id"] != item_id or
+                (token_key and (binding["revision"] != expected_revision or
+                                binding["question_version"] != question_version))):
+            raise AnswerError("This question or answer has changed or is unavailable. Refresh "
+                              "and review the current receipt before sending.", EXIT_REFUSED)
     if not any(i["id"] == item["id"] for i in items):
         # Walk 2 gate r1 F1: an answer to an answered ask (an old tab, an old
         # link, "Change my answer") whose subject has moved on to a listed
@@ -894,15 +993,6 @@ def answer(
                 f"{item_id} has moved on: it is now {successor['id']}; answer it there. Nothing "
                 "was recorded", EXIT_REFUSED,
             )
-    if stopped:
-        # Nothing can be committed while a ledger write is STOPPED. The one
-        # answer that must still work then is the person's "Have an agent
-        # look at it" on the item that says so (§3.4.8): it is held on this
-        # machine and launched; `done` commits it once the intent is cleared.
-        if (item["kind"] == "broken.stopped" and option is not None and not agent
-                and text is None and draft_id is None):
-            return _approve_while_stopped(home, item, option)
-        raise _held()
     ask_row = item.get("_ask") if isinstance(item.get("_ask"), dict) else _ask_row(
         home, item.get("subject"))
     if item["kind"].startswith("decided.") and item["kind"] != "decided.ask-default":
@@ -951,7 +1041,9 @@ def answer(
             )
         # A register option always asks once more (§0 call 3: it writes
         # another repo's history or registers a host), whatever the ask says.
-        if (chosen.get("confirm") or chosen.get("effect") == "register") and not confirm:
+        needs_confirm = (chosen.get("confirm") or chosen.get("effect") == "register" or
+                         (token_key and chosen.get("effect") == "approve"))
+        if needs_confirm and not confirm:
             raise AnswerError(
                 f"«{chosen.get('label')}» asks once more before it acts; send it again with "
                 "--confirm", EXIT_REFUSED,
@@ -1000,16 +1092,28 @@ def answer(
         if proof_ref is not None else None
     )
 
+    next_revision = None
+    if is_question:
+        if expected_revision is None:
+            state = report_answers.project_questions(home, None, [{"subject_id": subject}],
+                                                     bindings=False)[0]
+            expected_revision = state["revision"]
+        if expected_revision is not None:
+            next_revision = expected_revision + 1
+
     result = AnswerResult(item=item["id"])
 
     # -- what the option does before anything is recorded (a refused act
     #    leaves the question open, nothing recorded: S-103's order)
+    submission = {"submission_key": token_key, "request_hash": fingerprint} if token_key else {}
     if effect == "register":
         if ask_row is None or not ask_row.get("register"):
             raise AnswerError(f"{option} registers nothing: the ask carries no register",
                               EXIT_REFUSED)
         from .overseer import conversation
 
+        if submission:
+            _seal(home, item, {"role": "system", "kind": "answer-started", **submission})
         try:
             sentence, _registered = conversation._register_core(  # noqa: SLF001
                 home, ask_row, consent=authority,
@@ -1033,7 +1137,7 @@ def answer(
         "text": text if effect != "ran-sudo" else None,
         "option": chosen.get("id") if chosen else None,
         "draft_id": draft_id, "draft_text": draft_text if origin.startswith("draft-") else None,
-        "ref": ref,
+        "ref": ref, **submission,
     }
     if words_from is not None:
         row["words_from"] = words_from
@@ -1043,7 +1147,11 @@ def answer(
 
     # -- the person's words (typed, or relayed by an agent)
     if text is not None and origin in ("typed", "relayed") and effect != "ran-sudo":
-        source = {"message_ref": message_ref if origin == "typed" else ref, "surface": "inbox"}
+        source: dict[str, Any] = {"message_ref": message_ref if origin == "typed" else ref, "surface": "inbox"}
+        if is_question:
+            source.update(question_id=subject, workspace_ref=message_ref)
+            if next_revision is not None:
+                source["answer_revision"] = next_revision
         result.statement = statements.add(
             home, verbatim=text, source=source, recorded_by=_actor(),
             answers=_answers_for(item, ask_row, for_choice=False), scope={"level": "user", "host": None},
@@ -1071,6 +1179,10 @@ def answer(
             "statement": result.statement or reused_statement,
             "proof": proof_ref, "recorded_by": _actor(), "note": note,
         }
+        if next_revision is not None:
+            choice_row["answer_revision"] = next_revision
+        if words_from is not None:
+            choice_row["words_from"] = words_from
         from .overseer import conversation
 
         with attribution.acting(authority):
@@ -1097,6 +1209,18 @@ def answer(
     result.recorded_as = recorded_as_words(
         origin, with_choice=result.choice is not None, words_from=words_from is not None,
     )
+    if is_question:
+        result.receipt = report_answers.recorded_receipt(home, subject, result.choice or result.statement,
+                                                         ask_row or {})
+    if token_key:
+        if result.receipt is None:
+            raise AnswerError("The answer was written but its receipt could not be verified. "
+                              "Refresh the workspace.", EXIT_FAILED)
+        completion = result.to_json()
+        del completion["receipt"]
+        _seal(home, item, {"role": "system", "kind": "answer-receipt",
+                           "answer_revision": result.receipt["revision"], "result": completion,
+                           **submission})
     return result
 
 
