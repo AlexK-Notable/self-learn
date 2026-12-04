@@ -5135,11 +5135,29 @@ def _maintenance_result(home: Path, operation: dict) -> dict | None:
         action = payload.get("action", "add")
         if action == "add":
             baseline = set(operation.get("baseline") or [])
+            # Match what add_entry serializes and its reader returns. Optional
+            # empty lists have no field at all in the stored entry.
+            expected = {k: v for k, v in payload.items() if k not in {"action", "by", "held_since"}}
+            if expected.get("source") == "system-reading":
+                expected.pop("recorded_by", None)  # stored only for an own-words entry
+            for key in ("because", "ref"):
+                if isinstance(expected.get(key), str):
+                    expected[key] = user_model._parse_scalar(expected[key].strip())
+            if isinstance(expected.get("title"), str):
+                expected["title"] = expected["title"].rstrip()
+            lists = {}
+            for key in ("conditions", "statements", "basis"):
+                if key in expected:
+                    try:
+                        values = user_model._text_list(key, expected.pop(key))
+                    except user_model.UserModelUsageError:
+                        return None  # let the normal writer report the invalid payload
+                    lists[key] = user_model._parse_scalar(user_model._fmt_list(values))
             matches = [
                 row for row in _model_entries(home)
                 if row.get("id") not in baseline
-                and all(row.get(key) == value for key, value in payload.items()
-                        if key not in {"action", "by", "held_since"})
+                and all(row.get(key) == value for key, value in expected.items())
+                and all(row.get(key, []) == value for key, value in lists.items())
             ]
             if len(matches) == 1:
                 return {"state": "applied", "id": matches[0]["id"], "recovered": True}
