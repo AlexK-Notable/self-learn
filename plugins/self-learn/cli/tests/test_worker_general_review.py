@@ -20,3 +20,33 @@ def test_edit_during_session_declines_plain_and_merge(env, sdk_fake_worker, monk
     assert "A revised paragraph." in record.read_text()
     assert set(result.not_installed) == {edited + ".yaml", merge.name}
     assert not list(env.proposals.glob("*.yaml"))
+
+
+def test_uncompilable_hook_never_lands(env, sdk_fake_worker, monkeypatch):
+    from support import hook_proposal_fields, make_knowledge
+    from self_learn.ledger_ops import create_record
+    from test_repair import _dump, _valid_trace
+
+    record = make_knowledge(scope="skill:s")
+    create_record(env.home, record)
+    data = _valid_trace(env, destination="hook", alternates=["claude-md"])
+    data.update(hook_proposal_fields())
+    staged = worker.stage_dir() / f"{record.id}.yaml"
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", _write_script(staged, _dump(data)))
+    result = worker.run(env.home)
+    assert staged.name in result.invalid_deleted
+    assert not (env.proposals / staged.name).exists()
+    assert not worker._read_install_journal()
+
+    # A worker from before the fix copied the draft before its stamp failed.
+    from self_learn.normalize import sha_anchor
+    from support import commit_all
+
+    dest = env.proposals / staged.name
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text(_dump(data))
+    commit_all(env.home, "reconciled interrupted worker draft")
+    worker._write_install_journal({dest: sha_anchor(dest.read_text())})
+    worker.run(env.home)
+    assert not dest.exists()
+    assert dest not in worker._read_install_journal()

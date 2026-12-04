@@ -73,6 +73,7 @@ from .ledger_ops import (
     ProposalError,
     _dump_yaml,
     _dumps_yaml,
+    _generate_hook_script,
     _load_pending,
     find_record_path,
     is_unanalyzed,
@@ -3096,6 +3097,8 @@ def _check_proposal_file(
                 record_text=pending_record.to_text(),
                 scope=pending_record.scope,
             )
+            if is_hook:
+                _generate_hook_script(pending_record, data)
             if roster is not None:
                 dishonest = _roster_sha_dishonest(data, roster)
                 if dishonest is not None:
@@ -3330,6 +3333,27 @@ def _validate_written(
     expected = {e.record.id: sha_anchor(e.record.body) for e in batch}
     _clean_stale_install_temps(home)
     journal = _read_install_journal()
+
+    # Older workers could copy an uncompilable hook before discovering
+    # the error in stamp_proposal. The journal proves which bytes we own.
+    for entry in batch:
+        dest = entry.proposal_path
+        if dest not in journal or _dest_state(dest)[0] != journal[dest]:
+            continue
+        try:
+            data = read_proposal(dest)
+            if data.get("destination") != "hook" or not entry.path.is_file():
+                continue
+            record = Record.from_path(entry.path)
+        except (OSError, ValueError, ProposalError, RecordError):
+            continue
+        try:
+            _generate_hook_script(record, data)
+        except ProposalError as exc:
+            log(f"run: removing interrupted uncompilable hook {dest.name} ({exc})")
+            _git_rm_or_unlink(home, dest, result)
+            del journal[dest]
+            _write_install_journal(journal)
 
     for path in staged:
         dest = _resolve_destination(path, batch_by_id)
