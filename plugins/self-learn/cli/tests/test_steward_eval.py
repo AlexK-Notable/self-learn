@@ -196,11 +196,16 @@ def test_steward_decision_shape_and_named_mutation(fixture, tmp_path, monkeypatc
     # second session is only ever S-71 §5's LEDGER repair turn: several of
     # these fixtures are decision shapes whose lines this sandbox ledger
     # would refuse (a `local` route of a skill-scope lesson, a revise of a
-    # section it does not have), and the repair session rewrites the same
-    # files. Never a format repair.
+    # section it does not have). Two maintenance fixtures put a note on a
+    # pending sandbox lesson, which leaves it queued. The repair session
+    # rewrites the same files in each case.
     prompts = captured["prompts"]
     assert result.calls == len(prompts) and result.calls in (1, 2)
-    if result.calls == 2:
+    if fixture["id"] in {"false-recurrence", "widening-system-reading"}:
+        assert result.calls == 2
+        repair = prompts[1].split("=== repair ===", 1)[1]
+        assert f"record {ids[0]}: this case leaves it pending" in repair
+    elif result.calls == 2:
         repair = prompts[1].split("=== repair ===", 1)[1]
         assert "The ledger would refuse these" in repair
     stage = captured["stage"]

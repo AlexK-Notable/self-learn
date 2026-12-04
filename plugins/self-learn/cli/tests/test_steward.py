@@ -2727,7 +2727,7 @@ def test_a_sheet_that_applied_and_refused_does_not_halt_later_cases_or_maintenan
     assert dispositions[other_id]["state"] == "applied"
 
 
-def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
+def test_a_ledger_refusal_is_retried_and_parked_after_the_retry_window(
     tmp_path, monkeypatch
 ):
     """The ledger refuses an item of an accepted decision at dispatch, every
@@ -2736,12 +2736,13 @@ def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
     steward's judgment, so the record is not stamped `refused` (terminal:
     it would drop out of every later run while still pending --
     lrn-351ba705, 2026-09-21). S-68: the case stays `unfinished`, each run
-    re-drives it with no new model call, and at the cap the record is
+    re-drives it with no new model call, and after a week the record is
     parked for the overseer carrying the LEDGER'S refusal text."""
     home = make_home(tmp_path)
     rid = _seed_fresh_proposals(home, 1)[0]
     _enable_steward(home)
-    monkeypatch.setattr(overseer_notify, "send", lambda *a, **k: None)
+    notices = []
+    monkeypatch.setattr(overseer_notify, "send", lambda home, kind, summary, ids: notices.append(summary))
     calls = 0
 
     def invoke(spec):
@@ -2768,18 +2769,27 @@ def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
     first = steward.run(home)
     second = steward.run(home)
     third = steward.run(home)
+    assert third.unfinished == [rid] and third.abandoned == []
+    packet = _head_manifest(home, first.run_id)["packets"][0]
+    assert packet["attempt_count"] == 1
+    assert packet["retry_since"]
+    # Resume an otherwise identical packet whose first refusal is a week old.
+    steward._update_manifest(home, first.run_id, reason="age the test refusal",
+                             update=lambda current: current["packets"][0].update(
+                                 retry_since="2000-01-01T00:00:00Z"))
+    expired = steward.run(home)
 
     assert calls == 1, "the decision stands; no run asked the model again"
     assert dispatched == ["reject", "reject", "reject"], "every run re-drove the refused item"
     assert first.status == "partial" and first.unfinished == [rid] and first.decided == []
     assert second.unfinished == [rid] and second.abandoned == []
-    assert third.abandoned == [rid]
+    assert expired.abandoned == [rid]
     assert [row["id"] for row in ledger_ops.list_items(home)] == [rid], "nothing was written"
     rows = cases.list_cases(home, record_id=rid, parked_for="overseer", parked_reason="attempts-exhausted")
     assert len(rows) == 1
     assert first.run_id is not None
     disposition = _head_manifest(home, first.run_id)["packets"][0]["dispositions"][rid]
-    assert disposition["state"] == "abandoned" and disposition["attempts"] == 3
+    assert disposition["state"] == "abandoned" and disposition["attempts"] == 1
     assert "simulated ledger refusal" in disposition["reason"], disposition["reason"]
     assert f"reject {rid}:" in disposition["reason"]
     view = cases.show(home, rows[0]["case"], evidence_only=False)
@@ -2789,7 +2799,9 @@ def test_a_ledger_refusal_is_retried_and_parked_with_its_reason_at_the_cap(
     # the question tells the overseer the steward DID decide and the ledger refused
     assert "the ledger refused the decision's items" in view.sections["Identity and scope"]
     # the record was NOT dropped as a bookkeeping unit beside its own parking
-    assert third.abandoned_units == []
+    assert expired.abandoned_units == []
+    assert any("ledger refused" in notice for notice in notices)
+    assert all("decided none" not in notice for notice in notices)
 
 
 def test_a_preview_refusal_leaves_the_lesson_unfinished_and_the_next_run_applies_it(

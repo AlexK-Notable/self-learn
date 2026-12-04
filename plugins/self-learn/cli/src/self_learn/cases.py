@@ -79,6 +79,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import sys
+import threading
 import re
 import uuid
 from collections.abc import Iterator
@@ -172,6 +175,8 @@ PARKED_REASONS = frozenset(
         # the overseer the same thing every parked case does (decide the
         # lesson itself) with the recorded failure reason as its evidence:
         # what stopped the steward was the machinery, not the merits.
+        # Also used when two decisions on a lesson leave it queued. The
+        # parked case names the limit that was reached.
         "attempts-exhausted",
         # 02-schema §3a (S-71, 2026-09-23): also written by a RUNNER only --
         # the steward decided and the ledger refused the decision's line for
@@ -1248,12 +1253,7 @@ def record(
             sha = gitops.stage_and_commit(home, touched, message, question)
             if sha is None:  # pragma: no cover — never allow_empty here
                 raise CaseError("case record: internal — commit produced nothing")
-            # Gate r2 S3: `_update_index` is now always a full rebuild
-            # (no incremental upsert of a single row) — a second call
-            # keyed on `supersedes` would rebuild the exact same index
-            # from the exact same on-disk files a second time for no
-            # reason; one call after the commit covers both the new
-            # case and its predecessor's `superseded_by` flip.
+            # The refresh sees both new and superseded case files.
             intents.finish(intent)
             _update_index(home, case_id)
     finally:
@@ -1579,13 +1579,13 @@ def _index_row(path: Path, home: Path) -> dict:
     }
 
 
-def _serialize_index(rows: list[dict]) -> str:
+def _serialize_index(rows: list[dict], stamps: dict, head: str | None, dirty_records: list[str]) -> str:
     # Gate r2 S4: `_index_row` now always fills `case` (filename stem on
     # a parse failure), but this sort stays defensive against a `None`
     # regardless — a `TypeError` here would hide the whole population
     # exactly like the bug this item fixes.
     rows_sorted = sorted(rows, key=lambda r: r.get("case") or "")
-    return json.dumps({"cases": rows_sorted}, indent=2, sort_keys=True) + "\n"
+    return json.dumps({"cases": rows_sorted, "files": stamps, "head": head, "dirty_records": dirty_records}, indent=2, sort_keys=True) + "\n"
 
 
 def _load_index(cache_dir: Path) -> list[dict]:
@@ -1596,10 +1596,10 @@ def _load_index(cache_dir: Path) -> list[dict]:
     return list(data.get("cases") or [])
 
 
-def _write_index(cache_dir: Path, rows: list[dict]) -> Path:
+def _write_index(cache_dir: Path, rows: list[dict], stamps: dict, head: str | None, dirty_records: list[str]) -> Path:
     path = _index_path(cache_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fsops.atomic_write(path, _serialize_index(rows), fsync=True)
+    fsops.atomic_write(path, _serialize_index(rows, stamps, head, dirty_records), fsync=True)
     return path
 
 
@@ -1623,70 +1623,161 @@ def _index_lock(cache_dir: Path):
             lease.release()
 
 
-def _update_index(home: Path, case_id: str) -> Path:
-    """Called after every write (§1.8: "the CLI updates it incrementally
-    after each write") — cache-only, `NOT_REPO_TRUTH`: even though every
-    call site (`record`, `receipt`, `observe`) happens to run textually
-    inside that writer's own `ledger_write` span, the index file itself
-    is never part of the ledger's git-tracked truth.
+def _case_stamps(home: Path) -> dict[str, list[int]]:
+    stamps = {}
+    for path in _cases_root(home).glob("*/case-*.md"):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue  # concurrent delete; a subsequent read sees its new population
+        stamps[path.relative_to(home).as_posix()] = [
+            info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+        ]
+    return stamps
 
-    Gate r2 S3: this used to be a true incremental upsert (replace only
-    *case_id*'s own row, keep every other cached row as-is) — which
-    silently PROPAGATES a stale row AND erases `_index_is_stale`'s own
-    staleness signal: rewriting the file gives it a newer mtime than
-    every case file on disk, so the next writer's upsert sees the index
-    as fresh and never rebuilds it. `test_e_rebuild_equals_incremental_
-    byte_for_byte` already proves incremental and full-rebuild are the
-    SAME pure function of file content, byte for byte, and case counts
-    are small — so this now simply delegates to :func:`rebuild_index`
-    (under the SAME `_index_lock`, via that call), rebuilding the whole
-    index every time rather than trying to reason about which rows are
-    still fresh. `case_id` is kept as a parameter for every call site's
-    unchanged signature; the rebuild does not use it."""
+
+def _update_index(home: Path, case_id: str) -> Path:
+    """Refresh the changed case, its predecessor and any bypassed writes."""
     from . import worker
 
-    cache_dir = worker.cache_dir(home)
-    return rebuild_index(cache_dir, home)
+    cache = worker.cache_dir(home)
+    with _index_lock(cache):
+        try:
+            old = json.loads(_index_path(cache).read_bytes())
+        except (OSError, ValueError):
+            old = {}
+        return _refresh_index(cache, home, old if isinstance(old, dict) else {}, case_id)
+
+
+def _refresh_index(cache: Path, home: Path, old: dict, changed: str | None = None) -> Path:
+    stamps = _case_stamps(home)
+    if not stamps:
+        return _write_index(cache, [], {}, None, [])
+    previous = old.get("files") or {}
+    by_id = {r.get("case"): r for r in old.get("cases") or []}
+    try:
+        head = gitops._git(home, "rev-parse", "--verify", "HEAD")
+        sha = head.stdout.strip() if head.returncode == 0 else None
+        status = gitops._git(home, "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all")
+        dirty_records = sorted({
+            Path(entry[3:]).stem for entry in status.stdout.split("\0")
+            if Path(entry[3:]).name.startswith("lrn-")
+        }) if status.returncode == 0 else []
+        if status.returncode:
+            previous = {}
+            sha = None
+        # A dirty lesson can be restored to HEAD without changing HEAD.
+        changed_records = set(dirty_records).union(old.get("dirty_records") or [])
+        if previous:
+            # The first cited lesson supplies two derived fields. Its move or
+            # edit invalidates every citing row, even when the case didn't move.
+            old_head = old.get("head")
+            if isinstance(old_head, str) and re.fullmatch(r"[a-f0-9]{40,64}", old_head):
+                diff = gitops._git(home, "diff", "--name-only", "--no-renames", "-z", old_head)
+                if diff.returncode == 0:
+                    changed_records.update(Path(name).stem for name in diff.stdout.split("\0")
+                                           if Path(name).name.startswith("lrn-"))
+                else:
+                    previous = {}
+            else:
+                previous = {}
+    except (gitops.GitOpsError, OSError):
+        # Git changes tell us which cached lesson classifications to reuse.
+        # A failed lookup can still rebuild every row from the case files.
+        sha, dirty_records, changed_records, previous = None, [], set(), {}
+    rows = []
+    for rel, stamp in stamps.items():
+        case_id = Path(rel).stem
+        row = by_id.get(case_id)
+        if (case_id == changed or stamp != previous.get(rel) or row is None
+                or "scope_kind" not in row or changed_records.intersection(row.get("records") or [])):
+            row = _index_row(home / rel, home)
+        rows.append(row)
+    return _write_index(cache, rows, stamps, sha, dirty_records)
 
 
 def rebuild_index(cache_dir: Path | str, home: Path | str) -> Path:
-    """Rebuild `<cache>/cases/index.json` from the case files on disk,
-    under the cache-dir `_index_lock` (item 5) — cache-only
-    (`NOT_REPO_TRUTH`), never the ledger lock. Atomic (tmp + replace) via
-    `_write_index`/`fsops.atomic_write`."""
-    home = Path(home)
-    cache_dir = Path(cache_dir)
-    with _index_lock(cache_dir):
-        rows = [_index_row(p, home) for p in sorted(_cases_root(home).glob("*/case-*.md"))]
-        return _write_index(cache_dir, rows)
+    """Verify all case files and atomically replace the cache under its own lock."""
+    cache = Path(cache_dir)
+    with _index_lock(cache):
+        return _refresh_index(cache, Path(home), {})
 
 
-def _index_is_stale(cache_dir: Path, home: Path) -> bool:
-    """Astra 6 / item 5: the index is stale — and must be rebuilt before
-    being trusted — when it is absent, OR any case file on disk is newer
-    than the index file (a write landed without going through this
-    module's own incremental upsert, e.g. a restored/copied ledger), OR
-    the case-file count on disk differs from the row count in the index
-    (a write or a deletion the incremental path never saw), OR any
-    cached row lacks `scope_kind` (O-1 fold r1: a cache written by code
-    from before this fold has the RIGHT mtime and the RIGHT row count —
-    neither check above catches it — so a missing key, not merely a
-    `None` value, is its own staleness signal; otherwise a pre-fold
-    cache would leave `overseer.population.coverage_update` refusing
-    every row forever)."""
-    index_file = _index_path(cache_dir)
-    if not index_file.exists():
-        return True
-    case_files = sorted(_cases_root(home).glob("*/case-*.md"))
-    index_mtime = index_file.stat().st_mtime
-    if any(p.stat().st_mtime > index_mtime for p in case_files):
-        return True
-    rows = _load_index(cache_dir)
-    if len(rows) != len(case_files):
-        return True
-    if any("scope_kind" not in row for row in rows):
-        return True
+# Warm readers can skip the file walk only with positive evidence that no
+# case changed. Watch the root (month creation) before its children. Any
+# event, including a watch loss or queue overflow, invalidates the scan.
+# One descriptor per reading thread; switching ledgers releases the old one.
+_case_watch = threading.local()
+
+
+def _watch_case_files(root: Path, index_stat: os.stat_result) -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        root_stat = root.stat()
+    except OSError:
+        return False
+    signature = (root, root_stat.st_dev, root_stat.st_ino,
+                 index_stat.st_dev, index_stat.st_ino, index_stat.st_ctime_ns)
+    previous = getattr(_case_watch, "current", None)
+    if previous is not None:
+        old_signature, stream, poller = previous
+        if old_signature == signature and not poller.poll(0):
+            return True
+        stream.close()
+        _case_watch.current = None
+    try:
+        import ctypes
+        import select
+
+        libc = ctypes.CDLL(None)
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd < 0:
+            return False
+        stream = os.fdopen(fd, "rb", buffering=0)
+        # modify, attrib, close-write, moves, creates, deletes, self moves/deletes
+        mask = 0x00000FCE
+        if libc.inotify_add_watch(fd, os.fsencode(root), mask) >= 0 and all(
+            libc.inotify_add_watch(fd, os.fsencode(month), mask) >= 0
+            for month in root.iterdir() if month.is_dir()
+        ):
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            _case_watch.current = (signature, stream, poller)
+        else:
+            stream.close()
+    except (AttributeError, OSError):
+        pass  # no notification support here: use the normal filesystem checks
     return False
+
+
+def _read_case_rows(cache_dir: Path, home: Path) -> list[dict]:
+    path = _index_path(cache_dir)
+    try:
+        with path.open("rb") as file:
+            stat = os.fstat(file.fileno())
+            data = json.load(file)
+    except FileNotFoundError:
+        data = {}
+    else:
+        rows = data.get("cases") or []
+        if (isinstance(data.get("files"), dict) and len(rows) == len(data["files"])
+                and all("scope_kind" in row for row in rows)):
+            if _watch_case_files(_cases_root(home), stat):
+                return rows
+            fresh = False
+            try:
+                fresh = data["files"] == _case_stamps(home)
+            finally:
+                if not fresh:
+                    watch = getattr(_case_watch, "current", None)
+                    if watch is not None:
+                        watch[1].close()
+                        _case_watch.current = None
+            if fresh:
+                return rows
+    rebuild_index(cache_dir, home)
+    return _load_index(cache_dir)
 
 
 def list_cases(
@@ -1708,9 +1799,7 @@ def list_cases(
 
     home = Path(home)
     cache_dir = worker.cache_dir(home)
-    if _index_is_stale(cache_dir, home):
-        rebuild_index(cache_dir, home)
-    rows = _load_index(cache_dir)
+    rows = _read_case_rows(cache_dir, home)
     if only_ok:
         rows = [r for r in rows if r.get("frozen_ok", True)]
     if since is not None:
@@ -1767,8 +1856,17 @@ def held_lessons(home: Path | str) -> dict[str, list[dict]]:
     "hidden from both sides": the overseer's queue leaves it out, so the
     steward must not take its lessons over unannounced. Its rows carry
     ``frozen_ok: false``, which the held sentence names."""
+    return _group_holds([*awaiting_overseer(home), *tampered_parked(home)])
+
+
+def holds_from_rows(rows: list[dict]) -> dict[str, list[dict]]:
+    """Group a single snapshot, including damaged open cases that still hold lessons."""
+    return _group_holds([r for r in rows if r.get("parked_for") == "overseer" and not r.get("superseded_by")])
+
+
+def _group_holds(rows: list[dict]) -> dict[str, list[dict]]:
     held: dict[str, list[dict]] = {}
-    for row in [*awaiting_overseer(home), *tampered_parked(home)]:
+    for row in rows:
         for record_id in row.get("records") or []:
             held.setdefault(str(record_id), []).append(row)
     return held

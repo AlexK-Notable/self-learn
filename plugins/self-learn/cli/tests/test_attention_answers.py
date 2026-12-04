@@ -859,11 +859,11 @@ def test_the_stewards_input_lists_typed_questions_since_its_last_run_not_replies
         {"role": "agent", "origin": "agent", "kind": "answer", "text": "an agent's answer"},
     ])
 
-    rows = steward._workspace_questions(home, "2026-06-01T00:00:00Z")
+    rows = steward._workspace_question_rows(home, "2026-06-01T00:00:00Z")
 
     assert [r["text"] for r in rows] == ["never restart my desktop"]
     assert rows[0]["ref"] == f"workspace:{item}#T2" and rows[0]["title"] == "Install the package?"
-    assert len(steward._workspace_questions(home, None)) == 2  # control: the older one counts with no floor
+    assert len(steward._workspace_question_rows(home, None)) == 2  # control: the older one counts with no floor
     packet = steward_prompt.assemble(
         home, tmp_path / "cache", steward_prompt.RunContext(
             run_id="r", stage_dir=tmp_path / "stage", packet_index=1, packet_count=1,
@@ -878,7 +878,7 @@ def test_the_stewards_input_lists_typed_questions_since_its_last_run_not_replies
     # recorded it) is not shown again. Mutation: drop the cited filter -> red.
     statements.add(home, verbatim="never restart my desktop", recorded_by="agent",
                    source={"message_ref": f"workspace:{item}#T2", "surface": "inbox"})
-    assert steward._workspace_questions(home, "2026-06-01T00:00:00Z") == []
+    assert steward._workspace_question_rows(home, "2026-06-01T00:00:00Z") == []
 
 
 def test_more_questions_than_fit_say_how_many_were_left_out(tmp_path):
@@ -1734,3 +1734,9 @@ def test_concurrent_claimants_receive_only_one_permission(tmp_path, monkeypatch)
         process.join(10)
         assert process.exitcode == 0
     assert dict(results.get(timeout=2) for _ in range(2)) == {"first": 0, "second": answers.EXIT_REFUSED}
+
+
+def test_steward_packet_progress_ranks_only_reachable_phases():
+    assert set(steward._PACKET_PHASE_RANK) == {
+        "pending", "invoking", "unfinished", "prepared", "complete", "refused", "abandoned",
+    }

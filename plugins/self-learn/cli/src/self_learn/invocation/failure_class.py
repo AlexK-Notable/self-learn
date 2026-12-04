@@ -55,6 +55,13 @@ _CONTENT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd"})
 
 _SAFEGUARD = re.compile(r"safeguards? flagged|flagged by (?:our|the) safeguards", re.I)
 
+_QUOTA = re.compile(
+    r"\busage limit (?:reached|exceeded)|\binsufficient_quota\b"
+    r"|\b(?:hit|reached) your (?:(?:weekly|session|usage) )?limit\b"
+    r"|\bquota (?:exceeded|exhausted)\b",
+    re.I,
+)
+
 _ENVIRONMENT = re.compile(
     r"does not support (?:this|the) model"
     r"|not supported by (?:this|the) (?:version|model)"
@@ -133,6 +140,7 @@ API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wro
 #: the login. First match wins: a model-not-found cause that also says
 #: "update" is still a model-name problem.
 _OTHER_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_QUOTA, "wait for the account quota to reset"),
     # A 403 is not a login `_LOGIN` names, but its step is the same one it
     # had before the map was unified (gate r1 MINOR 1): log in again.
     (re.compile(r"api error:? *403\b", re.I), LOGIN_FIX),
@@ -171,7 +179,7 @@ def classify(failure: str | None, detail: str | None, result_subtype: str | None
         return "content"
     if _SAFEGUARD.search(text):
         return "safeguard"
-    if failure in ("not-found", "unavailable") or _ENVIRONMENT.search(text):
+    if failure in ("not-found", "unavailable") or _ENVIRONMENT.search(text) or _QUOTA.search(text):
         return "environment"
     if _TRANSIENT.search(text):
         return "transient"

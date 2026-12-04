@@ -53,7 +53,7 @@ from .invocation import failure_class
 from .overseer import notify as overseer_notify
 from .records import Record, RecordError
 from .primitives import chrono, fsops, locks
-from .scan import format_refusal, refusal_text, yaml_error_text
+from .scan import format_refusal, refusal_text, withhold_spans, yaml_error_text
 from .scan import scan as secret_scan
 
 
@@ -256,17 +256,12 @@ _TERMINAL_CASE_PHASES = frozenset({"complete", "parked", "refused"})
 #: receipt write stamped the packet `complete` over a case left `unfinished`,
 #: later runs skipped it, and the run stayed unfinished forever.
 _TERMINAL_PACKET_PHASES = frozenset({"complete", "refused", "abandoned"})
-#: Phases meaning "the model has already produced this packet's frozen
-#: recipe". Resuming one of these re-drives the ledger work with NO model
-#: call; any other phase (`pending`, `invoking` from a killed run,
-#: `unfinished` from a failed one) gets a fresh session.
-_MODEL_DONE_PHASES = frozenset({"prepared", "applying", "maintenance"})
 #: Ordered so a comparison can answer S-68's PROGRESS question — "did this
 #: unit move TOWARD a terminal value", never "did HEAD move".
 _PACKET_PHASE_RANK = {
     "pending": 0, "invoking": 0, "unfinished": 0,
-    "prepared": 1, "applying": 2, "maintenance": 3,
-    "complete": 4, "refused": 4, "abandoned": 4,
+    "prepared": 1,
+    "complete": 2, "refused": 2, "abandoned": 2,
 }
 #: 02-schema §3a: `failure_detail` is at most 2,000 characters, truncated
 #: with a trailing ellipsis, and secret-scanned on write.
@@ -354,6 +349,50 @@ def _non_terminal_records(packet: dict) -> list[str]:
     ]
 
 
+def _retryable_case_write(recipe: dict) -> bool:
+    stored = recipe.get("unrecorded_refusal") or {}
+    lines = stored.get("lines") or []
+    return bool(recipe.get("case") and lines) and all(
+        item.get("kind") in batch.RETRIED_REFUSAL_KINDS for item in lines
+    )
+
+
+def _retry_only(manifest: dict, packet: dict) -> bool:
+    """All remaining work is a frozen decision waiting for git or its target."""
+    if packet.get("phase") != "prepared" or any(
+        op.get("state") not in {"applied", "refused"} for op in packet.get("maintenance") or []
+    ):
+        return False
+    rows = packet.get("dispositions") or {}
+    if any(rows.get(rid, {}).get("kind") not in batch.RETRIED_REFUSAL_KINDS
+           for rid in _non_terminal_records(packet)):
+        return False
+    recipes = manifest.get("cases") or {}
+    open_cases = [cid for cid in packet.get("case_ids") or []
+                  if recipes.get(cid, {}).get("phase") not in _TERMINAL_CASE_PHASES]
+    # Older manifests predate the explicit flag. Their disposition records
+    # the typed refusal only after its receipt landed.
+    previous_refusals = {
+        row.get("case") for row in rows.values() if row.get("state") == "unfinished"
+        and row.get("kind") in batch.RETRIED_REFUSAL_KINDS
+    }
+    return bool(open_cases) and all(
+        _retryable_case_write(recipes.get(cid, {}))
+        or recipes.get(cid, {}).get("retry_only", cid in previous_refusals)
+        for cid in open_cases
+    )
+
+
+def _exhausted(manifest: dict, packet: dict, attempt_cap: int) -> bool:
+    if not _retry_only(manifest, packet):
+        return _attempt_count(packet) >= attempt_cap
+    since = chrono.to_dt(packet.get("retry_since"))
+    last = chrono.to_dt(packet.get("last_attempt_at"))
+    # Give the original sheet a final try even if the host slept past the
+    # deadline. A close-out write failure after that try costs no new attempt.
+    return since is not None and last is not None and last - since >= timedelta(days=7)
+
+
 def _packet_units_terminal(manifest: dict, packet: dict) -> bool:
     """A20/A21: every input disposed, every case recipe finished, every
     maintenance operation settled. Anything less and the packet is NOT
@@ -428,12 +467,13 @@ def _reattempt_packet(packet: dict) -> None:
 def _start_attempt(
     manifest: dict, packet_index: int, *, attempt: int, at: str, fresh: bool
 ) -> None:
-    """02-schema §3a: `attempt_count` increments ONCE at the START of every
-    attempt, committed with `last_attempt_at` BEFORE the first model call,
-    "so an attempt that makes zero calls, raises, or is killed still
-    counts". The run-level stamp is what `serve._steward_is_due` reads."""
+    """Commit the attempt and scheduler timestamp before any model or ledger work.
+    A frozen decision awaiting a retryable ledger refusal retains its count."""
     manifest["last_attempt_at"] = at
     packet = manifest["packets"][packet_index - 1]
+    if _retry_only(manifest, packet):
+        # Upgrade an unfinished manifest from before the separate retry window.
+        packet.setdefault("retry_since", packet.get("last_attempt_at") or at)
     packet["attempt_count"] = attempt
     packet["last_attempt_at"] = at
     if fresh:
@@ -489,6 +529,10 @@ def _finish_packet_attempt(
     if terminal:
         packet["phase"] = "complete"
         return
+    if _retry_only(manifest, packet):
+        packet.setdefault("retry_since", at)
+        return  # retain the ledger's typed refusal as the reason
+    packet.pop("retry_since", None)
     if _only_uncovered_open(manifest, packet):
         # 2026-09-27 (audit finding 3): what is left needs a decision, not
         # a re-drive, so the next attempt is a fresh model call for the
@@ -862,12 +906,6 @@ def _workspace_questions_read(home: Path) -> set[str]:
         if packets:
             read.update(str(ref) for ref in packets[0].get("workspace_questions_read") or [])
     return read
-
-
-def _workspace_questions(home: Path, since: str | None) -> list[dict]:
-    """The newest :data:`WORKSPACE_QUESTIONS_MAX` of
-    :func:`_workspace_question_rows`."""
-    return _workspace_question_rows(home, since)[-WORKSPACE_QUESTIONS_MAX:]
 
 
 def _workspace_questions_for_run(home: Path) -> tuple[list[dict], int, list[str]]:
@@ -1272,6 +1310,12 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
         home, _LEGACY_DECIDED_DISPOSITIONS, defers_decide=False, manifests=manifests
     )
     evidence = _terminal_rows(home, defers_decide=False, manifests=manifests)
+    left_queued = {
+        rid: disposition.get("left_queued_version")
+        for previous in manifests for packet in previous.get("packets") or []
+        for rid, disposition in (packet.get("dispositions") or {}).items()
+        if isinstance(disposition, dict)
+    }
     out: list[tuple[ledger_ops.QueueEntry, dict]] = []
     for entry in entries:
         try:
@@ -1279,6 +1323,8 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
         except ValueError:
             continue
         rid = entry.record.id
+        if identity["version"] == left_queued.get(rid):
+            identity["previously_left_queued"] = True
         # S-110 (SK-C1): a lesson a skill rename carried to the
         # renamed skill's bucket, unchanged since, is the version it was;
         # decided then, it stays decided.
@@ -3556,6 +3602,12 @@ def _only_uncovered_open(manifest: dict, packet: dict) -> bool:
     )
 
 
+def _preview_failure(home: Path, exc: Exception) -> str:
+    detail = _failure_detail(withhold_spans(refusal_text(exc))) or type(exc).__name__
+    _note_crash(home, f"the ledger preview of the staged sheets failed -- {detail}")
+    return detail
+
+
 def _stage_repair_message(
     home: Path, stage: Path, check: _StageCheck, selected_status: dict[str, object],
     *, predecessors: dict[str, str],
@@ -3573,10 +3625,10 @@ def _stage_repair_message(
         # The preview is advice for the one repair turn. Live 2026-11-07 an
         # exception in it ended the whole steward job on three attempts and
         # the packet's five lessons were parked with no cause on record.
-        _note_crash(home, f"the ledger preview of the staged sheets failed -- {_short_cause(exc)}")
+        cause = _preview_failure(home, exc)
         ledger_message = (
             "The runner could not preview your staged sheets against the ledger: "
-            f"{_short_cause(exc)}. A line you wrote most likely has a shape the ledger "
+            f"{cause}. A line you wrote most likely has a shape the ledger "
             "cannot read (a `replace` or `restate` that turns a fact into a behavior lesson "
             "needs `type: behavior` AND `kind:`; a hook needs a behavior lesson). Fix that "
             "line, or park its case with what you found."
@@ -3915,27 +3967,13 @@ def _defer_already_applied(home: Path, record_id: str, item: dict) -> bool:
 
 
 def _left_queued_problem(home: Path, record_id: str, items: object) -> str | None:
-    """S-131 (gate r1 F1): why a staged case would leave
-    *record_id*, a DEFERRED lesson whose date has passed, in the steward's
-    queue -- or `None`. Such a case applies (a `note`, a `revise`, an
-    `undefer` all land), rewrites the record, and so makes it a new version
-    that no run decided: the next night selects it again, and the next, a
-    model session and a case each time. Read against the record as it is
-    now and the queue's own clock and predicate (`domain.is_queued`), so a
-    lesson that left the queue since selection, or a deferral still ahead
-    (where a `note` is right), is never flagged.
-
-    Only a lapsed deferral: that is the shape the brief's "keep a decision"
-    sentence reaches (a reconsider of a due deferral). A PENDING lesson
-    left pending would come back the same way, but no instruction leads
-    there and the decision-shape fixtures use pending lessons as stand-ins
-    for kept decisions, so widening this is its own change."""
+    """Explain a sheet that would leave a pending or due lesson in the queue."""
     try:
         record = ledger_ops.read_record_or_refuse(ledger_ops.find_record_path(home, record_id))
     except ledger_ops.LedgerOpsError:
         return None
     now = ledger_ops._now(None)
-    if record.status != "deferred" or not domain.is_queued(record, now):
+    if not domain.is_queued(record, now):
         return None
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict) or not _names_record(item, record_id):
@@ -3949,6 +3987,8 @@ def _left_queued_problem(home: Path, record_id: str, items: object) -> str | Non
             if _defer_already_applied(home, record_id, item):
                 continue
         return None
+    if record.status == "pending":
+        return f"record {record_id}: this case leaves it pending, so it comes back to you every night"
     until = chrono.to_dt(record.deferred_until)
     state = f"its deferral to {until.date().isoformat()} has come due" if until else "its deferral has no date"
     return (
@@ -4079,9 +4119,10 @@ def _holds_for(home: Path, case_id: str) -> dict[str, list[dict]]:
     held now is skipped (:func:`_without_held_lines`), and any other way
     it would touch one is refused line by line by the ledger itself
     (`ledger_ops.refuse_held`)."""
-    if any(row.get("case") == case_id for row in cases.list_cases(home)):
+    rows = cases.list_cases(home)
+    if any(row.get("case") == case_id for row in rows):
         return {}
-    return cases.held_lessons(home)
+    return cases.holds_from_rows(rows)
 
 
 def _ended_for_run(row: object) -> bool:
@@ -4192,8 +4233,7 @@ def _ledger_repair_message(
     rejection) to apply time, where the ledger refused them and both
     lessons were parked `ledger-refused` for the overseer.
 
-    S-131 (gate r1 F1): a case that would leave a DEFERRED lesson
-    whose date has passed still deferred and due -- a `note`, `undefer` or
+    A case that would leave a pending or due lesson queued -- a `note`, `undefer` or
     `revise` with no `defer` to a later date and no deciding line -- is
     flagged too (:func:`_left_queued_problem`): it would apply, rewrite the
     record, and bring the lesson back every night.
@@ -4256,15 +4296,6 @@ def _ledger_repair_message(
                 )
             if problem is not None:
                 case_found.append(f"- cases/{case_path.name}: {problem}")
-        # S-131 (gate r1 F1): a case that leaves a lesson queued
-        # brings it back every night. A held lesson is named above instead.
-        items = _sheet_items(sheet_path)
-        for record_id in dict.fromkeys(str(rid) for rid in case_data.get("records") or []):
-            if record_id in held:
-                continue
-            problem = _left_queued_problem(home, record_id, items)
-            if problem is not None:
-                queued_found.append(f"- cases/{case_path.name}: {problem}")
         held_lines = _held_lines(home, _sheet_items(sheet_path), held)
         found.extend(
             f"- sheets/{sheet_path.name}: item {line['n']} ({line['verb']} {line['id']}): "
@@ -4277,6 +4308,14 @@ def _ledger_repair_message(
             hook_activation=config.hook_activation_enabled(home),
             reconsidered=reconsidered, rerouted=rerouted,
         )
+        if _preview_is_clean_for_sequence(preview, sheet):
+            items = _sheet_items(sheet_path)
+            for record_id in dict.fromkeys(str(rid) for rid in case_data.get("records") or []):
+                if record_id in held:
+                    continue
+                problem = _left_queued_problem(home, record_id, items)
+                if problem is not None:
+                    queued_found.append(f"- cases/{case_path.name}: {problem}")
         for line in _held_refusals(preview, sheet):
             if line.get("n") in {held_line["n"] for held_line in held_lines}:
                 continue  # named above, by the hold
@@ -4307,7 +4346,7 @@ def _ledger_repair_message(
         ]))
     if queued_found:
         sections.append("\n".join([
-            "These cases leave a lesson whose deferral came due still deferred and due, so it",
+            "These cases leave a lesson pending or still deferred and due, so it",
             "would come back to you every night:",
             *queued_found,
             "Decide each one in its case: a deferral that should keep waiting takes a `defer` line",
@@ -4661,9 +4700,14 @@ def _prepared_recipe(
         }
         if predecessor_ids and not case_data.get("supersedes") and stem in fill:
             case_data["supersedes"] = fill[stem]
-        parking_reason = _forced_parking_reason(
-            home, sheet_path, _reconsidered_by(case_data), _rerouted_by(case_data)
-        )
+        preview_failure = None
+        try:
+            parking_reason = _forced_parking_reason(
+                home, sheet_path, _reconsidered_by(case_data), _rerouted_by(case_data)
+            )
+        except Exception as exc:
+            preview_failure = _preview_failure(home, exc)
+            parking_reason = None
         if (
             case_data.get("kind") == "parked"
             and case_data.get("parked_reason") == cases.SKILL_PROPOSAL_REASON
@@ -4697,6 +4741,24 @@ def _prepared_recipe(
             # is parked for the overseer (`_FILING_MOVE_LIMIT`). Checked
             # last, so a case the model parked keeps its own reason.
             parking_reason = _refiling_reason(home, sheet_path)
+        if parking_reason is None:
+            repeated = [row for row in packet.get("inputs") or []
+                        if row.get("previously_left_queued") and row["record"] in case_data["records"]]
+            if repeated:
+                # A person can change the lesson while the model is writing.
+                versions_now = _committed_blobs(home, [home / row["path"] for row in repeated])
+                lines = _sheet_items(sheet_path)
+                still_queued = [
+                    row["record"] for row in repeated
+                    if versions_now.get(home / row["path"]) == row["version"]
+                    and _left_queued_problem(home, row["record"], lines)
+                ]
+                if still_queued:
+                    parking_reason = "attempts-exhausted"
+                    case_data["question"] = (
+                        f"Two consecutive decisions left {', '.join(still_queued)} queued. "
+                        f"Decide the lesson using the evidence below. {case_data['question']}"
+                    )
         if parking_reason is not None:
             case_data["kind"] = "parked"
             case_data["outcome"] = "parked"
@@ -4712,6 +4774,10 @@ def _prepared_recipe(
         )
         if refusal is None:
             refusal = _spanning_reconsider_refusal(case_path.name, case_data, predecessor_ids)
+        refusal_kind = "bad-line"
+        if refusal is None and preview_failure is not None:
+            refusal = preview_failure
+            refusal_kind = "unclassified"
         if refusal is not None:
             # Nothing of this case's text is frozen into the run record: it
             # holds the hit. 2026-10-08 (gate S1b F6): its lessons used to
@@ -4739,7 +4805,7 @@ def _prepared_recipe(
                     "records": stub_records,
                     "lines": [
                         {"id": rid, "verb": "case", "rc": 1, "state": "refused",
-                         "detail": refusal, "kind": "bad-line"}
+                         "detail": refusal, "kind": refusal_kind}
                         for rid in stub_records
                     ],
                     "error": refusal,
@@ -5120,11 +5186,29 @@ def _maintenance_result(home: Path, operation: dict) -> dict | None:
         action = payload.get("action", "add")
         if action == "add":
             baseline = set(operation.get("baseline") or [])
+            # Match what add_entry serializes and its reader returns. Optional
+            # empty lists have no field at all in the stored entry.
+            expected = {k: v for k, v in payload.items() if k not in {"action", "by", "held_since"}}
+            if expected.get("source") == "system-reading":
+                expected.pop("recorded_by", None)  # stored only for an own-words entry
+            for key in ("because", "ref"):
+                if isinstance(expected.get(key), str):
+                    expected[key] = user_model._parse_scalar(expected[key].strip())
+            if isinstance(expected.get("title"), str):
+                expected["title"] = expected["title"].rstrip()
+            lists = {}
+            for key in ("conditions", "statements", "basis"):
+                if key in expected:
+                    try:
+                        values = user_model._text_list(key, expected.pop(key))
+                    except user_model.UserModelUsageError:
+                        return None  # let the normal writer report the invalid payload
+                    lists[key] = user_model._parse_scalar(user_model._fmt_list(values))
             matches = [
                 row for row in _model_entries(home)
                 if row.get("id") not in baseline
-                and all(row.get(key) == value for key, value in payload.items()
-                        if key not in {"action", "by", "held_since"})
+                and all(row.get(key) == value for key, value in expected.items())
+                and all(row.get(key, []) == value for key, value in lists.items())
             ]
             if len(matches) == 1:
                 return {"state": "applied", "id": matches[0]["id"], "recovered": True}
@@ -5456,7 +5540,7 @@ def _records_waiting_for_close_out(
     for packet in manifest.get("packets") or []:
         if packet.get("phase") in _TERMINAL_PACKET_PHASES:
             continue
-        if _attempt_count(packet) < attempt_cap:
+        if not _exhausted(manifest, packet, attempt_cap):
             continue
         waiting.extend(_non_terminal_records(packet))
     return list(dict.fromkeys(waiting))
@@ -5679,7 +5763,8 @@ def _ledger_refusals(manifest: dict, packet: dict, record_id: str) -> list[str]:
     recipes = manifest.get("cases") or {}
     for case_id in packet.get("case_ids") or []:
         result = (recipes.get(case_id) or {}).get("result") or {}
-        _refusal_lines(result.get("items") or [], record_id, out)
+        stub = (recipes.get(case_id) or {}).get("unrecorded_refusal") or {}
+        _refusal_lines(result.get("items") or stub.get("lines") or [], record_id, out)
     return out
 
 
@@ -5723,6 +5808,9 @@ def _close_out_packet(home: Path, run_id: str, packet_index: int) -> list[str]:
     attempts = _attempt_count(packet)
     kind = str(packet.get("failure") or packet.get("bound") or "no-progress")
     detail = str(packet.get("failure_detail") or kind)
+    if _retry_only(manifest, packet):
+        kind = "ledger-retry-expired"
+        detail = "the ledger still refused the frozen decision after seven days"
     versions = {row["record"]: row["version"] for row in packet.get("inputs") or []}
     relative = f"cases/runs/{run_id}.json"
     committed = gitops._git(home, "show", f"HEAD:{relative}")  # noqa: SLF001
@@ -5746,15 +5834,21 @@ def _close_out_packet(home: Path, run_id: str, packet_index: int) -> list[str]:
             dispositions[record_id] = _held_row(record_id, versions.get(record_id), holding)
             waiting.remove(record_id)
     for record_id in waiting:
-        record_detail = _with_crash_causes(
+        raw_detail = _with_crash_causes(
             home, manifest, _close_out_detail(manifest, packet, record_id, detail)
         )
+        # Validate the complete quote, including words from earlier ledger refusals
+        # and crash reports. A refused successor would leave this run open.
+        flat = " ".join(withhold_spans(raw_detail).split())
+        record_detail = _failure_detail(withhold_spans(flat)) or "no-progress"
         question, because = _cap_close_out_texts(record_id, attempts, kind, record_detail)
         try:
             successor = _close_out_record(
                 home, run_dir, run_id, packet, packet_index, record_id,
                 parked_reason="attempts-exhausted", question=question,
                 because=because, detail=record_detail, reference=reference,
+                observation=("the ledger refused the decision for seven days; parked for the "
+                             "overseer as {successor}" if kind == "ledger-retry-expired" else None),
             )
         except Exception as exc:  # noqa: BLE001 -- one record never blocks the rest
             # Per-record, so a single unwritable parked case cannot hold
@@ -5800,6 +5894,12 @@ def _cap_close_out_texts(
     record_id: str, attempts: int, kind: str, detail: str
 ) -> tuple[str, str]:
     """The question and `because` of an `attempts-exhausted` successor."""
+    if kind == "ledger-retry-expired":
+        return (
+            f"the steward decided {record_id} but the ledger refused the decision's items "
+            "through its seven-day retry window; decide the lesson using the recorded refusal",
+            "the ledger could not apply the steward's frozen decision for seven days",
+        )
     if "; the ledger refused: " in detail:
         # The steward DID decide; the ledger would not take the items.
         return (
@@ -5905,15 +6005,13 @@ def _close_out_record(
 
 
 def _close_out_exhausted(home: Path, run_id: str, attempt_cap: int) -> list[str]:
-    """Every packet at the cap that is still not terminal, closed by the
-    RUNNER — never by the model, which by definition never produced
-    anything for these records."""
+    """Close unfinished packets that exhausted their attempts or ledger retry window."""
     manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
     closed: list[str] = []
     for packet in manifest.get("packets") or []:
         if packet.get("phase") in _TERMINAL_PACKET_PHASES:
             continue
-        if _attempt_count(packet) < attempt_cap:
+        if not _exhausted(manifest, packet, attempt_cap):
             continue
         closed.extend(_close_out_packet(home, run_id, int(packet["index"])))
     return closed
@@ -5936,17 +6034,29 @@ def _notify_abandoned(
         # Every lesson WAS decided; what the cap dropped is bookkeeping. The
         # shared sentence ("0 lesson(s) parked ... decided none of them") is
         # simply false here, and this is the one line the user reads.
+        limit = ("ended its ledger retry window" if "ledger-retry-expired" in kinds
+                 else "reached the attempt cap")
         summary = (
-            f"self-learn steward: run {run_id} reached the attempt cap with "
+            f"self-learn steward: run {run_id} {limit} with "
             f"every lesson already decided, but dropped {len(dropped)} piece(s) "
             f"of bookkeeping without a successor: {', '.join(dropped)} "
             f"({', '.join(kinds) or 'unknown failure'})"
         )
     else:
+        refused = sum(
+            1 for packet in manifest.get("packets") or []
+            for rid, row in (packet.get("dispositions") or {}).items()
+            if rid in abandoned and ("; the ledger refused: " in str(row.get("reason"))
+                                     or packet.get("failure") == "ledger-retry-expired")
+        )
+        if refused:
+            outcome = f"the ledger refused the lines for {refused} of them"
+        else:
+            outcome = "the attempt cap was reached without a decision"
         tail = f"; also dropped without a successor: {', '.join(dropped)}" if dropped else ""
         summary = (
             f"self-learn steward: {len(abandoned)} lesson(s) parked for the overseer "
-            f"— run {run_id} reached the attempt cap and decided none of them "
+            f"— run {run_id}: {outcome} "
             f"({', '.join(kinds) or 'unknown failure'}){tail}"
         )
     try:
@@ -6565,7 +6675,7 @@ def _apply_packet(
         if recipe.get("phase") in {"complete", "parked", "refused"}:
             continue
         stored = recipe.get("unrecorded_refusal")
-        if isinstance(stored, dict):
+        if isinstance(stored, dict) and not _retryable_case_write(recipe):
             # A case already refused before it was recorded, re-driven to
             # park a lesson whose park did not land -- or a case whose
             # prepared text matched the secret scan, frozen as a stub
@@ -6609,7 +6719,7 @@ def _apply_packet(
         if not unrecorded:
             try:
                 cases.record(home, case_path, actor="steward", reserved_id=case_id)
-            except cases.CaseError as exc:
+            except (cases.CaseError, gitops.GitOpsError) as exc:
                 # 2026-10-07 (gate S1 R1): the case writer refused the case,
                 # so it is not in the ledger. Its lessons were written a
                 # bare `refused` row -- no kind, no case -- which no S-71
@@ -6743,10 +6853,18 @@ def _apply_packet(
             previewed, _held_ids = _without_held_lines(
                 home, items, {}, _ended_lessons(manifest["packets"][packet_index - 1]),
             )
-            preview = batch.dry_run(
-                home, previewed, actor="steward",
-                hook_activation=config.hook_activation_enabled(home),
-            )
+            try:
+                preview = batch.dry_run(
+                    home, previewed, actor="steward",
+                    hook_activation=config.hook_activation_enabled(home),
+                )
+            except Exception as exc:
+                detail = _preview_failure(home, exc)
+                preview = batch.DryRunResult(items=[
+                    batch.DryRunItem(item.n, item.id, item.verb, "would-refuse",
+                                     detail=detail, kind="unclassified")
+                    for item in previewed
+                ])
             if not _preview_is_clean_for_sequence(preview, previewed):
                 result = batch.BatchResult(
                     items=[
@@ -6884,6 +7002,20 @@ def _apply_packet(
                 held=held is not None,
             )
             rows = settled_rows.rows
+            # Record the resulting blob, so a later person's edit or a new
+            # decision starts fresh. Only a successful ordinary queue decision
+            # can count as the first of two consecutive non-deciding sheets.
+            applied_commits = {item.id: item.sha for item in result.items if item.sha}
+            for source in packet["inputs"]:
+                rid = source["record"]
+                row = rows.get(rid)
+                if not row or row["state"] != "applied" or source.get("kind", "lesson") != "lesson":
+                    continue
+                sha = applied_commits.get(rid)
+                if sha and _left_queued_problem(home, rid, recipe.get("items")):
+                    blob = gitops._git(home, "rev-parse", "--verify", f"{sha}:{source['path']}")
+                    if blob.returncode == 0:
+                        row["left_queued_version"] = blob.stdout.strip()
             pending = settled_rows.park_now
             retry_outside = settled_rows.retry_outside
             if retry_outside or any(row["state"] == "unfinished" for row in rows.values()):
@@ -6893,7 +7025,15 @@ def _apply_packet(
         ) and not failed else phase
         try:
             _update_manifest(home, run_id, reason=f"case {case_id} {summary_state}", update=lambda current: (
-                current["cases"][case_id].update(phase=phase, result=result_json),
+                current["cases"][case_id].update(
+                    phase=phase, result=result_json,
+                    retry_only=receipt_ok and phase == "unfinished" and not pending and (
+                        retry_outside or any(row.get("kind") in batch.RETRIED_REFUSAL_KINDS
+                                             for row in rows.values() if row["state"] == "unfinished")
+                    ),
+                ),
+                current["cases"][case_id].pop("unrecorded_refusal", None),
+                current["cases"][case_id].pop("error", None),
                 current["packets"][packet_index - 1]["dispositions"].update(rows),
                 current.setdefault("attention_effects", []).extend(effect_rows),
             ))
@@ -7386,7 +7526,7 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
             # would also mean a close-out whose ledger write failed could
             # never be retried "with no count of its own" (02-schema §3a).
             attempts_made = _attempt_count(packet_record)
-            if attempts_made >= attempt_cap:
+            if _exhausted(manifest, packet_record, attempt_cap):
                 if dry_run:
                     # The rehearsal reports everything the real close-out
                     # would give up, not just the records: a packet can reach
@@ -7397,7 +7537,8 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
                         _dropped_units(manifest, packet_record)
                     )
                 continue
-            needs_model = phase not in _MODEL_DONE_PHASES
+            # A prepared packet retains its frozen recipe throughout apply and maintenance.
+            needs_model = phase != "prepared"
             # S-81 (gate S1c D4): a lesson the overseer came to hold since
             # this run selected it leaves the run's inputs, with a `held`
             # row. When nothing else is left for a model to decide, no
@@ -7425,7 +7566,7 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
                 shutil.rmtree(stage, ignore_errors=True)
             stage.mkdir(parents=True, exist_ok=True)
             attempt_at = chrono.now_iso()
-            attempt_no = attempts_made + 1
+            attempt_no = attempts_made if _retry_only(manifest, packet_record) else attempts_made + 1
             if dry_run:
                 if needs_model:
                     _reattempt_packet(packet_record)
@@ -7493,7 +7634,7 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
                 )
                 # 2026-09-26: two files. `brief-shared.md` is the part every
                 # packet of the run shares, appended to the system prompt;
-                # it is rewritten before each call from the same bytes, so a
+                # it is rebuilt from current ledger evidence before each call, so a
                 # session cannot leave the next one a changed copy.
                 # `packet-NNNN.md` is this packet's part, the user message.
                 shared_brief = run_dir / "brief-shared.md"

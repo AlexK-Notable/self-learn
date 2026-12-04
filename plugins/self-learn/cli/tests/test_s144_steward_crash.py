@@ -216,3 +216,27 @@ def test_a_lesson_the_overseer_still_holds_is_not_selected(tmp_path, monkeypatch
         lambda h: {rid: [{"case": "case-0000feed", "parked_reason": "attempts-exhausted"}]},
     )
     assert steward._eligible_lessons(home) == []
+
+
+def test_close_out_recovers_even_with_a_heading_and_secret_in_the_cause(tmp_path, monkeypatch):
+    from test_steward import _configure_steward, _seed_fresh_proposals, _transport_failure
+    from self_learn import cases
+
+    home = make_env(tmp_path).ledger
+    (rid,) = _seed_fresh_proposals(home, 1)
+    _configure_steward(home)
+    with (home / "config.yaml").open("a") as config_file:
+        config_file.write("runs:\n  attempt_cap: 1\n")
+    commit_all(home, "use one attempt")
+
+    def fail(spec):
+        steward._note_crash(home, "preview failed\n## internal " + "a" * 64)
+        return _transport_failure(spec)
+
+    monkeypatch.setattr(steward.invocation, "write_session", fail)
+    result = steward.run(home)
+    assert result.abandoned == [rid], result.close_out_error
+    (row,) = cases.list_cases(home, record_id=rid)
+    evidence = cases.show(home, row["case"], evidence_only=False).sections["Evidence"]
+    assert "preview failed" in evidence and "[withheld]" in evidence
+    assert "a" * 64 not in evidence
