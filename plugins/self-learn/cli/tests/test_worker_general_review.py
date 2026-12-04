@@ -215,3 +215,10 @@ def test_worker_stamps_run_metadata_for_plain_and_merge(env, sdk_fake_worker, mo
         data = read_proposal(path)
         assert data["model"] == "worker-test-model"
         assert start <= data["analyzed_at"] <= worker._now_iso()
+
+
+def test_skill_canon_reports_missing_skill_under_registered_root(env):
+    from support import make_behavior
+
+    reason = worker.canon_blocks(env.home, make_behavior(scope="skill:retired"), env.bucket)
+    assert "no skill named 'retired'" in reason

@@ -2029,10 +2029,12 @@ def canon_blocks(
     if scope.startswith("skill:"):
         try:
             skill_dir = skill_dir_for(hosts, scope.partition(":")[2])
-        except HostsError:
+        except HostsError as exc:
             if bytes_sink is not None:
                 bytes_sink.append(0)
-            return "(skill target unresolvable — no registered skills root)"
+            if hosts.skills_root is None:
+                return "(skill target unresolvable — no registered skills root)"
+            return f"(skill target unresolvable — {exc})"
         add(skill_dir / "SKILL.md")
         for ref in sorted((skill_dir / "references").glob("**/*.md")):
             add(ref, label=_REFERENCE_LABEL, droppable=True)
