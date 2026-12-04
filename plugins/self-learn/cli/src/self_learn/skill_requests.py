@@ -36,6 +36,8 @@ named callback, so the lock invariant sees it.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from dataclasses import dataclass
 from functools import partial
@@ -424,7 +426,15 @@ def file_request(home: Path | str, kind: str, name: str, *, lessons: list[str], 
         return {**row, "ledger_commit": sha, "notes": notes}
 
 
-def close_request(home: Path | str, ident: str, *, answer: str, reason: str, run: str, actual_name: str | None = None) -> None:
+def request_version(row: dict) -> str:
+    fields = ("id", "kind", "name", "lessons", "note", "by", "at", "followups")
+    snapshot = json.dumps([row.get(key) for key in fields], sort_keys=True, default=str)
+    return hashlib.blake2s(snapshot.encode(), digest_size=16).hexdigest()
+
+
+def close_request(home: Path | str, ident: str, *, answer: str, reason: str, run: str,
+                  actual_name: str | None = None, expected: str | None = None) -> str:
+    """Return the effective decision or the open state under the same write lock."""
     from . import intents
     if answer not in ("built", "changed", "declined") or not isinstance(reason, str) or not reason.strip():
         raise ValueError("request answer needs built/changed/declined and a reason")
@@ -436,11 +446,14 @@ def close_request(home: Path | str, ident: str, *, answer: str, reason: str, run
         if row is None:
             raise ValueError(f"unknown request {ident}")
         if row["state"] == "closed":
-            return
+            return answer if row.get("run") == run else "superseded"
+        if expected is not None and request_version(row) != expected:
+            return "open"
         row.update(state="closed", answer=answer, reason=reason.strip(), decided_at=chrono.now_iso(), run=run)
         if actual_name is not None:
             row["actual_name"] = actual_name
         _save_requests(home, rows, f"self-learn: skill request {ident} {answer}", "overseer")
+        return answer
 
 
 def withdraw_request(home: Path | str, ident: str, *, note: str, by: str) -> dict:

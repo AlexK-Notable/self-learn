@@ -23,6 +23,7 @@ def stage_requests(home: Path, stage: Path, write: Callable, notes: list[str] | 
         rows = []
     safe = []
     for row in rows:
+        version = skill_requests.request_version(row)
         if scan.scan(_yaml_text(row)):
             # Keep only the operational fields; untrusted free text never reaches
             # the stage or the manifest, including followups and old answers.
@@ -40,7 +41,7 @@ def stage_requests(home: Path, stage: Path, write: Callable, notes: list[str] | 
                     row = {**row, "target": "withdrawn"}
             except skill_registry.SkillRegistryError:
                 row = {**row, "target": "unavailable"}
-        safe.append(row)
+        safe.append({**row, "request_version": version})
     write(stage, stage / INPUT, _yaml_text({"requests": safe}))
     return safe
 
@@ -114,7 +115,16 @@ def settle(home: Path, manifest: dict, *, complete: bool) -> list[str]:
                         actual_name = step["name"]
                         break
         if complete and applied:
-            skill_requests.close_request(home, answer["id"], answer=result, reason=reason, run=manifest["run_id"], actual_name=actual_name)
+            # Earlier recipes carry the staged request fields directly.
+            expected = answer.get("request_version") or skill_requests.request_version(answer)
+            result = skill_requests.close_request(
+                home, answer["id"], answer=result, reason=reason, run=manifest["run_id"],
+                actual_name=actual_name, expected=expected,
+            )
+            if result == "open":
+                reason = "The request changed after staging. The next run will review its follow-ups."
+            elif result == "superseded":
+                reason = "Another decision already closed this request."
         else:
             result = "open"
             reason = "The requested decision did not land; it will be considered next run. " + reason
