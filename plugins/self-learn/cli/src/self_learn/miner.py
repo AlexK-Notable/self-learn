@@ -1404,14 +1404,34 @@ def _sighting_key(origin: str, *, legacy: bool = False) -> str:
     return f"uuid:{found.uuid}" if found.uuid else f"{transcript_lines.FORMAT}:{_ref_origin(found.to_dict())}"
 
 
-def _rejected_counter_bump(rid: str, origin: str) -> int:
+def _sighting_counts(path: Path, home: Path | None) -> dict:
+    def valid(doc: dict) -> bool:
+        return all(v == "landed" or (isinstance(v, list) and all(isinstance(o, str) for o in v))
+                   for v in doc.values())
+    try:
+        return mining_waiting.read_snapshot(path, valid)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        # Earlier releases could leave only a damaged primary. The ledger
+        # still proves which copies landed. Counts without a surviving
+        # snapshot restart with fresh sightings.
+        rebuilt = {}
+        for _, record in _resurface_records(home or resolve_home()):
+            for entry in record.evidence:
+                rid = entry.get(RESURFACES_KEY) if isinstance(entry, dict) else None
+                if isinstance(rid, str) and rid != record.id:
+                    rebuilt[rid] = "landed"
+        mining_waiting.write_snapshot(path, json.dumps(rebuilt, indent=0, sort_keys=True))
+        log("run: rebuilt damaged resurfacing counts from the ledger; unrecorded counts restart")
+        return rebuilt
+
+
+def _rejected_counter_bump(rid: str, origin: str, home: Path | None = None) -> int:
     """Q4 resurfacing counter (cache-side). Returns fresh-sighting count;
     -1 once the resurfaced candidate has already landed."""
     path = miner_dir() / "rejected-sightings.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = _sighting_counts(path, home)
     entry = data.get(rid)
     if entry == "landed":
         return -1
@@ -1419,20 +1439,15 @@ def _rejected_counter_bump(rid: str, origin: str) -> int:
     if origin not in sightings:
         sightings.add(_sighting_key(origin))
     data[rid] = sorted(sightings)
-    fsops.atomic_write(path, json.dumps(data, indent=0, sort_keys=True))  # whole or not at all
+    mining_waiting.write_snapshot(path, json.dumps(data, indent=0, sort_keys=True))
     return len(sightings)
 
 
-def _rejected_mark_landed(rid: str) -> None:
+def _rejected_mark_landed(rid: str, home: Path | None = None) -> None:
     path = miner_dir() / "rejected-sightings.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = _sighting_counts(path, home)
     data[rid] = "landed"
-    # atomic (fix round 5): a resurface replayed after a stop marks it
-    # again, and a torn file would forget every other record's count
-    fsops.atomic_write(path, json.dumps(data, indent=0, sort_keys=True))
+    mining_waiting.write_snapshot(path, json.dumps(data, indent=0, sort_keys=True))
 
 
 def _valid_skill_scope(home: Path, scope: str) -> bool:
@@ -1945,6 +1960,18 @@ def _is_resurface_of(record: Record, rejected_id: str) -> bool:
     )
 
 
+def _resurface_records(home: Path) -> Iterable[tuple[Path, Record]]:
+    for bucket in discover_buckets(home):
+        for sub in ("pending", "resolved"):
+            for path in (bucket.path / sub).glob("lrn-*.md"):
+                yield path, Record.from_path(path)
+
+
+def _existing_resurface(home: Path, rejected_id: str) -> list[Path]:
+    """Ledger evidence survives loss of the cache and changes of transcript origin."""
+    return [path for path, record in _resurface_records(home) if _is_resurface_of(record, rejected_id)]
+
+
 def _own_resurface_paths(home: Path, rejected_id: str, origin: str) -> list[Path]:
     """The files of the records holding ``origin`` that are the rejected
     record's own resurfaced copy; empty when another record holds it."""
@@ -1988,8 +2015,12 @@ def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: s
         # answer -- leaves it unmarked, so a later sighting resurfaces it
         # (fix round 6)
         if _own_resurface_paths(st.home, rejected.id, origin):
-            _rejected_mark_landed(rejected.id)
+            _rejected_mark_landed(rejected.id, st.home)
         _outcome(st.result, origin, "skipped-known-origin", reason="a record already holds this origin")
+        return DROPPED
+    if _existing_resurface(st.home, rejected.id):
+        _rejected_mark_landed(rejected.id, st.home)
+        _outcome(st.result, origin, "dropped-rejected", sightings=0)
         return DROPPED
     cited = {("lesson", _ref_moment(e["ref"])) for e in items}
     if cited and cited <= st.moments:
@@ -2002,7 +2033,7 @@ def _resurface(st: _Landing, rejected: Record, items: list[dict], n: int, cwd: s
                            project_path=project)
     if landed != LANDED:
         return landed
-    _rejected_mark_landed(rejected.id)
+    _rejected_mark_landed(rejected.id, st.home)
     _outcome(st.result, origin, "resurfaced", record=rejected.id, sightings=n)
     return LANDED
 
@@ -2168,7 +2199,7 @@ def _land_sighting(st: _Landing, sighting: dict, cwd: str | None) -> str:
         _outcome(result, origin, "recurrence", record=record.id)
         return LANDED
     if record.status == "rejected":
-        n = _rejected_counter_bump(record.id, origin)
+        n = _rejected_counter_bump(record.id, origin, home)
         if n < 0 or n < REJECTED_RESURFACE_SIGHTINGS:
             # FW-34 §1.1: counts only, never the rejected record's id
             _outcome(result, origin, "dropped-rejected", sightings=max(n, 0))
@@ -2262,13 +2293,19 @@ def _finish_intent(st: _Landing, intent: dict, kind: str, item: dict, cwd: str |
                 _outcome(result, origin, "skipped-known-origin", record=rid,
                          reason="another record already holds this origin")
                 return DROPPED
-            _rejected_mark_landed(rejected.id)
+            _rejected_mark_landed(rejected.id, st.home)
             st.acknowledged.extend(own)
             _outcome(result, origin, "already-written", record=rid, reason=reason_done)
             return LANDED
         if len(result.landed) >= st.cap:
             _outcome(result, origin, "waiting-cap", reason=f"the run's lesson cap ({st.cap}) was reached")
             return CAPPED
+        copies = _existing_resurface(home, rejected.id)
+        if copies:
+            st.acknowledged.extend(copies)
+            _rejected_mark_landed(rejected.id, st.home)
+            _outcome(result, origin, "already-written", record=rid, reason=reason_done)
+            return LANDED
         recorded = intent.get("sightings")
         n = recorded if isinstance(recorded, int) else REJECTED_RESURFACE_SIGHTINGS
         project, evidence = _resurface_evidence(home, rejected, found[1], item["evidence"], cwd)
@@ -2278,7 +2315,7 @@ def _finish_intent(st: _Landing, intent: dict, kind: str, item: dict, cwd: str |
         landed = _write_lesson(st, _resurfaced_lesson(rejected, evidence, n), cwd,
                                output="resurface", target=rejected.id, extra={"sightings": n}, project_path=project)
         if landed == LANDED:
-            _rejected_mark_landed(rejected.id)
+            _rejected_mark_landed(rejected.id, st.home)
             _outcome(result, origin, "resurfaced", record=rejected.id, sightings=n)
         return landed
     if output == "fold":

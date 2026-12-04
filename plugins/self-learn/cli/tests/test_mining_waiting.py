@@ -1493,7 +1493,7 @@ def test_a_resurface_replayed_after_a_stop_before_its_mark_lands_once(home, root
         write_session(root, s, session_rows(s, host(tmp_path)))
         backend.answers[s] = output(sightings=[_sighting(s, rid)])
     with monkeypatch.context() as m:
-        m.setattr(miner, "_rejected_mark_landed", lambda r: (_ for _ in ()).throw(RuntimeError("killed")))
+        m.setattr(miner, "_rejected_mark_landed", lambda *args: (_ for _ in ()).throw(RuntimeError("killed")))
         first = run(home)
     assert [o["outcome"] for o in first.outcomes][-2:] == ["landed", "land-failed"]  # control
     second = run(home)
@@ -1930,6 +1930,24 @@ def test_a_lesson_at_a_rejected_record_s_third_sighting_leaves_it_unmarked(home,
     assert [o["outcome"] for o in third.outcomes] == ["landed", "resurfaced"] and len(pending(home)) == 2
 
 
+def test_rejected_counter_read_fault_preserves_other_markers(home, monkeypatch):
+    miner._rejected_mark_landed("lrn-a0000001")
+    path = miner.miner_dir() / "rejected-sightings.json"
+    read = Path.read_text
+    def fault(p, *args, **kw):
+        if p == path:
+            raise OSError("transient read fault")
+        return read(p, *args, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", fault)
+        with pytest.raises(OSError):
+            miner._rejected_counter_bump("lrn-b0000002", "one")
+    assert miner._rejected_counter_bump("lrn-b0000002", "one") == 1
+    path.write_text("{")
+    assert miner._rejected_counter_bump("lrn-b0000002", "two") == 2
+    assert miner._rejected_counter_bump("lrn-a0000001", "new") == -1
+
+
 def test_a_resurface_decided_again_after_its_mark_was_lost_marks_the_rejected_record(home, root, backend,
                                                                                     tmp_path, monkeypatch):
     rid = "lrn-0000abda"
@@ -1939,7 +1957,7 @@ def test_a_resurface_decided_again_after_its_mark_was_lost_marks_the_rejected_re
         write_session(root, s, session_rows(s, host(tmp_path)))
         backend.answers[s] = output(sightings=[_sighting(s, rid)])
     with monkeypatch.context() as m:
-        m.setattr(miner, "_rejected_mark_landed", lambda r: (_ for _ in ()).throw(RuntimeError("killed")))
+        m.setattr(miner, "_rejected_mark_landed", lambda *args: (_ for _ in ()).throw(RuntimeError("killed")))
         run(home)
     (a,) = _waiting()
     assert len(pending(home)) == 1 and _rejected_marks()[rid] != "landed"  # control: copy landed, mark lost
@@ -2076,6 +2094,22 @@ def _three_sightings(home, root, backend, tmp_path, monkeypatch, rid, *, lose_ma
                           lambda *a: (_ for _ in ()).throw(OSError("synthetic counter write failure")))
             run(home)
     return rp
+
+
+@pytest.mark.parametrize("lost", ["{}", "{"])
+def test_lost_landed_marker_is_rebuilt_for_new_origins(home, root, backend, tmp_path, monkeypatch, lost):
+    rid = "lrn-7777a015"
+    _three_sightings(home, root, backend, tmp_path, monkeypatch, rid, lose_mark=False)
+    assert len(pending(home)) == 1 and _rejected_marks()[rid] == "landed"
+    path = miner.miner_dir() / "rejected-sightings.json"
+    path.with_suffix(".json.bak").unlink(missing_ok=True)  # pre-mirror cache
+    path.write_text(lost)
+    for n in range(3):
+        sid = f"s{n}neworigin-0000"
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+        backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
+        assert not run(home).landed
+    assert len(pending(home)) == 1 and _rejected_marks()[rid] == "landed"
 
 
 def _fourth_sighting(home, root, backend, tmp_path, rid):
