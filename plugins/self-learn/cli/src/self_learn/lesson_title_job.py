@@ -103,6 +103,9 @@ def _retry_state(state: dict, candidate: TitleCandidate, model: str) -> dict:
     if (isinstance(row, dict) and row.get("key") == candidate.key and row.get("model") == model
             and type(row.get("passes")) is int and isinstance(row.get("retry_at"), (int, float))
             and isinstance(row.get("reason"), str)):
+        if row["reason"].startswith("Subscription required."):
+            # Old releases charged a per-source pass on every billing check.
+            return {**row, "passes": max(0, min(row["passes"] - 1, row.get("calls", 0)))}
         return row
     return {}
 
@@ -137,8 +140,10 @@ def serve_due(home: Path, *, now: float) -> bool:
     stamp = (home.resolve(), head, model, changed)
     if head and _idle and _idle[0] == stamp and now < _idle[1]:
         return False
-    candidates, _ = _inventory(home, automatic=True)
     state = _object(path)
+    if (state.get("billing_hold") or {}).get("retry_at", 0) > now:
+        return False
+    candidates, _ = _inventory(home, automatic=True)
     earliest = float("inf")
     for candidate in candidates:
         row = _retry_state(state, candidate, model)
@@ -264,6 +269,12 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
     state_path = folder / "retry.json"
     state = _object(state_path)
     updated, skipped = [], {}
+    hold = state.get("billing_hold") or {}
+    if automatic and hold.get("retry_at", 0) > now:
+        return {"status": "held-billing", "reason": hold["reason"], "remaining": len(candidates),
+                "candidates": [c.id for c in candidates], "damaged": damaged,
+                "skipped": {c.id: hold["reason"] for c in candidates}, "updated": []}
+    state.pop("billing_hold", None)
     attempted = 0
     if not automatic:
         # Move past failures in a limited manual pass. Each later
@@ -286,10 +297,8 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
             "calls": prior.get("calls", 0), "passes": passes + 1,
             "retry_at": now + RETRY_SECONDS * (passes + 1),
         }
-        state[rid] = pending
-        _save_retry_state(state_path, state)
-
         def reserve_call() -> None:
+            state[rid] = pending
             pending["calls"] += 1
             _save_retry_state(state_path, state)
 
@@ -307,12 +316,18 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
                 del state[rid]
                 _save_retry_state(state_path, state)
                 continue
-        skipped[rid] = state[rid]["reason"] = reason
-        _save_retry_state(state_path, state)
+        skipped[rid] = reason
         if reason.startswith("Subscription required."):
+            state["billing_hold"] = {"reason": reason, "retry_at": now + RETRY_SECONDS}
+            _save_retry_state(state_path, state)
             break
+        pending["reason"] = reason
+        state[rid] = pending
+        _save_retry_state(state_path, state)
     remaining, unreadable = _inventory(home, automatic=automatic, reports=reports) if attempted else (candidates, damaged)
-    return {"remaining": len(remaining), "candidates": [c.id for c in remaining],
+    held = state.get("billing_hold") or {}
+    return {"status": "held-billing" if held else "finished", "reason": held.get("reason"),
+            "remaining": len(remaining), "candidates": [c.id for c in remaining],
             "damaged": unreadable, "skipped": skipped, "updated": updated}
 
 

@@ -580,3 +580,17 @@ def test_report_title_accepts_a_linked_home_but_refuses_a_redirected_report(home
     assert result["damaged"] == ["report-2026-10-12"]
     assert result["updated"][0]["id"] == "report-2026-10-11"
     assert report_titles.labels(alias, "2026-10-11", None)["headline"] == "Check the signed receipts"
+
+
+def test_repeated_billing_holds_leave_the_lesson_eligible(home, monkeypatch):
+    path = capture(home)
+    backend = use_fake(monkeypatch, Text(ANSWER))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "example-key")
+    for n in range(3):
+        result = job.run_serve_step(home, now=n * job.RETRY_SECONDS * 3)
+        assert result["skipped"][RID].startswith("Subscription required.")
+    assert not backend.specs
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert job.serve_due(home, now=86400)
+    assert job.run_serve_step(home, now=86400)["remaining"] == 0
+    assert Record.from_path(path).display_title == ANSWER

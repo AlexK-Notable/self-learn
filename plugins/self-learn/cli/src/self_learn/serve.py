@@ -1648,7 +1648,10 @@ def run_one_job(
     _append_serve_journal(cache_dir, {
         "status": "job-finished", "job": job.name, "ok": record.ok,
         "started_at": record.started_at, "finished_at": record.finished_at,
-        "result": getattr(record.result, "status", None),
+        "result": (record.result.get("status") if isinstance(record.result, dict)
+                   else getattr(record.result, "status", None)),
+        **({"reason": record.result["reason"]} if isinstance(record.result, dict)
+           and record.result.get("reason") else {}),
     })
     write_heartbeat(
         cache_dir,
