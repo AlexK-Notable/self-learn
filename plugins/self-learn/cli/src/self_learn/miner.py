@@ -3488,7 +3488,8 @@ def _run_session_engine(
     halted_by_reason: Counter[str] = Counter()
     claimed: frozenset[str] = frozenset()
     plan_judged: dict[str, frozenset[str]] = {}
-    index, _index_info = steward_inputs.refresh_index(home, copy_to=folder.path / "copies" if preview else None)
+    enrich = bool(slices) and (preview or not gate_closed())
+    index = steward_inputs.refresh_index(home, copy_to=folder.path / "copies" if preview else None)[0] if enrich else None
     # a session that failed in earlier runs waits behind those that have not
     failing = engine_mod.Failures.load(mdir)
     try:

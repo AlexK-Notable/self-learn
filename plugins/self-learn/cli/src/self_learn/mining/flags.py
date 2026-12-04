@@ -9,7 +9,7 @@ import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from .. import hosts, refs
 from ..index import fts5
@@ -20,6 +20,7 @@ from ..index.store import FROM_ENV, HYBRID, LEXICAL_ONLY, LessonIndex, _sections
 from ..index.textquery import embed_documents, embedding_failure_note
 from ..index.vectors import cosine
 from ..ledger import Bucket
+from ..records import Record
 from ..scan import redact
 from .tools import Stretch, blocks, load_records, raw
 
@@ -75,10 +76,11 @@ def _in_scope(bucket: Bucket, cwd: Path, projects: list[Path], entries: Sequence
 
 
 def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
-               entries: Sequence[dict | None] = (),
+               entries: Sequence[dict | None] = (), records: Mapping[str, tuple[Bucket, Record]] | None = None,
                provider: EmbedProvider | None = FROM_ENV) -> FlagResult:
     """Rank work stretches against routed rules; no masking in production."""
-    records = load_records(index.home)
+    if records is None:
+        records = load_records(index.home)
     projects = hosts.load_hosts(index.home).projects
     candidates = [(rid, record) for rid, (bucket, record) in records.items()
                   if record.status == "routed" and not record.superseded_by

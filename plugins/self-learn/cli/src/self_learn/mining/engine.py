@@ -404,7 +404,7 @@ def _flags(
     cwd = _first_cwd(entries)
     kwargs: dict[str, Any] = {} if provider is None else {"provider": provider}
     result = flags_mod.flag_rules(
-        index, work, cwd=Path(cwd) if cwd else Path("/nonexistent"), entries=entries, **kwargs
+        index, work, cwd=Path(cwd) if cwd else Path("/nonexistent"), entries=entries, records=records, **kwargs
     )
     return spine_flags(result, records), result.mode, result.note
 

@@ -497,7 +497,7 @@ def test_e5_a_sighting_of_a_routed_record_spools_a_recurrence_suspect(home, root
 
 
 def _flagged(monkeypatch, rid: str, turn: int = 2) -> None:
-    def fake(index, stretches, *, cwd, entries=(), provider=None):
+    def fake(index, stretches, *, cwd, entries=(), provider=None, records=None):
         return flags_mod.FlagResult((flags_mod.Flag(rid, turn, 4, 5, 0.9, None, 1.0, "rule"),), "lexical-only", "")
     monkeypatch.setattr(engine.flags_mod, "flag_rules", fake)
 
@@ -1586,7 +1586,7 @@ def test_a_second_fire_that_failed_spools_once_and_the_first_not_again(home, roo
     put_record(home, r1, status="routed")
     put_record(home, r2, status="routed")
 
-    def fake(index, stretches, *, cwd, entries=(), provider=None):
+    def fake(index, stretches, *, cwd, entries=(), provider=None, records=None):
         return flags_mod.FlagResult(tuple(flags_mod.Flag(r, 2, 4, 5, 0.9, None, 1.0, "rule") for r in (r1, r2)),
                                     "lexical-only", "")
 
@@ -1792,6 +1792,33 @@ def test_a_run_where_no_call_succeeded_counts_no_failure(home, root, backend, tm
     for sid in sids:
         backend.answers[sid] = output([lesson()])
     assert len(run(home).landed) == 2
+
+
+def test_gated_sessions_skip_flagging_and_open_sessions_share_records(home, root, backend, tmp_path, monkeypatch):
+    loads = []
+    load = flags_mod.load_records
+
+    def count(h):
+        loads.append(h)
+        return load(h)
+
+    monkeypatch.setattr(flags_mod, "load_records", count)
+    flags = []
+    flag = flags_mod.flag_rules
+
+    def count_flags(*a, **kw):
+        flags.append(True)
+        return flag(*a, **kw)
+
+    monkeypatch.setattr(flags_mod, "flag_rules", count_flags)
+    for sid in ["s1flagct-0000", "s2flagct-0000"]:
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+    with monkeypatch.context() as mp:
+        mp.setattr(miner, "pending_gate", lambda **kw: 0)
+        assert run(home).status == "held-gate"
+    assert not flags
+    assert run(home).status == "ok" and len(flags) == 2
+    assert not loads
 
 
 def test_a_preview_s_tools_read_its_own_copy_of_the_lesson_index(home, root, tmp_path, monkeypatch):
