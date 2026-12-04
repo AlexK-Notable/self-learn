@@ -282,12 +282,19 @@ class TestHomeRoute:
         for action in ("tolerate", "confirm_recurrence", "retire", "dismiss_suspect"):
             assert f'data-key-action="{action}"' in fold
 
-    def test_the_series_block_reaches_the_template_for_the_charts(self, tmp_path, monkeypatch):
+    def test_home_leaves_charts_to_health_and_reads_without_upkeep(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path)
         report = _holding_report()
-        monkeypatch.setattr(ledger_mod, "report", lambda home, **kw: CliRead(data=report))
-        r = _client(sb).get("/")
-        assert r.context["series"] == report["series"]
+        def cli_report(home, *, env):
+            assert env is not None  # selects the read-only command with --no-flush
+            return CliRead(data=report)
+
+        monkeypatch.setattr(ledger_mod, "report", cli_report)
+        c = _client(sb)
+        r = c.get("/")
+        assert "Rules seen again (1)" in r.text
+        assert 'href="/report">Open Health' in r.text
+        assert "Is it keeping up?" not in r.text
 
     def test_home_never_waits_on_the_inbox_and_the_tile_fills_in_after(self, tmp_path,
                                                                        monkeypatch):
@@ -305,10 +312,14 @@ class TestHomeRoute:
         assert reads == []
         tile = c.get("/home/needs-you").text
         assert reads == ["attention"]
-        assert '<span class="home-tile-value">3</span>' in tile  # needs_you only, not +new
+        assert "3 items need you." in tile
+        assert "Inbox (3)" in tile
+        assert "Inbox (8)" not in tile
         monkeypatch.setattr(ledger_mod, "attention",
                             lambda home, env=None: CliRead(data=None, error="boom"))
-        assert '<span class="home-tile-value">?</span>' in c.get("/home/needs-you").text
+        broken = c.get("/home/needs-you").text
+        assert "Your inbox could not be read." in broken and "Try again" in broken
+        assert "Your inbox is clear." not in broken
 
     def test_a_quiet_place_is_folded_and_not_a_keyboard_row(self, tmp_path):
         sb = make_env(tmp_path, skills=("s", "t"))

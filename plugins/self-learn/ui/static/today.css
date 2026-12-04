@@ -1,0 +1,104 @@
+.today-folio {
+  display: flex;
+  justify-content: flex-end;
+  border-bottom: 1px solid var(--ink);
+  padding-block: 4px 13px;
+}
+.today-grid {
+  margin-bottom: 28px;
+}
+.today-grid .astra-rail {
+  padding: 0;
+  border: 0;
+}
+.today-grid .astra-rail > section:first-child {
+  border-top: 2px solid var(--ink);
+  padding-block: 15px;
+}
+.today-grid .astra-card {
+  margin-block: 28px 0;
+}
+.today-grid .astra-rail .astra-card {
+  margin-top: 14px;
+}
+.today-grid .astra-card > h2,
+.today-grid .astra-rail h2 {
+  margin-block: 0 10px;
+}
+.today-grid p {
+  margin-block: 6px;
+}
+.today-grid .today-lead {
+  padding: 30px 32px;
+  min-height: 210px;
+}
+#self-learn-ui-content .today-lead h2 {
+  font-size: clamp(32px, 3vw, 40px);
+  margin-block: 12px;
+}
+.today-lead .astra-primary {
+  margin-top: 15px;
+}
+.today-lead.today-clear {
+  color: var(--ink);
+  background: var(--selection);
+}
+.today-kicker {
+  font: 600 12px/1.5 var(--mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.today-secondary { color: var(--muted); }
+.today-lines { margin-block: 0 6px; }
+.today-lines li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+#places .today-lines li { justify-content: space-between; }
+#today-weekly { min-height: 145px; }
+#today-weekly h3 { margin-block: 4px; }
+#today-recent time { flex: none; }
+#place-directory:target > summary { outline: 2px solid var(--focus); }
+
+@media (max-width: 500px) {
+  .today-grid .today-lead { padding: 22px; }
+  #today-recent li { flex-wrap: wrap; gap: 2px 10px; }
+}
+
+.today-lead { position: relative; }
+.today-lead a.astra-primary {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.today-paper {
+  display: none;
+}
+@media (min-width: 1050px) {
+  .today-grid .today-lead { padding-inline-end: 140px; }
+  .today-paper {
+    display: block;
+    position: absolute;
+    top: 50%;
+    right: 30px;
+    width: 82px;
+    height: 98px;
+    color: currentColor;
+    opacity: .44;
+    border: 2px solid;
+    transform: translateY(-50%) rotate(-8deg);
+    background: repeating-linear-gradient(transparent 0 7px, currentColor 7px 8px)
+      center / 68% 62% no-repeat;
+    pointer-events: none;
+  }
+}
+
+.today-folio { padding-top: 0; }
+.today-folio + .astra-head .astra-deck { margin-top: 8px; }
+.today-grid .astra-rail > section:first-child { padding-bottom: 5px; }
+.today-grid .astra-rail .astra-card { padding-block: 12px 4px; }
+.today-grid #places .today-lines li { padding-block: 7px; }
+.today-grid #today-health p { font-size: 14px; }
