@@ -1953,7 +1953,7 @@ REGISTRY: tuple[Setting, ...] = (
         config_key="title",
         kind="str",
         default="haiku",
-        description="model id for lesson titles written after capture",
+        description="model id for lesson titles and weekly report headlines and gists",
         direction="env-first",
     ),
 )

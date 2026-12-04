@@ -420,18 +420,28 @@ def _question_states(home: Path, subjects: list[str]) -> dict:
 
 
 def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
+    from . import report_titles
+
     headers = list(archive_headers(home, before=before, limit=limit + 1))
     rows = []
     subjects = []
     for entry in headers[:limit]:
         found = None
+        labels = report_titles.labels(home, entry["date"], entry["run_id"])
+        excerpt = None
         if not entry["error"]:
             try:
-                found = _archive_subjects(home / "overseer" / f"{entry['date']}-report.md")
+                path = home / "overseer" / f"{entry['date']}-report.md"
+                found = _archive_subjects(path)
+                if not labels["gist"]:
+                    with path.open("rb") as stream:
+                        lines = stream.read(2048).decode("utf-8", errors="ignore").splitlines()
+                    excerpt = next((line.strip().lstrip("-* ")[:200] for line in lines
+                                    if line.strip() and not line.lstrip().startswith("#")), None)
             except (ValueError, OSError) as exc:
                 entry["error"] = str(exc)
         subjects.append(found)
-        rows.append({**entry, "headline": None, "gist": None})
+        rows.append({**entry, **labels, "excerpt": excerpt})
     states = _question_states(home, [q for found in subjects if found for q in found[0]])
     for row, found in zip(rows, subjects):
         for key in ("open", "answered", "closed", "unknown"):
@@ -533,7 +543,7 @@ def _published_prompts(text: str) -> dict:
 
 
 def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
-    from . import attention, record_page, weekly_facts
+    from . import attention, record_page, report_titles, weekly_facts
     text = base["text"]
     heading = weekly_facts.parse_heading(text) or {}
     report_day = day or heading.get("date")
@@ -561,8 +571,7 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
         for section in sections:
             section["refs"] = [known[rid] for rid in dict.fromkeys(section["refs"])]
     questions = _report_questions(home, report_id, _published_prompts(text or ""), manifest=data)
-    result = {**base, "report_id": report_id, "date": report_day, "run_id": run, "headline": data.get("headline"),
-              "gist": data.get("gist"), "published_facts": facts, "sections": sections, "questions": questions,
+    result = {**base, "report_id": report_id, "date": report_day, "run_id": run, **report_titles.labels(home, report_day, run), "published_facts": facts, "sections": sections, "questions": questions,
               "impacts": [], "summary": summary_state(home, "overseer-report", report_id, text=text) if text else None,
               "ask_item_id": attention.item_id(OVERSEER_RUN, run) if run and data.get("status") in
                              ("complete", "closed") else None}

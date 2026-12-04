@@ -429,7 +429,16 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
 
     detail = _flag(args, "detail")
     base = {**inbox_page.weekly_report(home, date), "dates": inbox_page.report_dates(home)}
-    return inbox_page.weekly_detail(home, date, base) if detail else base
+    if detail:
+        return inbox_page.weekly_detail(home, date, base)
+    if base.get("text"):
+        from . import report_titles, weekly_facts
+        heading = weekly_facts.parse_heading(base["text"]) or {}
+        day = date or heading.get("date")
+        labels = report_titles.labels(home, day, heading.get("run") if day == heading.get("date") else None)
+        if labels["headline"] and labels["gist"]:
+            base.update(labels)
+    return base
 
 
 def _read_host_state(home: Path, args: dict) -> Any:

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import ask, attention_packet, gitops, intents, invocation, ledger_ops, settings
+from . import ask, attention_packet, gitops, intents, invocation, ledger_ops, report_titles, settings
 from .invocation_sdk import lifecycle
 from .lesson_titles import source_digest, source_fields, title_error
 from .primitives import chrono, fsops, locks, names
@@ -43,6 +43,15 @@ class Candidate:
     place: str
 
     @property
+    def id(self) -> str:
+        return self.record.id
+
+    def save(self, home: Path, title: str) -> dict:
+        return ledger_ops.update_lesson_title(
+            home, self.id, self.record.title_revision, title, model_source=source_digest(self.record),
+        )
+
+    @property
     def key(self) -> str:
         return f"{self.record.title_revision}:{source_digest(self.record)}"
 
@@ -51,7 +60,13 @@ def cache_dir(home: Path) -> Path:
     return names.home_cache_for(names.cache_root(), home) / "lesson-titles"
 
 
-def _inventory(home: Path) -> tuple[list[Candidate], list[str]]:
+TitleCandidate = Candidate | report_titles.ReportCandidate
+
+
+def _inventory(home: Path, *, reports: bool = False, automatic: bool = False) -> tuple[list[TitleCandidate], list[str]]:
+    if reports:
+        rows, errors = report_titles.inventory(home)
+        return list(rows), errors
     candidates, damaged = [], []
     for record_id, paths in ledger_ops.title_record_paths(home).items():
         path = paths[0]
@@ -67,7 +82,12 @@ def _inventory(home: Path) -> tuple[list[Candidate], list[str]]:
         if record.display_title is None:
             candidates.append(Candidate(record, path.parent.parent.name))
     candidates.sort(key=lambda c: (str(c.record.created_at), c.record.id))
-    return candidates, sorted(damaged)
+    result: list[TitleCandidate] = list(candidates)
+    if automatic:
+        reports_due, errors = report_titles.inventory(home)
+        result.extend(reports_due)
+        damaged.extend(errors)
+    return result, sorted(damaged)
 
 
 def _object(path: Path) -> dict:
@@ -78,8 +98,8 @@ def _object(path: Path) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _retry_state(state: dict, candidate: Candidate, model: str) -> dict:
-    row = state.get(candidate.record.id)
+def _retry_state(state: dict, candidate: TitleCandidate, model: str) -> dict:
+    row = state.get(candidate.id)
     if (isinstance(row, dict) and row.get("key") == candidate.key and row.get("model") == model
             and type(row.get("passes")) is int and isinstance(row.get("retry_at"), (int, float))
             and isinstance(row.get("reason"), str)):
@@ -95,7 +115,7 @@ def serve_due(home: Path, *, now: float) -> bool:
     """Cheap eligibility check for the scheduler's usual due/hold wrapper."""
     if intents.classify_status(home).stopped:
         return False
-    candidates, _ = _inventory(home)
+    candidates, _ = _inventory(home, automatic=True)
     if not candidates:
         return False
     state = _object(cache_dir(home) / "retry.json")
@@ -119,14 +139,21 @@ def _journal(folder: Path, row: dict[str, Any]) -> None:
         stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def _generate(home: Path, folder: Path, candidate: Candidate, model: str) -> tuple[str | None, str]:
-    fields = source_fields(candidate.record)
-    fields["place"] = candidate.place
+def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str) -> tuple[str | None, str]:
+    report = isinstance(candidate, report_titles.ReportCandidate)
+    if isinstance(candidate, report_titles.ReportCandidate):
+        try:
+            fields = {"report": candidate.text}
+        except (ValueError, OSError):
+            return None, "The publication could not be read."
+    else:
+        fields = source_fields(candidate.record)
+        fields["place"] = candidate.place
     data = {key: ask.redact(value)[:8000] for key, value in fields.items() if value}
-    prompt = "Lesson fields:\n" + json.dumps(data, ensure_ascii=False)
+    prompt = ("Report fields:\n" if report else "Lesson fields:\n") + json.dumps(data, ensure_ascii=False)
     work = folder / "work"
     work.mkdir(exist_ok=True)
-    sidecar = "title-" + candidate.record.id
+    sidecar = "title-" + candidate.id
     timeout = min(30.0, ask._resolve_timeout(home))
     spec = invocation.SessionSpec(
         surface="ask", prompt=prompt, cwd=work, timeout=timeout,
@@ -134,7 +161,7 @@ def _generate(home: Path, folder: Path, candidate: Candidate, model: str) -> tup
             "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
             read_denied_names=attention_packet.SECRET_DENY.names,
         ),
-        log=lambda _line: None, ledger_home=home, doctrine=DOCTRINE, max_turns=1,
+        log=lambda _line: None, ledger_home=home, doctrine=report_titles.DOCTRINE if report else DOCTRINE, max_turns=1,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=model, transcript_group="lesson-titles",
         sidecar_key=sidecar, skip_orphan_sweep=True,
     )
@@ -158,8 +185,8 @@ def _generate(home: Path, folder: Path, candidate: Candidate, model: str) -> tup
                     reason = f"The title model did not answer within {timeout:g} seconds."
                 return None, reason
             raw = str(getattr(outcome, "stdout", "") or "").strip(" \r\n")
-            error = title_error(raw, model=True)
-            if error is None:
+            valid = bool(report_titles.parse_answer(raw)) if report else title_error(raw, model=True) is None
+            if valid:
                 label = "valid"
                 return raw, ""
             label = "invalid-title"
@@ -167,7 +194,7 @@ def _generate(home: Path, folder: Path, candidate: Candidate, model: str) -> tup
             label = "failed"
             return None, f"Title call failed ({type(exc).__name__})."
         finally:
-            _journal(folder, {"at": chrono.now_iso(), "id": candidate.record.id,
+            _journal(folder, {"at": chrono.now_iso(), "id": candidate.id,
                               "model": model, "attempt": attempt, "outcome": label,
                               "cost_usd": cost, "duration_secs": round(time.monotonic() - started, 3)})
     return None, "The model returned an invalid title twice."
@@ -177,14 +204,15 @@ class TitlePassBusy(Exception):
     pass
 
 
-def backfill(home: Path, *, limit: int = 0, automatic: bool = False,
+def backfill(home: Path, *, limit: int = 0, automatic: bool = False, reports: bool = False,
              now: float | None = None) -> dict[str, Any]:
     home = ledger_ops.require_writable_home(home)
     if not limit:
-        candidates, damaged = _inventory(home)
-        skipped = _object(cache_dir(home) / "retry.json")
+        candidates, damaged = _inventory(home, automatic=automatic, reports=reports)
+        state = _object(cache_dir(home) / "retry.json")
+        skipped = {c.id: state[c.id] for c in candidates if c.id in state}
         return {
-            "remaining": len(candidates), "candidates": [c.record.id for c in candidates],
+            "remaining": len(candidates), "candidates": [c.id for c in candidates],
             "damaged": damaged, "skipped": skipped, "updated": [],
         }
 
@@ -193,11 +221,11 @@ def backfill(home: Path, *, limit: int = 0, automatic: bool = False,
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     with locks.repo_section(folder / "pass.lock", 0, "another title pass", timeout_error=TitlePassBusy):
-        return _pass(home, folder, limit=limit, automatic=automatic, now=time.time() if now is None else now)
+        return _pass(home, folder, limit=limit, automatic=automatic, reports=reports, now=time.time() if now is None else now)
 
 
-def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, now: float) -> dict[str, Any]:
-    candidates, damaged = _inventory(home)
+def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: bool, now: float) -> dict[str, Any]:
+    candidates, damaged = _inventory(home, automatic=automatic, reports=reports)
     model = _model(home) if candidates else ""
     state_path = folder / "retry.json"
     state = _object(state_path)
@@ -208,7 +236,7 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, now: float) 
         # invocation can deliberately retry even after the service's cap.
         candidates.sort(key=lambda c: _retry_state(state, c, model).get("retry_at", 0))
     for candidate in reversed(candidates) if automatic else candidates:
-        rid = candidate.record.id
+        rid = candidate.id
         prior = _retry_state(state, candidate, model)
         passes = int(prior.get("passes", 0))
         if automatic and _cooling_down(prior, now):
@@ -220,12 +248,10 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, now: float) 
         title, reason = _generate(home, folder, candidate, model)
         if title is not None:
             try:
-                receipt = ledger_ops.update_lesson_title(
-                    home, rid, candidate.record.title_revision, title, model_source=source_digest(candidate.record),
-                )
+                receipt = candidate.save(home, title)
             except gitops.HalfWrittenError:
                 raise
-            except (ledger_ops.LedgerOpsError, gitops.GitOpsError) as exc:
+            except (ledger_ops.LedgerOpsError, gitops.GitOpsError, ValueError, OSError) as exc:
                 reason = str(exc) if isinstance(exc, ledger_ops.LedgerOpsError) else "The ledger refused the title write."
             else:
                 updated.append(receipt)
@@ -239,13 +265,13 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, now: float) 
         _save_retry_state(state_path, state)
         if reason.startswith("Subscription required."):
             break
-    remaining, unreadable = _inventory(home) if attempted else (candidates, damaged)
-    return {"remaining": len(remaining), "candidates": [c.record.id for c in remaining],
+    remaining, unreadable = _inventory(home, automatic=automatic, reports=reports) if attempted else (candidates, damaged)
+    return {"remaining": len(remaining), "candidates": [c.id for c in remaining],
             "damaged": unreadable, "skipped": skipped, "updated": updated}
 
 
 def run_serve_step(home: Path, *, now: float | None = None) -> dict[str, Any] | None:
-    """One tick handles at most one lesson (two calls if its first answer is invalid)."""
+    """One tick handles at most one publication or lesson (two calls if its first answer is invalid)."""
     try:
         return backfill(home, limit=SERVE_LIMIT, automatic=True, now=now)
     except TitlePassBusy:
