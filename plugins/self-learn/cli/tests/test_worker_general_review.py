@@ -108,3 +108,57 @@ def test_due_mine_with_no_new_landings_reschedules_worker(env, monkeypatch):
     monkeypatch.setattr(serve, "_run_worker_job", lambda home: worker.RunResult(status="ok"))
     jobs = serve._run_tick(env.home, worker.cache_dir(), now=time.time(), pid=os.getpid(), tick_secs=60)
     assert [job.name for job in jobs] == ["mine", "worker"]
+
+
+def test_two_one_shot_analysts_reserve_distinct_sidecars(env, monkeypatch):
+    from self_learn import analyst, invocation
+    from support import make_behavior
+    from test_repair import _dump, _valid_trace
+
+    keys = []
+    answer = invocation.Outcome(True, 0, _dump(_valid_trace(env)), "", None)
+
+    def session(spec):
+        keys.append(spec.sidecar_key)
+        return answer
+
+    monkeypatch.setattr(invocation, "text_session", session)
+    for _ in range(2):
+        analyst.analyze(env.home, make_behavior())
+    assert all(keys) and len(set(keys)) == 2
+
+
+def test_sibling_sweep_leaves_live_analyst_child_and_sidecar(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import pytest
+    from self_learn.sdksession import children
+
+    if not Path("/proc/self/stat").exists():
+        pytest.skip("Linux process ownership")
+    with subprocess.Popen([sys.executable, "-c",
+                           "import sys; print('ready', flush=True); sys.stdin.read()"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            assert child.stdout.readline() == b"ready\n"
+            children.write_sidecar(tmp_path, "analyst", child.pid, sys.executable, session_key="one")
+            sweep = """
+import sys
+from pathlib import Path
+from self_learn.invocation_sdk.lifecycle import CLI_SHUTDOWN_MESSAGES
+from self_learn.sdksession import children
+
+children.teardown.kill_child = lambda pid, *args: print("signal", pid)
+children.sweep_orphans(Path(sys.argv[1]), "analyst", lambda line: None,
+                       pid_alive=lambda pid: True, messages=CLI_SHUTDOWN_MESSAGES)
+"""
+            sibling = subprocess.run([sys.executable, "-c", sweep, str(tmp_path)],
+                                     capture_output=True, text=True, check=True)
+            assert sibling.stdout == ""
+            assert child.poll() is None
+            assert children.sidecar_path(tmp_path, "analyst", "one").is_file()
+        finally:
+            child.stdin.close()
+            child.wait()

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -266,6 +267,7 @@ def analyze(
     timeout = _timeout(home)
     spec = invocation.SessionSpec(
         surface="analyst",
+        sidecar_key=uuid.uuid4().hex,
         prompt=prompt,
         cwd=home,
         timeout=timeout,
