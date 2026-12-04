@@ -14,7 +14,7 @@
   <summary>Routed here ({{ archive | length }})</summary>
   {% for row in archive %}
   <div class="record-row archive-row">
-    <a href="/record/{{ row.id }}" class="record-row-lead">{{ row.leading_text }}</a>
+    <a href="/record/{{ row.id }}?queue=1" class="record-row-lead">{{ row.leading_text }}</a>
     <span class="record-row-meta">
       <span class="record-row-id">{{ row.id }}</span>
     </span>

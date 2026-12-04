@@ -19,7 +19,7 @@
     {% elif weekly.answered is number and weekly.answered > 0 %}
       <p><a href="{{ weekly.href }}#questions">Read your {{ "answer" if weekly.answered == 1 else "answers" }} →</a></p>
     {% elif weekly.legacy_questions %}
-      <p><a href="{{ weekly.href }}#rv-questions-h">Read the report’s questions →</a></p>
+      <p><a href="{{ weekly.href }}#questions">Read the report’s questions →</a></p>
     {% else %}
       <p><a href="{{ weekly.href }}">Read the latest report →</a></p>
     {% endif %}

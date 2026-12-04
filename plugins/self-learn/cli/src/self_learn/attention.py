@@ -1825,6 +1825,22 @@ def _conversation(home: Path, item_id_: str) -> tuple[dict, bool]:
     return {"turns": turns, "last_at": last or None}, bool(acts) and acts[-1] == "undo"
 
 
+def _configured_item(item: dict, overrides: dict) -> dict | None:
+    wanted = overrides.get(item["kind"])
+    if wanted is None or item["kind"].startswith("ask."):
+        return item
+    return _apply_override(item, wanted)
+
+
+def question_items(home: Path) -> list[dict]:
+    """All question bindings and successors, regardless of the Inbox display window."""
+    ctx = _Ctx(home, cache_dir(home), _now(), True, _statements(home), _choices(home),
+               _outcomes(home), _withdrawn(home), [])
+    overrides = _class_overrides(home)
+    return [configured for item in _src_asks(home, ctx) + _src_withdrawn(home, ctx)
+            if (configured := _configured_item(item, overrides)) is not None]
+
+
 def collect(home: Path | str, *, all_items: bool = False) -> list[dict]:
     """Every item, with its private ``_`` fields, unsorted and with ``seen``
     filled. Raises on a source that fails outright (the reader's error)."""
@@ -1854,12 +1870,9 @@ def collect(home: Path | str, *, all_items: bool = False) -> list[dict]:
     for item in items:
         if item["id"] in ids:
             continue
-        wanted = overrides.get(item["kind"])
-        if wanted is not None and not item["kind"].startswith("ask."):
-            changed = _apply_override(item, wanted)
-            if changed is None:
-                continue
-            item = changed
+        item = _configured_item(item, overrides)
+        if item is None:
+            continue
         ids.add(item["id"])
         seen_at = seen.get(item["id"])
         item["seen"] = seen_at is not None and seen_at >= str(item.get("updated_at") or "")

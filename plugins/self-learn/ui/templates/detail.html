@@ -16,7 +16,7 @@
 {% block crumbs %}
 <nav class="crumbs" aria-label="Where you are">
   <a href="/lessons">Lessons</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
-  <a data-key-action="up" href="/bucket/{{ model.scope }}/{{ model.bucket }}" title="Back to this place (Esc)">{{ place.label if place is defined and place else model.bucket }}</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
+  <a data-key-action="up" href="/bucket/{{ model.scope }}/{{ model.bucket }}{{ queue_suffix }}" title="Back to this place (Esc)">{{ place.label if place is defined and place else model.bucket }}</a><span class="crumb-sep" aria-hidden="true">&rsaquo;</span>
   <span class="crumb-here" title="Its id in the ledger: {{ model.id }}">A lesson waiting for a decision</span>
 </nav>
 {% endblock %}

@@ -40,6 +40,7 @@ import shlex
 import shutil
 import subprocess
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,7 +48,7 @@ from typing import Any, Mapping
 
 from . import attention, attribution, cases, consent, gitops, intents, settings, statements, workspace
 from . import report_answers
-from .primitives import chrono, fsops
+from .primitives import chrono, fsops, locks
 
 __all__ = [
     "AnswerError",
@@ -837,17 +838,25 @@ def answer(
                                              text, draft_id, ref, session, confirm, note, words_from,
                                              _actor()])
     try:
-        with intents.ledger_write(home) as recovered:
-            intents.announce_recovered(recovered)
+        # A retry may arrive while the terminal is opening. Serialize sends
+        # for this item without tying up unrelated ledger writers.
+        key = report_answers.digest(item_id)
+        path = _cache(home) / "attention" / "answer-locks" / (key + ".lock")
+        with locks.repo_section(path, gitops.COMMIT_LOCK_TIMEOUT, "another answer",
+                                timeout_error=gitops.GitOpsError), ExitStack() as writes:
             if token_key:
                 previous = _previous_submission(home, item_id, token_key, fingerprint)
                 if previous is not None:
                     return previous
+            if intents.classify_status(home).stopped:
+                # Recover or raise the standard stopped-ledger refusal before preflight.
+                with intents.ledger_write(home) as recovered:
+                    intents.announce_recovered(recovered)
             return _record_answer(
-                home, item_id, option=option, text=text, draft_id=draft_id, ref=ref, session=session,
-                confirm=confirm, note=note, launch=launch, words_from=words_from,
-                expected_revision=expected_revision, question_version=question_version,
-                token_key=token_key, fingerprint=fingerprint,
+                home, item_id, writes=writes, option=option, text=text, draft_id=draft_id,
+                ref=ref, session=session, confirm=confirm, note=note, launch=launch,
+                words_from=words_from, expected_revision=expected_revision,
+                question_version=question_version, token_key=token_key, fingerprint=fingerprint,
             )
     except intents.LedgerStoppedError:
         # Outside the ledger lock, workspace.append can keep this one repair
@@ -892,6 +901,7 @@ def _record_answer(
     home: Path,
     item_id: str,
     *,
+    writes: ExitStack,
     option: str | None = None,
     text: str | None = None,
     draft_id: str | None = None,
@@ -948,6 +958,8 @@ def _record_answer(
             f"the reply matched the secret scan ({rule}); nothing was recorded. Leave the "
             "secret out and send it again", EXIT_USAGE,
         )
+    from .report import ledger_head
+    head = ledger_head(home)
     try:
         items = _items(home)
         item = _find(home, item_id, items)
@@ -960,14 +972,6 @@ def _record_answer(
     is_question = (report_answers.QUESTION_ID_RE.fullmatch(subject) is not None and
                    (item["kind"].startswith("ask.") or item["kind"] in
                     ("decided.ask-default", "decided.reading", "approved.pending")))
-    if token_key or item["kind"] == "decided.reading":
-        binding = report_answers.project_questions(home, None, [{"subject_id": subject}],
-                                                   items=items)[0]
-        if (not is_question or binding["item_id"] != item_id or
-                (token_key and (binding["revision"] != expected_revision or
-                                binding["question_version"] != question_version))):
-            raise AnswerError("This question or answer has changed or is unavailable. Refresh "
-                              "and review the current receipt before sending.", EXIT_REFUSED)
     if not any(i["id"] == item["id"] for i in items):
         # Walk 2 gate r1 F1: an answer to an answered ask (an old tab, an old
         # link, "Change my answer") whose subject has moved on to a listed
@@ -1081,6 +1085,9 @@ def _record_answer(
             )
     effect = (chosen or {}).get("effect")
     if effect == "ran-sudo":
+        if token_key:
+            raise AnswerError("The report form cannot confirm sudo steps. Use the approved item.", EXIT_REFUSED)
+        is_question = False
         origin = "clicked" if origin == "typed" else origin
 
     # -- the proof (an agent relaying an approve or register click)
@@ -1092,6 +1099,18 @@ def _record_answer(
         if proof_ref is not None else None
     )
 
+    recovered = writes.enter_context(intents.ledger_write(home))
+    intents.announce_recovered(recovered)
+    if ledger_head(home) != head:
+        raise AnswerError("The Inbox changed while reading it. Refresh before answering.", EXIT_REFUSED)
+    if token_key or item["kind"] == "decided.reading":
+        binding = report_answers.project_questions(home, None, [{"subject_id": subject}],
+                                                   items=items)[0]
+        if (not is_question or binding["item_id"] != item_id or
+                (token_key and (binding["revision"] != expected_revision or
+                                binding["question_version"] != question_version))):
+            raise AnswerError("This question or answer has changed or is unavailable. Refresh "
+                              "and review the current receipt before sending.", EXIT_REFUSED)
     next_revision = None
     if is_question:
         if expected_revision is None:
@@ -1114,6 +1133,7 @@ def _record_answer(
 
         if submission:
             _seal(home, item, {"role": "system", "kind": "answer-started", **submission})
+        writes.close()
         try:
             sentence, _registered = conversation._register_core(  # noqa: SLF001
                 home, ask_row, consent=authority,
@@ -1121,7 +1141,9 @@ def _record_answer(
         except conversation.ConversationError as exc:
             raise AnswerError(str(exc).replace("overseer respond: ", ""), EXIT_REFUSED) from exc
         result.registration = sentence
+        intents.announce_recovered(writes.enter_context(intents.ledger_write(home)))
     if chosen is not None and str(chosen.get("via")).startswith("refreeze"):
+        writes.close()
         try:
             cases.refreeze(
                 home, str(item.get("subject")), keep=chosen.get("via") == "refreeze --keep",
@@ -1204,14 +1226,15 @@ def _record_answer(
     # -- what it does downstream (§3.4.4)
     decided_by = result.choice or result.statement
     plan = _plan_of(item, ask_row)
+    if is_question:
+        result.receipt = report_answers.recorded_receipt(home, subject, result.choice or result.statement,
+                                                         ask_row or {})
+    writes.close()  # Observation, systemctl and terminal launch have their own write boundaries.
     result.state = _downstream(home, item, ask_row, chosen, plan, decided_by, result,
                                launch=launch, origin=origin)
     result.recorded_as = recorded_as_words(
         origin, with_choice=result.choice is not None, words_from=words_from is not None,
     )
-    if is_question:
-        result.receipt = report_answers.recorded_receipt(home, subject, result.choice or result.statement,
-                                                         ask_row or {})
     if token_key:
         if result.receipt is None:
             raise AnswerError("The answer was written but its receipt could not be verified. "

@@ -110,7 +110,7 @@ def library(home: Path, *, scope: str = "user", name: str = "user", view: str = 
         ordered = ordered[:1] + sorted(ordered[1:], key=lambda p: -p["counts"]["active"])[:3]
     rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
     selection = dict(scope=scope, name=name, view=view, kind=kind)
-    visible, after, restarted = page_slice.page(home, rows, selection, cursor, limit)
+    visible, after, restarted = page_slice.page(home, rows, selection, cursor, limit, keys=[r["id"] for r in rows])
     links = decision_page.lesson_links(home, {r["id"] for r in visible if r["destination"]})
     for row in visible:
         row["reason_ref"] = links.get(row["id"], {}).get("placement")

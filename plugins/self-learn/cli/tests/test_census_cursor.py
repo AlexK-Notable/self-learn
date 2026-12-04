@@ -415,3 +415,15 @@ def test_a_runner_built_report_without_a_census_says_it_was_not_taken():
     )
     body = _section(text)
     assert "the census was not taken this run" in body and "next report covers" in body
+
+
+def test_failed_attempt_keeps_foreign_facts_and_publishes_its_note(tmp_path):
+    home = make_home(tmp_path)
+    facts = home / "overseer" / "2026-10-31-facts.json"
+    facts.parent.mkdir(exist_ok=True)
+    facts.write_text('{"actor":"someone-else"}')
+    before = _head(home)
+    note = _failed_attempt(home, report_text="# Failure report\n", census=None)
+    assert note.is_file() and _head(home) != before
+    assert (facts.parent / "latest-report.md").read_text() == "# Failure report\n"
+    assert facts.read_text() == '{"actor":"someone-else"}'

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from datetime import date, timedelta
 from collections import Counter
 from pathlib import Path
@@ -173,17 +174,45 @@ def decisions(home: Path, *, start: str, end: str, day: str | None, kind: str | 
     filtered = [r for r in ordered if (selected_day == "all" or r["day"] == selected_day)
                 and (not kind or r["kind"] == kind)]
     selection = {"from": start, "to": end, "day": selected_day, "kind": kind}
-    visible, after, restarted = page_slice.page(home, filtered, selection, cursor, limit)
+    visible, after, restarted = page_slice.page(home, filtered, selection, cursor, limit,
+                                                keys=[(r["kind"], r["item_id"] or r["subject"]) for r in filtered])
     return {"range": {"from": start, "to": end}, "day": selected_day, "kinds": kinds,
             "days": [dict(date=d, total=n) for d, n in days.items()], "rows": visible,
             "matching": len(filtered), "next_cursor": after, "restarted": restarted}
 
 
 def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[str, dict]:
-    """Join applied route receipts, recorded route effects and examined findings by ID."""
-    links = {rid: {"placement": None, "rechecks": []} for rid in ids}
-    if not links:
-        return links
+    from . import gitops
+    from .report import ledger_head
+    if not ids:
+        return {}
+    head = ledger_head(home)
+    status = (gitops._git(home, "--no-optional-locks", "-c", "core.fsmonitor=false",
+                          "status", "--porcelain", "--", "cases", "overseer") if head else None)
+    if head and status and status.returncode == 0 and not status.stdout.strip():
+        index = _committed_links(home, head)
+    else:
+        index = _link_index(home)
+    links = {}
+    for rid in ids:
+        entry = index.get(rid, {})
+        placement = entry.get("placement")
+        if placement:
+            run, cid = placement
+            reason = case_reason(home, cid) if rechecks else {}
+            placement = None if reason.get("error") else dict(
+                run_id=run, case_id=cid, reason_excerpt=(reason.get("because") or "")[:240] or None)
+        links[rid] = dict(placement=placement, rechecks=entry.get("rechecks", []) if rechecks else [])
+    return links
+
+
+@lru_cache(maxsize=2)
+def _committed_links(home: Path, head: str) -> dict:
+    return _link_index(home)
+
+
+def _link_index(home: Path) -> dict:
+    links: dict[str, dict] = {}
     latest: dict[str, tuple] = {}
     for path in sorted((home / "cases" / "runs").glob("*.json")):
         try:
@@ -201,7 +230,7 @@ def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[s
                 if not isinstance(row, dict) or row.get("verb") != "route" or row.get("state") != "applied":
                     continue
                 rid = row.get("id")
-                if isinstance(rid, str) and rid in ids:
+                if isinstance(rid, str):
                     stamp = (str(data.get("completed_at") or data.get("progress_at") or ""), path.stem, cid)
                     if rid not in latest or stamp > latest[rid]:
                         latest[rid] = stamp
@@ -211,7 +240,7 @@ def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[s
         effects = data.get("attention_effects") or []
         routed = {e["lesson"] for e in effects if isinstance(e, dict) and e.get("verb") == "route"
                   and isinstance(e.get("lesson"), str) and (e.get("always_loaded") or e.get("hook_activated"))}
-        wanted = ids.intersection(routed)
+        wanted = routed
         if wanted and isinstance(recipes, dict):
             candidates = {}
             for cid, recipe in recipes.items():
@@ -229,7 +258,7 @@ def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[s
                     stamp = (str(data.get("completed_at") or ""), path.stem, matches[0])
                     if rid not in latest or stamp > latest[rid]:
                         latest[rid] = stamp
-        if not rechecks or data.get("actor") != "overseer" or data.get("status") not in ("closed", "complete"):
+        if data.get("actor") != "overseer" or data.get("status") not in ("closed", "complete"):
             continue
         day = data.get("date") or data.get("week")
         if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
@@ -240,8 +269,8 @@ def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[s
             if not isinstance(f, dict) or f.get("kind") != "examined":
                 continue
             direct = f.get("lesson")
-            if isinstance(direct, str) and direct in ids:
-                links[direct]["rechecks"].append(dict(date=day, run_id=path.stem, anchor=f.get("anchor"),
+            if isinstance(direct, str):
+                links.setdefault(direct, {}).setdefault("rechecks", []).append(dict(date=day, run_id=path.stem, anchor=f.get("anchor"),
                                                        case_id=None))
             cid = f.get("case")
             if not isinstance(cid, str) or not cases.CASE_ID_RE.fullmatch(cid):
@@ -250,12 +279,10 @@ def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[s
                 view = cases.show(home, cid, evidence_only=True)
             except Exception:
                 continue
-            for rid in ids.intersection(view.frontmatter.get("records") or []) - {direct}:
-                links[rid]["rechecks"].append(dict(date=day, run_id=path.stem, anchor=f.get("anchor"), case_id=cid))
+            for rid in set(view.frontmatter.get("records") or []) - {direct}:
+                links.setdefault(rid, {}).setdefault("rechecks", []).append(dict(date=day, run_id=path.stem, anchor=f.get("anchor"), case_id=cid))
     for rid, (_, run, cid) in latest.items():
-        reason = case_reason(home, cid) if rechecks else {}
-        if not reason.get("error"):
-            links[rid]["placement"] = dict(run_id=run, case_id=cid, reason_excerpt=(reason["because"][:240] if reason.get("because") else None))
+        links.setdefault(rid, {})["placement"] = (run, cid)
     return links
 
 

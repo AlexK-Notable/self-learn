@@ -1,5 +1,8 @@
 {% from "partials/lesson_title.html" import title_words %}
-{% if error %}
+{% if stale %}
+<p class="library-more" role="status" tabindex="-1">The lesson list changed. Your displayed lessons are still here.
+  <a href="{{ request.url.remove_query_params('cursor') }}">Reload the list</a></p>
+{% elif error %}
 <div class="library-more" role="alert">{{ error }}
   <button hx-get="{{ retry_url }}" hx-target="closest .library-more" hx-swap="outerHTML">Retry loading more</button>
 </div>

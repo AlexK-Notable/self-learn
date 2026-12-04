@@ -174,7 +174,7 @@ def _projection(subject: str | None, prompt: str, report_id: str | None) -> dict
 
 
 def _question(sources: _Sources, question: dict, items: Sequence[dict] | None,
-              published_row: Mapping[str, Any] | None = None) -> None:
+              published_row: Mapping[str, Any] | None = None, published_at: str | None = None) -> None:
     subject = question["subject_id"]
     row = sources.index.get(subject)
     withdrawn = sources.withdrawn.get(subject)
@@ -215,7 +215,8 @@ def _question(sources: _Sources, question: dict, items: Sequence[dict] | None,
         except ValueError:
             published = None
         asked = conversation._utc(row.get("asked_at"))
-        if published and asked and published < asked.astimezone().date():
+        instant = conversation._utc(published_at)
+        if asked and (asked > instant if instant else published and asked.astimezone(timezone.utc).date() > published):
             previous = next((r for r in reversed(history)
                              if (when := conversation._utc(r["at"])) and when < asked), None)
             question.update(state="answered" if previous else "closed", receipt=previous,
@@ -270,7 +271,7 @@ def _question(sources: _Sources, question: dict, items: Sequence[dict] | None,
 def project_questions(home: Path | str, report_id: str | None,
                       questions: Sequence[Mapping[str, Any]], *,
                       items: Sequence[dict] | None = None, bindings: bool = True,
-                      published: Sequence[Mapping[str, Any]] | None = None) -> list[dict]:
+                      published: Sequence[Mapping[str, Any]] | None = None, published_at: str | None = None) -> list[dict]:
     """Project {subject_id, prompt} rows; preserve unbound historical wording.
 
     Pass a collected attention batch to reuse it, or bindings=False for
@@ -299,7 +300,7 @@ def project_questions(home: Path | str, report_id: str | None,
     snapshots = {r.get("id"): r for r in published or []}
     for q in recognized:
         try:
-            _question(sources, q, items if bindings else None, snapshots.get(q["subject_id"]))
+            _question(sources, q, items if bindings else None, snapshots.get(q["subject_id"]), published_at)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, user_model.UserModelError) as exc:
             q.update(_projection(q["subject_id"], q["prompt"], report_id))
             q["unavailable_reason"] = f"This question's records could not be read ({type(exc).__name__})."

@@ -97,7 +97,7 @@
 
   {% for row in group.rows %}
   <div class="record-row {{ 'record-row-deferred' if row.deferred else '' }}" data-row>
-    <a href="/record/{{ row.id }}" class="record-row-lead">{{ row.leading_text }}</a>
+    <a href="/record/{{ row.id }}?queue=1" class="record-row-lead">{{ row.leading_text }}</a>
     <span class="record-row-meta">
       {# UI-walk defect fix (terminology): same already-canon gloss as
          detail.html's model.badges loop (both render from the SAME

@@ -18,7 +18,12 @@
       (elt.closest("[data-draft-card]") && document.querySelector("#ws-answer[data-question-answer]"));
     if (!widget) return;
     const guards = widget.querySelector('input[name="submission_token"]');
-    if (!guards) { event.preventDefault(); return; }
+    if (!guards) {
+      event.preventDefault();
+      widget.querySelector("[data-delivery-status]").textContent =
+        "Draft not sent. Open the answer for editing before sending it.";
+      return;
+    }
     if (!guards.value) guards.value = crypto.randomUUID();
     for (const name of ["submission_token", "question_version", "expected_revision",
                         "subject_id", "instance_id", "report_id"]) {

@@ -58,18 +58,19 @@
         </form>
         <div class="decision-actions">
           <span class="astra-meta">{{ page.matching }} {{ "record" if page.matching == 1 else "records" }}</span>
-          {% if total %}<form method="post" action="{{ post_url }}" hx-post="{{ post_url }}" hx-target="#decisions" hx-select="#decisions" hx-swap="outerHTML" hx-disabled-elt="find button" hx-sync="#decisions:drop">
-            <button type="submit" class="btn btn-quiet" name="item_id" value="all" data-focus-key="decisions-seen-all" data-decision-seen disabled>Mark all seen</button>
+          {% if seen_ids %}<form method="post" action="{{ post_url }}" hx-post="{{ post_url }}" hx-target="#decisions" hx-select="#decisions" hx-swap="outerHTML" hx-disabled-elt="find button" hx-sync="#decisions:drop">
+            {% for id in seen_ids %}<input type="hidden" name="item_id" value="{{ id }}">{% endfor %}
+            <button type="submit" class="btn btn-quiet" data-focus-key="decisions-seen-all" data-decision-seen disabled>Mark these {{ seen_ids|length }} seen</button>
           </form>{% endif %}
         </div>
       </div>
       <noscript><p>Marking decisions seen requires JavaScript.</p></noscript>
-      {% if page.restarted %}{{ ui.state("warning", "The history changed. Showing the first page again.") }}{% endif %}
-      {% include "partials/decision_rows.html" %}
+      {% if not page.restarted %}{% include "partials/decision_rows.html" %}{% endif %}
       {% if current_cursor or page.next_cursor %}
-      <nav class="decision-pagination" aria-label="Decision pages">
+      <nav id="decision-pagination" class="decision-pagination" aria-label="Decision pages">
+        {% if page.restarted %}<p role="status">The history changed. This page can no longer continue.</p>{% endif %}
         {% if current_cursor %}<a href="{{ decision_url(**selection) }}">First page</a>{% endif %}
-        {% if page.next_cursor %}<a href="{{ decision_url(cursor=page.next_cursor, **selection) }}">Next page →</a>{% endif %}
+        {% if page.next_cursor %}<a href="{{ decision_url(cursor=page.next_cursor, **selection) }}" hx-boost="true" hx-target="#decisions" hx-select="#decisions" hx-swap="outerHTML">Next page →</a>{% endif %}
       </nav>
       {% endif %}
     </section>

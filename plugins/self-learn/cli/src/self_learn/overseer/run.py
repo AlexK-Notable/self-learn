@@ -4111,8 +4111,13 @@ def _commit_failed_attempt(
     with intents.ledger_write(home):
         queued = {}
         if title_facts is not None and report_text is not None:
-            prior = report_titles.read_facts(title_facts, date, run_id)
-            queued = report_titles.publication_facts(prior, report_text)
+            try:
+                prior = report_titles.read_facts(title_facts, date, run_id)
+            except ValueError:
+                paths.remove(title_facts)
+                title_facts = None  # Preserve the foreign facts and publish the failure.
+            else:
+                queued = report_titles.publication_facts(prior, report_text)
         owner = intent if intent is not None else intents.begin(
             home, "overseer-attempt-failed", paths, subject
         )
@@ -4144,8 +4149,8 @@ def _commit_failed_attempt(
             report_path.parent.mkdir(parents=True, exist_ok=True)
             fsops.atomic_write(report_path, report_text, fsync=True)
             fsops.atomic_write(latest, report_text, fsync=True)
-            assert title_facts is not None
-            fsops.atomic_write(title_facts, _manifest_text(queued), fsync=True)
+            if title_facts is not None:
+                fsops.atomic_write(title_facts, _manifest_text(queued), fsync=True)
         if cursor is not None:
             cursor[0].parent.mkdir(parents=True, exist_ok=True)
             fsops.atomic_write(cursor[0], cursor[1], fsync=True)

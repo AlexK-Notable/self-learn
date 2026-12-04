@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import gitops, intents, ledger_ops, weekly_facts
 from .lesson_titles import title_error
-from .primitives import fsops
+from .primitives import chrono, fsops
 from .scan import scan
 
 DOCTRINE = """Write a three-to-eight-word headline and one short sentence summarising
@@ -35,6 +35,10 @@ def parse_answer(raw: str) -> tuple[str, str] | None:
     return title.strip(), gist.strip()
 
 
+def local_path(home: Path, path: Path) -> bool:
+    return path.resolve() == home.resolve() / path.relative_to(home)
+
+
 def facts_path(home: Path, day: str, run: str | None) -> Path:
     # Older publications predate run manifests. Keep their dated metadata
     # beside the report without changing its original published markdown.
@@ -52,7 +56,7 @@ def publication_facts(facts: dict, text: str) -> dict:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:40]
     if facts.get("report_title_source") == digest:
         return facts
-    return {**facts, "headline": None, "gist": None, "report_title_source": digest}
+    return {**facts, "headline": None, "gist": None, "report_title_source": digest, "published_at": chrono.now_iso()}
 
 
 def read_facts(path: Path, day: str, run: str | None) -> dict:
@@ -78,6 +82,7 @@ def labels(home: Path, day: str | None, run: str | None) -> dict:
 
 @dataclass(frozen=True)
 class ReportCandidate:
+    home: Path
     day: str
     path: Path
     run: str | None
@@ -86,7 +91,7 @@ class ReportCandidate:
 
     @cached_property
     def text(self) -> str:
-        if self.path.resolve() != self.path:
+        if not local_path(self.home, self.path):
             raise ValueError("The report path changed.")
         text = self.path.read_text(encoding="utf-8")
         heading = weekly_facts.parse_heading(text) or {}
@@ -103,7 +108,7 @@ class ReportCandidate:
             intents.announce_recovered(recovered)
             source = self.path
             path = facts_path(home, self.day, self.run)
-            if (path.resolve() != path or source.resolve() != source
+            if (not local_path(home, path) or not local_path(home, source)
                     or source.read_text(encoding="utf-8") != self.text):
                 raise ledger_ops.LedgerOpsError("The publication changed during title generation.")
             data = read_facts(path, self.day, self.run)
@@ -139,7 +144,7 @@ def inventory(home: Path, *, automatic: bool = False) -> tuple[list[ReportCandid
     sources = [(day, n, path) for day, editions in dates.items() for n, path in editions.items()]
     published = set()
     latest = directory / "latest-report.md"
-    if latest.is_file() and latest.resolve() == latest:
+    if latest.is_file() and local_path(home, latest):
         try:
             with latest.open("rb") as stream:
                 heading = weekly_facts.parse_heading(stream.readline(1024).decode()) or {}
@@ -155,7 +160,7 @@ def inventory(home: Path, *, automatic: bool = False) -> tuple[list[ReportCandid
         elif 1 < edition < 100:
             ref += f"-{edition}"
         try:
-            if source.resolve() != source:
+            if not local_path(home, source):
                 raise ValueError
             with source.open("rb") as stream:
                 heading = weekly_facts.parse_heading(stream.readline(1024).decode()) or {}
@@ -166,7 +171,7 @@ def inventory(home: Path, *, automatic: bool = False) -> tuple[list[ReportCandid
             if 1 < edition < 100 and not run:
                 raise ValueError  # A numbered edition needs its own run to bind its facts.
             path = facts_path(home, day, run)
-            if path.resolve() != path:
+            if not local_path(home, path):
                 raise ValueError
             data = read_facts(path, day, run)
             if automatic and not data.get("report_title_source"):
@@ -174,7 +179,7 @@ def inventory(home: Path, *, automatic: bool = False) -> tuple[list[ReportCandid
             if not (data.get("headline") and data.get("gist")):
                 stat = source.stat()
                 key = f"{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
-                candidates.append(ReportCandidate(day, source, run, key, ref))
+                candidates.append(ReportCandidate(home, day, source, run, key, ref))
         except (ValueError, OSError):
             damaged.append(ref)
     return candidates, damaged

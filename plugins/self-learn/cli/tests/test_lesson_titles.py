@@ -494,3 +494,89 @@ def test_latest_publication_with_no_dated_copy_receives_one_title(home, monkeypa
     archived, = reads._read_weekly_archive(home, {})["rows"]
     assert not archived.get("latest_only") and archived["headline"] == labels["headline"]
     assert not job.backfill(home, reports=True, limit=1)["updated"] and len(backend.specs) == 1
+
+
+def test_stopped_intent_prevents_title_generation_and_writes(home, monkeypatch):
+    from self_learn import intents
+    path = capture(home)
+    bad = intents.intents_dir(home) / "deadbeef0000.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{broken")
+    backend = use_fake(monkeypatch)
+    assert not job.serve_due(home, now=0)
+    assert job.run_serve_step(home) is None
+    with pytest.raises(intents.LedgerStoppedError):
+        ledger_ops.update_lesson_title(home, RID, 0, ANSWER)
+    assert not backend.specs and Record.from_path(path).display_title is None
+
+
+@pytest.mark.parametrize("blocked", ["dirty", "held"])
+def test_automatic_title_preserves_uncommitted_and_held_lessons(home, monkeypatch, blocked):
+    from self_learn import cases
+    path = capture(home)
+    if blocked == "dirty":
+        path.write_bytes(path.read_bytes() + b"\n")
+    else:
+        monkeypatch.setattr(cases, "held_lessons", lambda where: {RID: [{"case": "case-12345678"}]})
+    before = path.read_bytes(), git(home, "rev-parse", "HEAD").stdout
+    use_fake(monkeypatch, Text(ANSWER))
+    result = job.run_serve_step(home, now=0)
+    assert ("uncommitted" if blocked == "dirty" else "overseer holds") in result["skipped"][RID]
+    assert before == (path.read_bytes(), git(home, "rev-parse", "HEAD").stdout)
+
+
+def test_title_switch_controls_only_unattended_work(home, monkeypatch):
+    capture(home)
+    settings.config_set(home, "titles.enabled", "0")
+    backend = use_fake(monkeypatch, Text(ANSWER))
+    assert not job.serve_due(home, now=0) and job.run_serve_step(home) is None
+    assert not backend.specs and job.backfill(home, limit=1)["updated"][0]["id"] == RID
+
+
+def test_retry_is_reserved_before_call_and_capped_after_record_error(home, monkeypatch):
+    from self_learn.records import RecordError
+    capture(home)
+    backend = use_fake(monkeypatch, *(Text(ANSWER) for _ in range(job.MAX_PASSES)))
+    def fail(*args, **kwargs):
+        reserved = job._object(job.cache_dir(home) / "retry.json")[RID]
+        assert reserved["passes"] == reserved["calls"] == len(backend.specs)
+        raise RecordError("bad record")
+    monkeypatch.setattr(ledger_ops, "_write_title", fail)
+    for n in range(job.MAX_PASSES):
+        assert "RecordError" in job.run_serve_step(home, now=n * 10000)["skipped"][RID]
+    assert not job.serve_due(home, now=999999)
+    assert "RecordError" in job.backfill(home)["skipped"][RID]
+    assert len(backend.specs) == job.MAX_PASSES
+
+
+def test_idle_inventory_is_reused_until_head_changes(home, monkeypatch):
+    calls = []
+    inventory = job._inventory
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return inventory(*args, **kwargs)
+    monkeypatch.setattr(job, "_inventory", counted)
+    assert not job.serve_due(home, now=0)
+    assert not job.serve_due(home, now=60) and len(calls) == 1
+    capture(home)
+    assert job.serve_due(home, now=120) and len(calls) == 2
+
+
+def test_report_title_accepts_a_linked_home_but_refuses_a_redirected_report(home, tmp_path, monkeypatch):
+    from self_learn import report_titles
+    alias = tmp_path / "linked-ledger"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    folder = home / "overseer"
+    folder.mkdir(exist_ok=True)
+    source = folder / "2026-10-11-report.md"
+    source.write_text("# Inventory review\n")
+    alias_source = folder / "2026-10-12-report.md"
+    alias_source.symlink_to(source)
+    use_fake(monkeypatch, Text(json.dumps({"headline": "Check the signed receipts", "gist": "The counts matched."})))
+    result = job.backfill(alias, reports=True, limit=1)
+    assert result["damaged"] == ["report-2026-10-12"]
+    assert result["updated"][0]["id"] == "report-2026-10-11"
+    assert report_titles.labels(alias, "2026-10-11", None)["headline"] == "Check the signed receipts"

@@ -397,7 +397,7 @@ def held_text(record_id: str, rows: Iterable[dict]) -> str:
     )
 
 
-def refuse_held(home: Path | str | None, record_ids: Iterable[str]) -> None:
+def refuse_held(home: Path | str | None, record_ids: Iterable[str], *, model_title: bool = False) -> None:
     """S-81, the ledger refuses (2026-10-08, the user's "a, go ahead with
     the ledger-level fix"): while the steward is acting
     (:func:`steward_acting_home`), raise :class:`HeldLessonRefusal` for the
@@ -412,14 +412,16 @@ def refuse_held(home: Path | str | None, record_ids: Iterable[str]) -> None:
     a collapse's losers, a completed ``supersedes:``, a note). *home*
     ``None`` reads the steward scope's own home."""
     acting = steward_acting_home()
-    if acting is None:
+    if acting is None and not model_title:
         return
     ids = [str(rid) for rid in record_ids if rid]
     if not ids:
         return
     from . import cases  # deferred: `cases` imports this module
 
-    held = cases.held_lessons(home if home is not None else acting)
+    ledger = home if home is not None else acting
+    assert ledger is not None
+    held = cases.held_lessons(ledger)
     for record_id in ids:
         rows = held.get(record_id)
         if rows:
@@ -762,7 +764,7 @@ def _write_title(home: Path, path: Path, record: Record, original: bytes,
                  *, title: str, origin: str) -> None:
     if gitops.paths_dirty(home, path):
         raise LedgerOpsError(f"lesson {record.id} has uncommitted changes")
-    refuse_held(home, [record.id])
+    refuse_held(home, [record.id], model_title=origin == "model")
     actor = attribution.current_actor() or "human"
     record.set_display_title(title, origin=origin, actor=actor)
     record.validate()

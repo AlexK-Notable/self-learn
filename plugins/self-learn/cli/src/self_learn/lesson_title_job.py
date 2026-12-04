@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -110,16 +111,43 @@ def _cooling_down(row: dict, now: float) -> bool:
     return row.get("passes", 0) >= MAX_PASSES or row.get("retry_at", 0) > now
 
 
+# The host services one ledger. An empty or cooling inventory remains valid
+# until its inputs change or its earliest retry becomes eligible.
+_idle: tuple[tuple, float] | None = None
+
+
+def _enabled(home: Path) -> bool:
+    return bool(settings.resolve_setting(home, settings.by_name("titles.enabled"))[0])
+
+
 def serve_due(home: Path, *, now: float) -> bool:
     """Cheap eligibility check for the scheduler's usual due/hold wrapper."""
-    if intents.classify_status(home).stopped:
+    global _idle
+    from .report import ledger_head
+
+    if not _enabled(home) or intents.classify_status(home).stopped:
+        return False
+    head = ledger_head(home)
+    path = cache_dir(home) / "retry.json"
+    try:
+        changed = path.stat().st_mtime_ns
+    except FileNotFoundError:
+        changed = None
+    model = _model(home)
+    stamp = (home.resolve(), head, model, changed)
+    if head and _idle and _idle[0] == stamp and now < _idle[1]:
         return False
     candidates, _ = _inventory(home, automatic=True)
-    if not candidates:
-        return False
-    state = _object(cache_dir(home) / "retry.json")
-    model = _model(home)
-    return any(not _cooling_down(_retry_state(state, candidate, model), now) for candidate in candidates)
+    state = _object(path)
+    earliest = float("inf")
+    for candidate in candidates:
+        row = _retry_state(state, candidate, model)
+        if not _cooling_down(row, now):
+            return True
+        if row["passes"] < MAX_PASSES:
+            earliest = min(earliest, row["retry_at"])
+    _idle = (stamp, earliest)
+    return False
 
 
 def _save_retry_state(path: Path, state: dict) -> None:
@@ -138,7 +166,8 @@ def _journal(folder: Path, row: dict[str, Any]) -> None:
         stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str) -> tuple[str | None, str]:
+def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *,
+              automatic: bool, before_call: Callable[[], None]) -> tuple[str | None, str]:
     report = isinstance(candidate, report_titles.ReportCandidate)
     if isinstance(candidate, report_titles.ReportCandidate):
         try:
@@ -173,6 +202,9 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str) -
 
     lifecycle.sweep_orphan("ask", sidecar, spec.log)
     for attempt in (1, 2):
+        if automatic and not _enabled(home):
+            return None, "Automatic titles are switched off."
+        before_call()
         label = "interrupted"
         started = time.monotonic()
         cost = None
@@ -211,7 +243,8 @@ def backfill(home: Path, *, limit: int = 0, automatic: bool = False, reports: bo
     if not limit:
         candidates, damaged = _inventory(home, automatic=automatic, reports=reports)
         state = _object(cache_dir(home) / "retry.json")
-        skipped = {c.id: state[c.id] for c in candidates if c.id in state}
+        model = _model(home)
+        skipped = {c.id: row["reason"] for c in candidates if (row := _retry_state(state, c, model))}
         return {
             "remaining": len(candidates), "candidates": [c.id for c in candidates],
             "damaged": damaged, "skipped": skipped, "updated": [],
@@ -246,23 +279,35 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
         if attempted >= limit:
             break
         attempted += 1
-        title, reason = _generate(home, folder, candidate, model)
-        if title is not None:
-            try:
-                receipt = candidate.save(home, title)
-            except gitops.HalfWrittenError:
-                raise
-            except (ledger_ops.LedgerOpsError, gitops.GitOpsError, ValueError, OSError) as exc:
-                reason = str(exc) if isinstance(exc, ledger_ops.LedgerOpsError) else "The ledger refused the title write."
-            else:
-                updated.append(receipt)
-                if rid in state:
-                    del state[rid]
-                    _save_retry_state(state_path, state)
+        # Reserve the pass before either model turn. Even a killed process
+        # consumes one of the three automatic passes for these inputs.
+        pending = {
+            "key": candidate.key, "model": model, "reason": "Title pass interrupted.",
+            "calls": prior.get("calls", 0), "passes": passes + 1,
+            "retry_at": now + RETRY_SECONDS * (passes + 1),
+        }
+        state[rid] = pending
+        _save_retry_state(state_path, state)
+
+        def reserve_call() -> None:
+            pending["calls"] += 1
+            _save_retry_state(state_path, state)
+
+        try:
+            title, reason = _generate(home, folder, candidate, model, automatic=automatic, before_call=reserve_call)
+            if title is not None:
+                updated.append(candidate.save(home, title))
+        except gitops.HalfWrittenError:
+            raise
+        except Exception as exc:
+            reason = (str(exc) if isinstance(exc, ledger_ops.LedgerOpsError)
+                      else f"The title write was refused ({type(exc).__name__}).")
+        else:
+            if title is not None:
+                del state[rid]
+                _save_retry_state(state_path, state)
                 continue
-        skipped[rid] = reason
-        state[rid] = {"key": candidate.key, "model": model, "reason": reason,
-                      "passes": passes + 1, "retry_at": now + RETRY_SECONDS * (passes + 1)}
+        skipped[rid] = state[rid]["reason"] = reason
         _save_retry_state(state_path, state)
         if reason.startswith("Subscription required."):
             break
@@ -273,6 +318,8 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
 
 def run_serve_step(home: Path, *, now: float | None = None) -> dict[str, Any] | None:
     """One tick handles at most one publication or lesson (two calls if its first answer is invalid)."""
+    if not _enabled(home) or intents.classify_status(home).stopped:
+        return None
     try:
         return backfill(home, limit=SERVE_LIMIT, automatic=True, now=now)
     except TitlePassBusy:

@@ -155,6 +155,7 @@ _TABLE: dict[str, Plain] = {
     "models.overseer": _p("models", "Weekly check", "The model that re-checks decisions and writes the weekly report."),
     "models.ask": _p("models", "Ask about this", "The model that answers your questions in the inbox."),
     "models.summary": _p("models", "Summaries", "The model that writes a summary when you click Summarise this."),
+    "titles.enabled": _p("runs", "Automatic titles", "Write short titles for lessons and headlines for weekly reports in the background."),
     "models.title": _p("models", "Lesson titles", "The model that writes a short title after a lesson is saved."),
     # ----------------------------------------------------------- attention
     "worker.no_notify": _p("attention", "Quiet drafting's notifications",

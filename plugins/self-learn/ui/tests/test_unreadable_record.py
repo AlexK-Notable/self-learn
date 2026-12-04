@@ -190,8 +190,8 @@ class TestFrontBucketSkipAndCount:
         assert r.status_code == 200
         # the valid record still lists; the corrupt one is skipped, never a
         # normal row.
-        assert rec.id in r.text
-        assert f'href="/record/{bad_rid}"' not in r.text
+        assert f'href="/record/{rec.id}?queue=1"' in r.text
+        assert f'href="/record/{bad_rid}' not in r.text
         # the count line fills in after the page appeared (out of band)
         late = c.get("/bucket/skill/s/later")
         assert late.status_code == 200

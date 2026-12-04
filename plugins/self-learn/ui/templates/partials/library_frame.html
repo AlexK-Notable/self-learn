@@ -18,7 +18,6 @@
 {% else %}
   {{ ui.page_header("Lessons", page.totals.active ~ " active lessons across " ~ page.place_count ~ " places.") }}
   {% if notice == "resolved-elsewhere" %}<p role="status">That record was resolved elsewhere.</p>{% endif %}
-  {% if page.restarted %}<p role="status">The lessons changed. Showing the first {{ page.rows|length }} again.</p>{% endif %}
   <div class="library-grid">
     <aside class="library-directory" aria-label="Lesson directory">
       <details data-library-directory open><summary>Places</summary>

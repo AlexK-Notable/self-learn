@@ -209,7 +209,11 @@ def calendar_words(value: Any, style: str = "list", *, now: datetime | None = No
     if not isinstance(value, str) or not value:
         return ""
     try:
-        parsed = _parse_iso(value).astimezone()
+        parsed = _parse_iso(value)
+        if len(value) > 10:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.astimezone()
     except ValueError:
         return value
     if style == "clock":

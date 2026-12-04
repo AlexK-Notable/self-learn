@@ -160,11 +160,16 @@ def test_prior_question_does_not_rebind_to_reintroduced_subject(tmp_path, monkey
     assert old["item_id"] is None and old["unavailable_reason"]
 
 
-@pytest.mark.parametrize(("stamp", "state"), [
-    ("2026-11-30T06:01:47Z", "open"),
-    ("2026-11-30T08:01:47Z", "closed"),
+@pytest.mark.parametrize(("zone", "started", "published"), [
+    ("Asia/Kolkata", "2026-11-28T22:45:00Z", "2026-11-28T22:47:00Z"),
+    ("America/Los_Angeles", "2026-11-29T23:59:00Z", "2026-11-30T07:00:00Z"),
+    ("America/Los_Angeles", "2026-11-01T08:59:00Z", "2026-11-01T09:01:00Z"),
 ])
-def test_publication_uses_the_local_sunday(stamp, state, tmp_path, monkeypatch):
+@pytest.mark.parametrize("after", [False, True])
+def test_publication_compares_instants(zone, started, published, after, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    stamp = (datetime.fromisoformat(published) + timedelta(seconds=1 if after else -1)).isoformat()
+    state = "closed" if after else "open"
     import time
     from self_learn.overseer import conversation
 
@@ -175,10 +180,11 @@ def test_publication_uses_the_local_sunday(stamp, state, tmp_path, monkeypatch):
     monkeypatch.setattr(conversation, "_load_questions", lambda home: [row])
     try:
         with monkeypatch.context() as local:
-            local.setenv("TZ", "America/Los_Angeles")
+            local.setenv("TZ", zone)
             time.tzset()
             question, = report_answers.project_questions(
-                tmp_path, "2026-11-29", [{"subject_id": "q-index", "prompt": row["text"]}], items=[item])
+                tmp_path, started[:10], [{"subject_id": "q-index", "prompt": row["text"]}],
+                items=[item], published_at=published)
             assert question["state"] == state
             assert question["item_id"] == (item["id"] if state == "open" else None)
     finally:

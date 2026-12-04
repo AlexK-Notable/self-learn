@@ -118,7 +118,8 @@ def test_directory_filters_use_real_kinds_counts_and_destinations(decision_clien
 
     reads.restarted = True
     restarted = client.get("/decisions?day=all&cursor=sample-cursor").text
-    assert "The history changed" in restarted and "Next page" in restarted and "First page" not in restarted
+    assert "The history changed" in restarted and "Next page" not in restarted and "First page" in restarted
+    assert "data-decision-kind-row" not in restarted
 
 
 def test_empty_and_failed_reads_have_distinct_states(decision_client):
@@ -194,11 +195,19 @@ def test_mark_seen_uses_existing_verbs_and_keeps_receipt_after_read_failure(deci
     runner.queue_result(RunResult(1, stderr="No such item"))
     refused = client.post("/decisions/seen", headers=HX, data={"item_id": EVENT})
     assert "No such item" in refused.text and "Decision marked seen." not in refused.text
+    import re
+    kind = "decided.notice"
+    reads.rows.extend([dict(event(kind, "Another notice", 40), seen=True), event(kind, "Yesterday", 41, day=YESTERDAY)])
+    path = f"?day={TODAY}&kind={kind}"
+    body = client.get("/decisions" + path).text
+    ids = re.findall(r'<input type="hidden" name="item_id" value="([^"]+)"', body)
+    assert ids == [reads.rows[5]["item_id"], reads.rows[-2]["item_id"]]
+    assert "Mark these 2 seen" in body
     reads.fail_page = True
-    saved = client.post("/decisions/seen?day=all", headers=HX, data={"item_id": "all"})
+    saved = client.post("/decisions/seen" + path, headers=HX, data={"item_id": ids})
     assert saved.status_code == 200 and "Decisions marked seen." in saved.text
-    assert "sample read failed" in saved.text and 'href="/decisions?day=all"' in saved.text
-    assert runner.calls == [["attention", "seen", EVENT], ["attention", "seen", "--all-decided"]]
+    assert "sample read failed" in saved.text and f"day={TODAY}&amp;kind={kind}" in saved.text
+    assert runner.calls == [["attention", "seen", EVENT], ["attention", "seen", *ids]]
 
 
 def test_native_seen_post_is_protected_by_the_existing_middleware(decision_client):
@@ -209,3 +218,17 @@ def test_native_seen_post_is_protected_by_the_existing_middleware(decision_clien
     body = client.get("/decisions").text
     assert "Marking decisions seen requires JavaScript." in body
     assert "data-decision-seen disabled" in body
+
+
+@pytest.mark.parametrize("field", ["run_id", "day", "rows", "case_id", "offset", "outcomes", "total"])
+def test_incomplete_nightly_group_offers_a_read_error(decision_client, monkeypatch, field):
+    client, reads, _ = decision_client
+    night = reads.nightly_run(None, RUN)
+    if field == "case_id":
+        del night["rows"][0]["case_id"]
+    else:
+        del night[field]
+    monkeypatch.setattr(ledger, "nightly_run", lambda *a, **kw: night)
+    page = client.get(f"/decisions?run={RUN}")
+    assert page.status_code == 200 and "The linked nightly review could not be opened" in page.text
+    assert "The history changed" not in page.text

@@ -3,10 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import Request
 from starlette.testclient import TestClient
 
-from self_learn_ui import ledger, title_routes
+from self_learn_ui import ledger
 from self_learn_ui.app import create_app
 from self_learn_ui.env import load_env
 from self_learn_ui.runner import FakeRunner, RunResult
@@ -23,18 +22,16 @@ def record(title="Keep the original recording", revision=1, origin="model"):
                                                   title_revision=revision, title_origin=origin))
 
 
+def displayed_record(folder, title, revision, origin):
+    model = ledger.LessonView(dict(id=ID, type="behavior", scope="user", status="rejected",
+                                  title=title, source="teach", sightings=1, body="## Instruction\nKeep the proof.",
+                                  display_title=title, title_revision=revision, title_origin=origin))
+    location = ledger.RecordLocation(folder / "example", folder, "user", "user", True)
+    return ledger.RecordPage(location, {"label": "Your instructions"}, model, None, queue=ledger.CliRead(data=[]))
+
+
 def client(tmp_path, runner):
     app = create_app(env=load_env({**make_env(tmp_path).env, "SELF_LEARN_UI_PORT": "7434"}), token=TOKEN, runner=runner, start_watcher=False)
-    # The foundation registers this at integration. Mount the production router
-    # explicitly while this lane is isolated.
-    if not any(getattr(route, "path", None) == "/record/{record_id}/title" for route in app.routes):
-        app.include_router(title_routes.router)
-
-    @app.get("/title-probe")
-    async def title_probe(request: Request):
-        current = await title_routes._current(request, ID)
-        return title_routes._render(request, current)
-
     test = TestClient(app, base_url="http://127.0.0.1:7434")
     test.cookies.set("slu_token", TOKEN)
     return test
@@ -47,21 +44,22 @@ def post(test, title="Keep the `raw.wav` recording", revision=1):
 def test_title_get_uses_read_and_renders_the_scope_without_writing(tmp_path, monkeypatch):
     calls = []
 
-    def only_read(home, rid, *, queue):
+    def only_read(home, rid, *, queue=True):
         calls.append((rid, queue))
-        return record("Before editing the recording", 0, "fallback")
+        return displayed_record(tmp_path, "Before editing the recording", 0, "fallback")
 
     class NoWrites:
         async def run(self, argv):
             raise AssertionError(f"GET ran a verb: {argv}")
 
+    monkeypatch.setattr(ledger, "read_registry", lambda: [])
     monkeypatch.setattr(ledger, "record_page", only_read)
-    response = client(tmp_path, NoWrites()).get("/title-probe")
+    response = client(tmp_path, NoWrites()).get(f"/record/{ID}")
     assert response.status_code == 200
     assert 'id="lesson-title-lrn-eeee0001"' in response.text
     assert "Before editing the recording" in response.text and "Original wording" in response.text
     assert f'hx-post="{URL}"' in response.text and 'name="expected_revision" value="0"' in response.text
-    assert calls == [(ID, False)]
+    assert calls == [(ID, True)]
 
 
 def test_save_uses_confirmed_receipt_and_escapes_literal_code(tmp_path, monkeypatch):
@@ -142,16 +140,10 @@ def test_keyboard_edit_cancel_and_submit_through_htmx(tmp_path, monkeypatch, tit
 
     title = "Keep the `raw.wav` recording"
     runner = FakeRunner(default=RunResult(0, evidence={"id": ID, "title": title, "origin": "owner", "revision": 2}))
-    monkeypatch.setattr(ledger, "record_page", lambda *a, **k: record())
+    monkeypatch.setattr(ledger, "read_registry", lambda: [])
+    monkeypatch.setattr(ledger, "record_page", lambda *a, **k: displayed_record(
+        tmp_path, "Keep the original recording", 1, "model"))
     test = client(tmp_path, runner)
-    fragment = test.get("/title-probe")
-    assert fragment.status_code == 200 and "Keep the original recording" in fragment.text
-    html = (
-        '<!doctype html><meta name="htmx-config" content=\'{"includeIndicatorStyles":false}\'>'
-        '<script src="/static/htmx-2.0.9.min.js" defer></script>'
-        '<script src="/static/lesson-title.js" defer></script>'
-        + fragment.text
-    )
     page = title_browser.new_page()
 
     def serve_test_app(route):
@@ -159,14 +151,15 @@ def test_keyboard_edit_cancel_and_submit_through_htmx(tmp_path, monkeypatch, tit
 
         request = route.request
         path = urlsplit(request.url).path
-        if path == "/browser-probe":
-            route.fulfill(status=200, content_type="text/html", body=html)
+        if path in ("/events", "/inbox/count", "/header/jobs"):
+            route.fulfill(status=204)
             return
         response = test.request(request.method, path, headers=request.headers, content=request.post_data)
         route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
 
     page.route("http://127.0.0.1:7434/**", serve_test_app)
-    page.goto("http://127.0.0.1:7434/browser-probe")
+    page.goto(f"http://127.0.0.1:7434/record/{ID}")
+    expect(page.locator("[data-lesson-title] h1")).to_have_text("Keep the original recording")
     edit = page.get_by_role("button", name="Edit title")
     field = page.get_by_label("Short title")
     edit.focus()
@@ -180,7 +173,7 @@ def test_keyboard_edit_cancel_and_submit_through_htmx(tmp_path, monkeypatch, tit
     expect(field).to_have_value("Keep the original recording")
     field.fill(title)
     field.press("Enter")
-    expect(page.get_by_role("status")).to_have_text("Title saved.")
+    expect(page.locator("[data-lesson-title]").get_by_role("status")).to_have_text("Title saved.")
     expect(page.locator("[data-lesson-title] h1 code")).to_have_text("raw.wav")
     expect(edit).to_be_focused()
     assert len(runner.calls) == 1

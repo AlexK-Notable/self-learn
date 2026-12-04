@@ -63,6 +63,8 @@ async def _case(request: Request, case_id: str, not_done: str | None,
         view = await asyncio.to_thread(ledger.case_reason, inbox_routes._home(request), case_id)
     except ledger.ReadFailed as exc:
         return None, str(exc), 503
+    if not isinstance(view, dict) or not view.get("id"):
+        return None, "The case response is incomplete.", 503
     if view.get("error") or view["id"] != case_id:
         return None, view.get("error") or "The reader returned a different case.", 404
     return {**view, "verb": view.get("outcome") or recorded_verb or view.get("verb"),
@@ -84,13 +86,22 @@ async def _night(request: Request, run: str, case: str | None = None,
         raise ledger.ReadFailed("This review or decision link is invalid.")
     night = await asyncio.to_thread(ledger.nightly_run, inbox_routes._home(request),
                                     run, case_id=case, cursor=None if case else offset)
-    if night["run_id"] != run or (offset and not case and not night["rows"]):
+    if (not isinstance(night, dict) or night.get("run_id") != run
+            or not isinstance(night.get("day"), str) or not isinstance(night.get("rows"), list)
+            or not isinstance(night.get("offset"), int) or not isinstance(night.get("total"), int)
+            or not isinstance(night.get("outcomes"), dict)
+            or any(not isinstance(row, dict) or not isinstance(row.get("case_id"), str)
+                   for row in night["rows"]) or (offset and not case and not night["rows"])):
         raise ledger.ReadFailed("This group of decisions is unavailable.")
+    try:
+        date.fromisoformat(night["day"])
+    except ValueError as exc:
+        raise ledger.ReadFailed("The review date is unreadable.") from exc
     if case:
         child = next((row for row in night["rows"] if row["case_id"] == case), None)
         if child is None:
             raise ledger.ReadFailed("This case does not belong to the returned group.")
-        reason, error, _ = await _case(request, case, child["not_done"], child["verb"])
+        reason, error, _ = await _case(request, case, child.get("not_done"), child.get("verb"))
         night = {**night, "selected_case": case, "reason": reason, "case_error": error}
     return night
 
@@ -176,20 +187,37 @@ async def _page(request: Request, *, receipt: str | None = None,
     try:
         page = await asyncio.to_thread(ledger.decisions, inbox_routes._home(request),
                                        start=start, end=end, day=day, kind=kind, cursor=cursor)
+        if (not isinstance(page, dict) or not isinstance(page.get("rows"), list) or not isinstance(page.get("days"), list)
+                or not isinstance(page.get("kinds"), list) or not isinstance(page.get("matching"), int)
+                or any(not isinstance(r, dict) or not isinstance(r.get("kind"), str) for r in page["rows"])):
+            raise ledger.ReadFailed("The decision history is incomplete.")
         first, last = (date.fromisoformat(page["range"][key]) for key in ("from", "to"))
-    except (ledger.ReadFailed, ValueError) as exc:
+        counts = {row["date"]: row["total"] for row in page["days"]}
+        if any(type(total) is not int for total in counts.values()):
+            raise ledger.ReadFailed("The decision counts are incomplete.")
+        selected = page["day"]
+    except (ledger.ReadFailed, ValueError, TypeError, KeyError) as exc:
         return routes._render(request, "decisions.html", {**context, "page_error": str(exc)},
                               status_code=200 if receipt or seen_error else 503)
-    counts = {row["date"]: row["total"] for row in page["days"]}
-    selection["day"] = page["day"]
-    shown_run = next((r for r in page["rows"] if r["run_id"] == run and r["kind"] == NIGHTLY), None)
+    selection["day"] = selected
+    shown_run = next((r for r in page["rows"] if r.get("run_id") == run and r["kind"] == NIGHTLY), None)
     days = calendar_days(first, last) + 1
-    return routes._render(request, "decisions.html", {
-        **context, "page": page, "shown_run": shown_run, "days": days, "total": sum(counts.values()),
-        "weeks": _weeks(first, last, counts), "current_cursor": cursor if not page["restarted"] else None,
+    stale = cursor and page.get("restarted")
+    if stale:
+        page = {**page, "rows": [], "next_cursor": None}
+    visible_items = [r for r in page["rows"] if r.get("item_id") and "workspace" in (r.get("available_actions") or [])]
+    seen_ids = [r["item_id"] for r in visible_items] if any(r.get("seen") is False for r in visible_items) else []
+    response = routes._render(request, "decisions.html", {
+        **context, "seen_ids": seen_ids,
+        "page": page, "shown_run": shown_run, "days": days, "total": sum(counts.values()),
+        "weeks": _weeks(first, last, counts), "current_cursor": cursor,
         "history_url": decision_url(**{"from": str(last - timedelta(days=29)), "to": str(last)}),
         "custom_range": days != 21 or last != date.today(),
     })
+    if stale and request.headers.get("HX-Request") == "true":
+        response.headers.update({"HX-Retarget": "#decision-pagination", "HX-Reselect": "#decision-pagination",
+                                 "HX-Push-Url": "false"})
+    return response
 
 
 @router.get("/decisions", response_class=HTMLResponse)
@@ -198,12 +226,12 @@ async def decisions(request: Request) -> HTMLResponse:
 
 
 @router.post("/decisions/seen", response_class=HTMLResponse)
-async def decision_seen(request: Request, item_id: str = Form(...)) -> HTMLResponse:
-    if item_id != "all" and not ITEM_ID.fullmatch(item_id):
+async def decision_seen(request: Request, item_id: list[str] = Form(...)) -> HTMLResponse:
+    if not item_id or any(not ITEM_ID.fullmatch(value) for value in item_id):
         return await _page(request, seen_error="This decision could not be identified.")
     result = await request.app.state.runner.run(
-        ["attention", "seen", "--all-decided" if item_id == "all" else item_id])
+        ["attention", "seen", *dict.fromkeys(item_id)])
     if not result.ok:
         return await _page(request, seen_error=result.stderr.strip() or "Could not mark decisions seen.")
     await inbox_routes._publish_after(request, None)
-    return await _page(request, receipt="Decisions marked seen." if item_id == "all" else "Decision marked seen.")
+    return await _page(request, receipt="Decisions marked seen." if len(item_id) > 1 else "Decision marked seen.")
