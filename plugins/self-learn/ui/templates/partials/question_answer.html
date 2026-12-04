@@ -1,0 +1,85 @@
+{# Shared by the dated reader and Inbox. instance_id is ws-answer in the workspace,
+   or a unique qa-... id on a reader. The caller loads question-answer.js. #}
+{% macro question_answer(q, instance_id, result=none, token='') -%}
+{% set inbox = instance_id == 'ws-answer' %}
+{% set bound = q.item_id and q.question_version and q.revision is number %}
+{% set edit = q.state == 'open' or (q.state == 'answered' and q.can_change and result and result.state in ('changing','armed','error','review')) %}
+{% set action = '/inbox/' ~ (q.item_id or '') %}
+<section id="{{ instance_id }}" class="shared-answer" data-question-answer data-item="{{ q.item_id or '' }}"
+         {% if bound %}data-current-url="{{ action }}/change?instance_id={{ instance_id }}&amp;report_id={{ q.report_id }}&amp;view=current"{% endif %}
+         {% if result and result.state in ('armed','changing','review','error') %}data-editing{% endif %}
+         aria-label="{{ q.prompt or 'Report question' }}" tabindex="-1">
+{% if result and result.message %}<p role="{{ 'alert' if result.state in ('error','review') else 'status' }}">{{ result.message }}</p>{% endif %}
+{% set receipt = (result.committed if result and result.committed else q.receipt) %}
+{% if receipt %}
+<div class="astra-receipt" data-recorded role="status">
+  {% if receipt.option_label %}<strong>{{ receipt.option_label }}</strong>{% endif %}
+  {% if receipt.exact_text %}<blockquote>{{ receipt.exact_text }}</blockquote>{% endif %}
+  <p>{{ receipt.recorded_as or receipt.origin or 'Attribution unavailable' }}{% if receipt.at %} · <time datetime="{{ receipt.at }}">{{ receipt.at | exact_time }}</time>{% endif %}
+     · Revision {{ receipt.revision }}</p>
+  {% if receipt.effect %}<p>{{ receipt.effect }}</p>{% endif %}
+</div>
+
+{% endif %}
+{% if result and result.state == 'recorded' %}
+<p data-receipt{% if not receipt %} data-recorded role="status"{% endif %}{% if result.closed %} data-answer-closed{% endif %}>{{ result.receipt }}{% if not receipt %} Recorded {{ result.recorded_as }}.{% endif %}</p>
+{% for warning in result.warnings %}<p>{{ warning | plain_times }}</p>{% endfor %}
+{% if result.registration %}<p>{{ result.registration }}</p>{% endif %}
+{% if result.run %}<p>{{ result.run.message }}{% if result.run.command %} <code>{{ result.run.command }}</code>{% endif %}</p>{% endif %}
+{% endif %}
+{% if q.unavailable_reason %}<p>{{ q.unavailable_reason }}</p>{% endif %}
+{% if q.successor_id %}<p><a href="/inbox/{{ q.successor_id }}">Open the work that followed</a></p>{% endif %}
+{% if bound and edit %}
+<form method="post" action="{{ action }}/answer" {% if inbox %}id="ws-answer-form"{% endif %} hx-post="{{ action }}/answer" hx-target="#{{ instance_id }}" hx-swap="outerHTML" hx-sync="this:drop">
+  <input type="hidden" name="instance_id" value="{{ instance_id }}">
+  <input type="hidden" name="report_id" value="{{ q.report_id }}">
+  <input type="hidden" name="subject_id" value="{{ q.subject_id }}">
+  <input type="hidden" name="expected_revision" value="{{ q.revision }}">
+  <input type="hidden" name="question_version" value="{{ q.question_version }}">
+  <input type="hidden" name="submission_token" value="{{ token if result and (result.state == 'armed' or result.keep_token) else '' }}">
+  <input type="hidden" name="draft_id" {% if inbox %}id="ws-reply-draft"{% endif %} value="{{ result.draft_id or '' if result else '' }}">
+  {% if result and result.state == 'armed' %}
+  <div data-armed-answer>
+    <input type="hidden" name="confirm" value="1">
+    {% if result.option %}<input type="hidden" name="option" value="{{ result.option.id }}">{% endif %}
+    <input type="hidden" name="text" value="{{ result.text or '' }}">
+    {% if result.words_from is not none %}<input type="hidden" name="words_from" value="{{ result.words_from }}">{% endif %}
+    {% for step in result.sudo or [] %}<p>{{ step.say }}</p><pre>{{ step.command }}</pre>{% endfor %}
+    <button type="button" class="btn" data-armed-cancel hx-get="{{ action }}/change?instance_id={{ instance_id }}&amp;report_id={{ q.report_id }}" hx-target="#{{ instance_id }}" hx-swap="outerHTML">Cancel</button>
+    <button type="submit" class="btn btn-primary" data-confirm-armed>Confirm: {{ result.option.label if result.option else 'send your words' }}</button>
+  </div>
+  {% else %}
+  {% if q.options %}
+  <fieldset class="astra-choices"><legend>Choose an answer</legend>
+    {% for opt in q.options %}<label><input type="radio" name="option" value="{{ opt.id }}" data-option-index="{{ loop.index }}"
+      {% if opt.disabled %} disabled{% endif %}> {{ opt.label }}{% if opt.note_required %} · note required{% endif %}{% if opt.disabled is string and opt.disabled %} · {{ opt.disabled }}{% endif %}</label>{% endfor %}
+  </fieldset>
+  {% endif %}
+  {% if result and result.reuse %}
+    <blockquote>{{ result.reuse.text }}</blockquote>
+    <button class="btn" type="submit" name="option" value="{{ result.reuse.option.id }}"
+      hx-post="{{ action }}/answer" hx-vals='{{ ({"words_from": result.reuse.t} if result.reuse.origin == "typed" else {"text": result.reuse.text, "draft_id": result.reuse.draft_id}) | tojson }}'
+      hx-target="#{{ instance_id }}" hx-swap="outerHTML">Use these words: {{ result.reuse.option.label }}</button>
+  {% endif %}
+  {% set box = 'ws-reply-text' if inbox else instance_id ~ '-text' %}
+  <label for="{{ box }}">{{ 'Your note or separate reply' if q.options else 'Your answer' }}</label>
+  <textarea id="{{ box }}" rows="2" name="text" data-reply-box data-item="{{ q.item_id }}">{{ result.text or '' if result else '' }}</textarea>
+  <p class="astra-meta" {% if inbox %}id="ws-reply-line"{% endif %} data-provenance-line aria-live="polite">Attribution is checked as you type.</p>
+  {% if q.options %}<button type="submit" class="btn btn-primary" name="intent" value="choice" data-confirm-choice disabled>Confirm answer</button>{% endif %}
+  <button type="submit" class="btn" name="intent" value="words" data-send-reply>{{ 'Send words alone' if q.options else 'Confirm answer' }}</button>
+  {% if q.options | selectattr('effect','equalto','approve') | list %}<p class="astra-meta">Words alone leave the plan waiting for a decision.</p>{% endif %}
+  {% endif %}
+</form>
+{% else %}
+{% if result and result.text %}<blockquote>Your unsent words: {{ result.text }}</blockquote>{% endif %}
+{% if q.state == 'answered' and q.can_change and bound %}
+<button type="button" class="btn" data-change-answer hx-get="{{ action }}/change?instance_id={{ instance_id }}&amp;report_id={{ q.report_id }}" hx-target="#{{ instance_id }}" hx-swap="outerHTML">Change my answer</button>
+{% elif q.state != 'answered' and not q.unavailable_reason %}<p>{{ 'This question is closed.' if q.state == 'closed' else 'The answer form is unavailable.' }}</p>{% endif %}
+{% endif %}
+{% if q.item_id and not inbox %}<p><a href="{{ action }}">Open in Inbox</a></p>{% endif %}
+{% if inbox and q.state == 'open' %}
+<div id="ws-feedback"><button class="btn btn-quiet" hx-post="{{ action }}/feedback" hx-vals='{"wanted":"decided"}' hx-target="#ws-feedback">Didn't need me</button></div>
+{% endif %}
+<p class="astra-status" data-delivery-status role="status"></p>
+</section>
+{%- endmacro %}
