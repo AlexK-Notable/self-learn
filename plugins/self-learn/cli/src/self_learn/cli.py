@@ -494,6 +494,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mode = backfill.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
+    backfill.add_argument("--reports", action="store_true", help="backfill weekly report headlines and gists")
     backfill.add_argument("--limit", type=int)
     backfill.add_argument("--json", dest="as_json", action="store_true")
 
@@ -4476,7 +4477,7 @@ def _cmd_title(args: argparse.Namespace) -> int:
                 raise ledger_ops.LedgerOpsError("Pass --apply with a positive --limit.")
             if args.dry_run and args.limit is not None:
                 raise ledger_ops.LedgerOpsError("--limit applies only with --apply.")
-            result = lesson_title_job.backfill(home, limit=args.limit or 0)
+            result = lesson_title_job.backfill(home, limit=args.limit or 0, reports=args.reports)
     except gitops.HalfWrittenError as exc:
         return _report_half_written("title", exc)
     except gitops.GitOpsError as exc:

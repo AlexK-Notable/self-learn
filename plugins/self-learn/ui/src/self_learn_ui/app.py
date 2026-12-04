@@ -65,6 +65,10 @@ def _build_templates() -> Jinja2Templates:
     # Walk fixes (S-130), items 5 and 6: a verb's sentence with its
     # instants humanized; an instant written out whole.
     env.filters["plain_times"] = lambda value: markupsafe.Markup(rendering.plain_times(value))
+    from .library_view import lesson_kind
+    env.filters["lesson_kind"] = lesson_kind
+    env.filters["calendar_prose"] = rendering.calendar_prose
+    env.filters["calendar_words"] = rendering.calendar_words
     env.filters["exact_time"] = rendering.exact_time
     # F5-9 (feedback round 5, U19 §1.5): the ONE label map (models.py's
     # _GROUP_LABELS, already Bucket's group-header source) — Detail's

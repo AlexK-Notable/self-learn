@@ -134,19 +134,29 @@ class TestRefreshHub:
 
 class TestWatchLedgerLive:
     @pytest.mark.asyncio
-    async def test_file_write_under_pending_triggers_a_refresh_event(self, sandbox):
+    async def test_file_write_under_pending_triggers_a_refresh_event(self, sandbox, monkeypatch):
         seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000002"))
         hub = ledger.RefreshHub()
         q = hub.subscribe()
         stop = asyncio.Event()
+        ready = asyncio.Event()
+        awatch = ledger.watchfiles.awatch
+
+        async def live_watcher(*paths, **options):
+            # An idle tick comes from the actual watcher after it has opened its paths.
+            async for changes in awatch(*paths, **options, rust_timeout=80, yield_on_timeout=True):
+                ready.set()
+                yield changes
+
+        monkeypatch.setattr(ledger.watchfiles, "awatch", live_watcher)
         watcher = asyncio.create_task(
             ledger.watch_ledger(sandbox.ledger, hub, stop_event=stop, debounce_ms=50)
         )
-        await asyncio.sleep(0.3)  # let watchfiles' inotify setup settle
-        (sandbox.ledger / "skills" / "s" / "pending" / "lrn-aa000003.md").write_text(
-            "trigger a change", encoding="utf-8"
-        )
         try:
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            (sandbox.ledger / "skills" / "s" / "pending" / "lrn-aa000003.md").write_text(
+                "trigger a change", encoding="utf-8"
+            )
             event = await asyncio.wait_for(q.get(), timeout=5)
         finally:
             stop.set()

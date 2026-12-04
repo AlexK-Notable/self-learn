@@ -86,6 +86,8 @@
 .health-page [data-chart="health-week"] .chart-table-scroll { overflow-x: auto; }
 .health-panel .health-table { font-size: 13px; }
 .health-panel .health-table td, .health-panel .health-table th { padding: 6px; }
+#jobs .health-rule { min-width: 0; }
+#jobs th, #jobs td { overflow-wrap: normal; }
 .health-budget { padding: 0; margin-block: 6px 10px; list-style: none; }
 .health-budget li {
   display: grid;

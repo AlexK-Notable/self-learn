@@ -3943,3 +3943,10 @@ ul.health-warnings {
 .lazy-retry {
   margin-left: 0.5em;
 }
+
+[data-page-directory] > summary {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: .45rem 0;
+}

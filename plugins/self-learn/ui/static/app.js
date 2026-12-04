@@ -2545,3 +2545,18 @@
     connectEventSource();
   }
 })();
+
+// Keep filters within reach while leaving room for the selected page on phones.
+(function () {
+  if (!document.querySelector("[data-page-directory]")) return;
+  const narrow = window.matchMedia("(max-width: 700px)");
+  function fitDirectory() {
+    const rail = document.querySelector("[data-page-directory]");
+    if (rail) rail.open = !narrow.matches;
+  }
+  fitDirectory();
+  narrow.addEventListener("change", fitDirectory);
+  document.addEventListener("htmx:afterSwap", event => {
+    if (event.detail.target.id === "decisions") fitDirectory();
+  });
+})();

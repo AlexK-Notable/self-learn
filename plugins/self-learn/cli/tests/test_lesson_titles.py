@@ -391,3 +391,106 @@ def test_next_host_tick_titles_a_new_capture_outside_the_commit_lock(home, monke
         "display_title": ANSWER, "title_revision": 1, "title_origin": "model",
     }
     assert not tick() and len(backend.specs) == 1
+
+
+@pytest.mark.parametrize("with_run", [True, False])
+def test_report_backfill_and_host_share_the_bounded_title_job(home, monkeypatch, capsys, with_run):
+    from self_learn import reads
+    day = "2026-11-29"
+    folder = home / "overseer"
+    folder.mkdir(exist_ok=True)
+    run = "1234abcd"
+    heading = f"# Overseer report — {day}" + (f"   run {run}" if with_run else "")
+    source = folder / f"{day}-report.md"
+    source.write_text(heading + "\n## Examined\n- Checked the intake register.\n")
+    if with_run:
+        manifest = home / "cases" / "runs" / f"{run}.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        from self_learn import report_titles
+        manifest.write_text(json.dumps(report_titles.publication_facts(
+            {"actor": "overseer", "date": day, "population_count": 7}, source.read_text())))
+    labels = {"headline": "Checked the intake register", "gist": "The register matched the paper proof."}
+    backend = use_fake(monkeypatch, Text('{"headline":"Too short","gist":"Invalid."}'), Text(json.dumps(labels)))
+    assert cli.main(["title", "backfill", "--reports", "--dry-run", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["candidates"] == ["report-" + day]
+    assert not backend.specs
+    if with_run:
+        assert job.serve_due(home, now=0)
+        result = job.run_serve_step(home, now=0)
+        assert result and result["remaining"] == 0
+        assert json.loads(manifest.read_text())["population_count"] == 7
+    else:
+        assert cli.main(["title", "backfill", "--reports", "--apply", "--limit", "1", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["remaining"] == 0
+    assert len(backend.specs) == 2
+    assert all(s.max_turns == 1 and s.model == "haiku" and s.containment.allowed_tools == "" for s in backend.specs)
+    for view in (reads._read_weekly_report(home, {"date": day}),
+                 reads._read_weekly_report(home, {"date": day, "detail": True}),
+                 reads._read_weekly_archive(home, {})["rows"][0]):
+        assert {key: view[key] for key in labels} == labels
+    journal = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    assert [row["outcome"] for row in journal] == ["invalid-title", "valid"]
+    assert all("cost_usd" in row for row in journal)
+
+
+def test_report_title_billing_hold_redaction_and_changed_publication(home, monkeypatch):
+    folder = home / "overseer"
+    folder.mkdir(exist_ok=True)
+    day = "2026-10-11"
+    source = folder / f"{day}-report.md"
+    secret = "ghp_" + "A1b2" * 9
+    source.write_text(f"# Review\n\nThe register includes {secret}.\n")
+    from self_learn import report_titles
+    facts = folder / f"{day}-facts.json"
+    pending = report_titles.publication_facts({}, source.read_text())
+    facts.write_text(json.dumps(pending))
+    commit_all(home, "publish review")
+    report_id = "report-" + day
+    valid = json.dumps({"headline": "Keep the intake register", "gist": "The handover was complete."})
+
+    class ChangedDuringCall(FakeBackend):
+        def write_session(self, spec):
+            assert not locks.held_here(gitops.commit_lock_path(home))
+            assert secret not in spec.prompt and "[redacted:" in spec.prompt
+            if self.specs:
+                with gitops.commit_lock(home):
+                    source.write_text("# Revised review\n")
+                    commit_all(home, "republish review")
+            return super().write_session(spec)
+
+    backend = ChangedDuringCall([Text(json.dumps({"headline": ANSWER, "gist": f"Recorded {secret}."})), Text(valid)])
+    monkeypatch.setattr(ask, "_backend", backend)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "example-key")
+    assert job.run_serve_step(home, now=0)["skipped"][report_id].startswith("Subscription required.")
+    assert not backend.specs
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert not job.serve_due(home, now=1)
+    assert job.serve_due(home, now=job.RETRY_SECONDS)
+    result = job.run_serve_step(home, now=job.RETRY_SECONDS)
+    assert result["skipped"][report_id] == "The publication changed during title generation."
+    assert result["remaining"] == 1 and len(backend.specs) == 2
+    assert json.loads(facts.read_text()) == pending
+    assert secret not in (job.cache_dir(home) / "journal.jsonl").read_text()
+
+
+def test_latest_publication_with_no_dated_copy_receives_one_title(home, monkeypatch):
+    from self_learn import reads
+
+    folder = home / "overseer"
+    folder.mkdir(exist_ok=True)
+    day = "2026-11-29"
+    body = f"# Overseer report — {day}\n## Examined\n- Checked the intake register.\n"
+    (folder / "latest-report.md").write_text(body)
+    labels = {"headline": "Check the intake register", "gist": "The signed entries matched."}
+    backend = use_fake(monkeypatch, Text(json.dumps(labels)))
+    assert not job.serve_due(home, now=0)
+    assert job.backfill(home, reports=True)["candidates"] == ["report-" + day]
+    assert job.backfill(home, reports=True, limit=1)["remaining"] == 0
+    archive, = reads._read_weekly_archive(home, {})["rows"]
+    assert archive["latest_only"] and archive["date"] == day
+    detail = reads._read_weekly_report(home, {"detail": True})
+    assert all(detail[key] == archive[key] == text for key, text in labels.items())
+    (folder / f"{day}-report.md").write_text(body)
+    archived, = reads._read_weekly_archive(home, {})["rows"]
+    assert not archived.get("latest_only") and archived["headline"] == labels["headline"]
+    assert not job.backfill(home, reports=True, limit=1)["updated"] and len(backend.specs) == 1

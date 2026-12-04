@@ -722,7 +722,7 @@ def test_the_front_page_links_the_inbox_with_its_count(tmp_path, monkeypatch):
     reads.clear()
     assert 'hx-get="/inbox/count"' in client.get("/settings").text
     link = client.get("/inbox/count", headers=HX).text
-    assert 'href="/inbox"' in link and "Inbox (2)" in link and reads == []
+    assert 'href="/inbox"' in link and "Inbox (1)" in link and reads == []
     monkeypatch.setattr(ledger, "attention", lambda home, env=None: CliRead(data=None, error="boom"))
     client.app.state.refresh_hub.force_refresh("front")
     assert "Inbox (?)" in client.get("/inbox/count", headers=HX).text
@@ -734,8 +734,11 @@ def test_the_weekly_report_renders_read_only(tmp_path, monkeypatch):
     (home / "overseer").mkdir(parents=True)
     (home / "overseer" / "latest-report.md").write_text("# Overseer report\n\n## Hooks\n- one\n")
     (home / "overseer" / "2026-10-25-report.md").write_text("# Older\n")
+    from self_learn import inbox_page
+    monkeypatch.setattr(ledger, "weekly_archive", inbox_page.weekly_archive)
     page = client.get("/overseer-report").text
-    assert "Overseer report" in page and "/overseer-report/2026-10-25" in page
+    assert 'id="original-report"' in page and 'href="/weekly-reports"' in page
+    assert "/overseer-report/2026-10-25" in client.get("/weekly-reports").text
     # Humane UI lane 5: the one control that acts is the "In short" box's
     # "Summarise this" (it writes a summary, never the report); nothing
     # else on the page posts anything.

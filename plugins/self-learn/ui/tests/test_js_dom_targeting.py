@@ -513,7 +513,7 @@ class TestTScopedDispatch:
         """`T4` — the live one. The `user` bucket holds 14 pending
         records today, and every one of `e`/`x`/`f`/`g` acted on row 1
         regardless of which row the operator selected."""
-        _open(bucket_page, bucket_server, "/bucket/skill/s")
+        _open(bucket_page, bucket_server, "/bucket/skill/s?queue=1")
         _stub(bucket_page, "**/action/arm")
         ids = _row_ids(bucket_page)
         assert len([i for i in ids if i]) == 2, f"need 2 record rows, got {ids}"
@@ -557,7 +557,7 @@ class TestTScopedDispatch:
         pick between them: `e` refuses. Acting on member 1 would carry
         `collapse=merge-…`, i.e. a MERGE, retiring the cluster's other
         members into a survivor the operator never chose."""
-        _open(bucket_page, bucket_server, "/bucket/skill/t")
+        _open(bucket_page, bucket_server, "/bucket/skill/t?queue=1")
         _expand_cluster(bucket_page)
         cluster_idx = bucket_page.evaluate(
             """() => Array.from(
@@ -586,7 +586,7 @@ class TestTScopedDispatch:
         with `collapse` in the body. `bucket.html` renders clusters
         BEFORE the groups, so document order used to hand this keystroke
         to member 1."""
-        _open(bucket_page, bucket_server, "/bucket/skill/t")
+        _open(bucket_page, bucket_server, "/bucket/skill/t?queue=1")
         _expand_cluster(bucket_page)
         _stub(bucket_page, "**/action/arm")
         ids = _row_ids(bucket_page)
@@ -634,7 +634,7 @@ class TestBBulkCollapseDispatch:
         target at all, resolution falls through page-wide, finds the lone
         record row — and GRADUATES a record the operator never
         selected."""
-        _open(bucket_page, bucket_server, "/bucket/skill/u")
+        _open(bucket_page, bucket_server, "/bucket/skill/u?queue=1")
         ids = _row_ids(bucket_page)
         assert len([i for i in ids if i]) == 1, (
             f"`B2` needs exactly ONE record row page-wide, got {ids} — with "
@@ -668,7 +668,7 @@ class TestBBulkCollapseDispatch:
 
         The "never `graduate-bulk`" half is a composite assertion guarded
         by `B1`/`B2`, not something `B3` claims to redden on its own."""
-        _open(bucket_page, bucket_server, "/bucket/skill/v")
+        _open(bucket_page, bucket_server, "/bucket/skill/v?queue=1")
         _stub(bucket_page, "**/action/arm")
         ids = _row_ids(bucket_page)
         record_rows = [i for i, rid in enumerate(ids) if rid in (B3_ROW1, B3_ROW2)]
@@ -719,7 +719,7 @@ def _co_arm(page: "Page", server: ServerHandle, *, select: str):
     ever widened to cover the cluster button these fixtures stop being
     buildable, and they must fail LOUDLY rather than silently degrade
     into one-armed tests that pass for the wrong reason."""
-    _open(page, server, "/bucket/skill/t")
+    _open(page, server, "/bucket/skill/t?queue=1")
     _expand_cluster(page)
     ids = _row_ids(page)
     record_rows = [i for i, rid in enumerate(ids) if rid in (CLUS_P1, CLUS_P2)]
@@ -1140,7 +1140,7 @@ class TestFNoteInput:
         Widening the selector back to `input[name="note"]` with the row
         scoping intact gives 2 in-row matches -> `ambiguous` -> refuse ->
         nothing focused."""
-        _open(bucket_page, bucket_server, "/bucket/skill/d")
+        _open(bucket_page, bucket_server, "/bucket/skill/d?queue=1")
         ids = _row_ids(bucket_page)
         assert len([i for i in ids if i]) == 2, f"`F1b` needs 2 record rows: {ids}"
         row1_id = ids[0]
@@ -1344,7 +1344,7 @@ def test_directory_refresh_can_be_claimed_and_focus_survives_swap(front1_page, f
     page = front1_page
     _wrap_event_source(page)
     _open(page, front1_server, "/decisions")
-    assert page.get_by_role("heading", name="Decisions").is_visible()
+    assert page.get_by_role("heading", name="Decisions", exact=True).is_visible()
     page.evaluate("""() => {
       document.querySelector("main").insertAdjacentHTML("beforeend",
         '<a data-record-id="sample-one" href="/record/sample-one">First lesson</a>');

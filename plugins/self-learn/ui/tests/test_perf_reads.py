@@ -115,10 +115,10 @@ def test_header_uses_fast_status_and_expires_on_refresh_and_ttl(tmp_path, monkey
 
 
 #: the pages whose slow reads moved into a section the page loads itself
-LATE = {"/report": "/report/body", "/bucket/skill/s": "/bucket/skill/s/later"}
+LATE = {"/report": "/report/body", "/bucket/skill/s?queue=1": "/bucket/skill/s/later"}
 
 
-@pytest.mark.parametrize("path", ["/report", "/bucket/skill/s"])
+@pytest.mark.parametrize("path", ["/report", "/bucket/skill/s?queue=1"])
 def test_page_passes_status_to_background_header(tmp_path, monkeypatch, path):
     sb = make_env(tmp_path, skills=("s",))
     seed_record(sb.ledger, make_behavior(scope="skill:s"))
@@ -237,7 +237,7 @@ def test_health_search_cache_cannot_extend_header_status_lifetime(tmp_path, monk
         assert reads == [sb.ledger]
 
 
-@pytest.mark.parametrize("path", ["/", "/report", "/bucket/skill/s"])
+@pytest.mark.parametrize("path", ["/", "/report", "/bucket/skill/s?queue=1"])
 def test_page_drops_header_seed_if_refresh_arrives_during_read(tmp_path, monkeypatch, path):
     sb = make_env(tmp_path, skills=("s",))
     # An empty bucket redirects to Home, which would test Home twice.

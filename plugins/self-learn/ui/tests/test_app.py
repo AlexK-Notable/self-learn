@@ -110,22 +110,24 @@ class TestSSEEscaping:
 def test_foundation_front_doors_render_each_section(tmp_path, monkeypatch):
     from self_learn_ui import ledger
 
+    from test_decisions import DecisionReads, event
+    from test_library_browse import project_read
     calls = []
-    def bucket(home, scope, name, **parts):
+    def library(home, *, scope="user", name="user", **parts):
+        if parts.get("overview"):
+            return project_read(scope, name)
         calls.append((scope, name))
-        return None
-
+        return dict(project_read(scope, name), rows=[], matching=0)
+    decisions = DecisionReads()
+    decisions.rows = [dict(event("decided.notice", "Keep the sample rule", 1), item_id="decision-one")]
+    monkeypatch.setattr(ledger, "library", library)
+    monkeypatch.setattr(ledger, "decisions", decisions.decisions)
+    monkeypatch.setattr(ledger, "weekly_archive", lambda home, **kwargs: {"rows": [{"date":"2026-11-29"}]})
     for name in ("status", "status_fast", "report", "mine_status"):
         monkeypatch.setattr(ledger, name, lambda home, **kw: ledger.CliRead(data={}))
     for name in ("settings", "list_items"):
         monkeypatch.setattr(ledger, name, lambda home, **kw: ledger.CliRead(data=[]))
     monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(ok=True))
-    monkeypatch.setattr(ledger, "bucket_page", bucket)
-    monkeypatch.setattr(ledger, "attention", lambda home: ledger.CliRead(data={"items": [
-        {"id": "decision-one", "class": "decided", "title": "Keep the sample rule"},
-    ]}))
-    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None: ledger.WeeklyReport(
-        "Latest report", None, ("2026-11-29",)))
     client, app = make_client(make_env(tmp_path))
 
     async def deny_write(argv):
@@ -140,17 +142,18 @@ def test_foundation_front_doors_render_each_section(tmp_path, monkeypatch):
     for path, label in pages:
         if path == "/inbox":
             with monkeypatch.context() as patch:
-                patch.setattr(ledger, "attention", lambda home: ledger.CliRead(data={"items": []}))
+                patch.setattr(ledger, "attention", lambda home: ledger.CliRead(data={"counts": {"needs_you": 0}, "items": []}))
                 response = client.get(path)
         else:
             response = client.get(path)
         assert response.status_code == 200, path
         nav = response.text.split('aria-label="Pages">')[1].split("</nav>")[0]
         assert re.findall(r'<a[^>]*href="([^"]+)"', nav) == [p for p, _ in pages]
-        assert f'href="{path}" aria-current="page">{label}</a>' in nav
+        expected = "Inbox (0)" if path == "/inbox" else label
+        assert f'href="{path}" aria-current="page">{expected}</a>' in nav
         assert nav.count('aria-current="page"') == 1
         if path == "/lessons":
-            assert "Your global place has no lessons yet." in response.text
+            assert "No lessons match this selection." in response.text
             assert calls == [("user", "user")]
         elif path == "/decisions":
             assert 'href="/inbox/decision-one"' in response.text
@@ -163,13 +166,16 @@ def test_unread_directories_offer_retry(tmp_path, monkeypatch):
     from self_learn_ui import ledger
 
     client, _ = make_client(make_env(tmp_path))
-    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None: ledger.WeeklyReport(
-        None, "The report could not be read", read=False))
-    monkeypatch.setattr(ledger, "attention", lambda home: ledger.CliRead(data=None, error="Read refused"))
+    def refuse(message):
+        def reader(home, **kwargs):
+            raise ledger.ReadFailed(message)
+        return reader
+    monkeypatch.setattr(ledger, "weekly_archive", refuse("The report could not be read"))
+    monkeypatch.setattr(ledger, "decisions", refuse("Read refused"))
     for path, message in (("/decisions", "Read refused"), ("/weekly-reports", "The report could not be read")):
         result = client.get(path)
         assert result.status_code == 503
-        assert f'role="alert">\n{message}' in result.text
+        assert 'role="alert"' in result.text and message in result.text
         assert f'<a href="{path}">Try again</a>' in result.text
 
 
@@ -203,7 +209,7 @@ def test_failed_global_read_keeps_library_and_retry(tmp_path, monkeypatch):
         assert (scope, name) == ("user", "user")
         raise ledger.ReadFailed("The host is busy")
 
-    monkeypatch.setattr(ledger, "bucket_page", unavailable)
+    monkeypatch.setattr(ledger, "library", unavailable)
     client, _ = make_client(make_env(tmp_path))
     page = client.get("/lessons")
     assert page.status_code == 503
@@ -224,13 +230,13 @@ def test_detail_and_dated_reader_select_their_parent(tmp_path, monkeypatch):
     client, _ = make_client(sb)
     detail = client.get(f"/record/{rec.id}")
     assert detail.status_code == 200
-    assert 'class="record-heading"' in detail.text
+    assert 'data-lesson-title' in detail.text and '<h1 class="resolved-title">' in detail.text
     assert 'href="/lessons" aria-current="page">Lessons</a>' in detail.text
     assert 'data-key-action="up" href="/bucket/skill/s"' in detail.text
-    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None: ledger.WeeklyReport(
-        None, "No such report", ()))
+    monkeypatch.setattr(ledger, "weekly_report", lambda home, date=None, **parts: ledger.WeeklyReport(
+        None, "no such report", ()))
     report = client.get("/overseer-report/2026-11-29")
-    assert report.status_code == 404 and "No such report" in report.text
+    assert report.status_code == 404 and "no such report" in report.text
     assert 'href="/weekly-reports" aria-current="page">Weekly reports</a>' in report.text
 
 
@@ -238,6 +244,9 @@ def test_legacy_archive_distinguishes_absence_from_unreadable_text(tmp_path, mon
     from self_learn_ui import ledger
 
     client, _ = make_client(make_env(tmp_path))
+    def older_host(home, **kwargs):
+        raise ledger.ReadFailed("no read named weekly-archive")
+    monkeypatch.setattr(ledger, "weekly_archive", older_host)
     for message, status in (("no weekly report has been written yet", 200),
                             ("the report could not be read: damaged text", 503)):
         monkeypatch.setattr(ledger, "weekly_report", lambda home: ledger.WeeklyReport(
@@ -252,8 +261,12 @@ def test_decisions_requires_a_successfully_read_list(tmp_path, monkeypatch):
     from self_learn_ui import ledger
 
     client, _ = make_client(make_env(tmp_path))
-    for data, status, sentence in (({"items": []}, 200, "There are no recent decisions."),
-                                   ({}, 503, "the inbox could not be read")):
-        monkeypatch.setattr(ledger, "attention", lambda home: ledger.CliRead(data=data))
-        page = client.get("/decisions")
-        assert page.status_code == status and sentence in page.text
+    from test_decisions import DecisionReads
+    reader = DecisionReads()
+    reader.rows = []
+    monkeypatch.setattr(ledger, "decisions", reader.decisions)
+    page = client.get("/decisions")
+    assert page.status_code == 200 and "There are no decisions in this date range." in page.text
+    reader.fail_page = True
+    page = client.get("/decisions")
+    assert page.status_code == 503 and "sample read failed" in page.text

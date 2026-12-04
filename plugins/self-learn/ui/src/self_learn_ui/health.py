@@ -21,6 +21,8 @@ zero and never as a crash: a half-working CLI still draws a page.
 
 from __future__ import annotations
 
+from .rendering import calendar_words
+
 from datetime import date, timedelta
 from typing import Any
 
@@ -665,7 +667,7 @@ def health_week(series: Any, week: int) -> dict:
     return {
         "week": week,
         "caption": (
-            f"{start:%d %b %Y} – {end:%d %b %Y}" if start is not None and end is not None and rows else ""
+            f"{calendar_words(str(start))} – {calendar_words(str(end))}" if start is not None and end is not None and rows else ""
         ),
         "earlier": earlier,
         "known": isinstance(received, list) and (not received or bool(by_date)),

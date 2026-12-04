@@ -72,6 +72,7 @@ def test_dismiss_releases_a_refresh_after_the_quiet_period(page, server):
 
 
 def test_unsaved_value_survives_burst_until_taken_back(page, server):
+    page.click('[data-settings-chip="limits"]')
     page.fill(f"{ROW} input[name=value]", "11")
     assert page.locator(f"{ROW} form[data-setting-dirty]").count() == 1
     requests = _requests(page)

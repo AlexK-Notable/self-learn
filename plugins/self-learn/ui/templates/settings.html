@@ -36,7 +36,7 @@
     <noscript><p>Enable JavaScript to save settings.</p></noscript>
     <div class="settings-grid">
       {% call ui.rail("Settings groups") %}
-      <h3>Settings groups</h3>
+      <details open data-page-directory><summary>Settings groups</summary>
       <nav class="settings-chips" aria-label="Choose a settings group">
         {% for group in groups %}
         <a class="astra-row settings-chip" href="/settings?group={{ group.id }}"
@@ -45,7 +45,7 @@
           <span>{{ group.title }}</span><small class="astra-meta">{{ group.count }}</small>
         </a>
         {% endfor %}
-      </nav>
+      </nav></details>
       {% endcall %}
       <div>
         <div id="settings-groups">

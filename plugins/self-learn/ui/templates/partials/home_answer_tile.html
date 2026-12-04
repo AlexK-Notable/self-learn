@@ -37,7 +37,7 @@
   {% elif recent %}
     <ul class="astra-list today-lines">
     {% for row in recent %}
-      <li data-row><time class="astra-meta" datetime="{{ row.instant.isoformat() }}">{{ row.day }} {{ row.time }}</time> <a href="{{ row.href }}" data-focus-key="today-{{ row.id }}">{{ title_text(row.title) }}</a></li>
+      <li data-row><time class="astra-meta" datetime="{{ row.instant.isoformat() }}">{{ row.day|calendar_words }} {{ row.time }}</time> <a href="{{ row.href }}" data-focus-key="today-{{ row.id }}">{{ title_text(row.title) }}</a></li>
     {% endfor %}
     </ul>
   {% else %}

@@ -15,7 +15,7 @@
     data-find="{{ row.find }}" data-setting-source="{{ row.source }}"{% if row.hidden %} hidden{% endif %}>
   <div class="setting-text">
     <p class="setting-label">{{ row.label }}</p>
-    {% if row.show_plain %}<p class="setting-plain">{{ row.plain }}</p>{% endif %}
+    {% if row.show_plain %}<p class="setting-plain">{{ row.plain|calendar_prose }}</p>{% endif %}
     <div class="setting-meta-line">
       <p class="setting-meta">
         <span class="badge badge-source-{{ row.source_kind }}" title="{{ row.source }}">{{ row.source_words }}</span>

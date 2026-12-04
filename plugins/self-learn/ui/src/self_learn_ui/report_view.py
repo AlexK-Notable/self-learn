@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -190,12 +189,16 @@ def _says_none(body: str) -> bool:
 _QUESTION_LINE_RE = re.compile(r"^[-*+]\s+(?P<id>q-[a-z0-9-]+|um-[0-9a-z]+@r\d+):\s*(?P<text>.*)$")
 
 
-def _day_words(date: str | None) -> str | None:
-    try:
-        parsed = datetime.strptime(str(date)[:10], "%Y-%m-%d")
-    except ValueError:
-        return None
-    return f"{parsed.strftime('%A')} {parsed.day} {parsed.strftime('%B')}"
+SECTION_NAMES = {
+    _QUESTIONS: "Your questions",
+    "Examined": "What was re-checked",
+    "Decided in the user's stead": "What it decided for you",
+    "Hooks": "Changes to hooks",
+    "User model": "What it learned about you",
+    "Hand steps this week": "What needed a manual step",
+    "Catalogue health": "How the catalogue is doing",
+    "Refused / could not do": "What it could not do",
+}
 
 
 _HEADING = re.compile(
@@ -214,7 +217,6 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
     if heading:
         preamble = rest
     date = data.get("date") or date or (heading and heading["date"])
-    day = _day_words(date)
     rows = {q["subject_id"]: q for q in data.get("questions", []) if q.get("subject_id")}
     drawn, questions, loose = [], [], []
     seen = set()
@@ -227,6 +229,8 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
         if section:
             indexed.remove(section)
         if title == _QUESTIONS:
+            if not has_questions:
+                drawn.append({"key": "questions", "title": SECTION_NAMES[_QUESTIONS]})
             has_questions = True
             if _says_none(body):
                 continue
@@ -251,9 +255,12 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
         keys.add(key)
         if not excerpt and body and not title.lower().startswith("refused"):
             excerpt = body.splitlines()[0].lstrip("-*+ ")
-        drawn.append({"key": key, "title": title, "refs": section.get("refs", []),
+        display = SECTION_NAMES.get("Examined" if title.startswith("Examined (") else title, title)
+        drawn.append({"key": key, "title": display, "refs": section.get("refs", []),
                       "html": markupsafe.Markup(fold_machine_text(render_markdown(body))),
                       "folded": title.lower().startswith("refused"), "count": _top_bullets(body)})
+    if not has_questions:
+        drawn.append({"key": "questions", "title": SECTION_NAMES[_QUESTIONS]})
     loose_text = "\n".join(loose).strip()
     unknown = bool(loose_text) or not has_questions or any(q["state"] == "unknown" for q in questions)
     opened = sum(q["state"] == "open" for q in questions)
@@ -262,7 +269,7 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
         status += " · other status unavailable"
     facts = data.get("published_facts") or {}
     return {
-        "title": data.get("headline") or (f"Weekly report · {day}" if day else "Weekly report"),
+        "title": data.get("headline") or "Weekly report",
         "date": date, "gist": data.get("gist"),
         "heading": heading.groupdict() if heading else {}, "facts": facts,
         "questions": questions, "has_questions": has_questions, "status": status,

@@ -18,7 +18,7 @@
 {% else %}
   {% if latest %}<p><a href="/overseer-report">Read the latest report</a></p>{% endif %}
   {% if dates %}<ul class="astra-list">
-    {% for date in dates %}<li>{{ ui.list_row(date, "/overseer-report/" ~ (date | urlencode)) }}</li>{% endfor %}
+    {% for date in dates %}<li>{{ ui.list_row(date|calendar_words, "/overseer-report/" ~ (date | urlencode)) }}</li>{% endfor %}
   </ul>{% endif %}
   {% if error %}{{ ui.state("error" if failed else "empty", error, "/weekly-reports" if failed else none) }}{% endif %}
 {% endif %}

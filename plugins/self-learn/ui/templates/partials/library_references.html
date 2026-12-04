@@ -1,5 +1,5 @@
 {% from "partials/lesson_title.html" import title_words %}
-{% macro report_link(r) %}<a href="/overseer-report/{{ r.date|urlencode }}{% if r.anchor %}#{{ r.anchor|urlencode }}{% endif %}">Report of {{ r.date }}</a>{% endmacro %}
+{% macro report_link(r) %}<a href="/overseer-report/{{ r.date|urlencode }}{% if r.anchor %}#{{ r.anchor|urlencode }}{% endif %}">Report of {{ r.date|calendar_words }}</a>{% endmacro %}
 <section class="lesson-section" aria-label="Placement and references">
   <h2>Why it lives here</h2>
   {% if links and links.placement and links.placement.run_id and links.placement.case_id %}

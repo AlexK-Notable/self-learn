@@ -1255,13 +1255,8 @@ def build_front_model(
 
 
 def day_words(value: Any) -> str:
-    """One date style for a person: "Sat 31 Oct", in the server's local
-    time. "" for anything that does not parse (never a crash, never the
-    string "None")."""
-    local = _local_dt(value)
-    if local is None:
-        return ""
-    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')}"
+    from .rendering import calendar_words
+    return calendar_words(value) if _local_dt(value) else ""
 
 
 def _local_dt(value: Any) -> datetime | None:
@@ -1700,8 +1695,8 @@ def build_home_model(
         HomeTile("followups", "Follow-ups", len(front.followups),
                  "promises to come back to", "#followups"),
     )
-    local = now.astimezone()
-    date_text = f"{local.strftime('%A')} {local.day} {local.strftime('%B')}"
+    from .rendering import calendar_words
+    date_text = calendar_words(now.isoformat(), "heading")
     return HomeModel(
         date_text=date_text,
         tiles=tiles,

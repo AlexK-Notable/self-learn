@@ -135,7 +135,7 @@ def test_the_overseers_own_in_short_is_shown_and_lifted_out_of_the_body(tmp_path
     assert "data-in-short-start" not in box
     assert "hx-trigger" not in box and "hx-get" not in box
     body = page.split("rv-body", 1)[1].split('id="questions"', 1)[0]
-    assert "<h2>Examined</h2>" in body  # control: the body rendered
+    assert 'id="examined"><h2>What was re-checked</h2>' in body  # the published section rendered
     assert "<h2>In short</h2>" not in body and IN_SHORT not in body
     assert ask.summary_calls == []
 

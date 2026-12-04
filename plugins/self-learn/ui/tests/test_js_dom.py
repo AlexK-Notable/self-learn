@@ -3760,6 +3760,9 @@ class TestInFlightDisabling:
         # A REAL failed route confirm carrying the pinned dirty marker —
         # this round-trip is allowed to complete for real (the confirm
         # route never touches the pane manager / a real engine).
+        # Widen the ordinary HTMX settle window so a fast click between the
+        # refusal and its newly rendered recovery form is reproducible.
+        f2_page.evaluate("htmx.config.defaultSettleDelay = 600")
         f2_server.runner.queue_result(
             RunResult(
                 1,
@@ -3845,7 +3848,7 @@ class TestInFlightDisabling:
         subject of this test — htmx's swap-independent post-request
         re-enable — is unchanged, and the new attribute is just as
         specific a handle on the same element."""
-        _open(f2_page, f2_server, "/bucket/skill/s")
+        _open(f2_page, f2_server, "/bucket/skill/s?queue=1")
         button = f2_page.locator(".bulk-collapse-row button[data-noop-action='retire']")
         expect(button).to_be_visible()
         f2_page.locator(".bulk-collapse-row input[name='covered_by']").fill("skill-md:s")
@@ -3906,7 +3909,7 @@ class TestNeverPressedKeymapActions:
     def test_bucket_pane_starts_bucket_pane(
         self, page: "Page", server: ServerHandle
     ) -> None:
-        _open(page, server, "/bucket/skill/t")
+        _open(page, server, "/bucket/skill/t?queue=1")
         held = _hold_post(page, "/pane/start")
         page.keyboard.press("p")
         _wait_for_held(held)

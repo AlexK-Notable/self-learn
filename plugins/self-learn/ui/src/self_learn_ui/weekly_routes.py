@@ -21,10 +21,12 @@ def _day(value: str) -> bool:
         return False
 
 
-def _document(request: Request, date: str | None):
+def _document(request: Request, date: str | None, edition: int | None = None):
     home = routes._home(request)
-    if date is not None and not _day(date):
+    if (date is not None and not _day(date)) or (edition is not None and not 2 <= edition <= 99):
         return ledger.WeeklyReport(None, "no such report")
+    if edition is not None:
+        return ledger.weekly_report(home, date, detail=True, edition=edition)
     found = ledger.weekly_report(home, date, detail=True)
     if not found.read and "unknown argument detail" in (found.error or ""):
         return ledger.weekly_report(home, date)
@@ -34,6 +36,7 @@ def _document(request: Request, date: str | None):
 @router.get("/weekly-reports", response_class=HTMLResponse)
 def weekly_reports(request: Request, before: str | None = None) -> HTMLResponse:
     error = None
+    latest_notice = None
     status = 200
     page: dict = {}
     if before is not None and not _day(before):
@@ -49,19 +52,20 @@ def weekly_reports(request: Request, before: str | None = None) -> HTMLResponse:
                 dates = [d for d in legacy.dates if _day(d) and (not before or d < before)]
                 page = {"rows": [{"date": d} for d in dates[:12]],
                         "next": dates[11] if len(dates) > 12 else None}
-                if not legacy.read or (legacy.error and not dates and
+                latest_notice = legacy.error
+                if not legacy.read or (legacy.error and
                                        legacy.error != "no weekly report has been written yet"):
                     error, status = legacy.error or "Archive unavailable.", 503
             else:
                 error, status = str(exc), 503
     return routes._render(request, "weekly_archive.html", {
         "rows": page.get("rows", []), "older": page.get("next"), "before": before,
-        "error": error, "retry": request.url.path + ("?before=" + before if before and _day(before) else ""),
+        "error": error, "latest_notice": latest_notice, "retry": request.url.path + ("?before=" + before if before and _day(before) else ""),
     }, status_code=status)
 
 
-def _reader(request: Request, date: str | None, template: str):
-    report = _document(request, date)
+def _reader(request: Request, date: str | None, template: str, edition: int | None = None):
+    report = _document(request, date, edition)
     status = 200
     if report.text is None:
         if report.read and report.error == "no such report":
@@ -71,15 +75,24 @@ def _reader(request: Request, date: str | None, template: str):
     detail = report.detail or {}
     view = report_view.build(report.text, detail, date) if report.text is not None else None
     reader_url = "/overseer-report" + ("/" + date if date and _day(date) else "")
+    if edition:
+        reader_url += f"/{edition}"
     canonical = reader_url
     if date is None and view and view["date"] in report.dates:
         canonical = f"/overseer-report/{view['date']}"
+        if detail.get("edition"):
+            canonical += f"/{detail['edition']}"
     return routes._render(request, template, {
-        "view": view, "date": date, "report_text": report.text, "report_error": report.error,
+        "edition": detail.get("edition"), "view": view, "date": date, "report_text": report.text, "report_error": report.error,
         "failed": status == 503,
         "reader_url": reader_url, "canonical": canonical,
         "in_short": summary_routes.box_for_report(request, report.text, view["date"] if view else None, detail.get("summary")),
     }, status_code=status)
+
+
+@router.get("/overseer-report/{date}/{edition:int}", response_class=HTMLResponse)
+def numbered_report(request: Request, date: str, edition: int):
+    return _reader(request, date, "overseer_report.html", edition)
 
 
 @router.get("/weekly-reports/{date}/preview", response_class=HTMLResponse)

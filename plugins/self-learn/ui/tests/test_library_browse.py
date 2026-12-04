@@ -60,7 +60,8 @@ def test_first_page_filters_and_generation_restart(client, monkeypatch):
     assert "84 active lessons across 3 places" in html and "81 matching" in html
     assert 'href="/bucket/user/user?queue=1"' in html
     assert html.count("data-lesson-id=") == 50 and 'data-lesson-id="lrn-00000032"' in html
-    assert "Original wording" in html and "<code>&lt;raw&gt;</code>" in html
+    assert 'title="surface-rule">A rule for one place</span>' in html
+    assert 'title="Original wording"' in html and "<small>Original wording</small>" not in html and "<code>&lt;raw&gt;</code>" in html
     url = unescape(re.search(r'hx-get="([^"]+cursor=next)"', html)[1])
     headers = {"HX-Request": "true"}
     more = client.get(url, headers=headers).text
@@ -124,7 +125,7 @@ def test_wording_and_verified_record_links(client, monkeypatch):
     assert "The daily export trims zeroes." in refs and "sample-session" in refs
     assert "/decisions?run=run-1&amp;case=case-2#case-case-2" in refs
     assert "/overseer-report/2026-11-29#column-check" in refs
-    assert refs.index("#column-check") < refs.index("Other rechecks (1)") < refs.index("Report of 2026-11-22")
+    assert refs.index("#column-check") < refs.index("Other rechecks (1)") < refs.index("Report of Sun 22 Nov")
     assert calls == [(ID, False), (ID, False)]
     monkeypatch.setattr(ledger, "record_page", lambda *a, **kw: None)
     assert "Original wording unavailable" in client.get(f"/record/{ID}/wording").text
@@ -151,9 +152,14 @@ def test_normal_record_page_uses_projected_revision_and_full_wording(client, mon
                                     display_title="Keep the `lot` column", title_revision=3, title_origin="owner"))
     location = ledger.RecordLocation(tmp_path / "example", tmp_path, "user", "user", status != "pending")
     page = ledger.RecordPage(location, {"label": "Your instructions"}, record, None, queue=ledger.CliRead(data=[]))
-    monkeypatch.setattr(ledger, "record_page", lambda home, rid, **kw: page)
+    reads = []
+    def read(home, rid, **kw):
+        reads.append(rid)
+        return page
+    monkeypatch.setattr(ledger, "record_page", read)
     monkeypatch.setattr(ledger, "read_registry", lambda: [])
     html = client.get(f"/record/{ID}").text
+    assert reads == [ID]
     assert "<h1" in html and "Keep the <code>lot</code> column" in html
     assert 'name="expected_revision" value="3"' in html
     assert "Before editing the stock card" in html and "Preserve line 9." in html

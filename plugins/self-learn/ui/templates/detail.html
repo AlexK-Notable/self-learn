@@ -71,7 +71,7 @@
        (how many times this same trigger/instruction pair was captured)
        with no explanation anywhere in the app — this line is the FIRST
        place a cold user meets it, reading top to bottom on Detail. #}
-    <p class="provenance" title="Sightings: how many times this same trigger/instruction pair was captured, across every session that hit it">{{ model.finding.provenance_text }}{% if model.finding.created_at %} &middot; created {{ model.finding.created_at | humanize_ts }}{% endif %}</p>
+    <p class="provenance" title="Sightings: how many times this same trigger/instruction pair was captured, across every session that hit it">{{ model.finding.provenance_text }}{% if model.finding.created_at %} &middot; created <time datetime="{{ model.finding.created_at }}">{{ model.finding.created_at | calendar_words('instant') }}</time>{% endif %}</p>
     <div class="record-body">{{ model.finding.body | markdown }}</div>
     {% if model.finding.evidence %}
     <ul class="evidence">

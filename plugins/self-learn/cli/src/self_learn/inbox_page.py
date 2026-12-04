@@ -210,7 +210,7 @@ NO_SUCH_REPORT = "no such report"
 NO_REPORT = (NO_REPORT_YET, NO_SUCH_REPORT)
 
 
-def weekly_report(home: Path, date: str | None = None) -> dict:
+def weekly_report(home: Path, date: str | None = None, *, edition: int | None = None) -> dict:
     """The overseer's weekly report as markdown: ``latest-report.md``, or
     ``<date>-report.md`` for a ``YYYY-MM-DD`` date (anything else reads as
     absent, never as a path). ``{"text", "error"}``, exactly one set; an
@@ -218,7 +218,12 @@ def weekly_report(home: Path, date: str | None = None) -> dict:
     that it could not be read."""
     if date is not None and (not isinstance(date, str) or not _DATE_RE.match(date)):
         return {"text": None, "error": NO_SUCH_REPORT}
-    path = Path(home) / "overseer" / (f"{date}-report.md" if date else "latest-report.md")
+    if edition is not None and (date is None or type(edition) is not int or not 2 <= edition <= 99):
+        return {"text": None, "error": NO_SUCH_REPORT}
+    suffix = f"-{edition}" if edition else ""
+    path = Path(home) / "overseer" / (f"{date}-report{suffix}.md" if date else "latest-report.md")
+    if edition and path.resolve() != path:
+        return {"text": None, "error": NO_SUCH_REPORT}
     try:
         return {"text": path.read_bytes().decode("utf-8"), "error": None}
     except FileNotFoundError:
@@ -344,20 +349,47 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
 
 
 def archive_headers(home: Path, *, start: str = "", end: str = "9999", before: str | None = None,
-                    limit: int | None = None):
-    """Read only one bounded heading per requested date. The body stays on disk."""
-    from . import weekly_facts
+                    limit: int | None = None, include_latest: bool = False):
+    """Read bounded headings for the selected dates, preserving date-based pagination."""
+    from . import report_titles, weekly_facts
 
-    dates = (d for d in report_dates(home) if start <= d <= end and (before is None or d < before))
-    for day in islice(dates, limit):
-        error = None
+    paths = report_titles.publication_paths(home) if include_latest else {}
+    dates = set(paths) if include_latest else set(report_dates(home))
+    latest = {}
+    if include_latest:
         try:
-            with (home / "overseer" / f"{day}-report.md").open("rb") as handle:
-                heading = weekly_facts.parse_heading(handle.readline(1024).decode("utf-8"))
-        except (OSError, ValueError) as exc:
-            heading, error = None, str(exc)
-        run_id = heading.get("run") if heading and heading["date"] == day else None
-        yield {"date": day, "run_id": run_id, "error": error}
+            with (home / "overseer/latest-report.md").open("rb") as stream:
+                latest = weekly_facts.parse_heading(stream.readline(1024).decode()) or {}
+        except (ValueError, OSError):
+            pass
+        if latest.get("date"):
+            dates.add(str(latest["date"]))
+    selected = (d for d in sorted(dates, reverse=True) if start <= d <= end and (before is None or d < before))
+    for day in islice(selected, limit):
+        entries = []
+        editions = paths.get(day, {}) if include_latest else {1: home / "overseer" / f"{day}-report.md"}
+        for number, path in editions.items():
+            error = None
+            try:
+                if number > 1 and path.resolve() != path:
+                    continue
+                with path.open("rb") as handle:
+                    heading = weekly_facts.parse_heading(handle.readline(1024).decode()) or {}
+            except (OSError, ValueError) as exc:
+                heading, error = {}, str(exc)
+            run = heading.get("run") if heading.get("date") == day else None
+            entry = {"date": day, "run_id": run, "error": error}
+            if number > 1:
+                entry["edition"] = number
+            entries.append(entry)
+        if latest.get("date") == day:
+            matched = next((entry for entry in entries if entry["run_id"] == latest.get("run")), None)
+            if matched is None:
+                entries.append({"date": day, "run_id": latest.get("run"), "latest_only": True, "error": None})
+            elif matched.get("edition"):
+                matched["latest_only"] = True
+        yield from sorted(entries, key=lambda row: (latest.get("date") == day and row["run_id"] == latest.get("run"),
+                                                    row.get("edition", 1)), reverse=True)
 
 
 def _weekly_manifest(home: Path, run: str | None, day: str | None) -> dict:
@@ -420,18 +452,36 @@ def _question_states(home: Path, subjects: list[str]) -> dict:
 
 
 def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
-    headers = list(archive_headers(home, before=before, limit=limit + 1))
+    from . import report_titles
+
+    headers = list(archive_headers(home, before=before, limit=limit + 1, include_latest=True))
     rows = []
     subjects = []
-    for entry in headers[:limit]:
+    days = list(dict.fromkeys(entry["date"] for entry in headers))
+    selected = set(days[:limit])
+    for entry in headers:
+        if entry["date"] not in selected:
+            continue
         found = None
+        labels = report_titles.labels(home, entry["date"], entry["run_id"])
+        excerpt = None
         if not entry["error"]:
             try:
-                found = _archive_subjects(home / "overseer" / f"{entry['date']}-report.md")
+                suffix = f"-{entry['edition']}" if entry.get("edition") else ""
+                name = f"{entry['date']}-report{suffix}.md"
+                if entry.get("latest_only") and not suffix:
+                    name = "latest-report.md"
+                path = home / "overseer" / name
+                found = _archive_subjects(path)
+                if not labels["gist"]:
+                    with path.open("rb") as stream:
+                        lines = stream.read(2048).decode("utf-8", errors="ignore").splitlines()
+                    excerpt = next((line.strip().lstrip("-* ")[:200] for line in lines
+                                    if line.strip() and not line.lstrip().startswith("#")), None)
             except (ValueError, OSError) as exc:
                 entry["error"] = str(exc)
         subjects.append(found)
-        rows.append({**entry, "headline": None, "gist": None})
+        rows.append({**entry, **labels, "excerpt": excerpt})
     states = _question_states(home, [q for found in subjects if found for q in found[0]])
     for row, found in zip(rows, subjects):
         for key in ("open", "answered", "closed", "unknown"):
@@ -439,7 +489,7 @@ def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
                 states.get(q, {}).get("state", "unknown") == key for q in found[0])
         if found is not None:
             row["unknown"] += found[1]
-    return {"rows": rows, "next": rows[-1]["date"] if len(headers) > limit else None}
+    return {"rows": rows, "next": rows[-1]["date"] if len(days) > limit else None}
 
 
 def summary_state(home: Path, kind: str, ref: str, *, text: str | None = None,
@@ -533,13 +583,18 @@ def _published_prompts(text: str) -> dict:
 
 
 def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
-    from . import attention, record_page, weekly_facts
+    from . import attention, record_page, report_titles, weekly_facts
     text = base["text"]
     heading = weekly_facts.parse_heading(text) or {}
     report_day = day or heading.get("date")
     run = heading.get("run") if report_day == heading.get("date") else None
     data = _weekly_manifest(home, run, report_day)
     facts = weekly_facts.run_facts(home, run) if data else None
+    edition = base.get("edition")
+    if day is None and report_day and run:
+        edition = next((row.get("edition") for row in archive_headers(home, start=report_day, end=report_day,
+                                                                      include_latest=True)
+                        if row.get("run_id") == run), None)
     report_id = report_day or "latest"
     sections = []
     for line in (text or "").splitlines():
@@ -560,10 +615,19 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
                           **(record_page.title_fields(record) if record else {})}
         for section in sections:
             section["refs"] = [known[rid] for rid in dict.fromkeys(section["refs"])]
-    questions = _report_questions(home, report_id, _published_prompts(text or ""), manifest=data)
-    result = {**base, "report_id": report_id, "date": report_day, "run_id": run, "headline": data.get("headline"),
-              "gist": data.get("gist"), "published_facts": facts, "sections": sections, "questions": questions,
-              "impacts": [], "summary": summary_state(home, "overseer-report", report_id, text=text) if text else None,
+    prompts = _published_prompts(text or "")
+    # Answer and summary writes address a date. A second publication on that
+    # date keeps its own exact text and points the reader to the live Inbox.
+    if edition:
+        states = _question_states(home, list(prompts))
+        questions = [{"subject_id": subject, "prompt": prompt, **states.get(subject, {"state": "unknown"})}
+                     for subject, prompt in prompts.items()]
+    else:
+        questions = _report_questions(home, report_id, prompts, manifest=data)
+    result = {**base, "report_id": report_id, "date": report_day, "run_id": run, **report_titles.labels(home, report_day, run), "published_facts": facts, "sections": sections, "questions": questions,
+              "impacts": [], "summary": summary_state(home, "overseer-report", report_id, text=text) if text and not edition else None,
               "ask_item_id": attention.item_id(OVERSEER_RUN, run) if run and data.get("status") in
                              ("complete", "closed") else None}
+    if edition:
+        result["edition"] = edition
     return result

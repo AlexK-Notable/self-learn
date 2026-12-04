@@ -106,7 +106,7 @@ def test_the_key_hints_say_approve_and_register_plainly(tmp_path, monkeypatch):
     only -> red."""
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(OO7, REGISTER), {ID_OO7: OO7_PACKET}))
     oo7 = _bar(client.get(f"/inbox/{ID_OO7}").text)
-    assert "data-key-hints" in oo7  # control
+    assert '<details class="ws-meta ws-key-hints"><summary>Keyboard shortcuts</summary><p data-key-hints>' in oo7
     assert "<kbd>1</kbd> approve: Yes, add the binding" in oo7
     assert "<kbd>3</kbd> No, keep the manual note" in oo7
     # Walk 2 (D2, D4): every key only arms, and the hints say the panel's steps.
@@ -321,8 +321,8 @@ def test_a_verbs_times_are_humanized_in_the_run_result(tmp_path, monkeypatch):
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(approved)), runner=runner)
     resp = client.post(f"/inbox/{ID_APPROVED}/run", headers=HX)
     assert "Running in a terminal (started" in resp.text  # control
-    assert f"started {now}" not in resp.text and "just now" in resp.text
-    assert f'title="{now}"' in resp.text or now in resp.text.split("just now")[0]
+    assert f"started {now}" not in resp.text and 'started <time datetime="' in resp.text
+    assert f'datetime="{now}">{rendering.exact_time(now)}</time>' in resp.text
 
 
 def test_plain_times_escapes_and_humanizes_every_instant():
@@ -330,7 +330,9 @@ def test_plain_times_escapes_and_humanizes_every_instant():
     no escape -> red."""
     out = rendering.plain_times("<b> at 2026-10-30T15:13:00Z and 2026-10-30T15:13:00+00:00",
                                 now=datetime(2026, 11, 1, tzinfo=timezone.utc))
-    assert "&lt;b&gt;" in out and out.count(">yesterday</span>") == 2 and "T15:13" not in out.split("title=")[0]
+    expected = datetime.fromisoformat("2026-10-30T15:13:00+00:00").astimezone()
+    assert "&lt;b&gt;" in out and out.count(f">{expected:%a} {expected.day} {expected:%b} · {expected:%H:%M}</time>") == 2
+    assert 'datetime="2026-10-30T15:13:00Z"' in out and 'datetime="2026-10-30T15:13:00+00:00"' in out
 
 
 # ------------------------------------------------------------ item 6: evidence
@@ -366,8 +368,13 @@ def test_the_evidence_reads_as_a_person_needs_it(tmp_path, monkeypatch):
     page = client.get(f"/inbox/{ID_OO7}").text
     ev = page[page.index('id="ws-evidence-h"'):page.index('id="ws-answer"')]
     assert 'data-side="newer">the newer one' in ev and 'data-side="older">the older one' in ev
-    assert "Said Oct 30, 2026 at 19:58 UTC; it holds until you answer." in ev
-    assert "Said Oct 30, 2026 at 15:13 UTC." in ev
+    from datetime import datetime
+    def local_words(hour, minute):
+        instant = datetime.fromisoformat(f"2026-10-30T{hour}:{minute}:00+00:00").astimezone()
+        year = f" {instant.year}" if instant.year != datetime.now().year else ""
+        return f"{instant:%a} {instant.day} {instant:%b}{year} · {instant:%H:%M}"
+    assert f"Said {local_words(19, 58)}; it holds until you answer." in ev
+    assert f"Said {local_words(15, 13)}." in ev
     assert "moved or deleted" in ev and "RefError" not in ev
     hook = ev[ev.index('data-evidence-kind="hook"'):]
     assert hook.index("data-hook-trigger") < hook.index("data-hook-script") < hook.index("#!/bin/sh")

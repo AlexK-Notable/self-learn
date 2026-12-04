@@ -10,7 +10,7 @@
   <li class="decision-row" data-decision-kind-row="{{ row.kind }}">
     <p class="decision-meta"><time datetime="{{ row.at or row.day }}">{{ day_words(row.day) | replace(' · ', ' ') }}</time> · {{ kind_words(row.kind) }}{% if row.seen is sameas false and workspace %} <span class="decision-unseen">Unseen</span>{% endif %}</p>
     {% if title.title_origin == 'fallback' %}<p class="decision-meta">Original wording</p>{% endif %}
-    {% set label = title.display_title or row.title or kind_words(row.kind) %}
+    {% set label = title.display_title or ('Weekly report' if row.kind == 'weekly-report' and row.title == row.day else row.title) or kind_words(row.kind) %}
     {% if nightly %}
       {% set fragment = '/decisions/run/' ~ (row.run_id | urlencode) %}
       {# Wire the new case disclosures as soon as their review becomes visible. #}

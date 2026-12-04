@@ -8,7 +8,17 @@ VIEWS = {
     "seen": "Seen again", "retired": "Retired", "replaced": "Replaced", "rejected": "Rejected",
 }
 SORTS = {"name": "Name", "pending": "Most waiting", "postponed": "Most postponed"}
-KINDS = ("anti-pattern", "reasoning-pattern", "surface-rule", "knowledge", "behavior")
+KINDS = {
+    "anti-pattern": "Something to avoid",
+    "reasoning-pattern": "A way of thinking",
+    "surface-rule": "A rule for one place",
+    "knowledge": "A fact",
+    "behavior": "A way to work",
+}
+
+
+def lesson_kind(kind: str) -> str:
+    return KINDS.get(kind) or (kind or "").replace("-", " ").capitalize()
 
 
 def bucket_url(scope: str, name: str) -> str:
