@@ -181,7 +181,7 @@
     var id = currentItem();
     if (!id || !Array.isArray(ids) || ids.indexOf(id) !== -1) return;
     if ($("[data-resolved-banner]")) return;
-    if (resolvedByThisPage(id)) return;
+    if (resolvedByThisPage(id) || $("#ws[data-item-state=answered]")) return;
     var ws = $("#ws .ws-main");
     if (!ws) return;
     var p = document.createElement("p");
@@ -289,7 +289,17 @@
     if (env.type === "ask") onAsk(env);
     else if (env.type === "attention") { refreshList(); noteResolved(env.ids); recheckProvenance(); }
   });
-  document.addEventListener("self-learn:refresh", refreshList);
+  document.addEventListener("self-learn:refresh", event => {
+    event.preventDefault();
+    refreshList();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshList();
+  });
+  document.addEventListener("htmx:afterSettle", () => {
+    const button = $("[data-show-list]");
+    if (button) button.textContent = "◂ All items (" + listLinks().length + ")";
+  });
 
   // ------------------------------------------------------------ drafts, chips, copy
 
@@ -521,6 +531,7 @@
     var form = elt && elt.closest ? elt.closest("#ws-answer-form") : null;
     if (!form) return;
     var params = e.detail.parameters;
+    if (params.intent === "words") delete params.option;
     var draftOption = form.getAttribute("data-draft-option");
     if (draftOption && !params.option) {
       // Walk fixes gate r1 F2: the option rides with the agent's draft, not
@@ -810,7 +821,10 @@
     if (!btn || btn.disabled || btn.hidden) return;
     if (btn.getAttribute("data-arm") === "local") { armLocal(btn); return; }
     keyedClick = true;
-    try { btn.click(); } finally { keyedClick = false; }
+    try {
+      btn.click();
+      if (btn.type === "radio") btn.form.querySelector("[data-confirm-choice]").click();
+    } finally { keyedClick = false; }
   }
 
   function pressOption(key) {
@@ -876,7 +890,7 @@
         break;
       }
       case "inbox_reply": { var r = $("#ws-reply-text"); if (r) r.focus(); break; }
-      case "inbox_ask": { var q = $("#ws-ask-text"); if (q && !q.disabled) q.focus(); break; }
+      case "inbox_ask": { var q = $("#ws-ask-text"); if (q) { q.closest("details").open = true; if (!q.disabled) q.focus(); } break; }
       // Walk 2 (D2): `u` and `s` only arm (the undo route answers a keyed
       // undo with its armed panel; Mark all seen is armed on the page).
       case "inbox_undo": if (!anyArmed()) keyedPress($("#ws-answer [data-undo]")); break;

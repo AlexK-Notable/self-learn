@@ -213,7 +213,7 @@ def fake_inbox_item(reads: Reads):
     from self_learn import inbox_page
 
     def inbox_item(home, item_id, *, with_list=True, rows=False, packet=False, answered=False,
-                   subject=None, reply=None, report=False, report_date=None):
+                   subject=None, reply=None, report=False, report_date=None, report_question=False):
         reads.item_calls.append((item_id, {
             "list": with_list, "rows": rows, "packet": packet, "answered": answered,
             "subject": subject, "reply": reply, "report": report, "report_date": report_date}))
@@ -294,19 +294,19 @@ def test_inbox_with_nothing_renders_the_empty_state_and_no_list_items(tmp_path, 
     resp = client.get("/inbox", follow_redirects=False)
     assert resp.status_code == 200
     # Positive control: the region rendered, with its words.
-    assert "data-inbox-empty" in resp.text and "Nothing needs you, and nothing new." in resp.text
+    assert "data-inbox-empty" in resp.text and "Your inbox is clear" in resp.text
     assert 'id="inbox-list"' in resp.text
     assert "data-inbox-item=" not in resp.text
 
 
-def test_only_decided_items_select_the_first_unseen_one(tmp_path, monkeypatch):
+def test_only_decided_items_leave_a_clear_inbox_and_keep_their_permalink(tmp_path, monkeypatch):
     seen_old = {**HOOK, "id": "att-0000000000aa", "seen": True, "flagged": False,
                 "since": "2026-10-31T10:00:00Z", "updated_at": "2026-10-31T10:00:00Z"}
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(seen_old, HOOK)))
     resp = client.get("/inbox", follow_redirects=False)
-    assert f'data-item-id="{ID_HOOK}"' in resp.text
+    assert "data-inbox-empty" in resp.text and 'href="/decisions"' in resp.text
     page = client.get(f"/inbox/{ID_HOOK}")
-    assert "Nothing needs you" in page.text
+    assert f'data-item-id="{ID_HOOK}"' in page.text and "Nothing needs you" in page.text
 
 
 # ----------------------------------------------------------------- 2. the workspace
@@ -317,7 +317,7 @@ def test_the_workspace_renders_everything_needed_to_decide(tmp_path, monkeypatch
     "(recommended)" text -> red."""
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(OO7), {ID_OO7: OO7_PACKET}))
     page = client.get(f"/inbox/{ID_OO7}").text
-    assert '<h1 id="ws-question">Bind oo7-daemon to the session bus so it survives a bus restart?</h1>' in page
+    assert '<h2 id="ws-question">Bind oo7-daemon to the session bus so it survives a bus restart?</h2>' in page
     assert "Why you" in page and "outside self-learn" in page
     assert "Meanwhile" in page and "agents restart it by hand" in page
     recommendation = page[page.index('id="ws-rec-h"'):page.index('id="ws-plan-h"')]

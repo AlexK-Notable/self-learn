@@ -7,6 +7,7 @@
   by you (walk fixes, item 8: never "Send as is", which read like the
   reply box's own Send).
 #}
+{% from "partials/inbox_lines.html" import lines %}
 {% set any_rows = rows or in_flight %}
 {% if not any_rows %}
 <p class="ws-meta" data-conversation-empty>No questions yet. The agent already has this whole page in front of it.</p>
@@ -19,6 +20,7 @@
   <div class="draft-card" data-draft-card data-draft-id="{{ row.draft_id }}" data-draft-option="{{ row.option or '' }}">
     <p class="bubble-who">A draft reply from the agent{% if row.option %} · Send as: {{ (options_by_id.get(row.option) or {}).get("label", row.option) }}{% endif %}</p>
     <p class="draft-text" data-draft-text>{{ row.text }}</p>
+    {% if row.text and '\n' in row.text %}<details><summary>Numbered draft</summary>{{ lines(row.text) }}</details>{% endif %}
     <form class="draft-actions" hx-post="/inbox/{{ item.id }}/answer" hx-target="#ws-answer" hx-swap="outerHTML">
       <input type="hidden" name="draft_id" value="{{ row.draft_id }}">
       <input type="hidden" name="text" value="{{ row.text }}">
@@ -30,13 +32,15 @@
   {% elif row.role == "user" %}
   <div class="bubble bubble-user">
     <p class="bubble-who">{% if row.kind == "question" %}You asked{% elif row.origin == "clicked" %}You clicked{% elif row.origin in ("draft-accepted", "draft-edited") %}You sent the agent's draft{% else %}You answered{% endif %}{% if row.at %} · {{ row.at | humanize_ts }}{% endif %}</p>
-    {% if row.text %}<p>{{ row.text }}</p>{% elif row.kind == "stop" %}<p>Stop it (the terminal carrying it out was closed)</p>{% elif row.option %}<p>{{ (options_by_id.get(row.option) or {}).get("label", row.option) }}</p>{% elif row.kind %}<p>{{ row.kind }}</p>{% endif %}
+    {% if row.text and '\n' in row.text %}{{ lines(row.text) }}
+    {% elif row.text %}<p>{{ row.text }}</p>{% elif row.kind == "stop" %}<p>Stop it (the terminal carrying it out was closed)</p>{% elif row.option %}<p>{{ (options_by_id.get(row.option) or {}).get("label", row.option) }}</p>{% elif row.kind %}<p>{{ row.kind }}</p>{% endif %}
     {% if pending %}<p class="ws-meta">kept on this machine until the ledger is repaired</p>{% endif %}
   </div>
   {% elif row.role == "agent" %}
   <div class="bubble bubble-agent">
     <p class="bubble-who">The agent{% if row.at %} · {{ row.at | humanize_ts }}{% endif %}</p>
     <div class="bubble-body">{{ (row.text or "") | markdown }}</div>
+    {% if row.text and '\n' in row.text %}<details><summary>Numbered source</summary>{{ lines(row.text) }}</details>{% endif %}
     {% if pending %}<p class="ws-meta">kept on this machine until the ledger is repaired</p>{% endif %}
   </div>
   {% else %}

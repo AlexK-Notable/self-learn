@@ -1,0 +1,3 @@
+{% macro lines(text) -%}
+<ol class="evidence-lines">{% for line in text.splitlines() %}<li>{{ line or ' ' }}</li>{% endfor %}</ol>
+{%- endmacro %}
