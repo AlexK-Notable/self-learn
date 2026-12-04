@@ -7893,7 +7893,9 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     # phase S and phase B are shown (`_question_answers`).
     previous_last_run = previous.get("last_run_at")
     answers_since = previous_last_run if isinstance(previous_last_run, str) and previous_last_run else None
-    since = previous.get("last_run_at") or chrono.now_iso(datetime.now(timezone.utc) - timedelta(days=7))
+    # A case opened after this snapshot belongs to the next weekly window.
+    cutoff = datetime.now(timezone.utc)
+    since = previous.get("last_run_at") or chrono.now_iso(cutoff - timedelta(days=7))
     all_week = cases.list_cases(home, since=since)
     week_rows = cases.list_cases(home, since=since, only_ok=True)
     excluded = sum(1 for row in all_week if not row.get("frozen_ok", True))
@@ -7977,7 +7979,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             )
             _journal(home, {"at": chrono.now_iso(), "run": run_id,
                 "status": "coverage-row-dropped", "case": row.get("case")})
-    now_dt = datetime.now(timezone.utc)
     try:
         # 2026-09-28 (fail-state audit finding 9): a bad entry in either
         # phase-A file costs that entry (a selected case left without a
@@ -7999,7 +8000,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             for line in phase_a_drops:
                 _journal(home, {"at": chrono.now_iso(), "run": run_id,
                     "status": "phase-a-entry-dropped", "reason": line})
-        coverage_text = _coverage_text(previous, selection, coverage_rows, offered, now_dt, trigger)
+        coverage_text = _coverage_text(previous, selection, coverage_rows, offered, cutoff, trigger)
     except (OverseerError, population_mod.CoverageError) as exc:
         detail = _failure_detail(exc)
         _commit_phase_a_failure(
@@ -8469,7 +8470,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     ],
                 }
                 coverage_text = _coverage_text(
-                    previous, examined_selection, coverage_rows, offered, now_dt, trigger,
+                    previous, examined_selection, coverage_rows, offered, cutoff, trigger,
                 )
                 if not dry_run:
                     fsops.atomic_write(coverage_path, coverage_text, fsync=True)
