@@ -994,5 +994,5 @@ def test_older_report_turn_keeps_its_edition_and_records_a_conversation(home, mo
     packet = (ask.workspace_dir(home, item) / "packet.md").read_text()
     assert "The second review considered the signed register." in packet and "the intake list" not in packet
     rows = workspace.rows(home, item)
-    assert any(r["kind"] == "question" for r in rows) and any(r["role"] == "agent" for r in rows)
-    assert not any(r["kind"] in ("choice", "answer") for r in rows)
+    assert rows[0]["kind"] == "header" and rows[0]["subject"].startswith(f"weekly-report/{day}/2/")
+    assert [(r["role"], r["kind"]) for r in rows[1:]] == [("user", "question"), ("agent", "answer")]
