@@ -371,7 +371,8 @@ def test_close_pane_click_on_bucket_pane_actually_closes(page: "Page", server: S
     assert "form-action-bar-bucket" not in (button.get_attribute("hx-include") or "")
 
     button.click()
-    page.wait_for_url(f"{server.base_url}/bucket/skill/t", timeout=5000)
+    page.wait_for_selector('[data-key-action="close_pane"]', state="detached")
+    page.wait_for_url(f"{server.base_url}/bucket/skill/t?queue=1", timeout=5000)
     assert errors == []
     assert server.pane_manager.active_record_id is None
 
@@ -391,6 +392,7 @@ def test_close_pane_presses_q_on_bucket_pane_actually_closes(page: "Page", serve
     page.wait_for_selector('[data-key-action="close_pane"]')
 
     page.keyboard.press("q")
-    page.wait_for_url(f"{server.base_url}/bucket/skill/t", timeout=5000)
+    page.wait_for_selector('[data-key-action="close_pane"]', state="detached")
+    page.wait_for_url(f"{server.base_url}/bucket/skill/t?queue=1", timeout=5000)
     assert errors == []
     assert server.pane_manager.active_record_id is None
