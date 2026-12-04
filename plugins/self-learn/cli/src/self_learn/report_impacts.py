@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
+from datetime import date, timezone
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -36,7 +36,7 @@ def valid_reference(ref: object) -> bool:
 def _after_publication(receipt: dict, day: str, published: str | None = None) -> bool:
     from .overseer.conversation import _utc
     when, instant = _utc(receipt.get("at")), _utc(published)
-    return bool(when and (when >= instant if instant else when.date().isoformat() >= day))
+    return bool(when and (when >= instant if instant else when.astimezone(timezone.utc).date().isoformat() >= day))
 
 
 def staged_answers(home: Path) -> list[dict]:
@@ -103,7 +103,7 @@ def for_answer(rows: list[dict], day: str | None, edition: int, subject: str) ->
 
 
 def _receipt(home: Path, ref: dict, record: dict, destination: Path) -> dict | None:
-    from .inbox_page import _published_prompts, _weekly_manifest
+    from .inbox_page import _published_prompts
     from .overseer.conversation import ConversationError
 
     suffix = "" if ref["source_edition"] == 1 else f"-{ref['source_edition']}"
@@ -114,8 +114,18 @@ def _receipt(home: Path, ref: dict, record: dict, destination: Path) -> dict | N
     if committed.returncode or ref["question_id"] not in _published_prompts(committed.stdout):
         return None
     heading = weekly_facts.parse_heading(committed.stdout) or {}
-    manifest = _weekly_manifest(home, heading.get("run"), ref["source_date"])
-    instant = manifest.get("published_at") or manifest.get("completed_at")
+    if heading and heading["date"] != ref["source_date"]:
+        return None
+    instant = None
+    run_id = heading.get("run")
+    if run_id:
+        try:
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        except execution_evidence.ExecutionEvidenceError:
+            manifest = {}  # A dated publication can predate run manifests.
+        if manifest and (manifest.get("actor") != "overseer" or manifest.get("date", ref["source_date"]) != ref["source_date"]):
+            return None
+        instant = manifest.get("published_at") or manifest.get("completed_at")
     # history() joins choices, statements and the original conflict binding.
     # Never certify an uncommitted edit to those inputs.
     paths = ["attention/choices.jsonl", "user-statements.jsonl", "overseer/open-questions.yaml",
