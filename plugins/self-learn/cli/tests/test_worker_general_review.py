@@ -50,3 +50,26 @@ def test_uncompilable_hook_never_lands(env, sdk_fake_worker, monkeypatch):
     worker.run(env.home)
     assert not dest.exists()
     assert dest not in worker._read_install_journal()
+
+
+def test_repeated_refusals_free_the_slot_and_retry_automatically(env, sdk_fake_worker, monkeypatch):
+    from test_repair import _dump, _valid_trace
+
+    older = seed_pending(env, created_at="2025-01-01T00:00:00Z")
+    newer = seed_pending(env, "lrn-0000bbbb", created_at="2025-02-01T00:00:00Z")
+    draft = env.proposals / f"{older}.yaml"
+    draft.parent.mkdir(exist_ok=True)
+    draft.write_text(_dump(_valid_trace(env)))
+    monkeypatch.setattr(worker, "batch_cap", lambda home: 1)
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, older))
+    for _ in range(3):
+        assert draft.name in worker.run(env.home).not_installed
+    assert worker._enumerate(env.home)[0][0].record.id == newer
+    assert worker.fast_status(env.home)["buckets"][0]["analysis_backoff"] == [older]
+    now = worker.time.time()
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.time, "time", lambda: now + 86401)
+        patch.setattr(worker, "batch_cap", lambda home: 2)
+        assert [e.record.id for e in worker._enumerate(env.home)[0]] == [newer, older]
+    draft.unlink()
+    assert worker._enumerate(env.home)[0][0].record.id == older

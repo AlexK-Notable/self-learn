@@ -1578,6 +1578,61 @@ class RunResult:
     stopped: list[str] = field(default_factory=list)
 
 
+_REFUSAL_LIMIT = 3
+_REFUSAL_PAUSE = 24 * 60 * 60
+
+
+def _recent_refusals(home: Path) -> dict[str, dict]:
+    try:
+        rows = json.loads((cache_dir(home) / "worker.attempts.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(rows, dict):
+        return {}
+    now = time.time()
+    return {
+        rid: row for rid, row in rows.items()
+        if isinstance(row, dict) and isinstance(row.get("count"), int)
+        and isinstance(row.get("last"), (int, float))
+        and 0 <= now - row["last"] < 30 * _REFUSAL_PAUSE
+    }
+
+
+def _same_attempt(entry, row: dict) -> bool:
+    return (row.get("body") == sha_anchor(entry.record.body)
+            and row.get("draft") == _dest_state(entry.proposal_path)[0])
+
+
+def _last_repeated_refusal(entry, attempts: dict[str, dict]) -> float | None:
+    row = attempts.get(entry.record.id)
+    if row and row["count"] >= _REFUSAL_LIMIT and _same_attempt(entry, row):
+        return row["last"]
+    return None
+
+
+def _record_refusals(home: Path, batch: list, result: RunResult) -> None:
+    """Only a per-record refusal counts. A failed transport gets its own retry."""
+    rows = _recent_refusals(home)
+    refused = set(result.invalid_deleted + result.not_installed)
+    for entry in batch:
+        rid = entry.record.id
+        previous = rows.pop(rid, {})
+        if entry.proposal_path.name in refused:
+            count = previous["count"] + 1 if _same_attempt(entry, previous) else 1
+            rows[rid] = {"body": sha_anchor(entry.record.body), "draft": _dest_state(entry.proposal_path)[0],
+                         "count": count, "last": time.time()}
+            if count == _REFUSAL_LIMIT:
+                log(f"run: {rid} refused {count} times — retry in 24 hours or when the input changes")
+    path = cache_dir(home) / "worker.attempts.json"
+    try:
+        if rows:
+            fsops.atomic_write(path, json.dumps(rows), fsync=False)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log(f"run: could not save proposal retry counts ({exc})")
+
+
 def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
     """(batch, leftovers, total pending, per-bucket counts). Same queue
     computation as `list` — deferred hidden; oldest first with the SAME
@@ -1586,6 +1641,8 @@ def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
     ``worker.dirty`` set for a follow-on window (pinned)."""
     from .ledger_ops import _sort_key  # THE shared ordering
 
+    attempts = _recent_refusals(home)
+    now = time.time()
     needing = []
     total_pending = 0
     per_bucket: list[dict] = []
@@ -1595,10 +1652,18 @@ def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
             per_bucket.append({"bucket": bucket.name, "pending": len(entries)})
         total_pending += len(entries)
         for entry in entries:
-            if is_unanalyzed(entry):
-                needing.append(entry)
-    needing.sort(key=_sort_key)
-    batch = needing[: batch_cap(home)]
+            if not is_unanalyzed(entry):
+                continue
+            created, rid = _sort_key(entry)
+            last = _last_repeated_refusal(entry, attempts)
+            if last is not None and now - last < _REFUSAL_PAUSE:
+                continue
+            # When nightly runs are more than a day apart the pause can
+            # expire between runs. Already-waiting work still goes first.
+            priority = max(created.timestamp(), last) if last is not None else created.timestamp()
+            needing.append(((priority, rid), entry))
+    needing.sort(key=lambda item: item[0])
+    batch = [entry for _, entry in needing[: batch_cap(home)]]
     return batch, len(needing) - len(batch), total_pending, per_bucket
 
 
@@ -2851,6 +2916,7 @@ def _harvest(
                 result = _validate_written_legacy(
                     home, staged_or_written, roster, batch=batch, refuse=refuse
                 )
+            _record_refusals(home, batch, result)
             _still_pending(home, result)
             result.committed = _commit_locked(home, result)
             return result
@@ -3746,8 +3812,10 @@ def fast_status(
     total = 0
     unanalyzed_total = 0
     oldest_all = 0
+    attempts = _recent_refusals(home)
 
     for bucket in discover_buckets(home):
+        paused = []
         pending = 0
         unanalyzed = 0
         oldest = None
@@ -3763,6 +3831,9 @@ def fast_status(
             oldest = age if oldest is None else max(oldest, age)
             if is_unanalyzed(entry, now=now):
                 unanalyzed += 1
+                last = _last_repeated_refusal(entry, attempts)
+                if last is not None and now.timestamp() - last < _REFUSAL_PAUSE:
+                    paused.append(record.id)
         if pending or unreadable:
             buckets_out.append(
                 {
@@ -3770,6 +3841,7 @@ def fast_status(
                     "scope": bucket.scope,
                     "pending": pending,
                     "unanalyzed": unanalyzed,
+                    **({"analysis_backoff": paused} if paused else {}),
                     "unreadable": len(unreadable),
                     "oldest_days": oldest,
                 }
