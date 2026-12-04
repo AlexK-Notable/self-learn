@@ -1953,3 +1953,18 @@ def test_rename_preview_uses_read_only_script_inspection(env, monkeypatch):
     assert (env.head(env.home), env.head(env.root)) == before
     assert not (env.skill_dir() / "scripts/count").exists()
     assert skill_scripts.get(env.home, draft["id"])["state"] == "approved"
+
+
+def test_rewrite_guard_covers_the_bytes_shown_during_staging(env, monkeypatch):
+    assert env.write().ok
+    _lesson(env, RID)
+    write = overseer_run._write_stage
+    def write_then_edit(stage, path, text):
+        write(stage, path, text)
+        if path == stage / skills.OWNED_DIR / NAME / skills.FILES_DIR / "SKILL.md":
+            _person_edits(env, "Keep this concurrent edit.")
+    monkeypatch.setattr(overseer_run, "_write_stage", write_then_edit)
+    _phases(monkeypatch, _rewrite_b("Replacement paragraph."))
+    result = _run(env)
+    assert "Keep this concurrent edit." in env.skill_md().read_text()
+    assert "target-busy" in _report(result)
