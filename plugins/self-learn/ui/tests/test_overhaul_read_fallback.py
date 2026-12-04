@@ -98,3 +98,17 @@ def test_command_only_summary_uses_the_single_opened_packet(tmp_path, monkeypatc
     monkeypatch.setattr(ledger, "attention_packet", open_packet)
     assert ledger.summary_state(tmp_path, "inbox-item", ref)["availability"] == "available"
     assert [a["packet"] for a in asked] == [None, packet]
+
+
+def test_today_can_forward_explicit_wire_dates(tmp_path, monkeypatch):
+    asked = []
+    def host(home, read, args, **kw):
+        asked.append(args)
+        return reads_wire.Answer(data={"days": []})
+    monkeypatch.delenv(ledger.SELF_LEARN_BIN_ENV, raising=False)
+    monkeypatch.setattr(reads_wire, "ask", host)
+    bounds = {"from": "2026-09-13", "to": "2026-09-20"}
+    assert ledger.decisions(tmp_path, **bounds) == {"days": []}
+    assert asked == [{**bounds, "limit": 50}]
+    with pytest.raises(ValueError):
+        ledger.decisions(tmp_path, start="2026-09-06", **bounds)

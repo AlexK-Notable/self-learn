@@ -704,9 +704,14 @@ def library(home: Path, *, scope: str | None = None, name: str | None = None,
 
 def decisions(home: Path, *, start: str | None = None, end: str | None = None,
               day: str | None = None, kind: str | None = None, cursor: str | None = None,
-              limit: int = 50) -> dict:
-    return _page(home, "decisions", {"from": start, "to": end, "day": day, "kind": kind,
-                                      "cursor": cursor, "limit": limit}, "days")
+              limit: int = 50, **bounds: str) -> dict:
+    # Accept the wire names when a caller forwards a query dictionary.
+    repeated = ("from" in bounds and start is not None) or ("to" in bounds and end is not None)
+    if set(bounds) - {"from", "to"} or repeated:
+        raise ValueError("supply each decision range bound once")
+    args = {"from": bounds.get("from", start), "to": bounds.get("to", end),
+            "day": day, "kind": kind, "cursor": cursor, "limit": limit}
+    return _page(home, "decisions", args, "days")
 
 
 def nightly_run(home: Path, run_id: str, *, case_id: str | None = None,
