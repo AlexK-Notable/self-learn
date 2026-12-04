@@ -2132,8 +2132,8 @@ def retire(
 #    whole except ``new_skill`` (``routed_at`` keeps the compiler's line
 #    order; ``by`` still names who placed the lesson), and the old block
 #    is displaced into the lesson's ``history`` (``event: routing``), as
-#    ``reroute`` does. A ``new-skill`` target has no compile record
-#    (U-hostmode §8 OUT-7), so nothing else in the ledger names the path;
+#    ``reroute`` does. Step 3a already moved the shared managed-section
+#    receipt for an existing SKILL.md. Only the initial scaffold is exempt;
 # 5. the managed section is compared with what the compiler writes for
 #    the lessons now routed to the new name, and recompiled (one more
 #    skills-root commit) only when they differ, which only an interrupted

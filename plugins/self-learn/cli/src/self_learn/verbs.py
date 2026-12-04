@@ -1016,8 +1016,8 @@ def _write_compile_record_entry(
     ledger commit as the resolution (REC9) — this function never opens a
     lock and never commits anything itself.
 
-    Returns ``None`` (writing nothing) when the destination is untracked
-    (``_region_kind_for`` — new-skill) or the target could not be
+    Returns ``None`` when the destination has no managed target yet
+    (including a new skill before its scaffold exists) or the target could not be
     resolved into region bytes (defensive: a compile-record failure must
     never break the resolution it is meant to make safer).
 
@@ -2767,6 +2767,8 @@ def _resolve_target_unguarded(
             new_skill=name, mode=new_skill_mode,
         )
         if check_dirty:
+            # Only the initial scaffold lacks a managed target to check.
+            # Later new-skill and skill-md writes share the same receipt.
             if target.is_file():
                 _abort_if_unsound(
                     home, root, spec.mode, target, "managed", scope_kind=spec.scope_kind, spec=spec,
