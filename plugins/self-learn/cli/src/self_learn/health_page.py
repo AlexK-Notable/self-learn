@@ -178,6 +178,7 @@ def _stamp(value):
 
 def _jobs(cache: Path) -> list[dict]:
     jobs = {}
+    notes: dict[str, list[str]] = {}
     sources = (("steward", "steward/journal.jsonl", "ts"), ("overseer", "overseer.journal", "at"),
                ("mine", "miner/journal.jsonl", "ts"))
     for job, filename, field in sources:
@@ -189,6 +190,11 @@ def _jobs(cache: Path) -> list[dict]:
                      "held" if status.startswith("held") else "observed")
             jobs[job] = dict(job=job, state=state, result=status, observed_at=observed,
                              expected_at=None, started_at=None, finished_at=None, lateness_secs=None)
+            # what the latest run said it is holding or going on without: a
+            # decision the ledger refused (steward), a sender source it cannot
+            # read (mine)
+            held = [*(row.get("ledger_held") or []), *(row.get("notices") or [])]
+            notes[job] = [line for line in held if isinstance(line, str) and line]
             break
     for row in attention._tail_jsonl(cache / serve.SERVE_JOURNAL_FILENAME):
         job, status = row.get("job"), row.get("status")
@@ -208,6 +214,9 @@ def _jobs(cache: Path) -> list[dict]:
     if isinstance(beat.get("running"), str) and serve.heartbeat_is_fresh(cache):
         job = beat["running"]
         jobs[job] = dict(job=job, state="running", started_at=_stamp(beat.get("running_since")))
+    for job, lines in notes.items():
+        if lines and job in jobs:
+            jobs[job]["notes"] = lines
     return list(jobs.values())
 
 
