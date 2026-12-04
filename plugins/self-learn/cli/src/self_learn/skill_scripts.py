@@ -101,7 +101,7 @@ def draft(home: Path | str, skill: str, *, text: str, name: str, usage: str, not
     usage = normalize_usage(usage)
     if not note.strip():
         raise ValueError("draft needs one paragraph of usage and a reason; no managed markers")
-    if skill_writer._secret_problems({"script": text, "usage": usage}):
+    if skill_writer._secret_problems({"script": text, "usage": usage, "note": note}):
         raise ValueError("draft matched the secret scan; remove sensitive content")
     digest = version(text, usage)
     with intents.ledger_write(home):

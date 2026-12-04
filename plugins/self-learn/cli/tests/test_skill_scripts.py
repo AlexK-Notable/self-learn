@@ -460,3 +460,11 @@ def test_allowed_git_commands_are_read_only(env):
         result = git(env.root, *prefix, *args)
         assert result.returncode == 0
     assert (index.read_bytes(), index.stat().st_mtime_ns) == before
+
+
+def test_draft_scans_reason_before_writing(env):
+    before = env.head(env.home)
+    with pytest.raises(ValueError, match="secret scan"):
+        scripts.draft(env.home, sk1.NAME, name="count", text=GOOD, usage="Count arguments.",
+                      note="token" + " = " + "x" * 24)
+    assert env.head(env.home) == before and not scripts.rows(env.home)
