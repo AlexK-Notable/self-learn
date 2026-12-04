@@ -1198,3 +1198,32 @@ def test_old_edition_does_not_show_receipt_for_reworded_ask(tmp_path):
     historic = weekly_facts.question_states(home, {old["id"]: old["text"]},
                                             report_id=day, manifest=manifest)
     assert historic[old["id"]] == {"state": "closed", "answer": None, "at": None}
+
+
+def test_the_overseer_effect_names_the_case_that_applied_it(tmp_path, monkeypatch):
+    """F-01 (general review 2026-12-04): the overseer's effect row carries
+    the id of the case whose sheet applied it, so an Inbox correction of
+    that effect attaches to that case by exact id rather than by a search
+    of the run's cases for the lesson's name."""
+    home = make_home(tmp_path)
+    rid, parked = _seed_parked_hook(home, tmp_path)
+    _enabled(monkeypatch)
+    _fake_hook_phases(monkeypatch, rid, parked)
+    claude_dir = tmp_path / "claude"
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(claude_dir))
+    claude_dir.mkdir()
+    (claude_dir / "settings.json").write_bytes(b'{"existing": true}\n')
+    _silence_notifications(monkeypatch)
+    (home / "config.yaml").write_text("overseer:\n  hook_activation: true\n", encoding="utf-8")
+    commit_all(home, "enable hook activation")
+
+    result = overseer_run.run(home, dry_run=False, no_push=True)
+
+    assert result.status == "applied", result
+    manifest = json.loads((home / "cases" / "runs" / f"{result.run}.json").read_text("utf-8"))
+    (row,) = manifest["attention_effects"]
+    assert row["lesson"] == rid
+    case = manifest["cases"][row["case"]]
+    applied = case.get("result", {}).get("items") or [
+        item for item in case.get("items") or [] if isinstance(item, dict)]
+    assert any(item.get("id") == rid and item.get("verb") == "route" for item in applied)

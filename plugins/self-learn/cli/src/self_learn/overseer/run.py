@@ -7249,11 +7249,13 @@ def _execute_manifest(
                 effect = effects_mod.effect_row(
                     home, lesson=item_result.id, verb=sheet_item.verb,
                     destination=dest if isinstance(dest, str) else None,
-                    hook_activation=gate,
+                    hook_activation=gate, case=case_id,
                 )
+                # F-01: the case is part of the row's identity, so the
+                # Inbox attaches a correction to the case that applied it.
                 if not any(
-                    (row.get("lesson"), row.get("verb"), row.get("destination"))
-                    == (effect["lesson"], effect["verb"], effect["destination"])
+                    (row.get("case"), row.get("lesson"), row.get("verb"), row.get("destination"))
+                    == (effect.get("case"), effect["lesson"], effect["verb"], effect["destination"])
                     for row in attention_effects
                 ):
                     attention_effects.append(effect)
