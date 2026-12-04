@@ -40,7 +40,7 @@ import shlex
 import shutil
 import subprocess
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -243,6 +243,45 @@ def outcomes_path(home: Path | str) -> Path:
     return Path(home) / "attention" / "outcomes.jsonl"
 
 
+def _ensure_outcome_committed(home: Path, row: dict) -> None:
+    """Recover an older writer's lone uncommitted receipt on an exact retry."""
+    target = outcomes_path(home)
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        if not gitops.paths_dirty(home, target):
+            return
+        rel = target.relative_to(home).as_posix()
+        tracked = gitops._git_ok(home, "ls-tree", "HEAD", "--", rel).stdout.strip()
+        committed = intents._head_show(home, rel) if tracked else b""
+        if committed is None:
+            raise AnswerError("could not verify committed attention outcomes", EXIT_REFUSED)
+        for line in committed.splitlines():
+            try:
+                if json.loads(line) == row:
+                    return
+            except ValueError:
+                continue
+        try:
+            owner = json.loads(_claim_path(home, row["item"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            owner = None
+        legacy_fields = {"id", "at", "item", "subject", "result", "note", "session", "by"}
+        if (row.keys() != legacy_fields or not re.fullmatch(r"out-[0-9a-f]{8}", str(row.get("id")))
+                or row.get("by") not in ("human", "agent") or workspace.secret_rule(row["note"])):
+            raise AnswerError("the uncommitted row is not a recoverable completion", EXIT_REFUSED)
+        if committed and not committed.endswith(b"\n"):
+            committed += b"\n"
+        receipt = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
+        if (not isinstance(owner, dict) or owner.get("session") != row["session"]
+                or target.read_bytes() != committed + receipt):
+            raise AnswerError("the completion has uncommitted edits outside this receipt", EXIT_REFUSED)
+        subject = f"self-learn: attention outcome {row['id']} ({row['result']} on {row['item']})"
+        intent = intents.begin(home, "attention-outcome", [target], subject)
+        intents.complete(intent)
+        gitops.stage_and_commit(home, [target], subject, row.get("note"))
+        intents.finish(intent)
+
+
 def append_outcome(home: Path | str, row: dict) -> str:
     """Append one ``attention/outcomes.jsonl`` row (§4.4: approved work done
     or failed) under the ledger lock and commit it. Returns its id."""
@@ -257,16 +296,19 @@ def append_outcome(home: Path | str, row: dict) -> str:
     full = {"id": "out-" + uuid.uuid4().hex[:8], "at": chrono.now_iso(), **row}
     with intents.ledger_write(home) as recovered:
         intents.announce_recovered(recovered)
+        if gitops.paths_dirty(home, target):
+            raise AnswerError("the outcomes file contains uncommitted changes", EXIT_REFUSED)
         prior = target.read_text(encoding="utf-8") if target.exists() else ""
         if prior and not prior.endswith("\n"):
             prior += "\n"
         target.parent.mkdir(parents=True, exist_ok=True)
+        subject = f"self-learn: attention outcome {full['id']} ({full['result']} on {full.get('item')})"
+        intent = intents.begin(home, "attention-outcome", [target], subject)
+        full["intent"] = intent.id
         fsops.atomic_write(target, prior + json.dumps(full, sort_keys=True) + "\n", fsync=True)
-        gitops.stage_and_commit(
-            home, [target],
-            f"self-learn: attention outcome {full['id']} ({full['result']} on {full.get('item')})",
-            full.get("note") if isinstance(full.get("note"), str) else None,
-        )
+        intents.complete(intent)
+        gitops.stage_and_commit(home, [target], subject, full.get("note"))
+        intents.finish(intent)
     return str(full["id"])
 
 
@@ -1728,7 +1770,13 @@ def _unit_state(binary: str, unit: str) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise AnswerError(f"systemctl --user is-active {unit} failed: {exc}", EXIT_REFUSED) from exc
-    return str(proc.stdout or "").strip() or "unknown"
+    state = str(proc.stdout or "").strip()
+    if ((state in _STILL_RUNNING and proc.returncode in (0, 3))
+            or (state in {"inactive", "failed"} and proc.returncode in (0, 3))):
+        return state
+    diagnostic = str(proc.stderr or "").strip() or state or "no state returned"
+    raise AnswerError(f"systemctl could not verify {unit} (exit {proc.returncode}): {diagnostic}",
+                      EXIT_REFUSED)
 
 
 def _mark_run_stopped(home: Path, item_id: str, record: dict) -> None:
@@ -1763,6 +1811,11 @@ def stop(home: Path | str, item_id: str) -> str:
     item = _approved_for(_items(home), item_id)
     if item is None or item["kind"] != "approved.pending":
         raise AnswerError(f"{item_id} is not approved work being carried out", EXIT_UNKNOWN)
+    with _claim_lock(home, item["id"]):
+        return _stop_claimed(home, item)
+
+
+def _stop_claimed(home: Path, item: dict) -> str:
     claim_row = attention._claim(home, item["id"], _now())  # noqa: SLF001
     if claim_row is None:
         raise AnswerError(
@@ -1816,7 +1869,7 @@ def stop(home: Path | str, item_id: str) -> str:
             )
         message = STOPPED_MESSAGE
     _mark_run_stopped(home, item["id"], record)
-    _clear_claim(home, item["id"])
+    _clear_claim(home, item["id"], claim_row["session"])
     _try_seal(home, item, {"role": "user", "origin": "clicked", "kind": "stop", "text": None,
                            "option": None})
     return message
@@ -1878,9 +1931,34 @@ def _write_claim(home: Path, item_id: str, session: str) -> None:
     )
 
 
-def _clear_claim(home: Path, item_id: str) -> None:
+@contextmanager
+def _claim_lock(home: Path, item_id: str):
+    if os.name == "nt":
+        # The Windows claim writer and stop verb lock the named job.
+        yield
+        return
+    path = _claim_path(home, item_id).with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locks.open_lock(path, purpose="private") as fh:
+        try:
+            lease = locks.acquire(fh.fileno(), path=path, wait=gitops.COMMIT_LOCK_TIMEOUT)
+        except BlockingIOError as exc:
+            raise AnswerError("another session is updating this claim", EXIT_REFUSED) from exc
+        try:
+            yield
+        finally:
+            lease.release()
+
+
+def _clear_claim(home: Path, item_id: str, session: str) -> None:
     """Remove a claim once its work is done (cache only)."""
-    _claim_path(home, item_id).unlink(missing_ok=True)
+    target = _claim_path(home, item_id)
+    try:
+        owner = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(owner, dict) and owner.get("session") == session:
+        target.unlink(missing_ok=True)
 
 
 def _approved_or_refuse(home: Path, item_id: str, code: int = EXIT_UNKNOWN) -> dict:
@@ -1901,23 +1979,24 @@ def claim(home: Path | str, item_id: str, session: str) -> dict:
     if not session:
         raise AnswerError("claim needs --session (your $CLAUDE_CODE_SESSION_ID)", EXIT_USAGE)
     item = _approved_or_refuse(home, item_id)
-    current = attention._claim(home, item["id"], _now())  # noqa: SLF001
-    if current is not None and current.get("session") != session:
-        raise AnswerError(
-            f"{item['id']} is claimed by session {current.get('session')} (since "
-            f"{current.get('at')}); one session carries it out", EXIT_REFUSED,
-        )
-    _write_claim(home, item["id"], session)
-    # Gate r2 NIT 2: the person may have changed their answer between the
-    # read above and the write. `answer` reads the claim again after its
-    # commit; reading the items again here means one side always sees the
-    # other. Changed: the claim goes, and the session changes nothing.
-    try:
-        _approved_or_refuse(home, item["id"])
-    except AnswerError:
-        _clear_claim(home, item["id"])
-        raise
-    return item
+    with _claim_lock(home, item["id"]):
+        current = attention._claim(home, item["id"], _now())  # noqa: SLF001
+        if current is not None and current.get("session") != session:
+            raise AnswerError(
+                f"{item['id']} is claimed by session {current.get('session')} (since "
+                f"{current.get('at')}); one session carries it out", EXIT_REFUSED,
+            )
+        _write_claim(home, item["id"], session)
+        # Gate r2 NIT 2: the person may have changed their answer between the
+        # read above and the write. `answer` reads the claim again after its
+        # commit; reading the items again here means one side always sees the
+        # other. Changed: the claim goes, and the session changes nothing.
+        try:
+            _approved_or_refuse(home, item["id"])
+        except AnswerError:
+            _clear_claim(home, item["id"], session)
+            raise
+        return item
 
 
 def done(home: Path | str, item_id: str, *, session: str, note: str | None,
@@ -1930,12 +2009,44 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
     home = Path(home)
     if not (note or "").strip():
         raise AnswerError("done needs --note saying what you did or found", EXIT_USAGE)
+    # Accept the id of the originating ask as well as the approval itself.
+    active = _approved_for(_items(home), item_id, home)
+    canonical = active["id"] if active else next(
+        (r["item"] for r in reversed(attention._outcomes(home)) if r.get("source_item") == item_id),
+        item_id)
+    if not workspace.ITEM_ID_RE.fullmatch(canonical):
+        raise AnswerError("unknown approval", EXIT_UNKNOWN)
+    with _claim_lock(home, canonical):
+        return _finish_claim(home, item_id, session=session, note=note, failed=failed)
+
+
+def _finish_claim(home: Path, item_id: str, *, session: str, note: str | None, failed: bool) -> str:
     stopped = _ledger_stopped(home)
     if stopped and not (failed and _held_approval(home, item_id) is not None):
         raise _held()
-    item = _approved_or_refuse(home, item_id)
-    current = attention._claim(home, item["id"], _now())  # noqa: SLF001
     session = (session or "").strip()
+    if not stopped:
+        # Finish an interrupted append before deciding whether this is a
+        # new completion or a retry after the original commit.
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+    try:
+        item = _approved_or_refuse(home, item_id)
+    except AnswerError:
+        for row in reversed(attention._outcomes(home)):
+            if item_id not in (row.get("item"), row.get("source_item")):
+                continue
+            if (session and row.get("session") == session and row.get("note") == note
+                    and row.get("result") == ("failed" if failed else "done")):
+                _ensure_outcome_committed(home, row)
+                prior_id = row["item"]
+                current = attention._claim(home, prior_id, _now())
+                if current and current.get("session") == session:
+                    _clear_claim(home, prior_id, session)
+                return row["id"]
+            break
+        raise
+    current = attention._claim(home, item["id"], _now())
     if current is None or current.get("session") != session:
         claimant = (
             f"session {current.get('session')} holds the claim" if current is not None
@@ -1950,7 +2061,7 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
         # the person's again at once (not "running" until the claim lapses),
         # and the session's finding is kept as a pending transcript row.
         _clear_held_approval(home, item["id"])
-        _clear_claim(home, item["id"])
+        _clear_claim(home, item["id"], session)
         _try_seal(home, item, {
             "role": "system", "origin": "system", "kind": "note",
             "text": "The agent stopped and changed nothing more: " + str(note),
@@ -1964,10 +2075,11 @@ def done(home: Path | str, item_id: str, *, session: str, note: str | None,
         _clear_held_approval(home, item["id"])
     outcome = append_outcome(home, {
         "item": item["id"], "subject": item.get("subject"),
+        "source_item": item.get("_source_item"), "approved_at": item.get("_approved_at"),
         "result": "failed" if failed else "done", "note": note, "session": session,
         "by": _actor(),
     })
-    _clear_claim(home, item["id"])
+    _clear_claim(home, item["id"], session)
     _try_seal(home, item, {
         "role": "system", "origin": "system", "kind": "note",
         "text": ("The agent stopped and changed nothing more: " if failed
@@ -2138,6 +2250,16 @@ def undo(home: Path | str, item_id: str, *, redo: bool = False, note: str | None
     if _ledger_stopped(home):
         raise _held()
     item = _find(home, item_id)
+    if item is None and redo and workspace.ITEM_ID_RE.fullmatch(item_id):
+        rows = workspace.rows(home, item_id)
+        action = next((r for r in reversed(rows) if r.get("kind") in {"undo", "redo"}), {})
+        reg = action.get("registration")
+        if (action.get("kind") == "undo" and isinstance(reg, dict) and reg.get("item") == item_id
+                and reg.get("kind") in {"project", "skills-root"} and isinstance(reg.get("path"), str)):
+            item = attention._new_item("decided.registration", reg["subject"], title=reg["path"],
+                                       since=action.get("at"), registration=reg)
+            if item["id"] != item_id:
+                item = None
     if item is None:
         raise AnswerError(f"unknown item {item_id}", EXIT_UNKNOWN)
     kind = item["kind"]
@@ -2192,5 +2314,8 @@ def undo(home: Path | str, item_id: str, *, redo: bool = False, note: str | None
         raise AnswerError(f"the inverse could not be run: {exc}", EXIT_REFUSED) from exc
     _try_seal(home, item, {"role": "user" if not agent else "agent",
                            "origin": "clicked" if not agent else "agent",
-                           "kind": "redo" if redo else "undo", "text": None, "option": None})
+                           "kind": "redo" if redo else "undo", "text": None, "option": None,
+                           **({"registration": {**item["_registration"], "item": item_id,
+                                                "subject": item["subject"]}}
+                              if kind == "decided.registration" else {})})
     return did

@@ -79,6 +79,7 @@ from . import (
     compilers,
     config,
     domain,
+    gitops,
     intents,
     premises,
     reachability,
@@ -516,9 +517,11 @@ def _written_rows(record: Record, env: premises.ProbeEnv, sweep: str) -> list[di
         if obs is None:  # defensive: observe() is None only without a probe
             continue
         kind = KIND_LEDGER if probe.get("kind") == "ledger" else KIND_PROBE
-        rows.append(
-            _row(sweep, record.id, str(premise.get("id")), kind, obs, sig=_premise_sig(premise))
-        )
+        row = _row(sweep, record.id, str(premise.get("id")), kind, obs, sig=_premise_sig(premise))
+        baseline = premise.get("baseline") or {}
+        row["baseline_sha"] = baseline.get("value_sha")
+        row["baseline_at"] = baseline.get("observed_at")
+        rows.append(row)
     return rows
 
 
@@ -1370,17 +1373,19 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
     in ONE ledger commit under the commit lock. *updates* are observation
     rows that were stably moved. The record is read again INSIDE the lock and
     each update is applied only if the premise is still ``refresh``, still
-    asks the same question (same signature) and still sits on a different
-    baseline; a lesson that changed meanwhile is left for the next sweep.
+    asks the same question (same signature) and still has the baseline
+    against which the sweep judged the observation; a lesson that changed meanwhile is left for the next sweep.
     Returns the premise ids refreshed (``"p1 p2"``) or ``None`` when nothing
     was written. Raises on a git failure; :func:`run` records it."""
-    path = find_record_path(home, record_id)
     changed: list[str] = []
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
         with intents.ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
+            path = find_record_path(home, record_id)
+            if gitops.paths_dirty(home, path):
+                raise ValueError(f"{record_id} has uncommitted changes")
             record = Record.from_path(path)
             current = record.premises or []
             notes: list[str] = []
@@ -1398,7 +1403,9 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
                     and isinstance(row.get("value_sha"), str)
                 ):
                     old = premise.get("baseline") or {}
-                    if old.get("value_sha") != row["value_sha"]:
+                    if (old.get("value_sha") == row.get("baseline_sha")
+                            and old.get("observed_at") == row.get("baseline_at")
+                            and old.get("value_sha") != row["value_sha"]):
                         keep["baseline"] = premises.make_baseline(_obs(row))
                         changed.append(pid)
                         before = str(old.get("shown") or "")[:80] or f"hash {str(old.get('value_sha'))[:8]}"
@@ -1408,13 +1415,16 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
             if not changed:
                 return None
             record.set_premises(rebuilt)
-            record.write(path)
             body = (
                 "Re-baselined by the premise sweep (code only, no model call): "
                 "these premises are marked on_change: refresh.\n" + "\n".join(notes)
             )
             message = f"self-learn: premises refresh {record_id} {' '.join(changed)}"
+            intent = intents.begin(home, "premise-refresh", [path], message)
+            record.write(path)
+            intents.complete(intent)
             verbs._stage_and_commit(home, [path], message, body)
+            intents.finish(intent)
     finally:
         hold.release()
     return " ".join(changed)
@@ -1494,6 +1504,16 @@ def run(
     _store_state(cache_dir, {**state, "last_attempt_at": sweep_at, "last_status": "running"})
 
     result = SweepResult("ok", sweep_at)
+    # A failed commit may already have changed the working baseline. Recover
+    # before measuring it, even if this sweep would otherwise write nothing.
+    if any(intents.intents_dir(home).glob("*.json")):
+        try:
+            with intents.ledger_write(home) as recovered:
+                intents.announce_recovered(recovered)
+        except intents.LedgerStoppedError as exc:
+            result.errors.append("premise refresh recovery stopped")
+            result.stopped.extend(exc.result.stopped)
+            return result
     placed, unparseable = routed_lessons(home)
     result.lessons = len(placed)
     if not placed:

@@ -756,16 +756,29 @@ def _holds_text(cache_dir: Path, now: float) -> str:
 # ------------------------------------------ attempt journals (A19, A22)
 
 
-def _attempt_epoch(stamp: str, now: float) -> float:
-    """S-68: an unparseable or future-dated attempt timestamp reads as
-    "attempted NOW". The two failure modes it replaces are the ones
-    measured on this scheduler: a bad value parsed to epoch 0 made the
-    job due on every single tick, and a future value made it due never."""
+def _attempt_epoch(stamp: str, now: float, *, origin: Path | None = None,
+                   identity: str = "") -> float:
+    """Give an invalid or future stamp one cooldown, anchored at first sight."""
     try:
         epoch = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    except (ValueError, AttributeError, TypeError):
+        if epoch <= now:
+            return epoch
+    except (ValueError, AttributeError, TypeError, OSError, OverflowError):
+        pass
+    if origin is None:
         return now
-    return now if epoch > now else epoch
+    digest = hashlib.sha256((identity + "\0" + stamp).encode()).hexdigest()
+    marker = origin.parent / "attempt-times" / f"{origin.name}-{digest}.json"
+    try:
+        first = json.loads(marker.read_text(encoding="utf-8"))
+        return float(first["first_seen"])
+    except (OSError, KeyError, ValueError, TypeError):
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        fsops.atomic_write(marker, json.dumps({"first_seen": now, "source": origin.name,
+            "reason": "unreadable or future attempt timestamp"}), fsync=False)
+        print(f"self-learn serve: invalid attempt time in {origin.name}; retry after one cooldown",
+              file=sys.stderr)
+        return now
 
 
 def _journal_attempt_epoch(path: Path, now: float) -> float | None:
@@ -794,7 +807,7 @@ def _journal_attempt_epoch(path: Path, now: float) -> float | None:
         stamp = row.get("at") or row.get("ts")
         if not isinstance(stamp, str):
             continue
-        return _attempt_epoch(stamp, now)
+        return _attempt_epoch(stamp, now, origin=path, identity=line)
     return None
 
 
@@ -826,11 +839,10 @@ def _mine_clock(home: Path | None) -> tuple[int, int]:
 
 
 def _target_for(now: float, home: Path | None = None) -> float:
-    """Pure: the jittered mine-pass target for whatever calendar day
-    `now` falls in -- `MINE_HOUR:MINE_MINUTE` local, plus 0..
+    """The jittered mine-pass target for whatever calendar day
+    `now` falls in -- the configured mine time, local, plus 0..
     `MINE_JITTER_SECS`, deterministic per day (seeded by the day's date
-    string, so calling this twice for the same day always agrees). No
-    file I/O. `_today_mine_target` below wraps this with the
+    string, so calling this twice for the same day always agrees for a given setting). `_today_mine_target` below wraps this with the
     schedule-state cache (`Persistent=true` parity); gate r2 N-7's
     `_describe_next` calls it directly to preview TOMORROW's target
     without ever writing today's cache entry early."""
@@ -969,7 +981,7 @@ def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
     try:
         target = _today_mine_target(cache_dir, now, home)
         if now >= target:
-            target = _target_for(now + 24 * 60 * 60, home)
+            target = _day_target(now, 1, home)
         when = _local_schedule_iso(target)
     except Exception as exc:  # noqa: BLE001 — a preview must never raise
         when = f"held: {_short_cause(exc)}"
@@ -1011,28 +1023,28 @@ def _mine_finished_epoch() -> float | None:
         return None
 
 
-def _day_target(now: float, days: int) -> float:
+def _day_target(now: float, days: int, home: Path) -> float:
     """The jittered mine target *days* calendar days from *now*'s date
     (noon of that day picks the date, so a 23- or 25-hour day cannot pick
-    the wrong one). Pure, like :func:`_target_for`."""
+    the wrong one)."""
     local = time.localtime(now)
     noon = time.mktime(
         (local.tm_year, local.tm_mon, local.tm_mday + days, 12, 0, 0, 0, 0, -1)
     )
-    return _target_for(noon)
+    return _target_for(noon, home)
 
 
-def _mine_target_today(cache_dir: Path, now: float) -> float:
+def _mine_target_today(cache_dir: Path, now: float, home: Path) -> float:
     """Today's mine target as the mine itself reads it (the schedule state),
     or computed when the cache cannot be written: the steward's due check
     must not fail on a cache the mine's own check would have created."""
     try:
-        return _today_mine_target(cache_dir, now)
+        return _today_mine_target(cache_dir, now, home)
     except OSError:
-        return _target_for(now)
+        return _target_for(now, home)
 
 
-def _steward_slot(cache_dir: Path, now: float) -> float:
+def _steward_slot(cache_dir: Path, now: float, home: Path) -> float:
     """S-115: the START of the newest nightly steward slot that is
     open at *now* -- the mine target that begins it. Today's slot opens
     once today's mine pass has finished after its target (`miner.last-run`
@@ -1040,24 +1052,24 @@ def _steward_slot(cache_dir: Path, now: float) -> float:
     :data:`STEWARD_MINE_GRACE_SECS` whatever the mine did; until then the
     newest open slot is yesterday's (always open by now). A run that started
     at or after the returned instant has taken that slot."""
-    today = _mine_target_today(cache_dir, now)
+    today = _mine_target_today(cache_dir, now, home)
     if now >= today:
         finished = _mine_finished_epoch()
         if (finished is not None and finished >= today) or now >= today + STEWARD_MINE_GRACE_SECS:
             return today
-    return _day_target(now, -1)
+    return _day_target(now, -1, home)
 
 
-def _next_slot_open(cache_dir: Path, now: float, taken_from: float | None) -> float:
+def _next_slot_open(cache_dir: Path, now: float, taken_from: float | None, home: Path) -> float:
     """The preview's half of :func:`_steward_slot`: the earliest instant at
     or after *now* at which a slot not yet taken by a start at
     *taken_from* is open. Today's slot, before the mine has finished, is
     shown at the mine target: the slot opens between it and the grace."""
-    today = _mine_target_today(cache_dir, now)
-    if taken_from is None or taken_from < _steward_slot(cache_dir, now):
+    today = _mine_target_today(cache_dir, now, home)
+    if taken_from is None or taken_from < _steward_slot(cache_dir, now, home):
         return now
     if taken_from >= today:
-        return _day_target(now, 1)
+        return _day_target(now, 1, home)
     return max(now, today)
 
 
@@ -1087,7 +1099,7 @@ def _journal_run_starts(path: Path, now: float) -> tuple[float | None, float | N
         stamp = row.get("at") or row.get("ts")
         if not isinstance(stamp, str):
             continue
-        epoch = _attempt_epoch(stamp, now)
+        epoch = _attempt_epoch(stamp, now, origin=path, identity=line)
         if newest_run is None:
             newest_run = run_id if isinstance(run_id, str) else ""
             newest = epoch
@@ -1124,13 +1136,13 @@ def _steward_next(home: Path, cache_dir: Path, now: float) -> tuple[float, str]:
     attempt = _journal_attempt_epoch(journal, now)
     start, newest_start = _journal_run_starts(journal, now)
     last_iso = steward.last_run_iso(home)
-    last = _attempt_epoch(last_iso, now) if last_iso is not None else None
+    last = _attempt_epoch(last_iso, now, origin=cache_dir / "steward.last-run") if last_iso is not None else None
     if newest_start is not None and (last is None or last < newest_start):
         retry_from = newest_start if attempt is None else max(attempt, newest_start)
         return max(now, retry_from + steward.RETRY_SECS), "to retry its unfinished run"
     if start is None:
         start = last
-    when = _next_slot_open(cache_dir, now, start)
+    when = _next_slot_open(cache_dir, now, start, home)
     if start is not None:
         cooldown_value, _source = settings.resolve_setting(
             home, settings.by_name("steward.cooldown_secs")
@@ -1312,6 +1324,24 @@ def _cached_review_overdue(home: Path, cache_dir: Path, now: float) -> bool:
     return head is not None and data.get("head") == head
 
 
+# Only one ledger is scheduled per host. Recheck occasionally even on an
+# unchanged HEAD: the manifest reader can skip a temporarily unreadable blob.
+_manifest_cache: tuple[Path, str, float, list[dict]] | None = None
+
+
+def _scheduler_manifests(home: Path, now: float) -> list[dict]:
+    global _manifest_cache
+    head = _ledger_head(home)
+    if head and _manifest_cache:
+        ledger, revision, loaded, rows = _manifest_cache
+        if (ledger, revision) == (home, head) and 0 <= now - loaded < steward.RETRY_SECS:
+            return rows
+    rows = steward.committed_manifests(home)
+    if head and head == _ledger_head(home):
+        _manifest_cache = home, head, now, rows
+    return rows
+
+
 def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
     """Apply the committed-obligation OR predicate outside cooldown and STOP.
 
@@ -1329,7 +1359,7 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         return False
     if intents.classify_status(home).stopped:
         return False
-    manifests = steward.committed_manifests(home)
+    manifests = _scheduler_manifests(home, now)
     unfinished = [row for row in manifests if row.get("status") != "complete"]
     if unfinished:
         # S-115: committed unfinished work -- a failed attempt, an
@@ -1347,7 +1377,8 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         # this same instant; a lost or foreign cache can never make a retry
         # come sooner than two hours after the committed attempt.
         epochs = [
-            _attempt_epoch(str(row.get("last_attempt_at")), now)
+            _attempt_epoch(str(row.get("last_attempt_at")), now, origin=cache_dir / "manifest-attempt",
+                           identity=str(row.get("run_id")))
             for row in unfinished if row.get("last_attempt_at")
         ]
         journal = _journal_attempt_epoch(_steward_journal(cache_dir), now)
@@ -1356,6 +1387,20 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         if not epochs:
             return True
         return now - max(epochs) >= steward.RETRY_SECS
+    # S-115: new work. The steward runs once a night, after the
+    # mine (`_steward_slot`), and never twice within `steward.cooldown_secs`
+    # of a start. Before, the 20-hour cooldown rolled from the last run, so
+    # the run drifted about 4 hours earlier every day.
+    starts = [str(row.get("started_at")) for row in manifests if row.get("started_at")]
+    last_iso = max(starts) if starts else steward.last_run_iso(home)
+    selected_epoch = None
+    if last_iso is not None:
+        origin = "steward-start" if starts else "steward.last-run"
+        selected_epoch = _attempt_epoch(last_iso, now, origin=cache_dir / origin)
+        cooldown_value, _source = settings.resolve_setting(home, settings.by_name("steward.cooldown_secs"))
+        cooldown = cast(int | float | str, cooldown_value)
+        if now - selected_epoch < float(cooldown) or selected_epoch >= _steward_slot(cache_dir, now, home):
+            return False
     reconsider, _predecessors = steward._reconsider_proposals(home)
     input_paths = _eligible_input_paths(home)
     # U3a: an unhandled suspected rule violation is an input too; like a
@@ -1374,34 +1419,12 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
     if not reconsider and not input_paths and not violations and not premise_moved:
         premise_extract = _premise_extract_waiting(home)
         if not premise_extract:
-            # S-114: a review can still make it due by itself, but
-            # that is asked only after the cooldown (below), and only when
-            # the rotation is on at all -- a settings read, nothing more, here.
+            # A review alone can make this slot due only when rotation is on.
             if not _rotation_on(home):
                 return False
             only_review = True
-    # S-115: new work. The steward runs once a night, after the
-    # mine (`_steward_slot`), and never twice within `steward.cooldown_secs`
-    # of a start. Before, the 20-hour cooldown rolled from the last run, so
-    # the run drifted about 4 hours earlier every day.
-    starts = [str(row.get("started_at")) for row in manifests if row.get("started_at")]
-    if starts:
-        selected_epoch = _attempt_epoch(max(starts), now)
-    else:
-        last_iso = steward.last_run_iso(home)
-        if last_iso is None:
-            # never run: the first run takes the queue now (S-114:
-            # with only reviews waiting, when one is overdue)
-            return _premise_review_overdue(home, manifests, cache_dir, now) if only_review else True
-        selected_epoch = _attempt_epoch(last_iso, now)
-    cooldown_value, _source = settings.resolve_setting(
-        home, settings.by_name("steward.cooldown_secs")
-    )
-    cooldown = cast(int | float | str, cooldown_value)
-    if now - selected_epoch < float(cooldown):
-        return False  # the minimum gap between two starts
-    if selected_epoch >= _steward_slot(cache_dir, now):
-        return False  # tonight's run has already selected
+    if selected_epoch is None:
+        return _premise_review_overdue(home, manifests, cache_dir, now) if only_review else True
     if reconsider or violations or premise_moved:
         return True
     if premise_extract is None:
@@ -1562,7 +1585,7 @@ def _overseer_is_due(home: Path, cache_dir: Path, now: float) -> bool:
     last_iso = overseer_run.last_run_iso(home)
     if last_iso is None:
         return True
-    return _attempt_epoch(last_iso, now) < target
+    return _attempt_epoch(last_iso, now, origin=cache_dir / "overseer.last-run") < target
 
 
 # ------------------------------------------------------------------- jobs
@@ -1649,7 +1672,10 @@ def run_one_job(
     _append_serve_journal(cache_dir, {
         "status": "job-finished", "job": job.name, "ok": record.ok,
         "started_at": record.started_at, "finished_at": record.finished_at,
-        "result": getattr(record.result, "status", None),
+        "result": (record.result.get("status") if isinstance(record.result, dict)
+                   else getattr(record.result, "status", None)),
+        **({"reason": record.result["reason"]} if isinstance(record.result, dict)
+           and record.result.get("reason") else {}),
     })
     write_heartbeat(
         cache_dir,

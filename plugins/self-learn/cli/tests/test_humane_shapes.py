@@ -266,3 +266,21 @@ def test_report_json_carries_the_series(tmp_path, monkeypatch, capsys):
     assert series["error"] is None
     assert set(series["rows"][-1]) == {
         "date", "pending", "deferred", "captured", "decided", "decided_by", "verbs"}
+
+
+def test_daily_queue_selects_the_child_when_commits_share_a_second(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from self_learn import series
+
+    def log(home, command, *args):
+        return "aaa 100\nfff 100\n" if command == "log" else ""
+
+    trees = []
+    def tree(home, command, *args):
+        trees.append(args[-1])
+        return b""
+
+    monkeypatch.setattr(series, "_git", log)
+    monkeypatch.setattr(series, "_history_bytes", tree)
+    series._queue_by_day(tmp_path, [datetime.fromtimestamp(101, timezone.utc)])
+    assert trees == ["aaa"]

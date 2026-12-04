@@ -4509,7 +4509,8 @@ def _cmd_title(args: argparse.Namespace) -> int:
             print(f"Unreadable: {record_id}")
         for record_id, reason in result["skipped"].items():
             print(f"Skipped {record_id}: {reason}")
-        print(f"{result['remaining']} readable lessons still need titles.")
+        noun = "reports" if args.reports else "lessons"
+        print(f"{result['remaining']} readable {noun} still need titles.")
     return int(args.title_command == "backfill" and args.apply and bool(result["skipped"]))
 
 

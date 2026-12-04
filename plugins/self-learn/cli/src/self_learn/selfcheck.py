@@ -208,6 +208,16 @@ def proposal_validate(home: Path, record_id: str) -> int:
     docstring for the pinned semantics; raises :class:`LedgerOpsError`
     only for an unknown/malformed record id (a usage error, not one of
     the three pinned outcomes)."""
+    try:
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+            return _validate_and_stamp(home, record_id)
+    except gitops.GitOpsError as exc:
+        print(f"proposal validate: could not validate and stamp {record_id}: {exc}", file=sys.stderr)
+        return gitops.EXIT_GIT_FAILED
+
+
+def _validate_and_stamp(home: Path, record_id: str) -> int:
     record_path = find_record_path(home, record_id)
     siblings = _proposal_siblings(record_path, record_id)
 
@@ -272,27 +282,7 @@ def proposal_validate(home: Path, record_id: str) -> int:
     # (3) Stamp in place — same code path as worker step (4); overwrites
     # any model-emitted record_sha. No commit: working files pre-resolution
     # (the worker's run-end commit carries them; a resolution deletes them).
-    #
-    # Locked anyway (audit 2026-07-16 round 7 — surfaced by the invariant
-    # check, which had no idea this verb existed; that is the point of
-    # enumerating surfaces from the code). The rewrite targets a TRACKED
-    # file, so a racing producer's `pull --rebase --autostash` can stash it
-    # mid-write and restore it into a conflict — and the "no commit" pin
-    # makes that WORSE, not better: nobody here would notice. The lock is
-    # local and measured in milliseconds. Its absence would have been a
-    # judgement nobody made.
-    try:
-        with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
-            intents.announce_recovered(recovered)
-            stamp_proposal(home, record_id)
-    except gitops.GitOpsError as exc:
-        print(
-            f"proposal validate: {record_id} is valid, but the stamp was "
-            f"not written ({exc}) — nothing was changed; retry once the "
-            "other producer finishes",
-            file=sys.stderr,
-        )
-        return gitops.EXIT_GIT_FAILED
+    stamp_proposal(home, record_id)
     print(f"proposal validate: {record_id} valid — record_sha stamped in place")
     return EXIT_VALID
 

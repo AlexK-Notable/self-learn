@@ -31,6 +31,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -647,20 +648,22 @@ def _edited_case(home: Path, case_id: str, limits: _Limits, where: str, fact_whe
 _REPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict | None:
-    folder = home / "overseer"
-    if not isinstance(date, str) or not _REPORT_DATE_RE.match(date):
-        # A run manifest's `date` is data: anything but a date is no date,
-        # never part of a path.
-        date = None
-    path = folder / f"{date}-report.md" if date else folder / "latest-report.md"
-    if not path.is_file():
-        path = folder / "latest-report.md"
+def _report(home: Path, date: str | None, limits: _Limits, where: str, *,
+            item_id: str | None = None) -> dict | None:
+    from . import inbox_page
+
+    date = date if isinstance(date, str) and _REPORT_DATE_RE.fullmatch(date) else None
+    if item_id is not None:
+        text = inbox_page.run_report(home, date, item_id)["text"]
+    else:
+        # Date-only callers have no run binding. Label a latest-file read
+        # with its actual source, never with the date of a missing archive.
+        path = home / "overseer" / (f"{date}-report.md" if date else "latest-report.md")
         if not path.is_file():
             return None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        text = inbox_page.weekly_report(home, date)["text"]
+        date = date or "latest"
+    if text is None:
         return None
     wanted = ("## Decided in the user's stead", "## Hooks", "## User model")
     parts: list[str] = []
@@ -671,7 +674,7 @@ def _report(home: Path, date: str | None, limits: _Limits, where: str) -> dict |
         end = text.find("\n## ", start + len(heading))
         parts.append(text[start: end if end > 0 else len(text)].strip())
     return {
-        "kind": "report", "date": date or path.stem.split("-report")[0],
+        "kind": "report", "date": date,
         "section": ", ".join(h.lstrip("# ") for h in wanted),
         "excerpt": limits.clip("\n\n".join(parts) or text, f"{where}.excerpt"),
     }
@@ -705,15 +708,23 @@ def _file(path: str, limits: _Limits, where: str) -> dict:
         text = "\n".join(shown[:200])
         truncated = len(shown) > 200
     else:
+        truncated = False
         try:
-            raw = p.read_bytes()[: MAX_TEXT_CHARS * 2]
-            text = raw.decode("utf-8", errors="replace")
+            if not p.is_file():
+                raise OSError("not a regular file")
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(p, flags), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise OSError("not a regular file")
+                allowance = MAX_TEXT_CHARS * 2
+                raw = stream.read(allowance + 1)
+            truncated = len(raw) > allowance
+            text = raw[:allowance].decode("utf-8", errors="replace")
         except OSError as exc:
             text = f"(cannot read: {exc})"
-        truncated = p.stat().st_size > len(text) if p.exists() else False
     excerpt = limits.clip(text, f"{where}.excerpt")
     return {"kind": "file", "path": path, "display": _display_path(path), "is_dir": is_dir,
-            "excerpt": excerpt, "truncated": bool(truncated or (excerpt or "").endswith("…"))}
+            "excerpt": excerpt, "truncated": truncated or f"{where}.excerpt" in limits.truncated}
 
 
 #: The most of a hook script read (the packet shows an excerpt of it).
@@ -899,7 +910,8 @@ def _evidence(home: Path, item: dict, limits: _Limits, look_at: list[str],
                       "section": "Dated publication", "excerpt": limits.clip(
                           item["_archive_text"], "report.excerpt", 8000)}
         else:
-            report = _report(home, (item.get("source") or {}).get("report"), limits, f"evidence[{len(out)}]")
+            report = _report(home, (item.get("source") or {}).get("report"), limits,
+                             f"evidence[{len(out)}]", item_id=item["id"])
         if report is not None:
             out.append(report)
     for path in look_at:
@@ -1439,10 +1451,10 @@ def _pointers(home: Path, item: dict) -> list[dict]:
             {"label": "the host's heartbeat", "path": str(cache / "serve.heartbeat")},
         ]
     if item["kind"] == "decided.overseer-run":
-        day = (item.get("source") or {}).get("report")
-        dated = home / "overseer" / f"{day}-report.md" if isinstance(day, str) and _REPORT_DATE_RE.fullmatch(day) else None
-        path = item.get("_archive_path") or (dated if dated and dated.is_file() else home / "overseer" / "latest-report.md")
-        out.append({"label": "the weekly report", "path": str(path)})
+        if item.get("_archive_path"):
+            out.append({"label": "the weekly report", "path": str(item["_archive_path"])})
+        else:
+            out.append({"label": "the weekly report archive", "path": str(home / "overseer")})
     if item["kind"] == "conflict.case-tampered":
         from . import cases
 
@@ -1564,6 +1576,9 @@ def render_md(packet: dict) -> str:
         for change in edit.get("changes") or []:
             lines += ["### A passage that differs", "Was decided:", str(change.get("was") or "(nothing)"),
                       "The file says now:", str(change.get("now") or "(nothing)"), ""]
+    if packet.get("run"):
+        lines += ["## Run outcomes", "```json", json.dumps(packet["run"], ensure_ascii=False, indent=2),
+                  "```", ""]
     lines.append("## Evidence")
     for entry in packet.get("evidence") or []:
         lines += ["", f"### {entry.get('kind')} {entry.get('id') or entry.get('path') or entry.get('label') or ''}".rstrip()]

@@ -543,6 +543,7 @@ def test_the_steward_manifest_gains_attention_effects_for_a_hook_route(tmp_path,
     manifest = execution_evidence.read_manifest(home, result.run_id, at="HEAD")
     assert manifest["ledger_effects"] == []
     rows = manifest["attention_effects"]
+    assert rows[0]["case"] == next(iter(manifest["cases"]))
     assert [(r["lesson"], r["verb"], r["destination"], r["hook_activated"]) for r in rows] == [
         (rid, "route", "hook", True)]
     hook_items = [i for i in attention.read(home)["items"] if i["kind"] == "decided.hook-activated"]
@@ -654,3 +655,20 @@ def test_the_steward_prompt_offers_the_workspace_ref():
     text = steward_prompt._render_output_contract()  # noqa: SLF001
     assert "`workspace:att-<12 hex>#T<n>`" in text
     assert "`conversation:obs-<8 hex>`" in text  # control: the grammar block rendered
+
+
+def test_plain_registration_can_be_redone_by_its_original_id(tmp_path, monkeypatch):
+    from self_learn import attention_answers, hosts
+    from support import init_repo
+
+    env = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    attention.read(env.ledger)
+    project = tmp_path / "plain-project"
+    init_repo(project)
+    assert cli.main(["host", "add", str(project), "--mode", "plain"]) == 0
+    item, = [i for i in attention.read(env.ledger)["items"] if i["kind"] == "decided.registration"]
+    attention_answers.undo(env.ledger, item["id"], note="Remove this registration")
+    assert project not in hosts.load_hosts(env.ledger).projects
+    attention_answers.undo(env.ledger, item["id"], redo=True, note="Restore the registration")
+    assert project in hosts.load_hosts(env.ledger).projects

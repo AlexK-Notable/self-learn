@@ -78,8 +78,8 @@ def _unfinished(monkeypatch, last_attempt: float) -> None:
 def _night(monkeypatch, *, target: float, mine_finished: float | None) -> None:
     """Today's mine target (and so yesterday's, a day before it) and when
     the mine last finished."""
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now: target)
-    monkeypatch.setattr(serve, "_day_target", lambda now, days: target + days * 24 * HOUR)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now, home=None: target)
+    monkeypatch.setattr(serve, "_day_target", lambda now, days, home=None: target + days * 24 * HOUR)
     monkeypatch.setattr(
         serve.miner, "last_run_iso",
         lambda: None if mine_finished is None else _iso(mine_finished),
@@ -288,7 +288,7 @@ def test_the_heartbeat_preview_names_the_instant_the_unfinished_run_becomes_due(
     _unfinished(monkeypatch, attempt)
     _journal(cache, {"ts": _iso(attempt), "run_id": "run-held", "status": "attempt-start"})
     monkeypatch.setattr(serve.steward, "last_run_iso", lambda actual: _iso(NOW - 30 * HOUR))
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now: now + 60)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now, home=None: now + 60)
 
     preview = serve._describe_next(home, cache, NOW)
     steward_at = preview.split("steward at ", 1)[1].split(" ", 1)[0]
@@ -335,9 +335,9 @@ def _tonight_done(monkeypatch) -> None:
     tonight's slot is open; every other day's target is noon + 6 h of that
     day (always later than NOW + 11 h for tomorrow, whatever the zone)."""
     target = NOW - 2 * HOUR
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now: target)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache_, now, home=None: target)
     monkeypatch.setattr(serve.miner, "last_run_iso", lambda: _iso(target + 600))
-    monkeypatch.setattr(serve, "_target_for", lambda when: when + 6 * HOUR)
+    monkeypatch.setattr(serve, "_target_for", lambda when, home=None: when + 6 * HOUR)
 
 
 def test_the_preview_after_a_completed_run_names_the_next_nights_slot(tmp_path, monkeypatch):
@@ -531,3 +531,27 @@ def test_both_jobs_take_one_census_each(tmp_path, monkeypatch):
 
 def test_a_tick_with_no_job_takes_no_census(tmp_path, monkeypatch):
     assert _tick_with(monkeypatch, tmp_path, premises=False, steward_due=False) == []
+
+
+def test_unchanged_completed_slot_skips_manifest_and_queue_walks(tmp_path, monkeypatch):
+    from support import make_home
+    home = make_home(tmp_path)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    now = time.time()
+    calls = []
+    def manifests(h):
+        calls.append("manifests")
+        return [{"status": "complete", "started_at": _iso(now - 30)}]
+    monkeypatch.setattr(serve.settings, "resolve_setting", lambda h, setting: (True, "test")
+                        if setting.name == "steward.enabled" else (3600, "test"))
+    monkeypatch.setattr(serve.steward, "committed_manifests", manifests)
+    monkeypatch.setattr(serve, "_eligible_input_paths", lambda h: calls.append("queue") or [])
+    assert not serve._steward_is_due(home, cache, now)
+    assert not serve._steward_is_due(home, cache, now + 60)
+    assert calls == ["manifests"]
+    from support import commit_all
+    (home / "change").touch()
+    commit_all(home, "new head")
+    assert not serve._steward_is_due(home, cache, now + 61)
+    assert calls == ["manifests", "manifests"]
