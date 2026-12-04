@@ -2461,6 +2461,8 @@ def _drain_waiting(
             try:
                 # direct calls, never a table: the lock walker follows calls
                 if entry["state"] == "writing":
+                    # A previous save may have stopped between publishing its two copies.
+                    answer.mark()
                     state = _finish_intent(st, entry["intent"], entry["kind"], item, answer.cwd)
                 elif entry["kind"] == "lessons":
                     state = _land_lesson(st, item, answer.cwd)
@@ -3372,10 +3374,10 @@ def _run_session_engine(
         for name in unreadable:
             # its cursor and the store already moved: say so where a person looks
             _outcome(result, f"pending:{name}", "waiting-unreadable",
-                     reason="this waiting answer does not read; its output waits on a manual repair")
+                     reason="no valid copy of this waiting answer could be read; it will be retried")
         if unreadable:
             log(f"run {run_id}: {len(unreadable)} waiting answer file(s) do not read; they are left in "
-                "place and their output waits on a manual repair (self-learn doctor miner)")
+                "place for another recovery attempt (self-learn doctor miner)")
 
     gate_seen: dict = {}
 
