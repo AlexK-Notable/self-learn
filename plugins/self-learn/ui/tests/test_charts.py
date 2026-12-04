@@ -800,3 +800,11 @@ class TestInactiveOnThisMachine:
         assert "activated on Windows only" in sec and "a path on Windows" in sec
         assert ">s/fmt<" in sec and 'href="/record/s' not in sec  # a script is not a lesson page
         assert "<form" not in sec and "<button" not in sec  # read-only
+
+
+def test_chart_order_and_labels_cover_the_producer_groups():
+    from self_learn import series
+    from self_learn_ui import charts
+
+    assert charts.GROUP_ORDER == tuple(series.OUTCOME_GROUPS)
+    assert set(charts.GROUP_WORDS) == set(charts.GROUP_ORDER)

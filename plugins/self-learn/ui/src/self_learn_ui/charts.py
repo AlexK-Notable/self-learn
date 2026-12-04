@@ -66,9 +66,7 @@ __all__ = [
 #: Outcome groups on the report.series wire, in stacking order.
 GROUP_ORDER = ("use", "no", "later", "kept")
 
-#: What a person reads for each outcome group (contract.md §4). Checked
-#: against ``OUTCOME_GROUPS`` at import: a group with no words fails loudly
-#: here, in the suite, and not as a blank legend entry in the browser.
+#: The wire-contract test checks the ordering and labels against the CLI groups.
 GROUP_WORDS: dict[str, str] = {
     "use": "Put to use",
     "no": "Turned down",

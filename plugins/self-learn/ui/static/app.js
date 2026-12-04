@@ -1047,7 +1047,7 @@
     // A directory can list record IDs from several buckets. Its first
     // row does not define which changes affect the rest of the page.
     const kind = document.body.dataset.page;
-    if (["today", "lessons", "library", "decisions", "weekly-reports", "weekly", "health"].includes(kind)) {
+    if (["front", "library", "decisions", "weekly-reports", "weekly", "report"].includes(kind)) {
       return ["front"];
     }
     const article = document.querySelector("[data-record-id]");

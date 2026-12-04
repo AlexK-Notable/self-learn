@@ -30,14 +30,14 @@
       {% include "partials/workspace_gone.html" %}
     {% elif reader_error %}
       <section class="ws-empty" aria-labelledby="inbox-error-h" data-reader-error>
-        <h1 id="inbox-error-h">The inbox could not be read</h1>
+        <h2 id="inbox-error-h">The inbox could not be read</h2>
         <pre class="ws-pre">{{ reader_error }}</pre>
         <p>The inbox itself may be broken; the tray icon shows the same state.</p>
         <p><a class="btn" href="/inbox">Retry</a></p>
       </section>
     {% else %}
       <section class="ws-empty" aria-labelledby="inbox-empty-h" data-inbox-empty>
-        <h1 id="inbox-empty-h">Your inbox is clear</h1>
+        <h2 id="inbox-empty-h">Your inbox is clear</h2>
         <p><a href="/">Back to Today</a></p>
       </section>
     {% endif %}
