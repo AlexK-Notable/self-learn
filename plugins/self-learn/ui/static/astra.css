@@ -1,0 +1,161 @@
+/* Shared shell and components. System mode also works before JavaScript loads. */
+:root {
+  color-scheme: light;
+  --paper: light-dark(#f7f5ee, #19231f);
+  --panel: light-dark(#fffdf7, #212e27);
+  --ink: light-dark(#202c26, #eff0df);
+  --muted: light-dark(#59645c, #bcc6b9);
+  --rule: light-dark(#cbcfc3, #49584c);
+  --action: light-dark(#235641, #b3d2a5);
+  --selection: light-dark(#e5eddf, #2b4236);
+  --warning: light-dark(#815019, #f2ca83);
+  --warning-surface: light-dark(#f6e9cf, #473921);
+  --danger: light-dark(#943f32, #f2a498);
+  --focus: light-dark(#a45021, #f2ca83);
+  --hero: light-dark(#235641, #284b39);
+  --button-ink: light-dark(#fffdf7, #19231f);
+  --serif: "STIX Two Text", Georgia, "Liberation Serif", serif;
+  --sans: Inter, Arial, sans-serif;
+  --mono: "IBM Plex Mono", "DejaVu Sans Mono", monospace;
+  --gutter: 48px;
+
+  /* The old action bars, panes, charts and status fragments share the shell. */
+  --slu-bg: var(--paper);
+  --slu-bg-raised: var(--panel);
+  --slu-bg-elevated: var(--selection);
+  --slu-bg-inset: var(--paper);
+  --slu-fg: var(--ink);
+  --slu-fg-muted: var(--muted);
+  --slu-fg-faint: var(--muted);
+  --slu-border: var(--rule);
+  --slu-border-strong: var(--muted);
+  --slu-accent: var(--action);
+  --slu-accent-bg: var(--selection);
+  --slu-accent-solid: var(--action);
+  --slu-accent-fg: var(--button-ink);
+  --slu-danger: var(--danger);
+  --slu-danger-bg: color-mix(in srgb, var(--danger) 12%, var(--panel));
+  --slu-success: var(--action);
+  --slu-success-bg: var(--selection);
+  --slu-warning: var(--warning);
+  --slu-warning-bg: var(--warning-surface);
+  --slu-focus-ring: var(--focus);
+  --slu-font: var(--sans);
+  --slu-font-mono: var(--mono);
+  --slu-radius: 4px;
+  --slu-radius-sm: 3px;
+  --chart-grid: var(--rule);
+  --chart-axis: var(--muted);
+  --chart-use: light-dark(#235641, #b3d2a5);
+  --chart-no: var(--danger);
+  --chart-later: var(--warning);
+  --chart-kept: var(--muted);
+}
+:root[data-theme=dark] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) { color-scheme: dark; }
+}
+:root, :root[data-theme] {
+  --run-use: var(--chart-use);
+  --run-no: var(--chart-no);
+  --run-later: var(--chart-later);
+  --run-kept: var(--chart-kept);
+  --run-other: var(--rule);
+}
+body { font: 16px/1.5 var(--sans); overflow-wrap: break-word; }
+.site-header { position: static; }
+.site-bar, .site-header .crumbs, body main#self-learn-ui-content {
+  width: min(1224px, calc(100% - 2 * var(--gutter)));
+  max-width: 1224px;
+  margin-inline: auto;
+  padding-inline: 0;
+}
+.site-bar { flex-wrap: nowrap; gap: 20px; min-height: 64px; padding-block: 0; }
+.site-brand {
+  display: inline-flex; align-items: center; gap: 10px; flex: none;
+  font: bold 29px var(--serif); letter-spacing: -1.5px; text-decoration: none;
+}
+.site-brand::before {
+  content: ""; width: 25px; height: 27px; border-left: 5px solid var(--action);
+  background: repeating-linear-gradient(to bottom, var(--action) 0 4px, transparent 4px 8px);
+  transform: skewY(-9deg);
+}
+.site-nav { gap: clamp(12px, 1.5vw, 26px); align-self: stretch; flex-wrap: nowrap; }
+.site-nav a, .nav-inbox { display: flex; align-items: center; }
+.site-nav a { padding: 0; white-space: nowrap; font-size: 14px; border-radius: 0; }
+.site-nav a[aria-current=page] { color: var(--ink); background: none; box-shadow: inset 0 -3px var(--action); }
+.site-bar .jobs-line { font-size: 13px; line-height: 1.35; }
+.theme-choice { font: 12px var(--sans); color: var(--muted); }
+.theme-choice select { display: block; }
+body main#self-learn-ui-content { padding-block: 23px 48px; min-width: 0; }
+#self-learn-ui-content :is(h1,h2,h3) {
+  font-family: var(--serif); font-weight: normal; text-transform: none; color: var(--ink);
+}
+#self-learn-ui-content h1 { font-size: clamp(42px, 4.1vw, 60px); line-height: 1.08; letter-spacing: -.035em; }
+#self-learn-ui-content h2 { font-size: clamp(29px, 2.2vw, 32px); line-height: 1.13; letter-spacing: -.025em; }
+#self-learn-ui-content h3 { font-size: 26px; line-height: 1.18; letter-spacing: -.015em; }
+.astra-head { margin-block: 12px 25px; }
+.astra-deck { font-size: 17px; color: var(--muted); }
+.astra-grid { display: grid; grid-template-columns: minmax(0, 1.87fr) minmax(280px, 1fr); gap: 44px; align-items: start; }
+.astra-grid > *, .astra-rail { min-width: 0; }
+.astra-card, .astra-rail { border-top: 2px solid var(--ink); padding-block: 15px; }
+.astra-card h2 { margin-top: 0; }
+.astra-lead, .astra-reading, .astra-receipt { padding: 22px; border-radius: 3px; }
+.astra-reading { background: var(--panel); max-width: 76ch; border: 1px solid var(--rule); }
+.astra-lead { color: #fffdf2; background: var(--hero); border: 0; }
+#self-learn-ui-content .astra-lead h2, .astra-lead a { color: inherit; }
+.astra-lead .astra-primary { color: #235641; background: #fffdf2; }
+.astra-meta, time, .astra-pair dd { font: 13px/1.5 var(--mono); }
+.astra-meta { color: var(--muted); }
+.astra-list { list-style: none; padding: 0; }
+.astra-row, .astra-choices label { display: block; padding: 11px 15px; border-bottom: 1px solid var(--rule); }
+.astra-row[aria-current], .astra-choices label:has(:checked), .inbox-item.selected a {
+  background: var(--selection); box-shadow: inset 3px 0 var(--action);
+}
+.astra-choices { border: 0; margin: 0 0 12px; padding: 0; }
+.astra-choices label { cursor: pointer; background: var(--panel); }
+.astra-badge { display: inline-block; background: var(--selection); padding: 4px 8px; border-radius: 4px; font-size: 13px; }
+.astra-pair { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--rule); padding-block: 8px; }
+.astra-pair dd { margin: 0; }
+.astra-disclosure { border-block-start: 1px solid var(--rule); padding-block: 10px; }
+.astra-disclosure summary { color: var(--action); cursor: pointer; }
+.astra-receipt { background: var(--selection); border-inline-start: 3px solid var(--action); }
+.astra-state { padding: 12px 16px; border-inline-start: 3px solid var(--rule); }
+.astra-warning, .astra-unavailable, .astra-error, .jobs-line-late {
+  background-color: var(--warning-surface); color: var(--warning);
+  background-image: repeating-linear-gradient(-45deg, transparent 0 3px, var(--warning) 3px 5px);
+  background-position: left center; background-repeat: no-repeat; background-size: 4px 100%;
+  padding-inline-start: 14px;
+}
+.astra-status:empty { margin: 0; }
+.astra-primary, .btn-primary { min-height: 40px; background: var(--action); color: var(--button-ink); }
+button:is([data-key-action=route], [data-key-action=confirm], [data-key-action=iterate], [data-key-action=confirm_interrupt]),
+button[data-setting-save] { min-height: 40px; }
+.astra-primary { padding: 8px 16px; border: 0; border-radius: 4px; font: 600 14px var(--sans); cursor: pointer; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+select, textarea, input:not([type=radio]):not([type=checkbox]) { background-color: var(--panel); color: var(--ink); }
+input { accent-color: var(--action); }
+:disabled { cursor: not-allowed; }
+code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; max-width: 100%; }
+.highlight .gi { color: var(--action); }
+.highlight .gd, .highlight .err { color: var(--danger); }
+:root[data-theme] .highlight { color: var(--ink); background-color: var(--panel); }
+:root[data-theme] .highlight span { color: var(--ink); background-color: transparent; }
+:root[data-theme] .highlight :is(.c,.c1,.cm,.cp) { color: var(--muted); }
+:root[data-theme] .highlight :is(.gi,.k,.kn,.s,.s1,.s2) { color: var(--action); }
+:root[data-theme] .highlight :is(.gd,.err) { color: var(--danger); }
+
+@media (max-width: 1100px) {
+  :root { --gutter: 32px; }
+  .site-bar { gap: 14px; }
+  .site-nav { gap: 13px; }
+}
+@media (max-width: 850px) {
+  :root { --gutter: 18px; }
+  .site-bar { flex-wrap: wrap; padding-block: 10px; gap: 8px 14px; }
+  .site-nav { order: 3; width: 100%; flex-wrap: wrap; gap: 0 16px; }
+  .site-nav a { min-height: 40px; }
+  .site-bar .jobs-line { flex: 1; }
+  .astra-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+}
