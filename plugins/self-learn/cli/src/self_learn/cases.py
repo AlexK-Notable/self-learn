@@ -175,6 +175,8 @@ PARKED_REASONS = frozenset(
         # the overseer the same thing every parked case does (decide the
         # lesson itself) with the recorded failure reason as its evidence:
         # what stopped the steward was the machinery, not the merits.
+        # Also used when two decisions on a lesson leave it queued. The
+        # parked case names the limit that was reached.
         "attempts-exhausted",
         # 02-schema §3a (S-71, 2026-09-23): also written by a RUNNER only --
         # the steward decided and the ledger refused the decision's line for

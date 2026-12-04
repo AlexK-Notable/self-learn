@@ -243,7 +243,7 @@ def test_the_brief_says_confirm_held_needs_a_placed_rule_and_a_kept_rejection_ta
 # ------------------------------------------- gate r1 F1: a due deferral kept with a note
 
 
-_LEFT_DUE = "These cases leave a lesson whose deferral came due still deferred and due"
+_LEFT_DUE = "These cases leave a lesson pending or still deferred and due"
 
 
 class DueDeferral:
@@ -369,11 +369,8 @@ def test_a_due_deferral_kept_with_a_new_date_spends_no_repair_turn(tmp_path, mon
 
 
 def test_the_due_deferral_flag_reads_the_lesson_and_the_line(tmp_path, monkeypatch):
-    """Directly: flagged only for a deferred lesson whose date has passed
-    and whose case takes it out of the queue with no line -- a `note`, an
-    `undefer`, or a `defer` to a date that is not after now. Not flagged:
-    a `defer` to a later date, a `reject`, a deferral still ahead (where a
-    `note` is right), or a pending lesson (out of this check's scope)."""
+    """Flag pending and due lessons left queued. A later deferral or a
+    line that decides this lesson clears the warning."""
     due = DueDeferral(tmp_path / "due", "lrn-c0de0007")
     home, rid = due.home, due.rid
 
@@ -398,7 +395,7 @@ def test_the_due_deferral_flag_reads_the_lesson_and_the_line(tmp_path, monkeypat
     assert not flagged([{"id": "lrn-c0de00ff", "verb": "replace", "also": rid}])
     assert flagged([{"id": "lrn-c0de00ff", "verb": "revise", "also": [rid]}]), "only replace's"
     pending = _seed(home, "lrn-c0de0008")
-    assert steward._left_queued_problem(home, pending, [_keep_line(pending, "note")]) is None
+    assert "pending" in steward._left_queued_problem(home, pending, [_keep_line(pending, "note")])
 
 
 # ------------------------------------------- gate r2 G1: a defer with no date, on the real clock
@@ -489,3 +486,34 @@ def test_a_dateless_defer_on_the_day_it_came_due_is_repaired_and_does_not_loop(
     disposition = _head_manifest(due.home, result.run_id)["packets"][0]["dispositions"][due.rid]
     assert disposition["state"] == "applied", disposition
     assert not due.selected()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_second_non_deciding_pending_case_parks_only_its_version(tmp_path, monkeypatch, edited):
+    from test_steward_refusals import _one_line_each, _writer
+
+    home = make_env(tmp_path).ledger
+    rid = _seed(home, "lrn-c0de0020")
+    _enable_steward(home)
+    prompts = []
+    _notifications(monkeypatch)
+    groups = _one_line_each("note", "no-action", append="reviewed")
+    monkeypatch.setattr(steward.invocation, "write_session", _writer(groups, prompts=prompts))
+    first = steward.run(home)
+    assert first.decided == [rid]
+    assert "leaves it pending" in prompts[1]
+    if edited:
+        def owner_edit(ids):
+            verbs.note(home, rid, append="new evidence", by="human", no_push=True)
+        monkeypatch.setattr(steward.invocation, "write_session", _writer(groups, before=owner_edit))
+    second = steward.run(home)
+    row = _head_manifest(home, second.run_id)["packets"][0]["dispositions"][rid]
+    if edited:
+        assert row["state"] == "applied"
+    else:
+        assert row["state"] == "parked"
+        parked, = cases.list_cases(home, record_id=rid, parked_reason="attempts-exhausted")
+        assert parked["case"] == row["case"]
+        view = cases.show(home, row["case"])
+        assert f"Two consecutive decisions left {rid} queued" in view.sections["Identity and scope"]
+        assert steward.run(home).calls == 0

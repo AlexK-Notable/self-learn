@@ -1261,6 +1261,12 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
         home, _LEGACY_DECIDED_DISPOSITIONS, defers_decide=False, manifests=manifests
     )
     evidence = _terminal_rows(home, defers_decide=False, manifests=manifests)
+    left_queued = {
+        rid: disposition.get("left_queued_version")
+        for previous in manifests for packet in previous.get("packets") or []
+        for rid, disposition in (packet.get("dispositions") or {}).items()
+        if isinstance(disposition, dict)
+    }
     out: list[tuple[ledger_ops.QueueEntry, dict]] = []
     for entry in entries:
         try:
@@ -1268,6 +1274,8 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
         except ValueError:
             continue
         rid = entry.record.id
+        if identity["version"] == left_queued.get(rid):
+            identity["previously_left_queued"] = True
         # S-110 (SK-C1): a lesson a skill rename carried to the
         # renamed skill's bucket, unchanged since, is the version it was;
         # decided then, it stays decided.
@@ -3910,27 +3918,13 @@ def _defer_already_applied(home: Path, record_id: str, item: dict) -> bool:
 
 
 def _left_queued_problem(home: Path, record_id: str, items: object) -> str | None:
-    """S-131 (gate r1 F1): why a staged case would leave
-    *record_id*, a DEFERRED lesson whose date has passed, in the steward's
-    queue -- or `None`. Such a case applies (a `note`, a `revise`, an
-    `undefer` all land), rewrites the record, and so makes it a new version
-    that no run decided: the next night selects it again, and the next, a
-    model session and a case each time. Read against the record as it is
-    now and the queue's own clock and predicate (`domain.is_queued`), so a
-    lesson that left the queue since selection, or a deferral still ahead
-    (where a `note` is right), is never flagged.
-
-    Only a lapsed deferral: that is the shape the brief's "keep a decision"
-    sentence reaches (a reconsider of a due deferral). A PENDING lesson
-    left pending would come back the same way, but no instruction leads
-    there and the decision-shape fixtures use pending lessons as stand-ins
-    for kept decisions, so widening this is its own change."""
+    """Explain a sheet that would leave a pending or due lesson in the queue."""
     try:
         record = ledger_ops.read_record_or_refuse(ledger_ops.find_record_path(home, record_id))
     except ledger_ops.LedgerOpsError:
         return None
     now = ledger_ops._now(None)
-    if record.status != "deferred" or not domain.is_queued(record, now):
+    if not domain.is_queued(record, now):
         return None
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict) or not _names_record(item, record_id):
@@ -3944,6 +3938,8 @@ def _left_queued_problem(home: Path, record_id: str, items: object) -> str | Non
             if _defer_already_applied(home, record_id, item):
                 continue
         return None
+    if record.status == "pending":
+        return f"record {record_id}: this case leaves it pending, so it comes back to you every night"
     until = chrono.to_dt(record.deferred_until)
     state = f"its deferral to {until.date().isoformat()} has come due" if until else "its deferral has no date"
     return (
@@ -4188,8 +4184,7 @@ def _ledger_repair_message(
     rejection) to apply time, where the ledger refused them and both
     lessons were parked `ledger-refused` for the overseer.
 
-    S-131 (gate r1 F1): a case that would leave a DEFERRED lesson
-    whose date has passed still deferred and due -- a `note`, `undefer` or
+    A case that would leave a pending or due lesson queued -- a `note`, `undefer` or
     `revise` with no `defer` to a later date and no deciding line -- is
     flagged too (:func:`_left_queued_problem`): it would apply, rewrite the
     record, and bring the lesson back every night.
@@ -4252,15 +4247,6 @@ def _ledger_repair_message(
                 )
             if problem is not None:
                 case_found.append(f"- cases/{case_path.name}: {problem}")
-        # S-131 (gate r1 F1): a case that leaves a lesson queued
-        # brings it back every night. A held lesson is named above instead.
-        items = _sheet_items(sheet_path)
-        for record_id in dict.fromkeys(str(rid) for rid in case_data.get("records") or []):
-            if record_id in held:
-                continue
-            problem = _left_queued_problem(home, record_id, items)
-            if problem is not None:
-                queued_found.append(f"- cases/{case_path.name}: {problem}")
         held_lines = _held_lines(home, _sheet_items(sheet_path), held)
         found.extend(
             f"- sheets/{sheet_path.name}: item {line['n']} ({line['verb']} {line['id']}): "
@@ -4273,6 +4259,14 @@ def _ledger_repair_message(
             hook_activation=config.hook_activation_enabled(home),
             reconsidered=reconsidered, rerouted=rerouted,
         )
+        if _preview_is_clean_for_sequence(preview, sheet):
+            items = _sheet_items(sheet_path)
+            for record_id in dict.fromkeys(str(rid) for rid in case_data.get("records") or []):
+                if record_id in held:
+                    continue
+                problem = _left_queued_problem(home, record_id, items)
+                if problem is not None:
+                    queued_found.append(f"- cases/{case_path.name}: {problem}")
         for line in _held_refusals(preview, sheet):
             if line.get("n") in {held_line["n"] for held_line in held_lines}:
                 continue  # named above, by the hold
@@ -4303,7 +4297,7 @@ def _ledger_repair_message(
         ]))
     if queued_found:
         sections.append("\n".join([
-            "These cases leave a lesson whose deferral came due still deferred and due, so it",
+            "These cases leave a lesson pending or still deferred and due, so it",
             "would come back to you every night:",
             *queued_found,
             "Decide each one in its case: a deferral that should keep waiting takes a `defer` line",
@@ -4698,6 +4692,24 @@ def _prepared_recipe(
             # is parked for the overseer (`_FILING_MOVE_LIMIT`). Checked
             # last, so a case the model parked keeps its own reason.
             parking_reason = _refiling_reason(home, sheet_path)
+        if parking_reason is None:
+            repeated = [row for row in packet.get("inputs") or []
+                        if row.get("previously_left_queued") and row["record"] in case_data["records"]]
+            if repeated:
+                # A person can change the lesson while the model is writing.
+                versions_now = _committed_blobs(home, [home / row["path"] for row in repeated])
+                lines = _sheet_items(sheet_path)
+                still_queued = [
+                    row["record"] for row in repeated
+                    if versions_now.get(home / row["path"]) == row["version"]
+                    and _left_queued_problem(home, row["record"], lines)
+                ]
+                if still_queued:
+                    parking_reason = "attempts-exhausted"
+                    case_data["question"] = (
+                        f"Two consecutive decisions left {', '.join(still_queued)} queued. "
+                        f"Decide the lesson using the evidence below. {case_data['question']}"
+                    )
         if parking_reason is not None:
             case_data["kind"] = "parked"
             case_data["outcome"] = "parked"
@@ -6919,6 +6931,20 @@ def _apply_packet(
                 held=held is not None,
             )
             rows = settled_rows.rows
+            # Record the resulting blob, so a later person's edit or a new
+            # decision starts fresh. Only a successful ordinary queue decision
+            # can count as the first of two consecutive non-deciding sheets.
+            applied_commits = {item.id: item.sha for item in result.items if item.sha}
+            for source in packet["inputs"]:
+                rid = source["record"]
+                row = rows.get(rid)
+                if not row or row["state"] != "applied" or source.get("kind", "lesson") != "lesson":
+                    continue
+                sha = applied_commits.get(rid)
+                if sha and _left_queued_problem(home, rid, recipe.get("items")):
+                    blob = gitops._git(home, "rev-parse", "--verify", f"{sha}:{source['path']}")
+                    if blob.returncode == 0:
+                        row["left_queued_version"] = blob.stdout.strip()
             pending = settled_rows.park_now
             retry_outside = settled_rows.retry_outside
             if retry_outside or any(row["state"] == "unfinished" for row in rows.values()):
