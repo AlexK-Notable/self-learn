@@ -1979,10 +1979,18 @@ def _is_resurface_of(record: Record, rejected_id: str) -> bool:
 
 
 def _resurface_records(home: Path) -> Iterable[tuple[Path, Record]]:
+    """Every pending and resolved lesson that reads. A file that does not
+    is skipped (review B m5): the run lists it among its unreadable records
+    (`mining.tools.load_records`), and one bad file no longer fails every
+    rejected lesson's resurfacing."""
     for bucket in discover_buckets(home):
         for sub in ("pending", "resolved"):
             for path in (bucket.path / sub).glob("lrn-*.md"):
-                yield path, Record.from_path(path)
+                try:
+                    record = Record.from_path(path)
+                except (OSError, ValueError, RecordError):
+                    continue
+                yield path, record
 
 
 def _existing_resurface(home: Path, rejected_id: str) -> list[Path]:
