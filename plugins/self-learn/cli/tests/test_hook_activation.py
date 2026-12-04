@@ -2209,3 +2209,36 @@ class TestAgentShellIsStamped:
         assert last_body().rstrip().endswith("By: agent")
         assert cli.main(["hook", "activate", RID, "--no-push", "--note", "back on"]) == 0
         assert last_body().rstrip().endswith("By: agent")
+
+def test_settings_edited_during_replay_survive(env, monkeypatch):
+    name, _ = route_hook(env, RID)
+    settings = env.claude / "settings.json"
+    settings.write_text("{}")
+    edited = '{"permissions":{"allow":["synthetic"]}}'
+    replay = hook_activation.replay_examples
+
+    def edit_while_replaying(*args):
+        result = replay(*args)
+        settings.write_text(edited)
+        return result
+
+    monkeypatch.setattr(hook_activation, "replay_examples", edit_while_replaying)
+    with pytest.raises(hook_activation.HookActivationError, match="changed during activation"):
+        hook_activation.activate(env.home, RID, claude_dir=env.claude, register=True)
+    assert settings.read_text() == edited
+    assert not link_path(env, name).is_symlink()
+
+
+def test_undo_preserves_edit_after_registration(env):
+    name, _ = route_hook(env, RID)
+    settings = env.claude / "settings.json"
+    settings.write_text("{}")
+    result = hook_activation.activate(env.home, RID, claude_dir=env.claude, register=True)
+    edited = json.loads(settings.read_text())
+    edited["permissions"] = {"allow": ["synthetic"]}
+    settings.write_text(json.dumps(edited))
+    residual = hook_activation._undo(result.progress)
+    assert not residual
+    assert json.loads(settings.read_text())["permissions"] == edited["permissions"]
+    assert name not in settings.read_text()
+    assert not link_path(env, name).is_symlink()
