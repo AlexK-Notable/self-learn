@@ -2848,7 +2848,7 @@ def _harvest(
                 )
             else:
                 result = _validate_written_legacy(
-                    home, staged_or_written, roster, refuse=refuse
+                    home, staged_or_written, roster, batch=batch, refuse=refuse
                 )
             _still_pending(home, result)
             result.committed = _commit_locked(home, result)
@@ -2939,6 +2939,12 @@ class _Verdict:
     #: `None` in every other case. A non-merge success needs nothing
     #: carried forward: `stamp_proposal` re-reads the file itself.
     merge_data: dict | None = None
+    body_sha: str | None = None
+
+    def inputs_changed(self, expected: dict[str, str]) -> bool:
+        if self.merge_data is not None:
+            return any(expected.get(rid) != sha for rid, sha in self.merge_data["record_shas"].items())
+        return self.name in expected and self.body_sha != expected[self.name]
 
 
 def _resolve_destination(path: Path, batch_by_id: dict[str, Path]) -> Path | None:
@@ -3035,6 +3041,7 @@ def _check_proposal_file(
     record_sha_matches = False
     is_hook = False
     merge_data: dict | None = None
+    body_sha = None
     bucket = _bucket_name(home, dest) if dest is not None else None
     try:
         if not expected_shape:
@@ -3081,9 +3088,8 @@ def _check_proposal_file(
             # F-b, computed BEFORE validate_proposal so E-5 can see it
             # even on an INVALID file (the copy-the-line-you-found shape,
             # §3.8 BLOCKER 1).
-            record_sha_matches = data.get("record_sha") == sha_anchor(
-                pending_record.body
-            )
+            record_sha_matches = data.get("record_sha") == sha_anchor(pending_record.body)
+            body_sha = sha_anchor(pending_record.body)
             is_hook = data.get("destination") == "hook"
             validate_proposal(
                 data,
@@ -3109,6 +3115,7 @@ def _check_proposal_file(
         bucket=bucket,
         dest=dest,
         merge_data=merge_data,
+        body_sha=body_sha,
     )
 
 
@@ -3320,6 +3327,7 @@ def _validate_written(
     result.staged_written = len(staged)
     batch_by_id = _batch_by_id(batch)
 
+    expected = {e.record.id: sha_anchor(e.record.body) for e in batch}
     _clean_stale_install_temps(home)
     journal = _read_install_journal()
 
@@ -3333,6 +3341,11 @@ def _validate_written(
             continue
         dest = verdict.dest
         assert dest is not None
+        if verdict.inputs_changed(expected):
+            log(f"run: {path.name} not installed — record changed or outside batch; left for next run")
+            result.not_installed.append(dest.name)
+            _stage_discard(path)
+            continue
         current_digest, has_record_sha = _dest_state(dest)
         present = current_digest is not None
         i_a = not present
@@ -3426,6 +3439,7 @@ def _validate_written_legacy(
     written: list[Path],
     roster: Roster | None = None,
     *,
+    batch: list,
     refuse: dict[Path, str] | None = None,
 ) -> RunResult:
     """``SELF_LEARN_STAGE=0`` (§3.7): today's single-pass behaviour,
@@ -3437,6 +3451,7 @@ def _validate_written_legacy(
     `commit_lock`."""
     refuse = refuse or {}
     result = RunResult(status="failed")
+    expected = {e.record.id: sha_anchor(e.record.body) for e in batch}
     for path in written:
         verdict = _check_proposal_file(home, path, roster, refuse, path)
         if verdict.error is not None:
@@ -3454,6 +3469,11 @@ def _validate_written_legacy(
                 f"run: proposal {path.name} carries a matching "
                 "record_sha — another producer wrote it; left untouched"
             )
+            continue
+        if verdict.inputs_changed(expected):
+            log(f"run: stale model output {path.name} removed — input changed or outside batch")
+            result.not_installed.append(path.name)
+            _git_rm_or_unlink(home, path, result)
             continue
         try:
             if verdict.is_merge:
