@@ -307,7 +307,7 @@ def test_an_own_mistake_is_sent_back_once_then_parked_ledger_refused(
     # The block, not its title: steward-method.md §12 (in every brief's method
     # block) names the title so the model knows what the block is.
     assert "=== sent_back ===" not in prompts[0], "nothing was sent back yet"
-    assert "=== open_cases ===" in prompts[0], "positive control: the brief rendered"
+    assert "=== briefs ===" in prompts[0], "positive control: the brief rendered"
     row = _dispositions(home, first.run_id)[rid]
     assert row["state"] == "returned", row
     assert row["kind"] == "status"
@@ -325,7 +325,7 @@ def test_an_own_mistake_is_sent_back_once_then_parked_ledger_refused(
     assert calls == [[rid], [rid]], "the next run decided the lesson again"
     brief = prompts[2]
     assert _REPAIR_HEADER not in brief
-    sent_back = brief.split("=== sent_back ===", 1)[1].split("=== open_cases ===", 1)[0]
+    sent_back = brief.split("=== sent_back ===", 1)[1].split("=== briefs ===", 1)[0]
     assert sent_back.lstrip().startswith(steward_prompt.SENT_BACK_TITLE)
     assert f"- {rid} (earlier case {row['case']}):" in sent_back
     assert f"the ledger said: {row['reason']}" in sent_back

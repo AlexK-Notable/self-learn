@@ -7555,7 +7555,7 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
                 )
                 # 2026-09-26: two files. `brief-shared.md` is the part every
                 # packet of the run shares, appended to the system prompt;
-                # it is rewritten before each call from the same bytes, so a
+                # it is rebuilt from current ledger evidence before each call, so a
                 # session cannot leave the next one a changed copy.
                 # `packet-NNNN.md` is this packet's part, the user message.
                 shared_brief = run_dir / "brief-shared.md"

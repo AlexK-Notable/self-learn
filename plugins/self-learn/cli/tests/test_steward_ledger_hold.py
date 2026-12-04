@@ -1135,7 +1135,7 @@ def test_finding_4_the_next_attempts_brief_no_longer_lists_a_held_input(tmp_path
     by_hand: list[str] = []
 
     def write(spec):
-        prompts.append(spec.prompt)
+        prompts.append(Path(spec.append_system_prompt_file).read_text() + "\n\n" + spec.prompt)
         if not by_hand:
             by_hand.append(_person_parks(home, [x], tmp_path))
         return _ok()  # writes no case at all
@@ -1147,7 +1147,7 @@ def test_finding_4_the_next_attempts_brief_no_longer_lists_a_held_input(tmp_path
     assert _ids(prompts[0]) == [x, y]  # control: both were inputs at first
     last = prompts[-1]
     assert _ids(last) == [y], _ids(last)
-    held_block = last.split(steward_prompt.HELD_TITLE, 1)[1][:600]
+    held_block = last.split("=== open_cases ===", 1)[1].split("=== output_contract ===", 1)[0]
     assert f"- {x}: {by_hand[0]} (authority-unclear)" in held_block
     row = _packet(home, first.run_id)["dispositions"][x]
     assert row["state"] == "held", row
@@ -1338,7 +1338,7 @@ def test_risk_4_a_tampered_parked_case_still_holds_its_lesson_and_says_so(
     prompts: list[str] = []
 
     def write(spec):
-        prompts.append(spec.prompt)
+        prompts.append(Path(spec.append_system_prompt_file).read_text() + "\n\n" + spec.prompt)
         return _write_decision_stage(spec)
 
     monkeypatch.setattr(steward.invocation, "write_session", write)

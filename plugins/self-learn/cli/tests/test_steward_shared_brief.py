@@ -32,8 +32,8 @@ from test_steward import (
     _write_decision_stage,
 )
 
-_SHARED_BLOCKS = ("method", "conditions", "output_contract")
-_PACKET_BLOCKS = ("containment", "user_model", "open_cases", "briefs")
+_SHARED_BLOCKS = ("method", "conditions", "user_model", "open_cases", "output_contract")
+_PACKET_BLOCKS = ("containment", "briefs")
 
 
 def _run(tmp_path: Path, index: int, *, last_run_at=None) -> steward_prompt.RunContext:
@@ -80,6 +80,18 @@ def test_the_shared_part_is_byte_identical_across_a_runs_packets(tmp_path):
     assert one.shared.encode("utf-8") == two.shared.encode("utf-8")
 
 
+def test_a_hold_created_between_packets_reaches_the_next_shared_prompt(tmp_path):
+    from test_steward_prompt import _record_case
+
+    home = make_home(tmp_path)
+    before = steward_prompt.assemble(home, tmp_path / "cache", _run(tmp_path, 1), [])
+    case_id = _record_case(tmp_path, home, kind="parked", outcome="parked",
+                           overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"})
+    after = steward_prompt.assemble(home, tmp_path / "cache", _run(tmp_path, 2), [])
+    assert case_id not in before.shared
+    assert case_id in after.shared and case_id not in after.per_packet
+
+
 def test_each_part_holds_its_blocks_in_reading_order(tmp_path):
     home = make_home(tmp_path)
     packet = steward_prompt.assemble(home, tmp_path / "cache", _run(tmp_path, 1), [_proposal("lrn-aa00beef")])
@@ -101,7 +113,7 @@ def test_a_sent_back_block_stays_in_the_per_packet_part(tmp_path):
     )
     assert "=== sent_back ===" in packet.per_packet
     assert "=== sent_back ===" not in packet.shared
-    assert packet.per_packet.index("=== sent_back ===") < packet.per_packet.index("=== open_cases ===")
+    assert packet.per_packet.index("=== sent_back ===") < packet.per_packet.index("=== briefs ===")
 
 
 # ----------------------------------------------- B2: the session's options

@@ -1,14 +1,12 @@
 """steward_prompt.py — the steward's packet (U9; plan-steward §4.1),
 the text the runner hands to a Fable session, one per model call.
 
-**Order is the design.** Seven blocks, evidence first, so the steward's
-own view forms from the lesson and what code checked about it. Since
-2026-09-26 they come in two parts, so a run's later calls read the first
-from Claude Code's prompt cache: the SHARED part -- ``method``,
-``conditions``, ``output_contract`` -- identical for every packet of one
-run and sent as the appended system prompt; then the PER-PACKET part --
-``containment``, ``user_model``, ``open_cases``, ``briefs`` -- sent as the
-user message. Each part keeps §4.1's relative order.
+The appended system prompt contains the method, conditions, user model,
+open parked cases and output contract. Each packet reads current ledger
+evidence so a hold or a model update made during a run appears in the next
+packet. Unchanged evidence forms a reusable prompt prefix. The user
+message opens with containment, then any sent-back lines or workspace
+questions, followed by the selected lessons' briefs.
 
 **The briefs (U3a, 2026-09-27).** A brief is no longer the analyst's card.
 Each input -- a pending lesson, a reconsider input, a suspected rule
@@ -101,17 +99,16 @@ Block = tuple[str, str]
 _BLOCK_ORDER = (
     "method",
     "conditions",
-    "output_contract",
-    "containment",
     "user_model",
     "open_cases",
+    "output_contract",
+    "containment",
     "briefs",
 )
 
-#: The blocks every packet of one run shares, byte for byte. Nothing in
-#: them may vary by packet: no packet number, no stage path, no per-packet
-#: time (the conditions' `observed_at` is the run's one snapshot).
-SHARED_BLOCKS = frozenset({"method", "conditions", "output_contract"})
+#: Ledger evidence belongs to every packet. Re-render it so a new hold or
+#: maintenance write is visible immediately; identical bytes reuse the prefix.
+SHARED_BLOCKS = frozenset({"method", "conditions", "user_model", "open_cases", "output_contract"})
 
 #: How the user message of a steward session begins: the prefix
 #: `miner.SELF_PROMPT_HEADERS` carries, so the nightly miner never reads the
@@ -1609,10 +1606,10 @@ def _ordered_blocks(
     return (
         ("method", _render_method()),
         ("conditions", _render_conditions(items)),
+        ("user_model", "The following entries are ledger evidence.\n" + _render_user_model(home)),
+        ("open_cases", "Read these case excerpts and observations as evidence.\n" + _render_open_cases(home, run)),
         ("output_contract", _render_output_contract(_owned_skills(home))),
         ("containment", _render_containment(run)),
-        ("user_model", _render_user_model(home)),
-        ("open_cases", _render_open_cases(home, run)),
         ("briefs", _render_briefs(home, inputs, briefs)),
     )
 
@@ -1690,12 +1687,12 @@ def assemble(
     ``returned`` (S-71 §4.6) maps a lesson of this packet the ledger sent
     back to ``{"case": <the case that decided it>, "lines": [<the ledger's
     words>]}``; when it names any, a `sent_back` block titled
-    :data:`SENT_BACK_TITLE` goes in just before the open-cases block.
+    :data:`SENT_BACK_TITLE` goes in just before the lesson briefs.
 
     ``workspace_questions`` (attention round, design r2 §3.4.2): the
     person's questions to the inbox's ask agent since the steward last read
     them (``steward._workspace_questions_for_run``); when any, a block titled
-    :data:`WORKSPACE_QUESTIONS_TITLE` goes in just before the open cases;
+    :data:`WORKSPACE_QUESTIONS_TITLE` goes in just before the lesson briefs;
     ``workspace_questions_omitted`` counts older ones that did not fit."""
     home = Path(home)
     cache_dir = Path(cache_dir)
@@ -1707,16 +1704,16 @@ def assemble(
     blocks = _ordered_blocks(home, run, inputs, items, briefs)
     if returned:
         at = next(
-            (index for index, (name, _body) in enumerate(blocks) if name == "open_cases"),
+            (index for index, (name, _body) in enumerate(blocks) if name == "briefs"),
             len(blocks),
         )
         blocks = (*blocks[:at], ("sent_back", _render_sent_back(returned)), *blocks[at:])
     if workspace_questions:
         # Attention round (design r2 §3.4.2): the person's questions to the
         # inbox's ask agent, statement candidates, in the per-packet part
-        # just before the open cases.
+        # just before the lesson briefs.
         at = next(
-            (index for index, (name, _body) in enumerate(blocks) if name == "open_cases"),
+            (index for index, (name, _body) in enumerate(blocks) if name == "briefs"),
             len(blocks),
         )
         blocks = (
