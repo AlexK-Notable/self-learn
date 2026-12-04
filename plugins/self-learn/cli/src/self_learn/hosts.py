@@ -717,15 +717,10 @@ def host_path_problem(
     is data, and data that only gets checked when it is written is data
     nobody checks.
 
-    ``mode`` (M-12, code gate r1 fold): the CARRIED mode, when a caller
-    already knows it and ``path`` is not (yet, or ever going to be)
-    registered under it — :func:`host_rebind`'s own case: the new path
-    is unregistered by definition (rebind is what registers it), so the
-    default ``host_mode`` lookup below reads "unregistered ⇒ git" no
-    matter what the OLD entry's mode was, and a plain host could never
-    be rebound to a repo-less directory. ``None`` (the default) keeps
-    every other caller's behaviour byte-identical: look the mode up in
-    the registry, exactly as before.
+    ``mode`` supplies the mode chosen by a caller. Rebind carries the
+    source registration's mode to an unregistered destination and checks
+    it against any existing destination registration. Without an explicit
+    mode, validation reads the registration at the supplied path.
 
     ``check_marker`` (N-2, code gate r2 fold): ``False`` skips the PLAIN-
     mode marker-presence check — :func:`host_add`'s own case for a NEW
@@ -1936,13 +1931,15 @@ def _rebind_locked(
     old_mode = (
         host_mode(home, old_path, registration="project") if old_path is not None else "git"
     )
-    # U-hostmode M-12 (code gate r1 fold): `new_path` is unregistered by
-    # definition (rebind is what registers it), so without `mode=`,
-    # `validate_host_path`'s default registry lookup would read
-    # "unregistered ⇒ git" regardless of `old_mode` — a plain host could
-    # never be rebound to a repo-less directory. Rebind is a path move,
-    # never a mode change (this docstring's own claim), so the OLD
-    # entry's mode is exactly what the NEW path must be validated as.
+    target = Path(new_path).expanduser().resolve()
+    if is_project_host(hosts, target):
+        target_mode = hosts.project_modes.get(names.registration_key(target), "git")
+        if old_path is not None and is_project_host(hosts, old_path) and target_mode != old_mode:
+            raise HostsError(
+                f"{target} is already registered in {target_mode} mode; the moved project "
+                f"is registered in {old_mode} mode. Resolve the mode with `host set-mode`."
+            )
+        old_mode = target_mode  # an unregistered source carries no mode
     target = validate_host_path(home, new_path, "project", mode=old_mode)
     if old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target):
         raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
@@ -2018,16 +2015,9 @@ def _rebind_locked(
                     bucket.rename(new_bucket)
             _dump_meta(new_bucket, target)
 
-        projects = [
-            target
-            if (old_path is not None
-                and names.registration_key(Path(p).resolve()) == names.registration_key(old_path.resolve()))
-            else p
-            for p in hosts.projects
-        ]
-        if target not in projects and old_path is not None:
-            # the old path was never registered (the stranded case) —
-            # rebinding a bucket means naming its host: register the new one.
+        projects = [p for p in hosts.projects if not _same_path(p, target)
+                    and (old_path is None or not _same_path(p, old_path))]
+        if old_path is not None or is_project_host(hosts, target):
             projects.append(target)
         skills_root = hosts.skills_root
         skills_root_mode = hosts.skills_root_mode

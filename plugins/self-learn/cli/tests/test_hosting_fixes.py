@@ -757,6 +757,21 @@ class TestHostRebind:
         assert git(env.ledger, "rev-parse", "HEAD^").stdout.strip() == before
         assert git(env.ledger, "status", "--porcelain").stdout == ""
 
+    @pytest.mark.parametrize("conflict", [False, True])
+    def test_rebind_registered_target(self, env, tmp_path, project_repo, conflict):
+        host_add(env.ledger, project_repo, "project")
+        moved = tmp_path / "moved"
+        project_repo.rename(moved)
+        host_add(env.ledger, moved, "project", mode="plain" if conflict else "git")
+        before = head(env.ledger)
+        if conflict:
+            with pytest.raises(HostsError, match="mode"):
+                host_rebind(env.ledger, str(project_repo), moved)
+            assert head(env.ledger) == before
+        else:
+            host_rebind(env.ledger, str(project_repo), moved)
+            assert load_hosts(env.ledger).projects.count(moved) == 1
+
     def test_rebind_cli(self, env, tmp_path, project_repo, monkeypatch, capsys):
         monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
         host_add(env.ledger, project_repo, "project")
