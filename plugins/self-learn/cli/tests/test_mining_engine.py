@@ -1438,6 +1438,20 @@ def test_a_rejected_lesson_resurfaces_on_its_third_sighting_and_only_once(home, 
             assert [o["outcome"] for o in result.outcomes] == ["dropped-rejected"]
 
 
+def test_canary_waits_for_its_sessions_last_lesson(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1canwait-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()])
+    monkeypatch.setenv("CLAUDE_SESSION_ID", sid)
+    miner.plant_canary(lesson()["trigger"])
+    with monkeypatch.context() as mp:
+        mp.setenv("SELF_LEARN_MINE_CAP_MAX", "0")
+        assert not run(home).landed
+    assert miner._load_canaries()[0]["status"] == "open"
+    assert len(run(home).landed) == 1
+    assert miner._load_canaries()[0]["status"] == "caught"
+
+
 def test_a_capped_lesson_of_a_halted_session_waits_too(home, root, backend, tmp_path, monkeypatch):
     sid = "s1caphlt-0000"
     rows = session_rows(sid, host(tmp_path)) + [

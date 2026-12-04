@@ -3422,10 +3422,19 @@ def _run_session_engine(
                 f"{mining_waiting.STUCK_AFTER} or more runs (self-learn doctor miner)")
         return report
 
-    def after_landing(report: DrainReport, saved_ids: set[str]) -> None:
-        if result.landed or result.folded or saved_ids:
+    def after_landing(report: DrainReport, answers: list[mining_waiting.Answer]) -> None:
+        saved_ids = {a.session for a in answers} - {a.session for a in answers if not a.done()}
+        if report.unreadable:
+            saved_ids.clear()  # an unreadable answer could belong to any session
+        recovered = {
+            path.stem for _answer, entry, state, _last, paths in report.terminal
+            if state == LANDED and entry.get("intent", {}).get("output") in ("lesson", "resurface", "fold")
+            for path in paths if RECORD_ID_RE.fullmatch(path.stem)
+        }
+        records = result.landed + result.folded + sorted(recovered)
+        if records or saved_ids:
             try:
-                _score_canaries(home, result.landed + result.folded, saved_ids)
+                _score_canaries(home, records, saved_ids)
             except Exception as exc:  # noqa: BLE001 — canary scoring never crashes a run
                 log(f"run {run_id}: canary scoring skipped ({exc})")
         if report.drained or telemetry.read_spooled(("fire", "recurrence-suspect")):
@@ -3455,7 +3464,7 @@ def _run_session_engine(
             summary["waiting"] = report.as_dict()
             _journal({**jbase, "status": status, "reason": reason[:300], "waiting": _waiting_counts(report),
                       "duration_secs": round(time.time() - t0, 1)})
-            after_landing(report, set())
+            after_landing(report, earlier)
         log(f"run {run_id}: {status} — {reason}")
         return result
 
@@ -3656,7 +3665,7 @@ def _run_session_engine(
 
         # ---- land: every waiting answer, earlier runs' first
         report = drain(list(saved.values()), cap_for(len(results), home=home))
-        after_landing(report, set(saved))
+        after_landing(report, earlier + list(saved.values()))
     else:
         report = DrainReport()
 
