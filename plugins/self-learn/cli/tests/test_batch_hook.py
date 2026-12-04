@@ -469,40 +469,20 @@ class TestOnlyOverseerLiftsTheRefusal:
 
 
 class TestGateTrueDoctorVerdictChecked:
-    """gate-o2b-r1.md F7: `test_gate_true_runs_all_three_steps` (test
-    3, above) only proves step 3 RAN (its own receipt line appended
-    regardless of the verdict) — not that the verdict was CHECKED
-    (M4b: disabling `hook_activation.activate`'s own `if verdict is not
-    selfcheck.Verdict.PASS: raise` left all 19 pre-fold tests in this
-    file green). Same technique `test_hook_activation.py::
-    TestDoctorVerdictAbortsAfterRegistering` uses — a REAL unrelated
-    dangling `self-learn-*` registration already in settings.json fails
-    the genuine doctor verdict, not a mocked one — driven through
-    `batch.run` this time, proving the failure reaches all the way to
-    the item's own refusal, not just `hook_activation.activate`'s own
-    raise."""
+    def test_non_pass_verdict_refuses_the_item_and_undoes(self, env, tmp_path, monkeypatch):
+        from self_learn import hook_activation
 
-    def test_non_pass_verdict_refuses_the_item_and_undoes(self, env, tmp_path):
         seed_hook(env, rid=RID)
         settings = env.claude / "settings.json"
-        unrelated_command = "$HOME/.claude/hooks/self-learn-deadbeef-unrelated.sh"
-        settings.write_text(
-            json.dumps(
-                {
-                    "hooks": {
-                        "PreToolUse": [
-                            {
-                                "matcher": "Bash",
-                                "hooks": [{"type": "command", "command": unrelated_command}],
-                            }
-                        ]
-                    }
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        settings.write_text("{}")
+        replay = hook_activation.replay_examples
+
+        def lose_execute_bit(link, *args):
+            result = replay(link, *args)
+            link.chmod(0o644)
+            return result
+
+        monkeypatch.setattr(hook_activation, "replay_examples", lose_execute_bit)
         before_bytes = settings.read_bytes()
         sheet = _hook_sheet(tmp_path, RID)
         items = batch.load_sheet(sheet)

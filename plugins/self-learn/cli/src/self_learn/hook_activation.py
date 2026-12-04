@@ -58,11 +58,9 @@ Three receipted steps, each independently observable:
    record with NOTHING to replay (``doctor-checked``, ``replay:
    "skipped-no-examples"`` — fold r2, item G / Astra 8: the label
    itself, not only the detail text, must never read as though a
-   replay happened when none did). Either way the step then requires
-   :func:`selfcheck._check_hooks`'s own byte-identity detection to
-   report the registration live regardless, and the receipt never
-   claims more than that — Claude Code's own reload of ``settings.json``
-   is never observed, and the receipt says so in those words (FW-154).
+   replay happened when none did). Both paths verify the guard's approved
+   bytes and registration. The receipt reports unrelated installation-wide
+   failures as warnings. Claude Code's own reload is unobserved (FW-154).
 
 Before step 1 ever places anything, the script at the ledger path is
 byte-compared against the record's own approved bytes
@@ -89,7 +87,7 @@ it. Phase 2 performs the writes, in order — for ``activate``: the
 backup file, the symlink placement (a check that requires the LIVE
 symlink, the example replay, sits between placement and the settings
 write — it must abort BEFORE registering, per this module's own stated
-purpose above), the settings replace, the doctor verdict; for
+purpose above), the settings replace and the registration check. For
 ``deactivate``: the settings replace, THEN the symlink removal (the
 REVERSE of ``activate``'s order — a half-state where the registration
 is gone but the guard symlink still sits inert is strictly safer than
@@ -176,7 +174,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from .hook_compiler import command_for, hook_event, replay_examples, settings_snippet
+from .hook_compiler import LOCALE_PIN_LINE, command_for, hook_event, locale_problem, replay_examples, settings_snippet
 from .ledger_ops import read_proposal, require_status
 from .primitives import fsops
 from .records import Record
@@ -773,6 +771,20 @@ def _write_claude_runtime(
 # --------------------------------------------------------------- verbs
 
 
+def _report_hook_health(home: Path, claude_dir: Path, steps: list[StepReceipt]) -> None:
+    """The whole-installation report is advisory once this guard has verified."""
+    from . import selfcheck
+
+    try:
+        verdict, message = selfcheck._check_hooks(home, claude_dir)
+    except (OSError, ValueError) as exc:
+        message = f"could not complete the hooks check: {exc}"
+    else:
+        if verdict is selfcheck.Verdict.PASS:
+            return
+    steps.append(StepReceipt("warning", f"Installation-wide hook warning: {message}"))
+
+
 def activate(
     home: Path | str,
     record_id: str,
@@ -810,7 +822,7 @@ def activate(
     # uses for `.ledger_ops._generate_hook_script`. `selfcheck` is
     # deferred for the identical reason one hop further out:
     # `selfcheck.py` imports names FROM `verbs` at its own top level.
-    from . import selfcheck, verbs
+    from . import verbs
 
     warnings: list[str] = []
     location = verbs._hook_script_location(home, record, warnings)  # noqa: SLF001
@@ -864,6 +876,7 @@ def activate(
     entry_json: str | None = None
     script_sha256: str | None = None
     entry_event: str | None = None
+    snippet: str | None = None
     matcher = None
     changed = False
     new_settings_bytes: bytes | None = None
@@ -1009,12 +1022,36 @@ def activate(
                 )
             )
 
-        # (4) doctor verdict
-        verdict, message = selfcheck._check_hooks(home, claude_dir)  # noqa: SLF001
-        if verdict is not selfcheck.Verdict.PASS:
-            raise HookActivationError(
-                f"registration did not verify as live: {message}"
-            )
+        # Read the registered event and matcher back from disk. A global PASS
+        # alone cannot prove that this command is present.
+        assert command is not None and snippet is not None and entry_event is not None
+        _report_hook_health(home, claude_dir, steps)
+        _raw, registered, problem = _read_settings(settings_path)
+        if problem is None:
+            _, missing = _merge_snippet(registered, snippet, command)
+            if missing:
+                problem = f"{command} is missing from {entry_event}"
+            elif not any(
+                h.get("type") == "command" and h.get("command") == command
+                for item in registered["hooks"][entry_event]
+                if isinstance(item, dict) and item.get("matcher") == matcher
+                for h in item.get("hooks", []) if isinstance(h, dict)
+            ):
+                problem = f"{command} has no command handler under {matcher!r}"
+            elif _classify_symlink(link, script_abs) != "matches" or not link.is_file():
+                problem = f"{link} does not resolve to {script_abs}"
+            elif not link.stat().st_mode & 0o100 or not os.access(link, os.X_OK):
+                problem = f"{link} is not executable"
+            elif link.read_bytes() != current_script.encode("utf-8"):
+                problem = f"{link} differs from the approved bytes"
+            elif LOCALE_PIN_LINE in current_script:
+                problem = locale_problem()
+        if not problem and steps[-1].step == "warning":
+            # The doctor may have failed on this guard's replay. Only treat
+            # its report as advisory once the same guard still passes.
+            problem = "; ".join(replay_examples(link, examples, meta, record_id))
+        if problem:
+            raise HookActivationError(f"registration did not verify as live: {problem}")
 
         reload_caveat = "Claude Code's own reload of settings.json was NOT observed (FW-154)"
         if n_examples:
@@ -1030,14 +1067,13 @@ def activate(
             replay_status = "skipped-no-examples"
             replay_note = (
                 "no examples recorded on this record — replay skipped; "
-                "doctor verdict governs"
+                "registration and script checks govern"
             )
         steps.append(
             StepReceipt(
                 step_label,
-                f"{replay_note}; the doctor confirms the approved bytes at "
-                "the host path and that the symlink resolves — it does not "
-                "read the bytes through the symlink itself; " + reload_caveat,
+                f"{replay_note}; verified the registration, executable link and approved "
+                "bytes through the link; " + reload_caveat,
             )
         )
         return ActivationResult(
@@ -1956,7 +1992,7 @@ def _activate_rule(
 ) -> ActivationResult:
     """:func:`activate` on native Windows: the rule file instead of the
     symlink, the exec-form entry instead of the shell command."""
-    from . import hook_rules, selfcheck, verbs
+    from . import hook_rules, verbs
     from .hook_compiler import hook_mode
 
     record_id = record.id
@@ -2129,17 +2165,35 @@ def _activate_rule(
                 )
             )
 
-        # (4) doctor verdict: this record's own registration, exactly, and
-        # the hooks row as a whole (M4).
+        # Verify the exact registration first. Other hooks have a separate
+        # installation-wide diagnostic below.
         _raw, after, problem, _bom, _crlf = _read_settings_style(settings_path)
         if problem is not None:
             raise HookActivationError(f"registration did not verify as live: {problem}")
         own, own_detail = record_registration(record, meta, name, claude_dir, after, artifact=artifact)
         if own != "registered":
             raise HookActivationError(f"registration did not verify as live: {own_detail}")
-        verdict, message = selfcheck._check_hooks(home, claude_dir)  # noqa: SLF001
-        if verdict is not selfcheck.Verdict.PASS:
-            raise HookActivationError(f"registration did not verify as live: {message}")
+        if not _script_bytes_match(script_abs, meta.get("script")):
+            raise HookActivationError(f"registration did not verify as live: {script_abs} drifted")
+        # A second shell-form invocation of this very guard would still run
+        # alongside its Windows evaluator. Other guards have their own check.
+        import shlex
+        for items in after.get("hooks", {}).values():
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                for handler in item.get("hooks", []):
+                    cmd = handler.get("command") if isinstance(handler, dict) else None
+                    if isinstance(cmd, str) and cmd.strip():
+                        try:
+                            token = shlex.split(cmd)[0]
+                        except ValueError:
+                            token = cmd
+                        if Path(token).name == name:
+                            raise HookActivationError(
+                                f"registration did not verify as live: {cmd} uses Linux's shell form"
+                            )
+        _report_hook_health(home, claude_dir, steps)
 
         reload_caveat = "Claude Code's own reload of settings.json was NOT observed (FW-154)"
         if n_examples:
@@ -2154,12 +2208,12 @@ def _activate_rule(
             replay_status = "skipped-no-examples"
             replay_note = (
                 "no examples recorded on this record — replay skipped; "
-                "doctor verdict governs"
+                "registration and script checks govern"
             )
         steps.append(
             StepReceipt(
                 step_label,
-                f"{replay_note}; the doctor confirms the approved bytes at the "
+                f"{replay_note}; verified the approved bytes at the "
                 "host path, the rule file, the exact entry and the program it "
                 "runs; " + reload_caveat,
             )

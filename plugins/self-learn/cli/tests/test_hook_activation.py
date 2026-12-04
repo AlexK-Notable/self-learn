@@ -439,22 +439,12 @@ class TestReplayAbortsBeforeRegistering:
     def test_activation_checked_receipt_does_not_overclaim_doctor_verification(
         self, env
     ):
-        # Fold r1, gate NIT 8: the pre-fold receipt said "the doctor's
-        # byte-identity check below is the live verification" /
-        # "registration verified live by the doctor's own hook check" --
-        # but _check_hooks reads the approved bytes at the HOST path and
-        # only .exists()-checks the symlink; it never reads bytes
-        # THROUGH the link. The receipt must say only what was actually
-        # verified (the gate's own suggested wording), never more.
         route_hook(env, RID)
         result = hook_activation.activate(
             env.home, RID, claude_dir=env.claude, register=True
         )
         checked = next(s for s in result.steps if s.step == "activation-checked")
-        assert (
-            "the doctor confirms the approved bytes at the host path and "
-            "that the symlink resolves" in checked.detail
-        )
+        assert "verified the registration, executable link and approved bytes through the link" in checked.detail
         assert "byte-identity check below is the live verification" not in checked.detail
         assert "verified live by the doctor's own hook check" not in checked.detail
 
@@ -860,17 +850,19 @@ class TestByteCheckBeforePlacement:
         assert "settings.json" not in str(exc_info.value)
 
 
-class TestDoctorVerdictAbortsAfterRegistering:
-    def test_unrelated_dangling_registration_aborts_and_undoes(self, env):
-        # D-c: step 3's doctor verdict covers the WHOLE runtime dir, not
-        # just this registration -- an unrelated dangling self-learn-*
-        # entry (test_selftest_hooks.py's own shape for this) fails the
-        # doctor and must abort AFTER registering, undoing what THIS
-        # call did, and writing no `hook-activated` history. Mutation
-        # witness: deleting the `if verdict is not
-        # selfcheck.Verdict.PASS: raise ...` block reddens the
-        # `pytest.raises` block below (M4 in the gate's own mutation
-        # run) -- verified, reverted, confirmed GREEN.
+def lose_execute_bit_after_replay(monkeypatch, script):
+    replay = hook_activation.replay_examples
+
+    def run(*args):
+        result = replay(*args)
+        script.chmod(0o644)
+        return result
+
+    monkeypatch.setattr(hook_activation, "replay_examples", run)
+
+
+class TestActivationHealth:
+    def test_unrelated_dangling_registration_warns_and_keeps_new_hook(self, env):
         name, rel = route_hook(env, RID)
         settings = env.claude / "settings.json"
         unrelated_command = "$HOME/.claude/hooks/self-learn-deadbeef-unrelated.sh"
@@ -891,18 +883,11 @@ class TestDoctorVerdictAbortsAfterRegistering:
             + "\n",
             encoding="utf-8",
         )
-        # no symlink for the unrelated one -- dangling, doctor FAILs
-        before_bytes = settings.read_bytes()
-
-        with pytest.raises(
-            hook_activation.HookActivationError, match="did not verify as live"
-        ):
-            hook_activation.activate(env.home, RID, claude_dir=env.claude, register=True)
-
-        # undone: our symlink removed, settings.json back to exactly
-        # what it was before this call (the unrelated entry alone)
-        assert not link_path(env, name).exists()
-        assert settings.read_bytes() == before_bytes
+        result = hook_activation.activate(env.home, RID, claude_dir=env.claude, register=True)
+        assert link_path(env, name).resolve() == env.host / rel
+        assert name in settings.read_text() and unrelated_command in settings.read_text()
+        assert any(unrelated_command in step.detail and "warning" in step.detail.lower()
+                   for step in result.steps)
 
 
 # ------------------------------------------------------------- D-d (the
@@ -1187,24 +1172,8 @@ class TestPrepareFirstIndependentCleanups:
         # below — verified by hand, reverted.
         name, rel = route_hook(env, RID)
         settings = env.claude / "settings.json"
-        unrelated_command = "$HOME/.claude/hooks/self-learn-deadbeef-unrelated.sh"
-        settings.write_text(
-            json.dumps(
-                {
-                    "hooks": {
-                        "PreToolUse": [
-                            {
-                                "matcher": "Bash",
-                                "hooks": [{"type": "command", "command": unrelated_command}],
-                            }
-                        ]
-                    }
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        settings.write_text("{}")
+        lose_execute_bit_after_replay(monkeypatch, env.host / rel)
         before_bytes = settings.read_bytes()
 
         real_write = hook_activation._write_claude_runtime
@@ -1251,24 +1220,8 @@ class TestPrepareFirstIndependentCleanups:
         # assertion below -- verified by hand, reverted.
         name, rel = route_hook(env, RID)
         settings = env.claude / "settings.json"
-        unrelated_command = "$HOME/.claude/hooks/self-learn-deadbeef-unrelated.sh"
-        settings.write_text(
-            json.dumps(
-                {
-                    "hooks": {
-                        "PreToolUse": [
-                            {
-                                "matcher": "Bash",
-                                "hooks": [{"type": "command", "command": unrelated_command}],
-                            }
-                        ]
-                    }
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        settings.write_text("{}")
+        lose_execute_bit_after_replay(monkeypatch, env.host / rel)
 
         real_write = hook_activation._write_claude_runtime
         calls = {"settings_writes": 0}
@@ -1336,24 +1289,8 @@ class TestUndoDecidesRestoreSuccessByBytes:
         # below -- verified by hand, reverted.
         name, rel = route_hook(env, RID)
         settings = env.claude / "settings.json"
-        unrelated_command = "$HOME/.claude/hooks/self-learn-deadbeef-unrelated.sh"
-        settings.write_text(
-            json.dumps(
-                {
-                    "hooks": {
-                        "PreToolUse": [
-                            {
-                                "matcher": "Bash",
-                                "hooks": [{"type": "command", "command": unrelated_command}],
-                            }
-                        ]
-                    }
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        settings.write_text("{}")
+        lose_execute_bit_after_replay(monkeypatch, env.host / rel)
         before_bytes = settings.read_bytes()
 
         real_write = hook_activation._write_claude_runtime
@@ -1380,7 +1317,7 @@ class TestUndoDecidesRestoreSuccessByBytes:
 
 
 class TestBackupInventoryUnchangedOnAbort:
-    def test_doctor_abort_leaves_backup_inventory_unchanged(self, env):
+    def test_doctor_abort_leaves_backup_inventory_unchanged(self, env, monkeypatch):
         # Astra 12: a failed activation must not shrink the pre-existing
         # backup set -- the fresh backup THIS call wrote is itself part
         # of what gets undone. Mutation witness: dropping the backup
@@ -1396,20 +1333,9 @@ class TestBackupInventoryUnchangedOnAbort:
         existing_backups = sorted(claude.glob("settings.json.self-learn-bak.*"))
         assert len(existing_backups) == 3
 
-        settings = claude / "settings.json"
-        data = json.loads(settings.read_text(encoding="utf-8"))
-        data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
-            {
-                "matcher": "Bash",
-                "hooks": [
-                    {"type": "command", "command": "$HOME/.claude/hooks/self-learn-deadbeef-x.sh"}
-                ],
-            }
-        )
-        settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
         rid_bad = "lrn-0000fe99"
-        route_hook(env, rid_bad)
+        _, rel = route_hook(env, rid_bad)
+        lose_execute_bit_after_replay(monkeypatch, env.host / rel)
         with pytest.raises(hook_activation.HookActivationError, match="did not verify as live"):
             hook_activation.activate(env.home, rid_bad, claude_dir=claude, register=True)
 
@@ -2205,24 +2131,8 @@ class TestStep3AbortPinsOrderingAndHistoryViaVerb:
         # both leave the file byte-identical to before).
         name, rel = route_hook(env, RID)
         settings = env.claude / "settings.json"
-        unrelated_command = "$HOME/.claude/hooks/self-learn-deadbeef-unrelated.sh"
-        settings.write_text(
-            json.dumps(
-                {
-                    "hooks": {
-                        "PreToolUse": [
-                            {
-                                "matcher": "Bash",
-                                "hooks": [{"type": "command", "command": unrelated_command}],
-                            }
-                        ]
-                    }
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        settings.write_text("{}")
+        lose_execute_bit_after_replay(monkeypatch, env.host / rel)
         before_bytes = settings.read_bytes()
         sha_before = git(env.home, "rev-parse", "HEAD").stdout.strip()
 
