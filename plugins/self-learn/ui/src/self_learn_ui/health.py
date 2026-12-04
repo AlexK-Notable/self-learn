@@ -26,6 +26,8 @@ from .rendering import calendar_words
 from datetime import date, timedelta
 from typing import Any
 
+from self_learn.primitives.chrono import calendar_days
+
 __all__ = [
     "BASIS_WORDS",
     "DEFAULT_LIMIT",
@@ -659,9 +661,9 @@ def health_week(series: Any, week: int) -> dict:
     end = start = None
     rows = []
     earlier = False
-    if by_date and week <= (max(by_date) - date.min).days // 7:
+    if by_date and week <= calendar_days(date.min, max(by_date)) // 7:
         end = max(by_date) - timedelta(days=7 * week)
-        start = end - timedelta(days=min(6, (end - date.min).days))
+        start = end - timedelta(days=min(6, calendar_days(date.min, end)))
         earlier = min(by_date) < start
         rows = [by_date[day] for day in sorted(by_date) if start <= day <= end]
     return {
