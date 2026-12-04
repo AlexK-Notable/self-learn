@@ -278,4 +278,7 @@ def build(text: str, detail: dict | Path | None = None, date: str | None = None)
         "excerpt": excerpt or next((line for line in preamble.splitlines() if line and not line.startswith("#")), ""),
         "findings": data.get("findings", []), "archive_chat": data.get("archive_chat"),
         "impacts": data.get("impacts", []), "sections": drawn, "ask_item_id": data.get("ask_item_id"),
+        # review B m2: the host could not read which later reports used an
+        # answer; the page says so in that one place and renders the rest
+        "answer_links_error": data.get("answer_links_error"),
     }
