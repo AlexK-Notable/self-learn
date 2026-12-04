@@ -395,3 +395,17 @@ def test_record_source_links_keep_session_and_origin_without_a_synthetic_line(ho
     assert decision_page.record_links(home, lesson)["source_refs"] == [
         {"kind": "session", "value": "sample-session"},
         {"kind": "origin", "value": "transcript:sample-session#L12"}]
+
+
+def test_dashboard_fallback_reads_bypass_the_watchdog(home, monkeypatch, capsys):
+    from self_learn import miner
+    kicks = []
+    monkeypatch.setattr(miner, "maybe_kick", lambda *args, **kw: kicks.append(True) or "disabled")
+    # Positive control: same registry, ordinary command.
+    assert cli.main(["config", "get", "--json"]) == 0
+    assert kicks == [True]
+    capsys.readouterr()
+    for name in ("config", "list", "status", "report"):
+        assert cli.main(["read", name, "--args", "{}"]) == 0
+        assert json.loads(capsys.readouterr().out) is not None
+    assert kicks == [True]

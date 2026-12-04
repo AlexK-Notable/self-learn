@@ -114,7 +114,7 @@ def test_nobody_listening_starts_the_command_as_before(sandbox, monkeypatch, chi
     assert [item["id"] for item in listed.data] == ["lrn-aa000001", "lrn-aa000002"]
     inbox = ledger.attention(sandbox.ledger)
     assert inbox.error is None and "items" in inbox.data and "state" in inbox.data
-    assert children == [["list", "--json", "--include-deferred"], ["attention", "--json"]]
+    assert children == [["read", "list", "--args", '{"include_deferred": true, "surface_fill": false}'], ["attention", "--json"]]
 
 
 def test_asking_that_blows_up_starts_the_command(sandbox, monkeypatch, children):
@@ -124,15 +124,15 @@ def test_asking_that_blows_up_starts_the_command(sandbox, monkeypatch, children)
 
     monkeypatch.setattr(wire, "ask", boom)
     assert ledger.list_items(sandbox.ledger).error is None
-    assert children == [["list", "--json"]]
+    assert children == [["read", "list", "--args", '{"include_deferred": false, "surface_fill": false}']]
 
 
 @pytest.mark.parametrize("call, read, args, argv", [
-    (lambda h: ledger.status(h), "status", None, ["status", "--json"]),
-    (lambda h: ledger.status_fast(h), "status", {"fast": True}, ["status", "--json", "--fast"]),
-    (lambda h: ledger.report(h), "report", {"no_upkeep": True}, ["report", "--json", "--no-flush"]),
+    (lambda h: ledger.status(h), "status", None, ["read", "status", "--args", "{}"]),
+    (lambda h: ledger.status_fast(h), "status", {"fast": True}, ["read", "status", "--args", '{"fast": true}']),
+    (lambda h: ledger.report(h), "report", {"no_upkeep": True}, ["read", "report", "--args", "{}"]),
     (lambda h: ledger.mine_status(h), "mine-status", None, ["mine", "status", "--json"]),
-    (lambda h: ledger.settings(h), "config", None, ["config", "get", "--json"]),
+    (lambda h: ledger.settings(h), "config", None, ["read", "config", "--args", "{}"]),
 ])
 def test_the_plain_reads_are_asked_for_and_fall_back_to_their_command(
     sandbox, monkeypatch, call, read, args, argv
@@ -174,7 +174,7 @@ def test_the_service_is_not_asked_when_the_command_would_be_run_differently(
     ledger.list_items(sandbox.ledger, env=env)
     ledger.attention(sandbox.ledger, env=env)
     assert stand_in.asked == []
-    assert calls == [["list", "--json"], ["attention", "--json"]]
+    assert calls == [["read", "list", "--args", '{"include_deferred": false, "surface_fill": false}'], ["attention", "--json"]]
 
 
 def test_a_packet_is_asked_for_and_otherwise_the_command(sandbox, monkeypatch):

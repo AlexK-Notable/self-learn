@@ -235,24 +235,12 @@ def list_items(
     passes ``--id`` (delta F9). Detail uses ``surface_fill_id`` instead:
     fill remains limited to the displayed record, while the other queue
     rows are retained to choose the next prefetch without another read."""
-    args = ["list", "--json"]
-    if include_deferred:
-        args.append("--include-deferred")
-    if surface_fill:
-        args.append("--surface-fill")
-    if record_id is not None:
-        args += ["--id", record_id]
-    if surface_fill_id is not None:
-        args += ["--surface-fill-id", surface_fill_id]
     options: dict[str, Any] = {"include_deferred": include_deferred, "surface_fill": surface_fill}
     if record_id is not None:
         options["record_id"] = record_id
     if surface_fill_id is not None:
         options["surface_fill_id"] = surface_fill_id
-    answer = _ask_host(home, env, "list", options, timeout=_CLI_TIMEOUT_SECS)
-    if answer is not None:
-        return CliRead(data=answer.data, error=answer.error)
-    return _invoke_json(args, home=home, env=env)
+    return _read(home, "list", options, env=env)
 
 
 def _asked(home: Path, env: dict[str, str] | None, read: str, args: dict | None,
@@ -266,24 +254,19 @@ def _asked(home: Path, env: dict[str, str] | None, read: str, args: dict | None,
 
 
 def status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
-    return _asked(home, env, "status", None, ["status", "--json"])
+    return _read(home, "status", env=env)
 
 
 def status_fast(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     # Both CLI paths succeed for an uninitialized git home, and fail for
     # missing/non-repo homes. Preserve the real CLI result in either case.
-    return _asked(home, env, "status", {"fast": True}, ["status", "--json", "--fast"])
+    return _read(home, "status", {"fast": True}, env=env)
 
 
 def report(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
-    """``self-learn report --json --no-flush``: the read-only form. Without
-    ``--no-flush`` the command first files waiting usage events into the
-    ledger, commits and pushes (about 2 s whenever events wait), and the
-    commit made every page forget what it had read. The pages say how
-    current the counts are (``telemetry_filing``). A page also opts out
-    of the listener's background usage filing. An old listener refuses
-    this option and the same read-only command answers."""
-    return _asked(home, env, "report", {"no_upkeep": True}, ["report", "--json", "--no-flush"])
+    """Read filed counts only, including on an older listener. The generic
+    CLI read suppresses telemetry filing and skips the miner watchdog."""
+    return _read(home, "report", {"no_upkeep": True}, env=env, command_args={})
 
 
 def mine_status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
@@ -299,7 +282,7 @@ def settings(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     ``CliRead(data=None, error=...)``, same as every other read here.
     Asked of the host service, the rows are the settings as the service's
     own environment gives them: it is the service that runs the jobs."""
-    return _asked(home, env, "config", None, ["config", "get", "--json"])
+    return _read(home, "config", env=env)
 
 
 def commit_drift_dry_run(
@@ -683,19 +666,17 @@ _ARGS_ON_STDIN_OVER = 8000
 
 
 def _read(home: Path, read: str, args: dict | None = None, *,
-          timeout: float = _CLI_TIMEOUT_SECS) -> CliRead:
-    """One of the reads that have no older command of their own: the host
-    service's answer, else ``self-learn read <read> --args <json>``
-    (``--args -`` with the JSON on standard input when it is long), each
-    given *timeout* seconds."""
-    plain_args = dict(args or {})
-    answer = _ask_host(home, None, read, plain_args, timeout=timeout)
+          timeout: float = _CLI_TIMEOUT_SECS, env: dict[str, str] | None = None,
+          command_args: dict | None = None) -> CliRead:
+    """Ask the host, then use the pure read command if it declines. A
+    command can omit a listener-only option for an older installed CLI."""
+    answer = _ask_host(home, env, read, args, timeout=timeout)
     if answer is not None:
         return CliRead(data=answer.data, error=answer.error)
-    text = json.dumps(plain_args, ensure_ascii=False)
+    text = json.dumps(command_args if command_args is not None else (args or {}), ensure_ascii=False)
     if len(text) > _ARGS_ON_STDIN_OVER:
-        return _invoke_json(["read", read, "--args", "-"], home=home, stdin=text, timeout=timeout)
-    return _invoke_json(["read", read, "--args", text], home=home, timeout=timeout)
+        return _invoke_json(["read", read, "--args", "-"], home=home, env=env, stdin=text, timeout=timeout)
+    return _invoke_json(["read", read, "--args", text], home=home, env=env, timeout=timeout)
 
 
 def _answer(home: Path, read: str, args: dict, what: str) -> object:

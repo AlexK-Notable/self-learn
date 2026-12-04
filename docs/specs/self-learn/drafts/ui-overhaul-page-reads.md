@@ -6,7 +6,7 @@ The UI asks the host for one screen or one continuation. The CLI owns the ledger
 
 The v1 request keeps its existing `home`, `read` and `args` fields. An absent listener, Windows, incompatible options, stale code, wrong ledger, or busy service follow the existing fallback to the installed CLI. `self-learn read NAME --args JSON` uses the same dispatcher with upkeep disabled. Long arguments use `--args -` and stdin. An accepted request that times out or returns a failure surfaces the error. The UI page adapters raise `ledger.ReadFailed` when the result is unavailable or malformed. Record, Inbox and weekly legacy adapters retain their existing return types.
 
-The UI's existing report adapter sends `report {"no_upkeep":true}` and falls back to `report --json --no-flush`. A bare host report request from an older client keeps its established behavior. Packet builders retain the evidence byte/time limits and the existing command path for a refused packet. Current question, job, probe and seen state can change independently of ledger HEAD. The new adapters read them on demand.
+The UI's existing report adapter sends `report {"no_upkeep":true}` and falls back to `read report --args {}`. The command suppresses filing even with an older dispatcher. List, status and settings also use the pure read command so they skip the miner watchdog. A bare host report request from an older client keeps its established behavior. Packet builders retain the evidence byte/time limits and the existing command path for a refused packet. Current question, job, probe and seen state can change independently of ledger HEAD. The new adapters read them on demand.
 
 ## Lessons and hosts
 

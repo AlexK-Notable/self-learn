@@ -509,7 +509,9 @@ the detailed `weekly-report` option and `summary-state`. Health uses
 at arm and confirm. The Python adapters live in `self_learn_ui.ledger`.
 
 The UI now asks for `report` with `no_upkeep:true` when rendering a screen.
-It falls back to the existing no-flush command. Older service clients can
+It falls back to `self-learn read report --args {}`. The same generic read
+command handles list, status and config fallback without a miner watchdog tick.
+Older service clients can
 still request their original report behavior. The nightly reader pages the
 manifest before packet trimming. A weekly report keeps its original text when
 later question state or a summary is unavailable. The UI can reuse the packet
