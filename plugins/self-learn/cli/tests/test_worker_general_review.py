@@ -222,3 +222,16 @@ def test_skill_canon_reports_missing_skill_under_registered_root(env):
 
     reason = worker.canon_blocks(env.home, make_behavior(scope="skill:retired"), env.bucket)
     assert "no skill named 'retired'" in reason
+
+
+def test_analyst_uses_shared_roster_check(env, monkeypatch):
+    import pytest
+    from self_learn import analyst, invocation
+    from support import make_behavior
+    from test_repair import _dump, _valid_trace
+
+    answer = invocation.Outcome(True, 0, _dump(_valid_trace(env)), "", None)
+    monkeypatch.setattr(invocation, "text_session", lambda spec: answer)
+    monkeypatch.setattr(worker, "_roster_sha_dishonest", lambda proposal, roster: "shared refusal")
+    with pytest.raises(analyst.AnalystError, match="shared refusal"):
+        analyst.analyze(env.home, make_behavior())

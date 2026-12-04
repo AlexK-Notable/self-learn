@@ -2973,8 +2973,7 @@ def _bucket_name(home: Path, path: Path) -> str | None:
 
 
 def _roster_sha_dishonest(data: dict, roster: Roster) -> str | None:
-    """§3.6's two legs, shared by the worker and (in spirit — the analyst
-    runs its own copy against ``AnalystError``) the one-shot analyst.
+    """§3.6's two legs, shared by the worker and the one-shot analyst.
     Returns a refusal message, or ``None`` when the claimed
     ``gates.t3.roster_sha`` is honest against ``roster`` — the Roster
     actually composed for THIS run. Never raises: `gates`/`t3` may be
