@@ -4074,9 +4074,10 @@ def _holds_for(home: Path, case_id: str) -> dict[str, list[dict]]:
     held now is skipped (:func:`_without_held_lines`), and any other way
     it would touch one is refused line by line by the ledger itself
     (`ledger_ops.refuse_held`)."""
-    if any(row.get("case") == case_id for row in cases.list_cases(home)):
+    rows = cases.list_cases(home)
+    if any(row.get("case") == case_id for row in rows):
         return {}
-    return cases.held_lessons(home)
+    return cases.holds_from_rows(rows)
 
 
 def _ended_for_run(row: object) -> bool:

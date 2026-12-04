@@ -967,11 +967,11 @@ HELD_INSTRUCTION = (
 )
 
 
-def _render_held(home: Path) -> str | None:
+def _render_held(home: Path, *, rows: list[dict] | None = None) -> str | None:
     """S-81: each lesson an open parked case holds (`cases.held_lessons`,
     the set the steward selects none of), with each case's id and reason;
     `None` when there is none."""
-    held = cases.held_lessons(home)
+    held = cases.held_lessons(home) if rows is None else cases.holds_from_rows(rows)
     if not held:
         return None
     lines = [HELD_TITLE, HELD_INSTRUCTION]
@@ -994,7 +994,7 @@ def _render_open_cases(home: Path, run: RunContext) -> str:
     excluded = len(all_rows) - len(ok_rows)
     open_rows = [r for r in ok_rows if not r.get("superseded_by")]
 
-    held = _render_held(home)
+    held = _render_held(home, rows=all_rows)
     blocks: list[str] = [held] if held is not None else []
     for row in open_rows:
         case_id = row["case"]

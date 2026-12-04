@@ -418,6 +418,7 @@ _SHEET_KEYS = {
 
 #: The steward's own direct calls into `cases`, by what they do.
 _STEWARD_CASES_CALLS = {
+    "holds_from_rows": "read: groups already-loaded case rows without accessing the ledger",
     "record": "writes a case -- driven in test 1c",
     "observe": "adds an observation: a note for the overseer, or the runner's own "
                "`abandoned` line on its own case -- driven in test 1c (allowed)",
