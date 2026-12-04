@@ -210,8 +210,8 @@
       {% for f in health.followups %}
       <tr>
         <td class="health-rule">{% if f.id %}<a href="/record/{{ f.id }}">{{ f.action or "A follow-up with no text" }}</a>{% else %}{{ f.action }}{% endif %}</td>
-        <td data-label="Waiting for">{{ (f.unblocks_on |calendar_words('instant')) if f.unblocks_on else "" }}</td>
-        <td data-label="Since">{{ (f.routed_at |calendar_words('instant')) if f.routed_at else "" }}</td>
+        <td data-label="Waiting for">{{ f.unblocks_on | plain_times }}</td>
+        <td data-label="Since">{{ f.routed_at | plain_times }}</td>
       </tr>
       {% endfor %}
     </tbody>

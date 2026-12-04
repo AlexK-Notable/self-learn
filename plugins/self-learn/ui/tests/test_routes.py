@@ -3274,14 +3274,14 @@ class TestReportPage:
 class TestHumanizeTsRenderSites:
     """F5-6 (feedback round 5, U19 §1.4): one render test per site
     asserting no bare `T…Z` ISO pattern remains in the VISIBLE text —
-    the `title` attribute, which intentionally carries the full instant,
+    the `datetime` attribute of a time element carries the full instant and
     is exempt (stripped before the scan)."""
 
     _ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 
     @classmethod
     def _visible_text(cls, html: str) -> str:
-        return re.sub(r'title="[^"]*"', 'title=""', html)
+        return re.sub(r'(<time\b[^>]*?) datetime="[^"]*"', r"\1", html)
 
     def test_detail_finding_line_has_no_bare_iso(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path)
@@ -3291,7 +3291,7 @@ class TestHumanizeTsRenderSites:
         r = c.get(f"/record/{rec.id}")
         assert r.status_code == 200
         assert not self._ISO_RE.search(self._visible_text(r.text))
-        assert 'title="2026-01-01T00:00:00Z"' in r.text  # still present, in title
+        assert '<time datetime="2026-01-01T00:00:00Z">' in r.text
 
     def test_front_miner_block_has_no_bare_iso(
         self, tmp_path: Path, monkeypatch
@@ -3301,7 +3301,7 @@ class TestHumanizeTsRenderSites:
         c, _runner = make_client(sb)
         r = c.get("/")
         assert r.status_code == 200
-        assert "2026-07-19" in r.text  # the run landed, sanity check
+        assert 'datetime="2026-07-19T00:00:00Z"' in r.text  # the run landed
         assert not self._ISO_RE.search(self._visible_text(r.text))
 
     def test_report_open_followups_has_no_bare_iso(self, tmp_path: Path) -> None:
@@ -3341,7 +3341,8 @@ class TestHumanizeTsRenderSites:
         # scope the scan to the followups table only.
         table = html.split('aria-label="open follow-ups"', 1)[1].split("</table>", 1)[0]
         assert not self._ISO_RE.search(self._visible_text(table))
-        assert "2026-08-01" in table  # still present, humanized
+        assert '<time datetime="2026-08-01T00:00:00Z">' in table
+        assert '<time datetime="2026-07-01T00:00:00Z">' in table
 
 
 # ---------------------------------------------------------------- XSS/escape

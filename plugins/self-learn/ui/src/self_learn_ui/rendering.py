@@ -189,15 +189,12 @@ def humanize_ts(value: Any, *, now: datetime | None = None) -> str:
 #: Walk fixes, item 5: an ISO-8601 instant inside a sentence a verb wrote
 #: ("Running in a terminal (started 2026-11-01T13:03:19Z).").
 _ISO_IN_TEXT_RE = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})"
+    r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?\b"
 )
 
 
 def plain_times(value: Any, *, now: datetime | None = None) -> str:
-    """Walk fixes, item 5: a verb's sentence with every ISO-8601 instant in
-    it read through :func:`humanize_ts` ("started just now", the exact
-    instant on hover), the rest HTML-escaped. Registered as the
-    ``plain_times`` filter (wrapped in ``Markup`` at registration)."""
+    """Escape prose and mark up embedded calendar dates and instants."""
     if value is None:
         return ""
     escaped = str(markupsafe.escape(str(value)))
