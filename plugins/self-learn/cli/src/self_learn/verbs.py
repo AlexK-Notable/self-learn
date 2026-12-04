@@ -2757,18 +2757,18 @@ def _resolve_target_unguarded(
                     "name or route to its skill-md through review"
                 )
         new_skill_mode = host_mode(home, root, registration="skills-root")
-        if check_dirty and new_skill_mode == "git":
-            # U-hostmode §8 OUT-7: new-skill scaffolds are explicitly NOT
-            # covered by the compile record (created once, whole files) —
-            # git mode keeps its unchanged paths_dirty gate; plain mode
-            # has no record-based gate for this destination.
-            for probe in (target, marketplace):
-                if probe.is_file():
-                    _abort_if_dirty(root, probe)
-        return TargetSpec(
+        spec = TargetSpec(
             "new-skill", "skill-root", bucket_dir, target, root,
             new_skill=name, mode=new_skill_mode,
         )
+        if check_dirty:
+            if target.is_file():
+                _abort_if_unsound(
+                    home, root, spec.mode, target, "managed", scope_kind=spec.scope_kind, spec=spec,
+                )
+            if spec.mode == "git":
+                _abort_if_dirty(root, marketplace)
+        return spec
 
     if destination == "reference":
         if scope.startswith("skill:"):

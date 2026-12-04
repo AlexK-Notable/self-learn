@@ -747,3 +747,20 @@ def test_sk_g_7_a_persons_edit_of_a_route_scaffold_shows_phase_b_a_real_diff(env
     # a stamp that is not the row's is not taken for the scaffold
     other = {**row, "created": {**row["created"], "at": "2020-01-01T00:00:00Z"}}
     assert skill_writer.files_at_last_write(env.home, FRESH, other) is None
+
+
+def test_existing_new_skill_refuses_a_committed_managed_edit(env):
+    _owned(env)
+    _pending(env, RID)
+    verbs.route(env.home, RID, dest=f"new-skill:{NAME}", no_push=True)
+    path = env.skill_md()
+    original = path.read_text()
+    assert RID in original
+    edited = original.replace(RID, "owner edit")
+    path.write_text(edited)
+    commit_all(env.root, "edit the managed section")
+    _pending(env, RID2)
+    with pytest.raises(verbs.DirtyTargetError, match="edited"):
+        verbs.route(env.home, RID2, dest=f"new-skill:{NAME}", no_push=True)
+    assert path.read_text() == edited
+    assert _record(env.home, RID2).status == "pending"
