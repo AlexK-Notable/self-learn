@@ -690,3 +690,21 @@ def test_repairs_never_salvage_an_invalid_first_line_or_cut_words(home, monkeypa
     backend = use_fake(monkeypatch, Text(bad), Text(ANSWER))
     assert job.backfill(home, limit=1)["updated"][0]["title"] == ANSWER
     assert len(backend.specs) == 2
+
+
+@pytest.mark.parametrize("reports", [False, True])
+def test_rejection_labels_survive_to_dry_run_without_answer_text(home, monkeypatch, capsys, reports):
+    rid = sample_report(home) if reports else capture(home).stem
+    def reply(title):
+        return json.dumps({"headline": title, "gist": "The copies matched."}) if reports else title
+    backend = use_fake(monkeypatch, Text(reply("canaryword")), Text(reply("Keep / canaryword copies")))
+    assert job.backfill(home, reports=reports, limit=1)["remaining"] == 1
+    folder = job.cache_dir(home)
+    journal = (folder / "journal.jsonl").read_text()
+    assert [json.loads(line)["rule"] for line in journal.splitlines()] == ["word-count", "symbol-word"]
+    argv = ["title", "backfill", "--dry-run"] + (["--reports"] if reports else [])
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert any(rid in line and "symbol-word" in line for line in out.splitlines() if line.startswith("Skipped"))
+    assert "canaryword" not in out + journal + (folder / "retry.json").read_text()
+    assert len(backend.specs) == 2

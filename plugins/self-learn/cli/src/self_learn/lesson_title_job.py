@@ -207,11 +207,13 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
     from .invocation_sdk import lifecycle
 
     lifecycle.sweep_orphan("ask", sidecar, spec.log)
+    last_rule = None
     for attempt in (1, 2):
         if automatic and not _enabled(home):
             return None, "Automatic titles are switched off."
         before_call()
         label = "interrupted"
+        last_rule = None
         started = time.monotonic()
         cost = None
         try:
@@ -231,6 +233,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
                     return json.dumps({"headline": checked[0], "gist": checked[1]}), ""
                 return checked, ""
             label = "invalid-title"
+            last_rule = checked.rule
             if attempt == 1:
                 spec = replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}")
         except Exception as exc:
@@ -239,8 +242,9 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
         finally:
             _journal(folder, {"at": chrono.now_iso(), "id": candidate.id,
                               "model": model, "attempt": attempt, "outcome": label,
+                              **({"rule": last_rule} if last_rule else {}),
                               "cost_usd": cost, "duration_secs": round(time.monotonic() - started, 3)})
-    return None, "The model returned an invalid title twice."
+    return None, f"The model returned an invalid title twice ({last_rule})."
 
 
 class TitlePassBusy(Exception):
