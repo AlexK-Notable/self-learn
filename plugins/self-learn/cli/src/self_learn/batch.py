@@ -42,7 +42,7 @@ from ruamel.yaml import YAML
 
 from . import cases, execution_evidence, gitops, intents, sentinel, verbs
 from .cases import CASE_ID_RE
-from .compilers import CompileError
+from .compilers import CompileError, DEFAULT_REFERENCE_BASENAME
 from .scan import refusal_text
 from .ledger_ops import (
     LIVE_STATUSES,
@@ -1210,13 +1210,23 @@ def classify(
             # rollback is `hook deactivate`, not the gate). A placed-only
             # hook is at the gate's state only while the gate is off.
             return registered or not hook_activation
-        if want_dest == "reference" and want_ref is not None:
-            return routing.get("reference_file") == want_ref
+        if want_dest == "reference":
+            # A forbidden shelf decision must reach the actor's refusal even
+            # when the lesson already occupies exactly that shelf.
+            if actor in REFERENCE_REFUSED_ACTORS:
+                return False
+            return (routing.get("reference_file") or DEFAULT_REFERENCE_BASENAME) == (
+                want_ref or DEFAULT_REFERENCE_BASENAME
+            )
+        if want_dest == "new-skill":
+            return routing.get("new_skill") == want_ref
         if want_dest == "claude-md":
             # U3b: a re-decision may move a lesson between claude-md's own
             # variants (a CLAUDE.md line -> a path-scoped rule); the same
             # destination word is not the same place.
-            return _claude_md_qualifier(routing) == want_ref
+            if _claude_md_qualifier(routing) != want_ref:
+                return False
+            return f.get("rules_paths") is None or list(routing.get("rules_paths") or ()) == f["rules_paths"]
         return True
     if verb == "reject":
         return record.status == "rejected"

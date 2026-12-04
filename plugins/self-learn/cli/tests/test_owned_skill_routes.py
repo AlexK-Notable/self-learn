@@ -776,3 +776,52 @@ def test_existing_new_skill_refuses_a_committed_managed_edit(env):
         verbs.route(env.home, RID2, dest=f"new-skill:{NAME}", no_push=True)
     assert path.read_text() == edited
     assert _record(env.home, RID2).status == "pending"
+
+
+@pytest.mark.parametrize("placement", ["skill", "rules", "shelf"])
+def test_reconsider_route_compares_the_whole_placement(env, tmp_path, placement):
+    _pending(env, RID, scope="project", project=True)
+    decision = _case([RID], "route", "route", scope="project")
+    prior = _record_case(env.home, tmp_path, decision)
+    old_paths = new_paths = None
+    actor = "steward"
+    if placement == "skill":
+        _owned(env)
+        assert env.write(name=FRESH).ok
+        old, new = f"new-skill:{NAME}", f"new-skill:{FRESH}"
+        target = env.skill_md(FRESH)
+    elif placement == "rules":
+        for name in ("old.txt", "new.txt"):
+            (env.root / name).touch()
+        commit_all(env.root, "seed files for rules globs")
+        old = new = "claude-md:rules:topic"
+        old_paths, new_paths = ["old.txt"], ["new.txt"]
+        target = env.root / ".claude/rules/topic.md"
+    else:
+        directory = env.root / "references"
+        directory.mkdir(exist_ok=True)
+        (directory / "old.md").write_text("# Shelf\n")
+        commit_all(env.root, "seed named shelf")
+        old, new = "reference:old.md", "reference"
+        target = directory / "LEARNINGS.md"
+        actor = "human"  # the steward cannot choose a shelf
+    verbs.route(env.home, RID, dest=old, rules_paths=old_paths, no_push=True)
+    reconsider = _record_case(env.home, tmp_path, dict(decision, kind="reconsider", supersedes=prior))
+    line = {"id": RID, "verb": "route", "dest": new}
+    if new_paths:
+        line["rules_paths"] = new_paths
+    sheet = _sheet(tmp_path, [line], case=reconsider)
+
+    moved, = batch.run(env.home, sheet, actor=actor, no_push=True).items
+    assert moved.state == "applied", moved.detail
+    assert RID in target.read_text()
+    if new_paths:
+        assert _record(env.home, RID).routing["rules_paths"] == new_paths
+    replay, = batch.run(env.home, sheet, actor=actor, no_push=True).items
+    assert replay.state == "already-applied"
+    if placement == "shelf":
+        explicit = _sheet(tmp_path, [dict(line, dest="reference:LEARNINGS.md")], case=reconsider)
+        assert batch.classify(env.home, explicit[0])
+        refused, = batch.run(env.home, explicit, actor="steward", no_push=True).items
+        assert (refused.state, refused.kind) == ("refused", "bad-line")
+        assert "reference shelf is refused for the steward" in refused.detail
