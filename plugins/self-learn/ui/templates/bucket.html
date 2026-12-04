@@ -1,13 +1,12 @@
 {% extends "base.html" %}
-{% block title %}self-learn — {{ model.bucket }}{% endblock %}
-{% block page_kind %}bucket{% endblock %}
-{% block body_attrs %} data-bucket="{{ model.bucket }}"{% endblock %}
-
-{# Humane lane 1 (proposal §2): no page-own strip any more. The shared
-   header's Home link carries the `up` key action on this page (base.html),
-   and the place's own name heads the content below. #}
-
+{% block title %}{{ model.bucket ~ " · Waiting lessons" if model is defined else "Lessons" }} · self-learn{% endblock %}
+{% block page_kind %}{{ "bucket" if model is defined else "library" }}{% endblock %}
+{% block body_attrs %}{% if model is defined %} data-bucket="{{ model.bucket }}"{% endif %}{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/library.css">{% endblock %}
+{% block extra_scripts %}<script defer src="/static/library.js"></script>{% endblock %}
 {% block content %}
+{% if model is not defined %}{% include "partials/library_frame.html" %}
+{% else %}
 {% if notice == "resolved-elsewhere" %}
 <p class="banner banner-notice">That record was resolved elsewhere.</p>
 {% endif %}
@@ -31,6 +30,7 @@
    `label`, never the directory slug) heads the page, and an empty place
    says so in words instead of showing a blank column. #}
 <div class="place-head">
+  <a href="/bucket/{{ model.scope }}/{{ model.bucket }}">Back to lessons in this place</a>
   <h1 class="place-title">{{ place.label if place is defined and place else model.bucket }}</h1>
   {% if place is defined and place and place.path %}<p class="place-path">{{ place.path }}</p>{% endif %}
 </div>
@@ -179,4 +179,5 @@
   {% endwith %}
 </div>
 </div>
+{% endif %}
 {% endblock %}

@@ -1,0 +1,72 @@
+{% import "partials/components.html" as ui %}
+{% macro place_link(p) %}
+  {% set here = view == "place" and selected and (selected.scope, selected.name) == (p.scope, p.name) %}
+  <a class="library-place" href="/bucket/{{ p.scope|urlencode }}/{{ p.name|urlencode }}{% if order != 'name' %}?sort={{ order }}{% endif %}" data-focus-key="place-{{ p.scope }}-{{ p.name }}" {% if here %}aria-current="page"{% endif %}>
+    <span>{{ p.label }}{% if p.parent and p.scope == 'project' %}<small title="{{ p.parent }}">{{ p.parent_tail }}</small>{% endif %}{% if p.folder_state == 'missing' %}<small>Folder missing</small>{% endif %}</span><span>{{ p.counts.active if order == "name" else p.counts[order] }}{% if order != "name" %} {{ "waiting" if order == "pending" else "postponed" }}{% endif %}</span>
+  </a>
+{% endmacro %}
+{% macro view_link(key) %}
+  <a class="library-place" href="/lessons?view={{ key }}{% if order != 'name' %}&amp;sort={{ order }}{% endif %}" data-focus-key="view-{{ key }}" {% if view == key %}aria-current="page"{% endif %}>
+    <span>{{ views[key] }}</span><span>{{ page.totals[key] }}</span>
+  </a>
+{% endmacro %}
+<div id="library-frame">
+{% if error %}
+  {{ ui.page_header("Lessons") }}
+  {{ ui.state("error", error, retry_url or path) }}
+  <a href="{{ queue_url }}">Review waiting lessons</a>
+{% else %}
+  {{ ui.page_header("Lessons", page.totals.active ~ " active lessons across " ~ page.place_count ~ " places.") }}
+  {% if notice == "resolved-elsewhere" %}<p role="status">That record was resolved elsewhere.</p>{% endif %}
+  {% if page.restarted %}<p role="status">The lessons changed. Showing the first {{ page.rows|length }} again.</p>{% endif %}
+  <div class="library-grid">
+    <aside class="library-directory" aria-label="Lesson directory">
+      <details data-library-directory open><summary>Places</summary>
+        <form class="directory-sort" method="get" action="{{ path }}" hx-get="{{ path }}" hx-target="#library-frame" hx-select="#library-frame" hx-swap="outerHTML" hx-push-url="true">
+          {% if view != 'place' %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+          {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+          <label>Sort places <select name="sort">{% for key,label in sorts.items() %}<option value="{{ key }}" {% if order == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+          <button id="library-sort" data-focus-key="library-sort" type="submit">Sort</button>
+        </form>
+        {{ view_link("active") }}
+        {% if global_place %}{{ place_link(global_place) }}{% endif %}
+        {% for scope, members in groups.items() %}
+          <details class="library-group" {% if scope == 'project' or (selected and selected.scope == scope) %}open{% endif %}>
+            <summary>{{ 'Projects' if scope == 'project' else 'Skills' }} · {{ members.busy|length + members.quiet|length }}</summary>
+            {% for p in members.busy %}{{ place_link(p) }}{% endfor %}
+            {% if members.quiet %}
+              <details class="library-quiet" {% if view == 'place' and selected in members.quiet %}open{% endif %}><summary>Quiet places · {{ members.quiet|length }}</summary>
+              {% for p in members.quiet %}{{ place_link(p) }}{% endfor %}
+              </details>
+            {% endif %}
+          </details>
+        {% endfor %}
+        <p class="library-eyebrow">Review &amp; history</p>
+        {% for key in views if key != "active" %}{{ view_link(key) }}{% endfor %}
+      </details>
+    </aside>
+    <section class="library-list" aria-labelledby="library-selection">
+      <p class="library-eyebrow">{{ ('Global' if selected.scope == 'user' else selected.scope) if view == 'place' else 'Across all places' }}</p>
+      <h2 id="library-selection">{{ selected.label if view == 'place' else views[view] }}</h2>
+      {% if view == 'place' %}
+        {% if selected.full_path %}<details><summary>Full place name</summary><code>{{ selected.full_path }}</code></details>{% endif %}
+        {% if selected.folder_state == 'missing' %}<p>Folder missing on this machine.</p>{% endif %}
+        {% if selected.scope == 'project' and selected.registered is sameas false and selected.full_path and selected.folder_state == 'present' %}
+          {% with armed=false, scope=selected.scope, name=selected.name, record_id=none, can_arm=true, error=none %}{% include "partials/host_add_bar.html" %}{% endwith %}
+        {% endif %}
+        {% if notice == "queue-empty" %}<p role="status">Nothing is waiting here.</p>
+        {% else %}<a href="{{ queue_url }}">Review waiting lessons{% if selected.counts.pending %} ({{ selected.counts.pending }}){% endif %}</a>{% endif %}
+        {% if selected.counts.unreadable %}<p>{{ selected.counts.unreadable }} unreadable in this place.</p>{% endif %}
+      {% elif view == 'seen' %}<p>Sightings refer to active lessons. <a href="/#holding">Review sightings on Today</a></p>{% endif %}
+      <form class="library-filter" method="get" action="{{ path }}" hx-get="{{ path }}" hx-target="#library-frame" hx-select="#library-frame" hx-swap="outerHTML" hx-push-url="true">
+        {% if view != 'place' %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+        {% if order != 'name' %}<input type="hidden" name="sort" value="{{ order }}">{% endif %}
+        <label>Kind <select name="kind"><option value="">All kinds</option>{% for k in kinds %}<option value="{{ k }}" {% if kind == k %}selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
+        <button id="library-filter" data-focus-key="library-filter" type="submit">Filter</button>
+        <span class="astra-meta">{{ page.matching }} matching</span>
+      </form>
+      {% include "partials/library_rows.html" %}
+    </section>
+  </div>
+{% endif %}
+</div>
