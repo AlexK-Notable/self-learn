@@ -1169,3 +1169,31 @@ def test_a_held_case_whose_receipt_did_not_land_is_re_driven(tmp_path, monkeypat
     row = _dispositions(home, result.run_id)[rid]
     assert row["state"] == "unfinished", row
     assert result.unfinished == [rid]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_git_refusal_before_case_record_is_retried_from_the_original_recipe(tmp_path, monkeypatch, wrapped):
+    home = make_env(tmp_path).ledger
+    rid = _seed(home, "lrn-b0000030")
+    _enable_steward(home)
+    calls = []
+    monkeypatch.setattr(steward.invocation, "write_session",
+                        _writer(_one_line_each("reject", "reject"), calls=calls))
+    real = cases.record
+    attempts = []
+
+    def record(*args, **kwargs):
+        attempts.append(kwargs.get("reserved_id"))
+        if len(attempts) == 1:
+            error = gitops.GitOpsError("temporary commit failure")
+            if wrapped:
+                raise cases.CaseError("case write failed") from error
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cases, "record", record)
+    first = steward.run(home)
+    assert _dispositions(home, first.run_id)[rid]["kind"] == "git"
+    second = steward.run(home)
+    assert second.decided == [rid] and attempts == [attempts[0], attempts[0]]
+    assert calls == [[rid]]

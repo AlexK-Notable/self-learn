@@ -349,6 +349,50 @@ def _non_terminal_records(packet: dict) -> list[str]:
     ]
 
 
+def _retryable_case_write(recipe: dict) -> bool:
+    stored = recipe.get("unrecorded_refusal") or {}
+    lines = stored.get("lines") or []
+    return bool(recipe.get("case") and lines) and all(
+        item.get("kind") in batch.RETRIED_REFUSAL_KINDS for item in lines
+    )
+
+
+def _retry_only(manifest: dict, packet: dict) -> bool:
+    """All remaining work is a frozen decision waiting for git or its target."""
+    if packet.get("phase") != "prepared" or any(
+        op.get("state") not in {"applied", "refused"} for op in packet.get("maintenance") or []
+    ):
+        return False
+    rows = packet.get("dispositions") or {}
+    if any(rows.get(rid, {}).get("kind") not in batch.RETRIED_REFUSAL_KINDS
+           for rid in _non_terminal_records(packet)):
+        return False
+    recipes = manifest.get("cases") or {}
+    open_cases = [cid for cid in packet.get("case_ids") or []
+                  if recipes.get(cid, {}).get("phase") not in _TERMINAL_CASE_PHASES]
+    # Older manifests predate the explicit flag. Their disposition records
+    # the typed refusal only after its receipt landed.
+    previous_refusals = {
+        row.get("case") for row in rows.values() if row.get("state") == "unfinished"
+        and row.get("kind") in batch.RETRIED_REFUSAL_KINDS
+    }
+    return bool(open_cases) and all(
+        _retryable_case_write(recipes.get(cid, {}))
+        or recipes.get(cid, {}).get("retry_only", cid in previous_refusals)
+        for cid in open_cases
+    )
+
+
+def _exhausted(manifest: dict, packet: dict, attempt_cap: int) -> bool:
+    if not _retry_only(manifest, packet):
+        return _attempt_count(packet) >= attempt_cap
+    since = chrono.to_dt(packet.get("retry_since"))
+    last = chrono.to_dt(packet.get("last_attempt_at"))
+    # Give the original sheet a final try even if the host slept past the
+    # deadline. A close-out write failure after that try costs no new attempt.
+    return since is not None and last is not None and last - since >= timedelta(days=7)
+
+
 def _packet_units_terminal(manifest: dict, packet: dict) -> bool:
     """A20/A21: every input disposed, every case recipe finished, every
     maintenance operation settled. Anything less and the packet is NOT
@@ -423,12 +467,13 @@ def _reattempt_packet(packet: dict) -> None:
 def _start_attempt(
     manifest: dict, packet_index: int, *, attempt: int, at: str, fresh: bool
 ) -> None:
-    """02-schema §3a: `attempt_count` increments ONCE at the START of every
-    attempt, committed with `last_attempt_at` BEFORE the first model call,
-    "so an attempt that makes zero calls, raises, or is killed still
-    counts". The run-level stamp is what `serve._steward_is_due` reads."""
+    """Commit the attempt and scheduler timestamp before any model or ledger work.
+    A frozen decision awaiting a retryable ledger refusal retains its count."""
     manifest["last_attempt_at"] = at
     packet = manifest["packets"][packet_index - 1]
+    if _retry_only(manifest, packet):
+        # Upgrade an unfinished manifest from before the separate retry window.
+        packet.setdefault("retry_since", packet.get("last_attempt_at") or at)
     packet["attempt_count"] = attempt
     packet["last_attempt_at"] = at
     if fresh:
@@ -484,6 +529,10 @@ def _finish_packet_attempt(
     if terminal:
         packet["phase"] = "complete"
         return
+    if _retry_only(manifest, packet):
+        packet.setdefault("retry_since", at)
+        return  # retain the ledger's typed refusal as the reason
+    packet.pop("retry_since", None)
     if _only_uncovered_open(manifest, packet):
         # 2026-09-27 (audit finding 3): what is left needs a decision, not
         # a re-drive, so the next attempt is a fresh model call for the
@@ -5491,7 +5540,7 @@ def _records_waiting_for_close_out(
     for packet in manifest.get("packets") or []:
         if packet.get("phase") in _TERMINAL_PACKET_PHASES:
             continue
-        if _attempt_count(packet) < attempt_cap:
+        if not _exhausted(manifest, packet, attempt_cap):
             continue
         waiting.extend(_non_terminal_records(packet))
     return list(dict.fromkeys(waiting))
@@ -5714,7 +5763,8 @@ def _ledger_refusals(manifest: dict, packet: dict, record_id: str) -> list[str]:
     recipes = manifest.get("cases") or {}
     for case_id in packet.get("case_ids") or []:
         result = (recipes.get(case_id) or {}).get("result") or {}
-        _refusal_lines(result.get("items") or [], record_id, out)
+        stub = (recipes.get(case_id) or {}).get("unrecorded_refusal") or {}
+        _refusal_lines(result.get("items") or stub.get("lines") or [], record_id, out)
     return out
 
 
@@ -5758,6 +5808,9 @@ def _close_out_packet(home: Path, run_id: str, packet_index: int) -> list[str]:
     attempts = _attempt_count(packet)
     kind = str(packet.get("failure") or packet.get("bound") or "no-progress")
     detail = str(packet.get("failure_detail") or kind)
+    if _retry_only(manifest, packet):
+        kind = "ledger-retry-expired"
+        detail = "the ledger still refused the frozen decision after seven days"
     versions = {row["record"]: row["version"] for row in packet.get("inputs") or []}
     relative = f"cases/runs/{run_id}.json"
     committed = gitops._git(home, "show", f"HEAD:{relative}")  # noqa: SLF001
@@ -5794,6 +5847,8 @@ def _close_out_packet(home: Path, run_id: str, packet_index: int) -> list[str]:
                 home, run_dir, run_id, packet, packet_index, record_id,
                 parked_reason="attempts-exhausted", question=question,
                 because=because, detail=record_detail, reference=reference,
+                observation=("the ledger refused the decision for seven days; parked for the "
+                             "overseer as {successor}" if kind == "ledger-retry-expired" else None),
             )
         except Exception as exc:  # noqa: BLE001 -- one record never blocks the rest
             # Per-record, so a single unwritable parked case cannot hold
@@ -5839,6 +5894,12 @@ def _cap_close_out_texts(
     record_id: str, attempts: int, kind: str, detail: str
 ) -> tuple[str, str]:
     """The question and `because` of an `attempts-exhausted` successor."""
+    if kind == "ledger-retry-expired":
+        return (
+            f"the steward decided {record_id} but the ledger refused the decision's items "
+            "through its seven-day retry window; decide the lesson using the recorded refusal",
+            "the ledger could not apply the steward's frozen decision for seven days",
+        )
     if "; the ledger refused: " in detail:
         # The steward DID decide; the ledger would not take the items.
         return (
@@ -5944,15 +6005,13 @@ def _close_out_record(
 
 
 def _close_out_exhausted(home: Path, run_id: str, attempt_cap: int) -> list[str]:
-    """Every packet at the cap that is still not terminal, closed by the
-    RUNNER — never by the model, which by definition never produced
-    anything for these records."""
+    """Close unfinished packets that exhausted their attempts or ledger retry window."""
     manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
     closed: list[str] = []
     for packet in manifest.get("packets") or []:
         if packet.get("phase") in _TERMINAL_PACKET_PHASES:
             continue
-        if _attempt_count(packet) < attempt_cap:
+        if not _exhausted(manifest, packet, attempt_cap):
             continue
         closed.extend(_close_out_packet(home, run_id, int(packet["index"])))
     return closed
@@ -5975,17 +6034,29 @@ def _notify_abandoned(
         # Every lesson WAS decided; what the cap dropped is bookkeeping. The
         # shared sentence ("0 lesson(s) parked ... decided none of them") is
         # simply false here, and this is the one line the user reads.
+        limit = ("ended its ledger retry window" if "ledger-retry-expired" in kinds
+                 else "reached the attempt cap")
         summary = (
-            f"self-learn steward: run {run_id} reached the attempt cap with "
+            f"self-learn steward: run {run_id} {limit} with "
             f"every lesson already decided, but dropped {len(dropped)} piece(s) "
             f"of bookkeeping without a successor: {', '.join(dropped)} "
             f"({', '.join(kinds) or 'unknown failure'})"
         )
     else:
+        refused = sum(
+            1 for packet in manifest.get("packets") or []
+            for rid, row in (packet.get("dispositions") or {}).items()
+            if rid in abandoned and ("; the ledger refused: " in str(row.get("reason"))
+                                     or packet.get("failure") == "ledger-retry-expired")
+        )
+        if refused:
+            outcome = f"the ledger refused the lines for {refused} of them"
+        else:
+            outcome = "the attempt cap was reached without a decision"
         tail = f"; also dropped without a successor: {', '.join(dropped)}" if dropped else ""
         summary = (
             f"self-learn steward: {len(abandoned)} lesson(s) parked for the overseer "
-            f"— run {run_id} reached the attempt cap and decided none of them "
+            f"— run {run_id}: {outcome} "
             f"({', '.join(kinds) or 'unknown failure'}){tail}"
         )
     try:
@@ -6604,7 +6675,7 @@ def _apply_packet(
         if recipe.get("phase") in {"complete", "parked", "refused"}:
             continue
         stored = recipe.get("unrecorded_refusal")
-        if isinstance(stored, dict):
+        if isinstance(stored, dict) and not _retryable_case_write(recipe):
             # A case already refused before it was recorded, re-driven to
             # park a lesson whose park did not land -- or a case whose
             # prepared text matched the secret scan, frozen as a stub
@@ -6648,7 +6719,7 @@ def _apply_packet(
         if not unrecorded:
             try:
                 cases.record(home, case_path, actor="steward", reserved_id=case_id)
-            except cases.CaseError as exc:
+            except (cases.CaseError, gitops.GitOpsError) as exc:
                 # 2026-10-07 (gate S1 R1): the case writer refused the case,
                 # so it is not in the ledger. Its lessons were written a
                 # bare `refused` row -- no kind, no case -- which no S-71
@@ -6954,7 +7025,15 @@ def _apply_packet(
         ) and not failed else phase
         try:
             _update_manifest(home, run_id, reason=f"case {case_id} {summary_state}", update=lambda current: (
-                current["cases"][case_id].update(phase=phase, result=result_json),
+                current["cases"][case_id].update(
+                    phase=phase, result=result_json,
+                    retry_only=receipt_ok and phase == "unfinished" and not pending and (
+                        retry_outside or any(row.get("kind") in batch.RETRIED_REFUSAL_KINDS
+                                             for row in rows.values() if row["state"] == "unfinished")
+                    ),
+                ),
+                current["cases"][case_id].pop("unrecorded_refusal", None),
+                current["cases"][case_id].pop("error", None),
                 current["packets"][packet_index - 1]["dispositions"].update(rows),
                 current.setdefault("attention_effects", []).extend(effect_rows),
             ))
@@ -7447,7 +7526,7 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
             # would also mean a close-out whose ledger write failed could
             # never be retried "with no count of its own" (02-schema §3a).
             attempts_made = _attempt_count(packet_record)
-            if attempts_made >= attempt_cap:
+            if _exhausted(manifest, packet_record, attempt_cap):
                 if dry_run:
                     # The rehearsal reports everything the real close-out
                     # would give up, not just the records: a packet can reach
@@ -7487,7 +7566,7 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
                 shutil.rmtree(stage, ignore_errors=True)
             stage.mkdir(parents=True, exist_ok=True)
             attempt_at = chrono.now_iso()
-            attempt_no = attempts_made + 1
+            attempt_no = attempts_made if _retry_only(manifest, packet_record) else attempts_made + 1
             if dry_run:
                 if needs_model:
                     _reattempt_packet(packet_record)
