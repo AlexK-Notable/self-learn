@@ -130,7 +130,7 @@ def test_asking_that_blows_up_starts_the_command(sandbox, monkeypatch, children)
 @pytest.mark.parametrize("call, read, args, argv", [
     (lambda h: ledger.status(h), "status", None, ["status", "--json"]),
     (lambda h: ledger.status_fast(h), "status", {"fast": True}, ["status", "--json", "--fast"]),
-    (lambda h: ledger.report(h), "report", None, ["report", "--json", "--no-flush"]),
+    (lambda h: ledger.report(h), "report", {"no_upkeep": True}, ["report", "--json", "--no-flush"]),
     (lambda h: ledger.mine_status(h), "mine-status", None, ["mine", "status", "--json"]),
     (lambda h: ledger.settings(h), "config", None, ["config", "get", "--json"]),
 ])

@@ -58,6 +58,8 @@ __all__ = [
     "attention",
     "attention_packet",
     "host_state",
+    "library", "decisions", "nightly_run", "case_reason", "weekly_archive",
+    "summary_state", "health_detail", "nightly_week", "host_add_info",
     "inbox_item",
     "WeeklyReport",
     "weekly_report",
@@ -278,11 +280,10 @@ def report(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
     ``--no-flush`` the command first files waiting usage events into the
     ledger, commits and pushes (about 2 s whenever events wait), and the
     commit made every page forget what it had read. The pages say how
-    current the counts are (``telemetry_filing``). Filing what waits is
-    the host service's work, done when it answers this read
-    (`self_learn.reads`); with no service running the events are filed by
-    the next command that changes the ledger, as they always were."""
-    return _asked(home, env, "report", None, ["report", "--json", "--no-flush"])
+    current the counts are (``telemetry_filing``). A page also opts out
+    of the listener's background usage filing. An old listener refuses
+    this option and the same read-only command answers."""
+    return _asked(home, env, "report", {"no_upkeep": True}, ["report", "--json", "--no-flush"])
 
 
 def mine_status(home: Path, *, env: dict[str, str] | None = None) -> CliRead:
@@ -490,6 +491,8 @@ class InboxItem:
     answered_for_subject: dict | None = None
     preview: dict | None = None
     report: tuple[str | None, str | None] | None = None
+    summary: dict | None = None
+    report_question: dict | None = None
 
 
 def _packet_of(data: dict) -> tuple[PacketRead | None, bool]:
@@ -514,7 +517,7 @@ def _dict_or_none(value: object) -> dict | None:
 def inbox_item(home: Path, item_id: str, *, with_list: bool = True, rows: bool = False,
                packet: bool = False, answered: bool = False, subject: str | None = None,
                reply: dict | None = None, report: bool = False,
-               report_date: str | None = None) -> InboxItem:
+               report_date: str | None = None, report_question: bool = False) -> InboxItem:
     """One inbox item's page, or what one action on it needs, in ONE read
     (S-210): the host service's ``inbox-item`` answer, else
     ``self-learn read inbox-item``, which prints the same. This server
@@ -532,6 +535,8 @@ def inbox_item(home: Path, item_id: str, *, with_list: bool = True, rows: bool =
     then neither "gone" nor "an empty conversation", and an action refuses
     instead of going ahead on a guess."""
     args: dict[str, Any] = {"item_id": item_id}
+    if report_question:
+        args["report_question"] = True
     if not with_list:
         args["list"] = False
     for name, wanted in (("rows", rows), ("packet", packet), ("answered", answered),
@@ -571,7 +576,8 @@ def inbox_item(home: Path, item_id: str, *, with_list: bool = True, rows: bool =
         list=listed,
         rows=got_rows,
         packet=got_packet,
-        packet_by_command=by_command,
+        report_question=_dict_or_none(data.get("report_question")),
+        packet_by_command=by_command, summary=_dict_or_none(data.get("summary")),
         answered=_dict_or_none(data.get("answered")),
         successor=_dict_or_none(data.get("successor")),
         answered_for_subject=_dict_or_none(data.get("answered_for_subject")),
@@ -592,15 +598,18 @@ class WeeklyReport:
     error: str | None
     dates: tuple[str, ...] = ()
     read: bool = True
+    detail: dict | None = None
 
 
-def weekly_report(home: Path, date: str | None = None) -> WeeklyReport:
+def weekly_report(home: Path, date: str | None = None, *, detail: bool = False) -> WeeklyReport:
     """The overseer's weekly report as markdown: ``latest-report.md``, or
     ``<date>-report.md`` for a ``YYYY-MM-DD`` date (anything else reads as
     absent, never as a path), and the dates of every dated report. Gathered
     by the host service (the ``weekly-report`` read), else ``self-learn
     read weekly-report``. Never raises."""
-    args = {"date": date} if date is not None else {}
+    args: dict = {"date": date} if date is not None else {}
+    if detail:
+        args["detail"] = True
     try:
         found = _read(home, "weekly-report", args)
     except Exception as exc:  # noqa: BLE001 - said on the page, never a crash
@@ -611,7 +620,7 @@ def weekly_report(home: Path, date: str | None = None) -> WeeklyReport:
                             error=f"the report could not be read: {found.error or 'no answer'}")
     dates = tuple(d for d in data.get("dates") or [] if isinstance(d, str))
     return WeeklyReport(text=_text_or_none(data.get("text")), error=_text_or_none(data.get("error")),
-                        dates=dates)
+                        dates=dates, detail=data if detail and "questions" in data else None)
 
 
 @dataclass(frozen=True)
@@ -696,6 +705,63 @@ def _answer(home: Path, read: str, args: dict, what: str) -> object:
     if not found.ok:
         raise ReadFailed(found.error or f"{what} could not be read")
     return found.data
+
+
+def _page(home: Path, read: str, args: dict, key: str) -> dict:
+    data = _answer(home, read, {k: v for k, v in args.items() if v is not None}, read)
+    if not isinstance(data, dict) or key not in data:
+        raise ReadFailed(f"{read} did not return the requested page")
+    return data
+
+
+def library(home: Path, *, scope: str | None = None, name: str | None = None,
+            view: str = "place", kind: str | None = None, cursor: str | None = None,
+            limit: int = 50, overview: bool = False) -> dict:
+    return _page(home, "library", dict(scope=scope, name=name, view=view, kind=kind,
+                                       cursor=cursor, limit=limit, overview=overview), "places")
+
+
+def decisions(home: Path, *, start: str | None = None, end: str | None = None,
+              day: str | None = None, kind: str | None = None, cursor: str | None = None,
+              limit: int = 50) -> dict:
+    return _page(home, "decisions", {"from": start, "to": end, "day": day, "kind": kind,
+                                      "cursor": cursor, "limit": limit}, "days")
+
+
+def nightly_run(home: Path, run_id: str, *, case_id: str | None = None,
+                cursor: int | None = None, limit: int = 8) -> dict:
+    return _page(home, "nightly-run", dict(run_id=run_id, case_id=case_id, cursor=cursor, limit=limit), "rows")
+
+
+def case_reason(home: Path, case_id: str) -> dict:
+    return _page(home, "case-reason", {"case_id": case_id}, "id")
+
+
+def weekly_archive(home: Path, *, before: str | None = None, limit: int = 12) -> dict:
+    return _page(home, "weekly-archive", dict(before=before, limit=limit), "rows")
+
+
+def summary_state(home: Path, kind: str, ref: str, *, packet: dict | None = None) -> dict:
+    args = dict(kind=kind, ref=ref, packet=packet)
+    result = _page(home, "summary-state", args, "availability")
+    if result["availability"] == "packet-required" and packet is None:
+        opened = attention_packet(home, ref, command=True)
+        if opened.error or opened.data is None:
+            raise ReadFailed(opened.error or "the report packet could not be read")
+        return _page(home, "summary-state", {**args, "packet": opened.data}, "availability")
+    return result
+
+
+def nightly_week(home: Path, end: str | None = None) -> dict:
+    return _page(home, "nightly-week", {"end": end}, "rows")
+
+
+def health_detail(home: Path) -> dict:
+    return _page(home, "health-detail", {}, "checks")
+
+
+def host_add_info(home: Path, scope: str, name: str) -> dict:
+    return _page(home, "host-add-info", dict(scope=scope, name=name), "default_mode")
 
 
 @dataclass(frozen=True)
@@ -885,6 +951,18 @@ class LessonView:
         return self._get("body") or ""
 
     @property
+    def display_title(self) -> str | None:
+        return self._get("display_title")
+
+    @property
+    def title_revision(self) -> int | None:
+        return self._get("title_revision")
+
+    @property
+    def title_origin(self) -> str | None:
+        return self._get("title_origin")
+
+    @property
     def title(self) -> str:
         """The first line of the lesson's Trigger (behavior) or Fact
         (knowledge) section, ``""`` when it has none: the CLI's own
@@ -947,6 +1025,7 @@ class RecordPage:
     #: bucket, which the page gets ready in the background; ``None`` when
     #: there is none or the queue was not read.
     next_id: str | None = None
+    links: dict = field(default_factory=dict)
 
 
 def _text_or_none(value: object) -> str | None:
@@ -984,7 +1063,7 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> RecordPage
     proposal = data.get("proposal")
     queue_data = data.get("queue")
     return RecordPage(
-        location=location,
+        location=location, links=_dict_or_none(data.get("links")) or {},
         place=data.get("place") if isinstance(data.get("place"), dict) else None,
         record=_lesson(data.get("record")),
         salvage=(SalvageRecord.from_plain(salvage, record_id, location.path)
