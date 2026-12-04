@@ -64,9 +64,11 @@ def _held(home: Path, row: dict) -> Path:
     return home / "skill-scripts" / row["skill"] / row["name"] / row["version"] / "draft"
 
 
-def _save(home: Path, records: list[dict], subject: str, extra: tuple[Path, ...] = (), *, trailers: str = "") -> None:
+def _save(home: Path, records: list[dict], subject: str, extra: tuple[Path, ...] = (), *, trailers: str = "",
+          intent: intents.Intent | None = None) -> None:
     path = home / INDEX
-    intent = intents.begin(home, "skill-scripts", [path, *extra], subject)
+    if intent is None:
+        intent = intents.begin(home, "skill-scripts", [path, *extra], subject)
     fsops.atomic_write(path, json.dumps({"version": 1, "scripts": records}, indent=2) + "\n", fsync=True)
     intents.complete(intent)
     gitops.stage_and_commit(home, [path, *extra], "self-learn: " + subject, "S-160 script lifecycle" + ("\n\n" + trailers if trailers else ""))
@@ -119,16 +121,29 @@ def draft(home: Path | str, skill: str, *, text: str, name: str, usage: str, not
                "state": "drafted", "screen": screen(text).record(), "review": None}
         path = _held(home, row)
         _safe(home, path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with fsops.open_for_mode(path, "x", mode=0o600, encoding="utf-8") as stream:
-            stream.write(text)
-        fsops.finish_mode(path, 0o600)
-        records.append(row)
         proposal = path.parent / "proposal.json"
-        with fsops.open_for_mode(proposal, "x", mode=0o600) as stream:
-            json.dump(row, stream)
-        fsops.finish_mode(proposal, 0o600)
-        _save(home, records, f"script draft {skill}/{name}", (path, proposal))
+        _safe(home, proposal)
+        # Older drafts could stop before either the proposal or the index.
+        # Only reuse bytes that identify this exact script version.
+        if path.exists() and path.read_bytes() != text.encode():
+            raise ValueError("stranded script has different bytes from this version")
+        if proposal.exists():
+            prior = json.loads(proposal.read_text(encoding="utf-8"))
+            if (not path.is_file() or not isinstance(prior, dict)
+                    or any(prior.get(k) != row[k] for k in ("skill", "name", "version",
+                           "script_sha256", "usage", "state", "review"))
+                    or not re.fullmatch(r"ss-[0-9a-f]{24}", str(prior.get("id")))
+                    or any(r["id"] == prior["id"] for r in records)):
+                raise ValueError("stranded proposal differs from this draft")
+            row["id"] = prior["id"]
+        subject = f"script draft {skill}/{name}"
+        intent = intents.begin(home, "skill-scripts", [home / INDEX, path, proposal],
+                               f"self-learn: {subject}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.atomic_write(path, text, mode=0o600, preserve_mode=False)
+        fsops.atomic_write(proposal, json.dumps(row), mode=0o600, preserve_mode=False)
+        records.append(row)
+        _save(home, records, subject, (path, proposal), intent=intent)
         return row
 
 
