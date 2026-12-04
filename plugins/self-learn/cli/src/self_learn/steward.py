@@ -53,7 +53,7 @@ from .invocation import failure_class
 from .overseer import notify as overseer_notify
 from .records import Record, RecordError
 from .primitives import chrono, fsops, locks
-from .scan import format_refusal, refusal_text, yaml_error_text
+from .scan import format_refusal, refusal_text, withhold_spans, yaml_error_text
 from .scan import scan as secret_scan
 
 
@@ -5746,9 +5746,13 @@ def _close_out_packet(home: Path, run_id: str, packet_index: int) -> list[str]:
             dispositions[record_id] = _held_row(record_id, versions.get(record_id), holding)
             waiting.remove(record_id)
     for record_id in waiting:
-        record_detail = _with_crash_causes(
+        raw_detail = _with_crash_causes(
             home, manifest, _close_out_detail(manifest, packet, record_id, detail)
         )
+        # Validate the complete quote, including words from earlier ledger refusals
+        # and crash reports. A refused successor would leave this run open.
+        flat = " ".join(withhold_spans(raw_detail).split())
+        record_detail = _failure_detail(withhold_spans(flat)) or "no-progress"
         question, because = _cap_close_out_texts(record_id, attempts, kind, record_detail)
         try:
             successor = _close_out_record(
