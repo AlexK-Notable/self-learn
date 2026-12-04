@@ -193,3 +193,20 @@ def test_a_tolerated_index_lets_the_task_check_read_typed_turns():
     partial = p.SentIndex(unread={"/a": "x", "/b": "y"})
     partial.tolerate({"/a"})
     assert not partial.complete  # one new source still holds
+
+
+def test_the_task_check_waits_while_a_source_is_new_and_runs_once_it_is_skipped(tmp_path):
+    from test_mining_tasks import NOW, FakeOutcome, FakeTracker, _spec_maker, item
+
+    store = mining_tasks.Store(tmp_path / "t.json", {"s1#L4": item()})
+    calls: list = []
+    sent = p.SentIndex(unread={"/somewhere/brief.md": "permission denied"})
+    rep = mining_tasks.night(store, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker(calls),
+                             call=lambda spec: pytest.fail("no paid check while a source is new"),
+                             run_id="r1", cap=5, now=NOW, sent=sent)
+    assert rep.ripe == 1 and calls == [] and store.items["s1#L4"]["checks"] == 0
+    sent.tolerate({"/somewhere/brief.md"})
+    mining_tasks.night(store, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker(calls),
+                       call=lambda spec: FakeOutcome(ok=True, stdout='{"decisions": []}'),
+                       run_id="r2", cap=5, now=NOW, sent=sent)
+    assert len(calls) == 1  # control: the check runs once the source is skipped

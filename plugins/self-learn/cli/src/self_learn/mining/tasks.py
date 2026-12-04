@@ -940,7 +940,15 @@ def night(
             return rep
     sender_index = refs.TranscriptRead([root]).index if sent is None else lambda: sent
     attempted = set()
-    for k in range(max_batches):
+    # review B MAJOR 1 (c): while the run's sender sweep is incomplete (a
+    # source that cannot be read is still new) the check waits, as the
+    # mining does, and costs nothing; once the miner goes on without the
+    # source, so does the check
+    batches = max_batches
+    if sent is not None and not sent.complete:
+        log("tasks: the check waits until every sender source can be read, or is skipped; items wait")
+        batches = 0
+    for k in range(batches):
         batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted][:CHECK_BATCH]
         attempted.update(item["key"] for item in batch)
         if not batch:
