@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from .records import Record
 
 MAX_LENGTH = 160
+MAX_WORDS = 10
+CONNECTORS = {"-", "–", "—", "&"}
 ORIGINS = ("model", "owner")
 
 
@@ -41,8 +43,9 @@ def title_rejection(value: object, *, model: bool = False) -> Rejection | None:
         # A multiword code span counts as one literal.
         words = re.findall(r"`[^`]+`|[^\s`]+", value)
         prose = " ".join(value.split("`")[::2])
-        if not 3 <= len(words) <= 8:
-            return Rejection("word-count", f"You wrote {len(words)} words. Write 3 to 8.")
+        count = sum(word not in CONNECTORS for word in words)
+        if not 3 <= count <= MAX_WORDS:
+            return Rejection("word-count", f"You wrote {count} words. Write 3 to {MAX_WORDS}.")
         if re.match(r"When\b", value, re.IGNORECASE):
             return Rejection("when-clause", "Start directly with the subject or action. Omit the When clause.")
         if re.match(r"Title\s*:", value, re.IGNORECASE):
@@ -53,9 +56,43 @@ def title_rejection(value: object, *, model: bool = False) -> Rejection | None:
             return Rejection("quoted-title", "Use plain words without quotation marks or markdown emphasis.")
         if not re.match(r"[^\W\d_]|`", value):
             return Rejection("title-start", "Begin with a letter or a backticked literal.")
-        if any(not any(c.isalnum() for c in word) for word in words):
-            return Rejection("symbol-word", "Use words rather than standalone symbols.")
+        for index, word in enumerate(words):
+            if any(c.isalnum() for c in word):
+                continue
+            if (word in CONNECTORS and 0 < index < len(words) - 1
+                    and words[index - 1] not in CONNECTORS and words[index + 1] not in CONNECTORS):
+                continue
+            return Rejection("symbol-word", "Only a single dash or ampersand may stand between words.")
     return None
+
+
+def model_title(value: object) -> str | Rejection:
+    """Repair a model's presentation before validating the complete first nonempty line."""
+    if not isinstance(value, str):
+        return Rejection("empty-title", "Supply a nonempty title.")
+    lines = [line.strip(" ") for line in value.splitlines() if line.strip()]
+    title = lines[0] if lines else ""
+    # A label, quotes and a period may wrap each other in either order.
+    # Remove each at most once, so an ellipsis or doubled label stays invalid.
+    quotes = {'"': '"', "'": "'", "“": "”", "‘": "’"}
+    label_removed = period_removed = quotes_removed = False
+    while title:
+        if not label_removed and (label := re.match(r"Title\s*:\s*", title, re.IGNORECASE)):
+            title = title[label.end():]
+            label_removed = True
+        elif not period_removed and title.endswith("."):
+            title = title[:-1].rstrip(" ")
+            period_removed = True
+        elif not quotes_removed and len(title) > 1 and quotes.get(title[0]) == title[-1]:
+            title = title[1:-1].strip(" ")
+            quotes_removed = True
+        else:
+            break
+    rejection = title_rejection(title, model=True)
+    if rejection and len(lines) > 1:
+        return Rejection("multiple-lines", f"You wrote {len(lines)} nonempty lines. "
+                         f"The first line also failed: {rejection.feedback}")
+    return rejection or title
 
 
 def title_error(value: object, *, model: bool = False) -> str | None:

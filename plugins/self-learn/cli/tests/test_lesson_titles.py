@@ -102,7 +102,7 @@ def test_backfill_uses_a_single_fenced_turn_and_resumes(home, monkeypatch, capsy
 @pytest.mark.parametrize("answer", [
     "When exporting, protect the station file", '"Keep the original recording"',
     "Keep the original recording.", "Keep it", "Keep the original\nrecording",
-    "Do the extraordinarily long title that needs many more words",
+    "Do the extraordinarily long title that needs many more words today",
     "Use the `station file", "Avoid writing token=exampleXYZ987654",
 ])
 def test_model_answer_contract(answer):
@@ -658,3 +658,35 @@ def test_report_retry_names_the_broken_field(home, monkeypatch, bad, feedback):
     assert job.backfill(home, reports=True, limit=1)["updated"]
     first, retry = backend.specs
     assert first.prompt != retry.prompt and feedback in retry.prompt.split("</source>")[-1]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ('Title: “Keep the original recording.”', ANSWER),
+    ("\n  Keep the original recording\nThese are my reasons.", ANSWER),
+    ("Keep the originals — file both signed copies before closing today",
+     "Keep the originals — file both signed copies before closing today"),
+    ("Archive film & paper copies", "Archive film & paper copies"),
+    ("Review `folio check` - save the printed copies", "Review `folio check` - save the printed copies"),
+])
+@pytest.mark.parametrize("reports", [False, True])
+def test_repairable_title_costs_one_call(home, monkeypatch, reports, raw, expected):
+    if reports:
+        sample_report(home)
+        raw = json.dumps({"headline": raw, "gist": "The copies matched."})
+    else:
+        capture(home)
+    backend = use_fake(monkeypatch, Text(raw))
+    assert job.backfill(home, reports=reports, limit=1)["updated"][0]["title"] == expected
+    assert len(backend.specs) == 1
+
+
+@pytest.mark.parametrize("bad", [
+    "Keep it\nKeep the original recording",
+    "Keep the extra copies of all eleven blue receipt books today",
+    "Keep copies &", "Keep & - copies", "Keep * signed copies", "Keep the originals..",
+])
+def test_repairs_never_salvage_an_invalid_first_line_or_cut_words(home, monkeypatch, bad):
+    capture(home)
+    backend = use_fake(monkeypatch, Text(bad), Text(ANSWER))
+    assert job.backfill(home, limit=1)["updated"][0]["title"] == ANSWER
+    assert len(backend.specs) == 2

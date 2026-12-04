@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import ask, attention_packet, gitops, intents, invocation, ledger_ops, report_titles, settings
-from .lesson_titles import Rejection, source_digest, source_fields, title_rejection
+from .lesson_titles import Rejection, model_title, source_digest, source_fields
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
 
@@ -20,7 +20,7 @@ RETRY_SECONDS = 15 * 60
 
 TASK = "Write the title alone on one line."
 DOCTRINE = """Name the lesson so someone scanning a list can recognize its action
-or distinctive fact. Write three to eight words. Preserve a prohibition when
+or distinctive fact. Write three to ten words. Preserve a prohibition when
 it matters. Omit reasons and background unless they distinguish the lesson.
 Keep a central command, file or identifier in single backticks. Leave off
 labels, surrounding quotes, a final period and introductory When clauses.
@@ -224,10 +224,12 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
                     reason = f"The title model did not answer within {timeout:g} seconds."
                 return None, reason
             raw = str(getattr(outcome, "stdout", "") or "").strip(" \r\n")
-            checked = report_titles.check_answer(raw) if report else title_rejection(raw, model=True)
+            checked = report_titles.check_answer(raw) if report else model_title(raw)
             if not isinstance(checked, Rejection):
                 label = "valid"
-                return raw, ""
+                if isinstance(checked, tuple):
+                    return json.dumps({"headline": checked[0], "gist": checked[1]}), ""
+                return checked, ""
             label = "invalid-title"
             if attempt == 1:
                 spec = replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}")

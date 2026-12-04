@@ -9,12 +9,12 @@ from functools import cached_property
 from pathlib import Path
 
 from . import gitops, intents, ledger_ops, weekly_facts
-from .lesson_titles import Rejection, title_rejection
+from .lesson_titles import Rejection, model_title
 from .primitives import chrono, fsops
 from .scan import scan
 
 TASK = 'Return only a JSON object with "headline" and "gist".'
-DOCTRINE = """Name what this review found. Write a three-to-eight-word headline
+DOCTRINE = """Name what this review found. Write a three-to-ten-word headline
 and a short, complete sentence for the gist. Use concrete subjects, preserve
 important literals in backticks, and finish the gist with punctuation.
 
@@ -34,9 +34,9 @@ def check_answer(raw: str) -> tuple[str, str] | Rejection:
     if not isinstance(data, dict) or set(data) != {"headline", "gist"}:
         return Rejection("report-fields", "Include exactly the headline and gist fields.")
     title, gist = data["headline"], data["gist"]
-    rejection = title_rejection(title, model=True)
-    if rejection:
-        return rejection
+    title = model_title(title)
+    if isinstance(title, Rejection):
+        return title
     if not isinstance(gist, str) or not gist.strip():
         return Rejection("gist-empty", "Supply a nonempty gist sentence.")
     if len(gist) > 480:
