@@ -16,6 +16,7 @@ An examine-only run spools no telemetry of its own; every applied sheet uses
 
 from __future__ import annotations
 
+import copy
 import json
 import hashlib
 import os
@@ -4556,22 +4557,42 @@ def _maintain_manifest(
             lines.append(f"{operation_id}: refused — {outcome['error']}")
 
 
+_manifest_cache: tuple[Path, str, list[dict[str, Any]]] | None = None
+
+
 def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
-    """Read overseer recipes from committed Git truth, never the cache/index."""
-    rows = gitops._git(  # noqa: SLF001 -- committed discovery seam
-        home, "ls-tree", "-r", "--name-only", "HEAD", "--", "cases/runs"
-    ).stdout.splitlines()
+    """Calendar facts and unfinished recipes from the committed runs tree."""
+    global _manifest_cache
+    repo = home.resolve()
+    lookup = gitops._git(repo, "ls-tree", "HEAD", "--", "cases/runs")
+    if lookup.returncode or not lookup.stdout:
+        return []  # a new ledger can have no committed runs yet
+    tree = lookup.stdout
+    cached = _manifest_cache
+    if cached is not None and cached[:2] == (repo, tree):
+        return cached[2]
+    # Pin the scan even if HEAD moves after the fast check.
+    head = gitops.head_sha(repo)
+    tree = gitops._git_ok(repo, "ls-tree", head, "--", "cases/runs").stdout
+    rows = gitops._git_ok(repo, "ls-tree", "-r", "--name-only", head, "--", "cases/runs").stdout.splitlines()
+    cacheable = True
     found: list[dict[str, Any]] = []
     for relpath in rows:
         if not relpath.startswith("cases/runs/") or not relpath.endswith(".json"):
             continue
         run_id = Path(relpath).stem
         try:
-            manifest = execution_evidence.read_manifest(home, run_id)
+            manifest = execution_evidence.read_manifest(repo, run_id, at=head)
         except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError):
+            cacheable = False
             continue
         if manifest.get("version") == 1 and manifest.get("actor") == "overseer":
+            if manifest.get("status") in _TERMINAL_RUN_STATUSES:
+                fields = ("run_id", "status", "week", "started", "trigger", "attempt_count")
+                manifest = {k: manifest.get(k) for k in fields}
             found.append(manifest)
+    if cacheable:
+        _manifest_cache = (repo, tree, found)
     return found
 
 
@@ -4590,7 +4611,7 @@ def _unfinished_manifest(home: Path) -> dict[str, Any] | None:
     ]
     if len(unfinished) > 1:
         raise OverseerError("more than one unfinished overseer manifest")
-    return unfinished[0] if unfinished else None
+    return copy.deepcopy(unfinished[0]) if unfinished else None
 
 
 def has_unfinished_work(home: Path | str) -> bool:

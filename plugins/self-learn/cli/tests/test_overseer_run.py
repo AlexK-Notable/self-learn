@@ -3219,3 +3219,32 @@ def test_both_phase_prompts_ask_for_quoted_or_block_free_text(tmp_path):
         assert "block scalar (`text: |`" in prompt
         assert "double-quoted string" in prompt
         assert 'a bare value that\ncontains ": " does not parse' in prompt
+
+
+def test_idle_scheduler_reuses_unchanged_manifest_tree(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    run_id = "abcd1234"
+    path = execution_evidence.manifest_path(home, run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = dict(version=1, actor="overseer", status="complete", run_id=run_id)
+    path.write_text(json.dumps(row))
+    commit_all(home, "completed example")
+    reads = []
+    original = execution_evidence.read_manifest
+    def count(*args, **kwargs):
+        reads.append(args[1])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(execution_evidence, "read_manifest", count)
+    assert not overseer_run.has_unfinished_work(home) and reads == [run_id]
+    (home / "unrelated").write_text("another change")
+    commit_all(home, "outside the runs tree")
+    assert not overseer_run.has_unfinished_work(home)
+    assert reads == [run_id]
+    path.write_text(json.dumps({**row, "status": "unfinished"}))
+    commit_all(home, "unfinished example")
+    assert overseer_run.has_unfinished_work(home)
+    other = path.with_name("abcd5678.json")
+    other.write_text(json.dumps({**row, "status": "unfinished", "run_id": other.stem}))
+    commit_all(home, "another unfinished example")
+    with pytest.raises(overseer_run.OverseerError, match="more than one"):
+        overseer_run.has_unfinished_work(home)
