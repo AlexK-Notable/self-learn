@@ -498,3 +498,24 @@ kept).
 4. **Opening an item can collect the inbox twice.** The page asks for
    item data and evidence independently so it can render while the
    packet is still running. The late fragment shares that packet.
+
+### UI overhaul page reads
+
+The host and the fallback command share nine additional v1 reads. Lessons uses
+`library` for the directory and a page of records. Decisions uses `decisions`,
+`nightly-run` and `case-reason`. Weekly reports use `weekly-archive`,
+the detailed `weekly-report` option and `summary-state`. Health uses
+`health-detail` and `nightly-week`. Host registration uses `host-add-info`
+at arm and confirm. The Python adapters live in `self_learn_ui.ledger`.
+
+The UI now asks for `report` with `no_upkeep:true` when rendering a screen.
+It falls back to the existing no-flush command. Older service clients can
+still request their original report behavior. The nightly reader pages the
+manifest before packet trimming. A weekly report keeps its original text when
+later question state or a summary is unavailable. The UI can reuse the packet
+it already opened when requesting summary state.
+
+The [page read contract](specs/self-learn/drafts/ui-overhaul-page-reads.md)
+lists the argument names, null and failure behavior, pagination, source joins
+and compatibility fields. New page reads bypass the UI cache for data that
+can change between ledger commits.
