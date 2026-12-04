@@ -756,16 +756,29 @@ def _holds_text(cache_dir: Path, now: float) -> str:
 # ------------------------------------------ attempt journals (A19, A22)
 
 
-def _attempt_epoch(stamp: str, now: float) -> float:
-    """S-68: an unparseable or future-dated attempt timestamp reads as
-    "attempted NOW". The two failure modes it replaces are the ones
-    measured on this scheduler: a bad value parsed to epoch 0 made the
-    job due on every single tick, and a future value made it due never."""
+def _attempt_epoch(stamp: str, now: float, *, origin: Path | None = None,
+                   identity: str = "") -> float:
+    """Give an invalid or future stamp one cooldown, anchored at first sight."""
     try:
         epoch = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    except (ValueError, AttributeError, TypeError):
+        if epoch <= now:
+            return epoch
+    except (ValueError, AttributeError, TypeError, OSError, OverflowError):
+        pass
+    if origin is None:
         return now
-    return now if epoch > now else epoch
+    digest = hashlib.sha256((identity + "\0" + stamp).encode()).hexdigest()
+    marker = origin.parent / "attempt-times" / f"{origin.name}-{digest}.json"
+    try:
+        first = json.loads(marker.read_text(encoding="utf-8"))
+        return float(first["first_seen"])
+    except (OSError, KeyError, ValueError, TypeError):
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        fsops.atomic_write(marker, json.dumps({"first_seen": now, "source": origin.name,
+            "reason": "unreadable or future attempt timestamp"}), fsync=False)
+        print(f"self-learn serve: invalid attempt time in {origin.name}; retry after one cooldown",
+              file=sys.stderr)
+        return now
 
 
 def _journal_attempt_epoch(path: Path, now: float) -> float | None:
@@ -794,7 +807,7 @@ def _journal_attempt_epoch(path: Path, now: float) -> float | None:
         stamp = row.get("at") or row.get("ts")
         if not isinstance(stamp, str):
             continue
-        return _attempt_epoch(stamp, now)
+        return _attempt_epoch(stamp, now, origin=path, identity=line)
     return None
 
 
@@ -1086,7 +1099,7 @@ def _journal_run_starts(path: Path, now: float) -> tuple[float | None, float | N
         stamp = row.get("at") or row.get("ts")
         if not isinstance(stamp, str):
             continue
-        epoch = _attempt_epoch(stamp, now)
+        epoch = _attempt_epoch(stamp, now, origin=path, identity=line)
         if newest_run is None:
             newest_run = run_id if isinstance(run_id, str) else ""
             newest = epoch
@@ -1123,7 +1136,7 @@ def _steward_next(home: Path, cache_dir: Path, now: float) -> tuple[float, str]:
     attempt = _journal_attempt_epoch(journal, now)
     start, newest_start = _journal_run_starts(journal, now)
     last_iso = steward.last_run_iso(home)
-    last = _attempt_epoch(last_iso, now) if last_iso is not None else None
+    last = _attempt_epoch(last_iso, now, origin=cache_dir / "steward.last-run") if last_iso is not None else None
     if newest_start is not None and (last is None or last < newest_start):
         retry_from = newest_start if attempt is None else max(attempt, newest_start)
         return max(now, retry_from + steward.RETRY_SECS), "to retry its unfinished run"
@@ -1346,7 +1359,8 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
         # this same instant; a lost or foreign cache can never make a retry
         # come sooner than two hours after the committed attempt.
         epochs = [
-            _attempt_epoch(str(row.get("last_attempt_at")), now)
+            _attempt_epoch(str(row.get("last_attempt_at")), now, origin=cache_dir / "manifest-attempt",
+                           identity=str(row.get("run_id")))
             for row in unfinished if row.get("last_attempt_at")
         ]
         journal = _journal_attempt_epoch(_steward_journal(cache_dir), now)
@@ -1385,14 +1399,14 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
     # the run drifted about 4 hours earlier every day.
     starts = [str(row.get("started_at")) for row in manifests if row.get("started_at")]
     if starts:
-        selected_epoch = _attempt_epoch(max(starts), now)
+        selected_epoch = _attempt_epoch(max(starts), now, origin=cache_dir / "steward-start")
     else:
         last_iso = steward.last_run_iso(home)
         if last_iso is None:
             # never run: the first run takes the queue now (S-114:
             # with only reviews waiting, when one is overdue)
             return _premise_review_overdue(home, manifests, cache_dir, now) if only_review else True
-        selected_epoch = _attempt_epoch(last_iso, now)
+        selected_epoch = _attempt_epoch(last_iso, now, origin=cache_dir / "steward.last-run")
     cooldown_value, _source = settings.resolve_setting(
         home, settings.by_name("steward.cooldown_secs")
     )
@@ -1561,7 +1575,7 @@ def _overseer_is_due(home: Path, cache_dir: Path, now: float) -> bool:
     last_iso = overseer_run.last_run_iso(home)
     if last_iso is None:
         return True
-    return _attempt_epoch(last_iso, now) < target
+    return _attempt_epoch(last_iso, now, origin=cache_dir / "overseer.last-run") < target
 
 
 # ------------------------------------------------------------------- jobs

@@ -1901,3 +1901,17 @@ def test_a_cap_closed_week_is_not_due_all_sunday_for_a_never_run_overseer(
     assert serve._overseer_is_due(home, cache_dir, sunday) is False
     # ...and it stays not-due for the rest of the day, which is the loop.
     assert serve._overseer_is_due(home, cache_dir, sunday + 6 * 3600) is False
+
+
+def test_malformed_journal_and_manifest_attempts_age_out(tmp_path, monkeypatch):
+    home, cache = _u1_home(tmp_path, monkeypatch)
+    now = time.time()
+    journal = steward.journal_path(home)
+    journal.write_text(json.dumps({"ts": "banana", "status": "attempt-start"}) + "\n")
+    assert serve._steward_recently_attempted(cache, now)
+    assert not serve._steward_recently_attempted(cache, now + steward.RETRY_SECS + 1)
+    journal.unlink()
+    monkeypatch.setattr(steward, "committed_manifests", lambda h: [
+        {"run_id": "run-unfinished", "status": "unfinished", "last_attempt_at": "banana"}])
+    assert not serve._steward_is_due(home, cache, now)
+    assert serve._steward_is_due(home, cache, now + steward.RETRY_SECS + 1)
