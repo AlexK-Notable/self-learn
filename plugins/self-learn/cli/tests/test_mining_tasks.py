@@ -196,6 +196,21 @@ def test_the_schema_and_the_method_carry_tasks_only_while_it_is_on():
 # ================================================= the session call's tasks
 
 
+def test_task_handoff_retries_after_store_write_failure(home, root, cbackend, fake_tracker, tmp_path, monkeypatch):
+    sid = "s1handoff-0000"
+    write_session(root, sid, task_rows(sid, host(tmp_path)))
+    cbackend.answers[sid] = answer(tasks=[task()])
+    def fault(self):
+        raise OSError("synthetic write failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(mt.Store, "save", fault)
+        assert run(home).status == "ok"
+    run(home)
+    assert len(cbackend.specs) == 1
+    assert list(store().items) == [f"{sid}#L4"]
+
+
 def test_a_found_task_is_kept_in_the_store_and_lessons_land_as_before(home, root, cbackend, fake_tracker, tmp_path):
     sid = "s1aaaaaa-0000"
     write_session(root, sid, task_rows(sid, host(tmp_path)))

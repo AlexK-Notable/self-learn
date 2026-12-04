@@ -2531,7 +2531,7 @@ def _finish_drain(home: Path, answers: list[mining_waiting.Answer], report: Drai
         except OSError as exc:
             log(f"run: the state of a waiting answer of {answer.session} was not saved ({exc})")
     for answer in answers:
-        if answer.done() and answer.learned:
+        if answer.done() and answer.learned and (not answer.doc.get("tasks") or answer.tasks_stored):
             try:
                 answer.remove()
             except OSError as exc:
@@ -3402,6 +3402,18 @@ def _run_session_engine(
         already full), and the answers wait for the first run after it
         opens."""
         answers = earlier + new
+        for answer in answers:
+            tasks = answer.doc.get("tasks", [])
+            if tasks:
+                try:
+                    found = mining_tasks.Store.load(mining_tasks.store_path(mdir))
+                    n = found.add(tasks, session=answer.session, transcript=answer.doc["transcript"],
+                                  cwd=answer.cwd, run_id=answer.run_id)
+                    found.save()
+                    answer.tasks_stored = True
+                    summary["tasks_found"] = summary.get("tasks_found", 0) + n
+                except (OSError, ValueError) as exc:
+                    log(f"run {run_id}: tasks of {answer.session} await another store write ({type(exc).__name__})")
         report = DrainReport(found=len(earlier), unreadable=list(unreadable))
         if answers and gate_closed():
             report.gate_held = True
@@ -3659,7 +3671,7 @@ def _run_session_engine(
                     halted=halt, cwd=_slice_cwd(s),
                     cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
                             "line_format": transcript_lines.FORMAT},
-                    learn=learn, checked=res.checked,
+                    learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
                 )
             except OSError as exc:
                 log(f"run {run_id}: the answer of {sid} was not saved ({exc}); it is called again next run")
@@ -3672,17 +3684,6 @@ def _run_session_engine(
             _advance_cursors([(s, halt)])
             for drop in res.checked["drops"]:
                 _outcome(result, f"transcript:{sid}", "dropped-check", reason=drop["reason"], item=drop["item"])
-            if tasks_on and res.tasks:
-                # S-155: the session's unfinished work waits in the cache for
-                # its check; a store that cannot be written never fails the run
-                try:
-                    found = mining_tasks.Store.load(mining_tasks.store_path(mdir))
-                    n = found.add(res.tasks, session=sid, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
-                    if n:
-                        found.save()
-                        summary["tasks_found"] = summary.get("tasks_found", 0) + n
-                except Exception as exc:  # noqa: BLE001
-                    log(f"run {run_id}: the unfinished work of {sid} was not kept ({type(exc).__name__})")
         if not gated:
             _advance_cursors(processed)
 

@@ -16,14 +16,16 @@ the precise write intent. A crash
 between the two replays the item, and its landing's own deduplication
 (known origin, the target record's evidence, spooled and tracked events)
 makes the replay a no-op. A file whose items have all landed or been
-dropped is retired together with its recovery copy.
+dropped is retired together with its recovery copy after its checked tasks
+have reached the task queue and its judged UUIDs have reached their store.
 
 A file holds: ``contract``, ``session``, ``transcript`` (the file's path),
 ``run_id`` (the run that saved it), ``method_version``, ``saved_ns`` (the
 order answers drain in), ``saved_at``, ``halted``, ``cwd``, ``cursor`` (the
 entry the session's cursor takes at save), ``learn`` (what the judged-uuid
 store learns from it), ``checked`` (the ``miner-output/1`` document,
-verbatim) and ``items``: one per lesson, sighting and rule check of
+verbatim), ``tasks`` (checked task discoveries, absent in older answers)
+and ``items``: one per lesson, sighting and rule check of
 ``checked``, in that order, each ``{kind, index, state, failures}`` plus,
 once it has one, ``outcome``, ``reason`` and ``error``. Files are mode 0600:
 they hold redacted transcript text, as run folders do.
@@ -134,6 +136,7 @@ class Answer:
     #: save, or re-learned by a later run. Until then a finished answer
     #: is kept (fix round 5).
     learned: bool = field(default=False, compare=False)
+    tasks_stored: bool = field(default=False, compare=False)
 
     @property
     def session(self) -> str:
@@ -193,6 +196,7 @@ def save(
     cursor: dict[str, Any],
     learn: Iterable[str],
     checked: dict[str, Any],
+    tasks: Iterable[dict] = (),
 ) -> Answer:
     """Write one session's checked output as a waiting answer, atomically
     and fsync'd, before anything of it lands; raises ``OSError`` when it
@@ -216,6 +220,7 @@ def save(
         "cursor": cursor,
         "learn": sorted(set(learn)),
         "checked": checked,
+        "tasks": list(tasks),
         "items": items,
     }
     folder = pending_dir(miner_dir)
@@ -273,7 +278,7 @@ def _valid(doc: object) -> bool:
     if not isinstance(learn, list) or not all(isinstance(u, str) and u for u in learn):
         return False
     checked = doc.get("checked")
-    if contract.validate_checked_output(checked):
+    if contract.validate_checked_tasks(doc.get("tasks", [])) or contract.validate_checked_output(checked):
         return False
     assert isinstance(checked, dict)
     expected = {(kind, i) for kind in ITEM_KINDS for i in range(len(checked[kind]))}
