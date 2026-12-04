@@ -84,7 +84,7 @@ def _inventory(home: Path, *, reports: bool = False, automatic: bool = False) ->
     candidates.sort(key=lambda c: (str(c.record.created_at), c.record.id))
     result: list[TitleCandidate] = list(candidates)
     if automatic:
-        reports_due, errors = report_titles.inventory(home)
+        reports_due, errors = report_titles.inventory(home, automatic=True)
         result.extend(reports_due)
         damaged.extend(errors)
     return result, sorted(damaged)

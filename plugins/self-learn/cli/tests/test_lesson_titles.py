@@ -406,7 +406,9 @@ def test_report_backfill_and_host_share_the_bounded_title_job(home, monkeypatch,
     if with_run:
         manifest = home / "cases" / "runs" / f"{run}.json"
         manifest.parent.mkdir(parents=True, exist_ok=True)
-        manifest.write_text(json.dumps({"actor": "overseer", "date": day, "population_count": 7}))
+        from self_learn import report_titles
+        manifest.write_text(json.dumps(report_titles.publication_facts(
+            {"actor": "overseer", "date": day, "population_count": 7}, source.read_text())))
     labels = {"headline": "Checked the intake register", "gist": "The register matched the paper proof."}
     backend = use_fake(monkeypatch, Text('{"headline":"Too short","gist":"Invalid."}'), Text(json.dumps(labels)))
     assert cli.main(["title", "backfill", "--reports", "--dry-run", "--json"]) == 0
@@ -438,6 +440,10 @@ def test_report_title_billing_hold_redaction_and_changed_publication(home, monke
     source = folder / f"{day}-report.md"
     secret = "ghp_" + "A1b2" * 9
     source.write_text(f"# Review\n\nThe register includes {secret}.\n")
+    from self_learn import report_titles
+    facts = folder / f"{day}-facts.json"
+    pending = report_titles.publication_facts({}, source.read_text())
+    facts.write_text(json.dumps(pending))
     commit_all(home, "publish review")
     report_id = "report-" + day
     valid = json.dumps({"headline": "Keep the intake register", "gist": "The handover was complete."})
@@ -463,7 +469,7 @@ def test_report_title_billing_hold_redaction_and_changed_publication(home, monke
     result = job.run_serve_step(home, now=job.RETRY_SECONDS)
     assert result["skipped"][report_id] == "The publication changed during title generation."
     assert result["remaining"] == 1 and len(backend.specs) == 2
-    assert not (folder / f"{day}-facts.json").exists()
+    assert json.loads(facts.read_text()) == pending
     assert secret not in (job.cache_dir(home) / "journal.jsonl").read_text()
 
 
@@ -477,6 +483,7 @@ def test_latest_publication_with_no_dated_copy_receives_one_title(home, monkeypa
     (folder / "latest-report.md").write_text(body)
     labels = {"headline": "Check the intake register", "gist": "The signed entries matched."}
     backend = use_fake(monkeypatch, Text(json.dumps(labels)))
+    assert not job.serve_due(home, now=0)
     assert job.backfill(home, reports=True)["candidates"] == ["report-" + day]
     assert job.backfill(home, reports=True, limit=1)["remaining"] == 0
     archive, = reads._read_weekly_archive(home, {})["rows"]
