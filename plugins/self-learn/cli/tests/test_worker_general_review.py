@@ -188,3 +188,30 @@ def test_serve_preserves_another_workers_window_without_sleeping(env, monkeypatc
     assert serve._run_worker_job(env.home).status == "idle"
     assert window.read_text() == "4242"
     assert not sleeps
+
+
+def test_worker_stamps_run_metadata_for_plain_and_merge(env, sdk_fake_worker, monkeypatch):
+    from self_learn.ledger_ops import read_proposal
+
+    rid = seed_pending(env)
+    seed_pending(env, "lrn-0000bbbb")
+    monkeypatch.setenv("SELF_LEARN_WORKER_MODEL", "worker-test-model")
+    merge = worker.stage_dir() / "merge-0000cccc.yaml"
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", "\n".join([
+        shim_writes(env, rid), _write_script(merge, MERGE_NO_SHAS)
+    ]))
+    invoke = worker.invocation.write_session
+
+    def change_setting_after_call(spec):
+        outcome = invoke(spec)
+        monkeypatch.setenv("SELF_LEARN_WORKER_MODEL", "next-run-model")
+        return outcome
+
+    monkeypatch.setattr(worker.invocation, "write_session", change_setting_after_call)
+    start = worker._now_iso()
+    result = worker.run(env.home)
+    assert result.valid_landed == 2
+    for path in (env.proposals / f"{rid}.yaml", env.proposals / merge.name):
+        data = read_proposal(path)
+        assert data["model"] == "worker-test-model"
+        assert start <= data["analyzed_at"] <= worker._now_iso()

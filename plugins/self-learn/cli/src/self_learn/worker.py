@@ -59,7 +59,7 @@ from typing import Any, cast
 
 from . import _package_data
 from . import prompt_platform
-from . import attribution, cache_gc, domain, intents, invocation, model_failures, sentinel, settings, telemetry
+from . import attribution, cache_gc, domain, intents, invocation, model_failures, provider, sentinel, settings, telemetry
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
@@ -2882,6 +2882,7 @@ def _harvest(
     foreign: list[Path] | None = None,
     snap0: dict[Path, str] | None = None,
     stage_on: bool = True,
+    metadata: dict[str, str] | None = None,
 ) -> RunResult:
     """Validate + sweep + commit, as ONE locked section (audit 2026-07-16
     round 7 — the invariant: no ledger mutation may precede its lock).
@@ -2935,11 +2936,11 @@ def _harvest(
                     roster,
                     refuse=refuse,
                     foreign=foreign,
-                    snap0=snap0,
+                    snap0=snap0, metadata=metadata,
                 )
             else:
                 result = _validate_written_legacy(
-                    home, staged_or_written, roster, batch=batch, refuse=refuse
+                    home, staged_or_written, roster, batch=batch, refuse=refuse, metadata=metadata
                 )
             _record_refusals(home, batch, result)
             _still_pending(home, result)
@@ -3028,10 +3029,11 @@ class _Verdict:
     dest: Path | None = None
     #: The prepared merge document (record_shas resolved in memory),
     #: ready to write — populated ONLY for a schema-valid merge proposal;
-    #: `None` in every other case. A non-merge success needs nothing
-    #: carried forward: `stamp_proposal` re-reads the file itself.
+    #: `None` in every other case. Plain worker output with CLI-owned
+    #: metadata is carried in plain_data for the journaled copy.
     merge_data: dict | None = None
     body_sha: str | None = None
+    plain_data: dict | None = None
 
     def inputs_changed(self, expected: dict[str, str]) -> bool:
         if self.merge_data is not None:
@@ -3085,6 +3087,7 @@ def _check_proposal_file(
     roster: Roster | None,
     refuse: dict[Path, str],
     dest: Path | None,
+    metadata: dict[str, str] | None = None,
 ) -> _Verdict:
     """THE per-file check (§3.3, B1: one definition, not two) — S4's dry
     pass and both of S8's passes all call this SAME function. It is PURE:
@@ -3133,6 +3136,7 @@ def _check_proposal_file(
     record_sha_matches = False
     is_hook = False
     merge_data: dict | None = None
+    plain_data = None
     body_sha = None
     bucket = _bucket_name(home, dest) if dest is not None else None
     try:
@@ -3154,6 +3158,8 @@ def _check_proposal_file(
             # resolution is attempted (RT5: E-4 survives as this litter
             # rule, never a provenance rule).
             raise ProposalError(f"no batch record for {name}")
+        if metadata is not None:
+            data.update(metadata)
         if is_merge:
             # Members/record_shas are resolved IN MEMORY and
             # validate_merge_proposal runs unconditionally (§3.3) — only
@@ -3189,7 +3195,7 @@ def _check_proposal_file(
                 scope=pending_record.scope,
             )
             if is_hook:
-                _generate_hook_script(pending_record, data)
+                data["script"] = _generate_hook_script(pending_record, data)
             if roster is not None:
                 dishonest = _roster_sha_dishonest(data, roster)
                 if dishonest is not None:
@@ -3197,6 +3203,7 @@ def _check_proposal_file(
             # F-a is satisfied: we are past validation + roster-sha
             # honesty without raising.
             phi = record_sha_matches
+            plain_data = data if metadata is not None else None
     except Exception as exc:  # noqa: BLE001 — unattended: caller deletes + logs (S6)
         error = str(exc)
     return _Verdict(
@@ -3210,6 +3217,7 @@ def _check_proposal_file(
         dest=dest,
         merge_data=merge_data,
         body_sha=body_sha,
+        plain_data=plain_data,
     )
 
 
@@ -3218,6 +3226,7 @@ def _dry_check_batch(
     staged1: list[Path],
     roster: Roster | None,
     dest_map: dict[Path, Path | None],
+    metadata: dict[str, str] | None = None,
 ) -> dict[Path, _Verdict]:
     """Seq-1 S4 — classify every path in ``staged1`` with the SAME
     per-file check S8 performs, mutating NOTHING on disk (B1) — trivially
@@ -3226,7 +3235,7 @@ def _dry_check_batch(
     ``SELF_LEARN_STAGE=0``, the path itself — the caller builds it either
     way; see :func:`run`)."""
     return {
-        path: _check_proposal_file(home, path, roster, {}, dest_map.get(path))
+        path: _check_proposal_file(home, path, roster, {}, dest_map.get(path), metadata)
         for path in staged1
     }
 
@@ -3363,8 +3372,12 @@ def _install_staged(
         # character `.`, not `i`). `_dumps_yaml` (`ledger_ops.py`) is
         # the serialize-only half of `_dump_yaml`, split out for this.
         tmp.write_text(_dumps_yaml(verdict.merge_data), encoding="utf-8", newline="\n")
-    else:
+    elif verdict.plain_data is None:
         tmp.write_text(staged_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    else:
+        # A crash before the final stamp must leave an explicitly unstamped draft.
+        verdict.plain_data.pop("record_sha", None)
+        tmp.write_text(_dumps_yaml(verdict.plain_data), encoding="utf-8", newline="\n")
     digest = sha_anchor(tmp.read_text(encoding="utf-8"))
     journal[dest] = digest
     _write_install_journal(journal)
@@ -3395,6 +3408,7 @@ def _validate_written(
     refuse: dict[Path, str] | None = None,
     foreign: list[Path] | None = None,
     snap0: dict[Path, str] | None = None,
+    metadata: dict[str, str] | None = None,
 ) -> RunResult:
     """Run-sequence step 8 (§3.3), U-attrib shape: TWO passes, in order.
 
@@ -3448,7 +3462,7 @@ def _validate_written(
 
     for path in staged:
         dest = _resolve_destination(path, batch_by_id)
-        verdict = _check_proposal_file(home, path, roster, refuse, dest)
+        verdict = _check_proposal_file(home, path, roster, refuse, dest, metadata)
         if verdict.error is not None:
             log(f"run: invalid worker output {path.name} deleted ({verdict.error})")
             result.invalid_deleted.append(path.name)
@@ -3555,6 +3569,7 @@ def _validate_written_legacy(
     roster: Roster | None = None,
     *,
     batch: list,
+    metadata: dict[str, str] | None = None,
     refuse: dict[Path, str] | None = None,
 ) -> RunResult:
     """``SELF_LEARN_STAGE=0`` (§3.7): today's single-pass behaviour,
@@ -3593,10 +3608,15 @@ def _validate_written_legacy(
         try:
             if verdict.is_merge:
                 assert verdict.merge_data is not None
-                _dump_yaml(verdict.merge_data, path)  # same writer as stamping
+                verdict.merge_data.update(metadata or {})
+                _dump_yaml(verdict.merge_data, path)
                 result.merge_proposed.append(verdict.merge_data["cluster_id"])
                 result.touched.append(path)
             else:
+                if metadata is not None:
+                    data = read_proposal(path)
+                    data.update(metadata)
+                    _dump_yaml(data, path)
                 stamp_proposal(home, verdict.name)
                 result.proposed.append(verdict.name)
                 result.touched.append(path)
@@ -3908,6 +3928,7 @@ def _invoke_claude(
     charter_denials: list[dict[str, Any]] | None = None,
     evidence: RunEvidence | None = None,
     outcomes: list[invocation.Outcome] | None = None,
+    model: str | None = None,
 ) -> None:
     """One model invocation — round 1 (``label=""``) or the repair round
     (``label="repair "``), same exception handling shape as this project
@@ -3949,6 +3970,7 @@ def _invoke_claude(
     repair round is excluded)."""
     spec = invocation.SessionSpec(
         surface="worker-repair" if label == "repair " else "worker",
+        model=model,
         prompt=prompt,
         cwd=home,
         timeout=timeout,
@@ -4102,6 +4124,7 @@ def _run_job(
                     log("run: stage disabled (SELF_LEARN_STAGE=0)")
                 prompt, roster = compose_batch_prompt(home, batch)
                 snap0 = _proposal_snapshot(home)  # S1 — Install-1's baseline now
+                model = provider.model_for("worker", home=home)
                 outcomes: list[invocation.Outcome] = []
                 for attempt in range(2):
                     _invoke_claude(
@@ -4116,7 +4139,7 @@ def _run_job(
                             enforce=_enforce_scope(),
                         ),
                         charter_denials=charter_denials,
-                        evidence=evidence, outcomes=outcomes,
+                        evidence=evidence, outcomes=outcomes, model=model,
                     )  # S2
                     if attempt or not outcomes or not model_failures.should_retry(outcomes[-1]):
                         break
@@ -4191,7 +4214,10 @@ def _run_job(
                     # config-driven disable.
                     log(f"run: repair round disabled ({_repair_source})")
                 else:
-                    verdicts = _dry_check_batch(home, staged1, roster, dest_map1)  # S4
+                    verdicts = _dry_check_batch(
+                        home, staged1, roster, dest_map1,
+                        {"model": model, "analyzed_at": _now_iso()} if stage_on else None,
+                    )
                     n_refused = sum(1 for v in verdicts.values() if v.error is not None)
                     # S5's E — Set-E's text rules (E-1..E-3) ONLY (RT4/RT5:
                     # the two old provenance rules — E-4 batch membership,
@@ -4262,6 +4288,7 @@ def _run_job(
                             repair_timeout_secs(home),
                             home,
                             label="repair ",
+                            model=model,
                             containment=invocation.containment_for(
                                 "worker-repair",
                                 allowed_tools=ALLOWED_TOOLS,
@@ -4372,6 +4399,7 @@ def _run_job(
                     foreign=foreign,
                     snap0=snap0,
                     stage_on=stage_on,
+                    metadata={"model": model, "analyzed_at": _now_iso()},
                 )
                 if outcomes and not outcomes[-1].ok and result.valid_landed:
                     _p("worker.dirty").touch()  # partial output landed; recheck remaining supply
