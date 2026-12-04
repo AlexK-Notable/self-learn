@@ -601,11 +601,12 @@ def _role(
     """:func:`role_of` with rule 10 in full: for an entry the other rules
     call ``user``, the caller's ``sent`` when it passes one (a run that
     swept its sends once, R2), else the sends under ``roots``, swept now."""
+    if sent is not None:
+        return role_of(e, in_subagent_file=in_subagent_file, sent=sent)
     role = role_of(e, in_subagent_file=in_subagent_file)
-    if role != "user":
+    if role != "user" and not (role == "agent" and provenance.is_hc_delivered(_raw_text(e))):
         return role
-    if sent is None:
-        sent = reader.index() if reader else sent_index(roots)
+    sent = reader.index() if reader else sent_index(roots)
     return role_of(e, in_subagent_file=in_subagent_file, sent=sent)
 
 

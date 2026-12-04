@@ -225,6 +225,9 @@ def test_the_persons_own_hc_send_from_an_agent_pane_stays_theirs(tmp_path, words
     assert refs.role_of(delivered, sent=p.sweep([root])) == "agent"  # positive control
     write(root, ORCH, [bang(f'hc send worker "{words}"', 8)])  # the person ran it
     assert refs.role_of(delivered, sent=p.sweep([root])) == "user"
+    recipient = write(root, "recipient", [delivered])
+    assert refs.resolve(recipient.stem, 1, roots=[root], sent=p.sweep([root])).role == "user"
+    assert refs.resolve(recipient.stem, 1, roots=[root]).role == "user"
     assert refs.role_of(delivered) == "agent"  # without the sends there is nothing to tell them apart
 
 
