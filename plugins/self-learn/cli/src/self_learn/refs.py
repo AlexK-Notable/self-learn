@@ -799,9 +799,7 @@ def _match(quote: str, text: str) -> str | None:
 
 
 def _anchor(quote: str) -> str:
-    """The longest run of letters/digits in ``quote``: a cheap raw-line
-    prefilter -- folding never changes such a run, so a line whose raw
-    JSON lacks it cannot match."""
+    """The longest ASCII alphanumeric run in an ellipsis-separated piece."""
     runs = re.findall(r"[A-Za-z0-9]+", quote)
     return max(runs, key=len) if runs else ""
 
@@ -810,11 +808,8 @@ def _find_in(lines: Sequence[str], quote: str, roles: tuple[str, ...] | None = N
     """1-based lines whose entry text contains ``quote`` (exactly or
     folded), limited to entries whose :func:`role_of` is in ``roles``
     when given."""
-    anchor = _anchor(quote)
     hits: list[int] = []
     for i, raw in enumerate(lines, 1):
-        if anchor and anchor not in raw:
-            continue
         e = _entry(raw)
         if e is None or (roles is not None and role_of(e) not in roles):
             continue
