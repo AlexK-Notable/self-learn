@@ -1608,6 +1608,15 @@ def _src_registrations(home: Path, ctx: "_Ctx") -> list[dict]:
     agent_added = {
         str((row.get("args") or [""])[0]) for row in ctx.grant_uses if row.get("verb") == "host add"
     }
+    # Older undo receipts have no registration payload, but the observation
+    # snapshot still binds the original item to its path, kind and time.
+    for key, at in known.items():
+        kind, _, path = key.partition(":")
+        if not at or (kind, path) in current or kind not in {"skills-root", "project"}:
+            continue
+        old_id = item_id("decided.registration", f"{path}@{at}")
+        if _conversation(home, old_id)[1]:
+            current.append((kind, path))
     out: list[dict] = []
     for kind, path in current:
         at = known.get(f"{kind}:{path}")

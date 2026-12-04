@@ -2250,6 +2250,16 @@ def undo(home: Path | str, item_id: str, *, redo: bool = False, note: str | None
     if _ledger_stopped(home):
         raise _held()
     item = _find(home, item_id)
+    if item is None and redo and workspace.ITEM_ID_RE.fullmatch(item_id):
+        rows = workspace.rows(home, item_id)
+        action = next((r for r in reversed(rows) if r.get("kind") in {"undo", "redo"}), {})
+        reg = action.get("registration")
+        if (action.get("kind") == "undo" and isinstance(reg, dict) and reg.get("item") == item_id
+                and reg.get("kind") in {"project", "skills-root"} and isinstance(reg.get("path"), str)):
+            item = attention._new_item("decided.registration", reg["subject"], title=reg["path"],
+                                       since=action.get("at"), registration=reg)
+            if item["id"] != item_id:
+                item = None
     if item is None:
         raise AnswerError(f"unknown item {item_id}", EXIT_UNKNOWN)
     kind = item["kind"]
@@ -2304,5 +2314,8 @@ def undo(home: Path | str, item_id: str, *, redo: bool = False, note: str | None
         raise AnswerError(f"the inverse could not be run: {exc}", EXIT_REFUSED) from exc
     _try_seal(home, item, {"role": "user" if not agent else "agent",
                            "origin": "clicked" if not agent else "agent",
-                           "kind": "redo" if redo else "undo", "text": None, "option": None})
+                           "kind": "redo" if redo else "undo", "text": None, "option": None,
+                           **({"registration": {**item["_registration"], "item": item_id,
+                                                "subject": item["subject"]}}
+                              if kind == "decided.registration" else {})})
     return did
