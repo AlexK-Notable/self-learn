@@ -162,9 +162,12 @@ def test_a_read_that_raises_is_that_request_s_failure(home, monkeypatch):
 def test_only_reads_are_offered():
     """The listener answers what the pages show and nothing that changes
     the ledger. Adding a read is a deliberate edit of this list."""
-    assert sorted(reads.READS) == ["attention", "bucket", "buckets", "config", "host-state",
-                                   "inbox-item", "lessons", "list", "locate", "mine-status",
-                                   "packet", "record", "report", "status", "weekly-report"]
+    assert sorted(reads.READS) == [
+        "attention", "bucket", "buckets", "case-reason", "config", "decisions", "health-detail",
+        "host-add-info", "host-state", "inbox-item", "lessons", "library", "list", "locate",
+        "mine-status", "nightly-run", "nightly-week", "packet", "record", "report", "status",
+        "summary-state", "weekly-archive", "weekly-report",
+    ]
 
 
 # --------------------------------------------------------------- the listener

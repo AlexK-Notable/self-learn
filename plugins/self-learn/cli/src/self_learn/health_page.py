@@ -1,0 +1,136 @@
+"""Recorded job and probe observations and seven local dates of completed steward runs."""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from . import attention, attention_packet, decision_page, premise_sweep, premises, report, serve
+
+
+def nightly_week(home: Path, end: date) -> dict:
+    start = end - timedelta(days=6)
+    days = {str(start + timedelta(days=i)): [] for i in range(7)}
+    errors = []
+    for path in sorted((home / "cases" / "runs").glob("*.json")):
+        try:
+            data = decision_page.manifest(home, path.stem)
+            day = attention._local_day(data.get("completed_at"))
+            if data.get("actor") == "steward" and day in days:
+                if not isinstance(data.get("cases"), dict):
+                    days[day].append(None)
+                    continue
+                _, counts, other = attention_packet.run_case_rows(home, data)
+                days[day].append({**counts, "unknown": other})
+        except (ValueError, OSError):
+            errors.append(path.stem)
+    result = []
+    for day, runs in days.items():
+        counts = Counter()
+        for observed in runs:
+            if observed is not None:
+                counts.update(observed)
+        measured = bool(runs) and None not in runs
+        result.append(dict(date=day, runs=len(runs), total=sum(counts.values()) if measured else None,
+                           outcomes=dict(counts) if measured else None,
+                           state="recorded" if measured else "unavailable" if runs or errors else "no-run"))
+    return {"from": str(start), "to": str(end), "rows": result, "unreadable_runs": errors,
+            "measure": "cases by local completion date of steward run"}
+
+
+def _checks(home: Path, cache: Path) -> dict:
+    sweep = premise_sweep.read_state(cache)
+    stamp = sweep.get("last_finished_at")
+    out = {"as_of": stamp, "state": "unavailable", "pass": None, "fail": None,
+           "unavailable": None, "unjudged": None, "rows": []}
+    if not premise_sweep.enabled(home):
+        return {**out, "state": "off"}
+    if not stamp:
+        return out
+    rows = []
+    for (lesson, premise_id), history in sorted(premise_sweep.read_history(cache).items()):
+        row = history[-1]
+        if row.get("sweep") != stamp:
+            continue
+        if row["state"] == premises.OBS_UNAVAILABLE:
+            state = "unavailable"
+        elif row.get("failing") is True or row.get("claim") == premises.CLAIM_CONTRADICTED:
+            state = "fail"
+        elif row.get("failing") is False or row.get("claim") == premises.CLAIM_HOLDS:
+            state = "pass"
+        else:
+            state = "unjudged"
+        rows.append(dict(lesson_id=lesson, label=premise_id, expected=None,
+                         observed=attention_packet.redact_text(str(row.get("shown") or row.get("reason") or ""))[:240],
+                         state=state))
+    probes, placement = sweep.get("probes"), sweep.get("placement")
+    if not isinstance(probes, int) or not isinstance(placement, int) or len(rows) != probes + placement:
+        return {**out, "rows": rows}
+    counts = Counter(r["state"] for r in rows)
+    return {**out, **{k: counts[k] for k in ("pass", "fail", "unavailable", "unjudged")},
+            "state": "recorded", "rows": rows}
+
+
+def _stamp(value):
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    return value if isinstance(value, str) else None
+
+
+def _jobs(cache: Path) -> list[dict]:
+    jobs = {}
+    sources = (("steward", "steward/journal.jsonl", "ts"), ("overseer", "overseer.journal", "at"),
+               ("mine", "miner/journal.jsonl", "ts"))
+    for job, filename, field in sources:
+        for row in reversed(attention._tail_jsonl(cache / filename)):
+            status, observed = row.get("status"), row.get(field)
+            if row.get("dry_run") or not isinstance(status, str) or not observed:
+                continue
+            state = ("failed" if status in attention._JOB_FAILURES else
+                     "held" if status.startswith("held") else "observed")
+            jobs[job] = dict(job=job, state=state, result=status, observed_at=observed,
+                             expected_at=None, started_at=None, finished_at=None, lateness_secs=None)
+            break
+    for row in attention._tail_jsonl(cache / serve.SERVE_JOURNAL_FILENAME):
+        job, status = row.get("job"), row.get("status")
+        if not isinstance(job, str) or status not in ("job-finished", "crashed"):
+            continue
+        finish = _stamp(row.get("finished_at") or row.get("at"))
+        previous = attention._dt(jobs.get(job, {}).get("observed_at"))
+        current = attention._dt(finish)
+        if previous and current and previous > current:
+            continue
+        result = row.get("result")
+        failed = status == "crashed" or row.get("ok") is False or result in attention._JOB_FAILURES
+        state = "failed" if failed else "held" if str(result).startswith("held") else "finished"
+        jobs[job] = dict(job=job, started_at=_stamp(row.get("started_at")), finished_at=finish, observed_at=finish,
+                         expected_at=None, lateness_secs=None, result=result, state=state)
+    beat = serve.read_heartbeat(cache) or {}
+    if isinstance(beat.get("running"), str) and serve.heartbeat_is_fresh(cache):
+        job = beat["running"]
+        jobs[job] = dict(job=job, state="running", started_at=_stamp(beat.get("running_since")))
+    return list(jobs.values())
+
+
+def health_detail(home: Path) -> dict:
+    cache = attention.cache_dir(home)
+    checks = _checks(home, cache)
+    jobs = _jobs(cache)
+    budget, _, _ = report._budget_signal(home)
+    used = budget["session_baseline_words"]
+    budgets = [dict(label="Session baseline", used=used, limit=report.SESSION_BASELINE_WORDS_ADVISORY,
+                    unit="words", lower_bound=budget["totals_are_lower_bound"],
+                    state="unavailable" if used is None else "warning" if budget["flagged"] else "measured")]
+    for surface in budget["surfaces"]:
+        for skill in surface.get("skills", []):
+            budgets.append(dict(label=skill["name"], used=skill["description_words"],
+                                limit=report.DESCRIPTION_SOFT_MAX_WORDS, unit="words",
+                                state="warning" if skill["over_soft_max"] else "measured"))
+    warnings = []
+    for kind, count in (("budgets", sum(b["state"] == "warning" for b in budgets)),
+                        ("jobs", sum(j["state"] == "failed" for j in jobs)),
+                        ("checks", checks["fail"])):
+        if count:
+            warnings.append(dict(kind=kind, count=count, target="#" + kind))
+    return dict(as_of=date.today().isoformat(), windows={"nightly_days": 7}, metrics=report.ledger_metrics(home),
+                budgets=budgets, jobs=jobs, checks=checks, warnings=warnings)
