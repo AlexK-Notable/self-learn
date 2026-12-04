@@ -27,7 +27,7 @@ from ..index.store import FROM_ENV, LessonIndex, _sections
 from ..invocation.contract import McpTool, McpToolset, ToolReply
 from ..ledger import Bucket, discover_buckets
 from ..provenance import SentIndex
-from ..records import Record
+from ..records import Record, RecordError
 from ..scan import redact
 from .contract import typed_turn_lines
 from .spine import epoch
@@ -131,14 +131,16 @@ def stretches(entries: list[dict | None], sent: SentIndex | None = None) -> list
     return out
 
 
-def load_records(home: Path) -> dict[str, tuple[Bucket, Record]]:
+def load_records(home: Path, unreadable: list[str] | None = None) -> dict[str, tuple[Bucket, Record]]:
     records = {}
     for bucket in discover_buckets(home):
         for folder in ("pending", "resolved"):
             for path in sorted((bucket.path / folder).glob("lrn-*.md")):
                 try:
                     record = Record.from_path(path)
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecordError):
+                    if unreadable is not None:
+                        unreadable.append(str(path.relative_to(home)))
                     continue
                 records[record.id] = (bucket, record)
     return records

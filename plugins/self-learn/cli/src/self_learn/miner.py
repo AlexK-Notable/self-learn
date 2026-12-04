@@ -1194,10 +1194,7 @@ class MineResult:
     #: True iff the landing commit failed — the records are on disk and
     #: untracked. Drives ``status`` (and thus `mine status` + the CLI exit).
     landing_uncommitted: bool = False
-    #: FW-53: ledger files skipped by the reconciliation index because
-    #: they failed to decode as UTF-8 — degrade (skip, count, land the
-    #: rest), never wedge the whole run, but never silently either;
-    #: journaled every time it is non-empty.
+    #: Ledger-relative paths that planning could not read or parse.
     corrupt_records: list[str] = field(default_factory=list)
     #: U-cursorhold O-3: distinct session ids whose cursor this run HELD
     #: (withheld from the advance) because a cap drop cited them and they
@@ -1882,11 +1879,12 @@ def _find_record_path(home: Path, rid: str) -> tuple[Record, Path] | None:
     for bucket in discover_buckets(home):
         for sub in ("pending", "resolved"):
             path = bucket.path / sub / f"{rid}.md"
-            if path.is_file():
-                try:
-                    return Record.from_path(path), path
-                except (RecordError, UnicodeDecodeError):
-                    return None
+            try:
+                return Record.from_path(path), path
+            except FileNotFoundError:
+                continue
+            except (OSError, RecordError, UnicodeDecodeError) as exc:
+                raise _LandingHeld(f"target record {rid} is unreadable") from exc
     return None
 
 
@@ -2221,7 +2219,7 @@ def _land_rule_check(st: _Landing, check: dict) -> str:
     rid = str(check["record"])
     situation = check["situation"]["ref"]
     origin = _ref_origin(situation)
-    found = _find_record(home, rid)
+    found = _find_record_path(home, rid)
     if found is None or found[0].status != "routed":
         _outcome(result, origin, "fire-skipped", record=rid,
                  reason="the record is gone" if found is None else f"the record is {found[0].status}, not routed")
@@ -3503,7 +3501,11 @@ def _run_session_engine(
     failing = engine_mod.Failures.load(mdir)
     try:
         search_mode = index.mode()[0] if index is not None else "lexical-only"
-        records = mining_tools.load_records(home)
+        records = mining_tools.load_records(home, result.corrupt_records)
+        if result.corrupt_records:
+            jbase["corrupt_records"] = result.corrupt_records
+            log(f"run {run_id}: skipped {len(result.corrupt_records)} unreadable record(s); paths in the journal")
+        known_records = frozenset(records) | {Path(path).stem for path in result.corrupt_records}
         for s in sorted(slices, key=lambda s: failing.count(str(s.path), s.start_line) > 0):
             if s.session_id in seen or len(to_call) >= cfg.max_sessions:
                 # one file per session id a run (the other is judged next
@@ -3602,7 +3604,7 @@ def _run_session_engine(
                 continue
             res = engine_mod.check_session(
                 plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
-                judged_uuids=plan_judged.get(plan.session_id, snapshot), known_records=frozenset(records),
+                judged_uuids=plan_judged.get(plan.session_id, snapshot), known_records=known_records,
                 search_mode=search_mode, sent=sent,
             )
             results[plan.session_id] = res

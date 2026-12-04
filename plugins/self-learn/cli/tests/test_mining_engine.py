@@ -1351,6 +1351,21 @@ def test_a_subagent_line_s_origin_is_read_by_the_steward(home, root, tmp_path):
 # ------------------------------------------- branches the gate found untested
 
 
+def test_malformed_target_waits_while_unrelated_work_lands(home, root, backend, tmp_path):
+    rid = "lrn-a07ea011"
+    target = put_record(home, rid)
+    original = target.read_bytes()
+    target.write_text("damaged frontmatter")
+    sid = "s1badrec-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()], sightings=[_sighting(sid, rid)])
+    first = run(home)
+    assert len(first.landed) == 1 and any(target.name in name for name in first.corrupt_records)
+    assert len(_waiting()) == 1
+    target.write_bytes(original)
+    assert run(home).folded == [rid] and not _waiting()
+
+
 def test_a_rule_check_against_a_record_not_routed_spools_no_fire(home, root, backend, tmp_path, monkeypatch):
     rid = "lrn-0000f1b1"
     put_record(home, rid)  # pending, not routed

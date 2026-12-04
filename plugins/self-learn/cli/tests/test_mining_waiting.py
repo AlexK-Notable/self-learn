@@ -2336,7 +2336,7 @@ def _fork_sharing_a_moment(home, root, backend, tmp_path, monkeypatch, kind, too
 @pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
 def test_fork_event_is_deduped_after_a_preintent_fault(home, root, backend, tmp_path, monkeypatch, kind):
     _fork_sharing_a_moment(home, root, backend, tmp_path, monkeypatch, kind, True)
-    lookup = "_find_record" if kind == "fire" else "_live_record"
+    lookup = "_find_record_path" if kind == "fire" else "_live_record"
     real = getattr(miner, lookup)
     faults = []
     def fault(*args):
