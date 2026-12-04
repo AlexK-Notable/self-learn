@@ -248,7 +248,7 @@ def test_hidden_today_waits_to_claim_and_links_to_the_exact_finding(tmp_path, mo
     client = request_today(tmp_path, monkeypatch)
     key = "1" * 24
     monkeypatch.setattr(ledger, "weekly_archive", lambda *a, **kw: {
-        "rows": [{"date": "2026-04-12", "open": 0, "answered": 1}], "pending_answer_uses": [key]})
+        "rows": [{"date": "2026-04-12", "open": 0, "answered": 1}], "pending_answer_uses": [] if any(c[2] == "ack" for c in calls) else [key]})
     calls = []
     async def verb(argv):
         assert argv[:2] == ["attention", "answer-notice"] and argv[3] == key
@@ -259,7 +259,9 @@ def test_hidden_today_waits_to_claim_and_links_to_the_exact_finding(tmp_path, mo
         return RunResult(exit_code=0, stdout=json.dumps(data))
     monkeypatch.setattr(client.app.state.runner, "run", verb)
     page = today_browser.new_page()
-    page.add_init_script("Object.defineProperty(document, 'hidden', {get: () => !window.showToday})")
+    page.add_init_script("""Object.defineProperty(document, 'hidden', {get: () => !window.showToday});
+        window.EventSource = class { constructor() { window.source = this; } };
+        document.addEventListener("self-learn:refresh", () => { window.receivedRefresh = true; });""")
     def serve(route):
         path = urlsplit(route.request.url).path
         if path == "/events":
@@ -286,5 +288,13 @@ def test_hidden_today_waits_to_claim_and_links_to_the_exact_finding(tmp_path, mo
         expect(link).to_have_attribute("href", "/overseer-report/2026-04-12/2#obs-aabbccdd")
         expect(notice).to_have_count(0)
         assert [c[2] for c in calls] == ["claim", "ack"] and calls[0][-1] == calls[1][-1]
+        page.evaluate("window.source.onmessage({data: JSON.stringify({type: 'refresh', scope: 'front'})})")
+        page.wait_for_function("window.receivedRefresh === true")
+        expect(link).to_be_visible()
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            page.get_by_role("button", name="Dismiss", exact=True).click()
+        expect(link).to_have_count(0)
+        expect(page.locator("#today-weekly h3")).to_be_visible()
+        assert len(calls) == 2
     finally:
         page.close()

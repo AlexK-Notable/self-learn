@@ -62,6 +62,17 @@ document.addEventListener("keydown", (event) => {
       const ack = await post("ack", key);
       if (ack.state !== "seen") { node.hidden = true; retry = 1; }
       else {
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "btn";
+        dismiss.textContent = "Dismiss";
+        dismiss.addEventListener("click", () => {
+          const reportLink = node.closest("section")?.querySelector("a:not(.today-answer-slot a)");
+          node.parentElement.remove();
+          reportLink?.focus();
+          document.dispatchEvent(new CustomEvent("self-learn:release-reload"));
+        });
+        node.append(" ", dismiss);
         node.dataset.paintedNotice = "";
         delete node.dataset.answerNotice;
       }
@@ -70,6 +81,7 @@ document.addEventListener("keydown", (event) => {
       retry = 5;
     } finally {
       running.delete(node);
+      if (node.hidden) document.dispatchEvent(new CustomEvent("self-learn:release-reload"));
       if (retry && node.isConnected) setTimeout(() => present(node), retry * 1000);
     }
   }
