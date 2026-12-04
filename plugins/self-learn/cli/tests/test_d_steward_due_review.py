@@ -154,3 +154,34 @@ def test_an_open_slot_reads_the_manifests_once_for_all_its_readers(tmp_path, mon
     reads.clear()
     steward._eligible_lessons(home)
     assert reads
+
+
+def test_a_lesson_still_held_is_not_owed_however_it_was_handed_back(tmp_path, monkeypatch):
+    """D-5 hold control, through the real eligibility reader: a handed-back
+    lesson in a real bucket makes a quiet night due; the same lesson while
+    the overseer still holds it does not (it is not eligible at all)."""
+    from self_learn.ledger_ops import create_record, find_record_path
+    from support import make_behavior
+
+    serve._manifest_cache = None
+    home = make_home(tmp_path)
+    rid = "lrn-0cad00f1"
+    create_record(home, make_behavior(scope="user", record_id=rid))
+    (home / "config.yaml").write_text("steward:\n  enabled: true\n", encoding="utf-8")
+    commit_all(home, "an old pending lesson")
+    rel = find_record_path(home, rid).relative_to(home).as_posix()
+    version = git(home, "rev-parse", f"HEAD:{rel}").stdout.strip()
+    cache = tmp_path / "cache"
+    (cache / "steward").mkdir(parents=True)
+    _night(monkeypatch, target=NOW - 2 * HOUR, mine_finished=NOW - HOUR)
+    manifests = [_run(NOW - 25 * HOUR, rid, {"state": "returned", "input_version": version})]
+    monkeypatch.setattr(serve.steward, "committed_manifests", lambda home: manifests)
+    monkeypatch.setattr(serve.steward, "last_run_iso", lambda actual=None: _iso(NOW - 24 * HOUR))
+    monkeypatch.setattr(serve, "_input_commit_epoch", lambda home, path: NOW - 40 * HOUR)
+    monkeypatch.setattr(serve, "_premise_review_overdue", lambda *args: False)
+    monkeypatch.setattr(serve, "_premise_extract_waiting", lambda home: False)
+    assert [p.stem for p in serve._eligible_input_paths(home)] == [rid]  # control
+    assert serve._steward_is_due(home, cache, NOW)
+    monkeypatch.setattr(serve.steward.cases, "held_lessons", lambda home: {rid})
+    assert serve._eligible_input_paths(home) == []
+    assert not serve._steward_is_due(home, cache, NOW)
