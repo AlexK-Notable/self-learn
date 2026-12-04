@@ -21,6 +21,7 @@ zero and never as a crash: a half-working CLI still draws a page.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any
 
 __all__ = [
@@ -206,6 +207,7 @@ def _counters(report: dict, metrics: Any, supply_mix: Any) -> list[tuple[str, st
 
 
 def _tiles(report: dict, metrics: Any, status_buckets: Any) -> list[dict]:
+    live_known = isinstance(report.get("routed_live"), list)
     live = _list(report.get("routed_live"))
     places = {(r.get("scope"), r.get("bucket")) for r in live}
     metrics = metrics if isinstance(metrics, dict) else {}
@@ -226,18 +228,13 @@ def _tiles(report: dict, metrics: Any, status_buckets: Any) -> list[dict]:
         waiting_note = f"the oldest has waited {days_in_words(oldest)}" if oldest else "the oldest arrived today"
 
     wait = metrics.get("time_to_triage_median_days")
-    if not metrics:  # status could not be read: say so, never "no lesson decided yet"
-        wait_value, wait_note = NOT_KNOWN, ""
-    elif isinstance(wait, (int, float)) and not isinstance(wait, bool):
-        if wait < 1:
-            wait_value = "under a day"
-        elif wait == int(wait):
-            wait_value = days_in_words(int(wait))
-        else:
-            wait_value = f"{round(wait, 1):g} days"
+    if isinstance(wait, (int, float)) and not isinstance(wait, bool):
+        wait_value = f"{wait:g} {'day' if wait == 1 else 'days'}"
         wait_note = "half are decided within this long"
-    else:
+    elif wait is None and "time_to_triage_median_days" in metrics:
         wait_value, wait_note = "none yet", "no lesson has been decided yet"
+    else:
+        wait_value, wait_note = NOT_KNOWN, ""
 
     ever = _int(report.get("routed_ever"))
     fixed = _int(report.get("superseded_after_routing"))
@@ -246,23 +243,27 @@ def _tiles(report: dict, metrics: Any, status_buckets: Any) -> list[dict]:
         corrected_value, corrected_note = NOT_KNOWN, ""
     else:
         corrected_value = f"{fixed}"
-        pct = f"{round(rate * 100)}%: " if isinstance(rate, (int, float)) and not isinstance(rate, bool) else ""
-        corrected_note = f"of {ever} put to use, {pct}replaced later by a better rule"
+        pct = f"{round(rate * 100, 1):g}% of" if isinstance(rate, (int, float)) and not isinstance(rate, bool) else "Of"
+        corrected_note = f"{pct} {ever} ever put to use"
 
     return [
         {
             "label": "Rules in use",
-            "value": str(len(live)),
-            "note": f"in {len(places)} {'place' if len(places) == 1 else 'places'}" if live else "none yet",
+            "value": str(len(live)) if live_known else NOT_KNOWN,
+            "note": f"in {len(places)} {'place' if len(places) == 1 else 'places'}" if live else ("none yet" if live_known else ""),
         },
         {
             "label": "Waiting for a decision",
             "value": NOT_KNOWN if pending is None else str(pending),
             "note": waiting_note,
         },
-        {"label": "Typical wait", "value": wait_value, "note": wait_note},
-        {"label": "Rules later corrected", "value": corrected_value, "note": corrected_note},
+        {"label": "Median time to decision", "value": wait_value, "note": wait_note},
+        {"label": "Replaced or retired after placement", "value": corrected_value, "note": corrected_note},
     ]
+
+
+def _lesson_title(row: dict) -> str:
+    return _text(row.get("display_title")) or _text(row.get("title"))
 
 
 def _rule_rows(report: dict) -> list[dict]:
@@ -274,7 +275,8 @@ def _rule_rows(report: dict) -> list[dict]:
         rows.append(
             {
                 "id": _text(r.get("id")),
-                "title": _text(r.get("title")) or NO_TEXT,
+                "title": _lesson_title(r) or NO_TEXT,
+                "original": _text(r.get("title")),
                 "what": what,
                 "where": where,
                 "age": age,
@@ -303,7 +305,7 @@ def _seen_again(report: dict) -> list[dict]:
             rid,
             {
                 "id": rid,
-                "title": _text(s.get("title")) or NO_TEXT,
+                "title": _lesson_title(s) or NO_TEXT,
                 "where": _text(s.get("bucket_label")),
                 "count": 0,
                 "last": "",
@@ -406,7 +408,7 @@ def _deferred_rows(report: dict, titles: dict[str, str] | None) -> list[dict]:
 
 
 def _dismissed_rows(report: dict) -> list[dict]:
-    titles = {_text(r.get("id")): _text(r.get("title")) for r in _list(report.get("routed_live"))}
+    titles = {_text(r.get("id")): _lesson_title(r) for r in _list(report.get("routed_live"))}
     rows = []
     for r in _list(report.get("suspects_dismissed")):
         rid = _text(r.get("id"))
@@ -439,7 +441,7 @@ def _inactive_here(report: dict) -> list[dict]:
     """``inactive_here``: lessons and guards inactive on this machine
     because of the operating system (S-203), read-only. A row
     whose id starts with a lesson id links to that lesson."""
-    titles = {_text(r.get("id")): _text(r.get("title")) for r in _list(report.get("routed_live"))}
+    titles = {_text(r.get("id")): _lesson_title(r) for r in _list(report.get("routed_live"))}
     rows = []
     for r in _list(report.get("inactive_here")):
         ident = _text(r.get("id"))
@@ -609,7 +611,7 @@ def build_health(
     total = len(rules)
     q = query.strip().lower()
     if q:
-        rules = [r for r in rules if q in f"{r['title']} {r['what']} {r['where']}".lower()]
+        rules = [r for r in rules if q in f"{r['title']} {r['original']} {r['what']} {r['where']}".lower()]
     matched = len(rules)
     shown = rules if show_all else rules[:DEFAULT_LIMIT]
     return {
@@ -617,6 +619,7 @@ def build_health(
         "series": series,
         "supply_mix": supply_mix if isinstance(supply_mix, dict) else None,
         "rules": shown,
+        "rules_known": isinstance(report.get("routed_live"), list),
         "rules_total": total,
         "rules_matched": matched,
         "rules_hidden": matched - len(shown),
@@ -637,4 +640,75 @@ def build_health(
         "bucket_counts": _bucket_counts(report),
         "reference_note": _reference_note(report),
         "warnings": _warnings(report),
+    }
+
+
+def _date(value: Any) -> date | None:
+    try:
+        return date.fromisoformat(value) if isinstance(value, str) and len(value) == 10 else None
+    except ValueError:
+        return None
+
+
+def health_week(series: Any, week: int, windows: Any = None) -> dict:
+    """Select calendar dates from the producer's local history, newest week first."""
+    received = series.get("rows") if isinstance(series, dict) else None
+    by_date = {day: row for row in _list(received) if (day := _date(row.get("date"))) is not None}
+    end = start = None
+    rows = []
+    earlier = False
+    if by_date and week <= (max(by_date) - date.min).days // 7:
+        end = max(by_date) - timedelta(days=7 * week)
+        start = end - timedelta(days=min(6, (end - date.min).days))
+        earlier = min(by_date) < start
+        rows = [by_date[day] for day in sorted(by_date) if start <= day <= end]
+    run_window = next(
+        (window for window in _list(windows)
+         if start is not None and _date(window.get("start")) == start
+         and _date(window.get("end")) == end and not window.get("error")
+         and window.get("availability", "available") == "available"),
+        None,
+    )
+    nightly = False
+    if run_window is not None and isinstance(run_window.get("rows"), list):
+        run_rows = sorted(_list(run_window["rows"]), key=lambda row: _text(row.get("date")))
+        expected = [start + timedelta(days=i) for i in range(7)] if start is not None else []
+        if [_date(row.get("date")) for row in run_rows] == expected and all(
+            isinstance(row.get("decided"), dict) for row in run_rows
+        ):
+            rows, nightly = run_rows, True
+    return {
+        "week": week,
+        "caption": (
+            f"{start:%d %b %Y} – {end:%d %b %Y}" if start is not None and end is not None and rows else ""
+        ),
+        "earlier": earlier,
+        "known": isinstance(received, list) and (not received or bool(by_date)),
+        "rows": rows,
+        "nightly": nightly,
+    }
+
+
+_WARNING_TARGETS = {"budget": "word-limits", "checks": "checks", "jobs": "jobs"}
+
+
+def health_snapshot(data: Any, fallback: dict) -> dict:
+    """Project optional health-detail fields. Older reads still supply the dated ledger snapshot."""
+    data = data if isinstance(data, dict) else {}
+    warnings = []
+    for row in _list(data.get("warnings")):
+        kind = _text(row.get("kind"))
+        target = _text(row.get("target")).lstrip("#")
+        target = target if target in _WARNING_TARGETS.values() else _WARNING_TARGETS.get(kind, "")
+        if target:
+            warnings.append({"target": target, "count": _int(row.get("count"))})
+    if not isinstance(data.get("warnings"), list) and fallback["warnings"]:
+        warnings.append({"target": "word-limits", "count": len(fallback["warnings"])})
+    return {
+        "as_of": _text(data.get("as_of")) or fallback["generated"],
+        "windows": data.get("windows"),
+        "budgets": _list(data.get("budgets")) if isinstance(data.get("budgets"), list) else None,
+        "jobs": _list(data.get("jobs")) if isinstance(data.get("jobs"), list) else None,
+        "checks": data.get("checks") if isinstance(data.get("checks"), dict) else None,
+        "warnings": warnings,
     }

@@ -1,30 +1,18 @@
 {% extends "base.html" %}
+{% import "partials/components.html" as ui %}
 {% block title %}self-learn — Health{% endblock %}
 {% block page_kind %}report{% endblock %}
-
-{% block status_strip %}
-<div class="status-strip">
-  <span class="brand">self-learn</span>
-  <a data-key-action="up" href="/" title="Back to the front page (Esc or h)">&larr; Front</a>
-  <span class="status-item">report</span>
-</div>
+{% block page_styles %}<link rel="stylesheet" href="/static/health.css">{% endblock %}
+{% block extra_scripts %}<script src="/static/health.js" defer></script>{% endblock %}
+{% block crumbs %}
+{% call ui.crumbs("Location") %}<a href="/">Today</a> / <span aria-current="page">Health</span>{% endcall %}
 {% endblock %}
 
 {% block content %}
-{# Humane lane 2 (S-137, 09 §2.7): the Health page. The facts are
-   `report --json` and `status --json`'s counts, arranged in words by
-   health.build_health -- nothing here is computed in the template, and no
-   raw JSON is printed. Every rule is listed by its own text, never by id.
-   Charts are charts.py's server-side SVG (counted, each with a table view). #}
 {% if lazy %}
-{# The page shell: the facts below take seconds to count on a large ledger,
-   so the page appears first and asks for them (the same after-load
-   pattern as Home's "Needs your answer" tile; `data-background-read`
-   keeps a key from waiting on it, `data-lazy-section` gives app.js its
-   error and retry state). #}
-<div id="health-body" class="health-page lazy-section" data-lazy-section data-background-read aria-busy="true"
-     hx-get="/report/body{{ lazy_query }}" hx-trigger="load, retry-lazy" hx-swap="outerHTML">
-  <h1>Health</h1>
+<div id="health-body" class="health-page health-loading lazy-section" data-lazy-section data-background-read aria-busy="true"
+     hx-get="{{ body_url }}" hx-trigger="load, retry-lazy" hx-swap="outerHTML">
+  {{ ui.page_header("System health") }}
   <p class="lazy-loading" role="status">Counting the ledger&hellip;</p>
 </div>
 {% else %}
