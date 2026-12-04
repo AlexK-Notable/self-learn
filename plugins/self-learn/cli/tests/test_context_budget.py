@@ -1830,3 +1830,21 @@ class TestNitFixes:
         row = _one_unpathed_row("user", "missing-topic", missing)
         assert row["state"] == "absent"
         assert row["file_words"] is None
+
+
+def test_project_rules_count_only_for_sessions_in_their_project(env):
+    _set_user_claude_md(env, _n_words(1000))
+    for host in [env.host, env.host.parent / "second"]:
+        if host != env.host:
+            init_repo(host)
+            _add_project_host(env, host)
+        (host / "CLAUDE.md").write_text(_n_words(80))
+        rules = host / ".claude" / "rules"
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / "local.md").write_text(_n_words(4000))
+    budget = report.context_budget(env.ledger, TODAY)["budget"]
+    assert budget["session_baseline_words"] == 1000
+    assert budget["largest_project_words"] == 4080
+    assert budget["session_max_words"] == 5080
+    assert budget["all_hosts_words"] == 9160
+    assert budget["flagged"] is False

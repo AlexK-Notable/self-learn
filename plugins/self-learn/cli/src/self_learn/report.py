@@ -1402,10 +1402,16 @@ def _budget_signal(home: Path) -> tuple[dict, dict, list[dict]]:
         surfaces_unmeasured > 0 or skill_row.get("skills_unreadable", 0) > 0
     )
 
-    baseline_ok = [
-        r for r in (user_row, skill_row, *unpathed_rows) if r["state"] == "ok"
-    ]
-    ok_project = [r for r in project_rows if r["state"] == "ok"]
+    baseline_ok = [r for r in (user_row, skill_row) if r["state"] == "ok"]
+    project_words = {r["key"]: r["file_words"] for r in project_rows if r["state"] == "ok"}
+    for rule in unpathed_rows:
+        if rule["state"] != "ok":
+            continue
+        scope = rule["key"].partition(":")[0]
+        if scope == "user":
+            baseline_ok.append(rule)
+        else:
+            project_words[scope] = project_words.get(scope, 0) + rule["file_words"]
 
     if surfaces_measured == 0:
         session_baseline_words = None
@@ -1419,24 +1425,19 @@ def _budget_signal(home: Path) -> tuple[dict, dict, list[dict]]:
     else:
         session_baseline_words = sum(r["file_words"] for r in baseline_ok)
         session_baseline_tokens_est = _tokens_est(session_baseline_words)
-        if ok_project:
-            largest = max(ok_project, key=lambda r: r["file_words"])
-            largest_project_words = largest["file_words"]
-            largest_project_key = largest["key"]
+        if project_words:
+            largest_project_key = max(project_words, key=lambda key: project_words[key])
+            largest_project_words = project_words[largest_project_key]
         else:
             largest_project_words = None
             largest_project_key = None
         session_max_words = session_baseline_words + (largest_project_words or 0)
         session_max_tokens_est = _tokens_est(session_max_words)
-        all_hosts_words = session_baseline_words + sum(
-            r["file_words"] for r in ok_project
-        )
+        all_hosts_words = session_baseline_words + sum(project_words.values())
         flagged = session_baseline_words >= SESSION_BASELINE_WORDS_ADVISORY
 
-    if flagged:
-        candidates = [r for r in (user_row, skill_row, *unpathed_rows) if r["state"] == "ok"]
-        if candidates:
-            max(candidates, key=lambda r: r["file_words"])["flagged"] = True
+    if flagged and baseline_ok:
+        max(baseline_ok, key=lambda r: r["file_words"])["flagged"] = True
 
     signal = {
         "severity": "informational",
