@@ -1644,6 +1644,13 @@ def run_one_job(
             _log_job_crash(home, cache_dir, job.name, exc)
         finally:
             _jobs_in_flight -= 1
+    # Keep the scheduler's observed times. A returned job may itself report a
+    # hold or a partial result, so "finished" alone is not a success verdict.
+    _append_serve_journal(cache_dir, {
+        "status": "job-finished", "job": job.name, "ok": record.ok,
+        "started_at": record.started_at, "finished_at": record.finished_at,
+        "result": getattr(record.result, "status", None),
+    })
     write_heartbeat(
         cache_dir,
         pid=pid if pid is not None else os.getpid(),

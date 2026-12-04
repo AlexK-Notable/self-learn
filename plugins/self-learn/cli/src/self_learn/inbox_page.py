@@ -39,6 +39,7 @@ file (``cases.decided_text``).
 from __future__ import annotations
 
 import contextvars
+from itertools import islice
 import re
 import sys
 import threading
@@ -219,7 +220,7 @@ def weekly_report(home: Path, date: str | None = None) -> dict:
         return {"text": None, "error": NO_SUCH_REPORT}
     path = Path(home) / "overseer" / (f"{date}-report.md" if date else "latest-report.md")
     try:
-        return {"text": path.read_text(encoding="utf-8"), "error": None}
+        return {"text": path.read_bytes().decode("utf-8"), "error": None}
     except FileNotFoundError:
         return {"text": None, "error": NO_REPORT_YET if date is None else NO_SUCH_REPORT}
     except (OSError, UnicodeDecodeError) as exc:
@@ -277,7 +278,7 @@ def _next_job(home: Path) -> str | None:
 def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bool = False,
               with_packet: bool = False, with_answered: bool = False, subject: str | None = None,
               reply: dict | None = None, with_report: bool = False,
-              report_date: str | None = None) -> dict:
+              report_date: str | None = None, with_question: bool = False) -> dict:
     """What one inbox item's page, or one action on it, needs, in one
     answer. As asked:
 
@@ -320,7 +321,9 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
         own = collected if any(i.get("id") == item_id for i in collected) else None
         state, built, error = packet(home, item_id, items=own)
         out.update(packet=built, packet_state=state, packet_error=error)
-    if with_answered:
+        if built and (built.get("item") or {}).get("kind") == "decided.steward-run":
+            out["summary"] = summary_state(home, "inbox-item", item_id, built=built)
+    if with_answered or (with_question and listed is None):
         found = gone = None
         if listed is None and ITEM_ID_RE.fullmatch(item_id):
             found = answered(home, item_id=item_id)
@@ -334,4 +337,233 @@ def item_page(home: Path, item_id: str, *, with_list: bool = True, with_rows: bo
     if with_report or report_date is not None:
         date = report_date if report_date is not None else _report_date_of(listed)
         out["report"] = None if date is None else {"date": date, **weekly_report(home, date)}
+    if with_question:
+        selected = listed or out.get("answered") or out.get("successor")
+        out["report_question"] = item_report_question(home, selected, collected, day=report_date)
     return out
+
+
+def archive_headers(home: Path, *, start: str = "", end: str = "9999", before: str | None = None,
+                    limit: int | None = None):
+    """Read only one bounded heading per requested date. The body stays on disk."""
+    from . import weekly_facts
+
+    dates = (d for d in report_dates(home) if start <= d <= end and (before is None or d < before))
+    for day in islice(dates, limit):
+        error = None
+        try:
+            with (home / "overseer" / f"{day}-report.md").open("rb") as handle:
+                heading = weekly_facts.parse_heading(handle.readline(1024).decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            heading, error = None, str(exc)
+        run_id = heading.get("run") if heading and heading["date"] == day else None
+        yield {"date": day, "run_id": run_id, "error": error}
+
+
+def _weekly_manifest(home: Path, run: str | None, day: str | None) -> dict:
+    from . import decision_page
+
+    if not run or not re.fullmatch("[a-f0-9]{6,16}", run):
+        return {}
+    try:
+        data = decision_page.manifest(home, run)
+    except (OSError, ValueError):
+        return {}
+    if data.get("actor") != "overseer" or data.get("date", day) != day:
+        return {}
+    return data
+
+
+_QUESTION_LINE = re.compile(r"[-*+]\s+(q-[a-z0-9-]+|um-[0-9a-z]+@r\d+):\s*(.*)")
+_ARCHIVE_TAIL_BYTES = 8192
+
+
+def _archive_subjects(path: Path) -> tuple[list[str], int] | None:
+    """Older publications have no compact index. Inspect only the bounded tail
+    containing the published question list. Missing/truncated means unknown."""
+    with path.open("rb") as handle:
+        offset = max(0, handle.seek(0, 2) - _ARCHIVE_TAIL_BYTES)
+        handle.seek(offset)
+        tail = handle.read(_ARCHIVE_TAIL_BYTES)
+    if offset:
+        tail = tail.partition(b"\n")[2]  # possibly half a UTF-8 character/heading
+    block = re.search(r"^## Questions for you[ \t]*\r?$\n(.*?)(?=^## |\Z)",
+                      tail.decode("utf-8"), re.M | re.S)
+    if block is None:
+        return None
+    subjects, loose = [], 0
+    for line in block[1].splitlines():
+        words = line.strip()
+        if not words or words.strip("-*+ .").lower() in ("none", "none this week", "no questions"):
+            continue
+        match = _QUESTION_LINE.fullmatch(words)
+        if match:
+            subjects.append(match[1])
+        elif re.match(r"^[-*+]\s+", words):
+            loose += 1
+        else:
+            # Wrapped or unstructured prose does not establish a question count.
+            return None
+    return list(dict.fromkeys(subjects)), loose
+
+
+def _question_states(home: Path, subjects: list[str]) -> dict:
+    from . import weekly_facts
+    from .overseer import conversation
+    if not subjects:
+        return {}
+    try:
+        conversation._load_questions(home)
+    except (OSError, ValueError, conversation.ConversationError):
+        return {}
+    return weekly_facts.question_states(home, subjects)
+
+
+def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
+    headers = list(archive_headers(home, before=before, limit=limit + 1))
+    rows = []
+    subjects = []
+    for entry in headers[:limit]:
+        found = None
+        if not entry["error"]:
+            try:
+                found = _archive_subjects(home / "overseer" / f"{entry['date']}-report.md")
+            except (ValueError, OSError) as exc:
+                entry["error"] = str(exc)
+        subjects.append(found)
+        rows.append({**entry, "headline": None, "gist": None})
+    states = _question_states(home, [q for found in subjects if found for q in found[0]])
+    for row, found in zip(rows, subjects):
+        for key in ("open", "answered", "closed", "unknown"):
+            row[key] = None if found is None else sum(
+                states.get(q, {}).get("state", "unknown") == key for q in found[0])
+        if found is not None:
+            row["unknown"] += found[1]
+    return {"rows": rows, "next": rows[-1]["date"] if len(headers) > limit else None}
+
+
+def summary_state(home: Path, kind: str, ref: str, *, text: str | None = None,
+                  built: dict | None = None) -> dict:
+    from . import summarise
+    scheduled = summarise.scheduled_in_short(text)
+    if kind == "overseer-report" and text is None:
+        src = weekly_report(home, None if ref == "latest" else ref)
+        if src["error"]:
+            return {"ref": ref, "availability": "unavailable", "error": src["error"]}
+        text = src["text"]
+        scheduled = summarise.scheduled_in_short(text)
+    if kind == "inbox-item" and (not built or (built.get("item") or {}).get("kind") not in summarise.REPORT_ITEM_KINDS):
+        return {"ref": ref, "availability": "unavailable", "error": "no report packet for this item"}
+    state = summarise.state(home, kind, ref, text=text, packet=built)
+    return {**state, "source_hash": state["sha256"], "scheduled": scheduled,
+            "counted": ((built or {}).get("run") or {}).get("in_short"), "saved": state["summary"],
+            "availability": "unavailable" if state["error"] else "available"}
+
+
+def _report_questions(home: Path, report_id: str, prompts: dict, *, items: list | None = None,
+                      manifest: dict | None = None) -> list:
+    from . import attention, record_page
+    if not prompts:
+        return []
+    published = [{"subject_id": q, "prompt": prompt} for q, prompt in prompts.items()]
+    if items is None:
+        # Only question and successor bindings are needed. Avoid collect()'s
+        # registration snapshot, case index and conversation-per-item walk.
+        ctx = attention._Ctx(home, attention.cache_dir(home), attention._now(), True,
+                             attention._statements(home), attention._choices(home), attention._outcomes(home),
+                             attention._withdrawn(home), [])
+        items = attention._src_asks(home, ctx) + attention._src_withdrawn(home, ctx)
+    answers = record_page.optional_producer("report_answers")
+    if answers:
+        snapshots = (manifest or {}).get("questions")
+        snapshots = snapshots.get("questions") if isinstance(snapshots, dict) else None
+        extra = {"published": [r for r in snapshots if isinstance(r, dict)]} if isinstance(snapshots, list) else {}
+        return answers.project_questions(home, report_id, published, items=items, **extra)
+    bindings = {row["subject"]: row for row in items if row["kind"].startswith("ask.")}
+    states = _question_states(home, list(prompts))
+    return [{**row, "report_id": report_id, "item_id": bindings.get(row["subject_id"], {}).get("id"),
+             "kind": None, "options": [], "can_change": False, "receipt": None, "successor_id": None,
+             **states.get(row["subject_id"], {"state": "unknown"})} for row in published]
+
+
+def item_report_question(home: Path, item: dict | None, items: list, day: str | None = None) -> dict | None:
+    """The newest publication that names this item's exact question, or the requested date."""
+    from . import weekly_facts
+    subject = (item or {}).get("subject")
+    if not isinstance(subject, str) or not weekly_facts.QUESTION_ID_RE.fullmatch(subject):
+        return None
+    for candidate in [day] if day else report_dates(home):
+        if not _DATE_RE.fullmatch(candidate):
+            continue
+        path = home / "overseer" / f"{candidate}-report.md"
+        if not day:
+            entry = _archive_subjects(path)
+            if entry is not None and subject not in entry[0]:
+                continue
+        try:
+            with path.open(encoding="utf-8") as handle:
+                heading = weekly_facts.parse_heading(handle.readline(1024)) or {}
+                in_questions = False
+                for line in handle:
+                    if line.startswith("## "):
+                        in_questions = line[3:].strip() == "Questions for you"
+                    elif in_questions:
+                        match = _QUESTION_LINE.fullmatch(line.strip())
+                        if match and match[1] == subject:
+                            run = heading.get("run") if heading.get("date") == candidate else None
+                            manifest = _weekly_manifest(home, run, candidate)
+                            return _report_questions(home, candidate, {subject: match[2]},
+                                                     items=items, manifest=manifest)[0]
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def _published_prompts(text: str) -> dict:
+    current = ""
+    prompts = {}
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+        elif current == "Questions for you":
+            match = _QUESTION_LINE.fullmatch(line.strip())
+            if match:
+                prompts[match[1]] = match[2]
+    return prompts
+
+
+def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
+    from . import attention, record_page, weekly_facts
+    text = base["text"]
+    heading = weekly_facts.parse_heading(text) or {}
+    report_day = day or heading.get("date")
+    run = heading.get("run") if report_day == heading.get("date") else None
+    data = _weekly_manifest(home, run, report_day)
+    facts = weekly_facts.run_facts(home, run) if data else None
+    report_id = report_day or "latest"
+    sections = []
+    for line in (text or "").splitlines():
+        if line.startswith("## "):
+            title = line[3:].strip()
+            key = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+            sections.append({"key": key, "title": title, "refs": []})
+        if sections:
+            sections[-1]["refs"].extend(re.findall(r"(?<![\w-])lrn-[0-9a-f]{8}(?![\w-])", line))
+    cited = {rid for section in sections for rid in section["refs"]}
+    known = {}
+    if cited:
+        paths = attention._lesson_paths(home)
+        for rid in cited:
+            path = paths.get(rid)
+            record = record_page._read_record(path) if path else None
+            known[rid] = {"id": rid, "available": record is not None,
+                          **(record_page.title_fields(record) if record else {})}
+        for section in sections:
+            section["refs"] = [known[rid] for rid in dict.fromkeys(section["refs"])]
+    questions = _report_questions(home, report_id, _published_prompts(text or ""), manifest=data)
+    result = {**base, "report_id": report_id, "date": report_day, "run_id": run, "headline": data.get("headline"),
+              "gist": data.get("gist"), "published_facts": facts, "sections": sections, "questions": questions,
+              "impacts": [], "summary": summary_state(home, "overseer-report", report_id, text=text) if text else None,
+              "ask_item_id": attention.item_id(OVERSEER_RUN, run) if run and data.get("status") in
+                             ("complete", "closed") else None}
+    return result
