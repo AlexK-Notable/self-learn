@@ -1227,3 +1227,49 @@ def test_the_overseer_effect_names_the_case_that_applied_it(tmp_path, monkeypatc
     applied = case.get("result", {}).get("items") or [
         item for item in case.get("items") or [] if isinstance(item, dict)]
     assert any(item.get("id") == rid and item.get("verb") == "route" for item in applied)
+
+
+def test_report_pages_project_each_edition_with_its_own_wording(tmp_path):
+    """E15 (page callers): the archive list and a numbered edition's detail
+    pass each edition's own prompt, date and run manifest, so an answer
+    given to later wording is neither shown nor counted beside an older
+    edition's wording. Positive control: the edition that published the
+    answered wording counts it."""
+    from self_learn import inbox_page
+    home = make_home(tmp_path)
+    old = _user_ask("q-edition", [], text="Use the smaller plan?")
+    new = {**old, "text": "Use the larger plan?"}
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    _dump(path, {"questions": [new]})
+    then = NOW - timedelta(days=7)
+    old_day, new_day = then.date().isoformat(), NOW.date().isoformat()
+    runs = home / "cases" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+
+    def publish(name: str, day: str, run: str, ask: dict, at: datetime) -> str:
+        text = (f"# Overseer report — {day}   run {run}   actor overseer   model testing\n\n"
+                f"## In short\nA week.\n\n## Questions for you\n- {ask['id']}: {ask['text']}\n")
+        (home / "overseer" / name).write_text(text, encoding="utf-8")
+        (runs / f"{run}.json").write_text(json.dumps({
+            "date": day, "actor": "overseer", "status": "complete", "published_at": _iso(at),
+            "questions": {"questions": [ask]}}), encoding="utf-8")
+        return text
+
+    publish(f"{old_day}-report.md", old_day, "aaaa1111", old, then)
+    second = publish(f"{old_day}-report-2.md", old_day, "bbbb2222", old, then + timedelta(hours=1))
+    latest = publish(f"{new_day}-report.md", new_day, "cccc3333", new, NOW - timedelta(minutes=5))
+    (home / "overseer" / "latest-report.md").write_text(latest, encoding="utf-8")
+    _write_jsonl(home, "choices.jsonl", [
+        _choice(old["id"], "yes", "other", datetime.now(timezone.utc) + timedelta(seconds=2),
+                label="Choose it")])
+
+    archive = inbox_page.weekly_archive(home, None, 5)
+    counted = {(row["date"], row.get("edition", 1)): row["answered"] for row in archive["rows"]}
+    assert counted[(new_day, 1)] == 1  # the answered wording
+    assert counted[(old_day, 1)] == 0 and counted[(old_day, 2)] == 0
+
+    detail = inbox_page.weekly_detail(home, old_day, {"text": second, "edition": 2, "error": None})
+    (question,) = detail["questions"]
+    assert question["prompt"] == old["text"]
+    assert question["state"] != "answered" and not question.get("answer")

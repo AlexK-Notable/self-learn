@@ -461,9 +461,11 @@ _QUESTION_LINE = re.compile(r"[-*+]\s+(q-[a-z0-9-]+|um-[0-9a-z]+@r\d+):\s*(.*)")
 _ARCHIVE_TAIL_BYTES = 8192
 
 
-def _archive_subjects(path: Path) -> tuple[list[str], int] | None:
+def _archive_subjects(path: Path) -> tuple[dict[str, str], int] | None:
     """Older publications have no compact index. Inspect only the bounded tail
-    containing the published question list. Missing/truncated means unknown."""
+    containing the published question list. Missing/truncated means unknown.
+    The subjects map each published question id to the wording this edition
+    gave it (E15: an answer is counted only beside the wording it answered)."""
     with path.open("rb") as handle:
         offset = max(0, handle.seek(0, 2) - _ARCHIVE_TAIL_BYTES)
         handle.seek(offset)
@@ -474,23 +476,28 @@ def _archive_subjects(path: Path) -> tuple[list[str], int] | None:
                       tail.decode("utf-8"), re.M | re.S)
     if block is None:
         return None
-    subjects, loose = [], 0
+    subjects: dict[str, str] = {}
+    loose = 0
     for line in block[1].splitlines():
         words = line.strip()
         if not words or words.strip("-*+ .").lower() in ("none", "none this week", "no questions"):
             continue
         match = _QUESTION_LINE.fullmatch(words)
         if match:
-            subjects.append(match[1])
+            subjects.setdefault(match[1], match[2])
         elif re.match(r"^[-*+]\s+", words):
             loose += 1
         else:
             # Wrapped or unstructured prose does not establish a question count.
             return None
-    return list(dict.fromkeys(subjects)), loose
+    return subjects, loose
 
 
-def _question_states(home: Path, subjects: list[str]) -> dict:
+def _question_states(home: Path, subjects: list[str] | dict[str, str], *,
+                     report_id: str | None = None, manifest: dict | None = None) -> dict:
+    """Read-only answer states. Given an edition's ``{subject: prompt}``,
+    date and run manifest, the states are that edition's own (E15): an
+    answer given to other wording is not shown or counted beside it."""
     from . import weekly_facts
     from .overseer import conversation
     if not subjects:
@@ -499,7 +506,7 @@ def _question_states(home: Path, subjects: list[str]) -> dict:
         conversation._load_questions(home)
     except (OSError, ValueError, conversation.ConversationError):
         return {}
-    return weekly_facts.question_states(home, subjects)
+    return weekly_facts.question_states(home, subjects, report_id=report_id, manifest=manifest)
 
 
 def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
@@ -533,8 +540,13 @@ def weekly_archive(home: Path, before: str | None, limit: int) -> dict:
                 entry["error"] = str(exc)
         subjects.append(found)
         rows.append({**entry, **labels, "excerpt": excerpt})
-    states = _question_states(home, [q for found in subjects if found for q in found[0]])
     for row, found in zip(rows, subjects):
+        # E15: each edition is projected with its own wording, date and run
+        # manifest; one lookup by subject id combined the editions.
+        states = _question_states(
+            home, found[0], report_id=row["date"],
+            manifest=_weekly_manifest(home, row.get("run_id"), row["date"]),
+        ) if found else {}
         for key in ("open", "answered", "closed", "unknown"):
             row[key] = None if found is None else sum(
                 states.get(q, {}).get("state", "unknown") == key for q in found[0])
@@ -741,7 +753,7 @@ def weekly_detail(home: Path, day: str | None, base: dict) -> dict:
     # Answer and summary writes address a date. A second publication on that
     # date keeps its own exact text and points the reader to the live Inbox.
     if edition:
-        states = _question_states(home, list(prompts))
+        states = _question_states(home, prompts, report_id=report_day, manifest=data)
         questions = [{"subject_id": subject, "prompt": prompt, **states.get(subject, {"state": "unknown"})}
                      for subject, prompt in prompts.items()]
     else:
