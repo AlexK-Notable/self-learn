@@ -481,7 +481,10 @@ class CallRecord:
     def counted_usd(self) -> float:
         """Cost for the runaway guard: an unreported cost counts as a heavy
         call."""
-        return HEAVY_CALL_USD * max(1, self.attempts) if self.cost_usd is None else self.cost_usd
+        if self.cost_usd is None:
+            return HEAVY_CALL_USD * max(1, self.attempts)
+        missing = sum(attempt["cost_usd"] is None for attempt in self.attempt_log)
+        return self.cost_usd + HEAVY_CALL_USD * missing
 
     def to_json(self) -> dict:
         return {

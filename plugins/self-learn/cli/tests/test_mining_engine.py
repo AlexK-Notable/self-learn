@@ -364,6 +364,19 @@ def test_e3_the_runaway_guard_stops_calls_and_keeps_their_cursors(home, root, tm
     assert contract.validate_run(rec) == []
 
 
+def test_partial_retry_price_stops_the_next_session(home, root, backend, tmp_path, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
+    monkeypatch.setenv("SELF_LEARN_MINER_MAX_RUN_USD", "0.65")
+    for sid in ["s1retrycost-0000", "s2retrycost-0000"]:
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers["s1retrycost-0000"] = [
+        FakeOutcome(ok=False, failure="exit", detail="API Error: 529 overloaded", rc=1),
+        FakeOutcome(ok=True, stdout=output(), cost_usd=0.1)]
+    result = run(home)
+    assert result.engine["cost_usd"] == 0.1
+    assert len(backend.specs) == 2 and result.engine["not_run"] == 1
+
+
 def test_e3_an_unreported_cost_counts_as_a_heavy_call():
     assert engine.CallRecord("s", 0, attempts=2).counted_usd == pytest.approx(2 * engine.HEAVY_CALL_USD)
     assert engine.CallRecord("s", 0, attempts=1, cost_usd=0.01).counted_usd == 0.01
