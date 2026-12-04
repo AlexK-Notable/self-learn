@@ -16,6 +16,7 @@ import pytest
 from ruamel.yaml import YAML
 
 from self_learn import batch, cases, execution_evidence, gitops, intents, settings, user_model, verbs, worker
+from self_learn import reads, report_titles
 from self_learn import overseer as overseer_package
 from self_learn.invocation import Outcome
 from self_learn.ledger_ops import create_record, find_record_path, stamp_proposal, write_proposal
@@ -647,6 +648,8 @@ def test_report_is_written_before_notification(tmp_path, monkeypatch):
     result = overseer_run.run(home, dry_run=False, no_push=True)
     assert result.status == "applied"
     assert observed == [(True, "routine", True, False)]
+    pending, damaged = report_titles.inventory(home, automatic=True)
+    assert not damaged and [edition.run for edition in pending] == [result.run]
     assert not os.path.islink(home / "overseer" / "latest-report.md")
     cached = overseer_run.last_run_iso_from_cache(worker.cache_dir(home))
     assert cached == overseer_run.status(home)["last_run_at"]
@@ -1672,6 +1675,26 @@ def test_a_second_report_on_the_same_day_does_not_overwrite_the_first(tmp_path, 
     assert f"run {second.run}" in second_text
     latest = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
     assert f"run {second.run}" in latest
+    pending, damaged = report_titles.inventory(home, automatic=True)
+    assert not damaged and [edition.run for edition in pending] == [first.run, second.run]
+    for edition, word in zip(pending, ("first", "second"), strict=True):
+        edition.save(home, json.dumps({"headline": f"Rechecked the {word} sample",
+                                       "gist": f"The {word} sample held."}))
+    assert report_titles.inventory(home, automatic=True) == ([], [])
+    recent, original = reads._read_weekly_archive(home, {"limit": 1})["rows"]
+    assert recent["latest_only"] and recent["edition"] == 2
+    current = reads._read_weekly_report(home, {"detail": True})
+    archived = reads._read_weekly_report(home, {"date": recent["date"], "edition": 2, "detail": True})
+    assert archived["edition"] == current["edition"] == 2
+    assert archived["text"] == current["text"] == second_text
+    assert archived["headline"] == current["headline"] == recent["headline"]
+    saved = report_titles.read_facts(report_titles.facts_path(home, recent["date"], second.run), recent["date"], second.run)
+    assert report_titles.publication_facts(saved, second_text) == saved
+    revised = report_titles.publication_facts(saved, second_text + "\nRevised.")
+    assert revised["report_title_source"] != saved["report_title_source"]
+    assert revised["headline"] is None and revised["gist"] is None
+    assert recent["headline"] == reads._read_weekly_report(home, {})["headline"] == "Rechecked the second sample"
+    assert original["gist"] == reads._read_weekly_report(home, {"date": original["date"]})["gist"] == "The first sample held."
 
 
 def test_an_unreported_turn_count_does_not_stop_the_run(tmp_path, monkeypatch):

@@ -59,6 +59,28 @@ def test_archive_spends_one_bounded_read_and_expands_one_dated_receipt(tmp_path,
     assert calls == [(None, 12), (days[1], True), (days[1], 12)]
 
 
+def test_two_publications_on_one_sunday_have_distinct_readers(tmp_path, monkeypatch):
+    client = client_for(tmp_path, monkeypatch)
+    day = "2026-11-29"
+    rows = [{"date": day, "edition": 2, "headline": "Review the second sample", "gist": "The second sample held."},
+            {"date": day, "headline": "Review the first sample", "gist": "The first sample held."}]
+    monkeypatch.setattr(ledger, "weekly_archive", lambda *args, **kwargs: {"rows": rows})
+    archive = client.get("/weekly-reports").text
+    address = f"/overseer-report/{day}/2"
+    assert f'href="{address}">Review the second sample' in archive
+    assert f'href="/overseer-report/{day}">Review the first sample' in archive
+
+    def numbered(home, date, *, detail, edition):
+        assert (date, detail, edition) == (day, True, 2)
+        return ledger.WeeklyReport("## Examined\nSecond sample.", None, detail={**rows[0], "questions": []})
+
+    monkeypatch.setattr(ledger, "weekly_report", numbered)
+    page = client.get(address)
+    assert page.status_code == 200 and "<h1>Review the second sample</h1>" in page.text
+    assert "The second sample held." in page.text and 'href="#in-short-box"' not in page.text
+    assert "Sunday 29 November 2026" in page.text
+
+
 def test_full_reader_uses_published_and_current_facts_and_exact_subjects(tmp_path, monkeypatch):
     client = client_for(tmp_path, monkeypatch)
     q = dict(question(), subject_id="q-proof")

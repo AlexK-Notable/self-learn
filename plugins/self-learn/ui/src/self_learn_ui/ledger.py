@@ -584,13 +584,15 @@ class WeeklyReport:
     detail: dict | None = None
 
 
-def weekly_report(home: Path, date: str | None = None, *, detail: bool = False) -> WeeklyReport:
+def weekly_report(home: Path, date: str | None = None, *, detail: bool = False, edition: int | None = None) -> WeeklyReport:
     """The overseer's weekly report as markdown: ``latest-report.md``, or
     ``<date>-report.md`` for a ``YYYY-MM-DD`` date (anything else reads as
     absent, never as a path), and the dates of every dated report. Gathered
     by the host service (the ``weekly-report`` read), else ``self-learn
     read weekly-report``. Never raises."""
     args: dict = {"date": date} if date is not None else {}
+    if edition is not None:
+        args["edition"] = edition
     if detail:
         args["detail"] = True
     try:

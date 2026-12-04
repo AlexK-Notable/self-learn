@@ -21,10 +21,12 @@ def _day(value: str) -> bool:
         return False
 
 
-def _document(request: Request, date: str | None):
+def _document(request: Request, date: str | None, edition: int | None = None):
     home = routes._home(request)
-    if date is not None and not _day(date):
+    if (date is not None and not _day(date)) or (edition is not None and not 2 <= edition <= 99):
         return ledger.WeeklyReport(None, "no such report")
+    if edition is not None:
+        return ledger.weekly_report(home, date, detail=True, edition=edition)
     found = ledger.weekly_report(home, date, detail=True)
     if not found.read and "unknown argument detail" in (found.error or ""):
         return ledger.weekly_report(home, date)
@@ -62,8 +64,8 @@ def weekly_reports(request: Request, before: str | None = None) -> HTMLResponse:
     }, status_code=status)
 
 
-def _reader(request: Request, date: str | None, template: str):
-    report = _document(request, date)
+def _reader(request: Request, date: str | None, template: str, edition: int | None = None):
+    report = _document(request, date, edition)
     status = 200
     if report.text is None:
         if report.read and report.error == "no such report":
@@ -73,15 +75,24 @@ def _reader(request: Request, date: str | None, template: str):
     detail = report.detail or {}
     view = report_view.build(report.text, detail, date) if report.text is not None else None
     reader_url = "/overseer-report" + ("/" + date if date and _day(date) else "")
+    if edition:
+        reader_url += f"/{edition}"
     canonical = reader_url
     if date is None and view and view["date"] in report.dates:
         canonical = f"/overseer-report/{view['date']}"
+        if detail.get("edition"):
+            canonical += f"/{detail['edition']}"
     return routes._render(request, template, {
-        "view": view, "date": date, "report_text": report.text, "report_error": report.error,
+        "edition": detail.get("edition"), "view": view, "date": date, "report_text": report.text, "report_error": report.error,
         "failed": status == 503,
         "reader_url": reader_url, "canonical": canonical,
         "in_short": summary_routes.box_for_report(request, report.text, view["date"] if view else None, detail.get("summary")),
     }, status_code=status)
+
+
+@router.get("/overseer-report/{date}/{edition:int}", response_class=HTMLResponse)
+def numbered_report(request: Request, date: str, edition: int):
+    return _reader(request, date, "overseer_report.html", edition)
 
 
 @router.get("/weekly-reports/{date}/preview", response_class=HTMLResponse)

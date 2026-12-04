@@ -423,12 +423,17 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
     """The overseer's weekly report (``date``, default the latest):
     ``{text, error, dates}``, ``dates`` the dated reports present, newest
     first."""
-    _only(args, "date", "detail")
+    _only(args, "date", "detail", "edition")
     date = _text(args, "date")
     from . import inbox_page
 
     detail = _flag(args, "detail")
-    base = {**inbox_page.weekly_report(home, date), "dates": inbox_page.report_dates(home)}
+    if "edition" in args:
+        edition = _number(args, "edition", 2, 2, 99)
+        base = {**inbox_page.weekly_report(home, date, edition=edition), "edition": edition}
+    else:
+        base = inbox_page.weekly_report(home, date)
+    base = {**base, "dates": inbox_page.report_dates(home)}
     if detail:
         return inbox_page.weekly_detail(home, date, base)
     if base.get("text"):

@@ -1,10 +1,10 @@
-{% set report_url = '/overseer-report' if row.latest_only else '/overseer-report/' ~ row.date %}
+{% set report_url = '/overseer-report' if row.latest_only else '/overseer-report/' ~ row.date ~ ('/' ~ row.edition if row.edition else '') %}
 <div class="week-row">
 <time datetime="{{ row.date }}">{{ row.date|calendar_words }}</time>
 <div><h3><a href="{{ report_url }}">{{ row.headline or 'Weekly report' }}</a></h3>
 {% if row.gist %}<p>{{ row.gist }}</p>{% elif row.excerpt %}<p><small>Report excerpt</small> · {{ row.excerpt }}</p>{% endif %}
 {% if row.error %}<p role="note">{{ row.error }}</p>{% endif %}
-{% if expandable and not row.latest_only %}
+{% if expandable and not row.latest_only and not row.edition %}
 <details data-week-load="/weekly-reports/{{ row.date }}/preview"><summary>Preview report</summary>
 <div data-week-target aria-live="polite"><a href="{{ report_url }}">Read the full report</a></div>
 </details>{% endif %}</div>

@@ -89,7 +89,10 @@ def weekly(archive: dict | None, legacy: ledger.WeeklyReport | None = None) -> d
         day = _date(head.get("date"))
         if day is None:
             return {"error": "The latest report date could not be read."}
-        return dict(day=day, href="/overseer-report" if head.get("latest_only") else f"/overseer-report/{day}",
+        url = "/overseer-report" if head.get("latest_only") else f"/overseer-report/{day}"
+        if head.get("edition") and not head.get("latest_only"):
+            url += f"/{head['edition']}"
+        return dict(day=day, href=url,
                     headline=head.get("headline"),
                     gist=head.get("gist"), excerpt=head.get("excerpt"), open=count(head.get("open")),
                     answered=count(head.get("answered")), closed=count(head.get("closed")),

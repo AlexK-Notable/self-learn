@@ -62,7 +62,7 @@
 <div data-week-target><a href="/inbox/{{ view.ask_item_id }}">Open this run’s workspace →</a></div>
 {% else %}<p>This publication has no linked run workspace.</p>{% endif %}
 </details></section>
-{% if view.gist or not in_short.scheduled %}<div class="week-zone" data-in-short-slot>{% include "partials/in_short.html" %}</div>{% endif %}
+{% if not edition and (view.gist or not in_short.scheduled) %}<div class="week-zone" data-in-short-slot>{% include "partials/in_short.html" %}</div>{% endif %}
     {% if view.heading or view.facts %}
     {% set h = view.heading or {} %}{% set f = view.facts or {} %}
     <details class="rv-about" id="about-run" data-about-run>
@@ -81,7 +81,7 @@
 </article>
 <aside class="week-rail"><nav aria-label="In this report"><h2>In this report</h2>
 {% for sec in view.sections %}<a href="#{{ sec.key }}">{{ sec.title }}</a>{% endfor %}
-<a href="#in-short-box">In short</a>
+{% if not edition %}<a href="#in-short-box">In short</a>{% endif %}
 <a href="#ask-report">Ask about this report ↓</a>
 <a href="/weekly-reports">← All weekly reports</a>
 {% if canonical != reader_url %}<a href="{{ canonical }}">Dated permalink</a>{% endif %}
