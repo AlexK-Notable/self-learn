@@ -1968,3 +1968,25 @@ def test_rewrite_guard_covers_the_bytes_shown_during_staging(env, monkeypatch):
     result = _run(env)
     assert "Keep this concurrent edit." in env.skill_md().read_text()
     assert "target-busy" in _report(result)
+
+
+def test_retirement_resumes_registry_write_after_host_removal(env, monkeypatch):
+    from self_learn import gitops
+    assert env.write().ok
+    _lesson(env, RID)
+    def retire_case(stage):
+        _dump(stage / "case-retire.yaml", _case([RID], outcome="retire", lessons=[]))
+        _dump(stage / "sheet-retire.yaml", {"version": 1, "items": []})
+    _phases(monkeypatch, retire_case)
+    update = skill_registry.with_update
+    def fail_after_removal(*args, **kwargs):
+        if not env.plugin_dir().exists():
+            raise gitops.GitOpsError("simulated registry failure")
+        return update(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_registry, "with_update", fail_after_removal)
+        first = _run(env)
+    assert not env.plugin_dir().exists() and env.row()["status"] == "live"
+    assert overseer_run.has_unfinished_work(env.home), _report(first)
+    second = _run(env)
+    assert second.run == first.run and env.row()["status"] == "retired"

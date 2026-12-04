@@ -6639,9 +6639,10 @@ def _apply_skill_retire(
         return
     outcome = skills_mod.apply_retire(home, case_id, step, case_name=str(recipe["case_name"]))
     line = _failure_detail(outcome.line) or outcome.line
-    raw.update(state=outcome.state, line=line)
+    retry = outcome.state == "refused" and outcome.kind in _RETRIED_REFUSAL_KINDS
+    raw.update(state="retry" if retry else outcome.state, line=line, kind=outcome.kind)
     _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "skill-retire", "skill": step.name,
-        "case": case_id, "state": outcome.state})
+        "case": case_id, "state": raw["state"]})
     if outcome.state == "refused":
         refusals.append(line)
     else:
@@ -7110,6 +7111,9 @@ def _execute_manifest(
         # sheet halted: the resume finishes the sheet first).
         if not pair_refused and not halted:
             _apply_skill_retire(home, run_id, case_id, recipe, result, refusals, cue_outcomes)
+            retirement = recipe.get('skill') or {}
+            if retirement.get('action') == 'retire' and retirement.get('state') == 'retry':
+                retry_pending.append(retirement['line'])
         for item in result.items:
             if item.state in ("refused", "stopped", "unresolved-host"):
                 items_not_landed += 1

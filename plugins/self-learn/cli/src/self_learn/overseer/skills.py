@@ -1292,6 +1292,7 @@ def apply_retire(home: Path | str, case_id: str, step: SkillStep, *, case_name: 
         f"{step.name} ({case_name}): not retired"
         + (f" [{result.kind}]" if result.kind else "")
         + ": " + short_hashes("; ".join(result.problems)),
+        kind=result.kind,
     )
 
 

@@ -2053,7 +2053,8 @@ def _apply_retire(home: Path, plan: _RetirePlan, *, case: str | None, by: str, n
             name=name, ok=False, kind=KIND_GIT,
             problems=(
                 f"the skill was removed from the skills root, but the registry row could not be "
-                f"marked retired ({exc}); run the same retire again to finish it",
+                f"marked retired ({exc}); " + ("the overseer will retry this step" if by == "overseer"
+                                               else "repeat the retirement to finish it"),
             ),
             host_sha=host_sha, unlinked=unlinked,
         )
