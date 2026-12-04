@@ -1,0 +1,21 @@
+{% from "partials/lesson_title.html" import title_words %}
+{% macro report_link(r) %}<a href="/overseer-report/{{ r.date|urlencode }}{% if r.anchor %}#{{ r.anchor|urlencode }}{% endif %}">Report of {{ r.date }}</a>{% endmacro %}
+<section class="lesson-section" aria-label="Placement and references">
+  <h2>Why it lives here</h2>
+  {% if links and links.placement and links.placement.run_id and links.placement.case_id %}
+    {% set p = links.placement %}
+    {% if p.reason_excerpt %}<p>{{ title_words(p.reason_excerpt) }}</p>{% endif %}
+    <a href="/decisions?run={{ p.run_id|urlencode }}&amp;case={{ p.case_id|urlencode }}#case-{{ p.case_id|urlencode }}">Read the placement decision and its reason</a>
+  {% elif links %}<p>No placement decision linked.</p>
+  {% else %}<p>Placement references unavailable.</p>{% endif %}
+  {% if links and links.rechecks %}<h3>Rechecked in a weekly report</h3>
+    {% set checks = links.rechecks|sort(attribute="date", reverse=true) %}
+    <p>{{ report_link(checks[0]) }}</p>
+    {% if checks|length > 1 %}<details><summary>Other rechecks ({{ checks|length - 1 }})</summary>
+      <ul>{% for r in checks[1:] %}<li>{{ report_link(r) }}</li>{% endfor %}</ul>
+    </details>{% endif %}
+  {% endif %}
+  {% if links and links.source_refs %}<details><summary>Recorded source references</summary>
+    <dl>{% for ref in links.source_refs %}<dt>{{ ref.kind }}</dt><dd><code>{{ ref.value }}</code></dd>{% endfor %}</dl>
+  </details>{% endif %}
+</section>

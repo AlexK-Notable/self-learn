@@ -1,0 +1,26 @@
+{% from "partials/lesson_title.html" import title_words %}
+{% if error %}
+<div class="library-more" role="alert">{{ error }}
+  <button hx-get="{{ retry_url }}" hx-target="closest .library-more" hx-swap="outerHTML">Retry loading more</button>
+</div>
+{% else %}
+{% for row in page.rows %}
+  <details class="library-row" data-lesson-id="{{ row.id }}">
+    <summary data-focus-key="lesson-{{ row.id }}">
+      <span{% if row.title_origin == "fallback" %} class="wording-title"{% endif %}>{% if row.title_origin == 'fallback' or not row.display_title %}<small>Original wording</small>{% endif %}
+        {{ title_words(row.display_title or row.original_excerpt or row.id) }}
+      </span>
+      <span class="row-kind">{{ row.kind }}</span>
+    </summary>
+    <div class="library-expanded">
+      <div data-wording data-background-read data-lazy-section hx-get="/record/{{ row.id }}/wording" hx-trigger="read-wording once, retry-lazy" hx-swap="outerHTML">
+        <p class="lazy-loading" role="status">Reading original wording…</p>
+      </div>
+      <p class="astra-meta">{{ row.scope }} · {{ row.name }}{% if row.destination %} · {{ row.destination }}{% endif %}{% if row.last_seen %} · Seen {{ row.last_seen|humanize_ts }}{% endif %}</p>
+      <a href="/record/{{ row.id }}">Open lesson record</a>
+      {% if view == 'seen' %} · <a href="/#action-bar-{{ row.id }}">Review this sighting</a>{% endif %}
+    </div>
+  </details>
+{% else %}<p class="astra-state">No lessons match this selection.</p>{% endfor %}
+{% if more_url %}<div class="library-more"><button type="button" hx-get="{{ more_url }}" hx-swap="outerHTML" hx-target="closest .library-more" hx-disabled-elt="this" data-focus-key="library-more">Show more</button></div>{% endif %}
+{% endif %}

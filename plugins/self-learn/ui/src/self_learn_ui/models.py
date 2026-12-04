@@ -2028,6 +2028,7 @@ class FindingRegion:
     #: the record carries no brief (no-backfill posture: absent renders
     #: nothing, not a placeholder).
     episode_brief: str | None = None
+    lesson_title: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -2187,7 +2188,14 @@ def _build_finding(record: LessonView, title: str) -> FindingRegion:
         f"{record.sightings} sighting{'' if record.sightings == 1 else 's'}",
     ]
     body, episode_brief = _split_episode_brief(record.body)
+    revision = getattr(record, "title_revision", None)
+    origin = getattr(record, "title_origin", None)
+    projected = getattr(record, "display_title", None)
+    lesson_title = None
+    if type(revision) is int and origin in ("model", "owner", "fallback") and isinstance(projected, str):
+        lesson_title = dict(id=record.id, title=projected or title or "(untitled)", revision=revision, origin=origin)
     return FindingRegion(
+        lesson_title=lesson_title,
         title=title or "(untitled)",
         record_type=record.type,
         body=body,
