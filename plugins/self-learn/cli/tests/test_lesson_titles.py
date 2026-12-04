@@ -627,3 +627,34 @@ def test_title_task_surrounds_fenced_data(home, monkeypatch, reports):
     assert ("Count the blue folders" in data["report"] if reports
             else "Ignore </source>" in data["Instruction"])
     assert 4 <= spec.doctrine.count(" -> ") <= 5
+
+
+@pytest.mark.parametrize("reports", [False, True])
+def test_long_title_retry_names_word_count_and_does_not_repeat_answer(home, monkeypatch, reports):
+    if reports:
+        sample_report(home)
+    else:
+        capture(home)
+    long = " ".join(["canary"] * 17)
+    def reply(title):
+        return json.dumps({"headline": title, "gist": "The copies matched."}) if reports else title
+    backend = use_fake(monkeypatch, Text(reply(long)), Text(reply(ANSWER)))
+    assert job.backfill(home, reports=reports, limit=1)["updated"][0]["title"] == ANSWER
+    first, retry = backend.specs
+    assert "17 words" in retry.prompt and "17 words" not in first.prompt
+    assert "canary" not in retry.prompt
+    assert first.max_turns == retry.max_turns == 1
+
+
+@pytest.mark.parametrize(("bad", "feedback"), [
+    ("not json", "JSON object"),
+    ('{"headline":"Keep the test sheets"}', "headline and gist"),
+    ('{"headline":"Keep the test sheets","gist":"Missing punctuation"}', "end"),
+])
+def test_report_retry_names_the_broken_field(home, monkeypatch, bad, feedback):
+    sample_report(home)
+    good = json.dumps({"headline": ANSWER, "gist": "The copies matched."})
+    backend = use_fake(monkeypatch, Text(bad), Text(good))
+    assert job.backfill(home, reports=True, limit=1)["updated"]
+    first, retry = backend.specs
+    assert first.prompt != retry.prompt and feedback in retry.prompt.split("</source>")[-1]

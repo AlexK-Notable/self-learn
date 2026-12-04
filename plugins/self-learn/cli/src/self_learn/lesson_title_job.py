@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from . import ask, attention_packet, gitops, intents, invocation, ledger_ops, report_titles, settings
-from .lesson_titles import source_digest, source_fields, title_error
+from .lesson_titles import Rejection, source_digest, source_fields, title_rejection
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
 
@@ -224,11 +224,13 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
                     reason = f"The title model did not answer within {timeout:g} seconds."
                 return None, reason
             raw = str(getattr(outcome, "stdout", "") or "").strip(" \r\n")
-            valid = bool(report_titles.parse_answer(raw)) if report else title_error(raw, model=True) is None
-            if valid:
+            checked = report_titles.check_answer(raw) if report else title_rejection(raw, model=True)
+            if not isinstance(checked, Rejection):
                 label = "valid"
                 return raw, ""
             label = "invalid-title"
+            if attempt == 1:
+                spec = replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}")
         except Exception as exc:
             label = "failed"
             return None, f"Title call failed ({type(exc).__name__})."
