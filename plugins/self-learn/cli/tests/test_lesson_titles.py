@@ -742,3 +742,13 @@ def test_prompt_change_releases_a_capped_source_and_preserves_new_cap(home, monk
     monkeypatch.setattr(job, "PROMPT_VERSION", "next")
     assert job.serve_due(home, now=999999)
     assert job.run_serve_step(home, now=999999)["remaining"] == 0
+
+
+def test_report_dry_run_names_the_inventory_it_counted(home, monkeypatch, capsys):
+    capture(home)
+    backend = use_fake(monkeypatch)
+    assert cli.main(["title", "backfill", "--dry-run", "--reports"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "0 readable reports still need titles."
+    assert cli.main(["title", "backfill", "--dry-run"]) == 0
+    assert "readable lessons" in capsys.readouterr().out
+    assert not backend.specs
