@@ -256,17 +256,12 @@ _TERMINAL_CASE_PHASES = frozenset({"complete", "parked", "refused"})
 #: receipt write stamped the packet `complete` over a case left `unfinished`,
 #: later runs skipped it, and the run stayed unfinished forever.
 _TERMINAL_PACKET_PHASES = frozenset({"complete", "refused", "abandoned"})
-#: Phases meaning "the model has already produced this packet's frozen
-#: recipe". Resuming one of these re-drives the ledger work with NO model
-#: call; any other phase (`pending`, `invoking` from a killed run,
-#: `unfinished` from a failed one) gets a fresh session.
-_MODEL_DONE_PHASES = frozenset({"prepared", "applying", "maintenance"})
 #: Ordered so a comparison can answer S-68's PROGRESS question — "did this
 #: unit move TOWARD a terminal value", never "did HEAD move".
 _PACKET_PHASE_RANK = {
     "pending": 0, "invoking": 0, "unfinished": 0,
-    "prepared": 1, "applying": 2, "maintenance": 3,
-    "complete": 4, "refused": 4, "abandoned": 4,
+    "prepared": 1,
+    "complete": 2, "refused": 2, "abandoned": 2,
 }
 #: 02-schema §3a: `failure_detail` is at most 2,000 characters, truncated
 #: with a trailing ellipsis, and secret-scanned on write.
@@ -862,12 +857,6 @@ def _workspace_questions_read(home: Path) -> set[str]:
         if packets:
             read.update(str(ref) for ref in packets[0].get("workspace_questions_read") or [])
     return read
-
-
-def _workspace_questions(home: Path, since: str | None) -> list[dict]:
-    """The newest :data:`WORKSPACE_QUESTIONS_MAX` of
-    :func:`_workspace_question_rows`."""
-    return _workspace_question_rows(home, since)[-WORKSPACE_QUESTIONS_MAX:]
 
 
 def _workspace_questions_for_run(home: Path) -> tuple[list[dict], int, list[str]]:
@@ -7442,7 +7431,8 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
                         _dropped_units(manifest, packet_record)
                     )
                 continue
-            needs_model = phase not in _MODEL_DONE_PHASES
+            # A prepared packet retains its frozen recipe throughout apply and maintenance.
+            needs_model = phase != "prepared"
             # S-81 (gate S1c D4): a lesson the overseer came to hold since
             # this run selected it leaves the run's inputs, with a `held`
             # row. When nothing else is left for a model to decide, no

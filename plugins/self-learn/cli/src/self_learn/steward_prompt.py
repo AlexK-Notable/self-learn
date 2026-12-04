@@ -1694,7 +1694,7 @@ def assemble(
 
     ``workspace_questions`` (attention round, design r2 §3.4.2): the
     person's questions to the inbox's ask agent since the steward last read
-    them (``steward._workspace_questions``); when any, a block titled
+    them (``steward._workspace_questions_for_run``); when any, a block titled
     :data:`WORKSPACE_QUESTIONS_TITLE` goes in just before the open cases;
     ``workspace_questions_omitted`` counts older ones that did not fit."""
     home = Path(home)
