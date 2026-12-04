@@ -718,7 +718,7 @@ def test_the_front_page_links_the_inbox_with_its_count(tmp_path, monkeypatch):
     assert 'hx-get="/inbox/count"' not in page
     assert reads == []
     tile = client.get("/home/needs-you", headers=HX).text
-    assert 'hx-swap-oob="true"' in tile and "Inbox (2)" in tile and reads == ["attention"]
+    assert 'hx-swap-oob="true"' in tile and "Inbox (1)" in tile and reads == ["attention"]
     reads.clear()
     assert 'hx-get="/inbox/count"' in client.get("/settings").text
     link = client.get("/inbox/count", headers=HX).text

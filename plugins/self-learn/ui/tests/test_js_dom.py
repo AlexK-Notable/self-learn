@@ -4042,13 +4042,25 @@ class TestHumaneBackgroundReads:
 
 class TestHumanePlacesAtPhoneWidth:
     def test_every_places_column_is_on_screen_at_390(
-        self, page: "Page", server: ServerHandle
+        self, page: "Page", server: ServerHandle, monkeypatch
     ) -> None:
         """Gate r1 MINOR-4: at 390 px the places table reflows; no column
         hides behind a sideways scroll and no heading is clipped. Positive
         control first: the table has rows (both seeded buckets wait)."""
         page.set_viewport_size({"width": 390, "height": 844})
         _open(page, server, "/")
+        links = page.locator("#places .today-lines a")
+        assert links.count() >= 3  # global place and the two seeded skill buckets
+        assert page.locator('#places a[href="/lessons"]').last.is_visible()
+        for cell in page.locator("#places .today-lines li > *").all():
+            box = cell.bounding_box()
+            assert box and box["width"] > 0 and 0 <= box["x"] < box["x"] + box["width"] <= 390
+        # The module shares a live server and its read cache. Reload the
+        # fallback explicitly before checking the legacy directory's columns.
+        monkeypatch.setattr("self_learn_ui.ledger.library", lambda home, **kw: None)
+        page.set_extra_http_headers({"Cache-Control": "no-cache"})
+        _open(page, server, "/")
+        page.locator("#place-directory > summary").click()
         cells = page.evaluate(
             """() => Array.from(document.querySelectorAll('.places-table tbody td')).map(td => {
                   const r = td.getBoundingClientRect();

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from datetime import datetime, timedelta
 from typing import Any
@@ -45,17 +44,15 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
     routes._note_reload(request)
     cache = routes._jobs_line_cache(request)
     now = datetime.now().astimezone()
-    # The old socket report read can initiate usage filing. Passing the
-    # current environment selects the existing --no-flush CLI fallback.
     reads = routes._gather(
         request, list=lambda: routes._list_read(request),
         status=lambda: routes._status_read(request),
         report=lambda: routes._read(
-            request, "today-report", lambda: ledger.report(routes._home(request), env=dict(os.environ)),
+            request, "today-report", lambda: ledger.report(routes._home(request)),
         ),
         mine=lambda: routes._mine_read(request),
         host=lambda: routes._host_state_read(request),
-        library=lambda: _projection(request, "library", view="active", limit=1),
+        library=lambda: _projection(request, "library", view="active", overview=True, limit=1),
         health=lambda: _projection(request, "health_detail"),
     )
     listed, status, report, mine, host = (reads[k] for k in ("list", "status", "report", "mine", "host"))
@@ -97,7 +94,7 @@ async def home_needs_you(request: Request) -> HTMLResponse:
     day = datetime.now().astimezone().date()
     attention, decisions = await asyncio.gather(
         inbox_routes._doc(request),
-        asyncio.to_thread(_projection, request, "decisions", limit=50, **{
+        asyncio.to_thread(_projection, request, "decisions", day="all", limit=50, **{
             "from": (day - timedelta(days=20)).isoformat(), "to": day.isoformat(),
         }),
         return_exceptions=True,

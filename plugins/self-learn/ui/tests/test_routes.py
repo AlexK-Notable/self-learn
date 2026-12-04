@@ -265,7 +265,10 @@ class TestFeedbackRound1Chrome:
         sb = make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         c, _runner = make_client(sb)
-        return c.get("/").text
+        # These table controls remain available with the legacy projection.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("self_learn_ui.ledger.library", lambda home, **kw: None)
+            return c.get("/").text
 
     def test_every_bucket_column_is_sortable(self, tmp_path: Path) -> None:
         # Humane lane 1: the places table drops the Scope column (the place
@@ -3259,7 +3262,7 @@ class TestReportPage:
         assert c.get("/report").status_code == 200  # the shell
         r = c.get("/report/body")
         assert r.status_code == 200
-        assert "Health" in r.text
+        assert "System health" in r.text
         fold = r.text.split("All counters, with their names", 1)[1]
         assert "<code>routed_ever</code>" in fold
         assert "<code>superseded_after_routing</code>" in fold

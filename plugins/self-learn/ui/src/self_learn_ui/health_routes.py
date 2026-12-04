@@ -34,20 +34,28 @@ def _selection(request: Request) -> tuple[int, str, bool]:
     return _week(request), q, request.query_params.get("all", "") not in ("", "0")
 
 
-def _detail(request: Request) -> ledger.CliRead | None:
-    # Lane 3 owns the host/command fallback. A UI paired with an older read
-    # client continues to show the legacy snapshot and all-case history.
-    read = getattr(ledger, "health_detail", None)
-    return read(routes._home(request)) if read is not None else None
+def _detail(request: Request) -> ledger.CliRead:
+    try:
+        return ledger.CliRead(data=ledger.health_detail(routes._home(request)))
+    except ledger.ReadFailed as exc:
+        return ledger.CliRead(data=None, error=str(exc))
 
 
-def _week_context(request: Request, series: Any, detail: dict, error: str | None = None) -> dict:
+def _week_context(request: Request, series: Any, error: str | None = None) -> dict:
     week, q, show_all = _selection(request)
-    window = health.health_week(series, week, detail.get("windows"))
+    window = health.health_week(series, week)
+    nightly_error = None
+    if window["rows"]:
+        try:
+            nights = ledger.nightly_week(routes._home(request), end=window["end"])
+        except ledger.ReadFailed as exc:
+            nightly_error = str(exc)
+        else:
+            health.apply_nightly_week(window, nights)
     return {
         "window": window,
         "week_chart": charts.health_week_chart(window["rows"], nightly=window["nightly"]) if window["rows"] else None,
-        "week_error": error,
+        "week_error": error, "nightly_error": nightly_error,
         "previous_url": _url(week + 1, q, show_all, anchor="#nights") if window["earlier"] else None,
         "next_url": _url(week - 1, q, show_all, anchor="#nights") if week else None,
         "latest_url": _url(0, q, show_all, anchor="#nights"),
@@ -67,7 +75,7 @@ def _body_context(request: Request, *, cached: bool, filter_only: bool = False) 
         detail.data if detail is not None and detail.ok else None, ctx["health"]
     )
     week, q, show_all = _selection(request)
-    window = {} if filter_only else _week_context(request, ctx["health"]["series"], snapshot)
+    window = {} if filter_only else _week_context(request, ctx["health"]["series"], ctx["report_error"])
     return {
         **ctx,
         **window,
@@ -93,18 +101,11 @@ def report_page(request: Request) -> HTMLResponse:
         })
     target = request.headers.get("HX-Target")
     if target == "nights":
-        reads = routes._gather(
-            request,
-            report=lambda: routes._read(
-                request, "report", lambda: ledger.report(routes._home(request)), ttl=routes._REPORT_CACHE_TTL,
-            ),
-            detail=lambda: _detail(request),
+        report = routes._read(
+            request, "report", lambda: ledger.report(routes._home(request)), ttl=routes._REPORT_CACHE_TTL,
         )
-        report = reads["report"]
         series = report.data.get("series") if report.ok and isinstance(report.data, dict) else None
-        detail = reads["detail"]
-        data = detail.data if detail is not None and detail.ok and isinstance(detail.data, dict) else {}
-        ctx = _week_context(request, series, data, report.error)
+        ctx = _week_context(request, series, report.error)
         response = routes._render(request, "partials/health_week.html", ctx)
         response.headers["HX-Push-Url"] = _url(week, q, show_all, anchor="#nights")
         return response

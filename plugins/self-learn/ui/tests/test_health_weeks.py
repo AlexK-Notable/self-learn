@@ -31,16 +31,23 @@ DETAIL = {
     "checks": {"as_of": "2026-11-29", "state": "unavailable", "unavailable": 2},
     "warnings": [{"kind": "budget", "count": 1, "target": "#word-limits"},
                  {"kind": "jobs", "count": 1, "target": "jobs"}],
-    "windows": [{
-        "start": "2026-11-15", "end": "2026-11-21",
-        "rows": [{"date": row["date"], "decided": {"use": 3, "refused": 1, "unknown": 1}}
-                 for row in SERIES["rows"][-14:-7]],
-    }],
+
 }
+
+
+def nightly(home, *, end):
+    if end != "2026-11-21":
+        return {"rows": []}
+    return {"rows": [{"date": row["date"], "state": "recorded", "total": 5,
+                      "outcomes": {"use": 3, "refused": 1, "unknown": 1}}
+                     for row in SERIES["rows"][-14:-7]]}
 
 
 @pytest.fixture
 def page_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(ledger, "health_detail", lambda home: {})
+    monkeypatch.setattr(ledger, "nightly_week", lambda home, **kw: {"rows": []})
+
     def deny_write(*args, **kwargs):
         pytest.fail("GET attempted to run a verb")
 
@@ -84,7 +91,8 @@ def test_all_four_weeks_are_distinct_and_the_limit_does_not_repeat(page_client):
 
 
 def test_body_uses_optional_snapshot_and_week_fragment_does_not_include_it(page_client, monkeypatch):
-    monkeypatch.setattr(ledger, "health_detail", lambda home: CliRead(data=DETAIL), raising=False)
+    monkeypatch.setattr(ledger, "health_detail", lambda home: DETAIL, raising=False)
+    monkeypatch.setattr(ledger, "nightly_week", nightly)
     latest = page_client.get("/report/body").text
     earlier = page_client.get("/report/body?week=1").text
     assert _section(latest, "health-snapshot") == _section(earlier, "health-snapshot")
@@ -102,7 +110,10 @@ def test_body_uses_optional_snapshot_and_week_fragment_does_not_include_it(page_
 
 
 def test_failed_detail_keeps_legacy_snapshot_and_history(page_client, monkeypatch):
-    monkeypatch.setattr(ledger, "health_detail", lambda home: CliRead(data=None, error="Read refused"), raising=False)
+    def refused(home):
+        raise ledger.ReadFailed("Read refused")
+
+    monkeypatch.setattr(ledger, "health_detail", refused)
     text = page_client.get("/report/body?week=1").text
     assert "Read refused" in text
     assert '<time datetime="2026-11-28">' in text
@@ -146,9 +157,10 @@ def test_short_title_preserves_wording_search_and_older_rows(page_client, monkey
 
 
 def test_an_incomplete_run_window_falls_back_to_seven_opening_dates(page_client, monkeypatch):
-    window = DETAIL["windows"][0]
-    incomplete = {**DETAIL, "windows": [{**window, "rows": window["rows"][1:]}]}
-    monkeypatch.setattr(ledger, "health_detail", lambda home: CliRead(data=incomplete), raising=False)
+    def incomplete(home, *, end):
+        return {"rows": nightly(home, end=end)["rows"][1:]}
+
+    monkeypatch.setattr(ledger, "nightly_week", incomplete)
     text = _section(page_client.get("/report/body?week=1").text, "nights")
     assert "Decision cases by local opening date" in text
     assert text.count('scope="row"') == 7

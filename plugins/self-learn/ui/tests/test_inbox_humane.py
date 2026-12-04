@@ -281,7 +281,8 @@ def test_why_opens_the_case_told_once(tmp_path, monkeypatch):
     the Decision list raw -> red; accept any id -> red."""
     from types import SimpleNamespace
 
-    from self_learn import cases
+    from self_learn import cases, decision_page
+    from self_learn_ui import ledger
 
     shown = []
 
@@ -294,6 +295,7 @@ def test_why_opens_the_case_told_once(tmp_path, monkeypatch):
             "Decision": f"- verb: reject\n- because: {CASE_BECAUSE}\n- confidence: settled"})
 
     monkeypatch.setattr(cases, "show", show)
+    monkeypatch.setattr(ledger, "case_reason", decision_page.case_reason)
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
     body = client.get("/inbox/case/case-0000beef").text
     assert "<strong>Question:</strong> Should it stand?" in body  # control
@@ -493,7 +495,8 @@ def _case_client(tmp_path, monkeypatch, *, outcome="reject", verb="reject", beca
                  later="- 2026-10-02: seen again.", error=None):
     from types import SimpleNamespace
 
-    from self_learn import cases
+    from self_learn import cases, decision_page
+    from self_learn_ui import ledger
 
     def show(home, case_id, *, evidence_only=True):
         if error is not None:
@@ -504,6 +507,7 @@ def _case_client(tmp_path, monkeypatch, *, outcome="reject", verb="reject", beca
             "Later observations": later})
 
     monkeypatch.setattr(cases, "show", show)
+    monkeypatch.setattr(ledger, "case_reason", decision_page.case_reason)
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
     return client
 
@@ -569,10 +573,12 @@ def test_the_case_panel_reads_without_ids_and_the_line_keeps_its_ids(tmp_path, m
 
 def test_a_case_id_with_a_trailing_newline_is_refused(tmp_path, monkeypatch):
     """Gate r2 NIT G. Mutation: `match` with `$` again -> red."""
-    from self_learn import cases
+    from self_learn import cases, decision_page
+    from self_learn_ui import ledger
 
     asked = []
     monkeypatch.setattr(cases, "show", lambda home, case_id, **kw: asked.append(case_id) or 1 / 0)
+    monkeypatch.setattr(ledger, "case_reason", decision_page.case_reason)
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))
     assert client.get("/inbox/case/case-0000beef").status_code == 404  # control: reaches show
     assert asked == ["case-0000beef"]

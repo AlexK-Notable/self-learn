@@ -93,7 +93,7 @@ def test_header_uses_fast_status_and_expires_on_refresh_and_ttl(tmp_path, monkey
         first = client.get("/header/jobs")
         assert first.status_code == 200 and "jobs-line" in first.text
         # the two reads now run at the same time, so their order is not fixed
-        assert sorted(calls) == [["mine", "status", "--json"], ["status", "--json", "--fast"]]
+        assert sorted(calls) == [["mine", "status", "--json"], ["read", "status", "--args", '{"fast": true}']]
         assert client.get("/header/jobs").text == first.text
         assert len(calls) == 2
         client.app.state.refresh_hub.force_refresh("front")
@@ -132,13 +132,13 @@ def test_page_passes_status_to_background_header(tmp_path, monkeypatch, path):
         response = client.get(path)
         assert response.status_code == 200 and 'class="site-header"' in response.text
         assert 'data-background-read hx-get="/header/jobs"' in response.text
-        assert [c for c in calls if c[0] == "status"] == []  # the shell reads no status
+        assert [c for c in calls if c[:2] == ["read", "status"]] == []  # the shell reads no status
         assert client.get(LATE[path]).status_code == 200
-        full_calls = [c for c in calls if c[0] == "status"]
-        assert full_calls == [["status", "--json"]]
+        full_calls = [c for c in calls if c[:2] == ["read", "status"]]
+        assert full_calls == [["read", "status", "--args", "{}"]]
         header = client.get("/header/jobs")
         assert "jobs-line" in header.text
-        assert [c for c in calls if c[0] == "status"] == full_calls
+        assert [c for c in calls if c[:2] == ["read", "status"]] == full_calls
 
 
 def test_inbox_reads_attention_once_and_seeds_count(tmp_path, monkeypatch):

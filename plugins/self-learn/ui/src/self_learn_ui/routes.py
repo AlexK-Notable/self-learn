@@ -31,6 +31,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Form, Request
 from markupsafe import escape as markupsafe_escape
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
 from self_learn.hosts import HOST_MODES, effective_default_mode, is_repo_root
@@ -423,6 +424,7 @@ class DetailReadBundle:
     #: The bucket's plain name and folder (`_place`).
     place: dict | None = None
     salvage: ledger.SalvageRecord | None = None
+    links: dict | None = None
 
 
 def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None:
@@ -492,6 +494,7 @@ def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None
         queue_read=list_read,
         next_id=page.next_id,
         place=page.place,
+        links=page.links,
     )
 
 
@@ -1283,6 +1286,7 @@ def detail_page(
             "detail_resolved.html",
             {
                 "model": resolved_model,
+                "record_links": bundle.links,
                 "place": _place(bundle.place, location.bucket_name),
                 "record_id": record_id,
                 "record_proposal": record_proposal,
@@ -1810,30 +1814,6 @@ def report_body(request: Request) -> HTMLResponse:
 # write in this app uses (never a second mutation path).
 
 
-def settings_page(request: Request, q: str = "") -> HTMLResponse:
-    """Grouped by what a person is trying to do (the CLI's own `group`,
-    `label` and `plain` fields; `settings_view` only arranges them). `?q=`
-    is the "Find a setting" box without script: the page script filters
-    live, and a plain form submit reaches the same filter here."""
-    home = _home(request)
-    settings_read = ledger.settings(home)
-    ok = settings_read.ok and bool(settings_read.data)
-    rows = settings_read.data if ok and settings_read.data else []
-    query = q.strip()
-    groups = settings_view.build_groups(rows, query)
-    return _render(
-        request,
-        "settings.html",
-        {
-            "groups": groups,
-            "shown": sum(g["shown"] for g in groups),
-            "query": query,
-            "class_options": settings_view.class_options(),
-            "settings_error": settings_read.error,
-        },
-    )
-
-
 @router.post("/settings/set", response_class=HTMLResponse)
 async def settings_set(
     request: Request, name: str = Form(...), value: str = Form(...)
@@ -1863,7 +1843,7 @@ async def settings_set(
     posted name, never a name list hardcoded in this module (the one
     place a drifted copy could quietly re-open the boundary)."""
     home = _home(request)
-    settings_read = ledger.settings(home)
+    settings_read = await run_in_threadpool(ledger.settings, home)
     if not settings_read.ok or not settings_read.data:
         return HTMLResponse(settings_read.error or "settings unavailable", status_code=503)
     current = next((r for r in settings_read.data if r["name"] == name), None)

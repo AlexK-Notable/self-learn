@@ -54,12 +54,12 @@ def _filing(waiting, filed_at="2026-11-30T10:00:00Z"):
 
 def test_the_report_is_read_without_filing_whoever_answers(monkeypatch, tmp_path):
     """Asked of the host service it is the `report` read; started as a
-    command it carries `--no-flush`. Mutation: drop `--no-flush` -> red."""
+    command it uses the no-upkeep read dispatcher."""
     seen: list[list[str]] = []
     monkeypatch.setattr(ledger_mod, "_invoke_json",
                         lambda argv, **kw: seen.append(list(argv)) or CliRead(data={}))
     ledger_mod.report(tmp_path, env={"PATH": "/usr/bin"})  # an environment passed in: the command
-    assert seen == [["report", "--json", "--no-flush"]]
+    assert seen == [["read", "report", "--args", "{}"]]
 
 
 def test_this_server_files_nothing_itself(tmp_path, monkeypatch):

@@ -141,6 +141,7 @@ def test_ctrl_enter_on_a_draft_carrying_an_approve_option_arms_it(page, server):
     the key mark on Ctrl+Enter -> red (the bar does not say a key was
     pressed); both together (the gate's code) -> red."""
     _open(page, server, ID_OO7)
+    page.locator("[data-conversation-fold] > summary").click()
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     _wait_for(lambda: page.get_attribute("#ws-answer-form", "data-draft-option") == "opt-yes-conditions")
     page.click("[data-send-reply]")
@@ -183,6 +184,7 @@ def test_the_page_never_moves_focus_onto_an_approve_button(page, server):
     Confirm instead of Cancel -> red."""
     page.add_init_script(_BAD_FOCUS)
     _open(page, server, ID_OO7)
+    page.locator("[data-conversation-fold] > summary").click()
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     assert page.evaluate("() => document.activeElement.id") == "ws-reply-text"
     page.keyboard.press("Control+Enter")
@@ -204,6 +206,8 @@ def test_the_page_never_moves_focus_onto_an_approve_button(page, server):
                            timeout=_WAIT_MS)
     # Walk 2 (D1): a plain No stays one mouse click (no key, no Tab here).
     page.click('#ws-answer [data-option-index="3"]')
+    assert _answer_calls(server) == []
+    page.click("#ws-answer [data-confirm-choice]")
     page.wait_for_selector("#ws-answer [data-recorded]", timeout=_WAIT_MS)
     assert _answer_calls(server)[-1][4] == "opt-no"  # control: only the decline was sent
     assert len(_answer_calls(server)) == 1
@@ -364,7 +368,7 @@ def test_a_bar_request_that_fails_without_a_redraw_leaves_it_live(page, server):
 # ------------------------------------------------------------ item 8
 
 
-def test_the_new_mark_leaves_the_header_and_the_list_together(page, server):
+def test_opening_a_decision_clears_its_permalink_mark(page, server):
     """Walk item 8: once the seen click is recorded, the "new" mark goes
     from the page header and from the item's list row. Mutation: drop
     dropNewMarks -> red (the header keeps "new")."""
@@ -374,10 +378,11 @@ def test_the_new_mark_leaves_the_header_and_the_list_together(page, server):
     page.goto(f"{server.base_url}/inbox/{ID_NEW}", wait_until="load")
     page.wait_for_selector(f'#ws[data-item-id="{ID_NEW}"]')
     assert page.locator("#ws [data-new-mark]").count() == 1  # control: both marked
-    assert page.locator(f'#inbox-list [data-inbox-item="{ID_NEW}"] .dot-new').count() == 1
+    assert page.locator('#inbox-list a[href="/decisions"]').is_visible()
+    assert page.locator(f'#inbox-list [data-inbox-item="{ID_NEW}"]').count() == 0
     _wait_for(lambda: bool(_calls(server, "seen")))
     _wait_for(lambda: page.locator("#ws [data-new-mark]").count() == 0)
-    assert page.locator(f'#inbox-list [data-inbox-item="{ID_NEW}"] .dot-new').count() == 0
+    assert _calls(server, "seen") == [["attention", "seen", ID_NEW]]
 
 
 def test_the_title_block_never_covers_the_section_scrolled_under_it(page, server):
@@ -387,6 +392,7 @@ def test_the_title_block_never_covers_the_section_scrolled_under_it(page, server
     Mutation: drop the `header.ws-head` rule -> red."""
     _open(page, server, ID_OO7)
     page.set_viewport_size({"width": 1440, "height": 500})
+    page.locator("[data-packet-fold] > summary").click()
     hit = page.evaluate("""() => {
         const h = document.querySelector('#ws-evidence-h');
         h.closest('section').scrollIntoView({block: 'start'});
@@ -420,6 +426,7 @@ def test_a_working_login_shows_its_result_at_the_top_in_view(page, server):
     assert "This item is closed." in page.inner_text("#ws-top-result")
     top = page.evaluate("() => document.querySelector('#ws-top-result').getBoundingClientRect().top")
     assert 0 <= top < 400
+    page.locator("[data-agent-drawer] > summary").click()
     assert "this item is closed" in page.inner_text("#ws-ask-off")
 
 
@@ -438,6 +445,7 @@ def test_with_storage_blocked_a_draft_send_after_a_failed_confirm_still_arms(pag
     page.add_init_script(
         "Object.defineProperty(window, 'localStorage', {get() { throw new Error('blocked'); }});")
     _open(page, server, ID_OO7)
+    page.locator("[data-conversation-fold] > summary").click()
     page.click(f'[data-draft-card][data-draft-id="{DRAFT_ID}"] [data-use-draft]')
     _wait_for(lambda: page.get_attribute("#ws-answer-form", "data-draft-option") == "opt-yes-conditions")
     page.click("[data-send-reply]")

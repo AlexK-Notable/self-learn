@@ -42,11 +42,11 @@
       <h2 id="health-jobs-title">Overnight jobs</h2>
       {% if snapshot.jobs %}
       <div class="health-table-wrap"><table class="health-table health-stack">
-        <thead><tr><th scope="col">Job</th><th scope="col">Finished</th><th scope="col">State</th><th scope="col">Result</th></tr></thead>
+        <thead><tr><th scope="col">Job</th><th scope="col">Last recorded</th><th scope="col">State</th><th scope="col">Result</th></tr></thead>
         <tbody>
         {% for job in snapshot.jobs %}
           <tr><td class="health-rule">{{ job.job }}</td>
-            <td data-label="Finished">{{ job.finished_at | humanize_ts if job.finished_at else "Unknown" }}</td>
+            <td data-label="Last recorded">{% if job.finished_at %}Finished {{ job.finished_at | humanize_ts }}{% elif job.observed_at %}Observed {{ job.observed_at | humanize_ts }}{% elif job.started_at %}Started {{ job.started_at | humanize_ts }}{% else %}Unknown{% endif %}</td>
             <td data-label="State">{{ job.state | capitalize if job.state else "Unknown" }}</td>
             <td data-label="Result">{{ job.result if job.result is defined and job.result is not none else "Unknown" }}</td></tr>
         {% endfor %}
@@ -66,7 +66,7 @@
       <ul class="health-budget">
       {% for budget in snapshot.budgets %}
         <li><span>{{ budget.label }}</span>
-          <strong>{{ budget.used if budget.used is defined and budget.used is not none else "Unknown" }}{% if budget.limit is defined and budget.limit is not none %} / {{ budget.limit }}{% endif %} {{ budget.unit }}</strong>
+          <strong>{% if budget.lower_bound %}At least {% endif %}{{ budget.used if budget.used is defined and budget.used is not none else "Unknown" }}{% if budget.limit is defined and budget.limit is not none %} / {{ budget.limit }}{% endif %} {{ budget.unit }}</strong>
           {% if budget.state %}<small>{{ budget.state | capitalize }}</small>{% endif %}
         </li>
       {% endfor %}
@@ -86,7 +86,7 @@
       {% if checks.as_of %}<p class="astra-meta">Checked <time datetime="{{ checks.as_of }}">{{ checks.as_of }}</time></p>{% endif %}
       {% if checks.state %}<p class="health-more">{{ checks.state | capitalize }}</p>{% endif %}
       <dl class="health-checks">
-        {% for key, label in [("pass", "Passed"), ("fail", "Failed"), ("unavailable", "Unavailable")] %}
+        {% for key, label in [("pass", "Passed"), ("fail", "Failed"), ("unavailable", "Unavailable"), ("unjudged", "Unjudged")] %}
         {% if checks[key] is defined and checks[key] is not none %}{{ ui.metadata(label, checks[key]) }}{% endif %}
         {% endfor %}
       </dl>

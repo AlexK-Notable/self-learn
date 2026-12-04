@@ -444,10 +444,17 @@ def test_the_new_mark_reads_the_same_in_the_header_and_the_list(tmp_path, monkey
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(plain), {ID_HOOK: HOOK_PACKET}))
     page = client.get(f"/inbox/{ID_HOOK}").text
     head = page[page.index('class="ws-head"'):page.index("</header>", page.index('class="ws-head"'))]
-    row = page[page.index(f'data-inbox-item="{ID_HOOK}"'):].split("</li>")[0]
-    # Humane UI lane 3 (proposal §4): the row's mark is a dot whose word is
-    # its accessible name; the word is still the header's.
-    assert '<span class="dot-new" title="not seen yet"><span class="visually-hidden">unseen</span></span>' in row  # control
+    assert 'href="/decisions">Already decided' in page
+    day = plain["updated_at"][:10]
+    row = dict(item_id=ID_HOOK, day=day, at=plain["updated_at"], kind=plain["kind"],
+               title=plain["title"], seen=False, run_id=None, available_actions=["workspace"])
+    monkeypatch.setattr(ledger, "decisions", lambda home, **params: {
+        "range": {"from": day, "to": day}, "days": [{"date": day, "total": 1}],
+        "rows": [row], "matching": 1, "day": day, "kinds": [row["kind"]], "restarted": False,
+    })
+    directory = client.get(f"/decisions?day={day}").text
+    assert f'href="/inbox/{ID_HOOK}"' in directory
+    assert '<span class="decision-unseen">Unseen</span>' in directory
     assert '<span class="dot-new" data-new-mark>unseen</span>' in head
 
 
@@ -473,7 +480,10 @@ def test_the_ask_off_note_is_a_notice_at_the_top_of_the_panel(tmp_path, monkeypa
     page = client.get(f"/inbox/{ID_OO7}").text
     panel = page[page.index('id="ws-ask"'):]
     assert 'data-ask-off="login"' in panel  # control
-    assert panel.index('data-ask-off="login"') < panel.index('id="ws-conversation"')
+    assert panel.index('data-ask-off="login"') < panel.index('id="ws-ask-text"')
+    fold = page.split("data-conversation-fold>", 1)[1].split("</details>", 1)[0]
+    assert "<summary>Read the conversation</summary>" in fold and 'id="ws-conversation"' in fold
+    assert "data-agent-drawer" in page and 'id="ws-conversation"' not in panel
     assert 'placeholder="Off until the Claude login works again"' in panel
 
 
