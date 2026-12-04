@@ -3130,7 +3130,7 @@ def _run_locked(
     )
     # S-155: unfinished work found on earlier nights is checked and filed,
     # still under the miner's lock; it never changes the run's outcome
-    _tasks_night(home, run_id, result)
+    _tasks_night(home, run_id, result, sent=sent if slices else None)
     return result
 
 
@@ -3186,7 +3186,8 @@ def _own_folders_prefix() -> str:
     return mining_tasks.folder_slug(miner_dir().parent.parent)
 
 
-def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = None) -> None:
+def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = None,
+                 sent: provenance.SentIndex | None = None) -> None:
     """S-155's nightly step: check the ripe items, file the approved ones
     (``mining.tasks.night``). Off with ``miner.tasks_enabled``; any failure is
     logged and leaves every item where it was."""
@@ -3206,7 +3207,7 @@ def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = 
             run_id=run_id,
             cap=store.remaining(settings.resolve_int(home, "miner.tasks_per_night")),
             log=log,
-            skip_prefix=_own_folders_prefix(),
+            skip_prefix=_own_folders_prefix(), sent=sent,
         )
         mining_tasks.append_night(miner_dir(), run_id, rep)
     except Exception as exc:  # noqa: BLE001 -- the tasks step never fails the mining run
@@ -4139,7 +4140,7 @@ def backfill_tasks(
                 store, tracker=tracker, root=root,
                 make_spec=_task_spec_maker(home, run_id, stage), call=call, run_id=run_id, cap=cap,
                 max_batches=len(new_keys) // mining_tasks.CHECK_BATCH + 2, dry_run=dry_run, log=log,
-                skip_prefix=_own_folders_prefix(),
+                skip_prefix=_own_folders_prefix(), sent=sent if slices else None,
             )
         except Exception as exc:  # noqa: BLE001 -- the report is still written
             rep = mining_tasks.NightReport(dry_run=dry_run, failure=f"the check step raised {type(exc).__name__}")

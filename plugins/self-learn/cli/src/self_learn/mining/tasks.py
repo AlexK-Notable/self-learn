@@ -42,7 +42,7 @@ from typing import Any, Callable, Container, Iterable, Mapping, Sequence
 
 from ..invocation.contract import McpTool, McpToolset, ToolReply
 from ..primitives import fsops, names
-from .. import refs
+from .. import provenance, refs
 from ..scan import redact
 from . import spine as spine_mod, waiting
 from .tracker import WORKER_LABEL, Project, Tracker, TrackerError, TrackerRefused
@@ -249,7 +249,7 @@ class Store:
 # ----------------------------------------------------------- the check's tools
 
 
-def _entry_texts(entry: Mapping[str, Any]) -> list[tuple[str, str]]:
+def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = None) -> list[tuple[str, str]]:
     """``(role label, text)`` pairs a search may match in one transcript
     row: what the person typed, what the assistant wrote, and the gist of
     each tool call (its command, path or description). Tool output is left
@@ -263,7 +263,10 @@ def _entry_texts(entry: Mapping[str, Any]) -> list[tuple[str, str]]:
     if kind == "user":
         # who wrote it, as the miner's spine labels it: only `YOU` is the
         # person; an agent's brief and the harness's text are not
-        label = {"user": "YOU", "agent": "AGENT-WRITTEN"}.get(refs.role_of(dict(entry)), "RELAY")
+        role = refs.role_of(dict(entry), sent=sent)
+        if sent is not None and refs.needs_sender_retry(dict(entry), sent):
+            raise ValueError("sender evidence is incomplete")
+        label = {"user": "YOU", "agent": "AGENT-WRITTEN"}.get(role, "RELAY")
         if isinstance(content, str):
             out.append((label, content))
         elif isinstance(content, list):
@@ -313,6 +316,11 @@ class CheckTools:
     #: its cache root): never searched, except an item's own folder
     skip_prefix: str = ""
     max_hits: int = 25
+    sender_index: Callable[[], provenance.SentIndex] | None = None
+
+    def __post_init__(self) -> None:
+        if self.sender_index is None:
+            self.sender_index = refs.TranscriptRead([self.root]).index
     _calls: int = field(default=0)
 
     DEFINITIONS = (
@@ -465,7 +473,8 @@ class CheckTools:
                 ts = _parse(entry.get("timestamp"))
                 if not same and (ts is None or ts.timestamp() <= after_epoch):
                     continue
-                for role, text in _entry_texts(entry):
+                sent = self.sender_index() if entry.get("type") == "user" and self.sender_index else None
+                for role, text in _entry_texts(entry, sent):
                     if all(t in text.casefold() for t in terms):
                         when = ts.astimezone().strftime("%Y-%m-%d %H:%M") if ts else "?"
                         tag = "same session" if same else f"session {f.stem}"
@@ -638,12 +647,14 @@ def check_batch(
     k: int = 0,
     now: datetime | None = None,
     skip_prefix: str = "",
+    sender_index: Callable[[], provenance.SentIndex] | None = None,
 ) -> CheckOutcome:
     """One check call over ``items`` (at most :data:`CHECK_BATCH`); each
     item's ``status`` and ``decision`` are set in place."""
     now = now or _now()
     batch = {f"T{n}": i for n, i in enumerate(items[:CHECK_BATCH], 1)}
-    tools = CheckTools(batch, root, tracker, frozenset(p.id for p in projects), skip_prefix=skip_prefix)
+    tools = CheckTools(batch, root, tracker, frozenset(p.id for p in projects),
+                       skip_prefix=skip_prefix, sender_index=sender_index)
     toolset = tools.toolset()
     spec = make_spec(check_prompt(batch, projects), toolset, k)
     out = CheckOutcome()
@@ -813,6 +824,7 @@ def night(
     now: datetime | None = None,
     log: Callable[[str], None] = lambda _m: None,
     skip_prefix: str = "",
+    sent: provenance.SentIndex | None = None,
 ) -> NightReport:
     """The checked-and-filed half of one night: approved items left from an
     earlier night are filed first, then up to ``max_batches`` check calls
@@ -847,13 +859,14 @@ def night(
             rep.failure = f.failure
             log(f"tasks: filing stopped ({f.failure}); the rest wait")
             return rep
+    sender_index = refs.TranscriptRead([root]).index if sent is None else lambda: sent
     for k in range(max_batches):
         batch = store.ripe(now, settle_days)[:CHECK_BATCH]
         if not batch:
             break
         try:
             o = check_batch(batch, projects=projects, tracker=tracker, root=root, make_spec=make_spec, call=call,
-                            run_id=run_id, k=k, now=now, skip_prefix=skip_prefix)
+                            run_id=run_id, k=k, now=now, skip_prefix=skip_prefix, sender_index=sender_index)
         except Exception as exc:  # noqa: BLE001 -- the step keeps what it did; the rest waits
             rep.failure = f"the check raised {type(exc).__name__}"
             log(f"tasks: {rep.failure}; its items wait for the next night")

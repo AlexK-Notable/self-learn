@@ -462,6 +462,19 @@ def _line(kind, ts, text, n, **extra):
     return json.dumps({"type": kind, "uuid": f"u{n}", "timestamp": ts, "message": msg, **extra})
 
 
+def test_later_session_search_identifies_the_agent_who_sent_a_brief(tmp_path, monkeypatch):
+    from test_provenance_hc import ORDER, ORCH, bash, typed as delivery, write
+    from self_learn import provenance
+
+    rootdir = tmp_path / "projects"
+    write(rootdir, ORCH, [bash(f'hc send worker "{ORDER}"', 8)])
+    recipient = write(rootdir, "recipient", [delivery(ORDER, 10)])
+    monkeypatch.setattr(provenance, "sender_dirs", lambda roots: [rootdir])
+    found = item(transcript=str(recipient), project_dir=recipient.parent.name, line=0, entry_ts=None)
+    tools = mt.CheckTools({"T1": found}, rootdir, FakeTracker(), frozenset({"host-repo"}))
+    assert "AGENT-WRITTEN: " + ORDER in tools.search_later_sessions("T1", "lockfile")
+
+
 def test_search_later_sessions_reads_only_after_the_item_and_in_its_folders(tmp_path):
     rootdir = tmp_path / "projects"
     own = rootdir / "-w-repo" / "s1.jsonl"
