@@ -1401,3 +1401,32 @@ class TestServeJob:
         seed(env, A)
         serve._run_tick(env.ledger, cache_dir, now=T0, pid=os.getpid(), tick_secs=60.0)
         assert premise_sweep.state_path(cache_dir).is_file()
+
+
+@pytest.mark.parametrize("interruption", ["dirty", "commit"])
+def test_refresh_preserves_dirty_records_and_recovers_failed_commit(env, sw, monkeypatch, interruption):
+    watched = sw.probe_home / "watched.txt"
+    watched.touch()
+    path = seed(env, A, [with_baseline(file_premise(watched, on_change="refresh"), sw)])
+    sw.sweep()
+    watched.unlink()
+    sw.sweep()
+    head = git(env.ledger, "rev-parse", "HEAD").stdout
+    if interruption == "dirty":
+        path.write_text(path.read_text() + "\nOwner's work in progress.\n")
+    with monkeypatch.context() as patch:
+        if interruption == "commit":
+            def refuse(*args, **kwargs):
+                raise OSError("commit unavailable")
+            patch.setattr(premise_sweep.verbs, "_stage_and_commit", refuse)
+        result = sw.sweep()
+    assert result.errors and not result.refreshed
+    assert git(env.ledger, "rev-parse", "HEAD").stdout == head
+    if interruption == "dirty":
+        assert "Owner's work in progress." in path.read_text()
+        assert reload_premises(path)[0]["baseline"]["shown"] == "file"
+    else:
+        sw.sweep()
+        assert git(env.ledger, "rev-parse", "HEAD").stdout != head
+        assert not git(env.ledger, "status", "--porcelain", "--", str(path)).stdout
+        assert reload_premises(path)[0]["baseline"]["shown"] == "missing"

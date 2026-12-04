@@ -79,6 +79,7 @@ from . import (
     compilers,
     config,
     domain,
+    gitops,
     intents,
     premises,
     reachability,
@@ -1374,13 +1375,15 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
     baseline; a lesson that changed meanwhile is left for the next sweep.
     Returns the premise ids refreshed (``"p1 p2"``) or ``None`` when nothing
     was written. Raises on a git failure; :func:`run` records it."""
-    path = find_record_path(home, record_id)
     changed: list[str] = []
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
         with intents.ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
+            path = find_record_path(home, record_id)
+            if gitops.paths_dirty(home, path):
+                raise ValueError(f"{record_id} has uncommitted changes")
             record = Record.from_path(path)
             current = record.premises or []
             notes: list[str] = []
@@ -1408,13 +1411,16 @@ def _refresh_record(home: Path, record_id: str, updates: list[dict]) -> str | No
             if not changed:
                 return None
             record.set_premises(rebuilt)
-            record.write(path)
             body = (
                 "Re-baselined by the premise sweep (code only, no model call): "
                 "these premises are marked on_change: refresh.\n" + "\n".join(notes)
             )
             message = f"self-learn: premises refresh {record_id} {' '.join(changed)}"
+            intent = intents.begin(home, "premise-refresh", [path], message)
+            record.write(path)
+            intents.complete(intent)
             verbs._stage_and_commit(home, [path], message, body)
+            intents.finish(intent)
     finally:
         hold.release()
     return " ".join(changed)
@@ -1494,6 +1500,16 @@ def run(
     _store_state(cache_dir, {**state, "last_attempt_at": sweep_at, "last_status": "running"})
 
     result = SweepResult("ok", sweep_at)
+    # A failed commit may already have changed the working baseline. Recover
+    # before measuring it, even if this sweep would otherwise write nothing.
+    if any(intents.intents_dir(home).glob("*.json")):
+        try:
+            with intents.ledger_write(home) as recovered:
+                intents.announce_recovered(recovered)
+        except intents.LedgerStoppedError as exc:
+            result.errors.append("premise refresh recovery stopped")
+            result.stopped.extend(exc.result.stopped)
+            return result
     placed, unparseable = routed_lessons(home)
     result.lessons = len(placed)
     if not placed:
