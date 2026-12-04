@@ -186,7 +186,7 @@ class TestFrontBucketSkipAndCount:
         rec, pending = _seed_bucket_with_valid(sb)
         bad_rid, _ = _write_yaml_error(pending, rid="lrn-deadbe01")
         c = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         # the valid record still lists; the corrupt one is skipped, never a
         # normal row.
@@ -202,7 +202,7 @@ class TestFrontBucketSkipAndCount:
         sb = make_env(tmp_path)
         _seed_bucket_with_valid(sb)
         c = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert "could not be read" not in r.text
         late = c.get("/bucket/skill/s/later")

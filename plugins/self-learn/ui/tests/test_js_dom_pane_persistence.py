@@ -364,7 +364,7 @@ def test_close_pane_click_on_bucket_pane_actually_closes(page: "Page", server: S
     server.pane_manager._live = _Live(record_id=key, state=STATE_STREAMING)
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    _open(page, server, "/bucket/skill/t")
+    _open(page, server, "/bucket/skill/t?queue=1")
     button = page.locator('[data-key-action="close_pane"]')
     button.wait_for()
     assert button.inner_text() == "Close (q)"  # positive control: the right button
@@ -387,7 +387,7 @@ def test_close_pane_presses_q_on_bucket_pane_actually_closes(page: "Page", serve
     server.pane_manager._live = _Live(record_id=key, state=STATE_STREAMING)
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    _open(page, server, "/bucket/skill/t")
+    _open(page, server, "/bucket/skill/t?queue=1")
     page.wait_for_selector('[data-key-action="close_pane"]')
 
     page.keyboard.press("q")

@@ -3845,7 +3845,7 @@ class TestInFlightDisabling:
         subject of this test — htmx's swap-independent post-request
         re-enable — is unchanged, and the new attribute is just as
         specific a handle on the same element."""
-        _open(f2_page, f2_server, "/bucket/skill/s")
+        _open(f2_page, f2_server, "/bucket/skill/s?queue=1")
         button = f2_page.locator(".bulk-collapse-row button[data-noop-action='retire']")
         expect(button).to_be_visible()
         f2_page.locator(".bulk-collapse-row input[name='covered_by']").fill("skill-md:s")
@@ -3906,7 +3906,7 @@ class TestNeverPressedKeymapActions:
     def test_bucket_pane_starts_bucket_pane(
         self, page: "Page", server: ServerHandle
     ) -> None:
-        _open(page, server, "/bucket/skill/t")
+        _open(page, server, "/bucket/skill/t?queue=1")
         held = _hold_post(page, "/pane/start")
         page.keyboard.press("p")
         _wait_for_held(held)

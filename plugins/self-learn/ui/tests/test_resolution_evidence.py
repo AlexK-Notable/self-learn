@@ -992,7 +992,7 @@ class TestKeymapUniquenessWithSuccessLegUp:
         runner = FakeRunner()
         c, _runner = make_client(sb, runner=runner)
 
-        page = c.get(f"/bucket/project/{name}", headers=HX).text
+        page = c.get(f"/bucket/project/{name}?queue=1", headers=HX).text
         assert f'id="action-bar-{rec.id}"' in page
         assert 'id="host-add-bar"' in page
 

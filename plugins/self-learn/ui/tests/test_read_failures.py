@@ -189,7 +189,7 @@ def test_a_lesson_list_that_could_not_be_read_after_a_verb_is_not_a_clear_bucket
     assert resp.headers.get("HX-Redirect") == f"/?notice={routes.NOTICE_BUCKET_CLEAR}"
 
 
-@pytest.mark.parametrize("path", ["/bucket/skill/s", "/cluster/skill/s/merge-aa000001"])
+@pytest.mark.parametrize("path", ["/bucket/skill/s?queue=1", "/cluster/skill/s/merge-aa000001"])
 def test_a_bucket_that_cannot_be_read_is_neither_missing_nor_empty(tmp_path, reads_fail, path):
     """Mutation: redirect to "not found" or render "nothing waiting" for a
     failed read -> red."""

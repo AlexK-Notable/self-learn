@@ -279,7 +279,7 @@ def _compose_cluster_page(client: TestClient) -> str:
     while looking at a cluster-free document. This splices the cluster
     response into the bucket page at its own `#cluster-target-<id>`
     slot, exactly as htmx's `hx-swap="innerHTML"` does in the browser."""
-    page = client.get("/bucket/skill/s").text
+    page = client.get("/bucket/skill/s?queue=1").text
     fragment = client.get(f"/cluster/skill/s/{CLUSTER_ID}").text
     slot = f'<div id="cluster-target-{CLUSTER_ID}"></div>'
     assert slot in page, "the cluster row's swap slot is not on the bucket page"
@@ -321,7 +321,7 @@ def test_minidom_matches_the_real_nesting(tmp_path: Path) -> None:
     attribute count does, and every action bar on a bucket page resolves
     to the record row whose id it names."""
     sb = _bucket_sandbox(tmp_path)
-    html = make_client(sb).get("/bucket/skill/s").text
+    html = make_client(sb).get("/bucket/skill/s?queue=1").text
     root = parse(html)
     rows = with_attr(root, "data-row")
     assert len(rows) == html.count("data-row>") + html.count('data-row ')
@@ -392,7 +392,7 @@ class TestBulkCollapseRowShape:
         field must carry NO `data-key-action`, and must carry the gated
         `[data-noop-hint][data-noop-action="retire"]` pair instead."""
         sb = _bucket_sandbox(tmp_path)
-        html = make_client(sb).get("/bucket/skill/s").text
+        html = make_client(sb).get("/bucket/skill/s?queue=1").text
         root = parse(html)
         bulk_rows = [n for n in walk(root) if "bulk-collapse-row" in n.classes()]
         assert len(bulk_rows) == 1, (
@@ -426,7 +426,7 @@ class TestBulkCollapseRowShape:
         proposed). The attribute is absent, whatever its value would
         have been."""
         sb = _bucket_sandbox(tmp_path)
-        html = make_client(sb).get("/bucket/skill/s").text
+        html = make_client(sb).get("/bucket/skill/s?queue=1").text
         root = parse(html)
         bulk_rows = [n for n in walk(root) if "bulk-collapse-row" in n.classes()]
         assert len(bulk_rows) == 1
@@ -553,7 +553,7 @@ class TestS1NoSameRowDuplicates:
 
     def test_s1_bucket(self, tmp_path: Path) -> None:
         sb = _bucket_sandbox(tmp_path)
-        html = make_client(sb).get("/bucket/skill/s").text
+        html = make_client(sb).get("/bucket/skill/s?queue=1").text
         root = parse(html)
         rows = [n for n in walk(root) if "record-row" in n.classes()]
         assert len(rows) >= 2, f"need >=2 record rows, got {len(rows)}"

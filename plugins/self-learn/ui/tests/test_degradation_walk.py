@@ -150,7 +150,7 @@ class TestSSEScopeMatchesOwnBucket:
         rec = make_behavior(scope="skill:s")
         seed_record(sb.ledger, rec)  # the bucket must exist on disk to be discoverable
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert 'data-bucket="s"' in r.text
 
@@ -311,7 +311,7 @@ class TestBulkGraduateResumeIdempotency:
         resolve_record_directly(sb.ledger, sb.ledger / "skills" / "s", rec0, destination="skill-md")
 
         c, _runner = make_client(sb)
-        r = c.get("/bucket/skill/s")
+        r = c.get("/bucket/skill/s?queue=1")
         assert r.status_code == 200
         assert "2 already-canon records" in r.text.lower()
 
