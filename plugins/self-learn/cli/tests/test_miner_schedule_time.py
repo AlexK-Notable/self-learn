@@ -161,3 +161,16 @@ def test_config_outranks_the_env_var_as_for_every_miner_setting(home, monkeypatc
     assert settings.resolve_setting(home, s) == ("01:00", "env:SELF_LEARN_MINER_SCHEDULE_TIME")
     set_time(home, "05:00")
     assert settings.resolve_setting(home, s) == ("05:00", "config:miner.schedule_time")
+
+
+def test_steward_preview_uses_the_configured_mine_on_adjacent_days(home, cache_dir, monkeypatch):
+    from datetime import datetime
+    set_time(home, "01:00")
+    yesterday = (DAY[0], DAY[1], DAY[2] - 1)
+    tomorrow = (DAY[0], DAY[1], DAY[2] + 1)
+    for now, last, expected in [
+        (at(0, 30), at(1, 30, yesterday), serve._target_for(at(12), home)),
+        (at(20), at(1, 30), serve._target_for(at(12, day=tomorrow), home)),
+    ]:
+        monkeypatch.setattr(serve.steward, "last_run_iso", lambda h: datetime.fromtimestamp(last).isoformat())
+        assert serve._steward_next(home, cache_dir, now)[0] == expected

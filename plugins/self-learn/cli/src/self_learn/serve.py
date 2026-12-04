@@ -826,11 +826,10 @@ def _mine_clock(home: Path | None) -> tuple[int, int]:
 
 
 def _target_for(now: float, home: Path | None = None) -> float:
-    """Pure: the jittered mine-pass target for whatever calendar day
-    `now` falls in -- `MINE_HOUR:MINE_MINUTE` local, plus 0..
+    """The jittered mine-pass target for whatever calendar day
+    `now` falls in -- the configured mine time, local, plus 0..
     `MINE_JITTER_SECS`, deterministic per day (seeded by the day's date
-    string, so calling this twice for the same day always agrees). No
-    file I/O. `_today_mine_target` below wraps this with the
+    string, so calling this twice for the same day always agrees for a given setting). `_today_mine_target` below wraps this with the
     schedule-state cache (`Persistent=true` parity); gate r2 N-7's
     `_describe_next` calls it directly to preview TOMORROW's target
     without ever writing today's cache entry early."""
@@ -969,7 +968,7 @@ def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
     try:
         target = _today_mine_target(cache_dir, now, home)
         if now >= target:
-            target = _target_for(now + 24 * 60 * 60, home)
+            target = _day_target(now, 1, home)
         when = _local_schedule_iso(target)
     except Exception as exc:  # noqa: BLE001 — a preview must never raise
         when = f"held: {_short_cause(exc)}"
@@ -1011,28 +1010,28 @@ def _mine_finished_epoch() -> float | None:
         return None
 
 
-def _day_target(now: float, days: int) -> float:
+def _day_target(now: float, days: int, home: Path) -> float:
     """The jittered mine target *days* calendar days from *now*'s date
     (noon of that day picks the date, so a 23- or 25-hour day cannot pick
-    the wrong one). Pure, like :func:`_target_for`."""
+    the wrong one)."""
     local = time.localtime(now)
     noon = time.mktime(
         (local.tm_year, local.tm_mon, local.tm_mday + days, 12, 0, 0, 0, 0, -1)
     )
-    return _target_for(noon)
+    return _target_for(noon, home)
 
 
-def _mine_target_today(cache_dir: Path, now: float) -> float:
+def _mine_target_today(cache_dir: Path, now: float, home: Path) -> float:
     """Today's mine target as the mine itself reads it (the schedule state),
     or computed when the cache cannot be written: the steward's due check
     must not fail on a cache the mine's own check would have created."""
     try:
-        return _today_mine_target(cache_dir, now)
+        return _today_mine_target(cache_dir, now, home)
     except OSError:
-        return _target_for(now)
+        return _target_for(now, home)
 
 
-def _steward_slot(cache_dir: Path, now: float) -> float:
+def _steward_slot(cache_dir: Path, now: float, home: Path) -> float:
     """S-115: the START of the newest nightly steward slot that is
     open at *now* -- the mine target that begins it. Today's slot opens
     once today's mine pass has finished after its target (`miner.last-run`
@@ -1040,24 +1039,24 @@ def _steward_slot(cache_dir: Path, now: float) -> float:
     :data:`STEWARD_MINE_GRACE_SECS` whatever the mine did; until then the
     newest open slot is yesterday's (always open by now). A run that started
     at or after the returned instant has taken that slot."""
-    today = _mine_target_today(cache_dir, now)
+    today = _mine_target_today(cache_dir, now, home)
     if now >= today:
         finished = _mine_finished_epoch()
         if (finished is not None and finished >= today) or now >= today + STEWARD_MINE_GRACE_SECS:
             return today
-    return _day_target(now, -1)
+    return _day_target(now, -1, home)
 
 
-def _next_slot_open(cache_dir: Path, now: float, taken_from: float | None) -> float:
+def _next_slot_open(cache_dir: Path, now: float, taken_from: float | None, home: Path) -> float:
     """The preview's half of :func:`_steward_slot`: the earliest instant at
     or after *now* at which a slot not yet taken by a start at
     *taken_from* is open. Today's slot, before the mine has finished, is
     shown at the mine target: the slot opens between it and the grace."""
-    today = _mine_target_today(cache_dir, now)
-    if taken_from is None or taken_from < _steward_slot(cache_dir, now):
+    today = _mine_target_today(cache_dir, now, home)
+    if taken_from is None or taken_from < _steward_slot(cache_dir, now, home):
         return now
     if taken_from >= today:
-        return _day_target(now, 1)
+        return _day_target(now, 1, home)
     return max(now, today)
 
 
@@ -1130,7 +1129,7 @@ def _steward_next(home: Path, cache_dir: Path, now: float) -> tuple[float, str]:
         return max(now, retry_from + steward.RETRY_SECS), "to retry its unfinished run"
     if start is None:
         start = last
-    when = _next_slot_open(cache_dir, now, start)
+    when = _next_slot_open(cache_dir, now, start, home)
     if start is not None:
         cooldown_value, _source = settings.resolve_setting(
             home, settings.by_name("steward.cooldown_secs")
@@ -1400,7 +1399,7 @@ def _steward_is_due(home: Path, cache_dir: Path, now: float) -> bool:
     cooldown = cast(int | float | str, cooldown_value)
     if now - selected_epoch < float(cooldown):
         return False  # the minimum gap between two starts
-    if selected_epoch >= _steward_slot(cache_dir, now):
+    if selected_epoch >= _steward_slot(cache_dir, now, home):
         return False  # tonight's run has already selected
     if reconsider or violations or premise_moved:
         return True

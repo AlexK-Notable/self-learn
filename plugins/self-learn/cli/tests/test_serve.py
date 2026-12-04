@@ -112,7 +112,7 @@ def test_u10_steward_due_requires_fresh_proposal_cooldown_and_no_stop(
     # (100): the minimum gap (`cooldown_secs`) and the input rules below are
     # what this test pins; the slot itself is pinned in
     # test_serve_steward_cadence.py.
-    monkeypatch.setattr(serve, "_steward_slot", lambda cache, now: 120.0)
+    monkeypatch.setattr(serve, "_steward_slot", lambda cache, now, home=None: 120.0)
     clear = type("IntentState", (), {"stopped": []})()
     stopped = type("IntentState", (), {"stopped": [object()]})()
     monkeypatch.setattr(serve.intents, "classify_status", lambda actual: clear)
@@ -140,7 +140,7 @@ def test_u10_steward_due_requires_fresh_proposal_cooldown_and_no_stop(
 
 
 def test_u10_describe_next_names_the_steward(monkeypatch, tmp_path):
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now: now + 60)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now, home=None: now + 60)
     assert "steward" in serve._describe_next(tmp_path / "home", tmp_path, 100.0)
 
 
@@ -315,7 +315,7 @@ def test_o4_disabled_overseer_never_creates_a_job_record(monkeypatch, tmp_path):
 
 
 def test_o4_describe_next_names_the_fourth_job(monkeypatch, tmp_path):
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now: now + 60)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now, home=None: now + 60)
     monkeypatch.setattr(serve, "_overseer_target_for", lambda now: now + 120)
     text = serve._describe_next(tmp_path / "home", tmp_path, 100.0)
     assert f"overseer at {datetime.fromtimestamp(220).isoformat(timespec='seconds')}" in text
@@ -1724,7 +1724,7 @@ def test_u1_s68_unparseable_and_future_attempt_stamps_read_as_now(monkeypatch, t
     # The heartbeat preview reads its stamp through the same rule, so it
     # cannot promise a steward run in 2099.
     monkeypatch.setattr(serve.steward, "last_run_iso", lambda actual: "2099-01-01T00:00:00+00:00")
-    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, when: when + 60)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda cache, when, home=None: when + 60)
     preview = serve._describe_next(home, cache_dir, now)
     steward_at = preview.split("steward at ", 1)[1].split(" ", 1)[0]
     assert datetime.fromisoformat(steward_at).timestamp() < now + 100000.0
