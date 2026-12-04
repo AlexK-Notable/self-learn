@@ -1,0 +1,45 @@
+{# Forms, URLs, ids and swap boundaries belong to the calling page. #}
+{% macro page_header(title, deck=none, id=none) -%}
+<div class="astra-head"><h1{% if id %} id="{{ id }}"{% endif %}>{{ title }}</h1>
+{% if deck %}<p class="astra-deck">{{ deck }}</p>{% endif %}</div>
+{%- endmacro %}
+
+{% macro crumbs(label) -%}
+<nav class="crumbs" aria-label="{{ label }}">{{ caller() }}</nav>
+{%- endmacro %}
+
+{% macro card(title, kind="section", id=none) -%}
+<section class="astra-card astra-{{ kind }}"{% if id %} id="{{ id }}"{% endif %}>
+<h2>{{ title }}</h2>{{ caller() }}</section>
+{%- endmacro %}
+
+{% macro list_row(label, href, selected=false, id=none) -%}
+<a class="astra-row" href="{{ href }}" data-focus-key="{{ id or href }}"{% if id %} id="{{ id }}"{% endif %}{% if selected %} aria-current="page"{% endif %}>{{ label }}</a>
+{%- endmacro %}
+
+{% macro rail(label) -%}<aside class="astra-rail" aria-label="{{ label }}">{{ caller() }}</aside>{%- endmacro %}
+{% macro badge(label, kind="normal") -%}<span class="astra-badge astra-{{ kind }}">{{ label }}</span>{%- endmacro %}
+{% macro metadata(label, value) -%}<div class="astra-pair"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{%- endmacro %}
+{% macro disclosure(label, id=none) -%}
+<details class="astra-disclosure"{% if id %} id="{{ id }}"{% endif %}><summary>{{ label }}</summary>{{ caller() }}</details>
+{%- endmacro %}
+
+{% macro choices(prompt, name, options, confirm) -%}
+<fieldset class="astra-choices"><legend>{{ prompt }}</legend>
+{% for option in options %}<label><input type="radio" required name="{{ name }}" value="{{ option.id }}"{% if option.disabled %} disabled{% endif %}> {{ option.label }}</label>{% endfor %}
+</fieldset><button type="submit" class="astra-primary">{{ confirm }}</button>
+{%- endmacro %}
+
+{% macro receipt(text, at, origin, id=none) -%}
+<div class="astra-receipt" role="status"{% if id %} id="{{ id }}"{% endif %}>
+<p>{{ text }}</p><span class="astra-meta"><time datetime="{{ at }}">{{ at }}</time> · {{ origin }}</span>
+{% if caller is defined %}{{ caller() }}{% endif %}</div>
+{%- endmacro %}
+
+{% macro state(kind, label, retry_href=none, retry_label="Try again") -%}
+<div class="astra-state astra-{{ kind }}" role="{{ 'alert' if kind == 'error' else 'status' }}">
+{{ label }}{% if retry_href %} <a href="{{ retry_href }}">{{ retry_label }}</a>{% endif %}</div>
+{%- endmacro %}
+
+{% macro caption(label, id) -%}<figcaption class="astra-meta" id="{{ id }}">{{ label }}</figcaption>{%- endmacro %}
+{% macro status(id, label="") -%}<p class="astra-status" id="{{ id }}" role="status" aria-live="polite">{{ label }}</p>{%- endmacro %}
