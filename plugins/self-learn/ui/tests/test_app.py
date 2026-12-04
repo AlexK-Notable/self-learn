@@ -270,3 +270,97 @@ def test_decisions_requires_a_successfully_read_list(tmp_path, monkeypatch):
     reader.fail_page = True
     page = client.get("/decisions")
     assert page.status_code == 503 and "sample read failed" in page.text
+
+
+# Public routes shipped before the seven-destination UI. Count actual
+# registrations because an OpenAPI document coalesces duplicate methods.
+LEGACY_ROUTES = """
+GET /
+GET /bucket/{scope}/{name}
+GET /bucket/{scope}/{name}/later
+GET /bucket/{scope}/{name}/pane/panel
+GET /bucket/{scope}/{name}/pane/view
+GET /cluster/{scope}/{name}/{cluster_id}
+GET /events
+GET /header/jobs
+GET /home/needs-you
+GET /inbox
+GET /inbox/case/{case_id}
+GET /inbox/count
+GET /inbox/list
+GET /inbox/{item_id}
+GET /inbox/{item_id}/change
+GET /inbox/{item_id}/conversation
+GET /inbox/{item_id}/evidence
+GET /inbox/{item_id}/workspace
+GET /overseer-report
+GET /overseer-report/{date}
+GET /record/{record_id}
+GET /record/{record_id}/pane/panel
+GET /record/{record_id}/pane/view
+GET /report
+GET /report/body
+GET /settings
+GET /summary/{kind}/{ref}
+POST /bucket/{scope}/{name}/host-add/arm
+POST /bucket/{scope}/{name}/host-add/confirm
+POST /bucket/{scope}/{name}/host-add/disarm
+POST /bucket/{scope}/{name}/pane/close
+POST /bucket/{scope}/{name}/pane/interrupt
+POST /bucket/{scope}/{name}/pane/resume
+POST /bucket/{scope}/{name}/pane/retry
+POST /bucket/{scope}/{name}/pane/send
+POST /bucket/{scope}/{name}/pane/start
+POST /bucket/{scope}/{name}/retire-bulk
+POST /inbox/seen-all
+POST /inbox/{item_id}/answer
+POST /inbox/{item_id}/ask
+POST /inbox/{item_id}/ask/stop
+POST /inbox/{item_id}/check-login
+POST /inbox/{item_id}/feedback
+POST /inbox/{item_id}/fix
+POST /inbox/{item_id}/provenance
+POST /inbox/{item_id}/run
+POST /inbox/{item_id}/seen
+POST /inbox/{item_id}/stop
+POST /inbox/{item_id}/undo
+POST /mine/near-miss/promote
+POST /mine/run
+POST /navigate
+POST /proposal/arm
+POST /proposal/confirm
+POST /proposal/disarm
+POST /proposal/dismiss
+POST /record/{record_id}/action/arm
+POST /record/{record_id}/action/commit-drift/arm
+POST /record/{record_id}/action/commit-drift/confirm
+POST /record/{record_id}/action/commit-drift/disarm
+POST /record/{record_id}/action/confirm
+POST /record/{record_id}/action/cycle-destination
+POST /record/{record_id}/action/disarm
+POST /record/{record_id}/pane/close
+POST /record/{record_id}/pane/interrupt
+POST /record/{record_id}/pane/resume
+POST /record/{record_id}/pane/retry
+POST /record/{record_id}/pane/send
+POST /record/{record_id}/pane/start
+POST /settings/set
+POST /summary/{kind}/{ref}
+POST /summary/{kind}/{ref}/stop
+POST /worker/kick
+""".strip().splitlines()
+
+
+def test_every_legacy_route_is_registered_once(tmp_path):
+    from collections import Counter
+    from fastapi.routing import _iter_routes_with_context
+    from test_routes import make_client
+    from support import make_env
+
+    client, _ = make_client(make_env(tmp_path))
+    counts = Counter(
+        f"{method} {getattr(context or route, 'path', '')}"
+        for route, context in _iter_routes_with_context(client.app.routes)
+        for method in getattr(context or route, "methods", ())
+    )
+    assert {pair: counts[pair] for pair in LEGACY_ROUTES} == dict.fromkeys(LEGACY_ROUTES, 1)

@@ -998,3 +998,9 @@ class TestLifespanShutdown:
         # closed, nothing left running.
         assert manager.active_record_id is None
         assert engine.close_calls == 1
+
+
+def test_closing_bucket_pane_returns_to_queue(tmp_path):
+    client, _, _ = make_client_with_pane(make_env(tmp_path), engines={})
+    response = client.post("/bucket/skill/s/pane/close", headers=HX)
+    assert response.headers["HX-Redirect"] == "/bucket/skill/s?queue=1"

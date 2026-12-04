@@ -772,9 +772,10 @@ class TestRedirectSuppressionEverySite:
         r = c.post(
             f"/record/{rec.id}/action/confirm",
             data={"verb": "route", "kind": "detail", "dest": "skill-md"},
-            headers=HX,
+            headers={**HX, "HX-Current-URL": f"http://test/record/{rec.id}?queue=1"},
         )
         assert r.text.count('data-verb-success="true"') == 1
+        assert 'href="/bucket/skill/s?queue=1" data-key-action="success_bucket"' in r.text
         assert r.text.count('data-key-action="success_bucket"') == 1
         # Two edges DID render (the fix must not have deleted the offer
         # itself) — one "Link contradiction" button per target. (Each

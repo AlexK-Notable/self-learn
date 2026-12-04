@@ -26,7 +26,7 @@ from collections.abc import Hashable
 from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 from fastapi import APIRouter, BackgroundTasks, Form, Request
 from markupsafe import escape as markupsafe_escape
@@ -557,7 +557,7 @@ def _pane_manager(request: Request) -> "pane.PaneManager | None":
 
 
 def _render(request: Request, name: str, ctx: dict[str, Any], status_code: int = 200) -> HTMLResponse:
-    context = {**_base_ctx(request), **ctx}
+    context = {**_base_ctx(request), "queue_suffix": _queue_suffix(request), **ctx}
     return _templates(request).TemplateResponse(request, name, context, status_code=status_code)
 
 
@@ -1043,12 +1043,19 @@ def _archive_entries(
     return entries
 
 
+def _queue_suffix(request: Request) -> str:
+    # HTMX submits to a verb URL and carries the displayed page separately.
+    current = request.headers.get("HX-Current-URL", "")
+    return "?queue=1" if (request.query_params.get("queue") == "1" or
+                          parse_qs(current.partition("?")[2].partition("#")[0]).get("queue") == ["1"]) else ""
+
+
+def _place_return(scope: str, name: str, suffix: str) -> str:
+    from .library_view import bucket_url
+    return bucket_url(scope, name) + suffix
+
+
 def bucket_page(request: Request, scope: str, name: str, notice: str | None = None) -> Response:
-    return _render_bucket(request, scope, name, notice)
-
-
-def _render_bucket(request: Request, scope: str, name: str, notice: str | None = None,
-                   *, global_library: bool = False) -> Response:
     _note_reload(request)
     home = _home(request)
     # ONE read (the host service's `bucket` read with its queue): the
@@ -1062,8 +1069,6 @@ def _render_bucket(request: Request, scope: str, name: str, notice: str | None =
     # ledger is unchanged (`_bucket_page_read`).
     found = _bucket_page_read(request, scope, name, queue=True)
     if found is None:
-        if global_library:
-            return _render(request, "foundation_directory.html", {"kind": "lessons"})
         return RedirectResponse(url=f"/?notice={NOTICE_NOT_FOUND}", status_code=303)
     bucket, queue = found.bucket, found.queue
     assert queue is not None
@@ -1522,9 +1527,10 @@ async def pane_close(request: Request, record_id: str, dest: str | None = Form(N
     if manager is not None:
         await manager.close(record_id)
     resp = Response(status_code=200)
-    redirect = f"/record/{record_id}"
+    suffix = _queue_suffix(request)
+    redirect = f"/record/{record_id}{suffix}"
     if dest:
-        redirect += f"?dest={quote(dest, safe='')}"
+        redirect += ("&" if suffix else "?") + f"dest={quote(dest, safe='')}"
     resp.headers["HX-Redirect"] = redirect
     return resp
 
@@ -2661,9 +2667,9 @@ async def action_confirm(
     # tonight's (scope, name) defect family: a same-named bucket in
     # another scope could otherwise hijack this hop).
     _next_id = after.next_id if after is not None else None
-    next_url = f"/record/{_next_id}" if _next_id else None
+    next_url = f"/record/{_next_id}{_queue_suffix(request)}" if _next_id else None
     bucket_url = (
-        f"/bucket/{bucket_scope}/{bucket_name}"
+        _place_return(bucket_scope, bucket_name, _queue_suffix(request))
         if bucket_name and bucket_scope
         else None
     )
@@ -3091,9 +3097,9 @@ async def commit_drift_confirm(
     bucket_name = location.bucket_name if location is not None else None
     bucket_scope = location.scope if location is not None else None
     _next_id = after.next_id
-    next_url = f"/record/{_next_id}" if _next_id else None
+    next_url = f"/record/{_next_id}{_queue_suffix(request)}" if _next_id else None
     bucket_url = (
-        f"/bucket/{bucket_scope}/{bucket_name}"
+        _place_return(bucket_scope, bucket_name, _queue_suffix(request))
         if bucket_name and bucket_scope
         else None
     )
@@ -3385,7 +3391,8 @@ async def host_add_confirm(
     _force_refresh(request, f"bucket:{name}")
     # Post-success (Y-11 pin): return to the arming page — the notice
     # disappears because host_registered re-reads true on render.
-    url = f"/record/{rid}" if rid else f"/bucket/{scope}/{name}"
+    suffix = _queue_suffix(request)
+    url = f"/record/{rid}{suffix}" if rid else _place_return(scope, name, suffix)
     resp = Response(status_code=200)
     resp.headers["HX-Redirect"] = url
     return resp
@@ -3689,13 +3696,13 @@ async def proposal_confirm(
     # ONE read (`_after_verb`): where it lives, the next pick in that
     # (scope, name) bucket, and the scope/topic for the bar.
     after = await asyncio.to_thread(_after_verb, home, record_id)
-    bucket_url = f"/bucket/{prop.bucket_scope}/{prop.bucket_name}"
+    bucket_url = _place_return(prop.bucket_scope, prop.bucket_name, _queue_suffix(request))
     # Same convention as action_confirm: the evidence leg's "next
     # pending record" link is ABSENT (not pointed at a bucket-clear
     # notice under a misleading label) when nothing remains. A bucket
     # page's proposal has no next hop.
     _next_id = None if kind == "bucket" else after.next_id
-    evidence_next_url = f"/record/{_next_id}" if _next_id else None
+    evidence_next_url = f"/record/{_next_id}{_queue_suffix(request)}" if _next_id else None
     evidence = (
         _evidence_ctx(
             verb=prop.verb,
@@ -3755,7 +3762,7 @@ def _bucket_pane_ctx(scope: str, name: str, snapshot: Any) -> dict[str, Any]:
         "bucket_pane": True,
         "pane": snapshot,
         "pane_base": f"/bucket/{scope}/{name}/pane",
-        "pane_close_url": f"/bucket/{scope}/{name}",
+        "pane_close_url": _place_return(scope, name, "?queue=1"),
     }
 
 
@@ -3864,7 +3871,7 @@ async def bucket_pane_close(request: Request, scope: str, name: str) -> Response
     if manager is not None:
         await manager.close(_bucket_pane_key(scope, name))
     resp = Response(status_code=200)
-    resp.headers["HX-Redirect"] = f"/bucket/{scope}/{name}"
+    resp.headers["HX-Redirect"] = _place_return(scope, name, "?queue=1")
     return resp
 
 
@@ -3966,4 +3973,4 @@ async def retire_bulk(
             {"error": f"bulk retire stopped at {failed_id}"},
             status_code=200,
         )
-    return RedirectResponse(url=f"/bucket/{scope}/{name}", status_code=303)
+    return RedirectResponse(url=_place_return(scope, name, "?queue=1"), status_code=303)

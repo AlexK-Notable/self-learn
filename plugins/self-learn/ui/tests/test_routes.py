@@ -506,12 +506,13 @@ class TestArmedHostAdd:
         assert runner.calls == [["host", "add", "--mode", "git", str(foreign)]]
         assert r.headers.get("HX-Redirect") == f"/record/{rec.id}"
 
-    def test_confirm_without_record_id_returns_to_bucket(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("suffix", ["", "?queue=1"])
+    def test_confirm_without_record_id_returns_to_bucket(self, tmp_path: Path, suffix: str) -> None:
         sb, foreign, _rec, name = self._foreign_sandbox(tmp_path)
         c, runner = make_client(sb)
-        r = c.post(f"/bucket/project/{name}/host-add/confirm", headers={"HX-Request": "true"})
+        r = c.post(f"/bucket/project/{name}/host-add/confirm", headers={"HX-Request": "true", "HX-Current-URL": f"http://test/bucket/project/{name}{suffix}"})
         assert runner.calls == [["host", "add", "--mode", "git", str(foreign)]]
-        assert r.headers.get("HX-Redirect") == f"/bucket/project/{name}"
+        assert r.headers.get("HX-Redirect") == f"/bucket/project/{name}{suffix}"
 
     def test_malformed_record_id_falls_back_to_bucket_redirect(
         self, tmp_path: Path
@@ -2839,9 +2840,9 @@ class TestBulkRetire:
         r = c.post(
             "/bucket/skill/s/retire-bulk",
             data={"ids": ",".join(ids), "covered_by": "claude-md:rules"},
-            headers={"HX-Request": "true"},
+            headers={"HX-Request": "true"}, follow_redirects=False,
         )
-        assert r.status_code in (200, 303)
+        assert r.status_code == 303 and r.headers["location"] == "/bucket/skill/s?queue=1"
         assert runner.calls == [
             ["retire", ids[0], "--covered-by", "claude-md:rules", "--no-push"],
             ["retire", ids[1], "--covered-by", "claude-md:rules", "--no-push"],

@@ -5,7 +5,7 @@
 {% block body_attrs %} data-bucket="{{ model.bucket }}"{% endblock %}
 {% block page_styles %}<link rel="stylesheet" href="/static/library.css"><link rel="stylesheet" href="/static/lesson-title.css">{% endblock %}
 {% block extra_scripts %}<script defer src="/static/library.js"></script><script defer src="/static/lesson-title.js"></script>{% endblock %}
-{% set place_url = "/bucket/" ~ (model.scope|urlencode) ~ "/" ~ (model.bucket|urlencode) %}
+{% set place_url = "/bucket/" ~ (model.scope|urlencode) ~ "/" ~ (model.bucket|urlencode) ~ queue_suffix %}
 {% set place_label = place.label if place is defined and place else model.bucket %}
 {% block crumbs %}
 {% call ui.crumbs("Where you are") %}<a href="/lessons">Lessons</a> / <a data-key-action="up" href="{{ place_url }}">{{ place_label }}</a>{% endcall %}

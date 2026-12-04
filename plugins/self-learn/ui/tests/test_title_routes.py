@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import Request
 from starlette.testclient import TestClient
 
 from self_learn_ui import ledger, title_routes
@@ -25,16 +24,6 @@ def record(title="Keep the original recording", revision=1, origin="model"):
 
 def client(tmp_path, runner):
     app = create_app(env=load_env({**make_env(tmp_path).env, "SELF_LEARN_UI_PORT": "7434"}), token=TOKEN, runner=runner, start_watcher=False)
-    # The foundation registers this at integration. Mount the production router
-    # explicitly while this lane is isolated.
-    if not any(getattr(route, "path", None) == "/record/{record_id}/title" for route in app.routes):
-        app.include_router(title_routes.router)
-
-    @app.get("/title-probe")
-    async def title_probe(request: Request):
-        current = await title_routes._current(request, ID)
-        return title_routes._render(request, current)
-
     test = TestClient(app, base_url="http://127.0.0.1:7434")
     test.cookies.set("slu_token", TOKEN)
     return test
@@ -47,21 +36,27 @@ def post(test, title="Keep the `raw.wav` recording", revision=1):
 def test_title_get_uses_read_and_renders_the_scope_without_writing(tmp_path, monkeypatch):
     calls = []
 
-    def only_read(home, rid, *, queue):
+    def only_read(home, rid, *, queue=True):
         calls.append((rid, queue))
-        return record("Before editing the recording", 0, "fallback")
+        model = ledger.LessonView(dict(id=ID, type="behavior", scope="user", status="rejected",
+                                      title="Before editing the recording", source="teach", sightings=1,
+                                      body="## Instruction\nKeep the proof.", display_title="Before editing the recording",
+                                      title_revision=0, title_origin="fallback"))
+        location = ledger.RecordLocation(tmp_path / "example", tmp_path, "user", "user", True)
+        return ledger.RecordPage(location, {"label": "Your instructions"}, model, None, queue=ledger.CliRead(data=[]))
 
     class NoWrites:
         async def run(self, argv):
             raise AssertionError(f"GET ran a verb: {argv}")
 
+    monkeypatch.setattr(ledger, "read_registry", lambda: [])
     monkeypatch.setattr(ledger, "record_page", only_read)
-    response = client(tmp_path, NoWrites()).get("/title-probe")
+    response = client(tmp_path, NoWrites()).get(f"/record/{ID}")
     assert response.status_code == 200
     assert 'id="lesson-title-lrn-eeee0001"' in response.text
     assert "Before editing the recording" in response.text and "Original wording" in response.text
     assert f'hx-post="{URL}"' in response.text and 'name="expected_revision" value="0"' in response.text
-    assert calls == [(ID, False)]
+    assert calls == [(ID, True)]
 
 
 def test_save_uses_confirmed_receipt_and_escapes_literal_code(tmp_path, monkeypatch):
