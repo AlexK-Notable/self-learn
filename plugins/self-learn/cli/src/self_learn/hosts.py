@@ -61,6 +61,7 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -68,6 +69,10 @@ from ruamel.yaml.error import YAMLError
 from . import config as _config
 from . import attribution, gitops, intents
 from .primitives import chrono, fsops, names, procs, yamlio
+
+if TYPE_CHECKING:
+    from .records import Record
+    from .verbs import TargetSpec
 
 __all__ = [
     "HOST_KINDS",
@@ -1738,6 +1743,131 @@ def _project_bucket_for(home: Path, ref: str) -> Path | None:
     return by_path if by_path.is_dir() else None
 
 
+def _bucket_merge_files(source: Path, destination: Path, target: Path) -> list[Path]:
+    """Preflight the whole merge before moving even the first lesson."""
+    from .ledger_ops import bucket_project_path
+
+    recorded = bucket_project_path(destination)
+    if recorded is None or not _same_path(recorded, target):
+        raise HostsError(f"{destination} does not record {target} as its project")
+    existing_ids = {p.name for folder in ("pending", "resolved")
+                    for p in (destination / folder).glob("lrn-*.md")}
+    files = []
+    for directory in (destination, source):
+        for path in [directory, *directory.rglob("*")]:
+            if fsops.is_link(path) or not (path.is_file() or path.is_dir()):
+                raise HostsError(f"cannot merge a linked or special bucket entry: {path}")
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        other = destination / relative
+        if relative == Path("meta.yaml"):
+            continue
+        if path.is_dir() and not other.is_file():
+            continue
+        if other.exists() or (relative.parent in (Path("pending"), Path("resolved"))
+                              and path.name in existing_ids):
+            raise HostsError(f"bucket merge conflict at {relative}; both histories were kept")
+        files.append(path)
+    return files
+
+
+def _merge_bucket(source: Path, destination: Path, files: list[Path]) -> None:
+    # The scoped commit records both ends of each rename, including tracked
+    # deletions. A pending file that was never staged moves the same way.
+    for path in files:
+        new = destination / path.relative_to(source)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(new)
+    (source / "meta.yaml").unlink(missing_ok=True)
+    for directory in sorted(source.rglob("*"), reverse=True):
+        directory.rmdir()
+    source.rmdir()
+
+
+def _rebind_receipts(home: Path, old: Path, target: Path, mode: str) -> None:
+    from . import compiled
+    from .ledger_ops import _dump_yaml
+
+    source = compiled.compiled_record_path(home, slug_for(old))
+    if not source.is_file():
+        return
+    destination = compiled.compiled_record_path(home, slug_for(target))
+    prior = compiled.load_record(home, slug_for(old))
+    current = compiled.load_record(home, slug_for(target))
+    # A receipt written at the new path is the later observation. Keep old
+    # entries for regions that no writer has visited there yet.
+    data = {**prior, **current, "host": str(target), "mode": mode}
+    data["targets"] = {**(prior.get("targets") or {}), **(current.get("targets") or {})}
+    _dump_yaml(data, destination)
+    source.unlink()
+
+
+def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
+                         intent: intents.Intent, old_path: Path | None) -> list[tuple[TargetSpec, Record]]:
+    """Predict the merged project regions for the ledger commit, then return
+    the same host operations for its post-commit phase. The caller holds
+    the project lock across both. Hooks and skill scaffolds live elsewhere."""
+    from . import compiled, compilers, domain, verbs
+    from .records import Record
+
+    work = []
+    managed: set[Path] = set()
+    shelves: dict[Path, str] = {}
+    pointers: dict[Path, str] = {}
+    regions: dict[tuple[Path, str], bytes | None] = {}
+    for path in sorted((bucket / "resolved").glob("lrn-*.md")):
+        record = Record.from_path(path)
+        routing = record.routing or {}
+        dest = routing.get("destination")
+        if dest not in ("claude-md", "reference") or record.scope != "project":
+            continue
+        ref_name = routing.get("reference_file")
+        if dest == "reference" and ref_name and old_path is not None:
+            old_ref = Path(ref_name)
+            if old_ref.is_absolute() and old_ref.is_relative_to(old_path):
+                ref_name = str(target / old_ref.relative_to(old_path))
+                intents.add_step(intent, path)
+                record.set_routing({**routing, "reference_file": ref_name})
+                record.write(path)
+        if dest == "reference" and not domain.is_canon_live(record):
+            continue
+        spec = verbs._resolve_target(
+            home, bucket, record.scope, dest, ref_name,
+            variant=routing.get("variant"), rules_topic=routing.get("rules_topic"),
+        )
+        if spec.target is not None:
+            if spec.target in managed:
+                continue
+            managed.add(spec.target)
+            regions[spec.target, "managed"] = (
+                None if verbs._rules_file_goes(home, spec) else verbs._expected_managed_region(home, spec)
+            )
+        else:
+            assert spec.refs_dir is not None and spec.pointer_surface is not None
+            shelf = compilers.reference_target_path(spec.refs_dir, spec.ref_name)
+            if shelf.name == compilers.FORBIDDEN_REFERENCE_BASENAME or (spec.ref_name and not shelf.is_file()):
+                raise HostsError(f"cannot rebuild reference shelf {shelf}")
+            if shelf not in shelves:
+                shelves[shelf] = shelf.read_text(encoding="utf-8") if shelf.is_file() else compilers._LEARNINGS_HEADER
+            if record.id not in shelves[shelf]:
+                shelves[shelf] = shelves[shelf].rstrip("\n") + "\n\n" + compilers._reference_block(record) + "\n"
+            surface = spec.pointer_surface
+            if surface not in pointers:
+                pointers[surface] = verbs._read_text_or_none(surface) or ""
+            pointers[surface] = verbs._predicted_pointer_text(home, spec, shelf, pointers[surface])
+        work.append((spec, record))
+
+    regions.update({(p, "reference"): t.encode("utf-8") for p, t in shelves.items()})
+    regions.update({(p, "pointer"): compiled.region_bytes(t, "pointer") for p, t in pointers.items()})
+    for (path, kind), expected in regions.items():
+        verbs._resync_region_entry(
+            home, host_path=target, scope_kind="project", mode=mode, target=path,
+            region_kind=kind, expected=expected, observed_hash=verbs._observe_region_hash_at(path, kind),
+            by="host rebind", delete=expected is None, intent=intent, strict=True,
+        )
+    return work
+
+
 def host_rebind(
     home: Path | str, ref: str, new_path: Path | str, *, note: str | None = None
 ) -> Path:
@@ -1746,9 +1876,8 @@ def host_rebind(
     impossible command — the route refused with ``host not registered —
     self-learn host add /old/path``, and ``host add`` then refused because
     /old/path no longer exists. Rebind is the repair: it rewrites the
-    bucket's ``meta.yaml``, RENAMES the bucket to the new path's slug (so
-    later captures land in the same bucket instead of forking a second
-    one), and rewrites the matching hosts.yaml entries — all in ONE ledger
+    bucket's ``meta.yaml``, moves its records into the new path's bucket
+    (including when capture already created that bucket), and rewrites the matching hosts.yaml entries — all in ONE ledger
     commit, pinned subject ``self-learn: host rebind <old> → <new>``.
 
     The MODE carries over from the old entry unchanged — rebind is a path
@@ -1832,14 +1961,12 @@ def _rebind_locked(
     # Everything above this line is READ-ONLY (validation + lookups); the
     # refusals above are therefore honest "nothing was written" refusals.
     # The registry snapshot and all subsequent writes share the ledger lock.
+    merge_files: list[Path] | None = None
     new_bucket = bucket
     if bucket is not None:
         new_bucket = names.component_path(home / "projects", slug_for(target))
         if new_bucket != bucket and new_bucket.exists():
-            raise HostsError(
-                f"a bucket for {target} already exists ({new_bucket}) — "
-                "merge it by hand; rebind never fuses two histories"
-            )
+            merge_files = _bucket_merge_files(bucket, new_bucket, target)
     message = f"self-learn: host rebind {old_path or ref} → {target}"
     # M-W (D7): this verb `git mv`s an ENTIRE project bucket, rewrites
     # its meta.yaml, and rewrites hosts.yaml — a SIGKILL between any
@@ -1862,61 +1989,67 @@ def _rebind_locked(
             intent_paths += bucket_files
             intent_paths += [new_bucket / p.relative_to(bucket) for p in bucket_files]
         intent_paths.append(new_bucket / "meta.yaml")
-    seen: set[str] = set()
-    intent_paths = [p for p in intent_paths if not (str(p) in seen or seen.add(str(p)))]
-    intent = intents.begin(home, "host_rebind", intent_paths, message)
+    from . import compiled, verbs
+    from .ledger_ops import UNREADABLE_RECORD_ERRORS
 
-    touched: list[Path] = []
-    if bucket is not None:
-        # `new_bucket` was reassigned to a real `Path` above, under
-        # this SAME `bucket is not None` condition on the SAME
-        # never-reassigned `bucket` — provably not None here, but
-        # pyright cannot correlate two variables' narrowing across
-        # the statements in between; the assert documents the
-        # invariant instead of leaving a live false-positive.
-        assert new_bucket is not None
-        if new_bucket != bucket:
-            proc = gitops._git(  # noqa: SLF001 — same module family
-                home, "mv", names.git_arg(home, bucket), names.git_arg(home, new_bucket)
-            )
-            if proc.returncode != 0:  # untracked bucket: a plain move is fine
-                bucket.rename(new_bucket)
-        _dump_meta(new_bucket, target)
-        touched += [new_bucket, bucket]
+    receipts: list[Path] = []
+    if old_path is not None and bucket != new_bucket:
+        receipts = [compiled.compiled_record_path(home, slug_for(p)) for p in (old_path, target)]
+        intent_paths.extend(receipts)
+    intent_paths = list(dict.fromkeys(intent_paths))
+    with gitops.host_lock(target, old_mode):
+        intent = intents.begin(home, "host_rebind", intent_paths, message)
 
-    projects = [
-        target
-        if (old_path is not None
-            and names.registration_key(Path(p).resolve()) == names.registration_key(old_path.resolve()))
-        else p
-        for p in hosts.projects
-    ]
-    if target not in projects and old_path is not None:
-        # the old path was never registered (the stranded case) —
-        # rebinding a bucket means naming its host: register the new one.
-        projects.append(target)
-    skills_root = hosts.skills_root
-    skills_root_mode = hosts.skills_root_mode
-    new_modes = dict(hosts.project_modes)
-    # S-82: one repo may be the skills root AND a project host, each
-    # in its own mode. The root moves with its path and keeps its own
-    # mode; the project entry keeps ITS mode (`old_mode`, read from
-    # the project registration above). Before, a repo registered both
-    # ways lost the project's mode on a rebind: the project came out
-    # `git` while the root kept its own.
-    old_was_project = old_path is not None and is_project_host(hosts, old_path)
-    root_moves = (
-        skills_root is not None
-        and old_path is not None
-        and names.registration_key(Path(skills_root).resolve()) == names.registration_key(old_path.resolve())
-    )
-    if old_path is not None:
-        new_modes.pop(names.registration_key(old_path.resolve()), None)
-    if root_moves:
-        skills_root = target
-    if old_mode != "git" and (old_was_project or not root_moves):
-        new_modes[names.registration_key(target.resolve())] = old_mode
-    touched.append(
+        if bucket is not None:
+            # `new_bucket` was reassigned to a real `Path` above, under
+            # this SAME `bucket is not None` condition on the SAME
+            # never-reassigned `bucket` — provably not None here, but
+            # pyright cannot correlate two variables' narrowing across
+            # the statements in between; the assert documents the
+            # invariant instead of leaving a live false-positive.
+            assert new_bucket is not None
+            if merge_files is not None:
+                _merge_bucket(bucket, new_bucket, merge_files)
+            elif new_bucket != bucket:
+                proc = gitops._git(  # noqa: SLF001 — same module family
+                    home, "mv", names.git_arg(home, bucket), names.git_arg(home, new_bucket)
+                )
+                if proc.returncode != 0:  # untracked bucket: a plain move is fine
+                    bucket.rename(new_bucket)
+            _dump_meta(new_bucket, target)
+
+        projects = [
+            target
+            if (old_path is not None
+                and names.registration_key(Path(p).resolve()) == names.registration_key(old_path.resolve()))
+            else p
+            for p in hosts.projects
+        ]
+        if target not in projects and old_path is not None:
+            # the old path was never registered (the stranded case) —
+            # rebinding a bucket means naming its host: register the new one.
+            projects.append(target)
+        skills_root = hosts.skills_root
+        skills_root_mode = hosts.skills_root_mode
+        new_modes = dict(hosts.project_modes)
+        # S-82: one repo may be the skills root AND a project host, each
+        # in its own mode. The root moves with its path and keeps its own
+        # mode; the project entry keeps ITS mode (`old_mode`, read from
+        # the project registration above). Before, a repo registered both
+        # ways lost the project's mode on a rebind: the project came out
+        # `git` while the root kept its own.
+        old_was_project = old_path is not None and is_project_host(hosts, old_path)
+        root_moves = (
+            skills_root is not None
+            and old_path is not None
+            and names.registration_key(Path(skills_root).resolve()) == names.registration_key(old_path.resolve())
+        )
+        if old_path is not None:
+            new_modes.pop(names.registration_key(old_path.resolve()), None)
+        if root_moves:
+            skills_root = target
+        if old_mode != "git" and (old_was_project or not root_moves):
+            new_modes[names.registration_key(target.resolve())] = old_mode
         save_hosts(
             home,
             Hosts(
@@ -1926,10 +2059,23 @@ def _rebind_locked(
                 project_modes=new_modes,
             ),
         )
-    )
-    intents.complete(intent)
-    _commit_or_half_written(home, touched, message, note)
-    intents.finish(intent)
+        try:
+            if receipts and old_path is not None:
+                _rebind_receipts(home, old_path, target, old_mode)
+            work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path)
+                    if new_bucket is not None and bucket != new_bucket else [])
+        except (HostsError, verbs.VerbError, compiled.CompiledRecordError, OSError, ValueError,
+                verbs.CompileError, *UNREADABLE_RECORD_ERRORS) as exc:
+            # No host writes yet. Restore the intent's pre-images now so a
+            # refusal also leaves both ledger histories in their prior places.
+            intents.recover_or_raise(home)
+            raise HostsError(f"cannot rebuild the rebound project: {exc}") from exc
+        intents.complete(intent)
+        _commit_or_half_written(home, [home / step["path"] for step in intent.steps], message, note)
+        intents.finish(intent)
+        for spec, record in work:
+            verbs._host_phase(home, spec, record.id, routed_record=record, note=note,
+                              message=message, warnings=[], user_push=False)
     return new_bucket if new_bucket is not None else target
 
 
