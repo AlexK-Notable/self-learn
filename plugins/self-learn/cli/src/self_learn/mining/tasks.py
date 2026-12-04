@@ -298,6 +298,11 @@ def _excerpt(text: str, words: Sequence[str], width: int = 320) -> str:
     return ("…" if start else "") + " ⏎ ".join(piece.splitlines()) + ("…" if start + width < len(text) else "")
 
 
+def _search_terms(words: str) -> list[str]:
+    phrases = re.findall(r'"([^"]{3,})"', words)
+    return [w.casefold() for w in (phrases or _WORD_RE.findall(words))]
+
+
 def _family(project_dir: str) -> str:
     """The transcript folder of a repository and of its worktrees share this
     prefix: a worktree's folder name continues with ``--claude-worktrees-``."""
@@ -318,10 +323,18 @@ class CheckTools:
     max_hits: int = 25
     sender_index: Callable[[], provenance.SentIndex] | None = None
 
+    _later: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
+    _tracker: set[tuple[str, str]] = field(default_factory=set)
+    _notes: set[tuple[str, str]] = field(default_factory=set)
+    errors: set[str] = field(default_factory=set)
+
     def __post_init__(self) -> None:
         if self.sender_index is None:
             self.sender_index = refs.TranscriptRead([self.root]).index
-    _calls: int = field(default=0)
+
+    def searched(self, item: str, project: str) -> bool:
+        return (len(self._later.get(item, ())) >= 2 and (item, project) in self._tracker
+                and ((item, project) in self._notes or (item, "") in self._notes))
 
     DEFINITIONS = (
         {
@@ -354,9 +367,10 @@ class CheckTools:
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "item": {"type": "string", "pattern": "^T[0-9]{1,2}$"},
                     "words": {"type": "string", "maxLength": 200, "default": ""},
                 },
-                "required": ["project"],
+                "required": ["item", "project"],
                 "additionalProperties": False,
             },
         },
@@ -369,10 +383,11 @@ class CheckTools:
             "input_schema": {
                 "type": "object",
                 "properties": {
+                    "item": {"type": "string", "pattern": "^T[0-9]{1,2}$"},
                     "query": {"type": "string", "minLength": 5, "maxLength": 300},
                     "project": {"type": "string", "maxLength": 80, "default": ""},
                 },
-                "required": ["query"],
+                "required": ["item", "query"],
                 "additionalProperties": False,
             },
         },
@@ -390,20 +405,29 @@ class CheckTools:
         return McpToolset("tasks", tuple(tools))
 
     def dispatch(self, name: str, args: Mapping[str, Any]) -> ToolReply:
-        self._calls += 1
+        item = str(args.get("item", ""))
+        project = str(args.get("project", "") or "")
         try:
+            if item not in self.items:
+                raise ValueError(f"no item {item!r} in this check")
             if name == "search_later_sessions":
-                text = self.search_later_sessions(str(args.get("item", "")), str(args.get("words", "")),
+                text = self.search_later_sessions(item, str(args.get("words", "")),
                                                   bool(args.get("all_folders", False)))
+                terms = _search_terms(str(args.get("words", "")))
+                self._later.setdefault(item, set()).add(tuple(sorted(set(terms))))
             elif name == "tracker_items":
-                text = self.tracker_items(str(args.get("project", "")), str(args.get("words", "") or ""))
+                text = self.tracker_items(project, str(args.get("words", "") or ""))
+                self._tracker.add((item, project))
             elif name == "search_notes":
-                text = self.search_notes(str(args.get("query", "")), str(args.get("project", "") or ""))
+                text = self.search_notes(str(args.get("query", "")), project)
+                self._notes.add((item, project))
             else:
                 return ToolReply(f"no tool {name}", is_error=True)
         except (ValueError, TrackerError) as exc:
+            self.errors.add(item)
             return ToolReply(redact(str(exc))[0][:1000], is_error=True)
         except Exception as exc:  # noqa: BLE001 -- a tool never crashes the session
+            self.errors.add(item)
             return ToolReply(f"{name}: data unavailable ({type(exc).__name__})", is_error=True)
         return ToolReply(redact(text)[0])
 
@@ -413,8 +437,7 @@ class CheckTools:
         item = self.items.get(item_id)
         if item is None:
             raise ValueError(f"no item {item_id} in this check")
-        phrase = re.findall(r'"([^"]{3,})"', words)
-        terms = [p.casefold() for p in phrase] or [w.casefold() for w in _WORD_RE.findall(words)]
+        terms = _search_terms(words)
         if not terms:
             raise ValueError("give at least one word of three or more characters")
         after = _parse(item.get("entry_ts"))
@@ -441,18 +464,20 @@ class CheckTools:
                 mine = d.name == family or d.name.startswith(family + "--claude-worktrees-")
                 if not mine and (not all_folders or (self.skip_prefix and d.name.startswith(self.skip_prefix))):
                     continue
-                for f in d.glob("*.jsonl"):
+                for f in d.iterdir():
+                    if f.suffix != ".jsonl" or f.is_dir():
+                        continue
                     try:
                         if f.stat().st_mtime >= after_epoch - 60:
                             files.append(f)
-                    except OSError:
+                    except FileNotFoundError:
                         continue
         hits: list[tuple[float, str]] = []
         scanned = 0
         for f in files:
             try:
                 raw = f.read_bytes()
-            except OSError:
+            except FileNotFoundError:
                 continue
             scanned += 1
             if rarest not in raw.lower():
@@ -517,7 +542,7 @@ _INSTRUCTIONS = """\
 This call checks unfinished work that the nightly read found in past Claude
 Code sessions, before any of it is filed in the person's znote tracker. The
 person does not read these items; agents and the weekly project summaries do.
-A wrong item misleads them. For each item below, decide whether to file it.
+A wrong item misleads them. For each item below, decide whether to file it. Pass its item id to every search.
 
 File an item only when every one of these holds:
 
@@ -674,6 +699,9 @@ def check_batch(
         decisions = {}
     for tid, item in batch.items():
         dec = decisions.get(tid)
+        if tid in tools.errors or (dec and dec["file"] and not tools.searched(tid, dec["project"])):
+            out.undecided += 1
+            continue
         if dec is None:
             if out.failure is None:  # a failed call is the run's, not the item's
                 item["checks"] = int(item.get("checks") or 0) + 1
@@ -860,8 +888,10 @@ def night(
             log(f"tasks: filing stopped ({f.failure}); the rest wait")
             return rep
     sender_index = refs.TranscriptRead([root]).index if sent is None else lambda: sent
+    attempted = set()
     for k in range(max_batches):
-        batch = store.ripe(now, settle_days)[:CHECK_BATCH]
+        batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted][:CHECK_BATCH]
+        attempted.update(item["key"] for item in batch)
         if not batch:
             break
         try:

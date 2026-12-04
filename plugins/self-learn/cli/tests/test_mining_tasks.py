@@ -119,6 +119,25 @@ def file_it(tid="T1", project="host-repo", title="Document the --dry-run flag in
             "why": "export.sh gained a --dry-run flag that the README never mentions.", "note": "no later session"}
 
 
+def searched_reply(toolset, stdout, cost=0.05):
+    import asyncio
+
+    tools = {tool.name: tool for tool in toolset.tools}
+    for decision in json.loads(stdout or '{"decisions": []}')["decisions"]:
+        if not decision.get("file"):
+            continue
+        tid, project = decision["id"], decision["project"]
+        for name, args in [
+            ("search_later_sessions", {"words": "README"}),
+            ("search_later_sessions", {"words": "export.sh"}),
+            ("tracker_items", {"project": project}),
+            ("search_notes", {"project": project, "query": decision["title"]}),
+        ]:
+            reply = asyncio.run(tools[name].handler({"item": tid, **args}))
+            assert not reply.is_error, reply.text
+    return FakeOutcome(ok=True, stdout=stdout, cost_usd=cost)
+
+
 class CheckBackend(Backend):
     """The engine tests' backend, which also answers the unfinished-work
     check (its prompt has no SESSION header) with ``check_answer``."""
@@ -129,7 +148,7 @@ class CheckBackend(Backend):
     def text_session(self, spec):
         if "self-learn unfinished-work check." in spec.prompt:
             self.check_prompts.append(spec)
-            return FakeOutcome(ok=True, stdout=self.check_answer, cost_usd=0.05)
+            return searched_reply(spec.mcp_toolset, self.check_answer)
         return super().text_session(spec)
 
 
@@ -384,7 +403,7 @@ def test_night_checks_ripe_items_files_approved_ones_and_respects_the_cap(tmp_pa
          "note": "session s9 added it"},
     )
     rep = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker(made),
-                   call=lambda spec: FakeOutcome(ok=True, stdout=answer_text, cost_usd=0.1),
+                   call=lambda spec: searched_reply(spec["toolset"], answer_text, 0.1),
                    run_id="r1", cap=1, now=NOW)
     assert rep.ripe == 3 and rep.checked == 3 and rep.approved == 2 and rep.skipped == 1
     assert rep.filed == ["W-900"]
@@ -408,12 +427,53 @@ def test_night_checks_ripe_items_files_approved_ones_and_respects_the_cap(tmp_pa
     assert tr.created[1]["quote"] is None  # the assistant's words are never stored as the person's
 
 
+@pytest.mark.parametrize("fault", ["same-query", "notes-for-other-item", "wrong-project", "notes-unavailable", "partial-search"])
+def test_search_receipts_belong_to_the_approved_item_and_project(tmp_path, fault):
+    import asyncio
+
+    class TrackerWithFault(FakeTracker):
+        def search_notes(self, query, project=None, limit=5):
+            if fault == "notes-unavailable":
+                raise TrackerError("synthetic note outage")
+            return super().search_notes(query, project, limit)
+
+    tracker = TrackerWithFault(projects_list=[Project(p, p, "") for p in ("host-repo", "other")])
+    queue = mt.Store(tmp_path / "tasks.json", {k: item(k) for k in ("s1#L4", "s2#L4")})
+    def check(spec):
+        tools = {t.name: t for t in spec["toolset"].tools}
+        for words in ["README", "readme" if fault == "same-query" else "export.sh"]:
+            assert not asyncio.run(tools["search_later_sessions"].handler({"item": "T1", "words": words})).is_error
+        if fault == "partial-search":
+            assert asyncio.run(tools["search_later_sessions"].handler({"item": "T1", "words": ""})).is_error
+        project = "other" if fault == "wrong-project" else "host-repo"
+        assert not asyncio.run(tools["tracker_items"].handler({"item": "T1", "project": project})).is_error
+        reply = asyncio.run(tools["search_notes"].handler({
+            "item": "T2" if fault == "notes-for-other-item" else "T1", "project": "host-repo",
+            "query": "where is the export flag documented"}))
+        assert reply.is_error == (fault == "notes-unavailable")
+        return FakeOutcome(ok=True, stdout=decisions(file_it()))
+    rep = mt.night(queue, tracker=tracker, root=tmp_path, make_spec=_spec_maker([]), call=check,
+                   run_id="missing-search", cap=2, now=NOW)
+    assert rep.ripe == 2 and not tracker.created and queue.items["s1#L4"]["status"] == "held"
+
+
+def test_approval_without_searches_is_held_for_retry(tmp_path):
+    queue = mt.Store(tmp_path / "tasks.json", {"s1#L4": item()})
+    tracker = FakeTracker()
+    for _ in range(mt.MAX_CHECKS):
+        rep = mt.night(queue, tracker=tracker, root=tmp_path, make_spec=_spec_maker([]),
+                       call=lambda spec: FakeOutcome(ok=True, stdout=decisions(file_it())),
+                       run_id="unsearched", cap=1, now=NOW)
+        assert rep.ripe == 1 and queue.items["s1#L4"]["status"] == "held"
+        assert not tracker.created
+
+
 def test_a_title_the_project_already_has_is_skipped_not_filed(tmp_path):
     s = mt.Store(tmp_path / "t.json", {"s1#L4": item()})
     tr = FakeTracker(existing={"host-repo": [{"id": "W-5", "stage": "task", "status": "accepted",
                                               "title": "Document the --dry-run flag in the export README"}]})
     rep = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker([]),
-                   call=lambda spec: FakeOutcome(ok=True, stdout=decisions(file_it())), run_id="r1", cap=5, now=NOW)
+                   call=lambda spec: searched_reply(spec["toolset"], decisions(file_it())), run_id="r1", cap=5, now=NOW)
     assert rep.filed == [] and rep.duplicates == 1 and tr.created == []
     assert s.items["s1#L4"]["status"] == "skipped" and s.items["s1#L4"]["decision"]["reason"] == "already-tracked"
 
@@ -446,7 +506,7 @@ def test_dry_run_checks_and_files_nothing(tmp_path):
     s = mt.Store(tmp_path / "t.json", {"s1#L4": item()})
     tr = FakeTracker()
     rep = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker([]),
-                   call=lambda spec: FakeOutcome(ok=True, stdout=decisions(file_it())), run_id="r1", cap=5,
+                   call=lambda spec: searched_reply(spec["toolset"], decisions(file_it())), run_id="r1", cap=5,
                    dry_run=True, now=NOW)
     assert rep.approved == 1 and rep.filed == [] and tr.created == []
 
