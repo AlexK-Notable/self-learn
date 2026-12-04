@@ -17,7 +17,7 @@ BASIC = {"init", "list", "show", "teach", "host"}
 LEDGER = set("""
 bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
 followup grant index link note notice proposal provenance push read reclassify reconcile reconsider rehome
-reject reopen report rescope revise select sentinel statement status supersede telemetry undefer user-model
+reject reopen report rescope revise select sentinel statement status supersede telemetry title undefer user-model
 """.split())
 CANON = set("batch import prune-memory recompile replace reroute retire route skill".split())
 JOBS = {"mine", "overseer", "steward", "worker"}
@@ -33,6 +33,7 @@ SUBFORMS = {
     **dict.fromkeys(("host add", "host list"), set()),
     **dict.fromkeys(("host rebind", "host remove", "host set-mode"), {L}),
     "host commit-drift": {L, C},
+    "title rename": {L}, "title backfill": {L, S},
     "link contradicts": {L},
     **dict.fromkeys(("hook activate", "hook deactivate"), {C, H}),
     **dict.fromkeys(("followup done", "followup add"), {L}),
@@ -245,6 +246,9 @@ def test_a_new_subcommand_at_any_depth_stays_refused():
 #: pinned here. ``skill script run`` is registered only on Windows.
 OPTION_INVENTORY = """
 (root): --selftest
+title:
+title rename: --expected-revision --json
+title backfill: --apply --dry-run --json --limit --reports
 status: --fast --json
 list: --id --include-deferred --json --surface-fill --surface-fill-id
 show: --json
@@ -331,7 +335,7 @@ attention: --all --json
 attention seen: --all-decided
 attention packet: --json
 attention feedback: --note --wanted
-attention answer: --confirm --draft --json --note --option --ref --session --text-file --words-from
+attention answer: --confirm --draft --expected-revision --json --note --option --question-version --ref --session --submission-token --text-file --words-from
 attention undo: --no-push --note --redo
 attention run: --json --login
 attention fix: --option
