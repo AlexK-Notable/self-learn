@@ -480,6 +480,7 @@ def _new_item(
     state: str | None = None,
     because: str | None = None,
     options: list[dict] | None = None,
+    lesson_title: dict[str, str | int] | None = None,
     **private: Any,
 ) -> dict[str, Any]:
     """One item: the §4.1 fields, plus private ``_``-prefixed fields the
@@ -517,6 +518,8 @@ def _new_item(
         "answer": None,
         "run": None,
     }
+    if lesson_title is not None:
+        item["lesson_title"] = lesson_title
     for key, value in private.items():
         item[f"_{key}"] = value
     return item
@@ -1335,23 +1338,14 @@ def _lesson_paths(home: Path) -> dict[str, Path]:
     return paths
 
 
-def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | None:
-    """Walk fixes, item 5: what a lesson is about, in its own words (its
-    trigger, or its fact), for an item title that names no id; ``None``
-    when the lesson cannot be read. Only the file's body is read (its
-    frontmatter is not parsed). With *ctx*, the lesson files are listed
-    once for the whole read and each lesson's words are worked out once.
+def _lesson_display(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> dict[str, str | int] | None:
+    """Read the current label by ID, retaining wording for damaged records."""
+    from .lesson_titles import fallback_title, resolve_title
+    from .records import Record, RecordError, body_text
 
-    A named lesson whose file is damaged never fails the read: no header
-    block gives no words, and a header that does not validate still gives
-    its words. (Until 2026-11-29 either one raised out of the whole reader
-    and the inbox read as broken.)"""
-    from .primitives import text as text_mod
-    from .records import RecordError, body_text
-
-    if ctx is not None and lesson in ctx.lesson_words:
-        return ctx.lesson_words[lesson]
-    words: str | None = None
+    if ctx is not None and lesson in ctx.lesson_titles:
+        return ctx.lesson_titles[lesson]
+    display: dict[str, str | int] | None = None
     try:
         if ctx is None:
             path = _lesson_paths(home).get(lesson)
@@ -1359,19 +1353,32 @@ def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | N
             if ctx.lesson_paths is None:
                 ctx.lesson_paths = _lesson_paths(home)
             path = ctx.lesson_paths.get(lesson)
-        body = body_text(path.read_text(encoding="utf-8")) if path is not None else None
+        if path is not None:
+            text = path.read_text(encoding="utf-8")
+            body = body_text(text)
+            words = fallback_title(body)
+            if words:
+                display = {"display_title": words, "title_revision": 0, "title_origin": "fallback"}
+            # Avoid parsing hundreds of legacy headers just to show a line
+            # of wording. A damaged title header still leaves that line.
+            header_end = len(text) - len(body)
+            if "display_title" in text[:header_end]:
+                if display is not None:
+                    display.pop("title_revision")
+                record = Record.from_cached_text(text)
+                if record.id == lesson:
+                    display = resolve_title(record)
     except (RecordError, OSError, ValueError):
-        body = None
-    if body is not None:
-        matches = list(text_mod.HEADING_RE.finditer(body))
-        for i, m in enumerate(matches):
-            if m.group(1) in ("Trigger", "Fact"):
-                end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
-                words = _first_line(" ".join(body[m.end():end].split()), 120) or None
-                break
+        pass
     if ctx is not None:
-        ctx.lesson_words[lesson] = words
-    return words
+        ctx.lesson_titles[lesson] = display
+    return display
+
+
+def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | None:
+    """Compatibility view for callers that only need the label."""
+    display = _lesson_display(home, lesson, ctx)
+    return str(display["display_title"]) if display and display["display_title"] else None
 
 
 def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
@@ -1454,7 +1461,8 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             if case_texts is None:
                 case_texts = _case_texts(manifest)
             case_id = _case_for_lesson(manifest, lesson, case_texts)
-            about = _lesson_words(home, lesson, ctx)
+            lesson_title = _lesson_display(home, lesson, ctx)
+            about = lesson_title["display_title"] if lesson_title else None
             if effect.get("hook_activated"):
                 out.append(_new_item(
                     "decided.hook-activated", f"{lesson}@{at}",
@@ -1467,7 +1475,7 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
                                      else f"turned on the hook compiled from {lesson}"),
                              "by": actor,
                              "at": at, "because": None, "changes_now": "the hook runs on matching tool calls"},
-                    lesson=lesson, case=case_id,
+                    lesson=lesson, case=case_id, lesson_title=lesson_title,
                 ))
             if effect.get("always_loaded"):
                 subject = case_id or lesson
@@ -1480,7 +1488,7 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
                     meanwhile="The line is in effect in every new session.",
                     decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
                              "because": None, "changes_now": "every new session loads it"},
-                    lesson=lesson, case=case_id,
+                    lesson=lesson, case=case_id, lesson_title=lesson_title,
                 ))
     return out
 
@@ -1736,9 +1744,9 @@ class _Ctx:
     grant_uses: list[dict]
     holds: list[dict] = field(default_factory=list)
     partial: list[str] = field(default_factory=list)
-    #: Filled on first use by `_lesson_words`, for this one read.
+    #: Filled on first use by `_lesson_display`, for this one read.
     lesson_paths: dict[str, Path] | None = None
-    lesson_words: dict[str, str | None] = field(default_factory=dict)
+    lesson_titles: dict[str, dict[str, str | int] | None] = field(default_factory=dict)
 
 
 def _timed(ctx: _Ctx, name: str, fn: Callable[[Path, _Ctx], list[dict]]) -> list[dict]:

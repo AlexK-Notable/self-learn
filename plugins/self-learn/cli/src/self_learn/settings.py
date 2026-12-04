@@ -1946,6 +1946,16 @@ REGISTRY: tuple[Setting, ...] = (
         description="model id for the on-demand report summary (self-learn summarise)",
         direction="env-first",
     ),
+    Setting(
+        name="models.title",
+        env_var="SELF_LEARN_TITLE_MODEL",
+        config_section="models",
+        config_key="title",
+        kind="str",
+        default="haiku",
+        description="model id for lesson titles written after capture",
+        direction="env-first",
+    ),
 )
 
 # S-160: review count bounds. A different configured model is refused by the caller.
