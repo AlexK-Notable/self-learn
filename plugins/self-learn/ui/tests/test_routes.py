@@ -208,15 +208,15 @@ class TestFrontPage:
 
     def test_status_strip_renders(self, tmp_path: Path) -> None:
         """Humane lane 1 (proposal §2): the page-own status strip became ONE
-        shared header -- the five places, Home marked current, and the jobs
+        shared header -- the seven places, Today marked current, and the jobs
         line rendered inline on Home (no second fetch)."""
         sb = make_env(tmp_path)
         c, _runner = make_client(sb)
         r = c.get("/")
         assert 'class="site-header"' in r.text
-        for place in (">Weekly report<", ">Health<", ">Settings<"):
+        for place in (">Inbox<", ">Decisions<", ">Lessons<", ">Weekly reports<", ">Health<", ">Settings<"):
             assert place in r.text
-        assert '<a href="/" aria-current="page">Home</a>' in r.text
+        assert '<a href="/" aria-current="page">Today</a>' in r.text
         assert 'class="jobs-line' in r.text
         assert 'hx-get="/header/jobs"' not in r.text
 
