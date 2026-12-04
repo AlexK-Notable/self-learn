@@ -1087,17 +1087,17 @@ def week_entry(run_id: str, at: str, info: dict[str, Any]) -> dict[str, Any] | N
 
 
 def week_text(existing: str | None, week: str, entry: dict[str, Any]) -> str:
-    """The week file with *entry* added (or put in place of an earlier entry
-    of the same run). A file that does not read back is started afresh; its
-    old text stays in the ledger's history."""
-    runs: list[dict[str, Any]] = []
-    if existing:
-        try:
-            data = _load_yaml(existing)
-        except YAMLError:
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("runs"), list):
-            runs = [r for r in data["runs"] if isinstance(r, dict) and r.get("run") != entry["run"]]
+    """Merge one run into a validated week file, replacing its own prior entry."""
+    runs = []
+    if existing is not None:
+        data = _load_yaml(existing)
+        if (not isinstance(data, dict) or data.get("version") != 1 or data.get("week") != week
+                or not isinstance(data.get("runs"), list)
+                or not all(isinstance(r, dict) and isinstance(r.get("run"), str)
+                           and isinstance(r.get("candidates"), list)
+                           and isinstance(r.get("dispositions"), list) for r in data["runs"])):
+            raise ValueError("invalid discovery week history")
+        runs = [r for r in data["runs"] if r["run"] != entry["run"]]
     runs.append(entry)
     return _yaml_text({"version": 1, "week": week, "runs": runs})
 

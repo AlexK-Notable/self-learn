@@ -5428,6 +5428,7 @@ def _publish_manifest(
     path = execution_evidence.manifest_path(home, cast(str, manifest["run_id"]))
     paths = [coverage_path, path]
     journal = _manifest_journal(home, manifest)
+    paths += _write_discovery_week(home, intent, manifest)
     intents.add_step(intent, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fsops.atomic_write(path, _manifest_text(manifest), fsync=True)
@@ -5439,7 +5440,6 @@ def _publish_manifest(
         fsops.atomic_write(journal[0], journal[1], fsync=True)
         paths.append(journal[0])
     paths += _write_skill_drafts(home, intent, manifest)
-    paths += _write_discovery_week(home, intent, manifest)
     intents.complete(intent)
     gitops.stage_and_commit(
         home, paths, intent.commit_subject, None
@@ -5494,13 +5494,16 @@ def _write_discovery_week(
         return []
     week = str((manifest.get("skills") or {}).get("week") or manifest.get("week"))
     path = discovery_mod.week_path(home, week)
+    notes = manifest.setdefault("runner_notes", [])
     try:
-        existing: str | None = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        existing = None
+        merged, _ = _publication_base(home, path, lambda text: discovery_mod.week_text(text, week, entry), notes)
+    except (OSError, OverseerError, gitops.GitOpsError) as exc:
+        notes.append(f"{path.name}: weekly discovery publication held ({type(exc).__name__}); "
+                     "this run's decisions are preserved in its manifest.")
+        return []
     intents.add_step(intent, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fsops.atomic_write(path, discovery_mod.week_text(existing, week, entry), fsync=True)
+    fsops.atomic_write(path, merged or discovery_mod.week_text(None, week, entry), fsync=True)
     return [path]
 
 
