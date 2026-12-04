@@ -429,6 +429,8 @@ class _Checker:
         shown = refs.entry_text(ref, roots=self.roots)
         if LINE_BREAK.strip() in quote and not _shown_match(quote, shown):
             quote = quote.replace(LINE_BREAK, "\n").replace(LINE_BREAK.strip(), "\n")
+        if not quote.strip():
+            raise _Fail("quote-not-found", f"line {ref.line}: blank quotation")
         corrected_from = None
         if quote in shown:
             verdict = "exact"

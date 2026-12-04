@@ -1803,6 +1803,10 @@ def _write_lesson(st: _Landing, lesson: dict, cwd: str | None, *, output: str = 
     and ``create_record``. ``output``/``target``: ``resurface`` and the
     rejected record it resurfaces."""
     home, result = st.home, st.result
+    verification = lesson.get("verification")
+    if verification and not verification["quote"].strip():
+        # An answer saved by the earlier checker can still be awaiting its write.
+        lesson = {**lesson, "verification": None}
     ev = lesson["evidence"]
     main = [e for e in ev if not e["ref"].get("subagent_file")]
     primary = (main or ev)[0]
