@@ -535,23 +535,31 @@ def world_analysed(host: Path, ledger: Path) -> list[str]:
     from self_learn.ledger_ops import stamp_proposal, write_proposal
     from self_learn.records import Record
 
+    tests_dir = str(Path(__file__).resolve().parents[1] / "tests")
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    from support import proposal_dict
+
     dest_for = {"skill": "skill-md", "project": "claude-md", "user": "claude-md"}
     n = 0
     for path in sorted(ledger.rglob("pending/lrn-*.md")):
         record = Record.from_path(path)
         family = record.scope.split(":", 1)[0]
+        destination = dest_for[family]
         write_proposal(
             ledger,
             record.id,
-            {
-                "destination": dest_for.get(family, "reference"),
-                "rationale": (
+            proposal_dict(
+                scope=record.scope,
+                destination=destination,
+                alternates=["reference"],
+                rationale=(
                     "Sandbox proposal: this belongs in the scope's standing "
                     "instructions — it is a durable rule, not a one-off."
                 ),
-                "model": "sandbox-seed",
-                "analyzed_at": days_ago(0),
-            },
+                model="sandbox-seed",
+                analyzed_at=days_ago(0),
+            ),
         )
         stamp_proposal(ledger, record.id)
         n += 1
