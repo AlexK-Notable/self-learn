@@ -3556,6 +3556,12 @@ def _only_uncovered_open(manifest: dict, packet: dict) -> bool:
     )
 
 
+def _preview_failure(home: Path, exc: Exception) -> str:
+    detail = _failure_detail(withhold_spans(refusal_text(exc))) or type(exc).__name__
+    _note_crash(home, f"the ledger preview of the staged sheets failed -- {detail}")
+    return detail
+
+
 def _stage_repair_message(
     home: Path, stage: Path, check: _StageCheck, selected_status: dict[str, object],
     *, predecessors: dict[str, str],
@@ -3573,10 +3579,10 @@ def _stage_repair_message(
         # The preview is advice for the one repair turn. Live 2026-11-07 an
         # exception in it ended the whole steward job on three attempts and
         # the packet's five lessons were parked with no cause on record.
-        _note_crash(home, f"the ledger preview of the staged sheets failed -- {_short_cause(exc)}")
+        cause = _preview_failure(home, exc)
         ledger_message = (
             "The runner could not preview your staged sheets against the ledger: "
-            f"{_short_cause(exc)}. A line you wrote most likely has a shape the ledger "
+            f"{cause}. A line you wrote most likely has a shape the ledger "
             "cannot read (a `replace` or `restate` that turns a fact into a behavior lesson "
             "needs `type: behavior` AND `kind:`; a hook needs a behavior lesson). Fix that "
             "line, or park its case with what you found."
@@ -4661,9 +4667,14 @@ def _prepared_recipe(
         }
         if predecessor_ids and not case_data.get("supersedes") and stem in fill:
             case_data["supersedes"] = fill[stem]
-        parking_reason = _forced_parking_reason(
-            home, sheet_path, _reconsidered_by(case_data), _rerouted_by(case_data)
-        )
+        preview_failure = None
+        try:
+            parking_reason = _forced_parking_reason(
+                home, sheet_path, _reconsidered_by(case_data), _rerouted_by(case_data)
+            )
+        except Exception as exc:
+            preview_failure = _preview_failure(home, exc)
+            parking_reason = None
         if (
             case_data.get("kind") == "parked"
             and case_data.get("parked_reason") == cases.SKILL_PROPOSAL_REASON
@@ -4712,6 +4723,10 @@ def _prepared_recipe(
         )
         if refusal is None:
             refusal = _spanning_reconsider_refusal(case_path.name, case_data, predecessor_ids)
+        refusal_kind = "bad-line"
+        if refusal is None and preview_failure is not None:
+            refusal = preview_failure
+            refusal_kind = "unclassified"
         if refusal is not None:
             # Nothing of this case's text is frozen into the run record: it
             # holds the hit. 2026-10-08 (gate S1b F6): its lessons used to
@@ -4739,7 +4754,7 @@ def _prepared_recipe(
                     "records": stub_records,
                     "lines": [
                         {"id": rid, "verb": "case", "rc": 1, "state": "refused",
-                         "detail": refusal, "kind": "bad-line"}
+                         "detail": refusal, "kind": refusal_kind}
                         for rid in stub_records
                     ],
                     "error": refusal,
@@ -6747,10 +6762,18 @@ def _apply_packet(
             previewed, _held_ids = _without_held_lines(
                 home, items, {}, _ended_lessons(manifest["packets"][packet_index - 1]),
             )
-            preview = batch.dry_run(
-                home, previewed, actor="steward",
-                hook_activation=config.hook_activation_enabled(home),
-            )
+            try:
+                preview = batch.dry_run(
+                    home, previewed, actor="steward",
+                    hook_activation=config.hook_activation_enabled(home),
+                )
+            except Exception as exc:
+                detail = _preview_failure(home, exc)
+                preview = batch.DryRunResult(items=[
+                    batch.DryRunItem(item.n, item.id, item.verb, "would-refuse",
+                                     detail=detail, kind="unclassified")
+                    for item in previewed
+                ])
             if not _preview_is_clean_for_sequence(preview, previewed):
                 result = batch.BatchResult(
                     items=[
