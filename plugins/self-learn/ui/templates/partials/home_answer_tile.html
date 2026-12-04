@@ -1,24 +1,48 @@
-{# Humane lane 1 (proposal §3): Home's "Needs your answer" tile. Rendered
-   twice: first as a placeholder that asks GET /home/needs-you after the
-   page has loaded (the front page never waits on the inbox reader), then
-   as that route's answer, with the reader's own `counts.needs_you`.
-   `count` is None ("?") when the inbox could not be read. The
-   placeholder is a background read (`data-background-read`): app.js never
-   holds a key back for it. #}
+{% from "partials/today_title.html" import title_text %}
 {% if count is defined %}
-{# The same inbox read fills the header's Inbox link (out of band). #}
-{% if inbox is defined and inbox %}
 <span id="nav-inbox" class="nav-inbox" hx-swap-oob="true">{% include "partials/workspace_inbox_link.html" %}</span>
 {% endif %}
-<a class="home-tile{% if count == 0 %} home-tile-zero{% endif %}" href="/inbox">
-  <span class="home-tile-label">Needs your answer</span>
-  <span class="home-tile-value">{{ "?" if count is none else count }}</span>
-  <span class="home-tile-note">{% if count is none %}the inbox could not be read{% elif count == 0 %}the inbox is clear{% else %}question{{ "s" if count != 1 else "" }} in the inbox{% endif %}</span>
-</a>
-{% else %}
-<a class="home-tile" href="/inbox" data-background-read hx-get="/home/needs-you" hx-trigger="load" hx-swap="outerHTML">
-  <span class="home-tile-label">Needs your answer</span>
-  <span class="home-tile-value">&hellip;</span>
-  <span class="home-tile-note">reading the inbox</span>
-</a>
+<section id="today-inbox" class="astra-lead today-lead{% if count is defined and count == 0 %} today-clear{% endif %}"
+  {% if count is undefined or count is none or recent_error %}
+  data-background-read data-lazy-section hx-get="/home/needs-you" hx-swap="outerHTML"
+  hx-trigger="{{ 'load, ' if count is undefined else '' }}retry-lazy"{% endif %} aria-labelledby="today-inbox-h">
+  <span class="today-paper" aria-hidden="true"></span>
+  <p class="today-kicker">Inbox{% if count is defined %} · {{ "Clear" if count == 0 else ("Needs you" if count is not none else "Unavailable") }}{% endif %}</p>
+  {% if count is undefined %}
+    <h2 id="today-inbox-h" class="lazy-loading" role="status">Checking your inbox…</h2>
+    <a href="/inbox" class="astra-primary" data-focus-key="today-open-inbox">Open Inbox →</a>
+  {% elif count is none %}
+    <h2 id="today-inbox-h" role="alert">Your inbox could not be read.</h2>
+    <button type="button" class="astra-primary" data-today-retry="today-inbox">Try again</button>
+    <a href="/inbox" data-focus-key="today-open-inbox">Open Inbox →</a>
+  {% else %}
+    <h2 id="today-inbox-h">{% if count == 0 %}Your inbox is clear.{% elif count == 1 %}One item needs you.{% else %}{{ count }} items need you.{% endif %}</h2>
+    {% if approved %}
+      <p>{{ approved }} approved item{{ "" if approved == 1 else "s" }} in progress. <a href="/inbox">View approved work →</a></p>
+    {% elif count %}
+      <p>Review the items waiting for your input.</p>
+    {% else %}
+      <p>You can come back to sightings and follow-ups when you’re ready.</p>
+    {% endif %}
+    <a class="astra-primary" href="{{ '/inbox' if count else '#ready' }}" data-focus-key="{{ 'today-open-inbox' if count else 'today-ready' }}">{{ "Open Inbox" if count else "See what’s ready" }} →</a>
+  {% endif %}
+</section>
+
+{% if count is defined %}
+<section id="today-recent" class="astra-card" hx-swap-oob="true">
+  <h2>Recent overnight work</h2>
+  {% if recent_error %}
+    <p role="alert">Recent decisions could not be read.</p>
+    <button type="button" data-today-retry="today-inbox">Try again</button>
+  {% elif recent %}
+    <ul class="astra-list today-lines">
+    {% for row in recent %}
+      <li data-row><time class="astra-meta" datetime="{{ row.instant.isoformat() }}">{{ row.day }} {{ row.time }}</time> <a href="{{ row.href }}" data-focus-key="today-{{ row.id }}">{{ title_text(row.title) }}</a></li>
+    {% endfor %}
+    </ul>
+  {% else %}
+    <p class="today-secondary">No recent overnight decisions were recorded.</p>
+  {% endif %}
+  <a href="/decisions">Browse decisions →</a>
+</section>
 {% endif %}

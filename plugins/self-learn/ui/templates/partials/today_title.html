@@ -1,0 +1,10 @@
+{% macro title_text(title) -%}
+  {%- set spans = title.split('`') -%}
+  {%- if spans | length is even -%}
+    {{ title }}
+  {%- else -%}
+    {%- for span in spans -%}
+      {%- if loop.index is even -%}<code>{{ span }}</code>{%- else -%}{{ span }}{%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+{%- endmacro %}

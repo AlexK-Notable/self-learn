@@ -1,0 +1,28 @@
+<section id="today-weekly" class="astra-card" aria-labelledby="today-weekly-h"
+  {% if weekly is undefined or weekly.error %}
+  data-background-read data-lazy-section hx-get="/home/weekly" hx-swap="outerHTML"
+  hx-trigger="{{ 'load, ' if weekly is undefined else '' }}retry-lazy"{% endif %}>
+  <h2 id="today-weekly-h">The Sunday report</h2>
+  {% if weekly is undefined %}
+    <p class="lazy-loading" role="status">Reading the latest report…</p>
+  {% elif weekly.error %}
+    <p role="alert">{{ weekly.error }}</p>
+    <button type="button" data-today-retry="today-weekly">Try again</button>
+  {% elif weekly.empty %}
+    <p class="today-secondary">No weekly report has been published yet.</p>
+  {% else %}
+    {% if weekly.day %}<time class="today-kicker" datetime="{{ weekly.day }}">{{ weekly.day }} · Overseer</time>{% endif %}
+    {% if weekly.headline %}<h3>{{ weekly.headline }}</h3>{% endif %}
+    {% if weekly.gist %}<p>{{ weekly.gist }}</p>{% endif %}
+    {% if weekly.open is number and weekly.open > 0 %}
+      <p><a href="{{ weekly.href }}#questions">{{ weekly.open }} open {{ "question" if weekly.open == 1 else "questions" }} →</a></p>
+    {% elif weekly.answered is number and weekly.answered > 0 %}
+      <p><a href="{{ weekly.href }}#questions">Read your {{ "answer" if weekly.answered == 1 else "answers" }} →</a></p>
+    {% elif weekly.legacy_questions %}
+      <p><a href="{{ weekly.href }}#rv-questions-h">Read the report’s questions →</a></p>
+    {% else %}
+      <p><a href="{{ weekly.href }}">Read the latest report →</a></p>
+    {% endif %}
+  {% endif %}
+  <a href="/weekly-reports">Earlier reports →</a>
+</section>
