@@ -277,8 +277,12 @@ def _fake_hook_reconsider_phases(monkeypatch, rid, parked):
 
 def test_stop_precedes_invocation(tmp_path, monkeypatch):
     home = make_home(tmp_path)
-    stopped = intents.RecoverResult(stopped=["deadbeef: mismatch"])
-    monkeypatch.setattr(overseer_run.intents, "recover", lambda home: stopped)
+    target = home / "example"
+    with intents.ledger_write(home):
+        pending = intents.begin(home, "example", [target], "example interrupted write")
+        target.write_text("completed value")
+        intents.complete(pending)
+        target.write_text("other value")
     called = []
     monkeypatch.setattr(overseer_run.invocation, "write_session", lambda spec: called.append(spec))
     result = overseer_run.run(home, dry_run=True, no_push=True)

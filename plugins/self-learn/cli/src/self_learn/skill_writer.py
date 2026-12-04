@@ -2746,6 +2746,7 @@ def _rename_preflight(
     by: str,
     now: str,
     expect_sha: str | None,
+    enforce_scripts: bool = True,
 ) -> _RenamePlan:
     """Decide the rename from the state on disk; raises :class:`_Refused`.
     Writes nothing.
@@ -2762,7 +2763,7 @@ def _rename_preflight(
 
         if (refusal := skill_hook_refusal(home, old)) is not None:
             raise _Refused(KIND_DESTINATION_UNAVAILABLE, [refusal])
-    _scripts_inactive(home, old)
+    _scripts_inactive(home, old, enforce=enforce_scripts)
     for value in (old, new):
         if not _valid_name(value):
             raise _Refused(
@@ -3305,7 +3306,7 @@ def rename_check(
     try:
         _rename_preflight(
             Path(home), old, new, case=_PLACEHOLDER_CASE, by="overseer", now=chrono.now_iso(),
-            expect_sha=expect_sha,
+            expect_sha=expect_sha, enforce_scripts=False,
         )
     except _Refused as refused:
         return RenameCheck(old=old, new=new, ok=False, kind=refused.kind, problems=refused.problems)
@@ -3363,9 +3364,9 @@ def rename(
 
 
 
-def _scripts_inactive(home: Path, name: str) -> None:
+def _scripts_inactive(home: Path, name: str, *, enforce: bool = True) -> None:
     from . import skill_scripts
-    for notice in skill_scripts.audit(home):
+    for notice in skill_scripts.audit(home, enforce=enforce):
         print(notice)
     try:
         entries = skill_scripts.rows(home)

@@ -318,6 +318,7 @@ class RunResult:
     #: staged, and how many of them the runner dropped before the ledger.
     decisions_staged: int = 0
     decisions_dropped: int = 0
+    hold_reason: str | None = None
 
     @property
     def status_text(self) -> str:
@@ -325,7 +326,7 @@ class RunResult:
         counts when any was dropped -- ``applied (0 of 3; 3 dropped)`` --
         so a run whose every decision was dropped does not read as a plain
         ``applied``. ``status`` stays the machine value."""
-        return _status_text(self.status, self.decisions_staged, self.decisions_dropped)
+        return self.hold_reason or _status_text(self.status, self.decisions_staged, self.decisions_dropped)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -7691,10 +7692,17 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     trigger = TRIGGER_MANUAL if manual else TRIGGER_SCHEDULED
     trigger_field = {"trigger": TRIGGER_MANUAL} if manual else {}
     started = chrono.now_iso()
-    recovered = intents.recover(home)
-    if recovered.stopped:
-        _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": "; ".join(recovered.stopped)[:300]})
-        return RunResult("stopped", EXIT_STOPPED, run_id)
+    if dry_run:
+        snapshot = intents.classify_status(home)
+        if snapshot.probe != "ok" or snapshot.intents:
+            reason = "preview held: ledger busy, unreadable or awaiting intent recovery"
+            _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": reason})
+            return RunResult("stopped", EXIT_STOPPED, run_id, hold_reason=reason)
+    else:
+        recovered = intents.recover(home)
+        if recovered.stopped:
+            _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": "; ".join(recovered.stopped)[:300]})
+            return RunResult("stopped", EXIT_STOPPED, run_id)
 
     boundary_no_push = no_push
     enabled, _enabled_source = settings.resolve_setting(home, settings.by_name("overseer.enabled"))
@@ -7981,8 +7989,12 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     # The cost falls on a writer that waits past
     # `gitops.COMMIT_LOCK_TIMEOUT`: a clean refusal (a person's verb), or
     # one discarded model call for a worker batch -- never a lesson.
-    lock_context = intents.ledger_write(home)
+    lock_context = gitops.commit_lock(home) if dry_run else intents.ledger_write(home)
     with _DeferredNotice() as deferred_notice, lock_context:
+        if dry_run and any(intents.intents_dir(home).glob("*.json")):
+            reason = "preview held: an interrupted write awaits ledger recovery"
+            _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": reason})
+            return RunResult("stopped", EXIT_STOPPED, run_id, model_calls, hold_reason=reason)
         if not dry_run:
             coverage_before = coverage_path.read_bytes() if coverage_path.is_file() else None
             intent = intents.begin(home, "overseer-run", [coverage_path], f"self-learn: overseer run {started[:10]}")

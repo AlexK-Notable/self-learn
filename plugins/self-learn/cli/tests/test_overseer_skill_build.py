@@ -1909,3 +1909,47 @@ def test_sk_f_3_a_sheetless_rewrite_meeting_git_trouble_is_finished_by_the_resum
     assert len(calls) == 2
     assert "The rewritten closing line." in env.skill_md().read_text(encoding="utf-8")
     assert overseer_run._unfinished_manifest(env.home) is None
+
+
+@pytest.mark.parametrize("when", ["before-phase-a", "during-phase-a"])
+def test_preview_preserves_completed_pending_intent(env, monkeypatch, when):
+    from self_learn import intents, gitops
+    before = env.head(env.home)
+    path = env.home / "pending-example"
+    def interrupt():
+        with gitops.commit_lock(env.home):
+            intent = intents.begin(env.home, "fixture", [path], "pending example")
+            path.write_text("pending")
+            intents.complete(intent)
+    _phases(monkeypatch, lambda stage: None)
+    invoke = overseer_run.invocation.write_session
+    def phase(spec):
+        if when == "during-phase-a" and spec.label == "phase-a":
+            interrupt()
+        return invoke(spec)
+    monkeypatch.setattr(overseer_run.invocation, "write_session", phase)
+    if when == "before-phase-a":
+        interrupt()
+    result = _run(env, dry_run=True)
+    assert env.head(env.home) == before
+    assert result.status == "stopped" and list(intents.intents_dir(env.home).glob("*.json"))
+
+
+def test_rename_preview_uses_read_only_script_inspection(env, monkeypatch):
+    import test_skill_scripts as script_tests
+    from self_learn import skill_scripts
+    assert env.write().ok
+    assert env.write(name="second-skill").ok
+    script_tests.fake(monkeypatch)
+    draft = script_tests.held(env)
+    def busy(*args):
+        raise OSError("simulated host contention")
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_scripts, "_activate_locked", busy)
+        approved = skill_scripts.review(env.home, draft["id"], note="fixture review")
+    assert approved["state"] == "approved"
+    before = env.head(env.home), env.head(env.root)
+    assert skill_writer.rename_check(env.home, "second-skill", "new-name").ok
+    assert (env.head(env.home), env.head(env.root)) == before
+    assert not (env.skill_dir() / "scripts/count").exists()
+    assert skill_scripts.get(env.home, draft["id"])["state"] == "approved"
