@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -68,6 +69,15 @@ def sidecar_path(cache_dir: Path, surface: str, session_key: str | None = None) 
     return cache_dir / f"{surface}.sdk-child.{session_key}.pid"
 
 
+def _linux_process(pid: int) -> tuple[int, int] | None:
+    """Current parent and kernel start tick. The comm field can contain spaces and parentheses."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+        return int(fields[1]), int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def write_sidecar(
     cache_dir: Path, surface: str, pid: int, cli: str, *, session_key: str | None = None
 ) -> None:
@@ -89,10 +99,18 @@ def write_sidecar(
         except Exception as exc:  # noqa: BLE001 - the session goes on without a sidecar
             _containment_windows.sidecar_failed(pid, exc)
         return
-    path.write_text(
-        json.dumps({"pid": pid, "started_at": time.time(), "cli": cli}),
-        encoding="utf-8",
-    )
+    record = {"pid": pid, "started_at": time.time(), "cli": cli}
+    process = _linux_process(pid)
+    if process and process[0] == os.getpid():
+        record.update(owner=process[0], start_tick=process[1])
+    # A parallel sweep must never see a half-written keyed sidecar.
+    tmp = tempfile.NamedTemporaryFile(dir=cache_dir, delete=False)
+    try:
+        with tmp:
+            tmp.write(json.dumps(record).encode("utf-8"))
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def read_sidecar(cache_dir: Path, surface: str, session_key: str | None = None) -> dict[str, Any] | None:
@@ -170,6 +188,21 @@ def _sweep_one(
             clear=lambda: clear_sidecar(cache_dir, surface, session_key),
         )
         return
+    process = _linux_process(pid)
+    if process is None and "owner" in record:
+        return  # ownership could not be verified on this pass
+    if process is not None:
+        parent, start_tick = process
+        if "start_tick" in record and record["start_tick"] != start_tick:
+            clear_sidecar(cache_dir, surface, session_key)
+            return  # the recorded child exited and its PID was reused
+        owner = record.get("owner")
+        if owner == parent and (owner != os.getpid() or session_key is not None):
+            return
+        # Old sidecars have no owner. Preserve a child still attached to
+        # another parent, even when we cannot identify that parent.
+        if owner is None and pid != os.getpid() and parent not in (0, 1, os.getpid()):
+            return
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
@@ -186,7 +219,8 @@ def _sweep_one(
         if messages.orphan_cmdline_mismatch is not None:
             log(messages.orphan_cmdline_mismatch(surface, pid))
         return
-    if not (started_at < process_start):
+    owner_exited = process is not None and "owner" in record and record["owner"] != process[0]
+    if not owner_exited and not (started_at < process_start):
         clear_sidecar(cache_dir, surface, session_key)
         if messages.orphan_not_stale is not None:
             log(messages.orphan_not_stale(surface, pid))

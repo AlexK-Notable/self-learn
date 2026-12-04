@@ -747,7 +747,7 @@ def _holds_text(cache_dir: Path, now: float) -> str:
     job currently held by a failing due check."""
     held = [
         f"{job} ({_held_cause(cache_dir, job, now)})"
-        for job in ("mine", "hosts", "premises", "maintenance", "steward", "overseer")
+        for job in ("mine", "worker", "hosts", "premises", "maintenance", "steward", "overseer")
         if _held_cause(cache_dir, job, now) is not None
     ]
     return f"; holding: {', '.join(held)}" if held else ""
@@ -1744,7 +1744,9 @@ def _run_worker_job(home: Path) -> "worker.RunResult":
     Without that, `serve` scheduling this job is exactly the setsid
     `Popen` `HP4` exists to replace — just launched by the producer it
     called instead of by `serve` itself."""
-    return worker.run(home, coalesce=True, no_push=False)
+    # The host owns no detached coalescing window. Leave a racing teach's
+    # marker alone and acquire the regular worker lock immediately.
+    return worker.run(home, manage_window=False, no_push=False)
 
 
 #: S-112: the host policy's attempt marker in the cache, and how
@@ -1979,7 +1981,7 @@ def _log_stopped_refusal(job_name: str, stopped: list[str]) -> None:
 
 def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: float) -> list[JobRecord]:
     """One scheduler tick: at most ONE mine pass, immediately followed
-    in-process by the worker follow-on iff it landed candidates
+    in-process by the worker when it landed candidates or prior work is due
     (`HP4`) — jobs never overlap (§5.2a). Always leaves a fresh
     heartbeat behind, whether or not a job ran (`SUP1`). The whole span
     runs under `_worker_autokick_disabled()` (gate r1 M-2) — set before
@@ -2015,7 +2017,10 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
             landed = getattr(mine_record.result, "landed", None)
-            if landed:
+            if landed or (
+                mine_record.ok and not getattr(mine_record.result, "stopped", None)
+                and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
+            ):
                 worker_record = run_one_job(
                     cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)), pid=pid, tick_secs=tick_secs, home=home
                 )

@@ -345,24 +345,21 @@ def _valid_proposal_yaml(env) -> str:
     return PROPOSAL_YAML_TEMPLATE.format(roster_sha=worker.skill_roster(env.home).sha)
 
 
-def _installed_matches_written(written_text: str, installed_text: str) -> bool:
-    """`WS6`'s "installed bytes equal written bytes" reads TRUE at the
-    content level, not the byte level: `worker._install_staged` always
-    follows the atomic copy with the CLI's own `stamp_proposal`
-    (`ledger_ops.py`), which round-trip-loads the file and OVERWRITES
-    `record_sha` unconditionally (08 §7.1 -- the model's own value, if
-    any, is never trusted) -- shipped, documented, unrelated to either
-    backend. So the comparison is: every OTHER key/value the model wrote
-    survives verbatim, and `record_sha` is present on the installed side
-    (the CLI's stamp) but absent on the written side (a model never
-    emits one, `PROPOSAL_YAML_TEMPLATE`'s own docstring)."""
+@pytest.fixture
+def expected_worker_stamp(env, monkeypatch):
+    analyzed_at = "2031-05-06T07:08:09Z"
+    monkeypatch.setattr(worker, "_now_iso", lambda: analyzed_at)
+    return {"model": worker.provider.model_for("worker", home=env.home), "analyzed_at": analyzed_at}
+
+
+def _installed_matches_written(written_text: str, installed_text: str, expected_stamp: dict) -> bool:
+    """Compare every proposal field with the model output and the worker-owned stamps."""
     y = YAML(typ="safe")
     written = y.load(written_text) or {}
     installed = y.load(installed_text) or {}
     assert "record_sha" not in written
-    assert "record_sha" in installed
-    installed_sans_sha = {k: v for k, v in installed.items() if k != "record_sha"}
-    return written == installed_sans_sha
+    assert re.fullmatch(r"sha256:[0-9a-f]{12}", installed.pop("record_sha"))
+    return installed == {**written, **expected_stamp}
 
 
 def _worker_events_files() -> list[Path]:
@@ -694,7 +691,7 @@ def test_ws5d_structural_no_stdout_binding():
             )
 
 
-def test_ws6_attribution_four_cells(backend, env, monkeypatch, tmp_path):
+def test_ws6_attribution_four_cells(backend, env, monkeypatch, tmp_path, expected_worker_stamp):
     # U-cleanup-B DELETE (§8.3): the `if backend.param == "cli":` branch
     # (bash-shim `CLAUDE_SHIM_SCRIPT_1` scripting) is unreachable dead
     # code -- only the sdk branch's body remains, unconditional.
@@ -713,7 +710,7 @@ def test_ws6_attribution_four_cells(backend, env, monkeypatch, tmp_path):
     installed_a = env.proposals / f"{rid_a}.yaml"
     assert installed_a.is_file()
     assert result_a.proposed == [rid_a]
-    assert _installed_matches_written(body_a, installed_a.read_text(encoding="utf-8"))
+    assert _installed_matches_written(body_a, installed_a.read_text(encoding="utf-8"), expected_worker_stamp)
 
     rid_b = _next_rid()
     seed_pending(env, rid=rid_b)
@@ -857,7 +854,7 @@ def test_rp3_repair_surface_direct_drive(backend, tmp_path, monkeypatch):
         assert isinstance(deny, PermissionResultDeny)
 
 
-def test_rp4_sdk_repair_round_end_to_end(env, sdk_cli_path, monkeypatch, tmp_path):
+def test_rp4_sdk_repair_round_end_to_end(env, sdk_cli_path, monkeypatch, tmp_path, expected_worker_stamp):
     monkeypatch.setenv("SELF_LEARN_BACKEND_WORKER", "sdk")
     monkeypatch.setenv("FAKE_CLAUDE_FORCE_SCENARIO", "ok_write_real")
     counter_file = tmp_path / "rp4-calls"
@@ -888,8 +885,8 @@ def test_rp4_sdk_repair_round_end_to_end(env, sdk_cli_path, monkeypatch, tmp_pat
     installed = env.proposals / f"{rid}.yaml"
     assert installed.is_file()
     installed_bytes = installed.read_text(encoding="utf-8")
-    assert not _installed_matches_written(refusable, installed_bytes)  # (3)
-    assert _installed_matches_written(fixed, installed_bytes)  # (4)
+    assert not _installed_matches_written(refusable, installed_bytes, expected_worker_stamp)  # (3)
+    assert _installed_matches_written(fixed, installed_bytes, expected_worker_stamp)  # (4)
     assert rid in result.proposed
 
 

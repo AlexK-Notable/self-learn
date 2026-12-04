@@ -59,7 +59,7 @@ from typing import Any, cast
 
 from . import _package_data
 from . import prompt_platform
-from . import attribution, cache_gc, domain, intents, invocation, sentinel, settings, telemetry
+from . import attribution, cache_gc, domain, intents, invocation, model_failures, provider, sentinel, settings, telemetry
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
@@ -73,6 +73,7 @@ from .ledger_ops import (
     ProposalError,
     _dump_yaml,
     _dumps_yaml,
+    _generate_hook_script,
     _load_pending,
     find_record_path,
     is_unanalyzed,
@@ -641,10 +642,11 @@ def compose_record_block(
     *,
     roster: Roster,
     candidates: list,
+    shared_canon: dict[Path, str] | None = None,
     bytes_sink: list[int] | None = None,
     log_bytes: bool = True,
 ) -> str:
-    """The ONE per-record block, shared verbatim by both prompt forms
+    """The per-record block, shared verbatim by both single-record prompt forms
     (§3.1/A11): record text (``Record.to_text()``, never
     ``entry.path.read_text()`` — §3.5, the two differ whenever ruamel
     re-renders frontmatter, and containment checks the FORMER), the T-N
@@ -662,6 +664,8 @@ def compose_record_block(
     ever writing to `worker.log`, so `compose_single_prompt` passes
     False here while `compose_batch_prompt` leaves the True default."""
     home = Path(home)
+    canon = _canon_excerpt(home, entry, bytes_sink=bytes_sink, log_bytes=log_bytes,
+                          shared_canon=shared_canon)
     return (
         f"--- record {entry.record.id} ---\n"
         f"bucket: {entry.bucket_dir}\n"
@@ -672,7 +676,7 @@ def compose_record_block(
         f"--- path roster ---\n"
         f"{path_roster(home, entry)}\n"
         f"--- candidate target canon excerpt ---\n"
-        f"{_canon_excerpt(home, entry, bytes_sink=bytes_sink, log_bytes=log_bytes)}\n"
+        f"{canon}\n"
     )
 
 
@@ -1577,6 +1581,61 @@ class RunResult:
     stopped: list[str] = field(default_factory=list)
 
 
+_REFUSAL_LIMIT = 3
+_REFUSAL_PAUSE = 24 * 60 * 60
+
+
+def _recent_refusals(home: Path) -> dict[str, dict]:
+    try:
+        rows = json.loads((cache_dir(home) / "worker.attempts.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(rows, dict):
+        return {}
+    now = time.time()
+    return {
+        rid: row for rid, row in rows.items()
+        if isinstance(row, dict) and isinstance(row.get("count"), int)
+        and isinstance(row.get("last"), (int, float))
+        and 0 <= now - row["last"] < 30 * _REFUSAL_PAUSE
+    }
+
+
+def _same_attempt(entry, row: dict) -> bool:
+    return (row.get("body") == sha_anchor(entry.record.body)
+            and row.get("draft") == _dest_state(entry.proposal_path)[0])
+
+
+def _last_repeated_refusal(entry, attempts: dict[str, dict]) -> float | None:
+    row = attempts.get(entry.record.id)
+    if row and row["count"] >= _REFUSAL_LIMIT and _same_attempt(entry, row):
+        return row["last"]
+    return None
+
+
+def _record_refusals(home: Path, batch: list, result: RunResult) -> None:
+    """Only a per-record refusal counts. A failed transport gets its own retry."""
+    rows = _recent_refusals(home)
+    refused = set(result.invalid_deleted + result.not_installed)
+    for entry in batch:
+        rid = entry.record.id
+        previous = rows.pop(rid, {})
+        if entry.proposal_path.name in refused:
+            count = previous["count"] + 1 if _same_attempt(entry, previous) else 1
+            rows[rid] = {"body": sha_anchor(entry.record.body), "draft": _dest_state(entry.proposal_path)[0],
+                         "count": count, "last": time.time()}
+            if count == _REFUSAL_LIMIT:
+                log(f"run: {rid} refused {count} times — retry in 24 hours or when the input changes")
+    path = cache_dir(home) / "worker.attempts.json"
+    try:
+        if rows:
+            fsops.atomic_write(path, json.dumps(rows), fsync=False)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log(f"run: could not save proposal retry counts ({exc})")
+
+
 def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
     """(batch, leftovers, total pending, per-bucket counts). Same queue
     computation as `list` — deferred hidden; oldest first with the SAME
@@ -1585,6 +1644,8 @@ def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
     ``worker.dirty`` set for a follow-on window (pinned)."""
     from .ledger_ops import _sort_key  # THE shared ordering
 
+    attempts = _recent_refusals(home)
+    now = time.time()
     needing = []
     total_pending = 0
     per_bucket: list[dict] = []
@@ -1594,11 +1655,29 @@ def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
             per_bucket.append({"bucket": bucket.name, "pending": len(entries)})
         total_pending += len(entries)
         for entry in entries:
-            if is_unanalyzed(entry):
-                needing.append(entry)
-    needing.sort(key=_sort_key)
-    batch = needing[: batch_cap(home)]
+            if not is_unanalyzed(entry):
+                continue
+            created, rid = _sort_key(entry)
+            last = _last_repeated_refusal(entry, attempts)
+            if last is not None and now - last < _REFUSAL_PAUSE:
+                continue
+            # When nightly runs are more than a day apart the pause can
+            # expire between runs. Already-waiting work still goes first.
+            priority = max(created.timestamp(), last) if last is not None else created.timestamp()
+            needing.append(((priority, rid), entry))
+    needing.sort(key=lambda item: item[0])
+    batch = [entry for _, entry in needing[: batch_cap(home)]]
     return batch, len(needing) - len(batch), total_pending, per_bucket
+
+
+def retry_due(home: Path) -> bool:
+    """A scheduled mine is also a chance to resume outstanding worker work."""
+    root = cache_dir(home)
+    if not any((root / name).is_file() for name in
+               ("worker.failures", "worker.dirty", "worker.attempts.json")):
+        return False
+    batch, _, _, _ = _enumerate(home)
+    return bool(batch)
 
 
 def _digest(home: Path, limit: int = 20) -> str:
@@ -1890,6 +1969,7 @@ def canon_blocks(
     record: Record,
     bucket_dir: Path,
     *,
+    shared_canon: dict[Path, str] | None = None,
     bytes_sink: list[int] | None = None,
     log_bytes: bool = True,
 ) -> str:
@@ -1940,22 +2020,24 @@ def canon_blocks(
     except HostsError:
         hosts = Hosts()
 
-    #: (block_text, retained_bytes, droppable) — `droppable` marks a
-    #: references/ block as eligible for BR-1's last-first drop.
-    blocks: list[tuple[str, int, bool]] = []
+    blocks: list[tuple[str, int, bool, Path | None]] = []
+
+    def add(path: Path, *, label: str | None = None, droppable: bool = False) -> None:
+        text, size = _canon_block(path, cap=CANON_BYTES_PER_FILE, label=label)
+        blocks.append((text, size, droppable, path))
 
     if scope.startswith("skill:"):
         try:
             skill_dir = skill_dir_for(hosts, scope.partition(":")[2])
-        except HostsError:
+        except HostsError as exc:
             if bytes_sink is not None:
                 bytes_sink.append(0)
-            return "(skill target unresolvable — no registered skills root)"
-        text, size = _canon_block(skill_dir / "SKILL.md", cap=CANON_BYTES_PER_FILE, label=None)
-        blocks.append((text, size, False))
+            if hosts.skills_root is None:
+                return "(skill target unresolvable — no registered skills root)"
+            return f"(skill target unresolvable — {exc})"
+        add(skill_dir / "SKILL.md")
         for ref in sorted((skill_dir / "references").glob("**/*.md")):
-            t, s = _canon_block(ref, cap=CANON_BYTES_PER_FILE, label=_REFERENCE_LABEL)
-            blocks.append((t, s, True))
+            add(ref, label=_REFERENCE_LABEL, droppable=True)
     elif scope == "project":
         host_raw = bucket_project_path(bucket_dir)
         if host_raw is None:
@@ -1963,35 +2045,29 @@ def canon_blocks(
                 bytes_sink.append(0)
             return "(project target unresolvable — bucket has no meta.yaml)"
         host = Path(host_raw)
-        text, size = _canon_block(host / "CLAUDE.md", cap=CANON_BYTES_PER_FILE, label=None)
-        blocks.append((text, size, False))
+        add(host / "CLAUDE.md")
         for ancestor in ancestors_of(hosts, host)[:ANCESTOR_DEPTH_CAP]:
-            t, s = _canon_block(
-                ancestor / "CLAUDE.md", cap=CANON_BYTES_PER_FILE, label=_ANCESTOR_LABEL
-            )
-            blocks.append((t, s, False))
+            add(ancestor / "CLAUDE.md", label=_ANCESTOR_LABEL)
         for unreg in unregistered_ancestor_dirs(hosts, host):
             blocks.append(
-                (f"### (unregistered ancestor with a CLAUDE.md: {unreg}) — not read", 0, False)
+                (f"### (unregistered ancestor with a CLAUDE.md: {unreg}) — not read", 0, False, None)
             )
         for ref in sorted((host / "references").glob("**/*.md")):
-            t, s = _canon_block(ref, cap=CANON_BYTES_PER_FILE, label=_REFERENCE_LABEL)
-            blocks.append((t, s, True))
+            add(ref, label=_REFERENCE_LABEL, droppable=True)
     else:  # user — no references block at all (S-23: no user references dir)
         target = names.user_claude_file(Path("~/.claude/CLAUDE.md"))
-        text, size = _canon_block(target, cap=CANON_BYTES_PER_FILE, label=None)
-        blocks.append((text, size, False))
+        add(target)
 
     # BR-1: per-record byte budget. Drop droppable (references) blocks
     # LAST-FIRST until the total fits, or nothing droppable is left —
     # a cap that fires is LOGGED (BR-2 below), never enforced by raising.
-    total = sum(size for _, size, _ in blocks)
+    total = sum(size for _, size, _, _ in blocks)
     dropped_bytes = 0
     if total > CANON_BYTES_PER_RECORD:
         kept = list(blocks)
         i = len(kept) - 1
         while total > CANON_BYTES_PER_RECORD and i >= 0:
-            _, size, droppable = kept[i]
+            _, size, droppable, _ = kept[i]
             if droppable:
                 dropped_bytes += size
                 total -= size
@@ -1999,7 +2075,7 @@ def canon_blocks(
             i -= 1
         blocks = kept
 
-    canon_bytes = sum(size for _, size, _ in blocks)
+    canon_bytes = sum(size for _, size, _, _ in blocks)
     if bytes_sink is not None:
         bytes_sink.append(canon_bytes)
     if log_bytes:
@@ -2007,11 +2083,20 @@ def canon_blocks(
             f"canon_bytes record={record.id} scope={scope} bytes={canon_bytes} "
             f"dropped_record_cap={dropped_bytes}"
         )
-    return "\n\n".join(text for text, _, _ in blocks)
+    lines = []
+    for text, _, _, path in blocks:
+        if shared_canon is not None and path is not None:
+            header, separator, body = text.partition("\n")
+            if separator:
+                shared_canon.setdefault(path, body)
+                text = header
+        lines.append(text)
+    return "\n\n".join(lines)
 
 
 def _canon_excerpt(
-    home: Path, entry, *, bytes_sink: list[int] | None = None, log_bytes: bool = True
+    home: Path, entry, *, bytes_sink: list[int] | None = None, log_bytes: bool = True,
+    shared_canon: dict[Path, str] | None = None,
 ) -> str:
     """``compose_record_block``'s own call shape: a ``queue()``-yielded
     ``QueueEntry`` (``.record``/``.bucket_dir``), not a bare
@@ -2019,7 +2104,8 @@ def _canon_excerpt(
     :func:`canon_blocks` — kept so this module's existing call site and
     test suite (``test_worker.py``) need no signature change."""
     return canon_blocks(
-        home, entry.record, entry.bucket_dir, bytes_sink=bytes_sink, log_bytes=log_bytes
+        home, entry.record, entry.bucket_dir, bytes_sink=bytes_sink, log_bytes=log_bytes,
+        shared_canon=shared_canon,
     )
 
 
@@ -2309,6 +2395,7 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
         doctrine = prompts_windows.routing_doctrine(doctrine)
     roster = skill_roster(home)
     candidates_by_id = cluster_candidates(home, batch)
+    shared_canon = {} if len(batch) > 1 else None
     batch_canon_bytes: list[int] = []
     blocks = [
         compose_record_block(
@@ -2317,9 +2404,13 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
             roster=roster,
             candidates=candidates_by_id.get(entry.record.id, []),
             bytes_sink=batch_canon_bytes,
+            shared_canon=shared_canon,
         )
         for entry in batch
     ]
+    if shared_canon:
+        files = "\n\n".join(f"### {path}\n{text}" for path, text in shared_canon.items())
+        blocks.append("--- canon files referenced above ---\n" + files)
     prompt = _PROMPT_TEMPLATE.format(
         cases=_cases_block(home),
         doctrine=doctrine,
@@ -2330,10 +2421,12 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
         records="\n".join(blocks),
         stage_dir=stage_dir(),
     )
-    # BR-2: the batch total, logged once per composed batch.
+    # Per-record lines report the local budgets; the batch line counts bytes sent.
+    sent_bytes = (sum(len(text.encode("utf-8")) for text in shared_canon.values())
+                  if shared_canon is not None else sum(batch_canon_bytes))
     log(
         f"canon_bytes batch records={len(batch)} "
-        f"bytes_total={sum(batch_canon_bytes)}"
+        f"bytes_total={sent_bytes}"
     )
     return prompt, roster
 
@@ -2791,6 +2884,7 @@ def _harvest(
     foreign: list[Path] | None = None,
     snap0: dict[Path, str] | None = None,
     stage_on: bool = True,
+    metadata: dict[str, str] | None = None,
 ) -> RunResult:
     """Validate + sweep + commit, as ONE locked section (audit 2026-07-16
     round 7 — the invariant: no ledger mutation may precede its lock).
@@ -2844,12 +2938,13 @@ def _harvest(
                     roster,
                     refuse=refuse,
                     foreign=foreign,
-                    snap0=snap0,
+                    snap0=snap0, metadata=metadata,
                 )
             else:
                 result = _validate_written_legacy(
-                    home, staged_or_written, roster, refuse=refuse
+                    home, staged_or_written, roster, batch=batch, refuse=refuse, metadata=metadata
                 )
+            _record_refusals(home, batch, result)
             _still_pending(home, result)
             result.committed = _commit_locked(home, result)
             return result
@@ -2878,8 +2973,7 @@ def _bucket_name(home: Path, path: Path) -> str | None:
 
 
 def _roster_sha_dishonest(data: dict, roster: Roster) -> str | None:
-    """§3.6's two legs, shared by the worker and (in spirit — the analyst
-    runs its own copy against ``AnalystError``) the one-shot analyst.
+    """§3.6's two legs, shared by the worker and the one-shot analyst.
     Returns a refusal message, or ``None`` when the claimed
     ``gates.t3.roster_sha`` is honest against ``roster`` — the Roster
     actually composed for THIS run. Never raises: `gates`/`t3` may be
@@ -2936,9 +3030,16 @@ class _Verdict:
     dest: Path | None = None
     #: The prepared merge document (record_shas resolved in memory),
     #: ready to write — populated ONLY for a schema-valid merge proposal;
-    #: `None` in every other case. A non-merge success needs nothing
-    #: carried forward: `stamp_proposal` re-reads the file itself.
+    #: `None` in every other case. Plain worker output with CLI-owned
+    #: metadata is carried in plain_data for the journaled copy.
     merge_data: dict | None = None
+    body_sha: str | None = None
+    plain_data: dict | None = None
+
+    def inputs_changed(self, expected: dict[str, str]) -> bool:
+        if self.merge_data is not None:
+            return any(expected.get(rid) != sha for rid, sha in self.merge_data["record_shas"].items())
+        return self.name in expected and self.body_sha != expected[self.name]
 
 
 def _resolve_destination(path: Path, batch_by_id: dict[str, Path]) -> Path | None:
@@ -2987,6 +3088,7 @@ def _check_proposal_file(
     roster: Roster | None,
     refuse: dict[Path, str],
     dest: Path | None,
+    metadata: dict[str, str] | None = None,
 ) -> _Verdict:
     """THE per-file check (§3.3, B1: one definition, not two) — S4's dry
     pass and both of S8's passes all call this SAME function. It is PURE:
@@ -3035,6 +3137,8 @@ def _check_proposal_file(
     record_sha_matches = False
     is_hook = False
     merge_data: dict | None = None
+    plain_data = None
+    body_sha = None
     bucket = _bucket_name(home, dest) if dest is not None else None
     try:
         if not expected_shape:
@@ -3055,6 +3159,8 @@ def _check_proposal_file(
             # resolution is attempted (RT5: E-4 survives as this litter
             # rule, never a provenance rule).
             raise ProposalError(f"no batch record for {name}")
+        if metadata is not None:
+            data.update(metadata)
         if is_merge:
             # Members/record_shas are resolved IN MEMORY and
             # validate_merge_proposal runs unconditionally (§3.3) — only
@@ -3081,15 +3187,16 @@ def _check_proposal_file(
             # F-b, computed BEFORE validate_proposal so E-5 can see it
             # even on an INVALID file (the copy-the-line-you-found shape,
             # §3.8 BLOCKER 1).
-            record_sha_matches = data.get("record_sha") == sha_anchor(
-                pending_record.body
-            )
+            record_sha_matches = data.get("record_sha") == sha_anchor(pending_record.body)
+            body_sha = sha_anchor(pending_record.body)
             is_hook = data.get("destination") == "hook"
             validate_proposal(
                 data,
                 record_text=pending_record.to_text(),
                 scope=pending_record.scope,
             )
+            if is_hook:
+                data["script"] = _generate_hook_script(pending_record, data)
             if roster is not None:
                 dishonest = _roster_sha_dishonest(data, roster)
                 if dishonest is not None:
@@ -3097,6 +3204,7 @@ def _check_proposal_file(
             # F-a is satisfied: we are past validation + roster-sha
             # honesty without raising.
             phi = record_sha_matches
+            plain_data = data if metadata is not None else None
     except Exception as exc:  # noqa: BLE001 — unattended: caller deletes + logs (S6)
         error = str(exc)
     return _Verdict(
@@ -3109,6 +3217,8 @@ def _check_proposal_file(
         bucket=bucket,
         dest=dest,
         merge_data=merge_data,
+        body_sha=body_sha,
+        plain_data=plain_data,
     )
 
 
@@ -3117,6 +3227,7 @@ def _dry_check_batch(
     staged1: list[Path],
     roster: Roster | None,
     dest_map: dict[Path, Path | None],
+    metadata: dict[str, str] | None = None,
 ) -> dict[Path, _Verdict]:
     """Seq-1 S4 — classify every path in ``staged1`` with the SAME
     per-file check S8 performs, mutating NOTHING on disk (B1) — trivially
@@ -3125,7 +3236,7 @@ def _dry_check_batch(
     ``SELF_LEARN_STAGE=0``, the path itself — the caller builds it either
     way; see :func:`run`)."""
     return {
-        path: _check_proposal_file(home, path, roster, {}, dest_map.get(path))
+        path: _check_proposal_file(home, path, roster, {}, dest_map.get(path), metadata)
         for path in staged1
     }
 
@@ -3262,8 +3373,12 @@ def _install_staged(
         # character `.`, not `i`). `_dumps_yaml` (`ledger_ops.py`) is
         # the serialize-only half of `_dump_yaml`, split out for this.
         tmp.write_text(_dumps_yaml(verdict.merge_data), encoding="utf-8", newline="\n")
-    else:
+    elif verdict.plain_data is None:
         tmp.write_text(staged_path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    else:
+        # A crash before the final stamp must leave an explicitly unstamped draft.
+        verdict.plain_data.pop("record_sha", None)
+        tmp.write_text(_dumps_yaml(verdict.plain_data), encoding="utf-8", newline="\n")
     digest = sha_anchor(tmp.read_text(encoding="utf-8"))
     journal[dest] = digest
     _write_install_journal(journal)
@@ -3294,6 +3409,7 @@ def _validate_written(
     refuse: dict[Path, str] | None = None,
     foreign: list[Path] | None = None,
     snap0: dict[Path, str] | None = None,
+    metadata: dict[str, str] | None = None,
 ) -> RunResult:
     """Run-sequence step 8 (§3.3), U-attrib shape: TWO passes, in order.
 
@@ -3320,12 +3436,34 @@ def _validate_written(
     result.staged_written = len(staged)
     batch_by_id = _batch_by_id(batch)
 
+    expected = {e.record.id: sha_anchor(e.record.body) for e in batch}
     _clean_stale_install_temps(home)
     journal = _read_install_journal()
 
+    # Older workers could copy an uncompilable hook before discovering
+    # the error in stamp_proposal. The journal proves which bytes we own.
+    for entry in batch:
+        dest = entry.proposal_path
+        if dest not in journal or _dest_state(dest)[0] != journal[dest]:
+            continue
+        try:
+            data = read_proposal(dest)
+            if data.get("destination") != "hook" or not entry.path.is_file():
+                continue
+            record = Record.from_path(entry.path)
+        except (OSError, ValueError, ProposalError, RecordError):
+            continue
+        try:
+            _generate_hook_script(record, data)
+        except ProposalError as exc:
+            log(f"run: removing interrupted uncompilable hook {dest.name} ({exc})")
+            _git_rm_or_unlink(home, dest, result)
+            del journal[dest]
+            _write_install_journal(journal)
+
     for path in staged:
         dest = _resolve_destination(path, batch_by_id)
-        verdict = _check_proposal_file(home, path, roster, refuse, dest)
+        verdict = _check_proposal_file(home, path, roster, refuse, dest, metadata)
         if verdict.error is not None:
             log(f"run: invalid worker output {path.name} deleted ({verdict.error})")
             result.invalid_deleted.append(path.name)
@@ -3333,6 +3471,11 @@ def _validate_written(
             continue
         dest = verdict.dest
         assert dest is not None
+        if verdict.inputs_changed(expected):
+            log(f"run: {path.name} not installed — record changed or outside batch; left for next run")
+            result.not_installed.append(dest.name)
+            _stage_discard(path)
+            continue
         current_digest, has_record_sha = _dest_state(dest)
         present = current_digest is not None
         i_a = not present
@@ -3426,6 +3569,8 @@ def _validate_written_legacy(
     written: list[Path],
     roster: Roster | None = None,
     *,
+    batch: list,
+    metadata: dict[str, str] | None = None,
     refuse: dict[Path, str] | None = None,
 ) -> RunResult:
     """``SELF_LEARN_STAGE=0`` (§3.7): today's single-pass behaviour,
@@ -3437,6 +3582,7 @@ def _validate_written_legacy(
     `commit_lock`."""
     refuse = refuse or {}
     result = RunResult(status="failed")
+    expected = {e.record.id: sha_anchor(e.record.body) for e in batch}
     for path in written:
         verdict = _check_proposal_file(home, path, roster, refuse, path)
         if verdict.error is not None:
@@ -3455,13 +3601,23 @@ def _validate_written_legacy(
                 "record_sha — another producer wrote it; left untouched"
             )
             continue
+        if verdict.inputs_changed(expected):
+            log(f"run: stale model output {path.name} removed — input changed or outside batch")
+            result.not_installed.append(path.name)
+            _git_rm_or_unlink(home, path, result)
+            continue
         try:
             if verdict.is_merge:
                 assert verdict.merge_data is not None
-                _dump_yaml(verdict.merge_data, path)  # same writer as stamping
+                verdict.merge_data.update(metadata or {})
+                _dump_yaml(verdict.merge_data, path)
                 result.merge_proposed.append(verdict.merge_data["cluster_id"])
                 result.touched.append(path)
             else:
+                if metadata is not None:
+                    data = read_proposal(path)
+                    data.update(metadata)
+                    _dump_yaml(data, path)
                 stamp_proposal(home, verdict.name)
                 result.proposed.append(verdict.name)
                 result.touched.append(path)
@@ -3702,8 +3858,10 @@ def fast_status(
     total = 0
     unanalyzed_total = 0
     oldest_all = 0
+    attempts = _recent_refusals(home)
 
     for bucket in discover_buckets(home):
+        paused = []
         pending = 0
         unanalyzed = 0
         oldest = None
@@ -3719,6 +3877,9 @@ def fast_status(
             oldest = age if oldest is None else max(oldest, age)
             if is_unanalyzed(entry, now=now):
                 unanalyzed += 1
+                last = _last_repeated_refusal(entry, attempts)
+                if last is not None and now.timestamp() - last < _REFUSAL_PAUSE:
+                    paused.append(record.id)
         if pending or unreadable:
             buckets_out.append(
                 {
@@ -3726,6 +3887,7 @@ def fast_status(
                     "scope": bucket.scope,
                     "pending": pending,
                     "unanalyzed": unanalyzed,
+                    **({"analysis_backoff": paused} if paused else {}),
                     "unreadable": len(unreadable),
                     "oldest_days": oldest,
                 }
@@ -3766,6 +3928,8 @@ def _invoke_claude(
     containment: invocation.Containment | None = None,
     charter_denials: list[dict[str, Any]] | None = None,
     evidence: RunEvidence | None = None,
+    outcomes: list[invocation.Outcome] | None = None,
+    model: str | None = None,
 ) -> None:
     """One model invocation — round 1 (``label=""``) or the repair round
     (``label="repair "``), same exception handling shape as this project
@@ -3807,6 +3971,7 @@ def _invoke_claude(
     repair round is excluded)."""
     spec = invocation.SessionSpec(
         surface="worker-repair" if label == "repair " else "worker",
+        model=model,
         prompt=prompt,
         cwd=home,
         timeout=timeout,
@@ -3816,6 +3981,8 @@ def _invoke_claude(
         doctrine=None,
     )
     outcome = invocation.write_session(spec)
+    if outcomes is not None:
+        outcomes.append(outcome)
     if charter_denials is not None:
         charter_denials.extend(
             d for d in getattr(outcome, "denials", ()) if d.get("source") == "charter"
@@ -3825,7 +3992,8 @@ def _invoke_claude(
 
 
 def run(
-    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None
+    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None,
+    manage_window: bool = True,
 ) -> RunResult:
     """One worker run (:func:`_run_job`) under the ``worker`` job actor
     (S-109): a worker auto-kicked from an agent's command line still commits
@@ -3835,11 +4003,12 @@ def run(
     the push policy data, not ambience (BLOCKER D,
     ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
     with attribution.job("worker"):
-        return _run_job(home, coalesce=coalesce, no_push=no_push)
+        return _run_job(home, coalesce=coalesce, no_push=no_push, manage_window=manage_window)
 
 
 def _run_job(
-    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None
+    home: Path | str, *, coalesce: bool = False, no_push: bool | None = None,
+    manage_window: bool = True,
 ) -> RunResult:
     """``no_push=None`` reads the process boundary once
     (:func:`no_push_requested`) and then threads the answer as a parameter
@@ -3890,7 +4059,8 @@ def _run_job(
     if no_push is None:
         no_push = no_push_requested()
     cache_dir().mkdir(parents=True, exist_ok=True)
-    _register_running_pid()  # fold r2 MINOR 1: bound the marker's life to child startup
+    if manage_window:
+        _register_running_pid()
     if coalesce:
         time.sleep(coalesce_secs(home))
 
@@ -3906,7 +4076,8 @@ def _run_job(
         # window) with the same discipline as the verbs:
         # skip-if-held-by-other, release iff owned; a crashed run goes
         # stale at the 2 h TTL.
-        _cache_clear("worker.window")
+        if manage_window:
+            _cache_clear("worker.window")
         hold = sentinel.hold()
         sentinel.heartbeat()
         try:
@@ -3954,20 +4125,29 @@ def _run_job(
                     log("run: stage disabled (SELF_LEARN_STAGE=0)")
                 prompt, roster = compose_batch_prompt(home, batch)
                 snap0 = _proposal_snapshot(home)  # S1 — Install-1's baseline now
-                _invoke_claude(
-                    prompt, invoke_timeout_secs(home), home, label="",
-                    containment=invocation.containment_for(
-                        "worker",
-                        allowed_tools=ALLOWED_TOOLS,
-                        disallowed_tools=DISALLOWED_TOOLS,
-                        home=home,
-                        stage_dir=stage_dir(),
-                        stage_on=stage_on,
-                        enforce=_enforce_scope(),
-                    ),
-                    charter_denials=charter_denials,
-                    evidence=evidence,
-                )  # S2
+                model = provider.model_for("worker", home=home)
+                outcomes: list[invocation.Outcome] = []
+                for attempt in range(2):
+                    _invoke_claude(
+                        prompt, invoke_timeout_secs(home), home, label="",
+                        containment=invocation.containment_for(
+                            "worker",
+                            allowed_tools=ALLOWED_TOOLS,
+                            disallowed_tools=DISALLOWED_TOOLS,
+                            home=home,
+                            stage_dir=stage_dir(),
+                            stage_on=stage_on,
+                            enforce=_enforce_scope(),
+                        ),
+                        charter_denials=charter_denials,
+                        evidence=evidence, outcomes=outcomes, model=model,
+                    )  # S2
+                    if attempt or not outcomes or not model_failures.should_retry(outcomes[-1]):
+                        break
+                    if staged_paths() if stage_on else _written_since(home, snap0):
+                        break  # harvest partial output before scheduling the remaining work
+                    log("run: transient worker failure — retrying once after backoff")
+                    model_failures.backoff()
                 # S6 (moved here, §3.3): re-assert the sentinel hold after
                 # the invocation. A CONCURRENT short holder (e.g. the
                 # miner's landing phase) may have created-then-RELEASED
@@ -4035,7 +4215,10 @@ def _run_job(
                     # config-driven disable.
                     log(f"run: repair round disabled ({_repair_source})")
                 else:
-                    verdicts = _dry_check_batch(home, staged1, roster, dest_map1)  # S4
+                    verdicts = _dry_check_batch(
+                        home, staged1, roster, dest_map1,
+                        {"model": model, "analyzed_at": _now_iso()} if stage_on else None,
+                    )
                     n_refused = sum(1 for v in verdicts.values() if v.error is not None)
                     # S5's E — Set-E's text rules (E-1..E-3) ONLY (RT4/RT5:
                     # the two old provenance rules — E-4 batch membership,
@@ -4106,6 +4289,7 @@ def _run_job(
                             repair_timeout_secs(home),
                             home,
                             label="repair ",
+                            model=model,
                             containment=invocation.containment_for(
                                 "worker-repair",
                                 allowed_tools=ALLOWED_TOOLS,
@@ -4216,7 +4400,10 @@ def _run_job(
                     foreign=foreign,
                     snap0=snap0,
                     stage_on=stage_on,
+                    metadata={"model": model, "analyzed_at": _now_iso()},
                 )
+                if outcomes and not outcomes[-1].ok and result.valid_landed:
+                    _p("worker.dirty").touch()  # partial output landed; recheck remaining supply
                 result.eligible = len(batch)
                 result.leftovers = leftovers
                 result.suspects = suspects
