@@ -327,3 +327,25 @@ def test_true_record_quote_accepted_the_positive_control(home, capsys):
     assert data["record_sha"] == sha_anchor(record.body)
     out = capsys.readouterr().out
     assert record.id in out and "stamped" in out
+
+
+def test_validation_checks_the_snapshot_after_lock_recovery(home, monkeypatch):
+    from contextlib import contextmanager
+    from self_learn import selfcheck
+
+    record = seed_record(home)
+    write_proposal(home, record.id, proposal_dict(scope="user", destination="claude-md"))
+    path = selfcheck.find_record_path(home, record.id)
+    proposal = proposal_path(home, record.id)
+    before = proposal.read_bytes()
+    lock = selfcheck.intents.ledger_write
+
+    @contextmanager
+    def producer_first(*args, **kwargs):
+        with lock(*args, **kwargs) as recovered:
+            path.write_text(path.read_text() + GHP_TOKEN + "\n")
+            yield recovered
+
+    monkeypatch.setattr(selfcheck.intents, "ledger_write", producer_first)
+    assert cli.main(["proposal", "validate", record.id]) == 2
+    assert proposal.read_bytes() == before
