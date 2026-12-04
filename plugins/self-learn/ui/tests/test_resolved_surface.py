@@ -260,7 +260,7 @@ class TestArchiveRowHonestyAndSelectionHygiene:
         resolve_record_directly(sb.ledger, _bucket_dir(sb), routed)
 
         c, _runner = make_client(sb)
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         archive = _archive_section(c.get("/bucket/skill/s/later").text)
 
         assert archive, "no archive section rendered"
@@ -324,7 +324,7 @@ class TestSupersessionPhrasesRenderOnResolvedDetail:
 
         page = c.get(f"/record/{rec.id}", follow_redirects=False).text
 
-        assert '<section aria-label="routing">' in page  # positive control
+        assert re.search(r'<section[^>]*aria-label="routing"[^>]*>\s*<h2>Where it lives</h2>', page)
         assert '<p class="supersession">retired, covering surface unrecorded</p>' in page
 
     def test_named_covering_surface_phrase_renders_in_the_routing_region(
@@ -343,7 +343,7 @@ class TestSupersessionPhrasesRenderOnResolvedDetail:
 
         page = c.get(f"/record/{rec.id}", follow_redirects=False).text
 
-        assert '<section aria-label="routing">' in page  # positive control
+        assert re.search(r'<section[^>]*aria-label="routing"[^>]*>\s*<h2>Where it lives</h2>', page)
         assert (
             '<p class="supersession">retired, covered by '
             'output-style:plain-pairing</p>' in page
@@ -748,7 +748,7 @@ class TestArchiveReadFailureShowsAFailureLine:
 
         monkeypatch.setattr(routes.ledger, "report", failing_report)
 
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         late = c.get("/bucket/skill/s/later").text
         assert "Routed here (unavailable)" in late
         assert "self-learn report --json exited 1" in late
@@ -766,7 +766,7 @@ class TestArchiveReadFailureShowsAFailureLine:
         rec = make_behavior(scope="skill:s")
         seed_record(sb.ledger, rec)
         c, _runner = make_client(sb)
-        page = c.get("/bucket/skill/s").text
+        page = c.get("/bucket/skill/s?queue=1").text
         late = c.get("/bucket/skill/s/later").text
         assert 'id="bucket-unreadable"' in late  # presence control: the section rendered
         assert "Routed here (unavailable)" not in late
@@ -800,4 +800,4 @@ class TestArchiveReadFailureShowsAFailureLine:
         assert resp.status_code == 200
         assert "Routed here (unavailable)" in resp.text
         assert "list" in resp.text
-        assert rec.id in c.get("/bucket/skill/s").text
+        assert rec.id in c.get("/bucket/skill/s?queue=1").text
