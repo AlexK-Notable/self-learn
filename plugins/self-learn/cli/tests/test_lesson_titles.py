@@ -708,3 +708,37 @@ def test_rejection_labels_survive_to_dry_run_without_answer_text(home, monkeypat
     assert any(rid in line and "symbol-word" in line for line in out.splitlines() if line.startswith("Skipped"))
     assert "canaryword" not in out + journal + (folder / "retry.json").read_text()
     assert len(backend.specs) == 2
+
+
+@pytest.mark.parametrize("reports", [False, True])
+@pytest.mark.parametrize("old_version", [None, "retired"])
+def test_prompt_change_releases_a_capped_source_and_preserves_new_cap(home, monkeypatch, old_version, reports):
+    if reports:
+        rid = sample_report(home)
+        day = rid.removeprefix("report-")
+        target = home / "overseer" / f"{day}-report.md"
+        (target.parent / f"{day}-facts.json").write_text(json.dumps(
+            job.report_titles.publication_facts({}, target.read_text())))
+        good = json.dumps({"headline": ANSWER, "gist": "The copies matched."})
+    else:
+        rid = capture(home).stem
+        good = ANSWER
+    candidate, = job._inventory(home, reports=reports)[0]
+    folder = job.cache_dir(home)
+    folder.mkdir(parents=True)
+    old = {"key": candidate.key, "model": job._model(home), "passes": job.MAX_PASSES,
+           "calls": 6, "retry_at": 999999, "reason": "The model returned an invalid title twice."}
+    if old_version is not None:
+        old["prompt_version"] = old_version
+    (folder / "retry.json").write_text(json.dumps({rid: old}))
+    backend = use_fake(monkeypatch, *[Text("short")] * (2 * job.MAX_PASSES), Text(good))
+    assert job.serve_due(home, now=0)
+    for n in range(job.MAX_PASSES):
+        assert job.run_serve_step(home, now=n * 10000)["remaining"] == 1
+    row = job._object(folder / "retry.json")[rid]
+    assert row["prompt_version"] and row["passes"] == job.MAX_PASSES
+    assert row["calls"] == len(backend.specs) == 2 * job.MAX_PASSES
+    assert not job.serve_due(home, now=999999)
+    monkeypatch.setattr(job, "PROMPT_VERSION", "next")
+    assert job.serve_due(home, now=999999)
+    assert job.run_serve_step(home, now=999999)["remaining"] == 0

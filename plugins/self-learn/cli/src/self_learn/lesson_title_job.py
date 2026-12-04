@@ -16,6 +16,9 @@ from .records import Record, RecordError
 
 SERVE_LIMIT = 1
 MAX_PASSES = 3
+# Bump when the lesson or report generation contract changes. A cap belongs
+# to the prompt that spent the attempts, including the scheduler's idle memo.
+PROMPT_VERSION = "2"
 RETRY_SECONDS = 15 * 60
 
 TASK = "Write the title alone on one line."
@@ -97,11 +100,9 @@ def _object(path: Path) -> dict:
 def _retry_state(state: dict, candidate: TitleCandidate, model: str) -> dict:
     row = state.get(candidate.id)
     if (isinstance(row, dict) and row.get("key") == candidate.key and row.get("model") == model
+            and row.get("prompt_version") == PROMPT_VERSION
             and type(row.get("passes")) is int and isinstance(row.get("retry_at"), (int, float))
             and isinstance(row.get("reason"), str)):
-        if row["reason"].startswith("Subscription required."):
-            # Old releases charged a per-source pass on every billing check.
-            return {**row, "passes": max(0, min(row["passes"] - 1, row.get("calls", 0)))}
         return row
     return {}
 
@@ -133,7 +134,7 @@ def serve_due(home: Path, *, now: float) -> bool:
     except FileNotFoundError:
         changed = None
     model = _model(home)
-    stamp = (home.resolve(), head, model, changed)
+    stamp = (home.resolve(), head, model, PROMPT_VERSION, changed)
     if head and _idle and _idle[0] == stamp and now < _idle[1]:
         return False
     state = _object(path)
@@ -302,7 +303,8 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
         # Reserve the pass before either model turn. Even a killed process
         # consumes one of the three automatic passes for these inputs.
         pending = {
-            "key": candidate.key, "model": model, "reason": "Title pass interrupted.",
+            "key": candidate.key, "model": model, "prompt_version": PROMPT_VERSION,
+            "reason": "Title pass interrupted.",
             "calls": prior.get("calls", 0), "passes": passes + 1,
             "retry_at": now + RETRY_SECONDS * (passes + 1),
         }
