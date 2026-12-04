@@ -1287,26 +1287,27 @@ def _src_tampered(home: Path, ctx: "_Ctx") -> list[dict]:
 # -- run manifests
 
 
-def _case_texts(manifest: dict) -> list[tuple[str, str]]:
-    """A run's cases as ``(case id, its record as text)``, in the
-    manifest's order: what :func:`_case_for_lesson` searches. Worked out
-    once per run: a run names hundreds of lessons, and writing every case
-    out again for each one was over half of the inbox list's time."""
-    cases = manifest.get("cases")
-    if not isinstance(cases, dict):
-        return []
-    return [(str(case_id), data if isinstance(data, str) else json.dumps(data))
-            for case_id, data in cases.items()]
-
-
-def _case_for_lesson(manifest: dict, lesson: str,
-                     texts: list[tuple[str, str]] | None = None) -> str | None:
-    """The first case of the run whose record names *lesson*. *texts*:
-    the run's :func:`_case_texts`, when the caller already has them."""
-    for case_id, text in (_case_texts(manifest) if texts is None else texts):
-        if lesson in text:
-            return case_id
-    return None
+def _effect_cases(manifest: dict) -> dict[tuple[str, str], set[str]]:
+    """Index exact applied lines in legacy steward and overseer recipes."""
+    origins: dict[tuple[str, str], set[str]] = {}
+    recipes = manifest.get("cases")
+    for case, recipe in recipes.items() if isinstance(recipes, dict) else ():
+        if not isinstance(recipe, dict):
+            continue
+        result = recipe.get("result")
+        if isinstance(result, dict):
+            lines = result.get("items") or []
+        else:
+            states = {d.get("n"): d.get("state") for d in recipe.get("dispositions") or []
+                      if isinstance(d, dict)}
+            lines = [{**item, "state": states.get(item.get("n"))}
+                     for item in recipe.get("items") or [] if isinstance(item, dict)]
+        for line in lines:
+            if isinstance(line, dict) and line.get("state") in ("applied", "already-applied"):
+                rid, verb = line.get("id"), line.get("verb")
+                if isinstance(rid, str) and isinstance(verb, str):
+                    origins.setdefault((rid, verb), set()).add(case)
+    return origins
 
 
 def _lesson_paths(home: Path) -> dict[str, Path]:
@@ -1452,15 +1453,14 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             manifest_path=str(path),
         ))
         effects = manifest.get("attention_effects")
-        case_texts: list[tuple[str, str]] | None = None
+        origins = _effect_cases(manifest) if effects else {}
         for effect in effects if isinstance(effects, list) else []:
             if not isinstance(effect, dict) or not isinstance(effect.get("lesson"), str):
                 continue
             lesson = effect["lesson"]
             at = str(effect.get("at") or done_at)
-            if case_texts is None:
-                case_texts = _case_texts(manifest)
-            case_id = _case_for_lesson(manifest, lesson, case_texts)
+            matches = origins.get((lesson, str(effect.get("verb"))), set())
+            case_id = effect.get("case") or (next(iter(matches)) if len(matches) == 1 else None)
             lesson_title = _lesson_display(home, lesson, ctx)
             about = lesson_title["display_title"] if lesson_title else None
             if effect.get("hook_activated"):

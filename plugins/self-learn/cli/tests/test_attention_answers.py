@@ -1631,3 +1631,25 @@ def test_weekly_binding_agrees_with_answer_after_class_override(tmp_path, monkey
     assert q["item_id"] == initial["item_id"] and q["revision"] == 1
     result = answers.answer(home, q["item_id"], option="opt-no", **_guard(q, "review-override-token"))
     assert result.receipt["revision"] == 2 and result.receipt["option_id"] == "opt-no"
+
+
+def test_overturn_goes_to_the_case_that_applied_the_effect(tmp_path):
+    home = make_home(tmp_path)
+    lesson, origin = _deferred_case(home, tmp_path)
+    other_stage = tmp_path / "other-case.yaml"
+    _dump_yaml(other_stage, _steward_case([lesson], "reject", "reject", scope="user"))
+    other = cases.record(home, other_stage, actor="steward")
+    assert other != origin
+    runs = home / "cases" / "runs"
+    runs.mkdir(exist_ok=True)
+    at = _iso()
+    (runs / "run-aaaaaaaaaaaa.json").write_text(json.dumps({
+        "actor": "steward", "completed_at": at,
+        "cases": {other: {"case": f"See also {lesson}"},
+                  origin: {"result": {"items": [{"id": lesson, "verb": "route", "state": "applied"}]}}},
+        "attention_effects": [{"lesson": lesson, "verb": "route", "hook_activated": True, "at": at}],
+    }))
+    hook = _item(home, f"{lesson}@{at}", "decided.hook-activated")
+    reply = answers.answer(home, hook["id"], text="Please reverse this decision.")
+    assert reply.statement in _observations(home, origin)
+    assert reply.statement not in _observations(home, other)

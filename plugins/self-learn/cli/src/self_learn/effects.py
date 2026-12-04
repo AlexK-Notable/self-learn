@@ -61,11 +61,13 @@ def effect_row(
     destination: str | None,
     hook_activation: bool,
     at: str | None = None,
+    case: str | None = None,
 ) -> dict:
     """One ``attention_effects`` row for an applied sheet line. A ``route``
     to ``hook`` is an activation exactly when ``overseer.hook_activation``
     was on for the run (otherwise the hook is placed but inert)."""
     return {
+        **({"case": case} if case else {}),
         "lesson": lesson,
         "verb": verb,
         "destination": destination,
@@ -94,6 +96,6 @@ def rows_for_sheet(
         out.append(effect_row(
             home, lesson=result.id, verb=result.verb,
             destination=dest if isinstance(dest, str) else None,
-            hook_activation=hook_activation,
+            hook_activation=hook_activation, case=getattr(sheet_items, "case", None),
         ))
     return out

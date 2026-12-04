@@ -543,6 +543,7 @@ def test_the_steward_manifest_gains_attention_effects_for_a_hook_route(tmp_path,
     manifest = execution_evidence.read_manifest(home, result.run_id, at="HEAD")
     assert manifest["ledger_effects"] == []
     rows = manifest["attention_effects"]
+    assert rows[0]["case"] == next(iter(manifest["cases"]))
     assert [(r["lesson"], r["verb"], r["destination"], r["hook_activated"]) for r in rows] == [
         (rid, "route", "hook", True)]
     hook_items = [i for i in attention.read(home)["items"] if i["kind"] == "decided.hook-activated"]
