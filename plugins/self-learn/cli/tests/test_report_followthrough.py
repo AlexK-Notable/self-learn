@@ -100,6 +100,14 @@ def test_applied_item_requires_matching_result_and_committed_effect(tmp_path):
     home = make_home(tmp_path)
     case, lesson = "case-00000001", "lrn-00000001"
     create_record(home, make_behavior(record_id=lesson))
+    case_file = tmp_path / "case.yaml"
+    case_file.write_text(json.dumps(dict(
+        kind="resolution", trigger="weekly", outcome="reject", records=[lesson], scope="skill:s",
+        question="Keep the old index?", evidence=[{"ref": f"record:{lesson}", "quote": "pending"}],
+        decision={"verb": "reject", "because": "The index was retired.", "confidence": "settled"},
+        run_id="feedface",
+    )))
+    cases.record(home, case_file, actor="overseer", reserved_id=case)
     sheet_path = tmp_path / ref["sheet"]
     sheet_path.write_text(f"version: 1\ncase: {case}\nitems:\n- id: {lesson}\n  verb: reject\n")
     sheet = batch.load_sheet(sheet_path, home=home)
