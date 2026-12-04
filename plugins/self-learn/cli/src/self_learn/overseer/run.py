@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
 import time
 import uuid
@@ -6063,6 +6064,9 @@ def _write_manifest_truth(
             except execution_evidence.ExecutionEvidenceError:
                 previous = {}
             if previous.get("status") == "complete" and "answer_uses" in previous:
+                if previous["answer_uses"]:
+                    # a finalize rolled forward by recovery publishes here
+                    _start_answer_notices(home, cast(str, manifest["run_id"]))
                 return previous, report_path, latest
         index_rows: dict[str, Any] | None = None
         withdrawn_rows: list[dict[str, Any]] | None = None
@@ -6145,7 +6149,23 @@ def _write_manifest_truth(
         intents.complete(intent)
         gitops.stage_and_commit(home, paths, intent.commit_subject, None)
         intents.finish(intent)
+        if record.get("answer_uses"):
+            _start_answer_notices(home, cast(str, record["run_id"]))
     return record, report_path, latest
+
+
+def _start_answer_notices(home: Path, run_id: str) -> None:
+    """Review B m1 (2026-12-04): after a publication that cites answers, a
+    host whose Today notice file is missing or damaged starts it, every use
+    other publications made counted as shown, so Today announces only this
+    one's. A file that reads is left alone; a failure only logs."""
+    from .. import answer_delivery
+
+    try:
+        earlier = [r["delivery_key"] for r in report_impacts.history(home) if r.get("run_id") != run_id]
+        answer_delivery.ensure_baseline(home, earlier)
+    except (OSError, ValueError, TimeoutError) as exc:
+        print(f"self-learn overseer: the answer-notice file was not started ({exc})", file=sys.stderr)
 
 
 #: Why an id may not be asked again (fix round 1, gate r1 BLOCKER 1).
