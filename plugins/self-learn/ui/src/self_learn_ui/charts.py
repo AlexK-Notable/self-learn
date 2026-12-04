@@ -39,6 +39,8 @@ escaped pieces; a CLI string never reaches the page unescaped.
 
 from __future__ import annotations
 
+from .rendering import calendar_words
+
 import math
 from dataclasses import dataclass
 from html import escape
@@ -103,7 +105,6 @@ _SUPPLY_SENTENCE: dict[str, str] = {
 #: How many nights the decided chart draws (the series carries 28).
 DECIDED_DAYS = 21
 
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 #: Space between stacked segments, the radius of a column's data end and
 #: the smallest a non-zero segment may be drawn (so a count of 1 on a tall
@@ -134,13 +135,7 @@ def _int(value: Any) -> int | None:
 
 
 def _day(iso: Any) -> str:
-    """``"2026-10-05"`` -> ``"5 Oct"``; anything else comes back as written."""
-    text = str(iso)
-    try:
-        y, m, d = text.split("-")
-        return f"{int(d)} {_MONTHS[int(m) - 1]}"
-    except (ValueError, IndexError):
-        return text
+    return calendar_words(str(iso))
 
 
 def _plural(n: int, one: str, many: str | None = None) -> str:
@@ -544,7 +539,7 @@ def _week_svg(rows, groups, frame: _Frame, label: str) -> str:
             total = sum(counts.values())
             clipped = total > WEEK_CAP
             y = frame.base
-            out.append(f'<g><title>{_esc(day)}: {total}</title>')
+            out.append(f'<g><title>{_esc(calendar_words(day))}: {total}</title>')
             for key in groups:
                 if counts[key]:
                     height = frame.plot_h * counts[key] / max(WEEK_CAP, total)
@@ -555,14 +550,18 @@ def _week_svg(rows, groups, frame: _Frame, label: str) -> str:
                 out.append(f'<rect class="cv-clipped" x="{_f(x)}" y="{_f(y)}" width="{_f(width)}" '
                            f'height="{frame.plot_h}" fill="url(#{pattern})"/>')
             out.append(f'<text class="cv-lbl" x="{_f(middle)}" y="{_f(y - 6)}" text-anchor="middle">{total}</text></g>')
-        out.append(f'<text class="cv-t" x="{_f(middle)}" y="{frame.height - 7}" '
-                   f'text-anchor="middle">{_esc(day)}</text>')
+        # Leave room for a weekday and a year on historical windows.
+        if i in (0, len(rows) // 2, len(rows) - 1):
+            anchor = "start" if i == 0 else "end" if i == len(rows) - 1 else "middle"
+            edge = frame.left if i == 0 else frame.left + frame.plot_w if i == len(rows) - 1 else middle
+            out.append(f'<text class="cv-t" x="{_f(edge)}" y="{frame.height - 7}" '
+                       f'text-anchor="{anchor}">{_esc(_day(day))}</text>')
     return "".join([*out, "</g></svg>"])
 
 
 def health_week_chart(rows: list[dict], *, nightly: bool) -> Markup:
     caption = "Nightly review outcomes by run date" if nightly else "Decision cases by local opening date"
-    days = [(_day(r.get("date")), _week_counts(r) if isinstance(r.get("decided"), dict) else None) for r in rows]
+    days = [(str(r.get("date") or ""), _week_counts(r) if isinstance(r.get("decided"), dict) else None) for r in rows]
     groups = (*GROUP_ORDER, *(key for key in ("refused", "unknown", "other")
                               if any(counts and counts[key] for _, counts in days)))
     legend = Markup('<ul class="chart-legend" aria-label="Outcomes">' + "".join(
@@ -572,8 +571,8 @@ def health_week_chart(rows: list[dict], *, nightly: bool) -> Markup:
     label = caption + ". The table gives the exact counts."
     table = _table(
         ("Date", "Total", *(_WEEK_WORDS[key] for key in groups)),
-        ((day, str(sum(counts.values())), *(str(counts[key]) for key in groups)) if counts is not None
-         else (day, *(("Unknown",) * (len(groups) + 1))) for day, counts in days),
+        ((calendar_words(day), str(sum(counts.values())), *(str(counts[key]) for key in groups)) if counts is not None
+         else (calendar_words(day), *(("Unknown",) * (len(groups) + 1))) for day, counts in days),
         caption,
     )
     narrow = _Frame("narrow", width=340, plot_h=99, left=23, right=3, top=24, bottom=22)

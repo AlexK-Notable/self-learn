@@ -32,7 +32,7 @@
 
 {% macro receipt(text, at, origin, id=none) -%}
 <div class="astra-receipt" role="status"{% if id %} id="{{ id }}"{% endif %}>
-<p>{{ text }}</p><span class="astra-meta"><time datetime="{{ at }}">{{ at }}</time> · {{ origin }}</span>
+<p>{{ text }}</p><span class="astra-meta"><time datetime="{{ at }}">{{ at|calendar_words("instant") }}</time> · {{ origin }}</span>
 {% if caller is defined %}{{ caller() }}{% endif %}</div>
 {%- endmacro %}
 

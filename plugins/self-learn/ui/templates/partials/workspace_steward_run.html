@@ -18,7 +18,7 @@
 <section class="ws-section ws-run" aria-labelledby="ws-run-h" data-run-decisions>
   <h2 id="ws-run-h">What the steward decided</h2>
   {% if item.source and item.source.run %}<p><a href="/decisions?run={{ item.source.run | urlencode }}">Browse the complete review in Decisions</a></p>{% endif %}
-  {% if packet.decided %}<p class="ws-meta">By the steward{% if packet.decided.at %}, {{ packet.decided.at | humanize_ts }}{% endif %}.</p>{% endif %}
+  {% if packet.decided %}<p class="ws-meta">By the steward{% if packet.decided.at %}, {{ packet.decided.at |calendar_words('instant') }}{% endif %}.</p>{% endif %}
   {% if run.error %}<p class="ws-meta" data-run-error>The run's own record could not be read: {{ run.error }}.</p>{% endif %}
   {% if run.total %}
   <figure class="run-split" data-run-split>

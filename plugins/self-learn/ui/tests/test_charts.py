@@ -124,7 +124,7 @@ class TestWaitingSentence:
 
     def test_skips_leading_and_trailing_unknown_days(self) -> None:
         s = charts.waiting_sentence(_series([None, 7, 5, None]))
-        assert "On 2 Oct, 7 lessons" in s and "On 3 Oct there are 5" in s
+        assert "On Fri 2 Oct, 7 lessons" in s and "On Sat 3 Oct there are 5" in s
 
 
 # ------------------------------------------------- the stacked decisions
@@ -181,9 +181,9 @@ class TestDecidedChart:
         table = html.split('<table class="chart-data">', 1)[1].split("</table>", 1)[0]
         for words in charts.GROUP_WORDS.values():
             assert f">{words}</th>" in table
-        row1 = re.search(r"<tr><th scope=\"row\">1 Oct</th>(.*?)</tr>", table).group(1)
+        row1 = re.search(r"<tr><th scope=\"row\">Thu 1 Oct(?: 2026)?</th>(.*?)</tr>", table).group(1)
         assert re.findall(r">(\d+)<", row1) == ["4", "2", "0", "0"]
-        row3 = re.search(r"<tr><th scope=\"row\">3 Oct</th>(.*?)</tr>", table).group(1)
+        row3 = re.search(r"<tr><th scope=\"row\">Sat 3 Oct(?: 2026)?</th>(.*?)</tr>", table).group(1)
         assert re.findall(r">(\d+)<", row3) == ["0", "0", "1", "9"]
 
     def test_sentence_sums_the_counts(self) -> None:
@@ -310,7 +310,7 @@ class TestHomeChartsPartial:
         assert "What got decided, night by night" in html
         assert 'data-chart="waiting"' in html and 'data-chart="decided"' in html
         assert html.count("Show as a table") == 2
-        assert "On 1 Oct, 16 lessons were waiting for a decision. Now there are 2." in html
+        assert "On Thu 1 Oct, 16 lessons were waiting for a decision. Now there are 2." in html
 
     def test_a_null_pending_day_is_a_gap_in_the_partial(self) -> None:
         html = self._render(series=_series([4, None, 2, 1]))
@@ -608,7 +608,7 @@ class TestHealthPage:
         assert "Put off for later (3)" in sec
         assert "widget" in sec  # the place by its label, not the bucket slug
         assert "-home-me-repos-widget" not in sec
-        assert "2 days overdue (overdue)" in sec and "2026-10-30" in sec
+        assert "2 days overdue (overdue)" in sec and "Fri 30 Oct" in sec
         assert 'href="/record/lrn-dddd0001"' in sec
         assert "due in 7 days" in sec
         # the lesson's own words (gate r2 n-7); one whose file is missing says so
@@ -663,7 +663,7 @@ class TestHealthPage:
         assert "By kind: 107 instructions files, 42 skills, 8 warning hooks." in text  # plurals (gate r2 n-6)
         assert "13 reference files are tracked. Reads of them are not being counted yet: the counting script is not installed." in text
         assert "script-missing" not in text.split("All counters, with their names", 1)[0]
-        assert '<time datetime="2026-11-02">2026-11-02</time>' in text
+        assert '<time datetime="2026-11-02">Mon 2 Nov</time>' in text
 
     def test_the_two_seen_again_numbers_say_what_each_counts(self, client) -> None:
         text = client.get("/report/body").text

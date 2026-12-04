@@ -21,23 +21,18 @@
   <div class="lesson-grid"><div>
     <section class="lesson-section lesson-instruction" aria-label="finding">
       <h2>{{ "Fact" if model.finding.record_type == "knowledge" else "Instruction for future sessions" }}</h2>
-      <div class="record-body">{{ model.finding.body | markdown }}</div>
+      <div class="record-body">{{ (model.body_rest if model.body_rest is not none and (not model.finding.lesson_title or model.finding.lesson_title.title == model.finding.title) else model.finding.body) | markdown }}</div>
     </section>
-    {% if record_links is defined %}{% with links=record_links %}{% include "partials/library_references.html" %}{% endwith %}
-    {% else %}
-    <div data-lazy-section data-background-read hx-get="/record/{{ model.id }}/references" hx-trigger="load, retry-lazy" hx-swap="outerHTML">
-      <p class="lazy-loading" role="status">Reading placement and references…</p>
-    </div>
-    {% endif %}
+    {% with links=record_links %}{% include "partials/library_references.html" %}{% endwith %}
     <section class="lesson-section">
       <h2>Source and later use</h2>
-      <p class="provenance">{{ model.finding.provenance_text }}{% if model.finding.created_at %} · created {{ model.finding.created_at | humanize_ts }}{% endif %}</p>
+      <p class="provenance">{{ model.finding.provenance_text }}{% if model.finding.created_at %} · created {{ model.finding.created_at |calendar_words('instant') }}{% endif %}</p>
       {% if model.finding.evidence %}
       <ul class="evidence">{% for e in model.finding.evidence %}<li>{{ e.get("quote", "") }} <span class="evidence-origin">{{ e.get("origin", "") }}</span></li>{% endfor %}</ul>
       {% else %}<p>No source evidence recorded.</p>{% endif %}
       {% if model.finding.episode_brief %}<details><summary>Episode brief</summary>{{ model.finding.episode_brief|markdown }}</details>{% endif %}
-      {% if model.routing.last_confirmed %}<p>Last confirmed {{ model.routing.last_confirmed | humanize_ts }}.</p>{% endif %}
-      {% for event in model.routing.recurrences %}<p>Recurrence recorded{% if event.ts %} {{ event.ts|humanize_ts }}{% endif %}{% if event.note %} · {{ event.note }}{% endif %}.</p>{% endfor %}
+      {% if model.routing.last_confirmed %}<p>Last confirmed {{ model.routing.last_confirmed |calendar_words('instant') }}.</p>{% endif %}
+      {% for event in model.routing.recurrences %}<p>Recurrence recorded{% if event.ts %} {{ event.ts|calendar_words('instant') }}{% endif %}{% if event.note %} · {{ event.note }}{% endif %}.</p>{% endfor %}
       {% if model.routing.follow_up %}<p class="follow-up">Open follow-up: {{ model.routing.follow_up.get("action", "") }} · <a href="/#followups">Review follow-ups</a></p>{% endif %}
     </section>
   </div><aside>
@@ -49,7 +44,7 @@
     <p class="supersession">{{ model.supersession }}</p>
     {% endif %}
     {% if model.routing.destination %}
-    <p>Routed{% if model.routing.routed_at %} {{ model.routing.routed_at | humanize_ts }}{% endif %}
+    <p>Routed{% if model.routing.routed_at %} {{ model.routing.routed_at |calendar_words('instant') }}{% endif %}
       <span class="arrow">&rarr;</span>
       <span title="{{ model.routing.destination }}">{{ model.routing.destination_label_text }}</span></p>
     {% endif %}

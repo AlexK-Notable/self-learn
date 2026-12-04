@@ -22,7 +22,7 @@
     <h2 id="ws-decided-h">What was decided</h2>
     <p>{{ packet.decided.what }}</p>
     {# `by` is steward | overseer | agent, and `code` for what self-learn's own checks noticed (attention-core's registration items; integration of 2026-10-31c). Y-11: no `self-learn` followed by a word here, which the template check reads as a command. #}
-    <p class="ws-meta">By {{ {"steward": "the steward", "overseer": "the overseer", "agent": "an agent", "code": "self-learn (it noticed this itself; no model decided it)"}.get(packet.decided.by, packet.decided.by) }}{% if packet.decided.at %}, {{ packet.decided.at | humanize_ts }}{% endif %}.</p>
+    <p class="ws-meta">By {{ {"steward": "the steward", "overseer": "the overseer", "agent": "an agent", "code": "self-learn (it noticed this itself; no model decided it)"}.get(packet.decided.by, packet.decided.by) }}{% if packet.decided.at %}, {{ packet.decided.at |calendar_words('instant') }}{% endif %}.</p>
     {% if packet.decided.because %}<p><strong>Why:</strong> {{ packet.decided.because }}</p>{% endif %}
   </section>
   {% endif %}
@@ -35,7 +35,7 @@
   <section class="ws-section ws-case-edit" aria-labelledby="ws-edit-h" data-case-edit>
     <h2 id="ws-edit-h">What was decided, and what the file says now</h2>
     {% if edit.decided %}
-    <p class="ws-meta">The decided version is the one saved{% if edit.decided.committed_at %} {{ edit.decided.committed_at | humanize_ts }}{% endif %}. Each place where the file now differs from it:</p>
+    <p class="ws-meta">The decided version is the one saved{% if edit.decided.committed_at %} {{ edit.decided.committed_at |calendar_words('instant') }}{% endif %}. Each place where the file now differs from it:</p>
     {% for change in edit.changes or [] %}
     <div class="ws-change" data-case-change>
       <p><strong>Was decided:</strong></p>
@@ -152,7 +152,7 @@
       <p class="ws-meta" data-sightings>Seen {{ times }} time{{ '' if times == 1 else 's' }}{% if ev.seen | length < times %} ({{ ev.seen | length }} with a record of when){% endif %}:</p>
       <ul class="ws-sightings">
         {% for seen in ev.seen %}
-        <li>{% if seen.at %}{{ seen.at | humanize_ts }}{% else %}undated{% endif %}{% if seen.quote %}: “{{ seen.quote }}”{% endif %}</li>
+        <li>{% if seen.at %}{{ seen.at |calendar_words('instant') }}{% else %}undated{% endif %}{% if seen.quote %}: “{{ seen.quote }}”{% endif %}</li>
         {% endfor %}
       </ul>
       {% endif %}
@@ -160,7 +160,7 @@
       {% elif ev.kind == "statement" %}
       {# Walk fixes, item 6: when it was said, and, on a conflict, which
          one is newer (the words the options use). #}
-      <summary>Your words{% if ev.side %}: <span class="chip chip-side" data-side="{{ ev.side }}">the {{ ev.side }} one</span>{% endif %}{% if ev.at %}, said {{ ev.at | humanize_ts }}{% endif %}</summary>
+      <summary>Your words{% if ev.side %}: <span class="chip chip-side" data-side="{{ ev.side }}">the {{ ev.side }} one</span>{% endif %}{% if ev.at %}, said {{ ev.at |calendar_words('instant') }}{% endif %}</summary>
       <blockquote class="ws-quote">“{{ ev.verbatim }}”</blockquote>
       {% if ev.at %}<p class="ws-meta">Said {{ ev.at | exact_time }}{% if ev.side == "newer" %}; it holds until you answer{% endif %}.</p>{% endif %}
       {% if ev.answers and ev.answers.ref %}<p class="ws-meta">Answering {{ ev.answers.kind }} {{ ev.answers.ref }}</p>{% endif %}
@@ -180,7 +180,7 @@
       {% if ev.excerpt %}<details class="ws-ev ws-case-file" data-case-file><summary>The case file as written</summary>{{ lines(ev.excerpt or '') }}</details>{% endif %}
       <details class="ws-ids"><summary>Its id, for an agent</summary><code>{{ ev.id }}</code></details>
       {% elif ev.kind == "report" %}
-      <summary>The weekly report, {{ ev.date }}{% if ev.section %} ({{ ev.section }}){% endif %}</summary>
+      <summary>The weekly report, {{ ev.date|calendar_words }}{% if ev.section %} ({{ ev.section }}){% endif %}</summary>
       <div class="ws-quote">{{ ev.excerpt | markdown }}</div>
       <p><a href="/overseer-report/{{ ev.date }}">Open the whole report</a></p>
       {% elif ev.kind == "file" %}
@@ -202,7 +202,7 @@
       {% if ev.registration %}<p class="ws-meta">Registered as:</p><pre class="ws-pre">{{ ev.registration }}</pre>{% endif %}
       </details>{% endif %}
       {% elif ev.kind == "hold" %}
-      <summary>What is held{% if ev.since %}, since {{ ev.since | humanize_ts }}{% endif %}</summary>
+      <summary>What is held{% if ev.since %}, since {{ ev.since |calendar_words('instant') }}{% endif %}</summary>
       <p><strong>The error:</strong></p><pre class="ws-pre">{{ ev.cause }}</pre>
       {% if ev.held %}<p><strong>Waiting:</strong> {{ ev.held }}</p>{% endif %}
       {% if ev.fix %}

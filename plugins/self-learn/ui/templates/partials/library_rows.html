@@ -7,16 +7,16 @@
 {% for row in page.rows %}
   <details class="library-row" data-lesson-id="{{ row.id }}">
     <summary data-focus-key="lesson-{{ row.id }}">
-      <span{% if row.title_origin == "fallback" %} class="wording-title"{% endif %}>{% if row.title_origin == 'fallback' or not row.display_title %}<small>Original wording</small>{% endif %}
+      <span{% if row.title_origin == "fallback" %} class="wording-title" title="Original wording"{% endif %}>
         {{ title_words(row.display_title or row.original_excerpt or row.id) }}
       </span>
-      <span class="row-kind">{{ row.kind }}</span>
+      <span class="row-kind" title="{{ row.kind }}">{{ row.kind|lesson_kind }}</span>
     </summary>
     <div class="library-expanded">
       <div data-wording data-background-read data-lazy-section hx-get="/record/{{ row.id }}/wording" hx-trigger="read-wording once, retry-lazy" hx-swap="outerHTML">
         <p class="lazy-loading" role="status">Reading original wording…</p>
       </div>
-      <p class="astra-meta">{{ row.scope }} · {{ row.name }}{% if row.destination %} · {{ row.destination }}{% endif %}{% if row.last_seen %} · Seen {{ row.last_seen|humanize_ts }}{% endif %}</p>
+      <p class="astra-meta">{{ row.scope }} · {{ row.name }}{% if row.destination %} · {{ row.destination }}{% endif %}{% if row.last_seen %} · Seen {{ row.last_seen|calendar_words('instant') }}{% endif %}</p>
       <a href="/record/{{ row.id }}">Open lesson record</a>
       {% if view == 'seen' %} · <a href="/#action-bar-{{ row.id }}">Review this sighting</a>{% endif %}
     </div>

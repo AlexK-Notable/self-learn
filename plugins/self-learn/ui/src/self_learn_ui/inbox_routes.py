@@ -598,16 +598,14 @@ def _when_words(item: dict, now: datetime) -> str:
 
 
 def _day_span(items: list[dict]) -> str:
-    """"26–31 Oct", "28 Sep – 3 Oct", or "1 Nov" for one day."""
+    """Show both local dates, or one label if all entries fell on one day."""
+    from .rendering import calendar_words
+
     days = sorted({w.astimezone().date() for w in (_when(i) for i in items) if w is not None})
     if not days:
         return ""
-    first, last = days[0], days[-1]
-    if first == last:
-        return f"{first.day} {first.strftime('%b')}"
-    if (first.year, first.month) == (last.year, last.month):
-        return f"{first.day}–{last.day} {last.strftime('%b')}"
-    return f"{first.day} {first.strftime('%b')} – {last.day} {last.strftime('%b')}"
+    first, last = calendar_words(days[0].isoformat()), calendar_words(days[-1].isoformat())
+    return first if first == last else f"{first} – {last}"
 
 
 def _list_row(item: dict, now: datetime) -> dict:

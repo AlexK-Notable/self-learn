@@ -14,7 +14,7 @@
 
   {% if health and health.has_report %}
   <section id="health-snapshot" aria-label="Current health">
-    <p class="astra-meta">Snapshot {% if snapshot.as_of or health.generated %}<time datetime="{{ snapshot.as_of or health.generated }}">{{ snapshot.as_of or health.generated }}</time>{% else %}date unavailable{% endif %}</p>
+    <p class="astra-meta">Snapshot {% if snapshot.as_of or health.generated %}<time datetime="{{ snapshot.as_of or health.generated }}">{{ (snapshot.as_of or health.generated)|calendar_words('instant') }}</time>{% else %}date unavailable{% endif %}</p>
     <div class="health-tiles" role="list">
       {% for t in health.tiles %}
       <div class="health-tile" role="listitem">
@@ -46,7 +46,7 @@
         <tbody>
         {% for job in snapshot.jobs %}
           <tr><td class="health-rule">{{ job.job }}</td>
-            <td data-label="Last recorded">{% if job.finished_at %}Finished {{ job.finished_at | humanize_ts }}{% elif job.observed_at %}Observed {{ job.observed_at | humanize_ts }}{% elif job.started_at %}Started {{ job.started_at | humanize_ts }}{% else %}Unknown{% endif %}</td>
+            <td data-label="Last recorded">{% if job.finished_at %}Finished {{ job.finished_at |calendar_words('instant') }}{% elif job.observed_at %}Observed {{ job.observed_at |calendar_words('instant') }}{% elif job.started_at %}Started {{ job.started_at |calendar_words('instant') }}{% else %}Unknown{% endif %}</td>
             <td data-label="State">{{ job.state | capitalize if job.state else "Unknown" }}</td>
             <td data-label="Result">{{ job.result if job.result is defined and job.result is not none else "Unknown" }}</td></tr>
         {% endfor %}
@@ -83,7 +83,7 @@
       <h2 id="health-checks-title">File and setting checks</h2>
       {% set checks = snapshot.checks %}
       {% if checks %}
-      {% if checks.as_of %}<p class="astra-meta">Checked <time datetime="{{ checks.as_of }}">{{ checks.as_of }}</time></p>{% endif %}
+      {% if checks.as_of %}<p class="astra-meta">Checked <time datetime="{{ checks.as_of }}">{{ checks.as_of|calendar_words('instant') }}</time></p>{% endif %}
       {% if checks.state %}<p class="health-more">{{ checks.state | capitalize }}</p>{% endif %}
       <dl class="health-checks">
         {% for key, label in [("pass", "Passed"), ("fail", "Failed"), ("unavailable", "Unavailable"), ("unjudged", "Unjudged")] %}
@@ -188,7 +188,7 @@
         <td class="health-rule">{% if s.id %}<a href="/record/{{ s.id }}">{{ s.title }}</a>{% else %}{{ s.title }}{% endif %}</td>
         <td data-label="Where">{{ s.where }}</td>
         <td class="num" data-label="Times seen">{{ s.count }}</td>
-        <td data-label="Last time">{{ (s.last | humanize_ts) if s.last else "" }}</td>
+        <td data-label="Last time">{{ (s.last |calendar_words('instant')) if s.last else "" }}</td>
         <td data-label="Why it was flagged">{{ s.basis | join("; ") }}</td>
       </tr>
       {% endfor %}
@@ -210,8 +210,8 @@
       {% for f in health.followups %}
       <tr>
         <td class="health-rule">{% if f.id %}<a href="/record/{{ f.id }}">{{ f.action or "A follow-up with no text" }}</a>{% else %}{{ f.action }}{% endif %}</td>
-        <td data-label="Waiting for">{{ (f.unblocks_on | humanize_ts) if f.unblocks_on else "" }}</td>
-        <td data-label="Since">{{ (f.routed_at | humanize_ts) if f.routed_at else "" }}</td>
+        <td data-label="Waiting for">{{ (f.unblocks_on |calendar_words('instant')) if f.unblocks_on else "" }}</td>
+        <td data-label="Since">{{ (f.routed_at |calendar_words('instant')) if f.routed_at else "" }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -234,8 +234,8 @@
       <tr>
         <td class="health-rule">{% if d.id %}<a href="/record/{{ d.id }}">{{ d.title }}</a>{% else %}{{ d.title }}{% endif %}</td>
         <td data-label="Where">{{ d.where }}</td>
-        <td data-label="Put off until">{{ d.until }}</td>
-        <td data-label="When">{{ d.due }}{% if d.overdue %} (overdue){% endif %}</td>
+        <td data-label="Put off until">{{ d.until|calendar_words }}</td>
+        <td data-label="When">{{ d.due|calendar_words }}{% if d.overdue %} (overdue){% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

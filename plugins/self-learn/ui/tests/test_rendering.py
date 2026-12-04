@@ -149,3 +149,12 @@ class TestHumanizeTs:
         html = humanize_ts("<script>alert(1)</script>", now=self.NOW)
         assert "<script>" not in html
         assert "&lt;script&gt;" in html
+
+
+def test_calendar_words_preserves_publication_day_and_disambiguates_other_years():
+    from self_learn_ui.rendering import calendar_words
+    now = datetime(2026, 12, 1)
+    assert calendar_words("2026-11-29", now=now) == "Sun 29 Nov"
+    assert calendar_words("2025-11-30", now=now) == "Sun 30 Nov 2025"
+    assert calendar_words("2026-11-29", "heading", now=now) == "Sunday 29 November 2026"
+    assert calendar_words("2026-11-29T04:12:38", "clock", now=now) == "04:12"

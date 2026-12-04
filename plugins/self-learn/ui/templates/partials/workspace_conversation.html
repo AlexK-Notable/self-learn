@@ -31,14 +31,14 @@
   </div>
   {% elif row.role == "user" %}
   <div class="bubble bubble-user">
-    <p class="bubble-who">{% if row.kind == "question" %}You asked{% elif row.origin == "clicked" %}You clicked{% elif row.origin in ("draft-accepted", "draft-edited") %}You sent the agent's draft{% else %}You answered{% endif %}{% if row.at %} · {{ row.at | humanize_ts }}{% endif %}</p>
+    <p class="bubble-who">{% if row.kind == "question" %}You asked{% elif row.origin == "clicked" %}You clicked{% elif row.origin in ("draft-accepted", "draft-edited") %}You sent the agent's draft{% else %}You answered{% endif %}{% if row.at %} · {{ row.at |calendar_words('instant') }}{% endif %}</p>
     {% if row.text and '\n' in row.text %}{{ lines(row.text) }}
     {% elif row.text %}<p>{{ row.text }}</p>{% elif row.kind == "stop" %}<p>Stop it (the terminal carrying it out was closed)</p>{% elif row.option %}<p>{{ (options_by_id.get(row.option) or {}).get("label", row.option) }}</p>{% elif row.kind %}<p>{{ row.kind }}</p>{% endif %}
     {% if pending %}<p class="ws-meta">kept on this machine until the ledger is repaired</p>{% endif %}
   </div>
   {% elif row.role == "agent" %}
   <div class="bubble bubble-agent">
-    <p class="bubble-who">The agent{% if row.at %} · {{ row.at | humanize_ts }}{% endif %}</p>
+    <p class="bubble-who">The agent{% if row.at %} · {{ row.at |calendar_words('instant') }}{% endif %}</p>
     <div class="bubble-body">{{ (row.text or "") | markdown }}</div>
     {% if row.text and '\n' in row.text %}<details><summary>Numbered source</summary>{{ lines(row.text) }}</details>{% endif %}
     {% if pending %}<p class="ws-meta">kept on this machine until the ledger is repaired</p>{% endif %}

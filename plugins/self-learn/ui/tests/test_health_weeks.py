@@ -68,11 +68,11 @@ def _section(html, ident):
 def test_latest_week_clips_the_glyph_but_keeps_exact_table(page_client):
     text = _section(page_client.get("/report/body").text, "nights")
     assert "Decision cases by local opening date" in text
-    assert "22 Nov 2026 – 28 Nov 2026" in text
+    assert "Sun 22 Nov – Sat 28 Nov" in text
     assert re.search(r'<rect class="cv-clipped"[^>]+height="112"', text)
     assert text.count(">73</text>") == 3  # one label in each responsive drawing
     assert text.count('scope="row"') == 7
-    assert re.search(r'scope="row">26 Nov</th><td class="num">73</td>'
+    assert re.search(r'scope="row">Thu 26 Nov</th><td class="num">73</td>'
                      r'<td class="num">60</td><td class="num">4</td>'
                      r'<td class="num">2</td><td class="num">7</td>', text)
     assert "Looked at, kept as is" in text
@@ -80,9 +80,9 @@ def test_latest_week_clips_the_glyph_but_keeps_exact_table(page_client):
 
 
 def test_all_four_weeks_are_distinct_and_the_limit_does_not_repeat(page_client):
-    for week, span in enumerate(["22 Nov", "15 Nov", "08 Nov", "01 Nov"]):
+    for week, span in enumerate(["Sun 22 Nov", "Sun 15 Nov", "Sun 8 Nov", "Sun 1 Nov"]):
         text = _section(page_client.get(f"/report/body?week={week}").text, "nights")
-        assert f"{span} 2026" in text
+        assert span in text
         assert text.count('scope="row"') == 7
         assert ("Previous week" in text) == (week < 3)
     missing = _section(page_client.get("/report/body?week=4").text, "nights")
@@ -117,7 +117,7 @@ def test_failed_detail_keeps_legacy_snapshot_and_history(page_client, monkeypatc
     text = page_client.get("/report/body?week=1").text
     assert "Read refused" in text
     assert '<time datetime="2026-11-28">' in text
-    assert "15 Nov 2026" in text and "Decision cases by local opening date" in text
+    assert "Sun 15 Nov" in text and "Decision cases by local opening date" in text
 
 
 def test_failed_week_read_has_its_own_retry(page_client, monkeypatch):
@@ -136,9 +136,9 @@ def test_zero_missing_and_unclassified_outcomes_are_distinct():
         {"date": "2026-11-22", "decided": {"later": 1}, "verbs": {"future-action": 2, "defer": 1}},
     ]
     html = str(charts.health_week_chart(rows, nightly=False))
-    assert '>20 Nov</th><td class="num">0</td>' in html
-    assert '>21 Nov</th><td class="num">Unknown</td>' in html
-    assert '>22 Nov</th><td class="num">3</td>' in html
+    assert '>Fri 20 Nov</th><td class="num">0</td>' in html
+    assert '>Sat 21 Nov</th><td class="num">Unknown</td>' in html
+    assert '>Sun 22 Nov</th><td class="num">3</td>' in html
     assert 'class="cv-other"' in html and "Other recorded outcomes" in html
 
 
@@ -172,7 +172,7 @@ def test_captures_remain_readable_when_queue_history_fails():
               "error": "No git history"}
     html = str(charts.waiting_chart(series, captures=True))
     assert "Waiting lessons and captures by date" in html and ">Captured</th>" in html
-    assert '>22 Nov</th><td class="num">not known</td><td class="num">not known</td><td class="num">12</td>' in html
+    assert '>Sun 22 Nov</th><td class="num">not known</td><td class="num">not known</td><td class="num">12</td>' in html
     assert "<svg" not in html
 
 
