@@ -772,6 +772,12 @@ def _abort_if_region_unsound(
     a ``managed``-only compiler comparison; ``reference``/``pointer``/
     ``script`` have no equivalent single-target render to compile
     against) keep the pre-M-3 behaviour byte-unchanged."""
+    slug = host_slug(home, host_path, scope_kind=scope_kind)
+    try:
+        record = compiled.load_record(home, slug)
+    except compiled.CompiledRecordError as exc:
+        # Even a fresh target must update this host's shared receipt file.
+        raise NeedsPerson(f"cannot read compile receipt: {exc}") from exc
     if not target.is_file():
         return  # nothing to hash yet — "fresh" or "missing", both proceed
     try:
@@ -782,9 +788,8 @@ def _abort_if_region_unsound(
         return
     if region is None:
         return  # region absent on disk — "fresh"/"missing", proceeds
-    slug = host_slug(home, host_path, scope_kind=scope_kind)
     entry = compiled.entry_for(
-        compiled.load_record(home, slug),
+        record,
         compiled.region_key(host_path, target, region_kind),
         region=region_kind,
     )
@@ -14205,7 +14210,7 @@ def recompile(
                             scope_kind=spec.scope_kind,
                             spec=spec,
                         )
-                    except DirtyTargetError as exc:
+                    except (DirtyTargetError, NeedsPerson) as exc:
                         result.entries.append(
                             RecompileEntry(target=target, changed=False, skipped=str(exc))
                         )
