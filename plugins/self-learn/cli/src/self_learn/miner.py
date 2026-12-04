@@ -409,15 +409,17 @@ def _cursors_path() -> Path:
     return miner_dir() / "cursors.json"
 
 
-def _load_cursors() -> dict:
-    def valid(doc: dict) -> bool:
-        return all(
-            key.startswith("__") or (isinstance(entry, dict)
-                and all(type(entry.get(k, 0)) is int and entry.get(k, 0) >= 0 for k in ("lines", "size"))
-                and isinstance(entry.get("halt", False), bool))
-            for key, entry in doc.items()
-        )
+def _valid_cursors(doc: dict) -> bool:
+    return all(
+        key.startswith("__") or (isinstance(entry, dict)
+            and all(type(entry.get(k, 0)) is int and entry.get(k, 0) >= 0 for k in ("lines", "size"))
+            and isinstance(entry.get("halt", False), bool))
+        for key, entry in doc.items()
+    )
 
+
+def _load_cursors() -> dict:
+    valid = _valid_cursors
     try:
         path = _cursors_path()
         cursors = mining_waiting.read_snapshot(path, valid)
@@ -438,6 +440,39 @@ def _load_cursors() -> dict:
 
 def _save_cursors(cursors: dict) -> None:
     mining_waiting.write_snapshot(_cursors_path(), json.dumps(cursors, indent=0, sort_keys=True))
+
+
+def _recover_damaged_state(run_id: str) -> list[str]:
+    """Review B m6 (2026-12-04): a cursor file or an unfinished-work store
+    that neither copy of reads (an old single-copy write torn by a crash) is
+    set aside under a dated name in the miner's cache and started again, so
+    no person has to repair it. Returns one plain line per file, for the
+    run's result.
+
+    Cursors start from the beginning of every transcript, never seeded at
+    each file's end: that is the one position that cannot skip a line no run
+    has mined. Re-reading is bounded by the judged-uuid store (a session
+    whose moments are all judged is not called) and by the landing, which
+    lands no lesson whose origin a record already holds."""
+    notes: list[str] = []
+    aside = mining_waiting.set_aside_damaged(_cursors_path(), _valid_cursors)
+    if aside is not None:
+        now = _now_iso()
+        _save_cursors({"__initialized__": now, "__recovered__": now})
+        notes.append(
+            f"the miner's cursor file (cursors.json) was damaged; it was set aside as {aside} and every "
+            "transcript is read again from its start (sessions already judged are skipped, and a lesson "
+            "a record already holds is not landed again)"
+        )
+    aside = mining_tasks.Store.set_aside_if_damaged(mining_tasks.store_path(miner_dir()))
+    if aside is not None:
+        notes.append(
+            f"the unfinished-work store (tasks.json) was damaged; it was set aside as {aside} and started "
+            "empty (the items it held are dropped; they would have expired after 30 days)"
+        )
+    for line in notes:
+        log(f"run {run_id}: {line}")
+    return notes
 
 
 def _complete_lines(path: Path) -> list[str] | None:
@@ -3077,6 +3112,9 @@ def _run_locked(
 
     # Read once: one run, one opt-in (M-5, scheduled jobs).
     mined_scheduled = mined_scheduled_jobs(home)
+    recovered = _recover_damaged_state(run_id)
+    if recovered:
+        base = {**base, "recovered": recovered}
 
     # First-activation forward-only pin (§8 R2, audit B2): seed cursors at
     # the current end of every existing transcript and stop — history is
@@ -3141,7 +3179,7 @@ def _run_locked(
     # (lock, healing, seeding, sweeps, walk, the sends) and the landing commit are shared
     result = _run_session_engine(
         home, slices, sent, mined_scheduled, run_id, base, t0, preview=False, no_push=no_push,
-        sources=settled,
+        sources=settled, notices=recovered,
     )
     # S-155: unfinished work found on earlier nights is checked and filed,
     # still under the miner's lock; it never changes the run's outcome
@@ -3362,6 +3400,7 @@ def _run_session_engine(
     no_push: bool,
     missing: Sequence[str] = (),
     sources: "mining_sources.Settled | None" = None,
+    notices: Sequence[str] = (),
 ) -> MineResult:
     """The session engine in place of the digest step (plan §1): plan each
     slice, call each session, check each answer, and -- unless ``preview``
@@ -3384,12 +3423,12 @@ def _run_session_engine(
     result.engine = summary
     # review B MAJOR 1: a sender source this run goes on without is said,
     # every run, in the result, the journal and the log
-    notices = sources.notices() if sources is not None else []
-    if notices:
-        summary["notices"] = notices
-        jbase["notices"] = notices
-        for line in notices:
-            log(f"run {run_id}: {line}")
+    skipped_sources = sources.notices() if sources is not None else []
+    for line in skipped_sources:
+        log(f"run {run_id}: {line}")
+    if skipped_sources or notices:
+        summary["notices"] = [*notices, *skipped_sources]
+        jbase["notices"] = summary["notices"]
     # the waiting answers earlier runs saved; a preview never loads them
     # (`mining.waiting.load_all` is not called on a preview)
     earlier: list[mining_waiting.Answer] = []

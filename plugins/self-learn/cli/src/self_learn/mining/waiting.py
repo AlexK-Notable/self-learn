@@ -36,6 +36,7 @@ items.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -114,6 +115,36 @@ def read_snapshot(path: Path, valid: Callable[[dict], bool], *, recover_io: bool
             return read(path.with_suffix(path.suffix + ".bak"))
         except FileNotFoundError:
             raise primary from None
+
+
+def set_aside_damaged(path: Path, valid: Callable[[dict], bool]) -> str | None:
+    """Review B m6 (2026-12-04): when neither ``path`` nor its mirror reads
+    as a valid snapshot (an old single-copy writer torn by a crash), move
+    both aside under a dated name in the same folder and return that name,
+    so the caller can start clean and say so. A missing file, a valid one,
+    or one that cannot be read for an I/O reason is left alone (None)."""
+    try:
+        read_snapshot(path, valid)
+        return None
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None  # not damage: the next run reads it again
+    except ValueError:
+        pass
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = b""
+    stamp = time.strftime("%Y%m%d", time.gmtime())
+    name = f"{path.name}.damaged-{stamp}-{hashlib.sha256(raw).hexdigest()[:8]}"
+    for source, target in ((path, path.with_name(name)),
+                           (path.with_suffix(path.suffix + ".bak"), path.with_name(name + ".bak"))):
+        try:
+            os.replace(source, target)
+        except FileNotFoundError:
+            continue
+    return name
 
 
 def write_snapshot(path: Path, text: str) -> None:

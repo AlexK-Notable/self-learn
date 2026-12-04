@@ -113,6 +113,28 @@ def _norm(title: str) -> str:
 # ---------------------------------------------------------------- the store
 
 
+def _valid_store_item(key: str, item: object) -> bool:
+    if not isinstance(item, dict) or item.get("key") != key or item.get("status") not in (
+        "held", "approved", "filed", "skipped", "expired"
+    ):
+        return False
+    if not all(isinstance(item.get(k), str) for k in ("session", "title", "left_undone", "quote")):
+        return False
+    if type(item.get("line")) is not int or item["line"] < 1:
+        return False
+    if item["status"] == "approved":
+        decision = item.get("decision")
+        return isinstance(decision, dict) and all(isinstance(decision.get(k), str)
+                                                  for k in ("project", "title", "why"))
+    return True
+
+
+def _valid_store(doc: dict) -> bool:
+    items = doc.get("items")
+    return (doc.get("version", 1) == 1 and isinstance(items, dict)
+            and all(_valid_store_item(key, item) for key, item in items.items()))
+
+
 class Store:
     """``<miner dir>/tasks.json``: every item found, keyed
     ``<session>#L<line>``, with where it stands: ``held`` (waiting for its
@@ -126,31 +148,18 @@ class Store:
 
     @classmethod
     def load(cls, path: Path) -> "Store":
-        def valid_item(key: str, item: object) -> bool:
-            if not isinstance(item, dict) or item.get("key") != key or item.get("status") not in (
-                "held", "approved", "filed", "skipped", "expired"
-            ):
-                return False
-            if not all(isinstance(item.get(k), str) for k in ("session", "title", "left_undone", "quote")):
-                return False
-            if type(item.get("line")) is not int or item["line"] < 1:
-                return False
-            if item["status"] == "approved":
-                decision = item.get("decision")
-                return isinstance(decision, dict) and all(isinstance(decision.get(k), str)
-                                                          for k in ("project", "title", "why"))
-            return True
-
-        def valid(doc: dict) -> bool:
-            items = doc.get("items")
-            return (doc.get("version", 1) == 1 and isinstance(items, dict)
-                    and all(valid_item(key, item) for key, item in items.items()))
-
         try:
-            doc = waiting.read_snapshot(path, valid)
+            doc = waiting.read_snapshot(path, _valid_store)
         except FileNotFoundError:
             return cls(path, {})
         return cls(path, doc["items"])
+
+    @staticmethod
+    def set_aside_if_damaged(path: Path) -> str | None:
+        """Review B m6: a store neither copy of which reads is moved aside
+        under a dated name (see :func:`waiting.set_aside_damaged`); the next
+        load starts empty. Its items are cache data and expire anyway."""
+        return waiting.set_aside_damaged(path, _valid_store)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
