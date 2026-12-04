@@ -245,7 +245,11 @@ say "   this script never writes settings.json — 'self-learn report' says when
 
 say "== CLI (uv sync) =="
 if command -v uv >/dev/null 2>&1; then
-  run "timeout 60 uv sync --project $(q "$P/cli") -q"
+  run "timeout 600 uv sync --project $(q "$P/cli") -q" || {
+    rc=$?
+    echo "install.sh: uv sync failed (exit $rc, timeout 600s). Installation stopped before unit links. Re-run install.sh after sync succeeds." >&2
+    exit "$rc"
+  }
 else
   say "  NOTE: 'uv' not found — the shim needs uv at runtime"
 fi
