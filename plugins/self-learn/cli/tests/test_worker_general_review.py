@@ -162,3 +162,17 @@ children.sweep_orphans(Path(sys.argv[1]), "analyst", lambda line: None,
         finally:
             child.stdin.close()
             child.wait()
+
+
+def test_batch_shares_repeated_canon_bytes(env):
+    seed_pending(env)
+    seed_pending(env, "lrn-0000bbbb")
+    reference = env.skill_dir / "references" / "example.md"
+    reference.parent.mkdir(exist_ok=True)
+    reference.write_text("Shared reference body for these lessons.")
+    batch = worker._enumerate(env.home)[0]
+    prompt, _ = worker.compose_batch_prompt(env.home, batch)
+    assert prompt.count(reference.read_text()) == 1
+    for entry in batch:
+        block = prompt.split(f"--- record {entry.record.id} ---", 1)[1].split("--- record ", 1)[0]
+        assert str(reference) in block

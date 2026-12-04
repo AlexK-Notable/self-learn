@@ -642,10 +642,11 @@ def compose_record_block(
     *,
     roster: Roster,
     candidates: list,
+    shared_canon: dict[Path, str] | None = None,
     bytes_sink: list[int] | None = None,
     log_bytes: bool = True,
 ) -> str:
-    """The ONE per-record block, shared verbatim by both prompt forms
+    """The per-record block, shared verbatim by both single-record prompt forms
     (§3.1/A11): record text (``Record.to_text()``, never
     ``entry.path.read_text()`` — §3.5, the two differ whenever ruamel
     re-renders frontmatter, and containment checks the FORMER), the T-N
@@ -663,6 +664,8 @@ def compose_record_block(
     ever writing to `worker.log`, so `compose_single_prompt` passes
     False here while `compose_batch_prompt` leaves the True default."""
     home = Path(home)
+    canon = _canon_excerpt(home, entry, bytes_sink=bytes_sink, log_bytes=log_bytes,
+                          shared_canon=shared_canon)
     return (
         f"--- record {entry.record.id} ---\n"
         f"bucket: {entry.bucket_dir}\n"
@@ -673,7 +676,7 @@ def compose_record_block(
         f"--- path roster ---\n"
         f"{path_roster(home, entry)}\n"
         f"--- candidate target canon excerpt ---\n"
-        f"{_canon_excerpt(home, entry, bytes_sink=bytes_sink, log_bytes=log_bytes)}\n"
+        f"{canon}\n"
     )
 
 
@@ -1966,6 +1969,7 @@ def canon_blocks(
     record: Record,
     bucket_dir: Path,
     *,
+    shared_canon: dict[Path, str] | None = None,
     bytes_sink: list[int] | None = None,
     log_bytes: bool = True,
 ) -> str:
@@ -2016,9 +2020,11 @@ def canon_blocks(
     except HostsError:
         hosts = Hosts()
 
-    #: (block_text, retained_bytes, droppable) — `droppable` marks a
-    #: references/ block as eligible for BR-1's last-first drop.
-    blocks: list[tuple[str, int, bool]] = []
+    blocks: list[tuple[str, int, bool, Path | None]] = []
+
+    def add(path: Path, *, label: str | None = None, droppable: bool = False) -> None:
+        text, size = _canon_block(path, cap=CANON_BYTES_PER_FILE, label=label)
+        blocks.append((text, size, droppable, path))
 
     if scope.startswith("skill:"):
         try:
@@ -2027,11 +2033,9 @@ def canon_blocks(
             if bytes_sink is not None:
                 bytes_sink.append(0)
             return "(skill target unresolvable — no registered skills root)"
-        text, size = _canon_block(skill_dir / "SKILL.md", cap=CANON_BYTES_PER_FILE, label=None)
-        blocks.append((text, size, False))
+        add(skill_dir / "SKILL.md")
         for ref in sorted((skill_dir / "references").glob("**/*.md")):
-            t, s = _canon_block(ref, cap=CANON_BYTES_PER_FILE, label=_REFERENCE_LABEL)
-            blocks.append((t, s, True))
+            add(ref, label=_REFERENCE_LABEL, droppable=True)
     elif scope == "project":
         host_raw = bucket_project_path(bucket_dir)
         if host_raw is None:
@@ -2039,35 +2043,29 @@ def canon_blocks(
                 bytes_sink.append(0)
             return "(project target unresolvable — bucket has no meta.yaml)"
         host = Path(host_raw)
-        text, size = _canon_block(host / "CLAUDE.md", cap=CANON_BYTES_PER_FILE, label=None)
-        blocks.append((text, size, False))
+        add(host / "CLAUDE.md")
         for ancestor in ancestors_of(hosts, host)[:ANCESTOR_DEPTH_CAP]:
-            t, s = _canon_block(
-                ancestor / "CLAUDE.md", cap=CANON_BYTES_PER_FILE, label=_ANCESTOR_LABEL
-            )
-            blocks.append((t, s, False))
+            add(ancestor / "CLAUDE.md", label=_ANCESTOR_LABEL)
         for unreg in unregistered_ancestor_dirs(hosts, host):
             blocks.append(
-                (f"### (unregistered ancestor with a CLAUDE.md: {unreg}) — not read", 0, False)
+                (f"### (unregistered ancestor with a CLAUDE.md: {unreg}) — not read", 0, False, None)
             )
         for ref in sorted((host / "references").glob("**/*.md")):
-            t, s = _canon_block(ref, cap=CANON_BYTES_PER_FILE, label=_REFERENCE_LABEL)
-            blocks.append((t, s, True))
+            add(ref, label=_REFERENCE_LABEL, droppable=True)
     else:  # user — no references block at all (S-23: no user references dir)
         target = names.user_claude_file(Path("~/.claude/CLAUDE.md"))
-        text, size = _canon_block(target, cap=CANON_BYTES_PER_FILE, label=None)
-        blocks.append((text, size, False))
+        add(target)
 
     # BR-1: per-record byte budget. Drop droppable (references) blocks
     # LAST-FIRST until the total fits, or nothing droppable is left —
     # a cap that fires is LOGGED (BR-2 below), never enforced by raising.
-    total = sum(size for _, size, _ in blocks)
+    total = sum(size for _, size, _, _ in blocks)
     dropped_bytes = 0
     if total > CANON_BYTES_PER_RECORD:
         kept = list(blocks)
         i = len(kept) - 1
         while total > CANON_BYTES_PER_RECORD and i >= 0:
-            _, size, droppable = kept[i]
+            _, size, droppable, _ = kept[i]
             if droppable:
                 dropped_bytes += size
                 total -= size
@@ -2075,7 +2073,7 @@ def canon_blocks(
             i -= 1
         blocks = kept
 
-    canon_bytes = sum(size for _, size, _ in blocks)
+    canon_bytes = sum(size for _, size, _, _ in blocks)
     if bytes_sink is not None:
         bytes_sink.append(canon_bytes)
     if log_bytes:
@@ -2083,11 +2081,20 @@ def canon_blocks(
             f"canon_bytes record={record.id} scope={scope} bytes={canon_bytes} "
             f"dropped_record_cap={dropped_bytes}"
         )
-    return "\n\n".join(text for text, _, _ in blocks)
+    lines = []
+    for text, _, _, path in blocks:
+        if shared_canon is not None and path is not None:
+            header, separator, body = text.partition("\n")
+            if separator:
+                shared_canon.setdefault(path, body)
+                text = header
+        lines.append(text)
+    return "\n\n".join(lines)
 
 
 def _canon_excerpt(
-    home: Path, entry, *, bytes_sink: list[int] | None = None, log_bytes: bool = True
+    home: Path, entry, *, bytes_sink: list[int] | None = None, log_bytes: bool = True,
+    shared_canon: dict[Path, str] | None = None,
 ) -> str:
     """``compose_record_block``'s own call shape: a ``queue()``-yielded
     ``QueueEntry`` (``.record``/``.bucket_dir``), not a bare
@@ -2095,7 +2102,8 @@ def _canon_excerpt(
     :func:`canon_blocks` — kept so this module's existing call site and
     test suite (``test_worker.py``) need no signature change."""
     return canon_blocks(
-        home, entry.record, entry.bucket_dir, bytes_sink=bytes_sink, log_bytes=log_bytes
+        home, entry.record, entry.bucket_dir, bytes_sink=bytes_sink, log_bytes=log_bytes,
+        shared_canon=shared_canon,
     )
 
 
@@ -2385,6 +2393,7 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
         doctrine = prompts_windows.routing_doctrine(doctrine)
     roster = skill_roster(home)
     candidates_by_id = cluster_candidates(home, batch)
+    shared_canon = {} if len(batch) > 1 else None
     batch_canon_bytes: list[int] = []
     blocks = [
         compose_record_block(
@@ -2393,9 +2402,13 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
             roster=roster,
             candidates=candidates_by_id.get(entry.record.id, []),
             bytes_sink=batch_canon_bytes,
+            shared_canon=shared_canon,
         )
         for entry in batch
     ]
+    if shared_canon:
+        files = "\n\n".join(f"### {path}\n{text}" for path, text in shared_canon.items())
+        blocks.append("--- canon files referenced above ---\n" + files)
     prompt = _PROMPT_TEMPLATE.format(
         cases=_cases_block(home),
         doctrine=doctrine,
@@ -2406,10 +2419,12 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
         records="\n".join(blocks),
         stage_dir=stage_dir(),
     )
-    # BR-2: the batch total, logged once per composed batch.
+    # Per-record lines report the local budgets; the batch line counts bytes sent.
+    sent_bytes = (sum(len(text.encode("utf-8")) for text in shared_canon.values())
+                  if shared_canon is not None else sum(batch_canon_bytes))
     log(
         f"canon_bytes batch records={len(batch)} "
-        f"bytes_total={sum(batch_canon_bytes)}"
+        f"bytes_total={sent_bytes}"
     )
     return prompt, roster
 
