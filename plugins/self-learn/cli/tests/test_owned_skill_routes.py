@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from self_learn import batch, cli, gitops, ledger_ops, skill_registry, skill_writer, steward, verbs
+from self_learn import batch, cli, compiled, gitops, ledger_ops, skill_registry, skill_writer, steward, verbs
 from self_learn.ledger_ops import create_record, find_record_path
 from self_learn.records import Record
 from support import commit_all, git, last_verb_sha, make_behavior
@@ -281,7 +281,19 @@ def test_c_a_persons_reroute_into_an_owned_skill_applies_and_into_any_other_new_
     assert refused.value.exit_code == 1
     assert _untouched(env) == before
 
+    _pending(env, RID2)
+    verbs.route(env.home, RID2, dest=f"new-skill:{NAME}", no_push=True)
+    before_region = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    assert before_region
     moved = verbs.reroute(env.home, RID, dest=f"new-skill:{NAME}", by="human", no_push=True)
+    region = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    assert region and region != before_region
+    slug = verbs.host_slug(env.home, env.root, scope_kind="skill-root")
+    entry = compiled.entry_for(
+        compiled.load_record(env.home, slug), compiled.region_key(env.root, env.skill_md())
+    )
+    assert entry and entry["sha256"] == compiled.sha256_hex(region)
+    assert entry["based_on_sha256"] == compiled.sha256_hex(before_region)
     assert moved.commit_message == f"self-learn: reroute {RID} → new-skill:{NAME}"
     assert f"*({RID})*" in env.skill_md().read_text(encoding="utf-8")
     assert f"*({RID})*" not in (env.root / "CLAUDE.md").read_text(encoding="utf-8")

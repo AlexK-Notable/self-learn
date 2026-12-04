@@ -10841,7 +10841,7 @@ def reroute(
             # generic helper, reference via the pure-transform predictor
             # (+ its pointer surface, when the scope carries one).
             receipt_retries: dict[Path, _CompileReceiptRetry] = {}
-            if spec.destination in ("skill-md", "claude-md"):
+            if _region_kind_for(spec) == "managed":
                 record_path = _write_compile_record_entry(
                     home, spec, observed_hash, by=message, warnings=warnings,
                     receipt_retries=receipt_retries,
