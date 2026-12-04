@@ -2173,6 +2173,11 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 f"{len(result.folded)} folded, {len(result.recurrences)} "
                 f"recurrence(s), {result.fires} fire(s)"
             )
+            engine_info = result.engine if isinstance(result.engine, dict) else {}
+            for line in engine_info.get("notices") or ():
+                print(f"mine run: {line}")
+            if result.status == "failed" and engine_info.get("reason"):
+                print(f"mine run: {engine_info['reason']}")
         if result.status == "landed-uncommitted":
             # BLOCKER B (c): records written, commit failed, cursors gone.
             # Round 7 MAJOR 4: no longer data loss — name the recovery.
@@ -2485,9 +2490,10 @@ def _cmd_doctor_miner(home: Path) -> int:
     :func:`mining.waiting.preflight`. A stuck item is a WARN, never a FAIL, so this verb
     always exits 0. The miner's cache folder is read where
     `miner.miner_dir` writes it, never created."""
-    from .mining import waiting as mining_waiting
+    from .mining import sources as mining_sources, waiting as mining_waiting
 
-    for row in mining_waiting.preflight(worker.cache_dir() / "miner"):
+    mdir = worker.cache_dir() / "miner"
+    for row in [*mining_waiting.preflight(mdir), *mining_sources.preflight(mdir)]:
         print(f"doctor: {row.verdict} {row.name} — {row.detail}")
     return EXIT_OK
 

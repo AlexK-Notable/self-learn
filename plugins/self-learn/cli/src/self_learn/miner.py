@@ -67,6 +67,7 @@ from .mining import engine as engine_mod
 from .mining import tasks as mining_tasks
 from .mining import tools as mining_tools
 from .mining import uuids as mining_uuids
+from .mining import sources as mining_sources
 from .mining import waiting as mining_waiting
 from .overseer import run as overseer_run
 from .records import (
@@ -3123,10 +3124,16 @@ def _run_locked(
             if slices
             else provenance.SentIndex()
         )
+    # review B MAJOR 1: a sender source unreadable on several runs in a row
+    # is skipped, and said so, instead of holding every session for ever
+    settled = mining_sources.settle(miner_dir(), sent.unread) if slices else mining_sources.current(miner_dir())
+    if slices and settled.skipped:
+        sent.tolerate(mining_sources.names(settled.skipped))
     # new-miner plan §1: the session engine does the judging; everything above
     # (lock, healing, seeding, sweeps, walk, the sends) and the landing commit are shared
     result = _run_session_engine(
-        home, slices, sent, mined_scheduled, run_id, base, t0, preview=False, no_push=no_push
+        home, slices, sent, mined_scheduled, run_id, base, t0, preview=False, no_push=no_push,
+        sources=settled,
     )
     # S-155: unfinished work found on earlier nights is checked and filed,
     # still under the miner's lock; it never changes the run's outcome
@@ -3346,6 +3353,7 @@ def _run_session_engine(
     preview: bool,
     no_push: bool,
     missing: Sequence[str] = (),
+    sources: "mining_sources.Settled | None" = None,
 ) -> MineResult:
     """The session engine in place of the digest step (plan §1): plan each
     slice, call each session, check each answer, and -- unless ``preview``
@@ -3366,6 +3374,14 @@ def _run_session_engine(
     result = MineResult(status="preview" if preview else "idle", run_id=run_id)
     summary: dict = {"run_id": run_id, "preview": preview, "missing": len(missing)}
     result.engine = summary
+    # review B MAJOR 1: a sender source this run goes on without is said,
+    # every run, in the result, the journal and the log
+    notices = sources.notices() if sources is not None else []
+    if notices:
+        summary["notices"] = notices
+        jbase["notices"] = notices
+        for line in notices:
+            log(f"run {run_id}: {line}")
     # the waiting answers earlier runs saved; a preview never loads them
     # (`mining.waiting.load_all` is not called on a preview)
     earlier: list[mining_waiting.Answer] = []
@@ -3579,8 +3595,10 @@ def _run_session_engine(
     finally:
         if index is not None:
             index.close()
+    held_text = sources.held_text() if sources is not None and sources.held else ""
     if provenance_held:
-        log(f"run {run_id}: {provenance_held} session(s) deferred until sender evidence can be read")
+        log(f"run {run_id}: {provenance_held} session(s) deferred until sender evidence can be read"
+            + (f": {held_text}" if held_text else ""))
     if halted_by_reason:
         log(
             f"run {run_id}: halted {sum(halted_by_reason.values())} sessions, the rest of each never mined ("
@@ -3594,7 +3612,9 @@ def _run_session_engine(
     # Flood gate (§8 Q3): nothing is called and no cursor moves; no
     # waiting answer lands either (`drain` checks the gate for every run)
     if provenance_held and not to_call:
-        return stop("failed", "sender evidence is incomplete; session cursors retained for retry")
+        return stop("failed", "sender evidence is incomplete; session cursors retained for retry"
+                    + (f" (unreadable: {held_text}; a source still unreadable on run "
+                       f"{mining_sources.SKIP_AFTER} is skipped)" if held_text else ""))
     gated = bool(to_call) and not preview and gate_closed()
     calling = bool(to_call) and not gated
 
@@ -4067,6 +4087,8 @@ def backfill_tasks(
         root = transcripts_root(home)
         slices = _backfill_slices(home, days)
         sent = provenance.sweep(provenance.sender_dirs([root])) if slices else provenance.SentIndex()
+        # the nightly verdict on unreadable sources, never a counted run
+        sent.tolerate(mining_sources.tolerated(miner_dir()))
         mined_scheduled = mined_scheduled_jobs(home)
         index, _info = steward_inputs.refresh_index(home, copy_to=folder.path / "copies")
         plans: list[tuple[SessionSlice, engine_mod.Plan]] = []
