@@ -1179,3 +1179,22 @@ def test_question_publication_holds_without_a_valid_base(tmp_path):
     with pytest.raises(overseer_run.OverseerError, match="no valid committed version"):
         overseer_run._carry_forward(home, {"questions": []}, [], run_id="failed")
     assert path.read_bytes() == b"questions: [malformed"
+
+
+def test_old_edition_does_not_show_receipt_for_reworded_ask(tmp_path):
+    from self_learn import weekly_facts
+    home = make_home(tmp_path)
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    old = _user_ask("q-edition", [], text="Use the smaller plan?")
+    new = {**old, "text": "Use the larger plan?"}
+    path = home / "overseer/open-questions.yaml"
+    path.parent.mkdir(exist_ok=True)
+    _dump(path, {"questions": [new]})
+    _write_jsonl(home, "choices.jsonl", [
+        _choice(old["id"], "yes", "other", now + timedelta(seconds=1), label="Choose it")])
+    assert weekly_facts.question_states(home, [old["id"]])[old["id"]]["state"] == "answered"
+    manifest = {"published_at": now.isoformat(), "questions": {"questions": [old]}}
+    historic = weekly_facts.question_states(home, {old["id"]: old["text"]},
+                                            report_id=day, manifest=manifest)
+    assert historic[old["id"]] == {"state": "closed", "answer": None, "at": None}

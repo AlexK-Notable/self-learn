@@ -117,12 +117,20 @@ def run_facts(home: Path | str, run_id: str | None) -> dict[str, Any] | None:
     }
 
 
-def question_states(home: Path | str, ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Legacy page shape, using the same effective answer as a dated receipt."""
+def question_states(home: Path | str, ids: list[str] | dict[str, str], *,
+                    report_id: str | None = None, manifest: dict | None = None) -> dict[str, dict[str, Any]]:
+    """Read-only answer states. An edition supplies its prompts and publication facts."""
     from .report_answers import project_questions
 
-    inputs = [{"subject_id": i} for i in ids if isinstance(i, str) and QUESTION_ID_RE.fullmatch(i)]
-    rows = project_questions(home, None, inputs, bindings=False)
+    inputs = [{"subject_id": i, "prompt": ids[i] if isinstance(ids, dict) else ""}
+              for i in ids if isinstance(i, str) and QUESTION_ID_RE.fullmatch(i)]
+    facts = manifest or {}
+    snapshots = facts.get("questions")
+    published = snapshots.get("questions") if isinstance(snapshots, dict) else None
+    rows = project_questions(home, report_id, inputs, bindings=False,
+                             published=[r for r in published if isinstance(r, dict)]
+                             if isinstance(published, list) else None,
+                             published_at=facts.get("published_at") or facts.get("completed_at"))
     out = {}
     for row in rows:
         receipt = row["receipt"] or {}
