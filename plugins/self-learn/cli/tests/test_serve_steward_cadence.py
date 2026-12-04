@@ -151,6 +151,52 @@ def test_with_the_cache_lost_the_committed_attempt_is_the_retry_clock(tmp_path, 
     assert serve._steward_is_due(home, cache, NOW - HOUR + steward.RETRY_SECS) is True
 
 
+def _waiting_run(monkeypatch, *, started: float, last_attempt: float, waiting: bool) -> None:
+    """One unfinished run; `waiting` says whether its only open work is
+    decisions the ledger refused (`steward._waiting_on_ledger`)."""
+    monkeypatch.setattr(serve.steward, "committed_manifests", lambda actual: [{
+        "run_id": "run-waiting", "status": "unfinished",
+        "started_at": _iso(started), "last_attempt_at": _iso(last_attempt),
+    }])
+    monkeypatch.setattr(serve.steward, "_waiting_on_ledger", lambda manifest: waiting)
+
+
+def test_a_run_waiting_on_the_ledger_does_not_hold_new_work_past_its_slot(
+    tmp_path, monkeypatch
+):
+    """General review 2026-12-04 M1: a run whose only open work is a
+    decision the ledger refused waits up to seven days. Before, any open run
+    made the due check answer only the two-hour retry, and the run selected
+    nothing new. Now the night's new work is due beside it, and the job is
+    told to select it; a run with other open work still holds it (control)."""
+    home, cache = _home(tmp_path, monkeypatch)
+    _night(monkeypatch, target=NOW - 2 * HOUR, mine_finished=NOW - HOUR)
+    _one_new_lesson(monkeypatch, tmp_path, committed=NOW - 30 * 60)
+    # the waiting run took yesterday's slot and was re-driven an hour ago
+    _waiting_run(monkeypatch, started=NOW - 26 * HOUR, last_attempt=NOW - HOUR, waiting=True)
+    assert serve._steward_is_due(home, cache, NOW) is True
+    assert serve._steward_selects_new(home, cache, NOW) is True
+    # control: the same run with open work of its own blocks until its retry
+    _waiting_run(monkeypatch, started=NOW - 26 * HOUR, last_attempt=NOW - HOUR, waiting=False)
+    assert serve._steward_is_due(home, cache, NOW) is False
+
+
+def test_a_retry_of_a_waiting_run_selects_nothing_new_before_the_slot(tmp_path, monkeypatch):
+    """The two-hourly retry of a waiting run re-drives its refused decision
+    only: a lesson mined after tonight's run waits for tomorrow's slot, as it
+    would with no run open."""
+    home, cache = _home(tmp_path, monkeypatch)
+    _night(monkeypatch, target=NOW - 20 * HOUR, mine_finished=NOW - 19 * HOUR)
+    _one_new_lesson(monkeypatch, tmp_path, committed=NOW - HOUR)
+    # the waiting run took tonight's slot; its last re-drive was 3 h ago
+    _waiting_run(monkeypatch, started=NOW - 19 * HOUR, last_attempt=NOW - 3 * HOUR, waiting=True)
+    assert serve._steward_is_due(home, cache, NOW) is True, "the retry is due"
+    assert serve._steward_selects_new(home, cache, NOW) is False
+    # control: once the next night's slot opens the same lesson is selected
+    _night(monkeypatch, target=NOW - 2 * HOUR, mine_finished=NOW - HOUR)
+    assert serve._steward_selects_new(home, cache, NOW) is True
+
+
 def test_the_retry_interval_is_the_miners_attempt_cooldown():
     assert steward.RETRY_SECS == serve.miner.ATTEMPT_COOLDOWN_SECS
 

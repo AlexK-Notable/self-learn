@@ -96,6 +96,11 @@ class RunResult:
     #: held because the model or the installed Claude Code could not run a
     #: call at all (`environment`); that attempt was not counted.
     held: str | None = None
+    #: One plain line per lesson whose decision the ledger refused with a
+    #: retried kind and that this run re-drove without asking the model
+    #: again: which lesson, why the ledger refused, and until when it is
+    #: retried before it is parked for the overseer.
+    ledger_held: list[str] = field(default_factory=list)
 
 
 # 2026-10-31 (premise batch, U5): the steward's one tool of its own, the
@@ -392,7 +397,7 @@ def _exhausted(manifest: dict, packet: dict, attempt_cap: int) -> bool:
     last = chrono.to_dt(packet.get("last_attempt_at"))
     # Give the original sheet a final try even if the host slept past the
     # deadline. A close-out write failure after that try costs no new attempt.
-    return since is not None and last is not None and last - since >= timedelta(days=7)
+    return since is not None and last is not None and last - since >= LEDGER_RETRY_WINDOW
 
 
 def _packet_units_terminal(manifest: dict, packet: dict) -> bool:
@@ -7315,7 +7320,7 @@ def cases_since_overseer(home: Path | str) -> int:
 
 
 @attribution.as_job("steward")
-def run(home: Path | str, *, dry_run: bool = False) -> RunResult:
+def run(home: Path | str, *, dry_run: bool = False, select_new: bool = True) -> RunResult:
     """One steward run, then one push of what it committed (doc 13 §5,
     H-5). Every write inside the run is ``no_push=True``, so before this
     wrapper a run's decisions stayed local until some other producer
@@ -7338,7 +7343,7 @@ def run(home: Path | str, *, dry_run: bool = False) -> RunResult:
         # lesson the overseer holds whichever path reaches one.
         with ledger_ops.acting_as("steward", home):
             try:
-                result = _run(home, dry_run=dry_run)
+                result = _run(home, dry_run=dry_run, select_new=select_new)
             except Exception as exc:
                 # S-144: keep the cause where the cap close-out can read it;
                 # the job still fails loudly (`serve` logs the traceback).
@@ -7423,7 +7428,7 @@ def _publish(home: Path, head_before: str | None, run_id: str | None = None) -> 
             "code": push.exit_code})
 
 
-def _run(home: Path, *, dry_run: bool) -> RunResult:
+def _run(home: Path, *, dry_run: bool, select_new: bool = True) -> RunResult:
     recovered = intents.recover(home)
     if recovered.stopped:
         result = RunResult("stopped", stopped=list(recovered.stopped))
@@ -7472,813 +7477,936 @@ def _run(home: Path, *, dry_run: bool) -> RunResult:
             # S-81 (gate S1c R4): before any early return, so even an idle
             # run says that a tampered parked case still holds a lesson.
             _tell_tampered_holds(home)
-        if not unfinished_runs and not eligible:
+        # A run whose only open work is decisions the ledger refused with a
+        # retried kind (`_waiting_on_ledger`) is re-driven on every run, with
+        # no model call, until its seven-day window ends -- but it never
+        # holds up anything else. Before, `_run` resumed the oldest
+        # unfinished run and selected nothing new while any run was open, so
+        # one CLAUDE.md with uncommitted edits stopped every new lesson,
+        # deferral and reconsider for a week. A run with other open work
+        # still blocks new selection, as S-68 has it: its attempt cap closes
+        # it within a few attempts.
+        waiting = [manifest for manifest in unfinished_runs if _waiting_on_ledger(manifest)]
+        blocking = [manifest for manifest in unfinished_runs if not _waiting_on_ledger(manifest)]
+        # A lesson a waiting run still holds stays that run's: selecting it
+        # again would decide it twice.
+        held_by_waiting = {
+            record_id
+            for manifest in waiting
+            for packet in manifest.get("packets") or []
+            if packet.get("phase") not in _TERMINAL_PACKET_PHASES
+            for record_id in _non_terminal_records(packet)
+        }
+        eligible = [row for row in eligible if row["record"] not in held_by_waiting]
+        targets: list[dict | None] = list(waiting)
+        if blocking:
+            targets.append(blocking[0])
+        elif eligible and select_new:
+            targets.append(None)
+        if not targets:
             result = RunResult("idle")
             _journal(home, {"ts": chrono.now_iso(), "status": result.status})
             return result
+        results: list[RunResult] = []
+        for resume in targets:
+            results.append(_drive_run(home, resume, eligible, dry_run=dry_run))
+            if results[-1].status == "stopped":
+                break  # a git failure halts this invocation, as it always has
+        return _merge_results(results)
 
-        # A19/A22 (S-68): this run has taken ownership — every hold
-        # (`stopped`, `disabled`, a lock another process holds, nothing
-        # eligible) has already returned above. The attempt is recorded
-        # HERE, before anything that can raise, so the scheduler's
-        # cooldown arms even for a run that then makes zero model calls or
-        # dies. Before this, a run that failed before its first commit
-        # left `last_attempt_at` untouched and was due again on the very
-        # next 60-second tick. A dry run writes no attempt: it is a
-        # rehearsal, and must not suppress the real run behind it.
-        # The run id is known before the attempt is recorded (2026-09-26):
-        # a pure read of the committed manifest, or a fresh id -- nothing
-        # here can raise, so the attempt row still lands first.
-        run_id = (
-            str(unfinished_runs[0]["run_id"]) if unfinished_runs
-            else "run-" + uuid.uuid4().hex[:12]
-        )
-        if not dry_run:
-            _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "attempt-start"})
 
-        packet_size_value, _source = settings.resolve_setting(
-            home, settings.by_name("steward.packet_size")
+#: How long a decision the ledger refused with a retried kind is re-driven
+#: before it is parked for the overseer (`_exhausted`).
+LEDGER_RETRY_WINDOW = timedelta(days=7)
+
+
+def _ledger_held_lines(manifest: dict) -> list[str]:
+    """The owner's line for each lesson a ledger refusal holds in this run:
+    the lesson, the ledger's own reason, and when the retries end."""
+    lines: list[str] = []
+    for packet in manifest.get("packets") or []:
+        if packet.get("phase") in _TERMINAL_PACKET_PHASES or not _retry_only(manifest, packet):
+            continue
+        since = chrono.to_dt(packet.get("retry_since"))
+        until = (
+            f"until {chrono.now_iso(since + LEDGER_RETRY_WINDOW)}" if since is not None
+            else "for seven days"
         )
-        attempt_cap_value, _source = settings.resolve_setting(
-            home, settings.by_name("runs.attempt_cap")
-        )
-        packet_size = cast(int | str, packet_size_value)
-        attempt_cap = int(cast(int | str, attempt_cap_value))
-        feed_items: list[conditions.Item] | None = None  # built once, on the first model call
-        if unfinished_runs:
-            manifest = unfinished_runs[0]
-            run_dir = _project_manifest(home, manifest)
-        else:
-            run_dir = steward_dir(home) / "runs" / run_id
-            run_dir.mkdir(parents=True)
-            # U3a: batches are U2's groups -- at most 10, at most 5 of them
-            # unrelated -- over an index brought up to date here, in the
-            # cache. `steward.packet_size` can only lower the 10.
-            index, index_info = steward_inputs.refresh_index(home)
-            try:
-                plans, grouping = steward_inputs.plan_packets(
-                    [row["record"] for row in eligible], index, int(packet_size)
-                )
-            finally:
-                if index is not None:
-                    index.close()
-            # S-104: the lessons of one hand-edited managed
-            # block are decided in one case, so they share one packet.
-            plans = steward_inputs.keep_groups_together(
-                plans, steward_inputs.intact_groups(eligible)
+        rows = packet.get("dispositions") or {}
+        for record_id in _non_terminal_records(packet):
+            row = rows.get(record_id) or {}
+            reason = _failure_detail(row.get("reason")) or str(row.get("kind") or "refused")
+            lines.append(
+                f"{record_id}: decided, but the ledger refused to apply it "
+                f"({row.get('kind')}: {reason}); retried without a new model call "
+                f"{until}, then parked for the overseer"
             )
-            by_record = {row["record"]: row for row in eligible}
-            packet_rows = []
-            observations: list[str] = []
-            for packet_index, plan in enumerate(plans, start=1):
-                inputs = [by_record[rid] for rid in plan.members]
-                predecessors: dict[str, str] = {}
-                for row in inputs:
-                    if row.get("predecessor"):
-                        predecessors[row["record"]] = row["predecessor"]
-                    if row.get("observation_id"):
-                        observations.append(row["observation_id"])
-                packet_rows.append({
-                    "index": packet_index, "inputs": inputs, "records": [row["record"] for row in inputs],
-                    "predecessors": predecessors, "phase": "pending", "attempts": [],
-                    "repair_remaining": 1, "case_ids": [], "maintenance": [],
-                    "dispositions": {}, "bound": None, "failure": None,
-                    # 02-schema §3a, the attempt-counting fields.
-                    "attempt_count": 0, "last_attempt_at": None,
-                    "progress_at": None, "failure_detail": None,
-                    # U3a data point: why these lessons share a packet.
-                    "group": plan.to_json(),
-                })
-            manifest = {
-                "version": 1, "actor": "steward", "run_id": run_id,
-                "started_at": chrono.now_iso(), "last_attempt_at": None,
-                "completed_at": None, "status": "running", "outcome": None,
-                "start_head": gitops.head_sha(home), "cases": {}, "packets": packet_rows,
-                "inputs": [row for packet in packet_rows for row in packet["inputs"]],
-                "reconsider_observations": observations, "coverage": _coverage_empty(),
-                "ledger_effects": [],
-                # Attention round (design r2 §4.4): what each applied line
-                # changes for the user, read by the inbox; never mixed into
-                # `ledger_effects`, the crash-recovery proof list.
-                "attention_effects": [],
-                # U3a data point: how the run's inputs were batched.
-                "grouping": {**grouping, "index": index_info},
-            }
-            if not dry_run:
-                _publish_manifest(home, manifest, reason="selected inputs")
-                manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-            run_record = dict(manifest)
-            run_record["NOT_REPO_TRUTH"] = {
-                "value": True,
-                "disposition": "projection only; committed cases/runs manifest is recovery authority",
-            }
-            _write_json(run_dir / "run.json", run_record)
-        result = RunResult("dry-run" if dry_run else "applied", run_id=run_id)
-        halt_code: int | None = None
-        #: S-71 §4.5: every lesson this invocation parked at once, with the
-        #: kind that parked it, for the run's one notification.
-        parked_now: list[tuple[str, str]] = []
-        packet_count = len(manifest["packets"])
-        for packet_index in range(1, packet_count + 1):
+    return lines
+
+
+def _waiting_on_ledger(manifest: dict) -> bool:
+    """Whether an unfinished run's only open work is decisions waiting for
+    the ledger to accept them (`_retry_only` for every open packet)."""
+    open_packets = [
+        packet for packet in manifest.get("packets") or []
+        if packet.get("phase") not in _TERMINAL_PACKET_PHASES
+    ]
+    return bool(open_packets) and all(
+        _retry_only(manifest, packet) for packet in open_packets
+    )
+
+
+_MERGED_STATUS_RANK = {"applied": 0, "refused": 1, "partial": 2, "stopped": 3}
+
+
+def _merge_results(results: list[RunResult]) -> RunResult:
+    """One result for an invocation that drove several runs: the last one's
+    id (the run that selected or resumed the main work), every list joined,
+    and the most serious status -- with applied work beside a refusal read
+    as `partial`, as inside one run."""
+    if len(results) == 1:
+        return results[0]
+    merged = RunResult(results[-1].status, run_id=results[-1].run_id)
+    for item in results:
+        merged.decided.extend(rid for rid in item.decided if rid not in merged.decided)
+        merged.stopped.extend(item.stopped)
+        merged.calls += item.calls
+        merged.failed_calls += item.failed_calls
+        merged.refused += item.refused
+        merged.unfinished.extend(rid for rid in item.unfinished if rid not in merged.unfinished)
+        merged.abandoned.extend(rid for rid in item.abandoned if rid not in merged.abandoned)
+        merged.abandoned_units.extend(
+            unit for unit in item.abandoned_units if unit not in merged.abandoned_units
+        )
+        merged.ledger_held.extend(line for line in item.ledger_held if line not in merged.ledger_held)
+        merged.close_out_error = merged.close_out_error or item.close_out_error
+        merged.held = merged.held or item.held
+        for key, value in item.coverage.items():
+            merged.coverage[key] = merged.coverage.get(key, 0) + value
+    statuses = {item.status for item in results}
+    if "dry-run" in statuses:
+        merged.status = "dry-run"
+        return merged
+    worst = max(statuses, key=lambda status: _MERGED_STATUS_RANK.get(status, 2))
+    if worst == "stopped" and merged.decided:
+        worst = "partial"
+    elif worst == "refused" and merged.decided:
+        worst = "partial"
+    merged.status = worst
+    return merged
+
+
+def _drive_run(
+    home: Path, resume: dict | None, eligible: list[dict], *, dry_run: bool
+) -> RunResult:
+    """Drive ONE run: resume the committed manifest `resume`, or, when it is
+    ``None``, select `eligible` into a new run. Called by :func:`_run` with
+    the steward lock held, once per run it drives this invocation."""
+    # A19/A22 (S-68): this run has taken ownership — every hold
+    # (`stopped`, `disabled`, a lock another process holds, nothing
+    # eligible) has already returned above. The attempt is recorded
+    # HERE, before anything that can raise, so the scheduler's
+    # cooldown arms even for a run that then makes zero model calls or
+    # dies. Before this, a run that failed before its first commit
+    # left `last_attempt_at` untouched and was due again on the very
+    # next 60-second tick. A dry run writes no attempt: it is a
+    # rehearsal, and must not suppress the real run behind it.
+    # The run id is known before the attempt is recorded (2026-09-26):
+    # a pure read of the committed manifest, or a fresh id -- nothing
+    # here can raise, so the attempt row still lands first.
+    run_id = (
+        str(resume["run_id"]) if resume is not None
+        else "run-" + uuid.uuid4().hex[:12]
+    )
+    if not dry_run:
+        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "attempt-start"})
+
+    packet_size_value, _source = settings.resolve_setting(
+        home, settings.by_name("steward.packet_size")
+    )
+    attempt_cap_value, _source = settings.resolve_setting(
+        home, settings.by_name("runs.attempt_cap")
+    )
+    packet_size = cast(int | str, packet_size_value)
+    attempt_cap = int(cast(int | str, attempt_cap_value))
+    feed_items: list[conditions.Item] | None = None  # built once, on the first model call
+    if resume is not None:
+        manifest = resume
+        run_dir = _project_manifest(home, manifest)
+    else:
+        run_dir = steward_dir(home) / "runs" / run_id
+        run_dir.mkdir(parents=True)
+        # U3a: batches are U2's groups -- at most 10, at most 5 of them
+        # unrelated -- over an index brought up to date here, in the
+        # cache. `steward.packet_size` can only lower the 10.
+        index, index_info = steward_inputs.refresh_index(home)
+        try:
+            plans, grouping = steward_inputs.plan_packets(
+                [row["record"] for row in eligible], index, int(packet_size)
+            )
+        finally:
+            if index is not None:
+                index.close()
+        # S-104: the lessons of one hand-edited managed
+        # block are decided in one case, so they share one packet.
+        plans = steward_inputs.keep_groups_together(
+            plans, steward_inputs.intact_groups(eligible)
+        )
+        by_record = {row["record"]: row for row in eligible}
+        packet_rows = []
+        observations: list[str] = []
+        for packet_index, plan in enumerate(plans, start=1):
+            inputs = [by_record[rid] for rid in plan.members]
+            predecessors: dict[str, str] = {}
+            for row in inputs:
+                if row.get("predecessor"):
+                    predecessors[row["record"]] = row["predecessor"]
+                if row.get("observation_id"):
+                    observations.append(row["observation_id"])
+            packet_rows.append({
+                "index": packet_index, "inputs": inputs, "records": [row["record"] for row in inputs],
+                "predecessors": predecessors, "phase": "pending", "attempts": [],
+                "repair_remaining": 1, "case_ids": [], "maintenance": [],
+                "dispositions": {}, "bound": None, "failure": None,
+                # 02-schema §3a, the attempt-counting fields.
+                "attempt_count": 0, "last_attempt_at": None,
+                "progress_at": None, "failure_detail": None,
+                # U3a data point: why these lessons share a packet.
+                "group": plan.to_json(),
+            })
+        manifest = {
+            "version": 1, "actor": "steward", "run_id": run_id,
+            "started_at": chrono.now_iso(), "last_attempt_at": None,
+            "completed_at": None, "status": "running", "outcome": None,
+            "start_head": gitops.head_sha(home), "cases": {}, "packets": packet_rows,
+            "inputs": [row for packet in packet_rows for row in packet["inputs"]],
+            "reconsider_observations": observations, "coverage": _coverage_empty(),
+            "ledger_effects": [],
+            # Attention round (design r2 §4.4): what each applied line
+            # changes for the user, read by the inbox; never mixed into
+            # `ledger_effects`, the crash-recovery proof list.
+            "attention_effects": [],
+            # U3a data point: how the run's inputs were batched.
+            "grouping": {**grouping, "index": index_info},
+        }
+        if not dry_run:
+            _publish_manifest(home, manifest, reason="selected inputs")
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        run_record = dict(manifest)
+        run_record["NOT_REPO_TRUTH"] = {
+            "value": True,
+            "disposition": "projection only; committed cases/runs manifest is recovery authority",
+        }
+        _write_json(run_dir / "run.json", run_record)
+    result = RunResult("dry-run" if dry_run else "applied", run_id=run_id)
+    halt_code: int | None = None
+    #: S-71 §4.5: every lesson this invocation parked at once, with the
+    #: kind that parked it, for the run's one notification.
+    parked_now: list[tuple[str, str]] = []
+    packet_count = len(manifest["packets"])
+    for packet_index in range(1, packet_count + 1):
+        if not dry_run:
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        packet_record = manifest["packets"][packet_index - 1]
+        phase = str(packet_record.get("phase") or "")
+        # A1 (S-68 ruling 1): `unfinished` has LEFT this skip set. A
+        # packet whose model call failed, whose turn bound was hit, or
+        # whose second schema validation failed is re-attempted here by
+        # a LATER run; only a terminal phase is skipped. Before this,
+        # `unfinished` was both "never retried" and "keeps the run
+        # open", which is the exact state S-68 forbids.
+        if phase in _TERMINAL_PACKET_PHASES:
+            continue
+        # S-68 ruling 2: at `runs.attempt_cap` the runner stops
+        # attempting and `_close_out_exhausted` below the loop writes
+        # the parked successor cases. Counting another attempt here
+        # would also mean a close-out whose ledger write failed could
+        # never be retried "with no count of its own" (02-schema §3a).
+        attempts_made = _attempt_count(packet_record)
+        if _exhausted(manifest, packet_record, attempt_cap):
+            if dry_run:
+                # The rehearsal reports everything the real close-out
+                # would give up, not just the records: a packet can reach
+                # the cap with every lesson decided and only a case
+                # recipe or a maintenance operation left open.
+                result.abandoned.extend(_non_terminal_records(packet_record))
+                result.abandoned_units.extend(
+                    _dropped_units(manifest, packet_record)
+                )
+            continue
+        # A prepared packet retains its frozen recipe throughout apply and maintenance.
+        needs_model = phase != "prepared"
+        # S-81 (gate S1c D4): a lesson the overseer came to hold since
+        # this run selected it leaves the run's inputs, with a `held`
+        # row. When nothing else is left for a model to decide, no
+        # attempt is made or counted: the packet is finished.
+        if _drop_held_inputs(home, manifest, packet_index, dry_run=dry_run):
             if not dry_run:
                 manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
             packet_record = manifest["packets"][packet_index - 1]
-            phase = str(packet_record.get("phase") or "")
-            # A1 (S-68 ruling 1): `unfinished` has LEFT this skip set. A
-            # packet whose model call failed, whose turn bound was hit, or
-            # whose second schema validation failed is re-attempted here by
-            # a LATER run; only a terminal phase is skipped. Before this,
-            # `unfinished` was both "never retried" and "keeps the run
-            # open", which is the exact state S-68 forbids.
-            if phase in _TERMINAL_PACKET_PHASES:
-                continue
-            # S-68 ruling 2: at `runs.attempt_cap` the runner stops
-            # attempting and `_close_out_exhausted` below the loop writes
-            # the parked successor cases. Counting another attempt here
-            # would also mean a close-out whose ledger write failed could
-            # never be retried "with no count of its own" (02-schema §3a).
-            attempts_made = _attempt_count(packet_record)
-            if _exhausted(manifest, packet_record, attempt_cap):
-                if dry_run:
-                    # The rehearsal reports everything the real close-out
-                    # would give up, not just the records: a packet can reach
-                    # the cap with every lesson decided and only a case
-                    # recipe or a maintenance operation left open.
-                    result.abandoned.extend(_non_terminal_records(packet_record))
-                    result.abandoned_units.extend(
-                        _dropped_units(manifest, packet_record)
-                    )
-                continue
-            # A prepared packet retains its frozen recipe throughout apply and maintenance.
-            needs_model = phase != "prepared"
-            # S-81 (gate S1c D4): a lesson the overseer came to hold since
-            # this run selected it leaves the run's inputs, with a `held`
-            # row. When nothing else is left for a model to decide, no
-            # attempt is made or counted: the packet is finished.
-            if _drop_held_inputs(home, manifest, packet_index, dry_run=dry_run):
+            if needs_model and _packet_units_terminal(manifest, packet_record):
                 if not dry_run:
-                    manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-                packet_record = manifest["packets"][packet_index - 1]
-                if needs_model and _packet_units_terminal(manifest, packet_record):
-                    if not dry_run:
-                        held_at = chrono.now_iso()
-                        _update_manifest(
-                            home, run_id, reason=f"packet {packet_index} complete: held",
-                            update=lambda current: _finish_packet_attempt(
-                                current, packet_index, terminal=True, progressed=True,
-                                at=held_at,
-                            ),
-                        )
-                    continue
-            stage = run_dir / "steward" / f"packet-{packet_index:04d}"
-            if needs_model:
-                # A24: empty the stage before a fresh session. A re-attempt
-                # used to validate the new session's files BESIDE the failed
-                # session's leftovers.
-                shutil.rmtree(stage, ignore_errors=True)
-            stage.mkdir(parents=True, exist_ok=True)
-            attempt_at = chrono.now_iso()
-            attempt_no = attempts_made if _retry_only(manifest, packet_record) else attempts_made + 1
-            if dry_run:
-                if needs_model:
-                    _reattempt_packet(packet_record)
-            else:
-                _update_manifest(
-                    home, run_id, reason=f"packet {packet_index} attempt {attempt_no}",
-                    update=lambda current: _start_attempt(
-                        current, packet_index, attempt=attempt_no, at=attempt_at,
-                        fresh=needs_model,
-                    ),
-                )
-                manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-                packet_record = manifest["packets"][packet_index - 1]
-            before = _progress_signature(manifest, packet_index)
-            # 2026-09-27 (audit finding 3): a fresh attempt decides only the
-            # lessons still open -- a packet re-attempted because some of its
-            # lessons had no valid case keeps the ones already decided.
-            open_inputs = _open_inputs(packet_record)
-            open_records = {row["record"] for row in open_inputs}
-            # S-104: the stage check reads each input's kind
-            # (the rules of a `premise-moved` input, `_pair_problem`).
-            open_by_record = {str(row["record"]): row for row in open_inputs}
-            inputs = [_brief_input(row) for row in open_inputs]
-            if needs_model:
-                context = steward_prompt.RunContext(
-                    run_id=run_id, stage_dir=stage, packet_index=packet_index,
-                    packet_count=packet_count, last_run_at=_completed_manifest_time(home),
-                    verbs_the_runner_executes=("case record", "batch --dry-run", "batch", "case receipt",
-                        "user-model", "statement add", "reconsider"),
-                )
-                if feed_items is None:
-                    # One conditions snapshot per run (plan §4.4), not one
-                    # per packet: the feed gathers the report, the status
-                    # probe and every host's HEAD, and a 29-lesson run
-                    # rebuilt it three times for the same night.
-                    # 2026-09-26: the steward's cut of the feed, its two
-                    # per-lesson sections sliced to EVERY lesson of the run
-                    # (not this packet's), so each packet reads the same block.
-                    feed_items = conditions.steward_feed(
-                        home,
-                        [
-                            (str(row.get("record")), {})
-                            for packet in manifest["packets"]
-                            for row in packet.get("inputs") or []
-                        ],
-                        cache_dir(home),
+                    held_at = chrono.now_iso()
+                    _update_manifest(
+                        home, run_id, reason=f"packet {packet_index} complete: held",
+                        update=lambda current: _finish_packet_attempt(
+                            current, packet_index, terminal=True, progressed=True,
+                            at=held_at,
+                        ),
                     )
-                # U3a: the per-lesson briefs -- the record, its evidence pack,
-                # the closest existing lessons, the packet's links -- built
-                # here, where the index and the packet's group are known.
-                briefs = _packet_briefs(home, manifest, packet_record, inputs)
-                brief_stats = steward_inputs.packet_stats(
-                    briefs.values(), packet_record.get("group")
-                )
-                # Attention round (design r2 §3.4.2): only packet 1 reads the
-                # person's questions to the inbox's ask agent.
-                questions_now, questions_omitted, questions_read = (
-                    _workspace_questions_for_run(home) if packet_index == 1 else (None, 0, None)
-                )
-                prompt = steward_prompt.assemble(
-                    home, cache_dir(home), context, inputs, conditions_items=feed_items,
-                    returned=_returned_for(home, open_inputs), briefs=briefs,
-                    workspace_questions=questions_now,
-                    workspace_questions_omitted=questions_omitted,
-                )
-                # 2026-09-26: two files. `brief-shared.md` is the part every
-                # packet of the run shares, appended to the system prompt;
-                # it is rebuilt from current ledger evidence before each call, so a
-                # session cannot leave the next one a changed copy.
-                # `packet-NNNN.md` is this packet's part, the user message.
-                shared_brief = run_dir / "brief-shared.md"
-                fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
-                fsops.atomic_write(
-                    run_dir / f"packet-{packet_index:04d}.md", prompt.per_packet, fsync=True
-                )
-                spec = _session_spec(
-                    home, run_dir, prompt.per_packet,
-                    label=f"steward-{run_id}-{packet_index}", lessons=len(inputs),
-                    run_id=run_id, shared_brief=shared_brief,
-                )
-                started = time.monotonic()
-                outcome = invocation.write_session(spec)
-                result.calls += 1
-                # 2026-09-27 (fail-state audit finding 4): a transient
-                # failure (overloaded, 5xx, rate limit, network) is retried
-                # once within this attempt, from an empty stage.
-                transient_retry: dict | None = None
-                if model_failures.should_retry(outcome):
-                    result.failed_calls += 1
-                    transient_retry = {"failure": outcome.failure,
-                        "detail": _failure_detail(outcome.detail),
-                        **model_failures.failure_fields(outcome),
-                        **_attempt_transcript(outcome)}
-                    _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                        "status": "transient-retry", "packet": packet_index,
-                        "call": "decision", **transient_retry})
-                    shutil.rmtree(stage, ignore_errors=True)
-                    stage.mkdir(parents=True, exist_ok=True)
-                    model_failures.backoff()
-                    outcome = invocation.write_session(spec)
-                    result.calls += 1
-                duration = float(time.monotonic() - started)
-                if not outcome.ok:
-                    result.failed_calls += 1
-                turns = getattr(outcome, "turns", None)
-                attempt = {"kind": "decision", "turns": turns,
-                    "failure": outcome.failure, "duration_secs": duration,
-                    **model_failures.failure_fields(outcome),
-                    **({"transient_retry": transient_retry} if transient_retry else {}),
-                    **_attempt_usage(outcome),
-                    **_attempt_transcript(outcome),
-                    # U3a data points: what the brief carried, and how much
-                    # the steward still read for itself.
-                    "brief": brief_stats,
-                    "reads": steward_inputs.tool_reads(outcome, home)}
-                packet_record.setdefault("attempts", []).append(attempt)
-                packet_record["duration_secs"] = duration
-                # A session that ended normally is judged on the files it
-                # wrote, never on its turn count. The clause that used to
-                # sit here (`turns >= max_turns`) compared two different
-                # counters: `turns` is Claude Code's `num_turns`, roughly
-                # one per tool result, while the limit handed to Claude
-                # Code stops on model responses. The 2026-09-19 dry run
-                # lost all 29 decided lessons to it: three sessions of
-                # 61/51/58 responses, none stopped by the limit of 80,
-                # each reporting 104/117/115 and each thrown away. A
-                # session Claude Code really stopped at the limit arrives
-                # here already failed (`error_max_turns`), with the reason
-                # Claude Code gave.
-                if not outcome.ok:
-                    stopped_at_limit = (
-                        getattr(outcome, "result_subtype", None) == "error_max_turns"
-                    )
-                    bound = "turns" if stopped_at_limit else outcome.failure or "invocation"
-                    # A23: the message the transport actually returned, not
-                    # just its kind. `exit` alone is what made the
-                    # 2026-09-14 outage unreadable from the ledger.
-                    detail = _failure_detail(outcome.detail)
-                    classified = model_failures.failure_fields(outcome)
-                    if classified.get("failure_class") == "environment":
-                        # 2026-09-27 (fail-state audit finding 4): the model
-                        # or the installed Claude Code cannot run the call at
-                        # all (a version, auth or not-found failure). That
-                        # is a HOLD, not an attempt: the count goes back to
-                        # what it was, the lessons stay open, the user is
-                        # told once per distinct cause, and no later packet
-                        # of this run is tried -- each would fail the same.
-                        cause = _failure_detail(model_failures.hold_cause(outcome)) or bound
-                        previous_cause = model_failures.last_hold_cause(journal_path(home))
-                        held_fields = {
-                            "attempts": packet_record.get("attempts") or [],
-                            "phase": "unfinished", "failure": bound, "detail": detail,
-                            "duration": duration, "dispositions": {},
-                        }
-                        if dry_run:
-                            _record_failure(manifest, packet_index, **held_fields)
-                        else:
-                            _update_manifest(
-                                home, run_id, reason=f"packet {packet_index} held: environment",
-                                update=lambda current: (
-                                    _record_failure(current, packet_index, **held_fields),
-                                    current["packets"][packet_index - 1].update(
-                                        attempt_count=attempts_made, **classified,
-                                    ),
-                                ),
-                            )
-                        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                            "status": model_failures.HELD_ENVIRONMENT, "packet": packet_index,
-                            "cause": cause, **classified})
-                        result.held = cause
-                        if not dry_run and cause != previous_cause:
-                            _notify_environment_hold(home, run_id, cause)
-                        break
-                    bound_dispositions = {
-                        row["record"]: {
-                            "state": "unfinished", "input_version": row["version"],
-                            "reason": bound,
-                        }
-                        for row in open_inputs
-                    }
-                    failure_fields = {
-                        "attempts": packet_record.get("attempts") or [],
-                        "phase": "unfinished", "failure": bound, "detail": detail,
-                        "duration": duration, "dispositions": bound_dispositions,
-                        # 2026-09-27: what kind of failure, and the API's tag.
-                        "classified": classified,
-                    }
-                    if dry_run:
-                        _record_failure(manifest, packet_index, **failure_fields)
-                    else:
-                        # A2: ONE update over the record read from HEAD,
-                        # changing named fields. The publish this replaces
-                        # wrote the whole pre-invocation copy back, erasing
-                        # the `last_attempt_at` the attempt-start just
-                        # committed — the scheduler then saw "due now" on
-                        # every 60-second tick, forever, making zero calls.
-                        _update_manifest(
-                            home, run_id, reason=f"packet {packet_index} {bound}",
-                            update=lambda current: _record_failure(
-                                current, packet_index, **failure_fields
-                            ),
-                        )
-                    continue
-                # One repair turn per attempt (S-68 ruling 1), spent on
-                # whichever comes first: a stage file that fails its format
-                # check, or -- only when the format passed on the first try
-                # -- S-71 §5's lines the ledger would refuse as written that
-                # are the model's to fix. Ledger refusals left after the
-                # repair never fail the stage: they flow to apply time.
-                second_error: ValueError | None = None
-                repair_message: str | None = None
-                #: 2026-09-27 (audit finding 2): the first pass, kept when it
-                #: validated, so a failed or worse repair turn can never
-                #: throw away a packet whose first output was usable.
-                first_pass = _first_pass_path(home, run_id, packet_index)
-                shutil.rmtree(first_pass, ignore_errors=True)
-                first_flags: list[str] = []
-                selected_status: dict[str, object] = {
-                    str(row["record"]): row.get("record_status")
-                    for row in open_inputs
-                }
-                # 2026-09-27 (audit finding 3): judged pair by pair. An
-                # undeclared file is moved to this quarantine directory, a
-                # pair that fails is left out on its own, and only what is
-                # not a pair (or no valid pair at all) fails the stage.
-                quarantine = _quarantine_dir(home, run_id, packet_index, attempt_no)
-                check: _StageCheck | None = None
-                #: every file any of this attempt's checks quarantined -- the
-                #: first pass's too, when a repair turn followed it.
-                quarantined_all: list[str] = []
-                try:
-                    check = _check_stage(stage, open_records, quarantine, home, open_by_record)
-                    quarantined_all.extend(check.quarantined)
-                except ValueError as first_error:
-                    if packet_record.get("repair_remaining", 0) <= 0:
-                        second_error = first_error
-                    else:
-                        # The case writer's own rules ride along
-                        # (2026-09-26), so one turn can fix both.
-                        repair_message = "\n\n".join(filter(None, [
-                            str(first_error), _case_rule_message(stage),
-                        ]))
-                else:
-                    if packet_record.get("repair_remaining", 0) > 0:
-                        repair_message = _stage_repair_message(
-                            home, stage, check, selected_status,
-                            predecessors=packet_record.get("predecessors") or {},
-                        )
-                        if repair_message is not None:
-                            first_flags = _flag_lines(repair_message)
-                            shutil.copytree(stage, first_pass)
-                if repair_message is not None:
-                    packet_record["repair_remaining"] = 0
-                    if not dry_run:
-                        _update_manifest(home, run_id, reason=f"packet {packet_index} repair allowance", update=lambda current: current["packets"][packet_index - 1].update(repair_remaining=0))
-                    repair_started = time.monotonic()
-                    fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
-                    repair = invocation.write_session(_repair_spec(spec, repair_message))
-                    result.calls += 1
-                    # 2026-09-27 (fail-state audit finding 4): one retry of
-                    # a transient failure here too; the repair works on the
-                    # files in place, so the stage is left as it is.
-                    repair_retry: dict | None = None
-                    if model_failures.should_retry(repair):
-                        result.failed_calls += 1
-                        repair_retry = {"failure": repair.failure,
-                            "detail": _failure_detail(repair.detail),
-                            **model_failures.failure_fields(repair),
-                            **_attempt_transcript(repair)}
-                        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                            "status": "transient-retry", "packet": packet_index,
-                            "call": "repair", **repair_retry})
-                        model_failures.backoff()
-                        repair = invocation.write_session(_repair_spec(spec, repair_message))
-                        result.calls += 1
-                    if not repair.ok:
-                        result.failed_calls += 1
-                    packet_record["attempts"].append({"kind": "repair", "failure": repair.failure,
-                        "duration_secs": float(time.monotonic() - repair_started),
-                        **model_failures.failure_fields(repair),
-                        **({"transient_retry": repair_retry} if repair_retry else {}),
-                        **_attempt_usage(repair),
-                        **_attempt_transcript(repair),
-                        "reads": steward_inputs.tool_reads(repair, home)})
-                    try:
-                        if not repair.ok:
-                            raise ValueError(repair.detail or repair.failure or "repair invocation failed")
-                        check = _check_stage(stage, open_records, quarantine, home, open_by_record)
-                        quarantined_all.extend(check.quarantined)
-                    except ValueError as exc:
-                        second_error = exc
-                    if first_pass.is_dir():
-                        # 2026-09-27 (audit finding 2): the first pass
-                        # validated. A repair call that failed, a stage it
-                        # left invalid, or one it left flagging more (or a
-                        # file the first pass had clean) is undone: the
-                        # first pass is put back and goes ahead, and only
-                        # what it still flags is refused, case by case, at
-                        # apply time -- the lessons it decided validly are
-                        # not held back to another attempt.
-                        worse = second_error is not None
-                        why = str(second_error) if second_error is not None else None
-                        if not worse:
-                            assert check is not None
-                            after = _flag_lines(_stage_repair_message(
-                                home, stage, check, selected_status,
-                                predecessors=packet_record.get("predecessors") or {},
-                            ))
-                            worse = _repair_made_worse(first_flags, after)
-                            if worse:
-                                why = (
-                                    "the repair turn left more flagged than the first pass: "
-                                    + ", ".join(sorted(
-                                        {_flag_key(line) for line in after}
-                                        - {_flag_key(line) for line in first_flags}
-                                    ) or ["more lines"])
-                                )
-                        if worse:
-                            shutil.rmtree(stage, ignore_errors=True)
-                            shutil.copytree(first_pass, stage)
-                            second_error = None
-                            try:
-                                check = _check_stage(stage, open_records, quarantine, home, open_by_record)
-                                quarantined_all.extend(check.quarantined)
-                            except ValueError as exc:  # it passed before; never expected
-                                second_error = exc
-                            packet_record["attempts"][-1]["restored_first_pass"] = True
-                            _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                                "status": "repair-undone", "packet": packet_index,
-                                "reason": _failure_detail(why)})
-                        shutil.rmtree(first_pass, ignore_errors=True)
-                if second_error is not None:
-                    if quarantined_all:
-                        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                            "status": "stage-quarantined", "packet": packet_index,
-                            "undeclared": list(dict.fromkeys(quarantined_all)),
-                            "dir": str(quarantine)})
-                    schema_dispositions = {
-                        row["record"]: {
-                            "state": "unfinished", "input_version": row["version"],
-                            "reason": "schema-repair",
-                        }
-                        for row in open_inputs
-                    }
-                    schema_fields = {
-                        "attempts": packet_record.get("attempts") or [],
-                        "phase": "unfinished", "failure": "schema-repair",
-                        "detail": _failure_detail(second_error), "duration": duration,
-                        "dispositions": schema_dispositions,
-                        "error": str(second_error),
-                    }
-                    if dry_run:
-                        _record_failure(manifest, packet_index, **schema_fields)
-                    else:
-                        # A2, latent site: named fields over HEAD. The
-                        # splat it replaces wrote a whole local packet
-                        # copy back, the same shape as the failure above.
-                        _update_manifest(
-                            home, run_id,
-                            reason=f"packet {packet_index} schema unfinished",
-                            update=lambda current: _record_failure(
-                                current, packet_index, **schema_fields
-                            ),
-                        )
-                    continue
-                assert check is not None
-                # 2026-09-27 (audit finding 3): a pair that still fails is
-                # moved out of the stage, so only the pairs that passed are
-                # prepared; the lessons no passing pair covers stay open.
-                set_aside = _set_aside_pairs(stage, check, quarantine)
-                if quarantined_all or set_aside:
-                    _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                        "status": "stage-quarantined", "packet": packet_index,
-                        "undeclared": list(dict.fromkeys(quarantined_all)), "pairs": set_aside,
-                        "problems": {stem: _failure_detail(problem)
-                                     for stem, problem in sorted(check.problems.items())},
-                        "uncovered": check.uncovered, "dir": str(quarantine)})
-                uncovered_rows = {
-                    row["record"]: {
-                        "state": "unfinished", "input_version": row["version"],
-                        "reason": _NOT_COVERED,
-                    }
-                    for row in open_inputs if row["record"] in check.uncovered
-                }
-                if dry_run:
-                    packet_record.setdefault("dispositions", {}).update(uncovered_rows)
-                    packet_record["phase"] = "complete"
-                    continue
-                manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-                manifest_packet = manifest["packets"][packet_index - 1]
-                manifest_packet.update(
-                    attempts=list(packet_record.get("attempts") or []),
-                    repair_remaining=packet_record.get("repair_remaining", 1),
-                    duration_secs=packet_record.get("duration_secs"),
-                )
-                manifest_packet.setdefault("dispositions", {}).update(uncovered_rows)
-                if questions_read is not None:
-                    # Gate r2 finding 1: the questions this prompt listed are
-                    # read once the session's recipe is prepared, never at
-                    # an attempt that assembled no prompt.
-                    manifest_packet["workspace_questions_read"] = sorted(
-                        set(manifest_packet.get("workspace_questions_read") or [])
-                        | set(questions_read)
-                    )
-                # A secret-scan hit refuses only the case or operation it is
-                # in (`_prepared_recipe`); the rest of the packet proceeds.
-                _prepared_recipe(home, stage, manifest, manifest_packet)
-                _publish_manifest(home, manifest, reason=f"packet {packet_index} prepared recipe")
-            if dry_run:
                 continue
-            packet_decided, packet_refused, packet_halt, packet_parked = _apply_packet(
-                home, run_id, packet_index
-            )
-            result.decided.extend(packet_decided)
-            result.refused += packet_refused
-            parked_now.extend(packet_parked)
-            if packet_halt is not None:
-                halt_code = packet_halt
-                break
-            maintenance_refused, maintenance_halt = _maintain_manifest(home, run_id, packet_index)
-            result.refused += maintenance_refused
-            if maintenance_halt:
-                halt_code = gitops.EXIT_GIT_FAILED
-                break
-            # A20/A21 + S-68's PROGRESS guard, in one committed update.
-            # `complete` is stamped ONLY when every input has a terminal
-            # disposition, every case recipe is finished and every
-            # maintenance operation is settled; anything less and the next
-            # run re-drives this packet (the receipt write is idempotent by
-            # `(sheet_sha, item)` key). An attempt that moved nothing is
-            # recorded as `no-progress` so the generic guard still reaches
-            # the cap on a trap nobody thought of.
-            current_manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-            # S-81 (gate S1c D4): a lesson parked during this attempt -- the
-            # model, obeying the hold, wrote no case for it -- leaves the
-            # inputs now, so the attempt can finish rather than come back.
-            if _drop_held_inputs(home, current_manifest, packet_index, dry_run=False):
-                current_manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-            terminal = _packet_units_terminal(
-                current_manifest, current_manifest["packets"][packet_index - 1]
-            )
-            progressed = _made_progress(
-                before, _progress_signature(current_manifest, packet_index)
-            )
-            finished_at = chrono.now_iso()
+        stage = run_dir / "steward" / f"packet-{packet_index:04d}"
+        if needs_model:
+            # A24: empty the stage before a fresh session. A re-attempt
+            # used to validate the new session's files BESIDE the failed
+            # session's leftovers.
+            shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir(parents=True, exist_ok=True)
+        attempt_at = chrono.now_iso()
+        attempt_no = attempts_made if _retry_only(manifest, packet_record) else attempts_made + 1
+        if dry_run:
+            if needs_model:
+                _reattempt_packet(packet_record)
+        else:
             _update_manifest(
-                home, run_id,
-                reason=f"packet {packet_index} "
-                + ("complete" if terminal else "attempted" if progressed else "no progress"),
-                update=lambda current: _finish_packet_attempt(
-                    current, packet_index, terminal=terminal, progressed=progressed,
-                    at=finished_at,
+                home, run_id, reason=f"packet {packet_index} attempt {attempt_no}",
+                update=lambda current: _start_attempt(
+                    current, packet_index, attempt=attempt_no, at=attempt_at,
+                    fresh=needs_model,
                 ),
             )
-
-        if parked_now and not dry_run:
-            # Once per run, never once per record, and before anything
-            # below can return early: the parked cases already exist.
-            _notify_parked_now(home, run_id, parked_now)
-
-        if not dry_run:
-            # Ruling 2, retried not raised: a close-out that cannot write
-            # increments nothing and is picked up by the next run, so a
-            # wedged ledger never turns into a lost run. It runs even after
-            # a halt, because a packet that halts identically every time is
-            # precisely the shape that must still reach the cap.
-            try:
-                _close_out_exhausted(home, run_id, attempt_cap)
-            except Exception as exc:  # noqa: BLE001 -- retried by the next run
-                # ...but "retried with no count" means NOTHING caps it, so a
-                # deterministic failure would repeat for ever with only a
-                # git-ignored journal line to show for it. The user hears
-                # about it once per distinct cause, and the run says so.
-                result.close_out_error = _short_cause(exc)
-                waiting = _records_waiting_for_close_out(home, run_id, attempt_cap)
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+            packet_record = manifest["packets"][packet_index - 1]
+        before = _progress_signature(manifest, packet_index)
+        # 2026-09-27 (audit finding 3): a fresh attempt decides only the
+        # lessons still open -- a packet re-attempted because some of its
+        # lessons had no valid case keeps the ones already decided.
+        open_inputs = _open_inputs(packet_record)
+        open_records = {row["record"] for row in open_inputs}
+        # S-104: the stage check reads each input's kind
+        # (the rules of a `premise-moved` input, `_pair_problem`).
+        open_by_record = {str(row["record"]): row for row in open_inputs}
+        inputs = [_brief_input(row) for row in open_inputs]
+        if needs_model:
+            context = steward_prompt.RunContext(
+                run_id=run_id, stage_dir=stage, packet_index=packet_index,
+                packet_count=packet_count, last_run_at=_completed_manifest_time(home),
+                verbs_the_runner_executes=("case record", "batch --dry-run", "batch", "case receipt",
+                    "user-model", "statement add", "reconsider"),
+            )
+            if feed_items is None:
+                # One conditions snapshot per run (plan §4.4), not one
+                # per packet: the feed gathers the report, the status
+                # probe and every host's HEAD, and a 29-lesson run
+                # rebuilt it three times for the same night.
+                # 2026-09-26: the steward's cut of the feed, its two
+                # per-lesson sections sliced to EVERY lesson of the run
+                # (not this packet's), so each packet reads the same block.
+                feed_items = conditions.steward_feed(
+                    home,
+                    [
+                        (str(row.get("record")), {})
+                        for packet in manifest["packets"]
+                        for row in packet.get("inputs") or []
+                    ],
+                    cache_dir(home),
+                )
+            # U3a: the per-lesson briefs -- the record, its evidence pack,
+            # the closest existing lessons, the packet's links -- built
+            # here, where the index and the packet's group are known.
+            briefs = _packet_briefs(home, manifest, packet_record, inputs)
+            brief_stats = steward_inputs.packet_stats(
+                briefs.values(), packet_record.get("group")
+            )
+            # Attention round (design r2 §3.4.2): only packet 1 reads the
+            # person's questions to the inbox's ask agent.
+            questions_now, questions_omitted, questions_read = (
+                _workspace_questions_for_run(home) if packet_index == 1 else (None, 0, None)
+            )
+            prompt = steward_prompt.assemble(
+                home, cache_dir(home), context, inputs, conditions_items=feed_items,
+                returned=_returned_for(home, open_inputs), briefs=briefs,
+                workspace_questions=questions_now,
+                workspace_questions_omitted=questions_omitted,
+            )
+            # 2026-09-26: two files. `brief-shared.md` is the part every
+            # packet of the run shares, appended to the system prompt;
+            # it is rebuilt from current ledger evidence before each call, so a
+            # session cannot leave the next one a changed copy.
+            # `packet-NNNN.md` is this packet's part, the user message.
+            shared_brief = run_dir / "brief-shared.md"
+            fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
+            fsops.atomic_write(
+                run_dir / f"packet-{packet_index:04d}.md", prompt.per_packet, fsync=True
+            )
+            spec = _session_spec(
+                home, run_dir, prompt.per_packet,
+                label=f"steward-{run_id}-{packet_index}", lessons=len(inputs),
+                run_id=run_id, shared_brief=shared_brief,
+            )
+            started = time.monotonic()
+            outcome = invocation.write_session(spec)
+            result.calls += 1
+            # 2026-09-27 (fail-state audit finding 4): a transient
+            # failure (overloaded, 5xx, rate limit, network) is retried
+            # once within this attempt, from an empty stage.
+            transient_retry: dict | None = None
+            if model_failures.should_retry(outcome):
+                result.failed_calls += 1
+                transient_retry = {"failure": outcome.failure,
+                    "detail": _failure_detail(outcome.detail),
+                    **model_failures.failure_fields(outcome),
+                    **_attempt_transcript(outcome)}
                 _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
-                    "status": "close-out-failed", "error": result.close_out_error,
-                    "waiting": waiting})
-                if _read_close_out_hold(home) != result.close_out_error:
-                    _notify_close_out_failure(
-                        home, run_id, waiting, result.close_out_error
+                    "status": "transient-retry", "packet": packet_index,
+                    "call": "decision", **transient_retry})
+                shutil.rmtree(stage, ignore_errors=True)
+                stage.mkdir(parents=True, exist_ok=True)
+                model_failures.backoff()
+                outcome = invocation.write_session(spec)
+                result.calls += 1
+            duration = float(time.monotonic() - started)
+            if not outcome.ok:
+                result.failed_calls += 1
+            turns = getattr(outcome, "turns", None)
+            attempt = {"kind": "decision", "turns": turns,
+                "failure": outcome.failure, "duration_secs": duration,
+                **model_failures.failure_fields(outcome),
+                **({"transient_retry": transient_retry} if transient_retry else {}),
+                **_attempt_usage(outcome),
+                **_attempt_transcript(outcome),
+                # U3a data points: what the brief carried, and how much
+                # the steward still read for itself.
+                "brief": brief_stats,
+                "reads": steward_inputs.tool_reads(outcome, home)}
+            packet_record.setdefault("attempts", []).append(attempt)
+            packet_record["duration_secs"] = duration
+            # A session that ended normally is judged on the files it
+            # wrote, never on its turn count. The clause that used to
+            # sit here (`turns >= max_turns`) compared two different
+            # counters: `turns` is Claude Code's `num_turns`, roughly
+            # one per tool result, while the limit handed to Claude
+            # Code stops on model responses. The 2026-09-19 dry run
+            # lost all 29 decided lessons to it: three sessions of
+            # 61/51/58 responses, none stopped by the limit of 80,
+            # each reporting 104/117/115 and each thrown away. A
+            # session Claude Code really stopped at the limit arrives
+            # here already failed (`error_max_turns`), with the reason
+            # Claude Code gave.
+            if not outcome.ok:
+                stopped_at_limit = (
+                    getattr(outcome, "result_subtype", None) == "error_max_turns"
+                )
+                bound = "turns" if stopped_at_limit else outcome.failure or "invocation"
+                # A23: the message the transport actually returned, not
+                # just its kind. `exit` alone is what made the
+                # 2026-09-14 outage unreadable from the ledger.
+                detail = _failure_detail(outcome.detail)
+                classified = model_failures.failure_fields(outcome)
+                if classified.get("failure_class") == "environment":
+                    # 2026-09-27 (fail-state audit finding 4): the model
+                    # or the installed Claude Code cannot run the call at
+                    # all (a version, auth or not-found failure). That
+                    # is a HOLD, not an attempt: the count goes back to
+                    # what it was, the lessons stay open, the user is
+                    # told once per distinct cause, and no later packet
+                    # of this run is tried -- each would fail the same.
+                    cause = _failure_detail(model_failures.hold_cause(outcome)) or bound
+                    previous_cause = model_failures.last_hold_cause(journal_path(home))
+                    held_fields = {
+                        "attempts": packet_record.get("attempts") or [],
+                        "phase": "unfinished", "failure": bound, "detail": detail,
+                        "duration": duration, "dispositions": {},
+                    }
+                    if dry_run:
+                        _record_failure(manifest, packet_index, **held_fields)
+                    else:
+                        _update_manifest(
+                            home, run_id, reason=f"packet {packet_index} held: environment",
+                            update=lambda current: (
+                                _record_failure(current, packet_index, **held_fields),
+                                current["packets"][packet_index - 1].update(
+                                    attempt_count=attempts_made, **classified,
+                                ),
+                            ),
+                        )
+                    _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
+                        "status": model_failures.HELD_ENVIRONMENT, "packet": packet_index,
+                        "cause": cause, **classified})
+                    result.held = cause
+                    if not dry_run and cause != previous_cause:
+                        _notify_environment_hold(home, run_id, cause)
+                    break
+                bound_dispositions = {
+                    row["record"]: {
+                        "state": "unfinished", "input_version": row["version"],
+                        "reason": bound,
+                    }
+                    for row in open_inputs
+                }
+                failure_fields = {
+                    "attempts": packet_record.get("attempts") or [],
+                    "phase": "unfinished", "failure": bound, "detail": detail,
+                    "duration": duration, "dispositions": bound_dispositions,
+                    # 2026-09-27: what kind of failure, and the API's tag.
+                    "classified": classified,
+                }
+                if dry_run:
+                    _record_failure(manifest, packet_index, **failure_fields)
+                else:
+                    # A2: ONE update over the record read from HEAD,
+                    # changing named fields. The publish this replaces
+                    # wrote the whole pre-invocation copy back, erasing
+                    # the `last_attempt_at` the attempt-start just
+                    # committed — the scheduler then saw "due now" on
+                    # every 60-second tick, forever, making zero calls.
+                    _update_manifest(
+                        home, run_id, reason=f"packet {packet_index} {bound}",
+                        update=lambda current: _record_failure(
+                            current, packet_index, **failure_fields
+                        ),
                     )
-                    _write_close_out_hold(home, result.close_out_error)
+                continue
+            # One repair turn per attempt (S-68 ruling 1), spent on
+            # whichever comes first: a stage file that fails its format
+            # check, or -- only when the format passed on the first try
+            # -- S-71 §5's lines the ledger would refuse as written that
+            # are the model's to fix. Ledger refusals left after the
+            # repair never fail the stage: they flow to apply time.
+            second_error: ValueError | None = None
+            repair_message: str | None = None
+            #: 2026-09-27 (audit finding 2): the first pass, kept when it
+            #: validated, so a failed or worse repair turn can never
+            #: throw away a packet whose first output was usable.
+            first_pass = _first_pass_path(home, run_id, packet_index)
+            shutil.rmtree(first_pass, ignore_errors=True)
+            first_flags: list[str] = []
+            selected_status: dict[str, object] = {
+                str(row["record"]): row.get("record_status")
+                for row in open_inputs
+            }
+            # 2026-09-27 (audit finding 3): judged pair by pair. An
+            # undeclared file is moved to this quarantine directory, a
+            # pair that fails is left out on its own, and only what is
+            # not a pair (or no valid pair at all) fails the stage.
+            quarantine = _quarantine_dir(home, run_id, packet_index, attempt_no)
+            check: _StageCheck | None = None
+            #: every file any of this attempt's checks quarantined -- the
+            #: first pass's too, when a repair turn followed it.
+            quarantined_all: list[str] = []
+            try:
+                check = _check_stage(stage, open_records, quarantine, home, open_by_record)
+                quarantined_all.extend(check.quarantined)
+            except ValueError as first_error:
+                if packet_record.get("repair_remaining", 0) <= 0:
+                    second_error = first_error
+                else:
+                    # The case writer's own rules ride along
+                    # (2026-09-26), so one turn can fix both.
+                    repair_message = "\n\n".join(filter(None, [
+                        str(first_error), _case_rule_message(stage),
+                    ]))
             else:
-                _write_close_out_hold(home, None)
-
+                if packet_record.get("repair_remaining", 0) > 0:
+                    repair_message = _stage_repair_message(
+                        home, stage, check, selected_status,
+                        predecessors=packet_record.get("predecessors") or {},
+                    )
+                    if repair_message is not None:
+                        first_flags = _flag_lines(repair_message)
+                        shutil.copytree(stage, first_pass)
+            if repair_message is not None:
+                packet_record["repair_remaining"] = 0
+                if not dry_run:
+                    _update_manifest(home, run_id, reason=f"packet {packet_index} repair allowance", update=lambda current: current["packets"][packet_index - 1].update(repair_remaining=0))
+                repair_started = time.monotonic()
+                fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
+                repair = invocation.write_session(_repair_spec(spec, repair_message))
+                result.calls += 1
+                # 2026-09-27 (fail-state audit finding 4): one retry of
+                # a transient failure here too; the repair works on the
+                # files in place, so the stage is left as it is.
+                repair_retry: dict | None = None
+                if model_failures.should_retry(repair):
+                    result.failed_calls += 1
+                    repair_retry = {"failure": repair.failure,
+                        "detail": _failure_detail(repair.detail),
+                        **model_failures.failure_fields(repair),
+                        **_attempt_transcript(repair)}
+                    _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
+                        "status": "transient-retry", "packet": packet_index,
+                        "call": "repair", **repair_retry})
+                    model_failures.backoff()
+                    repair = invocation.write_session(_repair_spec(spec, repair_message))
+                    result.calls += 1
+                if not repair.ok:
+                    result.failed_calls += 1
+                packet_record["attempts"].append({"kind": "repair", "failure": repair.failure,
+                    "duration_secs": float(time.monotonic() - repair_started),
+                    **model_failures.failure_fields(repair),
+                    **({"transient_retry": repair_retry} if repair_retry else {}),
+                    **_attempt_usage(repair),
+                    **_attempt_transcript(repair),
+                    "reads": steward_inputs.tool_reads(repair, home)})
+                try:
+                    if not repair.ok:
+                        raise ValueError(repair.detail or repair.failure or "repair invocation failed")
+                    check = _check_stage(stage, open_records, quarantine, home, open_by_record)
+                    quarantined_all.extend(check.quarantined)
+                except ValueError as exc:
+                    second_error = exc
+                if first_pass.is_dir():
+                    # 2026-09-27 (audit finding 2): the first pass
+                    # validated. A repair call that failed, a stage it
+                    # left invalid, or one it left flagging more (or a
+                    # file the first pass had clean) is undone: the
+                    # first pass is put back and goes ahead, and only
+                    # what it still flags is refused, case by case, at
+                    # apply time -- the lessons it decided validly are
+                    # not held back to another attempt.
+                    worse = second_error is not None
+                    why = str(second_error) if second_error is not None else None
+                    if not worse:
+                        assert check is not None
+                        after = _flag_lines(_stage_repair_message(
+                            home, stage, check, selected_status,
+                            predecessors=packet_record.get("predecessors") or {},
+                        ))
+                        worse = _repair_made_worse(first_flags, after)
+                        if worse:
+                            why = (
+                                "the repair turn left more flagged than the first pass: "
+                                + ", ".join(sorted(
+                                    {_flag_key(line) for line in after}
+                                    - {_flag_key(line) for line in first_flags}
+                                ) or ["more lines"])
+                            )
+                    if worse:
+                        shutil.rmtree(stage, ignore_errors=True)
+                        shutil.copytree(first_pass, stage)
+                        second_error = None
+                        try:
+                            check = _check_stage(stage, open_records, quarantine, home, open_by_record)
+                            quarantined_all.extend(check.quarantined)
+                        except ValueError as exc:  # it passed before; never expected
+                            second_error = exc
+                        packet_record["attempts"][-1]["restored_first_pass"] = True
+                        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
+                            "status": "repair-undone", "packet": packet_index,
+                            "reason": _failure_detail(why)})
+                    shutil.rmtree(first_pass, ignore_errors=True)
+            if second_error is not None:
+                if quarantined_all:
+                    _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
+                        "status": "stage-quarantined", "packet": packet_index,
+                        "undeclared": list(dict.fromkeys(quarantined_all)),
+                        "dir": str(quarantine)})
+                schema_dispositions = {
+                    row["record"]: {
+                        "state": "unfinished", "input_version": row["version"],
+                        "reason": "schema-repair",
+                    }
+                    for row in open_inputs
+                }
+                schema_fields = {
+                    "attempts": packet_record.get("attempts") or [],
+                    "phase": "unfinished", "failure": "schema-repair",
+                    "detail": _failure_detail(second_error), "duration": duration,
+                    "dispositions": schema_dispositions,
+                    "error": str(second_error),
+                }
+                if dry_run:
+                    _record_failure(manifest, packet_index, **schema_fields)
+                else:
+                    # A2, latent site: named fields over HEAD. The
+                    # splat it replaces wrote a whole local packet
+                    # copy back, the same shape as the failure above.
+                    _update_manifest(
+                        home, run_id,
+                        reason=f"packet {packet_index} schema unfinished",
+                        update=lambda current: _record_failure(
+                            current, packet_index, **schema_fields
+                        ),
+                    )
+                continue
+            assert check is not None
+            # 2026-09-27 (audit finding 3): a pair that still fails is
+            # moved out of the stage, so only the pairs that passed are
+            # prepared; the lessons no passing pair covers stay open.
+            set_aside = _set_aside_pairs(stage, check, quarantine)
+            if quarantined_all or set_aside:
+                _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
+                    "status": "stage-quarantined", "packet": packet_index,
+                    "undeclared": list(dict.fromkeys(quarantined_all)), "pairs": set_aside,
+                    "problems": {stem: _failure_detail(problem)
+                                 for stem, problem in sorted(check.problems.items())},
+                    "uncovered": check.uncovered, "dir": str(quarantine)})
+            uncovered_rows = {
+                row["record"]: {
+                    "state": "unfinished", "input_version": row["version"],
+                    "reason": _NOT_COVERED,
+                }
+                for row in open_inputs if row["record"] in check.uncovered
+            }
+            if dry_run:
+                packet_record.setdefault("dispositions", {}).update(uncovered_rows)
+                packet_record["phase"] = "complete"
+                continue
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+            manifest_packet = manifest["packets"][packet_index - 1]
+            manifest_packet.update(
+                attempts=list(packet_record.get("attempts") or []),
+                repair_remaining=packet_record.get("repair_remaining", 1),
+                duration_secs=packet_record.get("duration_secs"),
+            )
+            manifest_packet.setdefault("dispositions", {}).update(uncovered_rows)
+            if questions_read is not None:
+                # Gate r2 finding 1: the questions this prompt listed are
+                # read once the session's recipe is prepared, never at
+                # an attempt that assembled no prompt.
+                manifest_packet["workspace_questions_read"] = sorted(
+                    set(manifest_packet.get("workspace_questions_read") or [])
+                    | set(questions_read)
+                )
+            # A secret-scan hit refuses only the case or operation it is
+            # in (`_prepared_recipe`); the rest of the packet proceeds.
+            _prepared_recipe(home, stage, manifest, manifest_packet)
+            _publish_manifest(home, manifest, reason=f"packet {packet_index} prepared recipe")
         if dry_run:
-            run_record = dict(manifest)
-            run_record["packets"] = manifest["packets"]
-            run_record["status"] = "dry-run"
-            run_record["coverage"] = _coverage_empty()
-            run_record["NOT_REPO_TRUTH"] = {"value": True, "disposition": "dry-run cache projection only"}
-            _write_json(run_dir / "run.json", run_record)
-            # 2026-09-26: a rehearsal leaves a journal row too, marked so no
-            # reader takes it for a real run. `dry-run` is a hold status, so
-            # serve's cooldown never reads it as an attempt.
-            _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "dry-run",
-                "dry_run": True, "calls": result.calls, "failed_calls": result.failed_calls,
-                "abandoned": result.abandoned})
-            return result
+            continue
+        packet_decided, packet_refused, packet_halt, packet_parked = _apply_packet(
+            home, run_id, packet_index
+        )
+        result.decided.extend(packet_decided)
+        result.refused += packet_refused
+        parked_now.extend(packet_parked)
+        if packet_halt is not None:
+            halt_code = packet_halt
+            break
+        maintenance_refused, maintenance_halt = _maintain_manifest(home, run_id, packet_index)
+        result.refused += maintenance_refused
+        if maintenance_halt:
+            halt_code = gitops.EXIT_GIT_FAILED
+            break
+        # A20/A21 + S-68's PROGRESS guard, in one committed update.
+        # `complete` is stamped ONLY when every input has a terminal
+        # disposition, every case recipe is finished and every
+        # maintenance operation is settled; anything less and the next
+        # run re-drives this packet (the receipt write is idempotent by
+        # `(sheet_sha, item)` key). An attempt that moved nothing is
+        # recorded as `no-progress` so the generic guard still reaches
+        # the cap on a trap nobody thought of.
+        current_manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        # S-81 (gate S1c D4): a lesson parked during this attempt -- the
+        # model, obeying the hold, wrote no case for it -- leaves the
+        # inputs now, so the attempt can finish rather than come back.
+        if _drop_held_inputs(home, current_manifest, packet_index, dry_run=False):
+            current_manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        terminal = _packet_units_terminal(
+            current_manifest, current_manifest["packets"][packet_index - 1]
+        )
+        progressed = _made_progress(
+            before, _progress_signature(current_manifest, packet_index)
+        )
+        finished_at = chrono.now_iso()
+        _update_manifest(
+            home, run_id,
+            reason=f"packet {packet_index} "
+            + ("complete" if terminal else "attempted" if progressed else "no progress"),
+            update=lambda current: _finish_packet_attempt(
+                current, packet_index, terminal=terminal, progressed=progressed,
+                at=finished_at,
+            ),
+        )
 
-        manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
-        # 2026-09-27 (fail-state audit finding 8): the finalization commits
-        # the run record only; a stray path elsewhere was noted, not a halt.
-        dirty = _dirty_among(home, [execution_evidence.manifest_path(home, run_id)])
-        if dirty:
-            result.status = "partial"
-            result.unfinished = [
-                row["record"] for packet in manifest["packets"]
-                for row in packet["inputs"]
-                if row["record"] not in packet.get("dispositions", {})
-                or packet["dispositions"][row["record"]].get("state") == "unfinished"
-            ]
-            _project_manifest(home, manifest)
-            _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "dirty-refused",
-                "paths": dirty, "unfinished": result.unfinished})
-            return result
-        dispositions = [value for packet in manifest["packets"] for value in packet.get("dispositions", {}).values()]
-        applied_ids = [rid for packet in manifest["packets"] for rid, value in packet.get("dispositions", {}).items() if value.get("state") == "applied"]
-        result.decided = list(dict.fromkeys(applied_ids))
+    if parked_now and not dry_run:
+        # Once per run, never once per record, and before anything
+        # below can return early: the parked cases already exist.
+        _notify_parked_now(home, run_id, parked_now)
+
+    if not dry_run:
+        # Ruling 2, retried not raised: a close-out that cannot write
+        # increments nothing and is picked up by the next run, so a
+        # wedged ledger never turns into a lost run. It runs even after
+        # a halt, because a packet that halts identically every time is
+        # precisely the shape that must still reach the cap.
+        try:
+            _close_out_exhausted(home, run_id, attempt_cap)
+        except Exception as exc:  # noqa: BLE001 -- retried by the next run
+            # ...but "retried with no count" means NOTHING caps it, so a
+            # deterministic failure would repeat for ever with only a
+            # git-ignored journal line to show for it. The user hears
+            # about it once per distinct cause, and the run says so.
+            result.close_out_error = _short_cause(exc)
+            waiting = _records_waiting_for_close_out(home, run_id, attempt_cap)
+            _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
+                "status": "close-out-failed", "error": result.close_out_error,
+                "waiting": waiting})
+            if _read_close_out_hold(home) != result.close_out_error:
+                _notify_close_out_failure(
+                    home, run_id, waiting, result.close_out_error
+                )
+                _write_close_out_hold(home, result.close_out_error)
+        else:
+            _write_close_out_hold(home, None)
+
+    if dry_run:
+        run_record = dict(manifest)
+        run_record["packets"] = manifest["packets"]
+        run_record["status"] = "dry-run"
+        run_record["coverage"] = _coverage_empty()
+        run_record["NOT_REPO_TRUTH"] = {"value": True, "disposition": "dry-run cache projection only"}
+        _write_json(run_dir / "run.json", run_record)
+        # 2026-09-26: a rehearsal leaves a journal row too, marked so no
+        # reader takes it for a real run. `dry-run` is a hold status, so
+        # serve's cooldown never reads it as an attempt.
+        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "dry-run",
+            "dry_run": True, "calls": result.calls, "failed_calls": result.failed_calls,
+            "abandoned": result.abandoned})
+        return result
+
+    manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+    # 2026-09-27 (fail-state audit finding 8): the finalization commits
+    # the run record only; a stray path elsewhere was noted, not a halt.
+    dirty = _dirty_among(home, [execution_evidence.manifest_path(home, run_id)])
+    if dirty:
+        result.status = "partial"
         result.unfinished = [
-            row["record"] for packet in manifest["packets"] for row in packet["inputs"]
+            row["record"] for packet in manifest["packets"]
+            for row in packet["inputs"]
             if row["record"] not in packet.get("dispositions", {})
             or packet["dispositions"][row["record"]].get("state") == "unfinished"
         ]
-        # Gate S1c nit: a refused note for the overseer is fact-finding that
-        # did not land -- journaled and kept on the run record, but not a
-        # refusal of the run's work, so it never makes a run `partial` on
-        # its own. (This recount, from the committed run record, is what
-        # the run reports; the per-packet tally above is overwritten here.)
-        maintenance_refused_total = sum(
-            1 for packet in manifest["packets"] for op in packet.get("maintenance", [])
-            if op.get("state") == "refused" and op.get("kind") != "note"
-        )
-        # A lesson sent back (S-71 `returned`) is a line the ledger refused:
-        # counted here, so a run that decided nothing and sent a lesson back
-        # never reports "applied, 0 refused" and exits 0 (FW-85).
-        result.refused = sum(
-            1 for value in dispositions if value.get("state") in {"refused", "returned"}
-        ) + maintenance_refused_total
-        result.abandoned = list(dict.fromkeys(
-            rid for packet in manifest["packets"]
-            for rid, value in packet.get("dispositions", {}).items()
-            if value.get("state") == "abandoned"
-        ))
-        # A close-out can abandon a packet whose every INPUT was already
-        # disposed, because a case recipe or a maintenance operation was not
-        # terminal. That packet is stamped `abandoned` with zero abandoned
-        # records, so `result.abandoned` stays empty and the run used to
-        # report `applied` and exit 0 over the dropped unit.
-        result.abandoned_units = list(dict.fromkeys(
-            unit for packet in manifest["packets"]
-            for unit in packet.get("abandoned_units") or []
-        ))
-        coverage = _coverage_empty()
-        for recipe in manifest.get("cases", {}).values():
-            case_data = YAML(typ="safe").load(recipe["case"])
-            if isinstance(case_data, dict):
-                key = f"{case_data.get('outcome')}:{_scope_bucket(case_data.get('scope'))}"
-                if key in coverage:
-                    coverage[key] += 1
-        result.coverage = coverage
-        has_applied = bool(result.decided)
-        # A close-out the runner could not write is unfinished business by
-        # definition, and must never let the run report success: FW-85's
-        # whole point is that automation reads the code, not the prose.
-        has_unfinished = (
-            bool(result.unfinished)
-            or halt_code is not None
-            or result.close_out_error is not None
-        )
-        # A run that closed lessons out never reports success: `refused` (or
-        # `partial` beside applied work) is FW-85's "an actual failure", and
-        # the text line below names the count so it can never again read
-        # "0 decided, 0 refused, 0 unfinished" beside a non-zero exit.
-        has_refused = (
-            result.refused > 0
-            or bool(result.abandoned)
-            or bool(result.abandoned_units)
-        )
-        if halt_code == gitops.EXIT_GIT_FAILED:
-            result.status = "partial" if has_applied else "stopped"
-        elif has_unfinished or (has_applied and has_refused):
-            result.status = "partial"
-        elif has_refused:
-            result.status = "refused"
-        else:
-            result.status = "applied"
-        complete = not has_unfinished and all(
-            packet.get("phase") in _TERMINAL_PACKET_PHASES for packet in manifest["packets"]
-        )
-        finished = chrono.now_iso()
-        if halt_code == gitops.EXIT_GIT_FAILED:
-            _project_manifest(home, manifest)
-            _journal(home, {"ts": finished, "run_id": run_id, "status": result.status,
-                "stopped": True, "decided": len(result.decided), "unfinished": result.unfinished})
-            return result
-        _update_manifest(home, run_id, reason="run complete" if complete else "run partial", update=lambda current: current.update(
-            status="complete" if complete else "unfinished", outcome=result.status,
-            completed_at=finished if complete else None, coverage=coverage,
-            decided=result.decided, refused=result.refused, unfinished=result.unfinished,
-        ))
-        manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
         _project_manifest(home, manifest)
-        if complete:
-            fsops.atomic_write(steward_dir(home) / "steward.last-run", finished + "\n", fsync=True)
-        _journal(
-            home,
-            {
-                "ts": finished,
-                "run_id": run_id,
-                "status": result.status,
-                "calls": result.calls,
-                "failed_calls": result.failed_calls,
-                "decided": len(result.decided),
-                "refused": result.refused,
-                "unfinished": result.unfinished,
-                "abandoned": result.abandoned,
-                "abandoned_units": result.abandoned_units,
-                "close_out_error": result.close_out_error,
-                "coverage": result.coverage,
-                **({"held": result.held} if result.held else {}),
-            },
-        )
-        # Ruling 2's notification, ONCE per closed-out run and never once
-        # per record: a run transitions to `complete` exactly once and is
-        # never re-driven afterwards, so this is that one moment. A close-out
-        # that abandoned only NON-record units is told too — it is still work
-        # the runner gave up on, and it was previously silent.
-        # A lesson parked at once (S-71) was told about when it was parked,
-        # with its own sentence; this one is the attempt cap's.
-        capped = [
-            rid for rid in result.abandoned
-            if not any(
-                _is_park_now_row((packet.get("dispositions") or {}).get(rid))
-                for packet in manifest["packets"]
-            )
-        ]
-        if complete and (capped or result.abandoned_units):
-            _notify_abandoned(
-                home, run_id, manifest, capped, result.abandoned_units
-            )
+        _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "dirty-refused",
+            "paths": dirty, "unfinished": result.unfinished})
         return result
+    dispositions = [value for packet in manifest["packets"] for value in packet.get("dispositions", {}).values()]
+    applied_ids = [rid for packet in manifest["packets"] for rid, value in packet.get("dispositions", {}).items() if value.get("state") == "applied"]
+    result.decided = list(dict.fromkeys(applied_ids))
+    result.unfinished = [
+        row["record"] for packet in manifest["packets"] for row in packet["inputs"]
+        if row["record"] not in packet.get("dispositions", {})
+        or packet["dispositions"][row["record"]].get("state") == "unfinished"
+    ]
+    # Gate S1c nit: a refused note for the overseer is fact-finding that
+    # did not land -- journaled and kept on the run record, but not a
+    # refusal of the run's work, so it never makes a run `partial` on
+    # its own. (This recount, from the committed run record, is what
+    # the run reports; the per-packet tally above is overwritten here.)
+    maintenance_refused_total = sum(
+        1 for packet in manifest["packets"] for op in packet.get("maintenance", [])
+        if op.get("state") == "refused" and op.get("kind") != "note"
+    )
+    # A lesson sent back (S-71 `returned`) is a line the ledger refused:
+    # counted here, so a run that decided nothing and sent a lesson back
+    # never reports "applied, 0 refused" and exits 0 (FW-85).
+    result.refused = sum(
+        1 for value in dispositions if value.get("state") in {"refused", "returned"}
+    ) + maintenance_refused_total
+    result.abandoned = list(dict.fromkeys(
+        rid for packet in manifest["packets"]
+        for rid, value in packet.get("dispositions", {}).items()
+        if value.get("state") == "abandoned"
+    ))
+    # A close-out can abandon a packet whose every INPUT was already
+    # disposed, because a case recipe or a maintenance operation was not
+    # terminal. That packet is stamped `abandoned` with zero abandoned
+    # records, so `result.abandoned` stays empty and the run used to
+    # report `applied` and exit 0 over the dropped unit.
+    result.abandoned_units = list(dict.fromkeys(
+        unit for packet in manifest["packets"]
+        for unit in packet.get("abandoned_units") or []
+    ))
+    coverage = _coverage_empty()
+    for recipe in manifest.get("cases", {}).values():
+        case_data = YAML(typ="safe").load(recipe["case"])
+        if isinstance(case_data, dict):
+            key = f"{case_data.get('outcome')}:{_scope_bucket(case_data.get('scope'))}"
+            if key in coverage:
+                coverage[key] += 1
+    result.coverage = coverage
+    has_applied = bool(result.decided)
+    # A close-out the runner could not write is unfinished business by
+    # definition, and must never let the run report success: FW-85's
+    # whole point is that automation reads the code, not the prose.
+    has_unfinished = (
+        bool(result.unfinished)
+        or halt_code is not None
+        or result.close_out_error is not None
+    )
+    # A run that closed lessons out never reports success: `refused` (or
+    # `partial` beside applied work) is FW-85's "an actual failure", and
+    # the text line below names the count so it can never again read
+    # "0 decided, 0 refused, 0 unfinished" beside a non-zero exit.
+    has_refused = (
+        result.refused > 0
+        or bool(result.abandoned)
+        or bool(result.abandoned_units)
+    )
+    if halt_code == gitops.EXIT_GIT_FAILED:
+        result.status = "partial" if has_applied else "stopped"
+    elif has_unfinished or (has_applied and has_refused):
+        result.status = "partial"
+    elif has_refused:
+        result.status = "refused"
+    else:
+        result.status = "applied"
+    complete = not has_unfinished and all(
+        packet.get("phase") in _TERMINAL_PACKET_PHASES for packet in manifest["packets"]
+    )
+    finished = chrono.now_iso()
+    if halt_code == gitops.EXIT_GIT_FAILED:
+        _project_manifest(home, manifest)
+        _journal(home, {"ts": finished, "run_id": run_id, "status": result.status,
+            "stopped": True, "decided": len(result.decided), "unfinished": result.unfinished})
+        return result
+    _update_manifest(home, run_id, reason="run complete" if complete else "run partial", update=lambda current: current.update(
+        status="complete" if complete else "unfinished", outcome=result.status,
+        completed_at=finished if complete else None, coverage=coverage,
+        decided=result.decided, refused=result.refused, unfinished=result.unfinished,
+    ))
+    manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+    _project_manifest(home, manifest)
+    result.ledger_held = _ledger_held_lines(manifest)
+    if complete:
+        fsops.atomic_write(steward_dir(home) / "steward.last-run", finished + "\n", fsync=True)
+    _journal(
+        home,
+        {
+            "ts": finished,
+            "run_id": run_id,
+            "status": result.status,
+            "calls": result.calls,
+            "failed_calls": result.failed_calls,
+            "decided": len(result.decided),
+            "refused": result.refused,
+            "unfinished": result.unfinished,
+            "abandoned": result.abandoned,
+            "abandoned_units": result.abandoned_units,
+            "close_out_error": result.close_out_error,
+            "coverage": result.coverage,
+            **({"held": result.held} if result.held else {}),
+            **({"ledger_held": result.ledger_held} if result.ledger_held else {}),
+        },
+    )
+    # Ruling 2's notification, ONCE per closed-out run and never once
+    # per record: a run transitions to `complete` exactly once and is
+    # never re-driven afterwards, so this is that one moment. A close-out
+    # that abandoned only NON-record units is told too — it is still work
+    # the runner gave up on, and it was previously silent.
+    # A lesson parked at once (S-71) was told about when it was parked,
+    # with its own sentence; this one is the attempt cap's.
+    capped = [
+        rid for rid in result.abandoned
+        if not any(
+            _is_park_now_row((packet.get("dispositions") or {}).get(rid))
+            for packet in manifest["packets"]
+        )
+    ]
+    if complete and (capped or result.abandoned_units):
+        _notify_abandoned(
+            home, run_id, manifest, capped, result.abandoned_units
+        )
+    return result
+

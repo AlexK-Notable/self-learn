@@ -158,7 +158,7 @@ def test_a_noted_crash_reaches_the_parked_case_detail_only_for_its_own_run(tmp_p
 def test_run_notes_the_cause_and_still_raises(tmp_path, monkeypatch):
     home = make_env(tmp_path).ledger
 
-    def boom(_home, *, dry_run):
+    def boom(_home, *, dry_run, select_new=True):
         raise RuntimeError("an invented job failure")
 
     monkeypatch.setattr(steward, "_run", boom)

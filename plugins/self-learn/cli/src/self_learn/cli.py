@@ -2395,6 +2395,7 @@ def _cmd_steward(args: argparse.Namespace) -> int:
                     "abandoned": result.abandoned,
                     "abandoned_units": result.abandoned_units,
                     "close_out_error": result.close_out_error,
+                    "ledger_held": result.ledger_held,
                     "coverage": result.coverage,
                     "stopped": result.stopped,
                 }
@@ -2428,6 +2429,10 @@ def _cmd_steward(args: argparse.Namespace) -> int:
         for line in result.recompile_skipped:
             # 2026-09-28: the post-run recompile's skips, one pass.
             print(f"steward run: recompile skipped {line}")
+        for line in result.ledger_held:
+            # A decision the ledger refused with a retried kind waits up to
+            # seven days; without this line an owner saw only "1 unfinished".
+            print(f"steward run: held by a ledger refusal — {line}")
     if result.status == "stopped":
         _print_unattended_stop("steward", result.stopped)
         return gitops.EXIT_GIT_FAILED
