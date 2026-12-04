@@ -187,7 +187,9 @@ def lesson_links(home: Path, ids: set[str], *, rechecks: bool = False) -> dict[s
     if not ids:
         return {}
     head = ledger_head(home)
-    if head and not any(gitops.paths_dirty(home, home / folder) for folder in ("cases", "overseer")):
+    status = (gitops._git(home, "--no-optional-locks", "-c", "core.fsmonitor=false",
+                          "status", "--porcelain", "--", "cases", "overseer") if head else None)
+    if head and status and status.returncode == 0 and not status.stdout.strip():
         index = _committed_links(home, head)
     else:
         index = _link_index(home)

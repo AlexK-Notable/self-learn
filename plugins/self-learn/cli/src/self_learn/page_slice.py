@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 
 
-
-def page(home: Path, rows: list, selection: dict, cursor: str | None, limit: int, *, keys: list) -> tuple[list, str | None, bool]:
+def page(home: Path, rows: list, selection: dict, cursor: str | None, limit: int, *,
+         keys: list) -> tuple[list, str | None, bool]:
     stamp = hashlib.sha256(json.dumps([str(home.resolve()), selection, keys], sort_keys=True,
                                       separators=(",", ":")).encode()).hexdigest()[:24]
     restart = False
