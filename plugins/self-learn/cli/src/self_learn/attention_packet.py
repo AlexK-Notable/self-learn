@@ -1553,6 +1553,9 @@ def render_md(packet: dict) -> str:
         for change in edit.get("changes") or []:
             lines += ["### A passage that differs", "Was decided:", str(change.get("was") or "(nothing)"),
                       "The file says now:", str(change.get("now") or "(nothing)"), ""]
+    if packet.get("run"):
+        lines += ["## Run outcomes", "```json", json.dumps(packet["run"], ensure_ascii=False, indent=2),
+                  "```", ""]
     lines.append("## Evidence")
     for entry in packet.get("evidence") or []:
         lines += ["", f"### {entry.get('kind')} {entry.get('id') or entry.get('path') or entry.get('label') or ''}".rstrip()]

@@ -591,3 +591,15 @@ def test_two_summaries_ending_together_keep_both_journal_rows(monkeypatch, home)
     rows = [json.loads(line) for line in
             summarise.journal_path(home).read_text(encoding="utf-8").splitlines()]
     assert sorted(r["n"] for r in rows) == [0, 1]
+
+
+def test_summary_source_changes_when_only_the_run_receipt_changes(home):
+    item = _steward_run(home, n_cases=1, outcomes=["route"])
+    packet = attention_packet.build(home, item["id"])
+    first = summarise.source_from_packet(item["id"], packet)
+    row = packet["run"]["decisions"][0]
+    row.update(carried_out=False, not_done="Placement refused by owner")
+    packet["run"]["counts"] = {"refused": 1}
+    second = summarise.source_from_packet(item["id"], packet)
+    assert second.sha256 != first.sha256
+    assert "Placement refused by owner" in second.text
