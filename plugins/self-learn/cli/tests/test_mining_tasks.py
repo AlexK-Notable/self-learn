@@ -441,7 +441,10 @@ def test_search_receipts_belong_to_the_approved_item_and_project(tmp_path, fault
     queue = mt.Store(tmp_path / "tasks.json", {k: item(k) for k in ("s1#L4", "s2#L4")})
     def check(spec):
         tools = {t.name: t for t in spec["toolset"].tools}
-        for words in ["README", "readme" if fault == "same-query" else "export.sh"]:
+        # review B m7 (2026-12-04): a search with a bad argument no longer
+        # poisons the item, so "partial" is one real search and one refused
+        good = ["README"] if fault == "partial-search" else ["README", "readme" if fault == "same-query" else "export.sh"]
+        for words in good:
             assert not asyncio.run(tools["search_later_sessions"].handler({"item": "T1", "words": words})).is_error
         if fault == "partial-search":
             assert asyncio.run(tools["search_later_sessions"].handler({"item": "T1", "words": ""})).is_error

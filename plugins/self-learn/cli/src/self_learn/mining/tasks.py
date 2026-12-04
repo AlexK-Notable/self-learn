@@ -258,6 +258,11 @@ class Store:
 # ----------------------------------------------------------- the check's tools
 
 
+class SenderIncomplete(ValueError):
+    """Who wrote a typed turn cannot be told yet (the sender sweep could not
+    read a source): data unavailable, unlike a bad tool argument."""
+
+
 def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = None) -> list[tuple[str, str]]:
     """``(role label, text)`` pairs a search may match in one transcript
     row: what the person typed, what the assistant wrote, and the gist of
@@ -274,7 +279,7 @@ def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = N
         # person; an agent's brief and the harness's text are not
         role = refs.role_of(dict(entry), sent=sent)
         if sent is not None and refs.needs_sender_retry(dict(entry), sent):
-            raise ValueError("sender evidence is incomplete")
+            raise SenderIncomplete("sender evidence is incomplete")
         label = {"user": "YOU", "agent": "AGENT-WRITTEN"}.get(role, "RELAY")
         if isinstance(content, str):
             out.append((label, content))
@@ -336,6 +341,8 @@ class CheckTools:
     _tracker: set[tuple[str, str]] = field(default_factory=set)
     _notes: set[tuple[str, str]] = field(default_factory=set)
     errors: set[str] = field(default_factory=set)
+    #: items whose search met an incomplete sender sweep: undecided, uncounted
+    held: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         if self.sender_index is None:
@@ -432,8 +439,18 @@ class CheckTools:
                 self._notes.add((item, project))
             else:
                 return ToolReply(f"no tool {name}", is_error=True)
-        except (ValueError, TrackerError) as exc:
+        except SenderIncomplete as exc:
+            # who wrote a turn cannot be told yet: the run's problem, never
+            # counted against the item (like a failed call)
+            self.held.add(item)
+            return ToolReply(redact(str(exc))[0][:1000], is_error=True)
+        except TrackerError as exc:
+            # review B m7: data that cannot be read leaves the item undecided
             self.errors.add(item)
+            return ToolReply(redact(str(exc))[0][:1000], is_error=True)
+        except ValueError as exc:
+            # a bad argument (no such item or project, words too short) is
+            # the model's to correct; it never stops the item being decided
             return ToolReply(redact(str(exc))[0][:1000], is_error=True)
         except Exception as exc:  # noqa: BLE001 -- a tool never crashes the session
             self.errors.add(item)
@@ -455,6 +472,7 @@ class CheckTools:
         family = _family(str(item.get("project_dir") or own.parent.name))
         rarest = max(terms, key=len).encode("utf-8")
         files: list[Path] = []
+        unreadable = 0
         if os.name == "nt":
             # Windows: a folder's name proves nothing there (two working
             # directories can share one); the files are chosen by the working
@@ -473,7 +491,14 @@ class CheckTools:
                 mine = d.name == family or d.name.startswith(family + "--claude-worktrees-")
                 if not mine and (not all_folders or (self.skip_prefix and d.name.startswith(self.skip_prefix))):
                     continue
-                for f in d.iterdir():
+                try:
+                    listed = list(d.iterdir())
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    unreadable += 1  # review B m7: one folder never fails the search
+                    continue
+                for f in listed:
                     if f.suffix != ".jsonl" or f.is_dir():
                         continue
                     try:
@@ -481,12 +506,17 @@ class CheckTools:
                             files.append(f)
                     except FileNotFoundError:
                         continue
+                    except OSError:
+                        unreadable += 1
         hits: list[tuple[float, str]] = []
         scanned = 0
         for f in files:
             try:
                 raw = f.read_bytes()
             except FileNotFoundError:
+                continue
+            except OSError:
+                unreadable += 1  # review B m7: skipped and counted, never the whole search
                 continue
             scanned += 1
             if rarest not in raw.lower():
@@ -516,6 +546,8 @@ class CheckTools:
                                      f"{tag}, {when}, L{n}, {role}: {_excerpt(text, terms)}"))
         hits.sort(key=lambda h: h[0])
         head = f"{len(hits)} match(es) in {scanned} later session file(s)"
+        if unreadable:
+            head += f" ({unreadable} later session file(s) could not be read and were skipped)"
         if not hits:
             return head + "."
         shown = hits[: self.max_hits]
@@ -708,7 +740,15 @@ def check_batch(
         decisions = {}
     for tid, item in batch.items():
         dec = decisions.get(tid)
-        if tid in tools.errors or (dec and dec["file"] and not tools.searched(tid, dec["project"])):
+        if tid in tools.held:
+            out.undecided += 1
+            continue
+        if tid in tools.errors:
+            # review B m7: its data could not be read; this counts toward
+            # MAX_CHECKS like a missing decision, so it is not re-checked
+            # every night until it expires
+            dec = None
+        elif dec and dec["file"] and not tools.searched(tid, dec["project"]):
             out.undecided += 1
             continue
         if dec is None:
