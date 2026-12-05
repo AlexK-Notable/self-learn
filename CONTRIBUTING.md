@@ -85,8 +85,13 @@ register it in `git` mode: compiled output must not enter the public tree.
 
   The CLI suite also needs these on `PATH`: `jq` (the generated hook
   scripts call it), `notify-send` (Debian/Ubuntu package `libnotify-bin`),
-  and `procps` (`pkill`, `ps`). On a slim container image, for example
-  `apt-get install jq libnotify-bin procps`. Run it as a non-root user:
+  and an `awk` (any POSIX awk, e.g. the `gawk` or `mawk` package). `git`
+  must be present with full history: armor reads git history, so a shallow
+  clone or a source archive (tarball/zip) fails. The apt line is the
+  Debian/Ubuntu form, e.g. `apt-get install git jq libnotify-bin gawk`.
+  Run it as a non-root user:
   root bypasses file permissions, so the tests that need a denied read or
-  write skip themselves as root. The armor tests that compare measured
-  `ast.dump` hashes skip below Python 3.13.
+  write skip themselves as root. The armor file (`tests/test_armor.py`) is
+  run on Python 3.13, because its measured literals are `ast.dump` hashes
+  that only reproduce on 3.13+; on 3.11/3.12 the digest assertions will
+  fail, so run the armor file on 3.13.
