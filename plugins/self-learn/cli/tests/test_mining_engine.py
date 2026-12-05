@@ -1773,7 +1773,7 @@ def test_newline_cursor_continues_the_session_engine(home, root, backend, tmp_pa
     cursors = miner._load_cursors()
     cursors[str(path)] = {"lines": len(prefix.splitlines()), "size": path.stat().st_size}
     miner._save_cursors(cursors)
-    with path.open("a") as fh:
+    with path.open("a", encoding="utf-8") as fh:
         fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows[2:]))
     seen = []
     original_walk = miner.walk
