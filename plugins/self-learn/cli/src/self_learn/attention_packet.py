@@ -1388,7 +1388,7 @@ def _run_decisions(home: Path, item: dict, limits: _Limits) -> dict | None:
     from . import effects as effects_mod  # deferred: effects reaches ledger_ops
 
     hooks_on = sum(1 for e in effects if e.get("hook_activated"))
-    # S-HC-C1: a path-scoped rule or a project's line is not a line every
+    # S-245: a path-scoped rule or a project's line is not a line every
     # session loads; an older row's stored flag said it was, so it is read
     # again from its placement (effects.row_always_loaded).
     lookup = effects_mod.file_lookup(home)
@@ -1412,7 +1412,7 @@ def counted_in_short(counts: dict, other: int = 0, *, hooks_on: int = 0,
     total is the number the item's title says; the groups are
     :data:`self_learn.series.OUTCOME_GROUPS`'s and :data:`REFUSED_GROUP`, the
     bar's own; a group with no decision is left out; the hooks the run
-    turned on, the always-loaded lines it changed and (S-HC-C1) the lines of
+    turned on, the always-loaded lines it changed and (S-245) the lines of
     rules files and projects' files it changed are added when any."""
     from .attention import plural
 
@@ -1443,7 +1443,7 @@ def counted_in_short(counts: dict, other: int = 0, *, hooks_on: int = 0,
         if other:
             sentences.append(f"{other} ended another way.")
     if hooks_on:
-        # S-HC-C1: a hook may block or warn, before or after a call, on a
+        # S-245: a hook may block or warn, before or after a call, on a
         # file path as well as a command.
         sentences.append(f"It turned on {plural(hooks_on, 'hook')} that "
                          f"{'runs' if hooks_on == 1 else 'run'} on matching tool calls.")

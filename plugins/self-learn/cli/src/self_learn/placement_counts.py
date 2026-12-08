@@ -1,4 +1,4 @@
-"""Where lessons have been going, counted (S-HC-C2, health check 2026-12-07).
+"""Where lessons have been going, counted (S-246, health check 2026-12-07).
 
 The facts report's one line "live routed rules by destination: 115 →
 claude-md, …" lumped the user's always-loaded CLAUDE.md, path-scoped rules

@@ -1,4 +1,4 @@
-"""S-HC-B1 / S-HC-B2 (health check 2026-12-07): a kept placement holds.
+"""S-241 / S-242 (health check 2026-12-07): a kept placement holds.
 
 The live symptoms, read from the ledger's run records and cases:
 
@@ -142,7 +142,7 @@ def _manifest(rid: str, mover: dict, *, outcome: str = "no-action", state: str =
 
 
 def _legacy_canon_mover() -> dict:
-    """A mover as run records before S-HC-B1 carry it: no `marks`."""
+    """A mover as run records before S-241 carry it: no `marks`."""
     return {
         "source": "placement", "premise": "@canon", "basis": "routed:2026-11-30T12:05:54Z",
         "now": f"CLAUDE.md change:{CHANGE} first seen 2026-11-16", "value_sha": "00aa11bb",
@@ -363,6 +363,6 @@ def test_the_keep_a_steward_run_records_is_the_one_the_next_sweep_reads(tmp_path
     # the next sweep: the kept pair holds, read from the committed run records
     (after,) = premise_sweep._apply_keeps(home, [fact])
     assert after.state == "holds" and after.value == f"kept:{keep.case}"
-    # the steward's note names the steward (S-HC-B4)
+    # the steward's note names the steward (S-244)
     notes = ledger_ops.read_record_or_refuse(ledger_ops.find_record_path(home, A)).notes
     assert [n["by"] for n in notes] == ["steward"]

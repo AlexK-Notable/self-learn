@@ -644,7 +644,7 @@ def _warn_artifact() -> dict:
     ("a view on a deny rule", lambda: _mutated(match=_match(view=hook_rules.VIEW_COMMAND)),
      "command view"),
     ("a deny on PostToolUse", lambda: _mutated(event="PostToolUse"), "cannot run on"),
-    # S-HC-C3: Read became guardable; Glob still is not.
+    # S-247: Read became guardable; Glob still is not.
     ("an unguardable tool", lambda: _mutated(tools=["Glob"]), "bad tools"),
     ("fields that do not fit", lambda: _mutated(fields={"Edit": "command", "Write": "file_path"}),
      "fields"),
@@ -763,7 +763,7 @@ def test_the_build_refuses_examples_the_evaluator_decides_otherwise():
 
 def test_the_compiler_refusals_still_come_first():
     with pytest.raises(hook_compiler.HookCompileError):
-        hook_compiler.rule_artifact(RID, TRIGGER, ["Glob"], "x", "m")  # S-HC-C3: not Read
+        hook_compiler.rule_artifact(RID, TRIGGER, ["Glob"], "x", "m")  # S-247: not Read
     with pytest.raises(hook_compiler.HookCompileError):
         hook_compiler.rule_artifact(RID, TRIGGER, ["Bash"], "x", "a\nb")
 

@@ -69,7 +69,7 @@ __all__ = [
 #: this kind"), read-side mapped for old rows in `read_events` below. No
 #: consumer filters on this number (`read_events`, `report.gather`,
 #: `worker._recurrence_suspects` all key on `kind` alone — verified), so
-#: the bump is honest bookkeeping, not a migration. v4 → v5 (S-HC-D1,
+#: the bump is honest bookkeeping, not a migration. v4 → v5 (S-248,
 #: 2026-12-07): `skill-load` joins the set — one event per skill a
 #: session loaded, read from the transcripts by code (`skill_loads.py`).
 SCHEMA_VERSION = 5

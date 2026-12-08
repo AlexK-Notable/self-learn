@@ -122,7 +122,7 @@ def test_schema_version_is_5():
     (steward build, U6, 11 §4.3): no kind joined this time — the `fire`
     kind's own `outcome` enum went from two values to three, which is
     the version bump 11 §4.3's heading itself requires. v4 -> v5
-    (S-HC-D1): `skill-load` joined the set."""
+    (S-248): `skill-load` joined the set."""
     assert telemetry.SCHEMA_VERSION == 5
 
 

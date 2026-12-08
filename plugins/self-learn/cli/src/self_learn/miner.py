@@ -3153,7 +3153,7 @@ def _run_locked(
             "scheduled jobs this time; they are checked again next run"
         )
 
-    # S-HC-D1: which skills sessions loaded, read from the transcripts by
+    # S-248: which skills sessions loaded, read from the transcripts by
     # code under this lock (skill_loads.py); never stops the mine
     skill_loads.nightly(home, log=lambda line: log(f"run {run_id}: {line}"), no_push=no_push)
 

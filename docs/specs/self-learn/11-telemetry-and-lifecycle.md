@@ -310,9 +310,9 @@ plane, fixes the mechanism.
 | `recurrence-suspect` | worker harness (CLI) | matched record id, origin id, similarity basis label, optional `moment` (entry UUID), `line_format: newline-v1` on new miner events |
 | `staleness-flag` | env sweep (CLI) | component, from-version, to-version |
 | `surface-budget` | compilers (CLI, inside verb flow) | target, words, cap, overflow: bool |
-| `skill-load` | the nightly miner's skill-load sweep (`skill_loads.py`, S-HC-D1), code only, never `telemetry note` | `skill` (the skill directory's name), `session` (the transcript's session id; a subagent's load carries its parent session), `loaded_at` (the transcript row's own time), `how: tool \| command` (the Skill tool, or started without it: a typed `/<name>`), `subagent: bool` — ids, times and enums only |
+| `skill-load` | the nightly miner's skill-load sweep (`skill_loads.py`, S-248), code only, never `telemetry note` | `skill` (the skill directory's name), `session` (the transcript's session id; a subagent's load carries its parent session), `loaded_at` (the transcript row's own time), `how: tool \| command` (the Skill tool, or started without it: a typed `/<name>`), `subagent: bool` — ids, times and enums only |
 
-**Skill loads (2026-12-07, S-HC-D1; schema v5).** A lesson placed in a skill
+**Skill loads (2026-12-07, S-248; schema v5).** A lesson placed in a skill
 reaches a session only when the session loads the skill, and until this
 amendment no load was observed. Claude Code writes one row for both ways a
 skill starts: a `user` row marked `isMeta` whose text begins `Base directory
@@ -335,7 +335,7 @@ any sweep or load it says the loads are not observed and prints no counts
 (`report --json` key `skill_loads`; `state: not-observed` with every count
 null). The block is also a conditions-feed row (`report.skill_loads`), so the
 steward weighs a skill destination with it, and it feeds two overseer health
-rows (02 §3a, S-HC-D2).
+rows (02 §3a, S-249).
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
@@ -429,7 +429,7 @@ on fired lessons) · analyst calibration (override rate) · staleness
 queue (user-pinned env moved; last_confirmed old) · contradiction queue
 · deferred aging.
 
-*S-HC-C2 (2026-12-07):* where live rules load. `report --json` keeps
+*S-246 (2026-12-07):* where live rules load. `report --json` keeps
 `destinations` (the raw routing destination, which lumps the user's own
 `CLAUDE.md`, path-scoped rules files and every project's file under
 `claude-md`) and adds `placements`, the live routed lessons per

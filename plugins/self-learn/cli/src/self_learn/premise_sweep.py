@@ -541,7 +541,7 @@ class _Fact:
     shown: str = ""
     detail: str = ""
     group: str | None = None
-    #: S-HC-B1/B2: what a content premise (`@canon`, `@budget`) is about,
+    #: S-241/B2: what a content premise (`@canon`, `@budget`) is about,
     #: as short hashes and counts (`placement_keeps`): written to the row,
     #: carried to the steward's input, and compared with a later keep.
     marks: Mapping[str, str] | None = None
@@ -855,7 +855,7 @@ def _placement_rows(
 
 
 def _apply_keeps(home: Path, facts: list[_Fact], *, found: Mapping | None = None) -> list[_Fact]:
-    """S-HC-B1/B2: a failing ``@canon`` or ``@budget`` fact the steward
+    """S-241/B2: a failing ``@canon`` or ``@budget`` fact the steward
     already decided to keep, with nothing it was kept on changed since, is
     reported as holding ("kept by <case>"), so it is neither a failing
     placement in the overseer's packet nor a mover in a later input of the
@@ -995,7 +995,7 @@ def _canon_facts(
     hash, so one change is one input version for a lesson: decided once, it
     is not offered again. Its marks (the change and a hash of the lesson's
     text) let a steward's keep of the pair turn it into a holding fact until
-    either side changes (S-HC-B1, :func:`_apply_keeps`)."""
+    either side changes (S-241, :func:`_apply_keeps`)."""
     from . import canon_watch
 
     changes = canon_watch.observe(cache_dir, claude_dir, now=now)
@@ -1207,7 +1207,7 @@ class Movement:
     detail: str = ""
     group: str | None = None
     on_change: str = "re-decide"
-    #: S-HC-B1/B2: a content premise's marks (`_Fact.marks`), from its row.
+    #: S-241/B2: a content premise's marks (`_Fact.marks`), from its row.
     marks: Mapping[str, str] | None = None
 
 

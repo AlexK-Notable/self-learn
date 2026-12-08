@@ -1,4 +1,4 @@
-"""S-HC-C2 (health check 2026-12-07): the Health page shows where rules
+"""S-246 (health check 2026-12-07): the Health page shows where rules
 load, from the split the CLI counted (``report --json`` ``placements`` and
 ``placements_recent``), never a bare ``claude-md`` count. The page only
 arranges the CLI's numbers (09 §3)."""

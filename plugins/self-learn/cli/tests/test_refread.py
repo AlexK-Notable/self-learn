@@ -311,7 +311,7 @@ class TestT1KindSchema:
     def test_t1_2_schema_version_bumped(self):
         """v2 -> v3 (U-readref §5.1) is this test's own origin; v3 -> v4
         (steward build, U6, 11 §4.3: the `fire` kind's `outcome` enum)
-        moved the pin again, and v4 -> v5 (S-HC-D1: `skill-load`) once
+        moved the pin again, and v4 -> v5 (S-248: `skill-load`) once
         more — the assertion tracks the CURRENT version, not this test's
         own vintage."""
         assert telemetry.SCHEMA_VERSION == 5

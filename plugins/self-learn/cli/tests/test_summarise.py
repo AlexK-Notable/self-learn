@@ -433,7 +433,7 @@ def test_a_nightly_reviews_in_short_is_counted_in_words():
                      "changed for them.")
     words = attention_packet.counted_in_short({"use": 0, "no": 1, "later": 0, "kept": 0},
                                               hooks_on=2)
-    # S-HC-C1: a hook may block or warn, on a path as well as a command.
+    # S-245: a hook may block or warn, on a path as well as a command.
     assert words == ("1 decision: 1 turned down. It turned on 2 hooks that run on "
                      "matching tool calls.")
     assert "for later" not in words and "to use" not in words

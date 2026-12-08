@@ -1,4 +1,4 @@
-"""placement_keeps.py — a kept placement holds until something it was kept on changes (S-HC-B1, S-HC-B2).
+"""placement_keeps.py — a kept placement holds until something it was kept on changes (S-241, S-242).
 
 Two placement premises judge a lesson's CONTENT against something else,
 not whether its placement works:
@@ -120,7 +120,7 @@ class Keep:
 
 def marks_of(item: Mapping[str, Any]) -> dict[str, str]:
     """A mover's marks: the structured ``marks`` the sweep records since
-    S-HC-B1, else what its ``now`` text and ``basis`` say (older run
+    S-241, else what its ``now`` text and ``basis`` say (older run
     records). Missing facts are simply absent."""
     marks = item.get("marks")
     if isinstance(marks, Mapping) and marks:

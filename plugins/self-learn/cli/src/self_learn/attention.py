@@ -235,7 +235,7 @@ KINDS: dict[str, KindRow] = {
     "decided.overseer-run": KindRow("decided", None, flagged=True, subject="run id"),
     "decided.steward-run": KindRow("decided", None, subject="run id"),
     "decided.always-loaded": KindRow("decided", None, flagged=True, subject="case id"),
-    # S-HC-C1: a line of a path-scoped rules file or a project's own file
+    # S-245: a line of a path-scoped rules file or a project's own file
     # changed. Only some sessions load it, so it does not light the icon
     # (answer 5 names always-loaded changes), and it never reads as one.
     "decided.instruction-line": KindRow("decided", None, subject="case id"),
@@ -1387,7 +1387,7 @@ def _lesson_display(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> dict[
 
 
 def _lesson_facts(home: Path, lesson: str, ctx: "_Ctx") -> dict | None:
-    """S-HC-C1: what the lesson's file says about where it is placed
+    """S-245: what the lesson's file says about where it is placed
     (:func:`effects.header_facts`), from the text `_lesson_display` already
     read: no second read and no header parse, so a damaged lesson gives no
     facts instead of breaking the inbox. A project lesson's facts carry its
@@ -1422,7 +1422,7 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
     """Decided items from the committed run manifests (``cases/runs/*.json``)
     completed in the window: one digest per run, and one item per
     ``attention_effects`` row that changed an always-loaded line or turned
-    on a hook, whichever runner wrote it (answer 5). S-HC-C1: a row that
+    on a hook, whichever runner wrote it (answer 5). S-245: a row that
     changed a path-scoped rules file or a project's file is its own item,
     ``decided.instruction-line``, naming the file and who loads it."""
     from . import effects as effects_mod  # deferred: effects reaches ledger_ops
@@ -1522,7 +1522,7 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
                              "at": at, "because": None, "changes_now": "the hook runs on matching tool calls"},
                     lesson=lesson, case=case_id, lesson_title=lesson_title,
                 ))
-            # S-HC-C1: the line's file decides the wording. Only the user's
+            # S-245: the line's file decides the wording. Only the user's
             # own CLAUDE.md is "a line every session loads"; a path-scoped
             # rules file or a project's file is named as what it is (an
             # older row's stored flag is read again, effects.row_*).
@@ -1569,7 +1569,7 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
 
 
 def _hook_kind_words(facts: dict | None) -> str:
-    """S-HC-C1: what kind of hook a lesson's is, in words: "a warning hook"
+    """S-245: what kind of hook a lesson's is, in words: "a warning hook"
     (it lets the call run and warns), "a blocking hook" (it denies the
     call; a hook block that names no mode is a deny guard), or "a hook"
     when the lesson's file does not say it is placed as a hook."""
@@ -1841,7 +1841,7 @@ class _Ctx:
     #: Filled on first use by `_lesson_display`, for this one read.
     lesson_paths: dict[str, Path] | None = None
     lesson_titles: dict[str, dict[str, str | int] | None] = field(default_factory=dict)
-    #: S-HC-C1: each named lesson's text, kept by `_lesson_display`'s one
+    #: S-245: each named lesson's text, kept by `_lesson_display`'s one
     #: read, and the placement facts read from it (`_lesson_facts`).
     lesson_texts: dict[str, str] = field(default_factory=dict)
     lesson_facts: dict[str, dict | None] = field(default_factory=dict)

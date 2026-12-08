@@ -103,7 +103,7 @@ def user_always_loaded_budget(home: Path) -> dict[str, Any]:
 
 
 def kept_over_budget(home: Path) -> list[dict[str, str]] | str:
-    """S-HC-B2: the `@budget` keeps the steward made since the overseer's
+    """S-242: the `@budget` keeps the steward made since the overseer's
     last census (`report.read_census_cursor`'s ``at``; the last seven days
     without one), newest keep per lesson, so each kept line is handed to the
     overseer once instead of coming back to the steward every night or
@@ -167,7 +167,7 @@ def never_fired_always_loaded(
     }
 
 
-#: S-HC-D1: what the two skill-load rows mean and what the overseer may do
+#: S-248: what the two skill-load rows mean and what the overseer may do
 #: about them, for its phase-B prompt (`overseer/run.py`).
 SKILL_LOAD_FACTS_DOCTRINE = """\
 health.yaml's catalogue_health also holds two rows about skills being loaded, read from the
@@ -189,7 +189,7 @@ health, name what each row shows, or that its state is not-observed."""
 
 
 def skill_not_loaded(block: Any) -> dict[str, Any]:
-    """S-HC-D1: skills holding placed lessons that no observed session
+    """S-248: skills holding placed lessons that no observed session
     loaded in the window, from the report's ``skill_loads`` block. Says
     ``not-observed`` (and lists nothing) before any observation, and names
     a window shorter than 30 days when observation began later."""
@@ -231,7 +231,7 @@ def skill_not_loaded(block: Any) -> dict[str, Any]:
 def fired_lines_skill_loads(
     home: Path, block: Any, events: list[dict], always_loaded: Iterable[str],
 ) -> dict[str, Any]:
-    """S-HC-D1: for each always-loaded line that fired in the last 30 days,
+    """S-248: for each always-loaded line that fired in the last 30 days,
     the sessions it fired in and the skills loaded in them
     (:func:`skill_loads.fire_skill_join`). A fire and a load meet on the
     session id: a ``fire`` event's ``origin`` names
@@ -276,7 +276,7 @@ def fired_lines_skill_loads(
 
 
 def skill_load_rows(home: Path, gathered: dict[str, Any]) -> list[dict[str, Any]]:
-    """S-HC-D1: the two skill-load rows, from the report's ``skill_loads``
+    """S-248: the two skill-load rows, from the report's ``skill_loads``
     block and the tracked telemetry plane."""
     block = gathered.get("skill_loads")
     try:
@@ -785,7 +785,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
         surface_reach(gathered),
         recurrence_suspects(gathered),
         never_fired_always_loaded(_always_loaded_ids(resolved), fired),
-        # S-HC-D1: skills no session loads, and the skills loaded where lines fire.
+        # S-248: skills no session loads, and the skills loaded where lines fire.
         *skill_load_rows(resolved, gathered),
         user_always_loaded_budget(resolved),
         user_instruction_changes(resolved),

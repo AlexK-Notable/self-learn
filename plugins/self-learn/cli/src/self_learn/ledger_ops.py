@@ -970,7 +970,7 @@ _HOOK_KEYS = ("tools", "path_regex", "deny_message")
 #: S-73: a block's keys are a closed set PER MODE. `mode` and `event` are
 #: optional in both (absent = deny, PreToolUse); a warn block carries
 #: `warn_message` where a deny block carries `deny_message`.
-#: S-HC-C3: `field` is optional too -- the tool_input key read for the
+#: S-247: `field` is optional too -- the tool_input key read for the
 #: block's MCP tools (`hook_compiler.tools_problem`).
 _HOOK_OPTIONAL_KEYS = ("mode", "event", "field")
 _HOOK_REQUIRED_KEYS = {
@@ -1065,7 +1065,7 @@ def _validate_hook_extension(data: dict) -> None:
     if missing:
         raise ProposalError(f"hook block missing {missing}")
     tools = hook.get("tools")
-    # S-HC-C3: one rule with the compiler (built-in tools with a pinned
+    # S-247: one rule with the compiler (built-in tools with a pinned
     # field, Read among them, or MCP tools, and `field` only beside one).
     problem = tools_problem(tools, hook.get("field"))
     if problem is not None or not isinstance(tools, list):

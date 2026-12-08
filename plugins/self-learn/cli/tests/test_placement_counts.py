@@ -1,4 +1,4 @@
-"""S-HC-C2 (health check 2026-12-07): the facts report counts where lessons
+"""S-246 (health check 2026-12-07): the facts report counts where lessons
 load, not by the raw ``destination``.
 
 ``self-learn report`` said "live routed rules by destination: 115 →

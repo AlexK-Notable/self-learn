@@ -125,7 +125,7 @@ def test_user_lines_reads_the_block_the_records_and_the_fires(tmp_path):
 
 
 def test_the_failing_value_is_the_same_every_night_and_new_with_another_budget():
-    # S-HC-B2 (2026-12-07): the month left the value; a kept line is asked
+    # S-242 (2026-12-07): the month left the value; a kept line is asked
     # again when what it was kept on changes (test_hc_b_placement_keeps.py).
     assert always_budget.failing_value(1500, date(2026, 11, 2)) == always_budget.failing_value(
         1500, date(2026, 11, 29)

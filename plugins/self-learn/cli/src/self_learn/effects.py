@@ -11,7 +11,7 @@ proof list.
     {"lesson": "lrn-…", "verb": "route|retire|supersede|…",
      "destination": "claude-md|hook|…|null",
      "always_loaded": false, "hook_activated": true,
-     "placement": {"class": "rules", "topic": "…", …},   # S-HC-C1
+     "placement": {"class": "rules", "topic": "…", …},   # S-245
      "at": "…"}
 
 :func:`always_loaded_user_scope` is the predicate the overseer's runner
@@ -49,7 +49,7 @@ __all__ = [
 #: (the overseer's cue rule, `overseer/run.py` cue outcomes).
 #: The legacy retire alias is spelled in two parts, as `overseer/run.py`
 #: spells it, so the retired word never appears as one literal.
-#: S-HC-C1: ``replace`` joined -- a rewrite of a line in the user's
+#: S-245: ``replace`` joined -- a rewrite of a line in the user's
 #: CLAUDE.md takes the old line out and puts the new one in, and the inbox
 #: never said so (a replace of a user-scope CLAUDE.md lesson recorded
 #: ``always_loaded: false``).
@@ -72,7 +72,7 @@ def always_loaded_user_scope(home: Path | str, record_id: str) -> bool:
     if record.scope != "user":
         return False
     routing = record.routing or {}
-    # S-HC-C1: a path-scoped rule (`claude-md` with the `rules` variant)
+    # S-245: a path-scoped rule (`claude-md` with the `rules` variant)
     # loads only when a matching file is read, never in every session, so
     # neither placing nor retiring one changes an always-loaded line.
     if routing.get("destination") == "claude-md" and routing.get("variant") == "rules":
@@ -85,7 +85,7 @@ def always_loaded_user_scope(home: Path | str, record_id: str) -> bool:
     )
 
 
-#: What a reader knows of a lesson, for its placement (S-HC-C1): ``scope``,
+#: What a reader knows of a lesson, for its placement (S-245): ``scope``,
 #: ``destination``, ``variant``, ``rules_topic``, ``hook_mode`` and
 #: ``project`` (a project lesson's folder name), each possibly absent.
 #: A lookup takes a lesson id and returns these, or ``None``.
@@ -215,7 +215,7 @@ def lesson_placement(
     home: Path | str, record_id: str, destination: object = None,
     lookup: Lookup | None = None,
 ) -> dict | None:
-    """Where lesson *record_id*'s line is (S-HC-C1): ``{"class",
+    """Where lesson *record_id*'s line is (S-245): ``{"class",
     "destination", "topic", "project", "local"}``. ``class`` is
     :func:`always_loaded.placement_class`; ``topic`` names a rules file,
     ``project`` the project of a project-scope lesson, ``local`` whether the
@@ -264,7 +264,7 @@ def placement_words(place: dict | None) -> str | None:
 
 def row_placement(home: Path | str, row: dict, lookup: Lookup | None = None) -> dict | None:
     """The placement an ``attention_effects`` row changed: the one recorded
-    on the row (rows written since S-HC-C1), else derived from its
+    on the row (rows written since S-245), else derived from its
     destination and the lesson (older rows), for a verb that can change an
     instruction line; ``None`` otherwise."""
     if row.get("verb") not in ALWAYS_LOADED_VERBS or not isinstance(row.get("lesson"), str):
@@ -276,7 +276,7 @@ def row_placement(home: Path | str, row: dict, lookup: Lookup | None = None) -> 
 
 def row_always_loaded(home: Path | str, row: dict, lookup: Lookup | None = None) -> bool:
     """Whether the row changed a line every session loads. A row written
-    since S-HC-C1 says so itself; an older row's ``always_loaded`` called a
+    since S-245 says so itself; an older row's ``always_loaded`` called a
     path-scoped rule always-loaded (the predicate ignored the ``rules``
     variant) and missed a ``replace`` in the user's CLAUDE.md, so it is read
     again from its placement."""
@@ -322,7 +322,7 @@ def effect_row(
             verb in ALWAYS_LOADED_VERBS and always_loaded_user_scope(home, lesson)
         ),
         "hook_activated": bool(hook_activation and verb == "route" and destination == "hook"),
-        # S-HC-C1: where the line is, so the inbox names the file and who
+        # S-245: where the line is, so the inbox names the file and who
         # loads it; a verb that changes no placed line records none.
         **({"placement": place} if place is not None else {}),
         "at": at or chrono.now_iso(),

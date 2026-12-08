@@ -87,7 +87,7 @@ def is_always_loaded(destination: object, variant: object) -> bool:
     return destination == "claude-md" and variant in (None, "local")
 
 
-#: S-HC-C1/C2 (health check 2026-12-07): where a placed lesson's line loads,
+#: S-245/C2 (health check 2026-12-07): where a placed lesson's line loads,
 #: in the classes a person asks about ("how often do things end up in my
 #: always-loaded CLAUDE.md?"). ``claude-md`` alone lumps three of them.
 PLACEMENT_CLASSES: tuple[str, ...] = (

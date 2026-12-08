@@ -147,7 +147,7 @@ def days_in_words(n: Any) -> str:
 def place_words(destination: Any, scope: Any, bucket_label: Any, variant: Any = None,
                 topic: Any = None) -> tuple[str, str]:
     """``(what, where)`` for a placed rule: ``("Warning hook", "self-learn")``.
-    The user's own instructions file reads as one line. S-HC-C2: a rule in
+    The user's own instructions file reads as one line. S-246: a rule in
     a path-scoped rules file (``variant: rules``) reads as that file, never
     as the user's instructions, which every session loads."""
     dest = _text(destination)
@@ -374,7 +374,7 @@ def _kind_count(key: str, n: int) -> str:
     return f"{n} {one if n == 1 else KIND_PLURALS.get(key, one + 's')}"
 
 
-#: S-HC-C2: where a rule loads (``report --json`` ``placements`` keys, the
+#: S-246: where a rule loads (``report --json`` ``placements`` keys, the
 #: CLI's ``always_loaded.PLACEMENT_CLASSES``), in the CLI's order. An unknown
 #: key shows as sent.
 PLACEMENT_WORDS: dict[str, str] = {
@@ -398,7 +398,7 @@ def _placement_parts(split: Any) -> list[str]:
 
 
 def _recent_line(report: dict) -> str:
-    """S-HC-C2: the last 30 days, as the CLI counted them: what was placed
+    """S-246: the last 30 days, as the CLI counted them: what was placed
     where, and how many rules left the always-loaded file and how."""
     recent = report.get("placements_recent")
     if not isinstance(recent, dict):
@@ -425,7 +425,7 @@ def _recent_line(report: dict) -> str:
 
 
 def _destinations_line(report: dict) -> str:
-    # S-HC-C2: the split by where a rule loads, when the CLI sent it; a
+    # S-246: the split by where a rule loads, when the CLI sent it; a
     # bare `claude-md` count lumps three different files.
     parts = _placement_parts(report.get("placements"))
     if parts:

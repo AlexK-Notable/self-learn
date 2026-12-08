@@ -172,7 +172,7 @@ PERMITTED_KEYS: dict[str, frozenset[str]] = {
             # person's hand edit in the lesson's managed block into the
             # new lesson -- the steward's only (`REGION_WRITE_ACTORS`).
             "adopt_region",
-            # S-HC-B3: with `dest: hook`, the hook's compile input, as on a
+            # S-243: with `dest: hook`, the hook's compile input, as on a
             # route line: the new lesson goes to the hook in the same motion.
             "hook",
         }
@@ -989,7 +989,7 @@ def _route_shape_problem(raw: dict) -> str | None:
 
 def _hook_shape_problem(raw: dict) -> str | None:
     """The SHAPE of a line's `hook` compile input (a `route` line's, and
-    since S-HC-B3 a `replace` line's): it needs `dest: hook` and holds
+    since S-243 a `replace` line's): it needs `dest: hook` and holds
     :data:`HOOK_INPUT_KEYS`."""
     hook = raw.get("hook")
     if hook is not None:
@@ -1108,7 +1108,7 @@ def hook_input_changes_placed(record: Record, fields: Mapping) -> bool:
     for key in ("tools", "path_regex", "warn_message", "deny_message"):
         if key in wanted and wanted.get(key) != placed.get(key):
             return True
-    # S-HC-C3: an optional key, so dropping it is a change too.
+    # S-247: an optional key, so dropping it is a change too.
     return wanted.get("field") != placed.get("field")
 
 
@@ -1340,7 +1340,7 @@ def classify(
             f.get("dest") == REFUSED_HOOK_DESTINATION and actor in HOOK_ROUTING_ACTORS
             and (made.routing or {}).get("destination") == REFUSED_HOOK_DESTINATION
         ):
-            # S-HC-B3: as for a hook route (Fold r1 F4 above): the hook the
+            # S-243: as for a hook route (Fold r1 F4 above): the hook the
             # replace placed is applied only when its activation leg matches
             # the current gate; otherwise `_dispatch_replace` re-attempts the
             # activation alone on the lesson the replace made.
@@ -1614,7 +1614,7 @@ def _dispatch_hook_activation(
     limit flagged `_dispatch` once this logic was inlined there too).
 
     *record_id*: the lesson whose hook is activated when it is not the
-    line's own id -- the lesson a ``replace`` line made (S-HC-B3).
+    line's own id -- the lesson a ``replace`` line made (S-243).
 
     *route_result* is the FRESH route's own :class:`verbs.VerbResult`
     when this call just landed a NEW route commit, or ``None`` when the
@@ -1851,7 +1851,7 @@ def _dispatch_replace(
             kind=refusal_kind(exc, rc=rc, state="refused"),
         )
     if f.get("dest") == REFUSED_HOOK_DESTINATION and result.new_record_id:
-        # S-HC-B3: the hook the replace placed runs the same activation leg
+        # S-243: the hook the replace placed runs the same activation leg
         # as a hook route by the steward or the overseer.
         activated = _dispatch_hook_activation(
             home, item, actor=actor, hook_activation=hook_activation,
@@ -1872,7 +1872,7 @@ def _dispatch_replace(
 def _replace_to_hook_gate(
     home: Path, item: SheetItem, *, actor: str, hook_activation: bool,
 ) -> "ItemResult | None":
-    """S-HC-B3: the gates a ``replace`` line into a hook passes before the
+    """S-243: the gates a ``replace`` line into a hook passes before the
     verb runs, the same a hook ``route`` line passes in
     :func:`_dispatch_route`: refused on a platform where hooks are off,
     refused for any runner but the steward and the overseer (S-29, the one
@@ -2237,7 +2237,7 @@ def _dispatch(
                 execution=execution,
             )
         elif verb == "note":
-            # S-HC-B4: the entry names the sheet's runner (the steward,
+            # S-244: the entry names the sheet's runner (the steward,
             # the overseer, an agent's shell), not `human` by default; a
             # person's sheet adds no `By:` paragraph, as before.
             result = verbs.note(
@@ -2695,7 +2695,7 @@ def _preview_replace(
     # gets (`_fold_context`), so the preview neither refuses the confirmed
     # hand edit nor lets a newer one through.
     if f.get("dest") == REFUSED_HOOK_DESTINATION:
-        # S-HC-B3: the gates `_dispatch_replace` runs before the verb.
+        # S-243: the gates `_dispatch_replace` runs before the verb.
         if sys.platform == "win32":
             from ._windows_integration import refuse_hook
 

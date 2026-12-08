@@ -86,7 +86,7 @@ __all__ = [
 
 #: The built-in tools a guard may decide on — exactly the tools whose
 #: ``tool_input`` field is pinned (M3-8). ``Read`` joined on 2026-12-07
-#: (S-HC-C3): Claude Code hands a PreToolUse hook a Read call's
+#: (S-247): Claude Code hands a PreToolUse hook a Read call's
 #: ``tool_input.file_path`` (always absolute) exactly as it does an Edit's
 #: or a Write's, so a Read guard is the same path match. Beside these, a
 #: guard may name MCP tools (:data:`MCP_TOOL_RE`); every other name is
@@ -97,7 +97,7 @@ GUARDABLE_TOOLS = ("Edit", "Write", "Bash", "Read")
 #: tool_name → the ``tool_input`` key the path regex applies to (M3-8).
 TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command", "Read": "file_path"}
 
-#: S-HC-C3: an MCP tool a guard may name, as Claude Code names it in a hook
+#: S-247: an MCP tool a guard may name, as Claude Code names it in a hook
 #: input (``mcp__<server>__<tool>``), or every tool of one server
 #: (``mcp__<server>__.*``, the form Claude Code's own matcher documents).
 #: The character set is closed (letters, digits, ``_``, ``-``), so a name is
@@ -107,7 +107,7 @@ TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command", "Re
 #: matcher holding ``.`` as an UNANCHORED regex) still allows the extra tools.
 MCP_TOOL_RE = re.compile(r"mcp__[A-Za-z0-9_-]+__(?:[A-Za-z0-9_-]+|\.\*)")
 
-#: S-HC-C3: the optional ``hook.field`` -- the ONE top-level ``tool_input``
+#: S-247: the optional ``hook.field`` -- the ONE top-level ``tool_input``
 #: key the regex reads for the block's MCP tools (an MCP tool has no pinned
 #: field). Absent, the regex reads the MCP tool's own name, so a guard can
 #: fire on every call of a tool or a server. A plain jq identifier only, so
@@ -171,7 +171,7 @@ def _case_pattern(entry: str) -> str:
 
 def _case_arms(tools: list[str], field: str | None, *, warn: bool) -> str:
     """The ``case "$TOOL"`` arms: one per distinct ``tool_input`` field,
-    tools grouped (M3-8), in the order the tools are named. S-HC-C3: an MCP
+    tools grouped (M3-8), in the order the tools are named. S-247: an MCP
     tool reads *field*, or with none its own name (``VALUE=$TOOL``). A block
     of built-in tools gives exactly the bytes it always has."""
     tail = " 2>/dev/null) || exit 0" if warn else ")"
@@ -823,7 +823,7 @@ def generate_script(
     matcher = "|".join(tools)
 
     # One case arm per distinct tool_input field, tools grouped (M3-8);
-    # S-HC-C3: an MCP tool reads hook.field, or its own name.
+    # S-247: an MCP tool reads hook.field, or its own name.
     case_arms = _case_arms(tools, field, warn=False)
 
     regex_sq = _sq(path_regex)
@@ -1045,7 +1045,7 @@ def script_for_hook(record_id: str, trigger: str, hook: dict) -> str:
 
 
 def hook_field(hook: dict) -> str | None:
-    """The block's ``field`` (S-HC-C3), or ``None`` when it names none."""
+    """The block's ``field`` (S-247), or ``None`` when it names none."""
     value = hook.get("field")
     return value if isinstance(value, str) else None
 
@@ -1259,7 +1259,7 @@ def rule_artifact(
     from . import hook_rules
 
     if field is not None or any(is_mcp_tool(t) for t in tools):
-        # S-HC-C3: the native evaluator models the pinned fields of the
+        # S-247: the native evaluator models the pinned fields of the
         # built-in tools only. A guard on an MCP tool is refused here,
         # never approximated (hook_rules' own rule), so native Windows
         # neither replays nor places it.

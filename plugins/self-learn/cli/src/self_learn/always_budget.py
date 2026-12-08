@@ -229,7 +229,7 @@ def failing_value(budget: int, today: date | None = None) -> str:
     """What a failing ``@budget`` is observed as: the same every night, so
     the sweep's two-in-a-row count holds; a changed budget is a new value.
 
-    S-HC-B2 (2026-12-07): it no longer carries the month. It did so that a
+    S-242 (2026-12-07): it no longer carries the month. It did so that a
     line the steward kept while the file stayed over the budget was asked
     about again; in practice that asked on the 3rd about a line kept on the
     30th with nothing changed (lrn-fefa56c1, case-8f64d5bc then

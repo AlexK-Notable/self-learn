@@ -3035,7 +3035,7 @@ def _hook_route_meta(hook: dict, rel: str, script: str, examples: dict) -> dict:
     is exactly what it was before; a reader of an old payload with
     neither reads deny + PreToolUse (``hook_compiler.hook_mode``)."""
     meta: dict = {"tools": list(hook["tools"]), "path_regex": hook["path_regex"]}
-    # S-HC-C3: `field` (the tool_input key an MCP tool's regex reads) is
+    # S-247: `field` (the tool_input key an MCP tool's regex reads) is
     # copied the same way, so a block that names none keeps its payload.
     for key in ("mode", "event", "field"):
         if key in hook:
@@ -7892,7 +7892,7 @@ class _ReplacePlan:
     primary_done: bool
     also_todo: list[str]
     warnings: list[str] = field(default_factory=list)
-    #: S-HC-B3: the line's hook compile input when ``dest`` is ``hook``.
+    #: S-243: the line's hook compile input when ``dest`` is ``hook``.
     hook_input: dict | None = None
 
 
@@ -8231,7 +8231,7 @@ def _preflight_replace(
 
     1. The line itself: ``because``, ``by``, ``also``, the text keys
        (:func:`_replace_text_sections`), a ``dest`` that names a hook with
-       no ``hook`` compile input (S-HC-B3: with one, the new lesson goes
+       no ``hook`` compile input (S-243: with one, the new lesson goes
        to a hook in this same motion; its whole one-motion hook pre-flight,
        script generation and example replay included, runs at step 5).
     2. The line's own text is secret-scanned FIRST (D-AUTHOR §2.6): a hit
@@ -8382,7 +8382,7 @@ def _preflight_replace(
     destination: str | None = None
     ref_name: str | None = None
     if dest is not None and _parse_dest(dest)[0] == "hook":
-        # S-HC-B3: a lesson (a fact, say) that becomes a hook-delivered
+        # S-243: a lesson (a fact, say) that becomes a hook-delivered
         # warning in one motion. The composed lesson must be a behavior
         # lesson with a Trigger (`ledger_ops._generate_hook_script` refuses
         # any other, by name); the hook pre-flight `route_direct` will run
@@ -8574,7 +8574,7 @@ def replace_lesson(
     """``self-learn replace`` (D-AUTHOR §2.2, E1): write a new lesson that
     takes over from *record_id* (and every ``also`` lesson), in one motion.
 
-    S-HC-B3: with ``dest: hook`` and *hook_input* (a route line's compile
+    S-243: with ``dest: hook`` and *hook_input* (a route line's compile
     input), the new lesson -- a behavior lesson with a Trigger, typically a
     placed fact rewritten as the rule about one call -- is routed straight
     to a hook through the same one-motion hook path :func:`route_direct`
@@ -10591,7 +10591,7 @@ def _feedback_already_applied(home: Path, action: str, record_id: str) -> VerbRe
 
 
 def note_author(by: str | None) -> str:
-    """S-HC-B4: who a ``notes[]`` entry names as its writer. The caller's
+    """S-244: who a ``notes[]`` entry names as its writer. The caller's
     ``by`` when it has one (the CLI's runner, a sheet's actor); else the
     actor of the job or shell that is running (`attribution.current_actor`:
     ``steward``, ``overseer``, ``agent``, ...); ``human`` only when nothing
@@ -15405,7 +15405,7 @@ def reclassify(
             if cleared_kind is not None:
                 # criterion 25 (test_route_observability.py): no `by=`
                 # string literal at a call site anywhere in verbs.py.
-                # S-HC-B4: the note names whoever ran reclassify (the
+                # S-244: the note names whoever ran reclassify (the
                 # CLI passes `human` or `agent`), never `human` by default.
                 record.append_note(
                     f"reclassify cleared kind={cleared_kind!r} (type -> "

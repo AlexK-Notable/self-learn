@@ -919,7 +919,7 @@ def _placement_item(move: Any, basis: str) -> dict:
         item["group"] = str(move.group)
     marks = getattr(move, "marks", None)
     if marks:
-        # S-HC-B1/B2: what a content premise was about (short hashes and
+        # S-241/B2: what a content premise was about (short hashes and
         # counts only), kept in the run record so a keep of it can be
         # compared with the next sweep's fact (`placement_keeps`).
         item["marks"] = {str(k): str(v) for k, v in marks.items()}

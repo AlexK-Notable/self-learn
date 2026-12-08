@@ -1,4 +1,4 @@
-"""S-HC-C3 (health check 2026-12-07): a generated hook may watch the Read
+"""S-247 (health check 2026-12-07): a generated hook may watch the Read
 tool and MCP tools, not only Bash, Edit and Write.
 
 The overseer's report of 2026-12-06 could not widen a secret-handling

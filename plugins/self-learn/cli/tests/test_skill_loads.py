@@ -1,4 +1,4 @@
-"""S-HC-D1: self-learn observes which sessions load which skill.
+"""S-248: self-learn observes which sessions load which skill.
 
 The 2026-12-07 health check found the skill bucket holding the most placed
 lessons loaded by no session for a month, and nothing in self-learn noticed:

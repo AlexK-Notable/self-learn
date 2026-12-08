@@ -1,4 +1,4 @@
-"""skill_loads.py -- which sessions loaded which skill (S-HC-D1).
+"""skill_loads.py -- which sessions loaded which skill (S-248).
 
 A lesson placed in a skill reaches a session only when that session loads
 the skill. Before this module nothing in self-learn observed a load, so a
@@ -506,7 +506,7 @@ def section(
     starts = [s for s in [state.get("observed_since"), *(e["at"] for e in loads)] if isinstance(s, str)]
     observation_start = min(starts) if starts else None
     start_day = _day(observation_start)
-    observed_days = (today - start_day).days if start_day is not None else None
+    observed_days = chrono.calendar_days(start_day, today) if start_day is not None else None
     effective = min(window_days, max(observed_days, 0)) if observed_days is not None else None
     window_start = today - timedelta(days=window_days)
 

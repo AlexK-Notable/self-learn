@@ -2178,7 +2178,7 @@ def _surface_reach(home: Path, claude_dir: Path, rows=None) -> dict:
 
 
 def _skill_loads(home: Path, today: date, events: list[dict], *, flush_state: str) -> dict:
-    """S-HC-D1: the ``skill_loads`` block (``skill_loads.section``): per
+    """S-248: the ``skill_loads`` block (``skill_loads.section``): per
     skill bucket holding placed lessons, the sessions that loaded the skill
     and since when that is observed. Never fails the report: a block that
     cannot be built says so."""
@@ -2228,7 +2228,7 @@ def gather(
 
     buckets: list[dict] = []
     destinations: Counter = Counter()
-    # S-HC-C2: every readable record and the live ones, for the split by
+    # S-246: every readable record and the live ones, for the split by
     # where a lesson loads (placement_counts).
     all_records: list[Record] = []
     live_records: list[Record] = []
@@ -2313,7 +2313,7 @@ def gather(
                             "title": record_title_safe(record),
                             **resolve_title(record),
                             "destination": (record.routing or {}).get("destination"),
-                            # S-HC-C2: a path-scoped rule or a project's
+                            # S-246: a path-scoped rule or a project's
                             # CLAUDE.local.md is told from the file every
                             # session loads.
                             "variant": (record.routing or {}).get("variant"),
@@ -2384,7 +2384,7 @@ def gather(
         "generated": str(today),
         "buckets": buckets,
         "destinations": dict(destinations),
-        # S-HC-C2: `destinations` lumps the user's always-loaded CLAUDE.md,
+        # S-246: `destinations` lumps the user's always-loaded CLAUDE.md,
         # path-scoped rules files and projects' files under `claude-md`;
         # these split it by where a lesson loads, and count the last 30 days.
         "placements": placement_counts.live_split(live_records),
@@ -2423,7 +2423,7 @@ def gather(
         # web UI's read) events may wait in the spool, uncounted here.
         "telemetry_filing": {**filing_state(home), "flush_state": flush_state},
         "reference_shelf": _reference_shelf(home, today, flush_state=flush_state),
-        # S-HC-D1: per skill holding placed lessons, the sessions that loaded it.
+        # S-248: per skill holding placed lessons, the sessions that loaded it.
         "skill_loads": _skill_loads(home, today, events, flush_state=flush_state),
         "context_budget": context_budget(home, today, flush_state=flush_state),
         "surface_reach": _surface_reach(home, claude_dir, reach_rows),
@@ -2439,7 +2439,7 @@ def gather(
     }
 
 
-#: S-HC-C2: each placement class in words, for a count ("12 in …").
+#: S-246: each placement class in words, for a count ("12 in …").
 PLACEMENT_WORDS = {
     "always": "your CLAUDE.md (every session)",
     "rules": "path-scoped rules files",
@@ -2494,7 +2494,7 @@ def _pct(value: float | None) -> str:
 
 
 def _skill_loads_lines(block: object) -> list[str]:
-    """S-HC-D1: the text of the ``skill_loads`` block, its own section."""
+    """S-248: the text of the ``skill_loads`` block, its own section."""
     from . import skill_loads  # deferred, as in `_skill_loads`
 
     if isinstance(block, dict) and block.get("state") == "unavailable":

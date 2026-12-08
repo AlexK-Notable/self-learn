@@ -1,4 +1,4 @@
-"""S-HC-C1 (health check 2026-12-07): the inbox says where a changed line
+"""S-245 (health check 2026-12-07): the inbox says where a changed line
 lives and which sessions load it.
 
 The live inbox said "The steward changed a line every session loads" for a

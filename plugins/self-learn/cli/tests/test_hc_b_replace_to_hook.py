@@ -1,4 +1,4 @@
-"""S-HC-B3 (health check 2026-12-07): a placed fact becomes a hook in one line.
+"""S-243 (health check 2026-12-07): a placed fact becomes a hook in one line.
 
 The live symptom: a `type: knowledge` lesson in the user's always-loaded
 CLAUDE.md (a fact about one command) could not leave it for a warning hook.

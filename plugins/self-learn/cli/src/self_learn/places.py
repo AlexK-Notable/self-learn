@@ -51,7 +51,7 @@ def _project_label(path: Path) -> str:
 
 
 def project_label(path: Path) -> str:
-    """A project folder's name as a person reads it (S-HC-C1: the inbox
+    """A project folder's name as a person reads it (S-245: the inbox
     names the project a placed line belongs to the way the Health page
     does). Unlike :func:`bucket_places` it does not compare one project
     with the others, so two projects of one name read alike."""

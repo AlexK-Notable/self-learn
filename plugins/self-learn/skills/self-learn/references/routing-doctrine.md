@@ -569,10 +569,10 @@ Rules for the hook block:
 - `deny_message` is one line, shown to the blocked model as
   `self-learn lrn-…: <deny_message>` — carry the *why* so the model can
   explain the refusal and pick the sanctioned alternative.
-- **A hook may watch a file read (S-HC-C3).** `Read` is one of the
+- **A hook may watch a file read (S-247).** `Read` is one of the
   tools, and its `file_path` is matched exactly as an Edit's or a
   Write's is.
-- **A hook may watch MCP tool calls (S-HC-C3).** Name the tool as
+- **A hook may watch MCP tool calls (S-247).** Name the tool as
   Claude Code names it, `mcp__<server>__<tool>` (letters, digits, `_`
   and `-` only), or every tool of one server as `mcp__<server>__.*`
   (`mcp__claude-in-chrome__.*`; a plugin's server is

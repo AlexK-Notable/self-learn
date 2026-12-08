@@ -149,7 +149,7 @@ Rules for the hook block:
 - `deny_message` is one line, shown to the blocked model as
   `self-learn lrn-…: <deny_message>` — carry the *why* so the model can
   explain the refusal and pick the sanctioned alternative.
-- **A hook may watch a file read (S-HC-C3).** `Read` is one of the
+- **A hook may watch a file read (S-247).** `Read` is one of the
   tools, and its `file_path` is matched exactly as an Edit's or a
   Write's is.
 - **On this Windows machine a hook cannot watch an MCP tool.** The rule
@@ -289,7 +289,7 @@ _STEWARD_HOOK_LINUX = [
     "                written to a file (cat > FILE, tee FILE) blanked, a deny hook the raw",
     "                command;",
 ]
-#: S-HC-C3: the native rule evaluator decides the built-in tools only, so
+#: S-247: the native rule evaluator decides the built-in tools only, so
 #: the Windows contract offers Read and no MCP tool.
 _STEWARD_HOOK_WINDOWS = [
     "                tools from Edit, Write, Bash, Read (on this Windows machine a hook",

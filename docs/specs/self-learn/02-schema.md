@@ -272,7 +272,7 @@ or `PostToolUse` for `warn` only); a warn block carries `warn_message` (at most
 2,000 characters, newlines allowed) in place of `deny_message`, and its examples
 are `{allow, warn}`. The keys are a closed set per mode. `routing.hook` records
 `mode`/`event` when the block states them and the message under its mode's key;
-a payload with neither reads as deny + PreToolUse. *S-HC-C3 (2026-12-07):*
+a payload with neither reads as deny + PreToolUse. *S-247 (2026-12-07):*
 `tools` may name `Read` (matched on `tool_input.file_path`, as Edit and
 Write are) and MCP tools, as `mcp__<server>__<tool>` or
 `mcp__<server>__.*` for every tool of one server (letters, digits, `_`, `-`
@@ -347,7 +347,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
 > **added**: `self-learn note <id> --append TEXT` appends `{at, by, text}`
 > (plus an optional `key`, the validated provider/batch event token from
 > 22 §4) to `notes[]`, in any status. `by` names who wrote the entry
-> (S-HC-B4, 2026-12-07): the CLI's runner (`human` or `agent`), a sheet's
+> (S-244, 2026-12-07): the CLI's runner (`human` or `agent`), a sheet's
 > runner (`steward`, `overseer`, `agent`, `human`), else the job or shell
 > actor that is running (`attribution.current_actor`), and `human` only
 > for a library call with no actor set. Entries written before that date
@@ -474,7 +474,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   lesson it replaces: the apply adopts that region as it stands on disk (S-83) before compiling the new lesson,
   which folds a person's hand edit into the lesson, and only when the same case decides every hand edit in that
   region and quotes it (the whole-region rule, §3a.10.7).
-  *(2026-12-07, S-HC-B3.)* `replace` also takes `hook`, a route line's compile input (`rationale`, `hook`,
+  *(2026-12-07, S-243.)* `replace` also takes `hook`, a route line's compile input (`rationale`, `hook`,
   `examples`), and then only with `dest: hook`; `dest: hook` without it is refused ("never from lesson text").
   The new lesson -- a behavior lesson with a Trigger and a `kind`, typically a placed fact rewritten as the rule
   about one call -- is routed to the hook through the same one-motion hook path a `route_direct` takes (the
@@ -1442,7 +1442,7 @@ preview's reason, in "Refused / could not do"; a sheet whose every item is refus
 is left whole and refused at apply. A `kind: maintenance` pair with such a line is
 not recorded.
 
-*(Added 2026-12-07, S-HC-D2.)* **Skills no session loads, and the skills loaded where
+*(Added 2026-12-07, S-249.)* **Skills no session loads, and the skills loaded where
 always-loaded lines fire.** Two more rows in `catalogue_health`, built by code from the
 report's `skill_loads` block and the tracked `skill-load` and `fire` events (11 §4.3),
 never a model. **`skill-not-loaded`**: `value` is `[{skill, placed, owner, last_loaded}]`,
@@ -1836,7 +1836,7 @@ own subtree.*
    `{lesson, verb, destination, always_loaded, hook_activated, at}`, written
    by both runners. It is never mixed into `ledger_effects`, which stays
    `execution_evidence`'s crash-recovery proof list.
-   *S-HC-C1 (2026-12-07):* `always_loaded` is true only for a line of the
+   *S-245 (2026-12-07):* `always_loaded` is true only for a line of the
    user's own `CLAUDE.md` (a user-scope `claude-md` route with no `rules`
    variant, or a retirement covered by it); a path-scoped rules file loads
    only when a matching file is read and is never always-loaded. `replace`
@@ -4506,7 +4506,7 @@ lesson's own premises do not.
   offered again until something re-decides the placement. Nothing is written to the
   ledger for them. A lesson that already fails when this lands is offered
   once, like a `contradicts-claim` baseline.
-- **A kept content premise holds (S-HC-B1, S-HC-B2, 2026-12-07).**
+- **A kept content premise holds (S-241, S-242, 2026-12-07).**
   `@canon` (S-148) and `@budget` (S-147) judge a lesson's content against
   something else, and the steward may keep the lesson where it is. A keep is
   read from the committed steward run records, nothing new is stored: an
@@ -5475,7 +5475,7 @@ a STOPPED intent 24 hours old; a job with no completed run for 72 hours and
 failures since, with no hold cause), the case index for tampered parked
 cases, `cases/runs/*.json` for run digests and their `attention_effects`
 (whichever runner wrote them: answer 5; a digest's refs lead with the
-run's case ids, then its decided lessons; *S-HC-C1:* a row that changed a
+run's case ids, then its decided lessons; *S-245:* a row that changed a
 line of the user's `CLAUDE.md` is `decided.always-loaded`, "a line every
 session loads", flagged; one that changed a path-scoped rules file or a
 project's `CLAUDE.md`/`CLAUDE.local.md` is `decided.instruction-line`, not

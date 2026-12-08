@@ -1,4 +1,4 @@
-"""S-HC-B4 (health check 2026-12-07): a lesson's notes name who wrote them.
+"""S-244 (health check 2026-12-07): a lesson's notes name who wrote them.
 
 The live symptom: the `notes:` entries the nightly steward wrote on a placed
 lesson ("@budget: kept. ...") and the one the weekly overseer wrote
