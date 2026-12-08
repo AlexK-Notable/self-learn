@@ -1113,7 +1113,13 @@ optional `references/*.md`) and `skill-dispositions.yaml`.
 staged `row.yaml` carries `over_soft_limits` when its deployed `SKILL.md` is over a
 soft limit (`description-long-words`, `body-long-lines`), every run until a write
 brings it under; the template text and `closed-sets.yaml` name the description's soft
-word limit (`skill_template.description_soft_max_words`). *(Added 2026-12-07, health
+word limit (`skill_template.description_soft_max_words`). *(Added 2026-12-08, S-251.)*
+The template text also says what a description is for and how it stays one task's
+description: it is the only text a session reads when deciding to load the skill, so
+its first sentence names the everyday task in plain words and "Use when" names two to
+four broad moments; it is not an index of the skill's lessons, a lesson added to a
+skill widens an existing moment or leaves the description alone and never appends a
+clause, and a lesson no moment can cover is placed elsewhere. *(Added 2026-12-07, health
 check A4.)* The machine's skill catalogue (`overseer/catalogue.py`, the source of
 the "skills on this machine" notes) skips an enabled plugin whose key ends in
 `@builtin`: such a plugin ships inside Claude Code and has no folder, and it was

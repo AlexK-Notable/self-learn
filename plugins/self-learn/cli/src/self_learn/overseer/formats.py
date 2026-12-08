@@ -534,6 +534,22 @@ count the words before you write); frontmatter keys only
 secret-scanned. Keep the body under {k1a.SKILL_BODY_SOFT_MAX_LINES} lines and concise: the reader is
 a capable agent. closed-sets.yaml has these under skill_template.
 
+The description decides whether the skill is ever loaded: a session reads only the
+description, among dozens of others, and loads the skill when it recognises its own task
+there. Write it for that reader. The first sentence says what the skill does, in the
+plain words a session doing the everyday form of the task would use ("writing tests",
+not "building negative controls"). "Use when" then names the task, as two to four broad
+moments, each one a thing a session knows it is doing. A description is not an index of
+the skill's lessons: a lesson's own situation belongs in the body and in the lesson's
+trigger. When you add a lesson to a skill, leave the description alone if any of its
+moments already covers the lesson's situation; if none does, widen one moment so that it
+does, and never append a clause for the lesson. A lesson that fits none of the moments,
+even widened, does not belong in this skill: place it elsewhere and keep the description
+about one task. Before you write a description, check it against the lessons: would a
+session at each lesson's moment say "that is what I am doing" on reading it? And against
+the limit: a description that only fits by listing cases is describing more than one
+task.
+
 To change a skill self-learn owns: write the whole new text in
 {skills.STAGE_SKILLS_DIR}/<name>/, starting from {skills.OWNED_DIR}/<name>/{skills.FILES_DIR}/, in a pair whose
 case carries decision.skill naming it. Read {skills.DIFF_FILE} first and keep what a person

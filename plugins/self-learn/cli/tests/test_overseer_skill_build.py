@@ -817,6 +817,9 @@ def test_the_writer_is_told_the_description_soft_word_limit_before_it_writes(for
     assert skills.SOFT_LIMITS_KEY in readme
     sets = _load(formats_dir / "closed-sets.yaml")
     assert sets["skill_template"]["description_soft_max_words"] == DESCRIPTION_SOFT_MAX_WORDS
+    # S-251: and what a description is for, so it is not grown a clause per lesson
+    assert "is not an index of" in readme
+    assert "never append a clause for the lesson" in readme
 
 
 def test_a_deployed_skill_over_a_soft_limit_comes_back_to_the_writer(env, monkeypatch):
