@@ -62,6 +62,16 @@ def claude_dir(tmp_path, monkeypatch):
     return claude
 
 
+@pytest.fixture
+def hooks_on(monkeypatch):
+    """S-243 fix round (blind review MAJOR-3): with hook activation off, a
+    placed lesson is never moved onto a hook (it would load nowhere), so a
+    test of that move runs with activation on, and the hook is registered."""
+    from self_learn import config
+
+    monkeypatch.setattr(config, "hook_activation_enabled", lambda home: True)
+
+
 def _load_yaml(text: str):
     return YAML(typ="safe").load(text)
 
@@ -174,7 +184,7 @@ def _reconsider_of(resolution_id: str) -> dict:
 
 
 def test_the_live_chain_a_reconsider_naming_the_refused_resolution_moves_the_lesson_to_a_warn_hook(
-    tmp_path, monkeypatch, claude_dir
+    tmp_path, monkeypatch, claude_dir, hooks_on
 ):
     env = make_env(tmp_path)
     home = env.ledger
@@ -205,9 +215,10 @@ def test_the_live_chain_a_reconsider_naming_the_refused_resolution_moves_the_les
     assert (routing.get("hook") or {}).get("mode") == "warn"
     assert RID not in _skill_md(env)  # the old placement was retired
     assert (claude_dir / "hooks" / script_name(RID, HOOK_TRIGGER)).is_symlink()  # placed
-    assert not (claude_dir / "settings.json").exists()  # never registered: activation is off
+    # S-243 fix round: the move runs only with activation on, so it is registered
+    assert (claude_dir / "settings.json").exists()
     entry = next(h for h in reversed(record.history) if h.get("event") == "hook-activated")
-    assert "switched off" in (entry.get("note") or "")  # the delegated receipt
+    assert "switched off" not in (entry.get("note") or "")
 
 
 def test_the_drop_line_names_the_real_reason_when_a_reconsider_names_the_wrong_case(
@@ -396,7 +407,7 @@ def test_phase_b_is_told_it_reconsiders_what_rested_on_a_corrected_reading(tmp_p
 
 
 def test_the_dry_run_preview_counts_a_reconsider_reroute_as_would_apply(
-    tmp_path, monkeypatch, claude_dir
+    tmp_path, monkeypatch, claude_dir, hooks_on
 ):
     """Phase B previews each pair with `batch.dry_run`. Without the records
     the staged reconsider covers (`reconsidered=`, S-73 item 6, as the
@@ -503,7 +514,7 @@ def _moved_to_a_hook(home: Path, tmp_path: Path, monkeypatch) -> tuple[str, str]
 
 
 def test_a_reconsider_whose_preview_refuses_a_line_is_dropped_at_phase_b(
-    tmp_path, monkeypatch, claude_dir
+    tmp_path, monkeypatch, claude_dir, hooks_on
 ):
     """The gate's risk 2 (probe D): a reconsider rejecting a lesson routed
     to a hook previews "would refuse" (hook and reference routes are
@@ -629,7 +640,7 @@ def test_a_resolution_naming_a_non_parked_case_drops_with_the_s76_line(
 
 
 def test_two_reconsiders_of_one_non_parked_case_the_second_is_dropped_alone(
-    tmp_path, monkeypatch, claude_dir
+    tmp_path, monkeypatch, claude_dir, hooks_on
 ):
     """Gate probe B: a case is superseded once. The second reconsider of
     the same non-parked case is dropped ("a second successor for"); the
@@ -663,7 +674,7 @@ def test_two_reconsiders_of_one_non_parked_case_the_second_is_dropped_alone(
 
 
 def test_a_reconsider_refused_at_apply_is_itself_corrected_by_a_later_reconsider(
-    tmp_path, monkeypatch, claude_dir
+    tmp_path, monkeypatch, claude_dir, hooks_on
 ):
     """Gate probe C, under this fold's phase-B drop: a line the preview
     passes but apply time refuses (injected here: `verbs.reroute` raises
@@ -728,7 +739,7 @@ def fake_home(tmp_path, monkeypatch):
 
 
 def test_the_live_shape_a_human_routed_claude_md_line_moves_to_a_warn_hook(
-    tmp_path, monkeypatch, fake_home
+    tmp_path, monkeypatch, fake_home, hooks_on
 ):
     """`lrn-19f82fc5` as it is on disk: user scope, routed to the user
     CLAUDE.md `by: human`; the steward parked it as `hook`; an overseer
@@ -790,9 +801,10 @@ def test_the_live_shape_a_human_routed_claude_md_line_moves_to_a_warn_hook(
     assert (routing.get("hook") or {}).get("mode") == "warn"
     assert LIVE_RID not in user_claude_md.read_text(encoding="utf-8")  # the always-loaded line retired
     assert (fake_home / "hooks" / script_name(LIVE_RID, HOOK_TRIGGER)).is_symlink()  # placed
-    assert not (fake_home / "settings.json").exists()  # never registered: activation is off
+    # S-243 fix round: the move runs only with activation on, so it is registered
+    assert (fake_home / "settings.json").exists()
     entry = next(h for h in reversed(record.history) if h.get("event") == "hook-activated")
-    assert "switched off" in (entry.get("note") or "")
+    assert "switched off" not in (entry.get("note") or "")
 
 
 # ---- 2026-10-05 fold: a retried refusal kind does not doom a reconsider

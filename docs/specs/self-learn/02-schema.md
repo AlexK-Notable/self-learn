@@ -285,6 +285,20 @@ server pattern covers its server's tools). `routing.hook` records `field`
 when the block states it. Native Windows refuses an MCP block when it builds
 the rule (the evaluator models the built-in tools' pinned fields only), so
 such a hook is placed and replayed only where its Bash script runs.
+*Fix round after the blind review (2026-12-07):* what a NEW deny guard may
+block is bounded, on every watched tool, Bash included
+(`hook_compiler.deny_breadth_problem`, run before the replay wherever a guard
+is placed: a one-motion or sheet route, a replace into a hook). Its
+`path_regex` must not match an empty value (`x*`, `^`, `(a|)`), and it must
+carry at least one `allow` example whose watched value (the pinned field, the
+block's `field`, or an MCP tool's own name) is not empty, so the replay shows a
+real call it lets through; an allow set of empty values, which every guard lets
+through unread, no longer vouches for a pattern such as `.` that would deny
+every Read. A refusal reads `hook refused: …` and is the line's `bad-line` on a
+sheet. Warning guards never block and are not bounded. A guard already placed
+is never re-judged: activation, regeneration and the self-check replays do not
+run the check. The bytes of the warning scripts and of the Edit/Write deny
+script are pinned beside the Bash deny pin (`tests/test_hc_b_hook_bounds.py`).
 The route verb applies that content **verbatim**
 (byte-identical to the approved diff; P9 — the target is executable);
 a `record_sha` mismatch aborts and forces re-analysis + fresh approval,
@@ -485,6 +499,18 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   a hook route; a re-run is already applied only when that activation matches the gate. Before this a fact could
   not leave an always-loaded file for a hook in one run: its `route` to a hook is refused (a guard needs a
   Trigger), and a `replace` into a pending behavior lesson is refused while the fact is placed.
+  *Fix round after the blind review (2026-12-07):* a mistake in the line's hook block (an example the
+  generated script gets wrong, an invalid block, a new lesson with no Trigger) is the line's `bad-line`, through
+  the same wrapper a route line's hook pre-flight uses, so the steward's repair turn sends it back. With hook
+  activation off (`overseer.hook_activation`), a hook placed now runs in no session, so moving a PLACED lesson
+  onto a hook -- this replace, or a reroute (`route` with `dest: hook` under a reconsider or a premise-moved
+  move) -- is refused as `destination-unavailable`, identically in the preview and the run, with a refusal that
+  says to keep the line where it is; a pending lesson routed to a hook is unchanged (placed-only, as before).
+  The budget brief offers a hook only while activation is on. A hook a replace switched on is announced as one
+  a route switched on: its effect row names the new lesson and carries `hook_activated`
+  (`effects.activates_hook`, `effects.placed_lesson`), so the inbox's "turned on a hook" item, the overseer's
+  `hook-activated` notice and its count see it. A re-run whose hook block differs from the one placed is not
+  already applied: it is refused by name, pointing at a reconsider `route` of the new lesson.
 - **`premises`** *(2026-10-31, S-104)*: a list of at most four premises the lesson rests on, each a
   claim with an optional read-only probe and the baseline the runner recorded when it was last decided; metadata
   class like `follow_up_done` (verb-written, mutable in every status, outside the substance freeze, absent until a

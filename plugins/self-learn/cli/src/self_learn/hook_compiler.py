@@ -73,6 +73,7 @@ __all__ = [
     "HookCompileError",
     "command_for",
     "command_root",
+    "deny_breadth_problem",
     "generate_script",
     "replay_examples",
     "script_for_hook",
@@ -750,6 +751,89 @@ def validate_ere(pattern: str) -> str | None:
     if proc.returncode >= 2:
         return (proc.stderr.strip() or "grep -E rejected the pattern").splitlines()[0]
     return None
+
+
+def matches_empty(pattern: str) -> bool:
+    """Whether the ERE matches an empty value, judged by the engine that
+    runs it (`grep -E` under :data:`SCRIPT_LOCALE`; the rule evaluator on
+    native Windows). An empty line is the input: grep reads no line at all
+    from an empty one. Anything that cannot be judged reads as False; the
+    pattern's own validation (:func:`validate_ere`) reports it."""
+    if os.name == "nt":
+        from . import hook_rules
+
+        try:
+            return bool(hook_rules.compile_pattern(pattern).search(""))
+        except Exception:  # noqa: BLE001 -- validate_ere names a bad pattern
+            return False
+    if locale_problem() is not None:
+        return False
+    try:
+        proc = procs.run_bounded(
+            ["grep", "-qE", "--", pattern],
+            input="\n",
+            timeout=VALIDATE_ERE_TIMEOUT_S,
+            env=dict(os.environ, LC_ALL=SCRIPT_LOCALE),
+        )
+    except procs.BoundedTimeout:
+        return False
+    return proc.returncode == 0
+
+
+def _watched_value(tools: list[str], field: str | None, example: object) -> object:
+    """The value a guard over *tools* would match for *example*: the pinned
+    ``tool_input`` field of the built-in tool it names, the block's
+    ``field`` for an MCP tool, or the MCP tool's own name when the block
+    names no field; ``None`` when no tool of the block covers it."""
+    if not isinstance(example, dict):
+        return None
+    name = example.get("tool_name")
+    tool_input = example.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    for entry in tools:
+        if not tool_covers(entry, name):
+            continue
+        if entry in TOOL_FIELDS:
+            return tool_input.get(TOOL_FIELDS[entry])
+        return tool_input.get(field) if field else name
+    return None
+
+
+def deny_breadth_problem(hook: dict, examples: dict) -> str | None:
+    """S-247 fix round (blind review MINOR-2): why a NEW deny guard is too
+    broad to place, or ``None``. A deny guard blocks a tool call outright,
+    so what it may not match is bounded by two checks the code can make:
+
+    * its pattern must not match an empty value (``x*``, ``^``, ``(a|)``):
+      such a pattern matches every call's value;
+    * it must carry at least one ``allow`` example whose watched value (the
+      field the guard reads) is not empty -- the replay then shows a real
+      call it lets through. Without one, an allow set of empty inputs (which
+      every guard lets through unread) vouches for a pattern like ``.``
+      that denies every Read in every session.
+
+    A warning guard never blocks, so it is not bounded here. Placed guards
+    are never re-judged: this runs where a guard is about to be placed."""
+    if hook_mode(hook) != "deny":
+        return None
+    pattern = hook.get("path_regex")
+    if isinstance(pattern, str) and matches_empty(pattern):
+        return (
+            f"hook.path_regex {pattern!r} matches an empty value, so it would deny every call "
+            "of its tools: a deny guard's pattern must name what it blocks"
+        )
+    tools = [t for t in hook.get("tools") or [] if isinstance(t, str)]
+    field = hook_field(hook)
+    allows = examples.get("allow") if isinstance(examples, dict) else None
+    for example in allows if isinstance(allows, list) else []:
+        value = _watched_value(tools, field, example)
+        if value is not None and value != "":
+            return None
+    return (
+        "a deny guard needs at least one `allow` example whose watched value is not empty "
+        "(a real command, path or field the guard reads and lets through), so the replay "
+        "shows what it does NOT block"
+    )
 
 
 def _sq(text: str) -> str:

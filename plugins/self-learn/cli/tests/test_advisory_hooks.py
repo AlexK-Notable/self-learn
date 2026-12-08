@@ -77,6 +77,16 @@ def claude_dir(tmp_path, monkeypatch):
     return claude
 
 
+@pytest.fixture
+def hooks_on(monkeypatch):
+    """S-243 fix round (blind review MAJOR-3): with hook activation off, a
+    routed lesson is never moved onto a hook (it would load nowhere), so a
+    test of that move, or of its preview, runs with activation on."""
+    from self_learn import config
+
+    monkeypatch.setattr(config, "hook_activation_enabled", lambda home: True)
+
+
 def run_hook(script: Path, payload: dict) -> subprocess.CompletedProcess:
     return subprocess.run([str(script)], input=json.dumps(payload),
                           capture_output=True, text=True)
@@ -471,7 +481,7 @@ def _redecide_line(rid: str, examples: dict | None = None) -> dict:
             "hook": _sheet_hook_input("PreToolUse", examples)}
 
 
-def test_the_repair_preview_reports_a_broken_warn_example_on_a_reconsider_line(tmp_path):
+def test_the_repair_preview_reports_a_broken_warn_example_on_a_reconsider_line(tmp_path, hooks_on):
     from self_learn import steward
 
     rid = "lrn-a7300101"
@@ -567,9 +577,10 @@ def test_a_dry_run_without_reconsidered_is_unchanged(tmp_path):
     path = tmp_path / "sheet.yaml"
     _dump_yaml(path, {"version": 1, "items": [_redecide_line(rid)]})
     sheet = batch.load_sheet(path, home=sandbox.ledger)
-    plain = batch.dry_run(sandbox.ledger, sheet, actor="steward")
+    plain = batch.dry_run(sandbox.ledger, sheet, actor="steward", hook_activation=True)
     assert plain.items[0].state == "would-refuse" and plain.items[0].kind == "status"
-    widened = batch.dry_run(sandbox.ledger, sheet, actor="steward", reconsidered={rid})
+    widened = batch.dry_run(sandbox.ledger, sheet, actor="steward", reconsidered={rid},
+                            hook_activation=True)
     assert widened.items[0].state == "would-apply", widened.items[0].detail
 
 
@@ -581,8 +592,11 @@ def test_the_overseer_moves_a_routed_lesson_to_a_warning_hook(tmp_path, monkeypa
                                                                example):
     """A routed lesson, a reconsider case and a `dest: hook` warn line (the
     formats' own example, the lrn-19f82fc5 shape), applied by the overseer
-    runner with fakes: the hook is placed and parked, not registered,
-    while `overseer.hook_activation` is off."""
+    runner with fakes: the hook is placed and registered. Until the S-243
+    fix round (blind review MAJOR-3) this ran with `overseer.hook_activation`
+    off and the hook was placed but never registered, which left the lesson
+    loaded nowhere; that move is now refused (test_hc_b_replace_to_hook_review.py),
+    so the move is tested where it is allowed, with activation on."""
     from ruamel.yaml import YAML
 
     from self_learn import config
@@ -597,7 +611,8 @@ def test_the_overseer_moves_a_routed_lesson_to_a_warning_hook(tmp_path, monkeypa
     sandbox, _prior = _routed_lesson(tmp_path, rid)
     home = sandbox.ledger
     _enabled(monkeypatch)
-    assert config.hook_activation_enabled(home) is False
+    assert config.hook_activation_enabled(home) is False  # the default
+    monkeypatch.setattr(config, "hook_activation_enabled", lambda h: True)
     parked = _case([rid], "parked", "route")
     parked.update(kind="parked", parked_for="overseer", parked_reason="hook")
     parked_id = _record_case(home, tmp_path / "setup", parked)
@@ -633,9 +648,9 @@ def test_the_overseer_moves_a_routed_lesson_to_a_warning_hook(tmp_path, monkeypa
     assert script.read_text(encoding="utf-8") == meta["script"]
     assert f"{block['event']} warning hook" in meta["script"]
     assert (claude_dir / "hooks" / name).is_symlink()  # placed
-    assert not (claude_dir / "settings.json").exists()  # parked: never registered
+    assert (claude_dir / "settings.json").exists()  # registered: activation is on
     entry = next(h for h in record.history if h.get("event") == "hook-activated")
-    assert "switched off" in (entry.get("note") or "")
+    assert "switched off" not in (entry.get("note") or "")
     hit = run_hook(script, hook_input["examples"]["warn"][0])
     assert json.loads(hit.stdout)["hookSpecificOutput"]["additionalContext"] == (
         f"self-learn {rid}: {block['warn_message']}")

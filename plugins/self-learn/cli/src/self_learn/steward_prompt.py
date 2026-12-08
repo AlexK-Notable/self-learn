@@ -1578,6 +1578,8 @@ def _hook_lines() -> list[str]:
         "  does). Otherwise place the fact where facts go.",
         "  The runner places the script; switching it on stays the user's setting",
         "  (`overseer.hook_activation`), so with it off the hook is placed and not registered.",
+        "  With it off, the runner refuses moving a PLACED lesson onto a hook (a reroute or a",
+        "  `replace` into one): the lesson would load nowhere. Keep such a line where it is.",
     ]
 
 

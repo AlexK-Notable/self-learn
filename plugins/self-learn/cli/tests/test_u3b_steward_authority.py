@@ -332,6 +332,16 @@ def claude_dir(tmp_path, monkeypatch):
     return claude
 
 
+@pytest.fixture
+def hooks_on(monkeypatch):
+    """S-243 fix round (blind review MAJOR-3): with hook activation off, a
+    placed lesson is never moved onto a hook (it would load nowhere), so a
+    test of that move runs with activation on, and the hook is registered."""
+    from self_learn import config
+
+    monkeypatch.setattr(config, "hook_activation_enabled", lambda home: True)
+
+
 def _behavior_lesson(env, rid: str) -> str:
     return _seed(env.ledger, rid, record=make_behavior(record_id=rid, trigger=HOOK_TRIGGER))
 
@@ -475,7 +485,7 @@ def _assert_moved_to_a_hook(env, rid: str, claude_dir: Path, *, by: str) -> None
 
 
 def test_the_steward_moves_a_routed_lesson_to_a_hook_through_a_reconsider_case(
-    tmp_path, monkeypatch, claude_dir, roots
+    tmp_path, monkeypatch, claude_dir, roots, hooks_on
 ):
     from test_steward import _configure_steward
     from test_steward_inputs import _fire
@@ -544,7 +554,7 @@ def test_a_route_on_a_routed_lesson_without_a_reconsider_case_is_still_refused(t
 
 
 def test_the_overseer_moves_a_routed_lesson_to_a_hook_the_ec93fb36_shape(
-    tmp_path, monkeypatch, claude_dir
+    tmp_path, monkeypatch, claude_dir, hooks_on
 ):
     """Run `ec93fb36`: a routed lesson, broken while loaded, parked by the
     steward as `hook`; the overseer decides it should become a hook. Before

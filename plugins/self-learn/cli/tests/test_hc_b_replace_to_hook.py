@@ -133,7 +133,8 @@ def _head(repo: Path) -> str:
 @pytest.mark.parametrize("actor", ["overseer", "steward"])
 def test_one_replace_line_makes_a_placed_fact_a_hook(env, claude_dir, actor):
     before = _head(env.home)
-    result = batch.run(env.home, _sheet(env.tmp, [_line()]), no_push=True, actor=actor)
+    result = batch.run(env.home, _sheet(env.tmp, [_line()]), no_push=True, actor=actor,
+                       hook_activation=True)
     (item,) = result.items
     assert item.state == "applied", item.detail
     old = _rec(env.home, FACT)
@@ -152,13 +153,15 @@ def test_one_replace_line_makes_a_placed_fact_a_hook(env, claude_dir, actor):
     assert any(h.get("event") == "hook-activated" for h in new.history)  # activation ran
     assert f"made {new.id}" in (item.detail or "")
     # a re-run of the same line is already applied
-    again = batch.run(env.home, _sheet(env.tmp, [_line()], name="again"), no_push=True, actor=actor)
+    again = batch.run(env.home, _sheet(env.tmp, [_line()], name="again"), no_push=True, actor=actor,
+                       hook_activation=True)
     assert [i.state for i in again.items] == ["already-applied"]
 
 
 def test_the_preview_runs_the_hook_pre_flight_and_writes_nothing(env):
     head = _head(env.home)
-    ok = batch.dry_run(env.home, _sheet(env.tmp, [_line()]), actor="overseer")
+    ok = batch.dry_run(env.home, _sheet(env.tmp, [_line()]), actor="overseer",
+                        hook_activation=True)
     assert [i.state for i in ok.items] == ["would-apply"], ok.items
     # an example the generated script gets wrong refuses the line, in preview as in the run
     broken = {**HOOK, "examples": {**HOOK["examples"], "allow": [
@@ -166,7 +169,8 @@ def test_the_preview_runs_the_hook_pre_flight_and_writes_nothing(env):
         {"tool_name": "Bash", "tool_input": {"command": "pgrep -l node"}},
     ]}}
     bad = batch.dry_run(env.home, _sheet(env.tmp, [_line(hook=broken)], name="bad"),
-                        actor="overseer")
+                        actor="overseer",
+                        hook_activation=True)
     assert [i.state for i in bad.items] == ["would-refuse"], bad.items
     assert _head(env.home) == head
     assert _rec(env.home, FACT).status == "routed"
@@ -184,12 +188,14 @@ def test_a_person_s_sheet_is_refused_as_for_a_hook_route(env):
 
 def test_the_refusals_that_remain_name_their_fix(env):
     # no kind: a fact rewritten as behavior needs one (the 2026-11-13 refusal)
-    no_kind = batch.dry_run(env.home, _sheet(env.tmp, [_line(kind=None)]), actor="overseer")
+    no_kind = batch.dry_run(env.home, _sheet(env.tmp, [_line(kind=None)]), actor="overseer",
+                        hook_activation=True)
     assert [i.state for i in no_kind.items] == ["would-refuse"]
     assert "needs `kind:` on the line" in (no_kind.items[0].detail or "")
     # a route of the fact itself to a hook: a guard needs a Trigger (the 2026-11-16 refusal)
     route = batch.dry_run(env.home, _sheet(env.tmp, [
-        {"id": FACT, "verb": "route", "dest": "hook", "hook": HOOK}], name="r"), actor="overseer")
+        {"id": FACT, "verb": "route", "dest": "hook", "hook": HOOK}], name="r"), actor="overseer",
+                        hook_activation=True)
     assert [i.state for i in route.items] == ["would-refuse"]
     # dest: hook with no compile input, and a compile input with another dest
     with pytest.raises(verbs.SheetLineError, match="never from lesson text"):

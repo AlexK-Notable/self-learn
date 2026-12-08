@@ -21,6 +21,7 @@ overseer lane switches its import).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -30,6 +31,9 @@ from .records import Record
 
 __all__ = [
     "ALWAYS_LOADED_VERBS",
+    "HOOK_PLACING_VERBS",
+    "activates_hook",
+    "placed_lesson",
     "SOME_SESSIONS_CLASSES",
     "always_loaded_user_scope",
     "Lookup",
@@ -54,6 +58,29 @@ __all__ = [
 #: never said so (a replace of a user-scope CLAUDE.md lesson recorded
 #: ``always_loaded: false``).
 ALWAYS_LOADED_VERBS = frozenset({"route", "retire", "supersede", "grad" + "uate", "replace"})
+#: S-243 (fix round, blind review MAJOR-2): the sheet verbs that place a
+#: lesson on a hook with `dest: hook` -- a route (fresh, or a reroute), and
+#: a replace whose new lesson goes to the hook. With the activation gate on,
+#: each is an activation, and every surface that announces one (the inbox's
+#: "turned on a hook", the overseer's cue and count) reads this ONE set.
+HOOK_PLACING_VERBS = frozenset({"route", "replace"})
+_MADE_RE = re.compile(r"\bmade (lrn-[0-9a-f]{8})\b")
+
+
+def activates_hook(verb: object, destination: object) -> bool:
+    """Whether an applied sheet line placed a lesson on a hook."""
+    return destination == "hook" and verb in HOOK_PLACING_VERBS
+
+
+def placed_lesson(verb: object, destination: object, lesson: str, detail: object) -> str:
+    """The lesson a line placed: for a ``replace`` into a hook, the NEW
+    lesson the replace made (its receipt detail begins ``made <id>``), whose
+    hook was switched on; otherwise the line's own lesson."""
+    if verb == "replace" and destination == "hook" and isinstance(detail, str):
+        found = _MADE_RE.search(detail)
+        if found:
+            return found.group(1)
+    return lesson
 
 #: The placement classes (:data:`always_loaded.PLACEMENT_CLASSES`) of an
 #: instruction file that loads only in SOME sessions: the inbox names these
@@ -307,10 +334,14 @@ def effect_row(
     hook_activation: bool,
     at: str | None = None,
     case: str | None = None,
+    retired: str | None = None,
 ) -> dict:
     """One ``attention_effects`` row for an applied sheet line. A ``route``
     to ``hook`` is an activation exactly when ``overseer.hook_activation``
-    was on for the run (otherwise the hook is placed but inert)."""
+    was on for the run (otherwise the hook is placed but inert).
+    *retired* is the lesson a ``replace`` into a hook took off its file when
+    *lesson* is the new one (:func:`placed_lesson`): the row still says the
+    line changed an always-loaded file when the retired lesson's line did."""
     place = (lesson_placement(home, lesson, destination)
              if verb in ALWAYS_LOADED_VERBS else None)
     return {
@@ -319,9 +350,13 @@ def effect_row(
         "verb": verb,
         "destination": destination,
         "always_loaded": bool(
-            verb in ALWAYS_LOADED_VERBS and always_loaded_user_scope(home, lesson)
+            verb in ALWAYS_LOADED_VERBS and (
+                always_loaded_user_scope(home, lesson)
+                or (retired is not None and retired != lesson
+                    and always_loaded_user_scope(home, retired))
+            )
         ),
-        "hook_activated": bool(hook_activation and verb == "route" and destination == "hook"),
+        "hook_activated": bool(hook_activation and activates_hook(verb, destination)),
         # S-245: where the line is, so the inbox names the file and who
         # loads it; a verb that changes no placed line records none.
         **({"placement": place} if place is not None else {}),
@@ -344,8 +379,11 @@ def rows_for_sheet(
         fields = getattr(item, "fields", None) or {}
         dest = fields.get("dest") if isinstance(fields, dict) else None
         out.append(effect_row(
-            home, lesson=result.id, verb=result.verb,
+            home,
+            lesson=placed_lesson(result.verb, dest, result.id, getattr(result, "detail", None)),
+            verb=result.verb,
             destination=dest if isinstance(dest, str) else None,
             hook_activation=hook_activation, case=getattr(sheet_items, "case", None),
+            retired=result.id,
         ))
     return out

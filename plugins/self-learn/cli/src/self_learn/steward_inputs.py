@@ -1629,7 +1629,8 @@ def _canon_decide_lines(case: str) -> list[str]:
 
 
 def _placement_decide_lines(
-    predecessor: object, placement_ids: list[str], *, cases_differ: bool = False
+    predecessor: object, placement_ids: list[str], *, cases_differ: bool = False,
+    hooks_on: bool = True,
 ) -> list[str]:
     """The [how to decide it] lines for a placement mover (02 §3a.10.7).
     *cases_differ*: the lessons of this block's `@intact` group are not all
@@ -1686,7 +1687,7 @@ def _placement_decide_lines(
             "lesson): park it with your tentative answer.",
         ]
     if "@budget" in placement_ids:
-        out += _budget_decide_lines(case)
+        out += _budget_decide_lines(case, hooks_on=hooks_on)
     if "@canon" in placement_ids:
         out += _canon_decide_lines(case)
     if "@disputed" in placement_ids:
@@ -1698,19 +1699,40 @@ def _placement_decide_lines(
     return out
 
 
-def _budget_decide_lines(case: str) -> list[str]:
-    """S-147: the [how to decide it] lines of an ``@budget`` mover."""
+def _hooks_on(home: Path) -> bool:
+    """``overseer.hook_activation`` for a brief; unreadable reads as off,
+    the side that never recommends an inert hook."""
+    from . import config  # late: a registry module
+
+    try:
+        return bool(config.hook_activation_enabled(home))
+    except Exception:  # noqa: BLE001 -- a brief never fails on a setting read
+        return False
+
+
+def _budget_decide_lines(case: str, *, hooks_on: bool = True) -> list[str]:
+    """S-147: the [how to decide it] lines of an ``@budget`` mover.
+    *hooks_on*: ``overseer.hook_activation``. Off, a hook placed now runs in
+    no session, and the runner refuses moving a placed line onto one
+    (S-243 fix round, blind review MAJOR-3), so the brief does not offer it."""
+    hook_line = (
+        "  - it is about one command or one tool call: a warning hook (`route`, `dest: hook`, "
+        "its `hook` block; applied as a reroute). A Fact has no Trigger to guard, so for a "
+        "fact it is one `replace` line instead: `type: behavior`, a `kind`, `trigger`, "
+        "`instruction`, `dest: hook` and the same `hook` block; the fact's line leaves the "
+        "file in the same motion;"
+        if hooks_on else
+        "  - a warning hook is not open now: hook activation (`overseer.hook_activation`) is "
+        "off, so a hook placed now runs in no session, and the runner refuses moving this "
+        "line onto one. Choose among the places below, or keep the line;"
+    )
     return [
         f"[how to decide what leaves the always-loaded file] in {case}. Every session of every "
         "project pays for each line of that file, and the user's rule is that it holds only "
         "lessons about high-value problems that recur across many sessions and many projects. "
         "The file is over its budget, so the question is where this lesson is cheapest to "
         "carry and still met, in this order:",
-        "  - it is about one command or one tool call: a warning hook (`route`, `dest: hook`, "
-        "its `hook` block; applied as a reroute). A Fact has no Trigger to guard, so for a "
-        "fact it is one `replace` line instead: `type: behavior`, a `kind`, `trigger`, "
-        "`instruction`, `dest: hook` and the same `hook` block; the fact's line leaves the "
-        "file in the same motion;",
+        hook_line,
         "  - it only matters while certain files are being read or edited: a path-scoped rule "
         "(`route`, `dest: claude-md:rules:<topic>`, with `rules_paths`);",
         "  - its evidence is from one project: that project (`replace` with `to: <the "
@@ -1801,6 +1823,7 @@ def render_premise_moved(
         lines += _placement_decide_lines(
             predecessor, [str(m.get("premise")) for m in placed],
             cases_differ=any(m.get("cases_differ") for m in placed),
+            hooks_on=_hooks_on(home),
         )
     stats = {"items": 0, "excerpted": 0, "excerpt_chars": 0, "verdicts": {}, "moved": len(items)}
     return "\n".join(lines), stats

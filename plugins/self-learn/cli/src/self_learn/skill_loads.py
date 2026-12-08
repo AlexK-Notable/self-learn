@@ -235,7 +235,7 @@ def _first_timestamp(path: Path) -> str | None:
                     continue
                 try:
                     row = json.loads(raw)
-                except ValueError:
+                except Exception:  # noqa: BLE001 -- S-248 fix round: a pathological row is skipped
                     continue
                 if isinstance(row, dict):
                     stamp = _row_time(row)
@@ -260,14 +260,40 @@ def _scan(path: Path, offset: int) -> tuple[list[tuple[str, str, str | None]], i
             position += len(raw)
             if _MARKER_BYTES not in raw:
                 continue
+            # S-248 fix round (blind review MINOR-3): a row that does not
+            # parse or read back as a load -- malformed JSON, or nested deep
+            # enough to raise RecursionError, which the miner guards against
+            # too -- is skipped, and the offset still moves past it, so the
+            # same row never stops every later sweep.
             try:
                 row = json.loads(raw)
-            except ValueError:
+                found = load_of(row)
+                loaded_at = _row_time(row) if found is not None else None
+            except Exception:  # noqa: BLE001 -- skip the row, never the sweep
                 continue
-            found = load_of(row)
             if found is not None:
-                loads.append((found[0], found[1], _row_time(row)))
+                loads.append((found[0], found[1], loaded_at))
     return loads, position
+
+
+def _entry(value: object) -> dict:
+    """One file's record in the state, or ``{}`` when the cache holds
+    something else there (damage): that file is read again from the start,
+    and its ``skills`` list is kept only when it is a list of names."""
+    if not isinstance(value, dict):
+        return {}
+    entry = dict(value)
+    skills = entry.get("skills")
+    if skills is not None and not (
+        isinstance(skills, list) and all(isinstance(name, str) for name in skills)
+    ):
+        entry.pop("skills", None)
+    try:
+        offset = int(entry.get("offset", 0) or 0)
+    except (TypeError, ValueError):
+        offset = 0
+    entry["offset"] = max(offset, 0)
+    return entry
 
 
 def sweep(
@@ -311,13 +337,13 @@ def sweep(
         if session in skipped or not _SESSION_RE.match(session):
             continue
         key = str(path)
-        entry = dict(files.get(key) or {})
+        entry = _entry(files.get(key))
         try:
             size = path.stat().st_size
         except OSError:
             result.unreadable += 1
             continue
-        offset = int(entry.get("offset", 0) or 0)
+        offset = int(entry.get("offset", 0))
         if size < offset:  # rewritten or truncated: read it again
             offset = 0
         if first:
@@ -328,7 +354,7 @@ def sweep(
             continue
         if "self" not in entry or entry.get("self") is None:
             owner = root / path.relative_to(root).parts[0] / f"{session}.jsonl" if subagent else path
-            known = (files.get(str(owner)) or {}).get("self") if subagent else None
+            known = _entry(files.get(str(owner))).get("self") if subagent else None
             entry["self"] = known if known is not None else _is_self_session(owner)
         if entry.get("self"):
             result.skipped_self += 1

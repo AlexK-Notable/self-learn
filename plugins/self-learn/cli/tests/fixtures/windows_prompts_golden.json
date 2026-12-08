@@ -8,9 +8,9 @@
     "premise_tool.definition": "1263351039a8348de78ad5c12bb6d7d8f419de840b794999395358bf75ad03d2",
     "overseer.phase_b_prompt": "771633a79a8144b81733bad8d742674febd5527b3933b7965b762b84944c8e22",
     "overseer.phase_b_prompt_no_discovery": "30bb060d93f09caead53d8a53949f24d8996fa7c63a49c2c78a95ec2b0a1497f",
-    "overseer.formats_readme_b": "5b6ae5b4aa3ce5eb501002d5e27e189c9c6954d96dc144ee750d4ab8380b178d",
-    "steward.output_contract": "e85d0db7b12497f84aece2d6831bd004478314c926c8767a68183667d3ef0af3",
-    "steward.output_contract_owned": "6b4ab6ce3de76e92b57ec150312c025f06584f9897f6d49479034be1d8cfb704"
+    "overseer.formats_readme_b": "5f60173537505eae0363a095d6abdcf4fdc3e187d6114d0964856b3d61943757",
+    "steward.output_contract": "c70c8ef4c1394a762a8b267dcf5fdc0da44c6ef870bb648cfad414b55c8959c4",
+    "steward.output_contract_owned": "6a5edeb0d6d0ed8743393d55953460d95701ee40b3df80c2b841ddcf384fe298"
   },
   "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents"
 }

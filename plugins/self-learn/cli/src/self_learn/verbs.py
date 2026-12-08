@@ -2929,6 +2929,18 @@ def _resolve_hook_target(home: Path, record: Record, bucket_dir: Path) -> Target
     return spec
 
 
+def _refuse_broad_deny(hook: dict, examples: dict) -> None:
+    """S-247 fix round: a new deny guard too broad to place
+    (`hook_compiler.deny_breadth_problem`) is refused before its replay, on
+    every path that places a guard (a one-motion or sheet route, a replace
+    into a hook, a reviewed proposal). A placed guard is never re-judged."""
+    from .hook_compiler import deny_breadth_problem
+
+    problem = deny_breadth_problem(hook, examples)
+    if problem is not None:
+        raise VerbError(f"hook refused: {problem}")
+
+
 def _replay_hook_examples(
     script: str, examples: dict, hook: dict | None = None, record_id: str | None = None
 ) -> None:
@@ -3135,6 +3147,7 @@ def _prepare_one_motion_hook(
     # instead of leaving a live pyright false-positive.
     assert spec.target is not None
     hook = data["hook"]
+    _refuse_broad_deny(hook, data["examples"])
     _replay_hook_examples(data["script"], data["examples"], hook, record.id)
 
     rel = spec.target.relative_to(spec.host_path).as_posix()
@@ -3226,6 +3239,7 @@ def _prepare_hook_route(
     # instead of leaving a live pyright false-positive.
     assert spec.target is not None
     hook = data["hook"]
+    _refuse_broad_deny(hook, data["examples"])
     _replay_hook_examples(script, data["examples"], hook, record.id)
 
     rel = spec.target.relative_to(spec.host_path).as_posix()
@@ -7615,6 +7629,7 @@ def route_direct(
     subject: str | None = None,
     execution: execution_evidence.ExecutionRef | None = None,
     stamp_by: str | None = None,
+    sheet_hook: bool = False,
 ) -> VerbResult:
     """``teach --route``'s writer (02 §2 lifecycle note): the composed,
     not-yet-on-disk record is written DIRECTLY into its bucket's
@@ -7744,7 +7759,12 @@ def route_direct(
         # scan, and the M3-12 replay — every refusal lands before any
         # write.
         hook_route: _HookRoute | None = None
-        if destination == "hook":
+        if destination == "hook" and sheet_hook:
+            # S-243 fix round: a replace line's hook block, classed as a
+            # route line's is (`_prepare_sheet_hook`).
+            hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+            spec = hook_route.spec
+        elif destination == "hook":
             hook_route = _prepare_one_motion_hook(
                 home, record, bucket_dir, hook_input
             )
@@ -8390,7 +8410,12 @@ def _preflight_replace(
         # compile input, the replay of every example -- runs here first,
         # writing nothing, so a preview refuses what the run would.
         destination, ref_name = "hook", None
-        hook_route = _prepare_one_motion_hook(home, record, bucket_dir, hook_input)
+        # Fix round (blind review MAJOR-1): through the route line's own
+        # wrapper, so a mistake in the line's hook block (a failed replay,
+        # an invalid block, a lesson with no Trigger) is the line's
+        # `bad-line`, sent back to the deciding agent, exactly as on a route
+        # line -- never `unclassified` or a question for a person.
+        hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
         _retirement_preflight(
             home, first, first_path.parent.parent, warnings,
             user_claude_md=user_claude_md, after_route=(hook_route.spec, record),
@@ -8628,6 +8653,7 @@ def replace_lesson(
                 home, plan.record, dest=plan.dest, by=by or "human", note=body,
                 no_push=no_push, user_claude_md=user_claude_md,
                 project_path=plan.project_path, hook_input=plan.hook_input,
+                sheet_hook=plan.hook_input is not None,
                 follow_up=plan.follow_up, allow_empty_glob=False,
                 rules_paths=rules_paths, allow_unpathed=False, one_motion_gate=False,
                 subject=_replace_subject(record_id, plan.new_id, plan.dest),

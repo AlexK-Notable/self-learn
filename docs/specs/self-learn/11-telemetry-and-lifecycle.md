@@ -335,7 +335,15 @@ any sweep or load it says the loads are not observed and prints no counts
 (`report --json` key `skill_loads`; `state: not-observed` with every count
 null). The block is also a conditions-feed row (`report.skill_loads`), so the
 steward weighs a skill destination with it, and it feeds two overseer health
-rows (02 §3a, S-249).
+rows (02 §3a, S-249). *Fix round after the blind review (2026-12-07):* the
+sweep skips what it cannot read instead of failing. A transcript row that does
+not parse or read back as a load (malformed JSON, or nested deep enough to raise
+`RecursionError`) is skipped and the offset still moves past it, and a damaged
+entry in the cache's `files` map (not a mapping, an offset that is not a
+number, a `skills` value that is not a list of names) reads as a file not read
+yet; the state is then saved as usual. Before, one such row or entry raised out
+of the sweep, the state was never saved, and the same failure repeated every
+night.
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing

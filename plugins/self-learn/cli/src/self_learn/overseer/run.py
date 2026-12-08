@@ -7368,13 +7368,19 @@ def _execute_manifest(
             )
             if item_result is not None and item_result.state in {"applied", "already-applied"}:
                 notice_ids.append(item_result.id)
+                # S-243 fix round (blind review MAJOR-2): a replace line
+                # into a hook switches a hook on as a route line does, and
+                # the lesson whose hook it is is the one the replace made.
+                placed = effects_mod.placed_lesson(
+                    sheet_item.verb, sheet_item.fields.get("dest"), item_result.id,
+                    item_result.detail,
+                )
                 hook_activated = bool(
                     gate
-                    and sheet_item.verb == "route"
-                    and sheet_item.fields.get("dest") == "hook"
+                    and effects_mod.activates_hook(sheet_item.verb, sheet_item.fields.get("dest"))
                 )
                 if hook_activated:
-                    hook_ids.append(item_result.id)
+                    hook_ids.append(placed)
                 # S-122 (§3.8; critique 8): the inbox's row
                 # for this applied lesson, built from the same facts as the
                 # cue below. A line an earlier attempt applied
@@ -7382,9 +7388,9 @@ def _execute_manifest(
                 # lesson, verb and destination.
                 dest = sheet_item.fields.get("dest")
                 effect = effects_mod.effect_row(
-                    home, lesson=item_result.id, verb=sheet_item.verb,
+                    home, lesson=placed, verb=sheet_item.verb,
                     destination=dest if isinstance(dest, str) else None,
-                    hook_activation=gate, case=case_id,
+                    hook_activation=gate, case=case_id, retired=item_result.id,
                 )
                 # F-01: the case is part of the row's identity, so the
                 # Inbox attaches a correction to the case that applied it.
@@ -7405,7 +7411,7 @@ def _execute_manifest(
                         "close_call": bool(recipe_item.get("close_call")),
                     }
                 )
-            if sheet_item.verb == "route" and sheet_item.fields.get("dest") == "hook":
+            if effects_mod.activates_hook(sheet_item.verb, sheet_item.fields.get("dest")):
                 if item_result is not None:
                     detail = item_result.detail or item_result.state
                     if detail.startswith(f"{item_result.id}:"):
