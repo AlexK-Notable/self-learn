@@ -2095,6 +2095,19 @@ def _surface_reach(home: Path, claude_dir: Path, rows=None) -> dict:
     }
 
 
+def _skill_loads(home: Path, today: date, events: list[dict], *, flush_state: str) -> dict:
+    """S-HC-D1: the ``skill_loads`` block (``skill_loads.section``): per
+    skill bucket holding placed lessons, the sessions that loaded the skill
+    and since when that is observed. Never fails the report: a block that
+    cannot be built says so."""
+    from . import skill_loads  # deferred: skill_loads reaches the miner lazily
+
+    try:
+        return skill_loads.section(home, today=today, events=events, flush_state=flush_state)
+    except Exception as exc:  # noqa: BLE001 -- one block never ends the report
+        return {"state": "unavailable", "reason": f"{type(exc).__name__}: {exc}"[:200], "skills": []}
+
+
 def gather(
     home: Path | str,
     *,
@@ -2312,6 +2325,8 @@ def gather(
         # web UI's read) events may wait in the spool, uncounted here.
         "telemetry_filing": {**filing_state(home), "flush_state": flush_state},
         "reference_shelf": _reference_shelf(home, today, flush_state=flush_state),
+        # S-HC-D1: per skill holding placed lessons, the sessions that loaded it.
+        "skill_loads": _skill_loads(home, today, events, flush_state=flush_state),
         "context_budget": context_budget(home, today, flush_state=flush_state),
         "surface_reach": _surface_reach(home, claude_dir, reach_rows),
         # S-203: lessons and guards inactive on this machine
@@ -2332,6 +2347,15 @@ def render_json(facts: dict) -> str:
 
 def _pct(value: float | None) -> str:
     return "n/a" if value is None else f"{round(value * 100)}%"
+
+
+def _skill_loads_lines(block: object) -> list[str]:
+    """S-HC-D1: the text of the ``skill_loads`` block, its own section."""
+    from . import skill_loads  # deferred, as in `_skill_loads`
+
+    if isinstance(block, dict) and block.get("state") == "unavailable":
+        return ["", f"Skill loads: could not be read ({block.get('reason')})"]
+    return skill_loads.render_lines(block if isinstance(block, dict) else None)
 
 
 def render_text(facts: dict) -> str:
@@ -2504,6 +2528,8 @@ def render_text(facts: dict) -> str:
             else:
                 reads = "reads: ABSENT (not instrumented)"
             lines.append(f"  {label}: {row['records']} record(s) — {reads}")
+
+    lines.extend(_skill_loads_lines(facts.get("skill_loads")))
 
     # u-cap code gate r1, MAJOR 4: `render_text` never consumed
     # `context_budget` at all (a `self-learn report` without --json

@@ -102,6 +102,15 @@ a finding for the overseer (never permission to start unrelated work
 yourself). You do not need to compare every possible destination — only
 the ones a reasonable second reader would ask about.
 
+A skill reaches a lesson's moment only in the sessions that load it. The
+conditions' `report.skill_loads` says, for each skill that holds placed
+lessons, how many sessions loaded it in the window and when it was last
+loaded, read from the transcripts. Before you route into an existing
+skill, look at its row: a skill no observed session loaded is not a cheap
+place that reaches the moment, it is a place nothing reaches, and the
+reason you would give for it does not hold. A `state` of `not-observed`
+means nobody has looked yet; then the row is no evidence either way.
+
 Then name the exact intended change, or the deliberate no-action choice,
 and what would change your mind. Write the deciding reason, not a vote:
 "reject" or "route" is not itself a decision, the reason and its evidence

@@ -194,6 +194,7 @@ NOT_REPO_TRUTH = {
     # 2026-11-12 (S-144, S-148): three cache-only writers, none of them repo truth.
     "steward._note_crash": "XDG cache: <cache>/steward/crashes.jsonl, the causes of crashed steward jobs",
     "canon_watch._write": "XDG cache: <cache>/premises/canon-watch/, snapshots of the user's hand-written text and the changes seen",
+    "skill_loads._save_state": "XDG cache: <cache>/skill-loads/state.json, the skill-load sweep's per-transcript byte offsets and observed_since (S-HC-D1); never ledger truth",
     "premise_sweep._canon_semantic": "XDG cache: <cache>/premises/canon-watch/semantic-<sha>.json, one change's embedding neighbours",
     # U-cleanup-B (§8.1): worker.write_settings_file is DELETED — the batch
     # round no longer writes a settings file at all (settings=None for the

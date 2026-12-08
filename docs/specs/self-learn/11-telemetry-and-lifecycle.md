@@ -310,6 +310,32 @@ plane, fixes the mechanism.
 | `recurrence-suspect` | worker harness (CLI) | matched record id, origin id, similarity basis label, optional `moment` (entry UUID), `line_format: newline-v1` on new miner events |
 | `staleness-flag` | env sweep (CLI) | component, from-version, to-version |
 | `surface-budget` | compilers (CLI, inside verb flow) | target, words, cap, overflow: bool |
+| `skill-load` | the nightly miner's skill-load sweep (`skill_loads.py`, S-HC-D1), code only, never `telemetry note` | `skill` (the skill directory's name), `session` (the transcript's session id; a subagent's load carries its parent session), `loaded_at` (the transcript row's own time), `how: tool \| command` (the Skill tool, or started without it: a typed `/<name>`), `subagent: bool` — ids, times and enums only |
+
+**Skill loads (2026-12-07, S-HC-D1; schema v5).** A lesson placed in a skill
+reaches a session only when the session loads the skill, and until this
+amendment no load was observed. Claude Code writes one row for both ways a
+skill starts: a `user` row marked `isMeta` whose text begins `Base directory
+for this skill: <dir>`, carrying a `sourceToolUseID` when the Skill tool
+started it. The nightly miner, under its lock and before it walks, reads every
+transcript under the transcripts directory (main files and
+`<session>/subagents/**/agent-*.jsonl`) from the byte offset its last sweep
+reached (`<cache>/skill-loads/state.json`) and spools one `skill-load` per
+skill per file, then flushes. It skips a session whose first user turn is
+self-learn's own prompt (the miner's M-5 test) and a session in
+`miner.skip_sessions`. It was chosen over a hook on the Skill tool because a
+hook never sees a typed `/<name>`, needs a `settings.json` entry on every
+machine, and cannot look back; the first sweep covers every transcript still on
+disk and records the earliest row time it saw as `observed_since`. Readers
+count sessions, not events, so a re-read after a lost cache or a load in both
+a session and its subagent counts once. `self-learn report` prints, per skill
+bucket holding placed lessons, the placed count, the sessions that loaded it in
+30 days, how many ever, and the last load, or "not loaded since <start>"; before
+any sweep or load it says the loads are not observed and prints no counts
+(`report --json` key `skill_loads`; `state: not-observed` with every count
+null). The block is also a conditions-feed row (`report.skill_loads`), so the
+steward weighs a skill destination with it, and it feeds two overseer health
+rows (02 §3a, S-HC-D2).
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
