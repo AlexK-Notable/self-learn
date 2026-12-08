@@ -272,7 +272,20 @@ or `PostToolUse` for `warn` only); a warn block carries `warn_message` (at most
 2,000 characters, newlines allowed) in place of `deny_message`, and its examples
 are `{allow, warn}`. The keys are a closed set per mode. `routing.hook` records
 `mode`/`event` when the block states them and the message under its mode's key;
-a payload with neither reads as deny + PreToolUse. The route verb applies that content **verbatim**
+a payload with neither reads as deny + PreToolUse. *S-HC-C3 (2026-12-07):*
+`tools` may name `Read` (matched on `tool_input.file_path`, as Edit and
+Write are) and MCP tools, as `mcp__<server>__<tool>` or
+`mcp__<server>__.*` for every tool of one server (letters, digits, `_`, `-`
+only; `hook_compiler.MCP_TOOL_RE`). An MCP tool has no pinned field: the
+block's optional `field` names the one top-level `tool_input` key its regex
+reads (a jq identifier, `hook_compiler.INPUT_FIELD_RE`), and without it the
+regex reads the tool's own name; `field` is refused on a block that names no
+MCP tool. An example's `tool_name` must be one the block's tools cover (a
+server pattern covers its server's tools). `routing.hook` records `field`
+when the block states it. Native Windows refuses an MCP block when it builds
+the rule (the evaluator models the built-in tools' pinned fields only), so
+such a hook is placed and replayed only where its Bash script runs.
+The route verb applies that content **verbatim**
 (byte-identical to the approved diff; P9 — the target is executable);
 a `record_sha` mismatch aborts and forces re-analysis + fresh approval,
 never silent regeneration (`08-build-plan.md` §8.1).
@@ -1744,6 +1757,19 @@ own subtree.*
    `{lesson, verb, destination, always_loaded, hook_activated, at}`, written
    by both runners. It is never mixed into `ledger_effects`, which stays
    `execution_evidence`'s crash-recovery proof list.
+   *S-HC-C1 (2026-12-07):* `always_loaded` is true only for a line of the
+   user's own `CLAUDE.md` (a user-scope `claude-md` route with no `rules`
+   variant, or a retirement covered by it); a path-scoped rules file loads
+   only when a matching file is read and is never always-loaded. `replace`
+   joins `route`, `retire` and `supersede` as a verb that can change such a
+   line. A row for one of those verbs also records `placement: {class,
+   destination, topic, project, local}`, where `class` is one of `always`,
+   `rules`, `project`, `hook`, `new-skill`, `skill-md`, `reference`, `other`
+   (`always_loaded.placement_class`). Rows written before this carry no
+   `placement`; readers (`effects.row_always_loaded`, `row_some_sessions`)
+   derive it from the row's `destination` and the lesson, so an older row
+   that called a rules file always-loaded, or missed a `replace` in the
+   user's `CLAUDE.md`, reads correctly.
 
 ### 3a.2 Decision-case record
 
@@ -5347,7 +5373,13 @@ a STOPPED intent 24 hours old; a job with no completed run for 72 hours and
 failures since, with no hold cause), the case index for tampered parked
 cases, `cases/runs/*.json` for run digests and their `attention_effects`
 (whichever runner wrote them: answer 5; a digest's refs lead with the
-run's case ids, then its decided lessons), `grant-uses.jsonl`, `hosts.yaml`
+run's case ids, then its decided lessons; *S-HC-C1:* a row that changed a
+line of the user's `CLAUDE.md` is `decided.always-loaded`, "a line every
+session loads", flagged; one that changed a path-scoped rules file or a
+project's `CLAUDE.md`/`CLAUDE.local.md` is `decided.instruction-line`, not
+flagged, titled with the rules file's topic or the project's name and saying
+which sessions load it; a hook item says whether the hook warns or blocks),
+`grant-uses.jsonl`, `hosts.yaml`
 (a plain registration that appeared since the inbox last looked; the first
 read only learns, `<cache>/attention/registrations.json`, and records that
 it looked even when it found none; no record names who registered it, so

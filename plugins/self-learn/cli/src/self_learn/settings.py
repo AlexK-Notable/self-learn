@@ -1992,7 +1992,8 @@ REGISTRY += (
 ATTENTION_CODE_KINDS: tuple[str, ...] = (
     "hold.credentials", "hold.money", "broken.host", "broken.stopped", "broken.job",
     "conflict.case-tampered", "approved.pending", "decided.overseer-run",
-    "decided.steward-run", "decided.always-loaded", "decided.hook-activated",
+    "decided.steward-run", "decided.always-loaded", "decided.instruction-line",
+    "decided.hook-activated",
     "decided.ask-default", "decided.reading", "decided.grant-use", "decided.registration",
     "decided.skill", "decided.notice", "decided.withdrawn", "decided.approved-done",
     "decided.ledger-paths",

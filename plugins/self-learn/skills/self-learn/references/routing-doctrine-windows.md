@@ -49,7 +49,7 @@ lookbehind), `\d` (write `[0-9]`), `\t`, `\n` and every other backslash
 escape not listed above, back-references (`\1`), a range with a non-ASCII
 end, and an anchor or word boundary inside a repeated group.
 
-**On this Windows machine: paths.** An Edit or Write `file_path` is an
+**On this Windows machine: paths.** An Edit, Write or Read `file_path` is an
 absolute Windows path: a drive letter, backslashes
 (`C:\Users\you\ha\.storage\auth`), sometimes forward slashes, in any letter
 case (NTFS names are case-insensitive). Match a folder as `[\\/]name[\\/]`
@@ -61,9 +61,10 @@ which keep every backslash as written.
 destination: hook
 alternates: [skill-md]     # always include a non-hook alternate
 hook:
-  tools: [Edit, Write]     # subset of Edit | Write | Bash; on Windows a guard
-                           #   on Bash also watches the PowerShell tool
-  path_regex: '[\\/]\.[Ss]torage[\\/]'  # ERE, applied to Edit/Write
+  tools: [Edit, Write]     # subset of Edit | Write | Read | Bash; on Windows a
+                           #   guard on Bash also watches the PowerShell tool,
+                           #   and no guard can watch an MCP tool
+  path_regex: '[\\/]\.[Ss]torage[\\/]'  # ERE, applied to Edit/Write/Read
                            #   .tool_input.file_path or the command — never the raw JSON
   deny_message: "stop the HA container first — .storage is rewritten on shutdown"
 examples:                  # 2–3 each; replayed against the generated script
@@ -106,6 +107,13 @@ Rules for the hook block:
 - `deny_message` is one line, shown to the blocked model as
   `self-learn lrn-…: <deny_message>` — carry the *why* so the model can
   explain the refusal and pick the sanctioned alternative.
+- **A hook may watch a file read (S-HC-C3).** `Read` is one of the
+  tools, and its `file_path` is matched exactly as an Edit's or a
+  Write's is.
+- **On this Windows machine a hook cannot watch an MCP tool.** The rule
+  evaluator that decides a hook here models the built-in tools only, so
+  a block naming an `mcp__…` tool is refused before it is placed; deliver
+  such a lesson another way.
 - Every example's `tool_name` must be in `hook.tools` (an example naming
   an unguarded tool is vacuous — guards allow unguarded tools by design).
   Make the allow examples REALISTIC near-misses, not strawmen: the

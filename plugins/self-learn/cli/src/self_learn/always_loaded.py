@@ -39,6 +39,8 @@ __all__ = [
     "TEST_KEYS",
     "is_always_loaded",
     "dest_is_always_loaded",
+    "PLACEMENT_CLASSES",
+    "placement_class",
     "check_block_shape",
     "missing_tests",
     "route_problem",
@@ -83,6 +85,37 @@ TEST_KEYS: tuple[str, ...] = tuple(key for key, _headline, _text in TESTS)
 def is_always_loaded(destination: object, variant: object) -> bool:
     """The ALWAYS load class: `claude-md` with no variant, or `local`."""
     return destination == "claude-md" and variant in (None, "local")
+
+
+#: S-HC-C1/C2 (health check 2026-12-07): where a placed lesson's line loads,
+#: in the classes a person asks about ("how often do things end up in my
+#: always-loaded CLAUDE.md?"). ``claude-md`` alone lumps three of them.
+PLACEMENT_CLASSES: tuple[str, ...] = (
+    "always",     # the user's own CLAUDE.md: every session
+    "rules",      # a path-scoped rules file: only when a matching file is read
+    "project",    # a project's CLAUDE.md or CLAUDE.local.md: only that project's sessions
+    "hook",       # a hook: runs on matching tool calls
+    "new-skill",  # a skill self-learn wrote
+    "skill-md",   # a skill self-learn appends to
+    "reference",  # a reference file read on demand
+    "other",      # anything else (named by its destination)
+)
+
+
+def placement_class(scope: object, destination: object, variant: object) -> str:
+    """The :data:`PLACEMENT_CLASSES` entry for a routing ``(destination,
+    variant)`` of a lesson of *scope* (``user``, ``project``, ``skill:…``)."""
+    if destination == "claude-md":
+        if variant == "rules":
+            return "rules"
+        if scope == "user" and variant is None:
+            return "always"
+        if scope == "project":
+            return "project"
+        return "other"
+    if destination in ("hook", "new-skill", "skill-md", "reference"):
+        return str(destination)
+    return "other"
 
 
 def dest_is_always_loaded(dest: object) -> bool:

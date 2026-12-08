@@ -1,6 +1,6 @@
 {
   "sha256": {
-    "analyst.doctrine": "1434b306e031b23759fa89665831a188a84f051356325741cc575f6dd5af2277",
+    "analyst.doctrine": "7533afd7258334843e104ae934516ce0a70eaa865b2382257c4c1dede90a4670",
     "analyst.single_prompt": "6ba05d9a6e5b16a4e4c5087f87d7694ac09d16bb5583b76b2ffc2cf1707455d8",
     "ask.doctrine": "b95161400309522d9d59aa1f9c233e123b562474f2a1cd771bd53807201a72a3",
     "ask.tools": "434ca8cc430fe9ed5154577e3621efc9cc97299014f3b439cc303f50a48fa6e7",
@@ -8,9 +8,9 @@
     "overseer.phase_b_prompt": "abd651ce0ee0ba1ed04a778aa0917e4f664a42400b32b5e58e31e3faf782db74",
     "overseer.phase_b_prompt_no_discovery": "a5daa74f4a476396d839fdaf44fbda4aed9ca05f4cd15b2da57211fde187ad0e",
     "premise_tool.definition": "1263351039a8348de78ad5c12bb6d7d8f419de840b794999395358bf75ad03d2",
-    "steward.output_contract": "c034ceae401d10ee90d63eed5a7e3546d07f3690f8da4cfcff99c8852acfc16a",
-    "steward.output_contract_owned": "468b65a5c7eee28772ca7fced8e92f3250d8b25324b4b36ba1d404a012e483f1",
-    "worker.batch_prompt": "f149f4604330d6607a43828622d04e0c76f8291d4dc1a1537e46c1a427592987"
+    "steward.output_contract": "696beb71c1f391fc32cde9e4aaf158a1dac018cbec180e2573ea13d9959909c9",
+    "steward.output_contract_owned": "62d17559d273b124f06ac0393ef5fe7d2e2c74710713695921373c2739e060ba",
+    "worker.batch_prompt": "b9bf847345d77df78510ec6d5e67be73eb8f3777d60604bbe30c22b83b58ec9c"
   },
   "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents"
 }

@@ -232,6 +232,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "attention.class.decided-overseer-run",  # attention round: answer 7
         "attention.class.decided-steward-run",  # attention round: answer 7
         "attention.class.decided-always-loaded",  # attention round: answer 7
+        "attention.class.decided-instruction-line",  # S-HC-C1: rules or project file changed
         "attention.class.decided-hook-activated",  # attention round: answer 7
         "attention.class.decided-ask-default",  # attention round: answer 7
         "attention.class.decided-reading",  # attention round: answer 7

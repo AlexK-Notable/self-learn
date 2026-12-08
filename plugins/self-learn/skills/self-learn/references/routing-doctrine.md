@@ -542,9 +542,10 @@ emit is overwritten at stamping, like `record_sha`):
 destination: hook
 alternates: [skill-md]     # always include a non-hook alternate
 hook:
-  tools: [Edit, Write]     # subset of Edit | Write | Bash — the tools with
-                           #   a pinned tool_input field (08 §8.1 M3-8)
-  path_regex: '\.storage/' # ERE, applied to Edit/Write .tool_input.file_path
+  tools: [Edit, Write]     # from Edit | Write | Read | Bash — the tools with
+                           #   a pinned tool_input field (08 §8.1 M3-8) — or
+                           #   MCP tools (below)
+  path_regex: '\.storage/' # ERE, applied to Edit/Write/Read .tool_input.file_path
                            #   or Bash .tool_input.command — never the raw JSON
   deny_message: "stop the HA container first — .storage is rewritten on shutdown"
 examples:                  # 2–3 each; replayed against the generated script
@@ -568,6 +569,18 @@ Rules for the hook block:
 - `deny_message` is one line, shown to the blocked model as
   `self-learn lrn-…: <deny_message>` — carry the *why* so the model can
   explain the refusal and pick the sanctioned alternative.
+- **A hook may watch a file read (S-HC-C3).** `Read` is one of the
+  tools, and its `file_path` is matched exactly as an Edit's or a
+  Write's is.
+- **A hook may watch MCP tool calls (S-HC-C3).** Name the tool as
+  Claude Code names it, `mcp__<server>__<tool>` (letters, digits, `_`
+  and `-` only), or every tool of one server as `mcp__<server>__.*`
+  (`mcp__claude-in-chrome__.*`; a plugin's server is
+  `mcp__plugin_<plugin>_<server>__…`). An MCP tool has no pinned field,
+  so name the one `tool_input` key the regex reads in `field` (for
+  example `field: url`), or leave `field` out and the regex reads the
+  tool's own name: `path_regex: '.'` then fires on every call of the
+  named tools.
 - Every example's `tool_name` must be in `hook.tools` (an example naming
   an unguarded tool is vacuous — guards allow unguarded tools by design).
   Make the allow examples REALISTIC near-misses, not strawmen: the

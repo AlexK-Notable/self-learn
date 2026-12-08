@@ -1096,7 +1096,8 @@ def hook_input_changes_placed(record: Record, fields: Mapping) -> bool:
     for key in ("tools", "path_regex", "warn_message", "deny_message"):
         if key in wanted and wanted.get(key) != placed.get(key):
             return True
-    return False
+    # S-HC-C3: an optional key, so dropping it is a change too.
+    return wanted.get("field") != placed.get("field")
 
 
 def replace_made(home: Path | str, record_id: str, fields: dict) -> Record | None:

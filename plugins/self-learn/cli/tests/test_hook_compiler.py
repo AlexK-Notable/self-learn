@@ -114,7 +114,8 @@ class TestGenerate:
         ]
 
     def test_guardable_tools_are_the_field_mapped_set(self):
-        assert set(GUARDABLE_TOOLS) == {"Edit", "Write", "Bash"}
+        # S-HC-C3 (2026-12-07): Read joined, matched on its file_path.
+        assert set(GUARDABLE_TOOLS) == {"Edit", "Write", "Bash", "Read"}
 
 
 # ----------------------------------------------------- generated behavior

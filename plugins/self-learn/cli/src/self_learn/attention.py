@@ -235,6 +235,10 @@ KINDS: dict[str, KindRow] = {
     "decided.overseer-run": KindRow("decided", None, flagged=True, subject="run id"),
     "decided.steward-run": KindRow("decided", None, subject="run id"),
     "decided.always-loaded": KindRow("decided", None, flagged=True, subject="case id"),
+    # S-HC-C1: a line of a path-scoped rules file or a project's own file
+    # changed. Only some sessions load it, so it does not light the icon
+    # (answer 5 names always-loaded changes), and it never reads as one.
+    "decided.instruction-line": KindRow("decided", None, subject="case id"),
     "decided.hook-activated": KindRow(
         "decided", None, flagged=True, subject="record id + activation time",
         undo={"label": "Turn it off", "redo_label": "Turn it back on"},
@@ -1360,6 +1364,8 @@ def _lesson_display(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> dict[
             path = ctx.lesson_paths.get(lesson)
         if path is not None:
             text = path.read_text(encoding="utf-8")
+            if ctx is not None:
+                ctx.lesson_texts[lesson] = text
             body = body_text(text)
             words = fallback_title(body)
             if words:
@@ -1380,6 +1386,32 @@ def _lesson_display(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> dict[
     return display
 
 
+def _lesson_facts(home: Path, lesson: str, ctx: "_Ctx") -> dict | None:
+    """S-HC-C1: what the lesson's file says about where it is placed
+    (:func:`effects.header_facts`), from the text `_lesson_display` already
+    read: no second read and no header parse, so a damaged lesson gives no
+    facts instead of breaking the inbox. A project lesson's facts carry its
+    folder's name (one ``meta.yaml`` read per project for this read)."""
+    from . import effects as effects_mod
+
+    if lesson in ctx.lesson_facts:
+        return ctx.lesson_facts[lesson]
+    _lesson_display(home, lesson, ctx)
+    text = ctx.lesson_texts.get(lesson)
+    facts = effects_mod.header_facts(text) if text is not None else None
+    path = (ctx.lesson_paths or {}).get(lesson)
+    if facts is not None and facts.get("scope") == "project" and path is not None:
+        bucket = path.parent.parent
+        if bucket not in ctx.project_names:
+            try:
+                ctx.project_names[bucket] = effects_mod._project_name(bucket)  # noqa: SLF001
+            except Exception:  # noqa: BLE001 -- a name is a nicety, never a failure
+                ctx.project_names[bucket] = None
+        facts["project"] = ctx.project_names[bucket]
+    ctx.lesson_facts[lesson] = facts or None
+    return ctx.lesson_facts[lesson]
+
+
 def _lesson_words(home: Path, lesson: str, ctx: "_Ctx | None" = None) -> str | None:
     """Compatibility view for callers that only need the label."""
     display = _lesson_display(home, lesson, ctx)
@@ -1390,7 +1422,14 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
     """Decided items from the committed run manifests (``cases/runs/*.json``)
     completed in the window: one digest per run, and one item per
     ``attention_effects`` row that changed an always-loaded line or turned
-    on a hook, whichever runner wrote it (answer 5)."""
+    on a hook, whichever runner wrote it (answer 5). S-HC-C1: a row that
+    changed a path-scoped rules file or a project's file is its own item,
+    ``decided.instruction-line``, naming the file and who loads it."""
+    from . import effects as effects_mod  # deferred: effects reaches ledger_ops
+
+    def lookup(lesson: str) -> dict | None:
+        return _lesson_facts(home, lesson, ctx)
+
     out: list[dict] = []
     runs_dir = home / "cases" / "runs"
     try:
@@ -1468,20 +1507,26 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             lesson_title = _lesson_display(home, lesson, ctx)
             about = lesson_title["display_title"] if lesson_title else None
             if effect.get("hook_activated"):
+                hook = _hook_kind_words(lookup(lesson))
                 out.append(_new_item(
                     "decided.hook-activated", f"{lesson}@{at}",
-                    title=(f"The {actor} turned on a hook: {about}" if about
-                           else f"The {actor} turned on a hook for {lesson}"),
+                    title=(f"The {actor} turned on {hook}: {about}" if about
+                           else f"The {actor} turned on {hook} for {lesson}"),
                     since=at, by=str(actor),
                     run=run_id, refs=[lesson, *([case_id] if case_id else [])],
-                    meanwhile="The hook is active in every new Claude Code session.",
+                    meanwhile=("The hook is registered for every new Claude Code session; it "
+                               "runs only on the tool calls it matches."),
                     decided={"what": (f"turned on the hook for this lesson: {about}" if about
                                      else f"turned on the hook compiled from {lesson}"),
                              "by": actor,
                              "at": at, "because": None, "changes_now": "the hook runs on matching tool calls"},
                     lesson=lesson, case=case_id, lesson_title=lesson_title,
                 ))
-            if effect.get("always_loaded"):
+            # S-HC-C1: the line's file decides the wording. Only the user's
+            # own CLAUDE.md is "a line every session loads"; a path-scoped
+            # rules file or a project's file is named as what it is (an
+            # older row's stored flag is read again, effects.row_*).
+            if effects_mod.row_always_loaded(home, effect, lookup):
                 subject = case_id or lesson
                 out.append(_new_item(
                     "decided.always-loaded", subject,
@@ -1489,12 +1534,48 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
                            else f"The {actor} changed a line every session loads ({lesson})"),
                     since=at, by=str(actor), run=run_id,
                     refs=[lesson, *([case_id] if case_id else [])],
-                    meanwhile="The line is in effect in every new session.",
+                    meanwhile="The line is in your CLAUDE.md, which every new session loads.",
                     decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
                              "because": None, "changes_now": "every new session loads it"},
                     lesson=lesson, case=case_id, lesson_title=lesson_title,
                 ))
+                continue
+            place = effects_mod.row_some_sessions(home, effect, lookup)
+            if place is not None:
+                subject = case_id or lesson
+                where = effects_mod.placement_words(place)
+                if place.get("class") == "rules":
+                    what = (f"a rule in the rules file {place['topic']}" if place.get("topic")
+                            else "a path-scoped rule")
+                    changes_now = "a session loads it only when it reads a file the rule names"
+                else:
+                    name = "CLAUDE.local.md" if place.get("local") else "CLAUDE.md"
+                    what = (f"a line in the {place['project']} project's {name}"
+                            if place.get("project") else f"a line in a project's {name}")
+                    changes_now = "only new sessions in that project load it"
+                out.append(_new_item(
+                    "decided.instruction-line", subject,
+                    title=(f"The {actor} changed {what}: {about}" if about
+                           else f"The {actor} changed {what} ({lesson})"),
+                    since=at, by=str(actor), run=run_id,
+                    refs=[lesson, *([case_id] if case_id else [])],
+                    meanwhile=f"The line is in {where}; it is not loaded in every session.",
+                    decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
+                             "because": None, "changes_now": changes_now},
+                    lesson=lesson, case=case_id, lesson_title=lesson_title,
+                    placement=place,
+                ))
     return out
+
+
+def _hook_kind_words(facts: dict | None) -> str:
+    """S-HC-C1: what kind of hook a lesson's is, in words: "a warning hook"
+    (it lets the call run and warns), "a blocking hook" (it denies the
+    call; a hook block that names no mode is a deny guard), or "a hook"
+    when the lesson's file does not say it is placed as a hook."""
+    if not facts or facts.get("destination") != "hook":
+        return "a hook"
+    return "a warning hook" if facts.get("hook_mode") == "warn" else "a blocking hook"
 
 
 def _src_grant_uses(home: Path, ctx: "_Ctx") -> list[dict]:
@@ -1760,6 +1841,11 @@ class _Ctx:
     #: Filled on first use by `_lesson_display`, for this one read.
     lesson_paths: dict[str, Path] | None = None
     lesson_titles: dict[str, dict[str, str | int] | None] = field(default_factory=dict)
+    #: S-HC-C1: each named lesson's text, kept by `_lesson_display`'s one
+    #: read, and the placement facts read from it (`_lesson_facts`).
+    lesson_texts: dict[str, str] = field(default_factory=dict)
+    lesson_facts: dict[str, dict | None] = field(default_factory=dict)
+    project_names: dict[Path, str | None] = field(default_factory=dict)
 
 
 def _timed(ctx: _Ctx, name: str, fn: Callable[[Path, _Ctx], list[dict]]) -> list[dict]:

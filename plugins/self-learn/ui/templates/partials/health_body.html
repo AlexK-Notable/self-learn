@@ -126,6 +126,7 @@
   <h2>Rules in use{% if health.rules_known %} ({{ health.rules_total }}){% endif %}</h2>
   <p class="health-more"><a href="/lessons">Browse Lessons</a></p>
   {% if health.destinations_line %}<p class="health-more">{{ health.destinations_line }}</p>{% endif %}
+  {% if health.recent_line %}<p class="health-more">{{ health.recent_line }}</p>{% endif %}
   {# The filter goes through htmx (hx-get): app.js cancels every form submit
      htmx does not take, so a plain GET form does nothing. The input stays put
      and only the list below is swapped; the URL is pushed so Back and a

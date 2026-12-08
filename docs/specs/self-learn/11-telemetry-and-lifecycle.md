@@ -403,6 +403,28 @@ on fired lessons) · analyst calibration (override rate) · staleness
 queue (user-pinned env moved; last_confirmed old) · contradiction queue
 · deferred aging.
 
+*S-HC-C2 (2026-12-07):* where live rules load. `report --json` keeps
+`destinations` (the raw routing destination, which lumps the user's own
+`CLAUDE.md`, path-scoped rules files and every project's file under
+`claude-md`) and adds `placements`, the live routed lessons per
+`always_loaded.PLACEMENT_CLASSES` class (`always`: the user's `CLAUDE.md`,
+every session; `rules`: a path-scoped rules file; `project`: a project's
+`CLAUDE.md` or `CLAUDE.local.md`; `hook`; `new-skill`: a skill self-learn
+wrote; `skill-md`: a skill it appends to; `reference`; `other`), and
+`placements_recent` for the last 30 days (`placement_counts`): `placed` per
+class, counting every routing block whose `routed_at` falls in the window
+(the current one and each one a re-route displaced into `history`), and
+`left_always`, one count per lesson that left the user's `CLAUDE.md` in the
+window and is not back in it: `moved` per class it went to (a displaced
+`always` routing block, or a `replace` whose new lesson is placed elsewhere
+or not yet placed), `retired`, `rejected` (removals read from the run
+manifests' `attention_effects`, so a removal a person made by hand at the
+CLI, which records no time on the lesson, is not counted). The text report
+prints the split in place of the "by destination" line, and a "last 30
+days" line; `routed_live` rows carry `variant` and `rules_topic`. The web
+UI's Health page shows both lines from these keys and names a rule in a
+rules file as that file, never as "Your instructions".
+
 **Event ordering (audit v2 — replaces v1's ancestry rule):** "before/
 after routing" is decided by **event `ts` vs `routing.routed_at`**
 (day-granularity decisions tolerate clock skew). Git ancestry is NOT a
