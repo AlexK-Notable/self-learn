@@ -7399,8 +7399,7 @@ def _execute_manifest(
                         "verb": sheet_item.verb,
                         "hook_activated": hook_activated,
                         "always_loaded_user_scope": bool(
-                            sheet_item.verb
-                            in {"route", "retire", "supersede", _LEGACY_RETIRE_ALIAS}
+                            sheet_item.verb in effects_mod.ALWAYS_LOADED_VERBS
                             and effects_mod.always_loaded_user_scope(home, item_result.id)
                         ),
                         "close_call": bool(recipe_item.get("close_call")),
