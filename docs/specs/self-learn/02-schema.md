@@ -330,10 +330,15 @@ old retry to become a new observation. Exact retained keys are the audit trail.
 > destroyed; a later verb correcting a wrong routing destination displaces
 > the old `routing` block the same way (`event: "routing"`). `event` is a
 > **closed set** — `{"resolution", "routing"}` — a third displacement kind
-> is a decision, not a silent widening. `notes` records what a human
+> is a decision, not a silent widening. `notes` records what someone
 > **added**: `self-learn note <id> --append TEXT` appends `{at, by, text}`
 > (plus an optional `key`, the validated provider/batch event token from
-> 22 §4) to `notes[]`, in any status,
+> 22 §4) to `notes[]`, in any status. `by` names who wrote the entry
+> (S-HC-B4, 2026-12-07): the CLI's runner (`human` or `agent`), a sheet's
+> runner (`steward`, `overseer`, `agent`, `human`), else the job or shell
+> actor that is running (`attribution.current_actor`), and `human` only
+> for a library call with no actor set. Entries written before that date
+> say `human` whoever wrote them; they are left as written,
 > never touching `resolution_note` — `notes` is additive commentary,
 > `history` is what the record used to say; merging the two would make
 > both unreadable. `Record.clear_resolution_note()` is the **only**
@@ -456,6 +461,17 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   lesson it replaces: the apply adopts that region as it stands on disk (S-83) before compiling the new lesson,
   which folds a person's hand edit into the lesson, and only when the same case decides every hand edit in that
   region and quotes it (the whole-region rule, §3a.10.7).
+  *(2026-12-07, S-HC-B3.)* `replace` also takes `hook`, a route line's compile input (`rationale`, `hook`,
+  `examples`), and then only with `dest: hook`; `dest: hook` without it is refused ("never from lesson text").
+  The new lesson -- a behavior lesson with a Trigger and a `kind`, typically a placed fact rewritten as the rule
+  about one call -- is routed to the hook through the same one-motion hook path a `route_direct` takes (the
+  CLI-generated script, the schema, the secret scan of the compile input, the replay of every example), and the
+  old lesson's line leaves its file in the same commit. The preview runs that whole pre-flight. A sheet's
+  replace into a hook is the steward's and the overseer's only (`batch.HOOK_ROUTING_ACTORS`; a person's sheet
+  gets S-29's refusal, as for a hook route), and the activation leg then runs on the new lesson as it does after
+  a hook route; a re-run is already applied only when that activation matches the gate. Before this a fact could
+  not leave an always-loaded file for a hook in one run: its `route` to a hook is refused (a guard needs a
+  Trigger), and a `replace` into a pending behavior lesson is refused while the fact is placed.
 - **`premises`** *(2026-10-31, S-104)*: a list of at most four premises the lesson rests on, each a
   claim with an optional read-only probe and the baseline the runner recorded when it was last decided; metadata
   class like `follow_up_done` (verb-written, mutable in every status, outside the substance freeze, absent until a
@@ -4464,6 +4480,29 @@ lesson's own premises do not.
   offered again until something re-decides the placement. Nothing is written to the
   ledger for them. A lesson that already fails when this lands is offered
   once, like a `contradicts-claim` baseline.
+- **A kept content premise holds (S-HC-B1, S-HC-B2, 2026-12-07).**
+  `@canon` (S-148) and `@budget` (S-147) judge a lesson's content against
+  something else, and the steward may keep the lesson where it is. A keep is
+  read from the committed steward run records, nothing new is stored: an
+  `applied` decision of a `premise-moved` input carrying the mover, whose
+  case outcome is `no-action` or `route` (`placement_keeps.keeps`). The
+  sweep's mover carries `marks` (short hashes and counts only: for
+  `@canon` the change's hash and a hash of the lesson's body; for `@budget`
+  the budget, the file's lesson words, the line's words and a hash of its
+  text, and `routing.routed_at`), and so does the input row the run
+  records. While a keep stands the sweep writes the premise as holding,
+  value `kept:<case>`, so it is neither a failing placement for the
+  overseer nor a mover in any later input of the lesson. `@canon`: any keep
+  of the same change with the same lesson text stands. `@budget`: the
+  newest keep stands while the budget, the placement and the line's text
+  are the same and the file's lesson words are no more than at the keep.
+  When a keep no longer stands the failing value gains `:after:<case>`, so
+  it is a new input version, and the detail says what changed. Run records
+  written before carry no `marks`; their mover's `now` text and `basis`
+  are read instead, and what they cannot tell (the text hashes) is taken
+  as unchanged. `@budget`'s failing value is `over:<budget>`; it no longer
+  carries the month. The overseer's budget row lists, once, the lines kept
+  since its last run (`kept_over_budget`).
 - **One exception to `@reach`:** a `hook` lesson whose reason is
   `not-registered` or `no-registrations` while `overseer.hook_activation` is
   false holds. It waits for a person's switch; its placement is not broken.

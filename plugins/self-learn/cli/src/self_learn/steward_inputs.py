@@ -917,6 +917,12 @@ def _placement_item(move: Any, basis: str) -> dict:
         item["detail"] = _one_line(move.detail)
     if move.group:
         item["group"] = str(move.group)
+    marks = getattr(move, "marks", None)
+    if marks:
+        # S-HC-B1/B2: what a content premise was about (short hashes and
+        # counts only), kept in the run record so a keep of it can be
+        # compared with the next sweep's fact (`placement_keeps`).
+        item["marks"] = {str(k): str(v) for k, v in marks.items()}
     return item
 
 
@@ -1615,7 +1621,9 @@ def _canon_decide_lines(case: str) -> list[str]:
         "(every idea of the old text in `decision.rewrite`), or `retire` it when nothing is "
         "left;",
         "  - the resemblance is only of words, and the lesson says something their text does "
-        "not: `outcome: no-action` with one `note` saying what the lesson adds;",
+        "not: `outcome: no-action` with one `note` saying what the lesson adds. That keep is "
+        "remembered: this pair is not asked again until their text or the lesson's text "
+        "changes;",
         "  - you cannot tell which the user means now: park it with both quoted.",
     ]
 
@@ -1699,7 +1707,10 @@ def _budget_decide_lines(case: str) -> list[str]:
         "The file is over its budget, so the question is where this lesson is cheapest to "
         "carry and still met, in this order:",
         "  - it is about one command or one tool call: a warning hook (`route`, `dest: hook`, "
-        "its `hook` block; applied as a reroute);",
+        "its `hook` block; applied as a reroute). A Fact has no Trigger to guard, so for a "
+        "fact it is one `replace` line instead: `type: behavior`, a `kind`, `trigger`, "
+        "`instruction`, `dest: hook` and the same `hook` block; the fact's line leaves the "
+        "file in the same motion;",
         "  - it only matters while certain files are being read or edited: a path-scoped rule "
         "(`route`, `dest: claude-md:rules:<topic>`, with `rules_paths`);",
         "  - its evidence is from one project: that project (`replace` with `to: <the "
@@ -1718,7 +1729,10 @@ def _budget_decide_lines(case: str) -> list[str]:
         "ALL THREE tests from this case's own evidence. Each line kept is a line that keeps "
         "the file over its budget, so a lesson with no recorded sighting since it was placed "
         "(at most ninety days back) stays "
-        "only on evidence stronger than its wording;",
+        "only on evidence stronger than its wording. A keep holds: the line is not asked "
+        "about again until its text, its placement or the budget changes or the file's "
+        "lesson lines grow past what they hold now, and the overseer is shown it once to "
+        "weigh against the other lines;",
         "  - you cannot tell: park it with your tentative answer.",
     ]
 

@@ -541,6 +541,10 @@ class _Fact:
     shown: str = ""
     detail: str = ""
     group: str | None = None
+    #: S-HC-B1/B2: what a content premise (`@canon`, `@budget`) is about,
+    #: as short hashes and counts (`placement_keeps`): written to the row,
+    #: carried to the steward's input, and compared with a later keep.
+    marks: Mapping[str, str] | None = None
 
 
 def _clip(text: str, limit: int = _SHOWN_LIMIT) -> str:
@@ -557,10 +561,13 @@ def _fact_row(fact: _Fact, sweep: str) -> dict:
         )
     obs = premises.observation_from_value(fact.value, observed_at=sweep)
     obs = dataclasses.replace(obs, shown=_clip(fact.shown) if fact.shown else obs.shown)
-    return _row(
+    row = _row(
         sweep, fact.record_id, fact.premise_id, KIND_PLACEMENT, obs,
         failing=fact.state == "failing", detail=_clip(fact.detail, 200), group=fact.group,
     )
+    if fact.marks:
+        row["marks"] = {str(k): str(v) for k, v in fact.marks.items()}
+    return row
 
 
 def _reach_fact(verdict: reachability.Verdict, hook_gate: bool) -> _Fact:
@@ -844,7 +851,58 @@ def _placement_rows(
     facts.extend(_intact_facts(regions, members_by_target))
     facts.extend(_budget_facts(home, placed, regions, claude_dir, sweep))
     facts.extend(_disputed_facts(home, placed))
-    return [_fact_row(fact, sweep) for fact in facts]
+    return [_fact_row(fact, sweep) for fact in _apply_keeps(home, facts)]
+
+
+def _apply_keeps(home: Path, facts: list[_Fact], *, found: Mapping | None = None) -> list[_Fact]:
+    """S-HC-B1/B2: a failing ``@canon`` or ``@budget`` fact the steward
+    already decided to keep, with nothing it was kept on changed since, is
+    reported as holding ("kept by <case>"), so it is neither a failing
+    placement in the overseer's packet nor a mover in a later input of the
+    lesson. A fact whose keep no longer stands fails with ``:after:<case>``
+    on its value, so it is a new input version and its detail says what
+    changed (`placement_keeps`). *found*: the keeps, when the caller has
+    them (tests); else read from the committed run records. A read that
+    fails keeps every fact as it was (the old behaviour: asked, not lost)."""
+    from . import placement_keeps
+
+    if not any(
+        f.state == "failing" and f.premise_id in placement_keeps.KEPT_PREMISES and f.marks
+        for f in facts
+    ):
+        return facts
+    if found is None:
+        try:
+            found = placement_keeps.keeps(home)
+        except Exception:  # noqa: BLE001 -- unreadable run records: the facts stand as derived
+            return facts
+    out: list[_Fact] = []
+    for fact in facts:
+        if fact.state != "failing" or fact.premise_id not in placement_keeps.KEPT_PREMISES or not fact.marks:
+            out.append(fact)
+            continue
+        mine = list(found.get((fact.record_id, fact.premise_id)) or [])
+        keep = placement_keeps.standing(mine, fact.premise_id, fact.marks)
+        if keep is not None:
+            out.append(_Fact(
+                fact.record_id, fact.premise_id, "holds", f"kept:{keep.case}",
+                f"kept by {keep.case} on {keep.at[:10]}",
+                f"{fact.detail}; kept by {keep.case} on {keep.at[:10]}, asked again only when "
+                + ("the hand-written text or the lesson's text changes"
+                   if fact.premise_id == CANON else
+                   "its line, its placement or the budget changes, or the lesson lines grow "
+                   f"past {keep.marks.get('total', '?')} words"),
+                group=fact.group, marks=fact.marks,
+            ))
+        elif mine:
+            last = mine[-1]
+            out.append(dataclasses.replace(
+                fact, value=f"{fact.value}:after:{last.case}",
+                detail=f"{fact.detail}; asked again: {placement_keeps.why_not(last, fact.marks)}",
+            ))
+        else:
+            out.append(fact)
+    return out
 
 
 def _disputed_facts(home: Path, placed: list[tuple[Bucket, Record]]) -> list[_Fact]:
@@ -935,7 +993,9 @@ def _canon_facts(
     has them); no fact for any other lesson, so a lesson that stops
     resembling anything simply has no row. The value is the change's short
     hash, so one change is one input version for a lesson: decided once, it
-    is not offered again."""
+    is not offered again. Its marks (the change and a hash of the lesson's
+    text) let a steward's keep of the pair turn it into a holding fact until
+    either side changes (S-HC-B1, :func:`_apply_keeps`)."""
     from . import canon_watch
 
     changes = canon_watch.observe(cache_dir, claude_dir, now=now)
@@ -951,6 +1011,8 @@ def _canon_facts(
         for rid, score in near:
             if rid not in best or score > best[rid][1]:
                 best[rid] = (change, score)
+    from . import placement_keeps
+
     facts: list[_Fact] = []
     for rid in sorted(best):
         change, score = best[rid]
@@ -960,6 +1022,7 @@ def _canon_facts(
             f"{name} change:{change.sha} first seen {change.at[:10]}",
             f"text the user wrote by hand in {name} (first seen {change.at[:10]}) resembles "
             f"this lesson (match {score})",
+            marks=placement_keeps.canon_marks(change.sha, lessons.get(rid, "")),
         ))
     return facts
 
@@ -997,10 +1060,12 @@ def _budget_facts(
             _Fact(rid, BUDGET, "unavailable", detail="the user's CLAUDE.md block cannot be read")
             for rid in sorted(mine)
         ]
+    from . import placement_keeps
+
     now = chrono.to_dt(sweep) or datetime.now(timezone.utc)
-    lines = always_budget.user_lines(
-        home, observed.decode("utf-8", errors="replace"), mine, now=now
-    )
+    region_text = observed.decode("utf-8", errors="replace")
+    lines = always_budget.user_lines(home, region_text, mine, now=now)
+    texts = always_budget.entry_lines(region_text)
     standing = always_budget.standings(lines, budget, now.date())
     facts: list[_Fact] = []
     for rid in sorted(mine):
@@ -1009,8 +1074,12 @@ def _budget_facts(
             facts.append(_Fact(rid, BUDGET, "unavailable", detail="its line is not in the block"))
         elif row.over:
             facts.append(_Fact(
-                rid, BUDGET, "failing", always_budget.failing_value(budget, now.date()),
+                rid, BUDGET, "failing", always_budget.failing_value(budget),
                 row.shown(), row.detail(),
+                marks=placement_keeps.budget_marks(
+                    budget=budget, total=row.total_words, words=row.words,
+                    line=texts.get(rid, ""), placed=(mine[rid].routing or {}).get("routed_at"),
+                ),
             ))
         else:
             facts.append(_Fact(
@@ -1138,6 +1207,15 @@ class Movement:
     detail: str = ""
     group: str | None = None
     on_change: str = "re-decide"
+    #: S-HC-B1/B2: a content premise's marks (`_Fact.marks`), from its row.
+    marks: Mapping[str, str] | None = None
+
+
+def _row_marks(row: Mapping) -> dict[str, str] | None:
+    marks = row.get("marks")
+    if not isinstance(marks, Mapping) or not marks:
+        return None
+    return {str(k): str(v) for k, v in marks.items()}
 
 
 def _premise_by_id(record: Record) -> dict[str, dict]:
@@ -1190,6 +1268,7 @@ def confirmed_moves(
                     shown=str(judged.row.get("shown") or ""), baseline_shown="",
                     since=str(judged.since), observed_at=str(judged.row.get("observed_at")),
                     detail=str(judged.row.get("detail") or ""), group=judged.row.get("group"),
+                    marks=_row_marks(judged.row),
                 )
             )
     out.sort(key=lambda m: (m.since, m.record_id, m.premise_id))
@@ -1224,6 +1303,7 @@ def confirmed_placement_moves(
                 shown=str(judged.row.get("shown") or ""), baseline_shown="",
                 since=str(judged.since), observed_at=str(judged.row.get("observed_at")),
                 detail=str(judged.row.get("detail") or ""), group=judged.row.get("group"),
+                marks=_row_marks(judged.row),
             )
         )
     out.sort(key=lambda m: (m.since, m.record_id, m.premise_id))
