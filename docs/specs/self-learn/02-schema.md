@@ -461,6 +461,17 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   lesson it replaces: the apply adopts that region as it stands on disk (S-83) before compiling the new lesson,
   which folds a person's hand edit into the lesson, and only when the same case decides every hand edit in that
   region and quotes it (the whole-region rule, §3a.10.7).
+  *(2026-12-07, S-HC-B3.)* `replace` also takes `hook`, a route line's compile input (`rationale`, `hook`,
+  `examples`), and then only with `dest: hook`; `dest: hook` without it is refused ("never from lesson text").
+  The new lesson -- a behavior lesson with a Trigger and a `kind`, typically a placed fact rewritten as the rule
+  about one call -- is routed to the hook through the same one-motion hook path a `route_direct` takes (the
+  CLI-generated script, the schema, the secret scan of the compile input, the replay of every example), and the
+  old lesson's line leaves its file in the same commit. The preview runs that whole pre-flight. A sheet's
+  replace into a hook is the steward's and the overseer's only (`batch.HOOK_ROUTING_ACTORS`; a person's sheet
+  gets S-29's refusal, as for a hook route), and the activation leg then runs on the new lesson as it does after
+  a hook route; a re-run is already applied only when that activation matches the gate. Before this a fact could
+  not leave an always-loaded file for a hook in one run: its `route` to a hook is refused (a guard needs a
+  Trigger), and a `replace` into a pending behavior lesson is refused while the fact is placed.
 - **`premises`** *(2026-10-31, S-104)*: a list of at most four premises the lesson rests on, each a
   claim with an optional read-only probe and the baseline the runner recorded when it was last decided; metadata
   class like `follow_up_done` (verb-written, mutable in every status, outside the substance freeze, absent until a

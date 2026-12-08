@@ -1707,7 +1707,10 @@ def _budget_decide_lines(case: str) -> list[str]:
         "The file is over its budget, so the question is where this lesson is cheapest to "
         "carry and still met, in this order:",
         "  - it is about one command or one tool call: a warning hook (`route`, `dest: hook`, "
-        "its `hook` block; applied as a reroute);",
+        "its `hook` block; applied as a reroute). A Fact has no Trigger to guard, so for a "
+        "fact it is one `replace` line instead: `type: behavior`, a `kind`, `trigger`, "
+        "`instruction`, `dest: hook` and the same `hook` block; the fact's line leaves the "
+        "file in the same motion;",
         "  - it only matters while certain files are being read or edited: a path-scoped rule "
         "(`route`, `dest: claude-md:rules:<topic>`, with `rules_paths`);",
         "  - its evidence is from one project: that project (`replace` with `to: <the "

@@ -7890,6 +7890,8 @@ class _ReplacePlan:
     primary_done: bool
     also_todo: list[str]
     warnings: list[str] = field(default_factory=list)
+    #: S-HC-B3: the line's hook compile input when ``dest`` is ``hook``.
+    hook_input: dict | None = None
 
 
 def _replace_text_sections(
@@ -8219,13 +8221,17 @@ def _preflight_replace(
     by: str | None,
     user_claude_md: Path | str | None = None,
     actor: str = "human",
+    hook_input: dict | None = None,
 ) -> _ReplacePlan:
     """Every check `replace` makes before any lock, in the order the verb
     runs them -- shared with ``batch.dry_run`` (S-71 §6), so the preview
     refuses what the run would. Writes nothing.
 
     1. The line itself: ``because``, ``by``, ``also``, the text keys
-       (:func:`_replace_text_sections`), a ``dest`` that names a hook.
+       (:func:`_replace_text_sections`), a ``dest`` that names a hook with
+       no ``hook`` compile input (S-HC-B3: with one, the new lesson goes
+       to a hook in this same motion; its whole one-motion hook pre-flight,
+       script generation and example replay included, runs at step 5).
     2. The line's own text is secret-scanned FIRST (D-AUTHOR §2.6): a hit
        is the line's (``SecretRefusal(where="item")``, kind ``bad-line``).
     3. Every record this call rewrites -- the first lesson and each
@@ -8259,11 +8265,15 @@ def _preflight_replace(
     if dest is not None:
         if not isinstance(dest, str) or not dest:
             raise SheetLineUsageError(f"replace: dest must be a destination, got {dest!r}")
-        if _parse_dest(dest)[0] == "hook":
+        if _parse_dest(dest)[0] == "hook" and hook_input is None:
             raise SheetLineError(
                 "replace: a hook is written from a hook route's compile input, never "
-                "from lesson text -- route the new lesson to a hook by `route`"
+                "from lesson text -- a sheet line with dest: hook carries it as its `hook` "
+                "block (rationale, hook, examples, as on a route line), and the new lesson "
+                "goes to the hook in the same motion"
             )
+    if hook_input is not None and (dest is None or _parse_dest(dest)[0] != "hook"):
+        raise SheetLineUsageError("replace: `hook` (a compile input) needs dest: hook")
     if rules_paths is not None:
         problem = sheet_rules_paths_problem(dest, rules_paths)
         if problem is not None:
@@ -8369,7 +8379,21 @@ def _preflight_replace(
         )
     destination: str | None = None
     ref_name: str | None = None
-    if dest is not None:
+    if dest is not None and _parse_dest(dest)[0] == "hook":
+        # S-HC-B3: a lesson (a fact, say) that becomes a hook-delivered
+        # warning in one motion. The composed lesson must be a behavior
+        # lesson with a Trigger (`ledger_ops._generate_hook_script` refuses
+        # any other, by name); the hook pre-flight `route_direct` will run
+        # -- the CLI-generated script, the schema, the secret scan over the
+        # compile input, the replay of every example -- runs here first,
+        # writing nothing, so a preview refuses what the run would.
+        destination, ref_name = "hook", None
+        hook_route = _prepare_one_motion_hook(home, record, bucket_dir, hook_input)
+        _retirement_preflight(
+            home, first, first_path.parent.parent, warnings,
+            user_claude_md=user_claude_md, after_route=(hook_route.spec, record),
+        )
+    elif dest is not None:
         destination, ref_name = _parse_dest(dest)
         _abort_if_loaded_text_cut(record, destination)
         resolved = _inherit_rules_paths(
@@ -8409,6 +8433,7 @@ def _preflight_replace(
         first_id=record_id, first=first, new_id=new_id, record=record, dest=dest,
         destination=destination, ref_name=ref_name, project_path=project_path,
         follow_up=follow_up, primary_done=False, also_todo=also_todo, warnings=warnings,
+        hook_input=hook_input,
     )
 
 
@@ -8542,9 +8567,19 @@ def replace_lesson(
     execution: execution_evidence.ExecutionRef | None = None,
     actor: str = "human",
     stamp_by: str | None = None,
+    hook_input: dict | None = None,
 ) -> VerbResult:
     """``self-learn replace`` (D-AUTHOR §2.2, E1): write a new lesson that
     takes over from *record_id* (and every ``also`` lesson), in one motion.
+
+    S-HC-B3: with ``dest: hook`` and *hook_input* (a route line's compile
+    input), the new lesson -- a behavior lesson with a Trigger, typically a
+    placed fact rewritten as the rule about one call -- is routed straight
+    to a hook through the same one-motion hook path :func:`route_direct`
+    takes, and the old lesson's line leaves its file in that same commit.
+    The one-motion opt-in is not asked, as for every replace: a sheet's
+    hook route is already the steward's and the overseer's only
+    (``batch.HOOK_ROUTING_ACTORS``), and activation stays a separate leg.
 
     * With a destination -- ``dest``, or by default the place the first
       lesson has now -- the new lesson is written straight into
@@ -8574,7 +8609,7 @@ def replace_lesson(
         home, record_id, also=also, trigger=trigger, instruction=instruction,
         fact=fact, context=context, text_from=text_from, type=type, kind=kind,
         to=to, dest=dest, rules_paths=rules_paths, because=because, note=note,
-        by=by, user_claude_md=user_claude_md, actor=actor,
+        by=by, user_claude_md=user_claude_md, actor=actor, hook_input=hook_input,
     )
     if plan.primary_done and not plan.also_todo:
         raise VerbError(
@@ -8590,7 +8625,7 @@ def replace_lesson(
             result = route_direct(
                 home, plan.record, dest=plan.dest, by=by or "human", note=body,
                 no_push=no_push, user_claude_md=user_claude_md,
-                project_path=plan.project_path, hook_input=None,
+                project_path=plan.project_path, hook_input=plan.hook_input,
                 follow_up=plan.follow_up, allow_empty_glob=False,
                 rules_paths=rules_paths, allow_unpathed=False, one_motion_gate=False,
                 subject=_replace_subject(record_id, plan.new_id, plan.dest),

@@ -337,7 +337,12 @@ PostToolUse`, after it; S-73). Choose `warn` when the lesson is advice the
 agent may rightly override (a pattern that is usually a mistake but
 sometimes right); choose `deny` when the call is always wrong. Park as
 `hook` only when you cannot tell whether a deny guard would block
-legitimate work and a warning would not do.
+legitimate work and a warning would not do. A guard watches for a
+Trigger, so a Fact (type knowledge) is never routed to a hook as it is.
+When a fact is really a rule about one call, one `replace` line makes it
+a hook: `type: behavior`, a `kind`, `trigger` and `instruction`,
+`dest: hook` and the `hook` block as on a route line. The new lesson takes
+the hook and the fact's line leaves its file in the same motion.
 
 **A suspected-violation input.** Some briefs are not a pending lesson but
 a ROUTED one that the miner reported as possibly broken: its brief lists
@@ -786,7 +791,7 @@ sits:
   the lines by how often sessions were seen meeting them; the lines ranked
   past the budget come to you, ten a night. For each, find the cheapest
   place it is still met: a warning hook when it is about one command or
-  tool call; a path-scoped rule when it only matters around certain files;
+  tool call (a fact gets there by the one `replace` line of §10); a path-scoped rule when it only matters around certain files;
   the project its evidence comes from; an existing skill whose moment it
   belongs to; retirement when something already loaded says it. Keeping it
   where it is, is `outcome: no-action` with §14's three tests evidenced
