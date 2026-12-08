@@ -1100,8 +1100,24 @@ def _emergency_revoke(home: Path, root: Path, records: list[dict], row: dict) ->
     return notes
 
 
-def review_pending(home: Path | str, run: str) -> list[str]:
-    notes = []
+def review_pending(
+    home: Path | str, run: str, *, since: str | None = None, held: list[str] | None = None,
+) -> list[str]:
+    """Send each drafted, never-reviewed script version for its one review,
+    and answer one report line per outcome.
+
+    Health check 2026-12-07 (A2): a draft the safety screen refuses can never
+    be reviewed, and :func:`review` refused it again every week; each refusal
+    was reported as that week's decision, as an exception's repr. Now a draft
+    whose recorded screen refused it and whose text still fails the screen is
+    not sent at all: it is said once, in plain words, by the first run after
+    it was drafted (its ``at`` is at or after *since*, the start of the window
+    this run reports on; with no *since* it is always said), and then left
+    alone until a changed version is drafted. Those lines go to *held* when
+    given (the report's "Refused / could not do"), else among the outcomes.
+    A draft whose text now passes the screen (its rules changed) is sent."""
+    notes: list[str] = []
+    refused = held if held is not None else notes
     try:
         pending = rows(home)
     except Exception as exc:
@@ -1109,12 +1125,47 @@ def review_pending(home: Path | str, run: str) -> list[str]:
     for row in pending:
         if row["state"] != "drafted" or row["review"] is not None:
             continue
+        label = f"script {row['skill']}/{row['name']}"
+        latest = [r for r in pending if (r["skill"], r["name"]) == (row["skill"], row["name"])][-1]
+        if latest["id"] != row["id"]:
+            # A newer version of this script was drafted: this one can never
+            # be reviewed (`_fresh`), and saying so weekly tells no one anything.
+            continue
+        rules = _screen_still_refuses(home, row)
+        if rules is not None:
+            if since is None or str(row.get("at") or "") >= since:
+                refused.append(
+                    f"{label}: not sent for review: the safety screen refused this draft "
+                    f"({'; '.join(rules)}); it stays a draft, and a changed version is "
+                    "screened afresh"
+                )
+            continue
         try:
             result = review(home, row["id"], note="overseer script review", run=run)
-            notes.append(f"script {row['skill']}/{row['name']}: {result['state']} ({result['review']['verdict']})")
-        except Exception as exc:
-            notes.append(f"script {row['skill']}/{row['name']}: review held; {type(exc).__name__}: {exc}")
+            notes.append(f"{label}: {result['state']} ({result['review']['verdict']})")
+        except ValueError as exc:
+            # The lifecycle's refusals are sentences meant for a person.
+            notes.append(f"{label}: not reviewed this run: {exc}")
+        except Exception as exc:  # noqa: BLE001 -- one draft's trouble never costs the rest
+            notes.append(f"{label}: not reviewed this run: an unexpected {type(exc).__name__}")
     return notes
+
+
+def _screen_still_refuses(home: Path | str, row: dict) -> list[str] | None:
+    """The screen's rules when *row*'s recorded screen refused it and its
+    held text still fails the screen today, else ``None`` (never screened as
+    refused, now passing, or unreadable: :func:`review` then says why)."""
+    recorded = row.get("screen")
+    if not isinstance(recorded, dict) or recorded.get("ok") is not False:
+        return None
+    try:
+        records = rows(home)
+        check = screen(_fresh(Path(home), records, row))
+    except Exception:  # noqa: BLE001 -- review() reports the trouble itself
+        return None
+    if check.ok:
+        return None
+    return [str(rule) for rule in check.rules] or ["no rule named"]
 
 
 def _usage_changed(path: Path, records: list[dict], skill: str) -> bool:

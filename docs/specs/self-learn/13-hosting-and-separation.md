@@ -2409,7 +2409,16 @@ conflict is a note. Existing registered license/compatibility also stay immutabl
 
 Description trigger/person/angle-bracket heuristics, a labelled characters/4 token
 estimate and reference contents-list heuristics produce notes, not refusals. The
-existing line/word soft limits remain advisory. Free-form metadata is valid for the
+existing line/word soft limits remain advisory. *(Amended 2026-12-07, health check
+A5.)* The overseer is told the description's soft limit before it writes (the phase B
+template text and `closed-sets.yaml`'s `skill_template.description_soft_max_words`,
+both read from `report.DESCRIPTION_SOFT_MAX_WORDS`, 80), and each deployed owned or
+registered skill's staged `row.yaml` carries `over_soft_limits` (the
+`description-long-words` and `body-long-lines` notes of its deployed `SKILL.md`,
+`skill_scaffold.soft_limit_notes`) every run until a write brings it under. Before, it
+wrote descriptions of 85 and 126 words on 12-06 that its own report then named over the
+limit, with nothing bringing the note back to it. A write over the limit still lands:
+the limit stays soft. Free-form metadata is valid for the
 Claude Code target but is noted as nonportable when values are not strings. The
 runner's nested provenance map is an intentional format choice. No upload occurs:
 API request/upload limits and the portable six-key allow-list do not reject valid
@@ -2437,6 +2446,16 @@ plain HTTP with bounded requests, records results in the per-home cache, and exi
 0 only when all sources match, 1 when changed or unreachable. The weekly run reads
 this cache only. A refresh re-gathers the source text and licensing facts, updates
 PACK.md, hashes, version/date and tests, and lands a normal code/spec change.
+
+*(Amended 2026-12-07, health check A6.)* Nothing runs `status --fetch` on a
+schedule, by design: the weekly run stays offline, the check is run by hand, and a
+refresh is a code change for the people who maintain self-learn, never a step for the
+user. So the weekly stage (`STATUS.md`) and the report's Catalogue health carry the
+pack's version, read date and age, and a recorded fetch's results (a changed or
+unreachable source is news), but no longer the line `reference sources: no fetch
+recorded for this pack; network not checked`, which every weekly report repeated
+while asking nothing of anyone (`skill_reference.weekly_status_lines`). `skill
+reference status` still prints it.
 
 #### S-159 review corrections (2026-11-15)
 
@@ -2507,6 +2526,21 @@ Drafts-only mode retains them with the ordinary skill draft and never reviews th
 `script-reviews.yaml` supplies previous screens/reasons/required changes to phase B.
 Rejected/invalid/unreviewed drafts remain visible and count-cap refusals appear in
 the factual run report.
+
+*(Amended 2026-12-07, health check A2.)* The weekly run sends each drafted,
+never-reviewed version for review (`skill_scripts.review_pending`), but no longer
+sends one the safety screen refused when it was drafted and still refuses: a review
+of it can only be refused again. Such a draft is said ONCE, by the first run whose
+window (from the last counted run, kept in the run record as `skills.window_since`)
+holds its drafting, under "Refused / could not do", as `script <skill>/<name>: not
+sent for review: the safety screen refused this draft (<rules>); it stays a draft,
+and a changed version is screened afresh`; later runs say nothing while it is
+unchanged. Before, the same refused draft was re-reviewed every week and reported
+under "Decided in the user's stead" as `review held; ValueError: screen refused: …`
+(11-22, 11-29, 12-06). A draft whose text now passes the screen (its rules changed)
+is sent; an older version superseded by a newer draft of the same script is skipped
+silently; every other lifecycle refusal reads `script <skill>/<name>: not reviewed
+this run: <the refusal's own sentence>`, never an exception's class name.
 
 Agents and people can use `skill script draft <skill> --file <path> --name <name>
 --usage <paragraph> --note <why>`, `list`, `show <id>`, `review <id> --note <why>`

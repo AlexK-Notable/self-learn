@@ -3158,6 +3158,90 @@ def test_a_selected_case_with_no_examined_finding_is_not_examined_and_not_covere
     assert _git(home, "status", "--porcelain") == ""
 
 
+def test_a_selected_parked_case_decided_by_its_successor_counts_as_examined(tmp_path, monkeypatch):
+    """Health check 2026-12-07 (A1): every weekly report since at least
+    11-08 said "case X: not examined — no valid examined finding" for the
+    selected parked cases it decided that same run through a successor (the
+    prompt sends what it found about a parked case into the successor, not a
+    finding). A kept successor now counts as the case's examination, for the
+    report and for coverage; a successor that was dropped is named as such."""
+    home = make_home(tmp_path)
+    decided = _seed_case(home, tmp_path, "lrn-0e000001", "reject")
+    first_rid, first_parked = _seed_parked_reject(home, tmp_path)
+    second_rid, second_parked = _seed_second_parked(home, tmp_path)
+    _enabled(monkeypatch)
+    _silence_notifications(monkeypatch)
+    selected = [decided, first_parked, second_parked]
+
+    def invoke(spec):
+        stage = spec.cwd
+        if spec.label == "phase-a":
+            _dump(stage / "selection.yaml", {
+                "cases": [{"id": cid} for cid in selected],
+                "why_these": "oldest", "why_stopped": "enough",
+            })
+            _dump(stage / "initial-views.yaml", {"cases": [{
+                "id": cid, "what_i_would_do": "reject", "why": "narrow",
+                "what_evidence_decides_it": "record evidence", "confidence": "clear",
+            } for cid in selected]})
+        elif spec.label == "phase-b":
+            headings = [
+                "Examined", "Decided in the user's stead", "Hooks", "User model",
+                "Catalogue health", "Questions for you", "Refused / could not do",
+            ]
+            (stage / "report.md").write_text(
+                "# draft\n" + "\n".join(f"## {h}\n- none" for h in headings) + "\n",
+                encoding="utf-8",
+            )
+            # Only the decided case has a finding, as the prompt asks.
+            _dump(stage / "findings.yaml", {"findings": [
+                {"case": decided, "kind": "examined", "text": "decision held", "holds": True},
+            ]})
+            _dump(stage / "questions.yaml", {"questions": []})
+            _dump(stage / "user-model-delta.yaml", {"updates": []})
+            for name, rid, parked, item in (
+                ("a", first_rid, first_parked, {"id": first_rid, "verb": "reject"}),
+                # A sheet with an unknown key: the pair is dropped whole.
+                ("b", second_rid, second_parked, {"id": second_rid, "verb": "reject", "bogus": 1}),
+            ):
+                _dump(stage / f"case-{name}.yaml", {
+                    "kind": "resolution", "trigger": "nightly", "outcome": "reject",
+                    "records": [rid], "scope": "skill:s", "question": "reject it?",
+                    "supersedes": parked,
+                    "evidence": [{"ref": f"record:{rid}", "quote": "status: pending"}],
+                    "decision": {"verb": "reject", "because": "too narrow", "confidence": "settled"},
+                })
+                _dump(stage / f"sheet-{name}.yaml", {"version": 1, "items": [item]})
+        else:
+            _dump(stage / "skill-candidates.yaml", {"candidates": []})
+        return type("SdkLike", (), {
+            "ok": True, "rc": 0, "stdout": "", "detail": "", "failure": None, "turns": 1,
+        })()
+
+    monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
+
+    result = overseer_run.run(home, dry_run=False, no_push=True)
+
+    report = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
+    refused = _refused_section(home)
+    # Positive control: the first successor landed, the second was dropped.
+    assert cases.show(home, first_parked, evidence_only=False) is not None
+    assert "case-b.yaml: dropped with sheet-b.yaml" in refused, refused
+    assert f"case {first_parked}: not examined" not in refused, refused
+    assert f"- Cases examined: {decided}, {first_parked} (2 of " in report, report
+    assert (
+        f"- case {second_parked}: not decided — its successor case-b.yaml was dropped or "
+        "only drafted this run, so the case stands as it was; coverage not advanced for it"
+    ) in refused, refused
+    assert f"case {second_parked}: not examined" not in refused
+    coverage = YAML(typ="safe").load((home / "overseer" / "coverage.yaml").read_text(encoding="utf-8"))
+    assert coverage["examined_count"] == 2, coverage
+    parked_keys = [key for key in coverage["strata"] if key.startswith("parked/")]
+    assert any(coverage["strata"][key]["status"] == "examined" for key in parked_keys), coverage
+    assert result.status in ("applied", "partial"), result
+    assert _git(home, "status", "--porcelain") == ""
+
+
 def test_a_findings_file_without_a_findings_list_still_refuses_the_run(tmp_path, monkeypatch):
     """The file-shape error is not one item: it still refuses (a regression
     guard -- this behaviour did not change on 2026-09-27)."""

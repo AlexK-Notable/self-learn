@@ -75,6 +75,7 @@ from ruamel.yaml import YAML
 from .. import config, scan, settings, skill_registry, skill_writer
 from ..hosts import HostsError, load_hosts
 from ..skill_registry import STATUS_LIVE, SkillRegistryError
+from ..skill_scaffold import SKILL_ENTRY_FILE, soft_limit_notes
 
 # Called by its bare name, never as ``skill_writer.rename(...)``: the lock
 # invariant's walker reads every ``<x>.rename(...)`` call as ``Path.rename``
@@ -93,6 +94,7 @@ __all__ = [
     "PROPOSALS_FILE",
     "ROW_FILE",
     "SKILL_PROPOSAL_REASON",
+    "SOFT_LIMITS_KEY",
     "STAGE_SKILLS_DIR",
     "VETOES_FILE",
     "WRITING_FILE",
@@ -133,6 +135,9 @@ STAGE_SKILLS_DIR = "skills"
 OWNED_DIR = "owned-skills"
 FILES_DIR = "files"
 ROW_FILE = "row.yaml"
+#: The key of a deployed skill's ``row.yaml`` naming each soft limit its
+#: text is over (health check 2026-12-07, A5); absent when it is over none.
+SOFT_LIMITS_KEY = "over_soft_limits"
 LESSONS_FILE = "lessons.yaml"
 DIFF_FILE = "changed-since-last-write.diff"
 VETOES_FILE = "vetoes.yaml"
@@ -425,12 +430,22 @@ def _stage_owned(
     staged.expect[name] = current
     if withheld:
         staged.withheld.add(name)
+    # Health check 2026-12-07 (A5): a soft limit the deployed text is over
+    # (the description's words, the body's lines) comes back to the writer
+    # here every run until a write brings it under, instead of being said
+    # once in the report and then forgotten. A note, never a refusal.
+    entry_text = deployed.get(SKILL_ENTRY_FILE)
+    over_limits = (
+        [str(note) for note in soft_limit_notes(entry_text)]
+        if isinstance(entry_text, str) and SKILL_ENTRY_FILE not in withheld else []
+    )
     write(stage, folder / ROW_FILE, _yaml_text({
         "name": name,
         "row": _row_for_stage(row),
         "deployed": True,
         "changed_since_last_write": current != recorded,
         **({"withheld": withheld} if withheld else {}),
+        **({SOFT_LIMITS_KEY: over_limits} if over_limits else {}),
     }))
 
 

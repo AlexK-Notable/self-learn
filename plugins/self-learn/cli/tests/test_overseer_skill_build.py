@@ -805,6 +805,51 @@ def test_the_readme_carries_the_skills_section_for_phase_b_only(formats_dir, tmp
     assert "Skills self-learn owns" not in (phase_a / "README.md").read_text(encoding="utf-8")
 
 
+def test_the_writer_is_told_the_description_soft_word_limit_before_it_writes(formats_dir):
+    """Health check 2026-12-07 (A5): the overseer wrote descriptions of 85
+    and 126 words, then reported them over the 80-word soft limit it had
+    never been told. The number is in the template text and the closed sets."""
+    from self_learn.report import DESCRIPTION_SOFT_MAX_WORDS
+
+    readme = (formats_dir / "README.md").read_text(encoding="utf-8")
+    assert "## Skills self-learn owns" in readme  # positive control
+    assert f"{DESCRIPTION_SOFT_MAX_WORDS} words or fewer" in readme
+    assert skills.SOFT_LIMITS_KEY in readme
+    sets = _load(formats_dir / "closed-sets.yaml")
+    assert sets["skill_template"]["description_soft_max_words"] == DESCRIPTION_SOFT_MAX_WORDS
+
+
+def test_a_deployed_skill_over_a_soft_limit_comes_back_to_the_writer(env, monkeypatch):
+    """Health check 2026-12-07 (A5): a skill written over the description's
+    soft word limit is shown to phase B with that note in its row.yaml, run
+    after run, until a write brings it under; one under the limit has none.
+    The write itself is not refused (a soft limit stays a note)."""
+    long_description = (
+        "Remaps mouse buttons for the desk setup. Use when a button does the wrong "
+        "thing. " + " ".join(f"word{n}" for n in range(90))
+    )
+    written = env.write(sk1.draft(description=long_description))
+    assert written.ok, written  # soft: the write goes through
+    seen: dict = {}
+    _phases(monkeypatch, lambda stage: None, seen=seen)
+    _run(env)
+    row_text = seen["stage"][f"{skills.OWNED_DIR}/{NAME}/{skills.ROW_FILE}"]
+    row = YAML(typ="safe").load(row_text)
+    assert row["deployed"] is True  # positive control: the row is the deployed one
+    notes = row.get(skills.SOFT_LIMITS_KEY) or []
+    assert len(notes) == 1 and notes[0].startswith("description-long-words: description is "), notes
+
+    # Control: a description under the limit carries no such key.
+    assert env.write(sk1.draft()).ok
+    seen_again: dict = {}
+    _phases(monkeypatch, lambda stage: None, seen=seen_again)
+    _run(env)
+    row_again = YAML(typ="safe").load(
+        seen_again["stage"][f"{skills.OWNED_DIR}/{NAME}/{skills.ROW_FILE}"]
+    )
+    assert row_again["deployed"] is True and skills.SOFT_LIMITS_KEY not in row_again
+
+
 def test_the_phase_b_prompt_points_at_the_skills_section(tmp_path):
     prompt = overseer_run._phase_b_prompt(tmp_path, (), ())
     assert '"Skills self-learn owns" section' in prompt

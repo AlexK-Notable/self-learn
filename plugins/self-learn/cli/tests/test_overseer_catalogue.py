@@ -858,6 +858,25 @@ def test_a_plugin_whose_install_is_not_recorded_is_found_through_its_marketplace
     assert any("ghost@mkt" in p for p in machine.problems)
 
 
+def test_a_plugin_built_into_claude_code_is_not_reported_as_a_missing_folder(
+    world: World,
+) -> None:
+    """Health check 2026-12-07 (A4): every weekly report since 11-16 said,
+    once per skill, that an enabled ``<name>@builtin`` plugin's "folder could
+    not be found". Such a plugin ships inside Claude Code and has no folder."""
+    _plugin(world, "live@market", {"one": "Live."})
+    _settings(world, enabledPlugins={
+        "live@market": True, "bundled-thing@builtin": True, "ghost@market": True,
+    })
+
+    machine = world.machine()
+
+    assert [s.name for s in _on_disk(machine)] == ["live:one"]
+    # Positive control: a missing plugin of a real marketplace is still named.
+    assert any("ghost@market" in p for p in machine.problems)
+    assert not any("bundled-thing" in p for p in machine.problems), machine.problems
+
+
 def test_personal_skills_match_the_report_skills_index(world: World) -> None:
     """The catalogue reuses report.py's description extractor and its
     de-duplication on the resolved SKILL.md. This pins that the personal part

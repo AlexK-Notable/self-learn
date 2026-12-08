@@ -340,6 +340,44 @@ def test_steps_beyond_the_packet_are_counted_in_a_line(tmp_path):
     assert "4 more hand step(s) this week were not in the packet" in body
 
 
+def test_a_grouped_census_gives_one_line_per_unnamed_group_and_a_named_commit_covers_its_group(tmp_path):
+    """Health check 2026-12-07 (A3): the 12-06 report's overseer explained
+    title commits in groups ("first of 8 commits"), and the runner still
+    appended one "did not name the gap" line per commit, then "441 more".
+    With the census's groups, a group whose commit the overseer named is
+    covered whole, and each unnamed group gets one line with its count."""
+    from self_learn import report
+
+    named_batch = [
+        {"commit": f"aa00000{n}", "at": f"2026-10-30 10:5{n}Z", "by": "agent",
+         "subject": f"self-learn: title lrn-0000a00{n} (model)", "note": "(no reason recorded)"}
+        for n in range(4)
+    ]
+    other_batch = [
+        {"commit": f"bb00000{n}", "at": f"2026-10-30 14:5{n}Z", "by": "agent",
+         "subject": f"self-learn: title lrn-0000b00{n} (model)", "note": "(no reason recorded)"}
+        for n in range(3)
+    ]
+    single = _step("cc000001", by="human", note="too narrow")
+    every = [*named_batch, *other_batch, single]
+    groups = report.hand_step_groups(every)
+    census = {**_census(*every[-2:], total=len(every)), "groups": groups}
+    path = tmp_path / "report.md"
+    # The overseer names the OLDEST commit of the first batch only.
+    _model_report(path, hand_steps_body=["- aa000000 lesson titles (first of 4 commits): a backfill"])
+    body = _section(_finalize(path, hand_steps=census))
+    lines = body.splitlines()
+    assert "- aa000000 lesson titles (first of 4 commits): a backfill" in lines  # kept as written
+    assert not any(line.startswith("- aa00000") and "did not name" in line for line in lines), body
+    assert (
+        "- bb000002 and 2 more like it, 2026-10-30 14:50Z to 14:52Z by agent: "
+        "self-learn: title lrn-0000b002 (model) (no reason recorded) — the overseer did not name the gap"
+    ) in lines, body
+    assert "- cc000001 2026-10-30 19:49Z by human: self-learn: reject lrn-0000a001 (too narrow) — the overseer did not name the gap" in lines
+    assert body.count("the overseer did not name the gap") == 2
+    assert "were not in the packet" not in body  # the groups cover every step
+
+
 def test_the_models_bare_none_gives_way_to_the_steps(tmp_path):
     path = tmp_path / "report.md"
     _model_report(path, hand_steps_body=["- none"])

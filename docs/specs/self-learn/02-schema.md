@@ -1054,6 +1054,17 @@ report names each repair; it writes
 `skills/<name>/` (one folder per skill to build or rewrite: `SKILL.md`,
 optional `references/*.md`) and `skill-dispositions.yaml`.
 
+*(Added 2026-12-07, health check A5.)* A deployed owned or registered skill's
+staged `row.yaml` carries `over_soft_limits` when its deployed `SKILL.md` is over a
+soft limit (`description-long-words`, `body-long-lines`), every run until a write
+brings it under; the template text and `closed-sets.yaml` name the description's soft
+word limit (`skill_template.description_soft_max_words`). *(Added 2026-12-07, health
+check A4.)* The machine's skill catalogue (`overseer/catalogue.py`, the source of
+the "skills on this machine" notes) skips an enabled plugin whose key ends in
+`@builtin`: such a plugin ships inside Claude Code and has no folder, and it was
+reported as "its folder could not be found" once per skill checked, every week since
+11-16. An enabled plugin of any other marketplace that cannot be found is still named.
+
 Phase S runs by phase A's rules unless named here. Before it the runner
 writes `formats/` holding only the phase-S files and their closed sets (the
 candidates format), so phase S stays blind to decision vocabulary and to
@@ -1464,7 +1475,16 @@ secret scan matches it, and a subject the scan matches is replaced whole by
 `(withheld)` (a hit in any stage file refuses the whole run, so none may reach one; a
 broken probe's reason and a refresh's change lines are scanned and withheld the same way). At most 60
 steps ride in the packet, newest first, and `total` counts all of them. `state:
-unavailable` (git could not be read) is never an empty week.
+unavailable` (git could not be read) is never an empty week. *(Added 2026-12-07, health
+check A3.)* The row also carries `groups`: EVERY step of the window, not only the 60,
+put together by shape — steps whose subjects are the same once ids, dates, hashes and
+numbers are blanked (`self-learn: title lrn-… (model)`), with the same `by`, and no more
+than 60 minutes between neighbours, are one group (`report.hand_step_groups`). Each
+group is `{commits, count, first, last, by, subject, note}`: `commits` is every commit
+of the group, newest first, as one space-separated string; `subject` and `note` are
+the newest step's, the note `(reasons vary)` when the steps' notes differ. The week of
+2026-12-06 (501 title commits in four batches) is four groups. The nightly title job's
+own commits carry `By: serve` and are never steps.
 
 The report (`report.md`) has one more heading than the seven the runner requires:
 **Hand steps this week**, directly after "Catalogue health". It is OPTIONAL in the
@@ -1472,9 +1492,17 @@ overseer's own file (a report without it is valid; present, it must sit there) a
 the phase B prompt asks for it: one line per hand step naming the gap in self-learn
 that made the step necessary, or saying the step is by design (a switch only the user
 sets, an answer they typed), or that the evidence does not show the gap. The runner
-completes it in the published report: a step of the census the overseer's section
-does not name is added as `- <commit> <when> by <by>: <subject> (<note>) — the
-overseer did not name the gap`, steps past the packet's cap are counted in one line,
+completes it in the published report: a group of the census none of whose commits the
+overseer's section names is added in ONE line, `- <newest commit> and <n> more like it,
+<first> to <last> by <by>: <subject> (<note>) — the overseer did not name the gap` (a
+group of one step reads `- <commit> <when> by <by>: <subject> (<note>) — the overseer
+did not name the gap`); a group whose commit the overseer named, any one of them, is
+covered whole, so "the first of 8 commits" explains all eight (health check A3,
+2026-12-07; before, every step was matched alone and 56 of one week's steps were
+re-listed beside the overseer's four grouped lines). The phase B prompt says a group
+may be explained in one line naming any one of its commits. A census staged before
+groups existed (a resumed run record) keeps the old form: one line per unnamed step,
+and the steps past the packet's cap counted in one line;
 an empty week reads `- none`, and a census that could not be read says so in words.
 A report the RUNNER builds (a refused phase B, a failed attempt that closes a week,
 a partial run) carries the same section: the census the run staged, every step marked
@@ -1551,7 +1579,19 @@ not selected this run, an unknown kind, empty text, a `dependency-moved` without
 `ref`), naming it by ordinal and selected case id, never its text, in "Refused /
 could not do" and the run record's `runner_notes`. A selected case left with no
 valid `examined` finding is NOT examined: it is named there too, left out of the
-report's "Cases examined" line, and does not advance `coverage.yaml`. Only a file
+report's "Cases examined" line, and does not advance `coverage.yaml`. *(Amended
+2026-12-07, health check A1.)* A selected case that a successor this run KEPT
+supersedes is examined, finding or not: the prompt sends what the overseer found about a
+parked case into its successor, never a finding, so every selected parked case it
+decided was reported "not examined — no valid examined finding" in the same report that
+named its successor (of the 36 cases so reported from 10-04 to 12-06, 26 were parked
+cases and 4 decided cases that a successor of the same run superseded). Such a case is in "Cases examined" and advances its stratum; coverage is
+recomputed after the pairs are checked, inside the run's intent as before. A selected
+case whose successor was staged but dropped (or only kept as a skill draft) reads `case
+<id>: not decided — its successor <file> was dropped or only drafted this run, so the
+case stands as it was; coverage not advanced for it`; any other case with no valid
+finding keeps the "not examined" line. The phase B prompt says a selected case that is
+also parked is examined by deciding it and needs no finding. Only a file
 that parses but is not a mapping holding just a `findings` list refuses the run;
 a `findings.yaml` that does not parse at all reads as no findings (2026-09-27, run
 `c2b9192b`), named in one line by its parse position and problem, never its text.
