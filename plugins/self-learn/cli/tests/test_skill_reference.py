@@ -329,3 +329,30 @@ def test_reference_show_and_stage_decode_utf8_under_an_ansi_default(tmp_path, mo
     assert "sources:" in written[target / "sources.yaml"]
     assert written[target / "examples/synced-example/SKILL.md"] == "A curly quote: ”\n"
     assert notes == ["skill reference example manifest omitted (JSONDecodeError)"]
+
+
+def test_the_weekly_stage_does_not_repeat_that_the_sources_were_never_fetched(env, tmp_path):
+    """Health check 2026-12-07 (A6): every weekly report said "reference
+    sources: no fetch recorded for this pack; network not checked". The
+    weekly run is offline by design and nothing is asked of the user, so the
+    staged status and the report carry the pack's facts without that line;
+    the CLI's own status still says it, and a recorded fetch is still staged."""
+    stage = tmp_path / "stage"
+    lines = ref.stage_pack(env.home, stage, ob.overseer_run._write_stage)
+    status_md = (stage / "skill-reference" / "STATUS.md").read_text(encoding="utf-8")
+    # Positive control: the pack's own facts are staged and returned.
+    assert any(line.startswith("skill reference: " + ref.VERSION) for line in lines)
+    assert "skill reference: " + ref.VERSION in status_md
+    assert "no fetch recorded" not in "\n".join(lines) and "no fetch recorded" not in status_md
+    report = ob.overseer_run._write_report_only(stage, "# Report\n").read_text(encoding="utf-8")
+    assert "age " in report and "no fetch recorded" not in report
+    # The CLI keeps saying it: there, someone asked.
+    assert "no fetch recorded" in "\n".join(ref.status_lines(ref.status(env.home)))
+    # A recorded fetch is news, and stays in the weekly lines.
+    ref.record_status(env.home, dict(
+        ref.status(env.home), checked_at="2026-12-01T00:00:00+00:00",
+        checks=[{"url": "https://example.test/a", "state": "changed", "sha256": "0" * 64}],
+    ))
+    stage_again = tmp_path / "stage-again"
+    fetched = ref.stage_pack(env.home, stage_again, ob.overseer_run._write_stage)
+    assert "reference source changed: https://example.test/a" in fetched

@@ -145,6 +145,13 @@ WHERE_BUILT_IN = "claude-code"  # built into Claude Code
 #: synced skills this way.
 SYNCED_SKILL_NAMESPACE = "anthropic-skills"
 
+#: The marketplace part of an enabled plugin's key (``<name>@builtin``) that
+#: means the plugin is bundled inside Claude Code and has no folder of its
+#: own. Source: Claude Code 2.1.339's own text names "the built-in plugins"
+#: and "The bundled cc-plugin-sec-default@builtin"; on this host
+#: ``cc-plugin-you-should-know@builtin`` is enabled with no install record.
+BUILT_IN_PLUGIN_MARKETPLACE = "builtin"
+
 #: Skills built into Claude Code: no file on this machine names them, so
 #: they are kept here by hand. Source: the skills a Claude Code 2.1.293
 #: session listed on 2026-10-08 (the gate's ``session_skills.txt``), minus
@@ -823,6 +830,12 @@ def skills_on_machine(
         if not enabled:
             continue
         plugin_name, _sep, marketplace = key.partition("@")
+        if marketplace == BUILT_IN_PLUGIN_MARKETPLACE:
+            # Health check 2026-12-07 (A4): a `<name>@builtin` plugin is
+            # bundled inside Claude Code itself and has no folder on disk to
+            # find; reporting it as missing repeated a false problem once per
+            # skill, every week. Its skills are not read (there is no file).
+            continue
         roots = installed.get(key)
         if not roots:
             fallback = reachability._resolve_plugin_root(instrument, plugin_name, marketplace)

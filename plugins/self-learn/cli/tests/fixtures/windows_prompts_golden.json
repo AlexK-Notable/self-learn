@@ -4,13 +4,13 @@
     "analyst.single_prompt": "6ba05d9a6e5b16a4e4c5087f87d7694ac09d16bb5583b76b2ffc2cf1707455d8",
     "ask.doctrine": "b95161400309522d9d59aa1f9c233e123b562474f2a1cd771bd53807201a72a3",
     "ask.tools": "434ca8cc430fe9ed5154577e3621efc9cc97299014f3b439cc303f50a48fa6e7",
-    "overseer.formats_readme_b": "f9b200573507237457863693d762f58468935871cf5c5d69662ec3706bc82c59",
-    "overseer.phase_b_prompt": "abd651ce0ee0ba1ed04a778aa0917e4f664a42400b32b5e58e31e3faf782db74",
-    "overseer.phase_b_prompt_no_discovery": "a5daa74f4a476396d839fdaf44fbda4aed9ca05f4cd15b2da57211fde187ad0e",
+    "overseer.formats_readme_b": "ae6173d5c36bf54194e7424dbf78d1e9e28427cb11a7b078fd376742c0e39ccc",
+    "overseer.phase_b_prompt": "0f85e210f1cdc15f53dae5e24d450077067daf262d207cd5d0e59fdc03313b32",
+    "overseer.phase_b_prompt_no_discovery": "70bbd5e26e6f4547854c802a46ba6cfbd60cc800bf3ffec259be06cdaaf9b9f8",
     "premise_tool.definition": "1263351039a8348de78ad5c12bb6d7d8f419de840b794999395358bf75ad03d2",
     "steward.output_contract": "c034ceae401d10ee90d63eed5a7e3546d07f3690f8da4cfcff99c8852acfc16a",
     "steward.output_contract_owned": "468b65a5c7eee28772ca7fced8e92f3250d8b25324b4b36ba1d404a012e483f1",
     "worker.batch_prompt": "f149f4604330d6607a43828622d04e0c76f8291d4dc1a1537e46c1a427592987"
   },
-  "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents"
+  "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents; overseer.phase_b_prompt, overseer.phase_b_prompt_no_discovery and overseer.formats_readme_b re-taken 2026-12-07 for the deliberate Linux wording of health-check lane A (A1 a selected parked case is examined by its successor, A3 hand-step groups, A5 the description soft word limit)"
 }

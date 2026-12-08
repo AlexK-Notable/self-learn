@@ -30,7 +30,7 @@ import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any, cast
 
 from ruamel.yaml import YAML, YAMLError
@@ -969,6 +969,9 @@ this week made from a person's or an agent's shell instead of by a job; a state 
 the history could not be read, so say that and list nothing. In a section headed Hand steps this
 week, directly after Catalogue health, write one line per step, as
 - <commit> <what was done>: <the gap in self-learn that made the hand step necessary>.
+The row's groups put together the steps of one shape (the same kind of change, by the same maker,
+close together in time), every step of the week included, not only the steps listed: explain a
+group in one line that names any one of its commits, and the runner counts the whole group as named.
 Read the step's note first, and the record in lessons/ when the step names a lesson. A step only the
 user may take (a setting only they set, an answer they typed) is by design: say so instead of
 naming a gap. When the evidence does not show what the gap was, say that.
@@ -1036,7 +1039,8 @@ findings.yaml is {{findings: [{{case, kind: examined|dependency-moved, text, ref
 false when it does not; the weekly report counts these, so give it on every examined finding.
 A finding's case must be one of the selected cases; the runner drops a finding that names any
 other case, a parked case included (what you found about a parked case goes in its successor
-case and the report).
+case and the report). A selected case that is also parked is examined by deciding it: the
+successor you stage for it counts as its examination, and it needs no finding.
 questions.yaml is where you ask the user what only the user can settle. There is no limit on
 how many you ask: ask every question that clears this bar and none that does not.
 A question clears the bar only when all three hold: (1) it turns on the user's own preference,
@@ -2803,6 +2807,7 @@ def _staged_census_if_any(stage: Path) -> dict[str, Any] | None:
                 key: row.get(key)
                 for key in (
                     "window_days", "since", "head", "label", "state", "reason", "total", "steps",
+                    "groups",
                 )
             }
     return None
@@ -2850,13 +2855,37 @@ def _hand_step_line(step: dict[str, Any], gap: str | None = None) -> str:
     )
 
 
+def _hand_step_group_line(group: dict[str, Any], commits: list[str]) -> str:
+    """One runner line for a census group the overseer did not name: the
+    plain step line when the group is one step, else its newest commit, how
+    many more share its shape, when, by whom, and its newest subject."""
+    if len(commits) == 1:
+        return _hand_step_line({
+            "commit": commits[0], "at": group.get("last"), "by": group.get("by"),
+            "subject": group.get("subject"), "note": group.get("note"),
+        }, _GAP_NOT_NAMED)
+    first, last = str(group.get("first") or ""), str(group.get("last") or "")
+    day, _sep, time_of_day = last.partition(" ")
+    span = first if first == last else (
+        f"{first} to {time_of_day}" if first.startswith(day + " ") and time_of_day else f"{first} to {last}"
+    )
+    note = str(group.get("note") or "").strip()
+    shown = note if note.startswith("(") else f"({note})"
+    return (
+        f"- {commits[0]} and {len(commits) - 1} more like it, {span} by {group.get('by')}: "
+        f"{group.get('subject')} {shown} — {_GAP_NOT_NAMED}"
+    )
+
+
 def _put_hand_steps_section(lines: list[str], census: dict[str, Any] | None) -> None:
     """Make the published report carry every hand step of the census
     (S-105). The overseer's own section, when it wrote one, stays as it
-    is; for each step of the census whose commit the section does not name,
-    the runner adds one line saying the overseer did not name the gap, so no
-    step goes unlisted. When the overseer wrote no section the runner writes
-    it, directly after "Catalogue health". Edits *lines* in place."""
+    is; for each group of the census (steps of one shape, maker and batch;
+    `report.hand_step_groups`) none of whose commits the section names, the
+    runner adds one line saying the overseer did not name the gap, so no
+    step goes unlisted (a census with no groups: one line per step). When
+    the overseer wrote no section the runner writes it, directly after
+    "Catalogue health". Edits *lines* in place."""
     start = next(
         (i for i, line in enumerate(lines)
          if line.startswith("## ") and _heading_name(line) == HAND_STEPS_SECTION),
@@ -2891,15 +2920,27 @@ def _put_hand_steps_section(lines: list[str], census: dict[str, Any] | None) -> 
         label = str(census.get("label") or "").strip()
         if label and label not in written:
             added.append(f"- window: {label}")
-        for step in steps:
-            if str(step.get("commit")) not in written:
-                added.append(_hand_step_line(step, _GAP_NOT_NAMED))
         total = int(census.get("total") or 0)
-        if total > len(steps):
-            added.append(
-                f"- {total - len(steps)} more hand step(s) this week were not in the packet "
-                f"(it carries the newest {len(steps)})"
-            )
+        groups = [row for row in census.get("groups") or [] if isinstance(row, dict)]
+        if groups:
+            # Health check 2026-12-07 (A3): the census groups every step of
+            # the week by shape; a group the overseer explained by naming
+            # any one of its commits is covered whole, and one it did not
+            # gets ONE line with its count, not a line per step.
+            for group in groups:
+                commits = str(group.get("commits") or "").split()
+                if commits and not any(commit in written for commit in commits):
+                    added.append(_hand_step_group_line(group, commits))
+        else:
+            # A census taken before groups existed (a resumed run record).
+            for step in steps:
+                if str(step.get("commit")) not in written:
+                    added.append(_hand_step_line(step, _GAP_NOT_NAMED))
+            if total > len(steps):
+                added.append(
+                    f"- {total - len(steps)} more hand step(s) this week were not in the packet "
+                    f"(it carries the newest {len(steps)})"
+                )
         if total == 0:
             # 02 3a.10.8: an empty week reads `- none`, after the window
             # line. The model's own bare `- none` is re-appended below the
@@ -3103,6 +3144,7 @@ def _record_push_failure(
 
 def _validate_findings(
     data: dict[str, Any], selected: tuple[str, ...], *, offered_receipts: set[tuple] | None = None,
+    name_unexamined: bool = True,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...], list[str]]:
     """Validate findings.yaml ENTRY BY ENTRY (2026-09-27, run a3c1df7c; the
     user's words: "Make the fix."): a malformed finding costs that finding,
@@ -3113,7 +3155,10 @@ def _validate_findings(
     and left out of the examined ids the caller advances coverage with.
     Only a file that is not a mapping holding just a findings list still
     refuses the run. Answers ``(clean, examined_ids, dropped_lines)``,
-    *examined_ids* in the selection's order."""
+    *examined_ids* in the selection's order. With *name_unexamined* false
+    the "not examined" lines are left to the caller
+    (:func:`_examined_with_successors`, which first credits a selected case
+    the run decided through a successor)."""
     findings = data.get("findings")
     if set(data) != {"findings"} or not isinstance(findings, list):
         raise OverseerError("findings.yaml: expected only a findings list")
@@ -3158,11 +3203,44 @@ def _validate_findings(
         if finding["kind"] == "examined":
             examined.add(cast(str, case_id))
         clean.append(dict(finding))
-    dropped.extend(
-        f"case {case_id}: not examined — no valid examined finding; coverage not advanced for it"
-        for case_id in selected if case_id not in examined
-    )
+    if name_unexamined:
+        dropped.extend(_unexamined_line(case_id) for case_id in selected if case_id not in examined)
     return clean, tuple(case_id for case_id in selected if case_id in examined), dropped
+
+
+def _unexamined_line(case_id: str, attempted: str | None = None) -> str:
+    if attempted is not None:
+        return (
+            f"case {case_id}: not decided — its successor {attempted} was dropped or only "
+            "drafted this run, so the case stands as it was; coverage not advanced for it"
+        )
+    return f"case {case_id}: not examined — no valid examined finding; coverage not advanced for it"
+
+
+def _examined_with_successors(
+    selected: tuple[str, ...], examined: tuple[str, ...],
+    kept: Mapping[str, str], attempted: Mapping[str, str],
+) -> tuple[tuple[str, ...], list[str]]:
+    """Health check 2026-12-07 (A1): the selected cases this run examined,
+    and the lines naming those it did not.
+
+    A selected case is examined when it has a valid ``examined`` finding OR
+    when a successor this run kept supersedes it (*kept*: predecessor ->
+    successor file). The phase-B prompt tells the overseer that what it
+    found about a parked case goes in its successor, not in a finding, so a
+    selected parked case it decided has no finding by design; before this,
+    every such case was reported "not examined -- no valid examined
+    finding" in the same report that said it was decided (12-06, 11-29,
+    11-22, 11-08 ...), and its stratum's coverage was not advanced. A case
+    whose successor was staged but not kept (*attempted*) is said to be
+    undecided, naming that file; any other is "not examined" as before.
+    Answers ``(examined_ids, lines)``, ids in the selection's order."""
+    done = set(examined) | {case_id for case_id in selected if case_id in kept}
+    lines = [
+        _unexamined_line(case_id, attempted.get(case_id))
+        for case_id in selected if case_id not in done
+    ]
+    return tuple(case_id for case_id in selected if case_id in done), lines
 
 
 def review_counts(
@@ -7061,6 +7139,19 @@ def _with_final_refusals(
     return result
 
 
+def _report_window_since(manifest: dict[str, Any]) -> str | None:
+    """Where the window this run reports on starts (the last counted run's
+    stamp, or a week back), as the run record keeps it; a record written
+    before it kept one answers its own start, so only what the run itself
+    did is said as new."""
+    info = manifest.get("skills")
+    since = info.get("window_since") if isinstance(info, dict) else None
+    if isinstance(since, str) and since:
+        return since
+    started = manifest.get("started")
+    return started if isinstance(started, str) and started else None
+
+
 def _execute_manifest(
     home: Path,
     manifest: dict[str, Any],
@@ -7569,7 +7660,13 @@ def _execute_manifest(
         from . import skill_work_requests
         request_lines = skill_work_requests.settle(home, manifest, complete=not halted)
         from .. import skill_scripts
-        script_lines = skill_scripts.review_pending(home, run_id) if not halted and skills_mod.writing_state(home).deploy else []
+        # Health check 2026-12-07 (A2): a draft the safety screen refused is
+        # said once, under Refused / could not do, by the first run whose
+        # window holds its drafting; never again while it is unchanged.
+        script_held: list[str] = []
+        script_lines = skill_scripts.review_pending(
+            home, run_id, since=_report_window_since(manifest), held=script_held,
+        ) if not halted and skills_mod.writing_state(home).deploy else []
         def _render(
             withdrawn: list[dict[str, str]], carry_notes: list[str], publish_dropped: set[str],
         ) -> str:
@@ -7586,7 +7683,7 @@ def _execute_manifest(
                 hooks=hook_lines,
                 user_model_lines=user_model_lines,
                 questions=questions,
-                notes=[*runner_notes, *carry_notes],
+                notes=[*runner_notes, *carry_notes, *script_held],
                 question_notes=_published_question_notes(
                     cast(list[Any], manifest.get("question_notes") or []),
                     published=not halted, dropped=publish_dropped,
@@ -8512,6 +8609,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     "status": "file-dropped", "file": "findings.yaml", "reason": str(exc)})
             findings, examined_ids, finding_drops = _validate_findings(
                 findings_data, selected, offered_receipts=offered_receipts,
+                name_unexamined=False,
             )
             review = review_counts(findings_data, findings, parsed=not findings_parse,
                                    withheld="findings.yaml" in withheld)
@@ -8544,26 +8642,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             # last run are listed as decided in the user's stead.
             policy_report_lines, policy_drops = _policy_lines(home, since)
             finding_drops = [*finding_drops, *policy_drops]
-            if examined_ids != selected:
-                # Coverage was advanced from phase A's selection before
-                # phase B ran; a selected case with no valid examined
-                # finding was not examined, so it must not count as covered
-                # this week. Recompute from the examined cases only; the
-                # rewrite is inside this run's intent, so every later
-                # failure path still restores `coverage_before`.
-                examined_selection = {
-                    **selection,
-                    "cases": [
-                        entry for entry in selection.get("cases") or []
-                        if isinstance(entry, dict) and entry.get("id") in examined_ids
-                    ],
-                }
-                coverage_text = _coverage_text(
-                    previous, examined_selection, coverage_rows, offered, cutoff, trigger,
-                )
-                if not dry_run:
-                    fsops.atomic_write(coverage_path, coverage_text, fsync=True)
-                _write_stage(stage, stage / "coverage.yaml", coverage_text)
             case_drops: list[str] = []
             if "user-model-delta.yaml" in withheld:
                 case_drops.append(
@@ -8913,6 +8991,51 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     for skill_name, owner in list(skill_pairs.items()):
                         if owner == case_file.name:
                             del skill_pairs[skill_name]
+            # Health check 2026-12-07 (A1): a selected case decided through
+            # a successor this run kept counts as examined, with or without
+            # a finding; one whose successor was not kept says so.
+            kept_successors: dict[str, str] = {}
+            for kept_case, _kept_sheet, _kept in prepared:
+                if kept_case is None or _is_maintenance_pair(kept_case):
+                    continue
+                kept_from = _yaml_mapping(kept_case).get("supersedes")
+                if isinstance(kept_from, str):
+                    kept_successors[kept_from] = kept_case.name
+            attempted_successors: dict[str, str] = {}
+            for staged_case, _staged_sheet in pairs:
+                if staged_case is None:
+                    continue
+                try:
+                    staged_from = _yaml_mapping(staged_case).get("supersedes")
+                except OverseerError:
+                    continue
+                if isinstance(staged_from, str):
+                    attempted_successors.setdefault(staged_from, staged_case.name)
+            examined_ids, unexamined_lines = _examined_with_successors(
+                selected, examined_ids, kept_successors, attempted_successors,
+            )
+            finding_drops = [*finding_drops, *unexamined_lines]
+            if examined_ids != selected:
+                # Coverage was advanced from phase A's selection before
+                # phase B ran; a selected case neither examined by a valid
+                # finding nor decided by a kept successor was not examined,
+                # so it must not count as covered this week. Recompute from
+                # the examined cases only; the rewrite is inside this run's
+                # intent, so every later failure path still restores
+                # `coverage_before`.
+                examined_selection = {
+                    **selection,
+                    "cases": [
+                        entry for entry in selection.get("cases") or []
+                        if isinstance(entry, dict) and entry.get("id") in examined_ids
+                    ],
+                }
+                coverage_text = _coverage_text(
+                    previous, examined_selection, coverage_rows, offered, cutoff, trigger,
+                )
+                if not dry_run:
+                    fsops.atomic_write(coverage_path, coverage_text, fsync=True)
+                _write_stage(stage, stage / "coverage.yaml", coverage_text)
             # S-110 (SK-F): a pair that builds a skill applies
             # before the pairs that move lessons into it (the order is
             # otherwise kept).
@@ -9034,6 +9157,9 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     # file this record's commit writes and for the report.
                     "discovery": discovery_mod.manifest_info(phase_s, dispositions),
                     "requests": request_decisions,
+                    # Health check 2026-12-07 (A2): where this run's window
+                    # starts, so a refused helper draft is said once.
+                    "window_since": since,
                 },
             )
         except Exception as exc:  # noqa: BLE001 -- counted and traced, never escapes

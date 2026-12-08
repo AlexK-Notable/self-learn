@@ -1311,6 +1311,49 @@ def _text_files(
     return kept, problems
 
 
+def _description_soft_notes(description: object) -> list[SkillFinding]:
+    """The description's soft word limit (a note, never a refusal)."""
+    if not isinstance(description, str):
+        return []
+    # Read at call time: report imports ledger_ops, which imports this module.
+    from .report import DESCRIPTION_SOFT_MAX_WORDS
+
+    words = len(description.split())
+    if words <= DESCRIPTION_SOFT_MAX_WORDS:
+        return []
+    return [SkillFinding(
+        NOTE_DESCRIPTION_LONG_WORDS,
+        f"description is {words} words; the soft limit is {DESCRIPTION_SOFT_MAX_WORDS}",
+    )]
+
+
+def _body_soft_notes(body: str) -> list[SkillFinding]:
+    """The SKILL.md body's soft line limit (a note, never a refusal)."""
+    body_lines = len(body.splitlines())
+    if body_lines <= SKILL_BODY_SOFT_MAX_LINES:
+        return []
+    return [SkillFinding(
+        NOTE_BODY_LONG_LINES,
+        f"the {SKILL_ENTRY_FILE} body is {body_lines} lines; the "
+        f"soft limit is {SKILL_BODY_SOFT_MAX_LINES}",
+    )]
+
+
+def soft_limit_notes(entry_text: str) -> list[SkillFinding]:
+    """The soft-limit notes :func:`check_skill` gives a ``SKILL.md`` with
+    this text (the description's words, the body's lines), alone. Pure.
+    Health check 2026-12-07 (A5): the overseer is shown these for each
+    skill it may write, as they stand on the deployed text, so a limit a
+    write went over comes back to the writer instead of only to the report."""
+    frontmatter = _read_frontmatter(entry_text)
+    if frontmatter.mapping is None:
+        return []
+    return [
+        *_description_soft_notes(frontmatter.mapping.get("description")),
+        *_body_soft_notes(frontmatter.body),
+    ]
+
+
 def check_skill(
     files: Mapping[str, str],
     *,
@@ -1395,30 +1438,8 @@ def check_skill(
                 mapping, body, files, existing_name=existing_name, carried=carried_frontmatter)
             problems += extra_problems
             notes += extra_notes
-            description = mapping.get("description")
-            if isinstance(description, str):
-                # Read at call time: report imports ledger_ops, which
-                # imports this module.
-                from .report import DESCRIPTION_SOFT_MAX_WORDS
-
-                words = len(description.split())
-                if words > DESCRIPTION_SOFT_MAX_WORDS:
-                    notes.append(
-                        SkillFinding(
-                            NOTE_DESCRIPTION_LONG_WORDS,
-                            f"description is {words} words; the soft limit "
-                            f"is {DESCRIPTION_SOFT_MAX_WORDS}",
-                        )
-                    )
+            notes += _description_soft_notes(mapping.get("description"))
         problems += _check_managed_section(entry)
-        body_lines = len(body.splitlines())
-        if body_lines > SKILL_BODY_SOFT_MAX_LINES:
-            notes.append(
-                SkillFinding(
-                    NOTE_BODY_LONG_LINES,
-                    f"the {SKILL_ENTRY_FILE} body is {body_lines} lines; the "
-                    f"soft limit is {SKILL_BODY_SOFT_MAX_LINES}",
-                )
-            )
+        notes += _body_soft_notes(body)
     problems += _check_support_files(files, link_source)
     return SkillCheck(tuple(problems), tuple(notes))

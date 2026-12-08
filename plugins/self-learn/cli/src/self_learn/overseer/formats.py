@@ -272,7 +272,18 @@ def _skill_template_sets() -> dict[str, Any]:
         "references_suffix": k1a.SKILL_SUPPORT_FILE_SUFFIX,
         "references_max_depth": k1a.SKILL_REFERENCES_MAX_DEPTH,
         "body_soft_max_lines": k1a.SKILL_BODY_SOFT_MAX_LINES,
+        # Health check 2026-12-07 (A5): the writer knows the description's
+        # soft word limit before it writes, as it knows the hard ones.
+        "description_soft_max_words": _description_soft_max_words(),
     }
+
+
+def _description_soft_max_words() -> int:
+    """``report.DESCRIPTION_SOFT_MAX_WORDS``, the number the checker's
+    description-long-words note uses (one number, read at call time)."""
+    from ..report import DESCRIPTION_SOFT_MAX_WORDS
+
+    return DESCRIPTION_SOFT_MAX_WORDS
 
 
 def _hook_closed_sets() -> dict[str, Any]:
@@ -447,7 +458,10 @@ Your inputs: {skills.OWNED_DIR}/<name>/ for each skill self-learn owns, as it is
 {skills.FILES_DIR}/ (its {k1a.SKILL_ENTRY_FILE} without the managed section, and its
 {k1a.SKILL_REFERENCES_DIR}/ files: start a change from these), {skills.ROW_FILE} (who made
 it, when, from which case), {skills.LESSONS_FILE} (the lessons routed into it) and
-{skills.DIFF_FILE} (what changed in its text since self-learn last wrote it). A skill whose
+{skills.DIFF_FILE} (what changed in its text since self-learn last wrote it). {skills.ROW_FILE}'s
+{skills.SOFT_LIMITS_KEY}, when present, names each soft limit the skill's text is over now (the
+description's words, the body's lines): bring it under the next time you write that skill,
+and a pair that only shortens the text is reason enough to write it. A skill whose
 folder is gone from the skills root has no {skills.FILES_DIR}/; its {skills.ROW_FILE} says how it
 went and {skills.LAST_WRITE_DIR}/ holds its files as self-learn last wrote them: restore it
 (write {skills.STAGE_SKILLS_DIR}/<name>/ from {skills.LAST_WRITE_DIR}/ in a pair whose case names
@@ -496,7 +510,10 @@ The template (the runner refuses a skill that breaks it, naming the rule): the n
 the folder's name, kebab-case, at most {k1a.SKILL_NAME_MAX_CHARS} characters, without {reserved},
 and not the name of any skill already loaded on this machine or any vetoed name; the
 description is not empty, at most {k1a.SKILL_DESCRIPTION_MAX_CHARS} characters, says what the skill
-does and when to use it, in the third person, with no XML tags; frontmatter keys only
+does and when to use it, in the third person, with no XML tags; keep the description to
+{_description_soft_max_words()} words or fewer (a soft limit: a longer one is written, but the report names it,
+and {skills.ROW_FILE}'s {skills.SOFT_LIMITS_KEY} shows it to you every run until a write shortens it;
+count the words before you write); frontmatter keys only
 {allowed} ({refused} are refused); supporting files are markdown only, in
 {k1a.SKILL_REFERENCES_DIR}/, one level deep, each linked from {k1a.SKILL_ENTRY_FILE}; every file is
 secret-scanned. Keep the body under {k1a.SKILL_BODY_SOFT_MAX_LINES} lines and concise: the reader is

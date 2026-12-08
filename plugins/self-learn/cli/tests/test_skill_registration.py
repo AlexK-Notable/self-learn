@@ -118,7 +118,10 @@ def test_build_request_checks_loaded_inventory(env):
 @pytest.mark.parametrize("name", ["free-name", "already-loaded"])
 def test_build_request_with_broken_plugin(env, capsys, name):
     sk1._plugin(env, "readable@sandbox", "already-loaded")
-    broken = "missing-plugin@builtin"
+    # Health check 2026-12-07 (A4): an `@builtin` plugin ships inside Claude
+    # Code and is no longer a missing folder; a plugin of a marketplace this
+    # machine does not know still is.
+    broken = "missing-plugin@unknown-market"
     (env.claude / "settings.json").write_text(json.dumps({
         "enabledPlugins": {"readable@sandbox": True, broken: True},
     }))

@@ -62,10 +62,13 @@ __all__ = [
     "REFERENCE_READ_RATE_STATES",
     "SESSION_BASELINE_WORDS_ADVISORY",
     "TOKENS_PER_WORD_EST",
+    "HAND_STEP_GROUP_GAP_MINUTES",
     "HAND_STEP_LIMIT",
     "HAND_STEP_WINDOW_DAYS",
     "context_budget",
     "gather",
+    "hand_step_groups",
+    "hand_step_shape",
     "hand_steps",
     "ledger_metrics",
     "recurrence_suspects",
@@ -499,7 +502,85 @@ def hand_steps(
     steps.sort(key=lambda row: row["at"], reverse=True)
     result["total"] = len(steps)
     result["steps"] = steps[: max(int(limit), 0)]
+    result["groups"] = hand_step_groups(steps)
     return result
+
+
+#: Two hand steps of one shape and one maker belong to one group when no
+#: more than this many minutes separate them (a batch of commits a script or
+#: one sitting made). Health check 2026-12-07 (A3).
+HAND_STEP_GROUP_GAP_MINUTES = 60
+#: What a subject's varying parts are replaced with to find its shape: the
+#: ids of lessons, cases, statements, readings and scripts, dates, commit
+#: hashes and other numbers. ``self-learn: title lrn-29e78cde (model)`` and
+#: ``self-learn: title lrn-7d4fd990 (model)`` share a shape.
+_SHAPE_PARTS = (
+    (re.compile(r"\b(?:lrn|case|stmt|um|ss|sc|sr|q|grant|run)-[0-9a-z]+(?:@r\d+)?\b"), "<id>"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ][0-9:]+Z?)?\b"), "<date>"),
+    (re.compile(r"\b[0-9a-f]{7,64}\b"), "<sha>"),
+    (re.compile(r"\b\d+\b"), "<n>"),
+)
+
+
+def hand_step_shape(subject: str) -> str:
+    """*subject* with its varying parts replaced (:data:`_SHAPE_PARTS`)."""
+    shape = subject
+    for pattern, token in _SHAPE_PARTS:
+        shape = pattern.sub(token, shape)
+    return shape
+
+
+def hand_step_groups(steps: list[dict]) -> list[dict]:
+    """The census's steps put together by shape (health check 2026-12-07,
+    A3): steps whose subjects share a shape (:func:`hand_step_shape`), made
+    by the same ``by``, with no gap over :data:`HAND_STEP_GROUP_GAP_MINUTES`
+    between neighbours, are one group. A week of 501 title commits made in
+    four batches is four groups, not 501 lines. *steps* are every step of
+    the window (not only the packet's newest few), so a group covers steps
+    the packet does not list. Each group is ``{"commits" (every commit of
+    the group, newest first, as ONE space-separated string, so a week of
+    hundreds of steps stays a few lines of the packet),
+    "count", "first", "last" (the oldest and newest step's ``at``), "by",
+    "subject" and "note" (the newest step's; the note is "(reasons vary)"
+    when the steps' notes differ)}``; groups are newest first."""
+    def minutes(at: str) -> float | None:
+        try:
+            when = datetime.strptime(at, "%Y-%m-%d %H:%MZ").replace(tzinfo=timezone.utc)
+            return when.timestamp() / 60
+        except (TypeError, ValueError):
+            return None
+
+    by_shape: dict[tuple[str, str], list[dict]] = {}
+    for step in sorted(steps, key=lambda row: str(row.get("at") or "")):
+        key = (hand_step_shape(str(step.get("subject") or "")), str(step.get("by") or "none"))
+        by_shape.setdefault(key, []).append(step)
+    clusters: list[list[dict]] = []
+    for members in by_shape.values():
+        current: list[dict] = []
+        for step in members:
+            if current:
+                before, now_at = minutes(str(current[-1].get("at"))), minutes(str(step.get("at")))
+                if before is None or now_at is None or now_at - before > HAND_STEP_GROUP_GAP_MINUTES:
+                    clusters.append(current)
+                    current = []
+            current.append(step)
+        if current:
+            clusters.append(current)
+    groups: list[dict] = []
+    for cluster in clusters:
+        newest = cluster[-1]
+        notes = {str(step.get("note") or "") for step in cluster}
+        groups.append({
+            "commits": " ".join(str(step.get("commit")) for step in reversed(cluster)),
+            "count": len(cluster),
+            "first": cluster[0].get("at"),
+            "last": newest.get("at"),
+            "by": newest.get("by"),
+            "subject": newest.get("subject"),
+            "note": newest.get("note") if len(notes) == 1 else "(reasons vary)",
+        })
+    groups.sort(key=lambda group: (str(group["last"]), str(group["commits"])), reverse=True)
+    return groups
 
 
 def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
