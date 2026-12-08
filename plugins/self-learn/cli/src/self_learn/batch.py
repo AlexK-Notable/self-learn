@@ -2158,8 +2158,12 @@ def _dispatch(
                 execution=execution,
             )
         elif verb == "note":
+            # S-HC-B4: the entry names the sheet's runner (the steward,
+            # the overseer, an agent's shell), not `human` by default; a
+            # person's sheet adds no `By:` paragraph, as before.
             result = verbs.note(
                 home, item.id, append=f["append"], key=f.get("key"),
+                by=(actor if actor != "human" else None),
                 no_push=True,
                 execution=execution,
             )

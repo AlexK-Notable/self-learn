@@ -10553,6 +10553,22 @@ def _feedback_already_applied(home: Path, action: str, record_id: str) -> VerbRe
     )
 
 
+def note_author(by: str | None) -> str:
+    """S-HC-B4: who a ``notes[]`` entry names as its writer. The caller's
+    ``by`` when it has one (the CLI's runner, a sheet's actor); else the
+    actor of the job or shell that is running (`attribution.current_actor`:
+    ``steward``, ``overseer``, ``agent``, ...); ``human`` only when nothing
+    is set at all (a library call). Before this every note read ``human``
+    whoever wrote it: ``Record.append_note``'s default was never overridden,
+    so the nightly steward's and the weekly overseer's notes were recorded
+    as a person's."""
+    if by:
+        return by
+    from . import attribution  # local: kept off verbs' import-time graph
+
+    return attribution.current_actor() or "human"
+
+
 def note(
     home: Path | str,
     record_id: str,
@@ -10602,7 +10618,7 @@ def note(
             record = Record.from_path(path)
             if key is not None and record.note_has_key(key):
                 return _feedback_already_applied(home, "note", record_id)
-            record.append_note(append, key=key)
+            record.append_note(append, by=note_author(by), key=key)
             record.write(path)
             staged, sha = _commit_ledger(
                 home, [path], message,
@@ -15351,14 +15367,13 @@ def reclassify(
                 raise VerbError(str(exc)) from exc
             if cleared_kind is not None:
                 # criterion 25 (test_route_observability.py): no `by=`
-                # string literal at a call site anywhere in verbs.py --
-                # `append_note`'s own default (`by="human"`) applies; a
-                # human genuinely did invoke reclassify, and the note
-                # TEXT already names the mechanism ("reclassify cleared
-                # kind=..."), so no separate actor literal is needed.
+                # string literal at a call site anywhere in verbs.py.
+                # S-HC-B4: the note names whoever ran reclassify (the
+                # CLI passes `human` or `agent`), never `human` by default.
                 record.append_note(
                     f"reclassify cleared kind={cleared_kind!r} (type -> "
-                    f"{type!r}); recoverable from the ledger's git history"
+                    f"{type!r}); recoverable from the ledger's git history",
+                    by=note_author(by),
                 )
             record.write(path)
             staged, sha = _commit_ledger(

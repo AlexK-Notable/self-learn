@@ -330,10 +330,15 @@ old retry to become a new observation. Exact retained keys are the audit trail.
 > destroyed; a later verb correcting a wrong routing destination displaces
 > the old `routing` block the same way (`event: "routing"`). `event` is a
 > **closed set** — `{"resolution", "routing"}` — a third displacement kind
-> is a decision, not a silent widening. `notes` records what a human
+> is a decision, not a silent widening. `notes` records what someone
 > **added**: `self-learn note <id> --append TEXT` appends `{at, by, text}`
 > (plus an optional `key`, the validated provider/batch event token from
-> 22 §4) to `notes[]`, in any status,
+> 22 §4) to `notes[]`, in any status. `by` names who wrote the entry
+> (S-HC-B4, 2026-12-07): the CLI's runner (`human` or `agent`), a sheet's
+> runner (`steward`, `overseer`, `agent`, `human`), else the job or shell
+> actor that is running (`attribution.current_actor`), and `human` only
+> for a library call with no actor set. Entries written before that date
+> say `human` whoever wrote them; they are left as written,
 > never touching `resolution_note` — `notes` is additive commentary,
 > `history` is what the record used to say; merging the two would make
 > both unreadable. `Record.clear_resolution_note()` is the **only**
