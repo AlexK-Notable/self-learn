@@ -303,6 +303,14 @@ def _hook_closed_sets() -> dict[str, Any]:
         "example_verdicts_per_mode": {m: list(v) for m, v in hook_compiler.MODE_VERDICTS.items()},
         "examples_per_verdict": [ledger_ops._HOOK_EXAMPLES_MIN, ledger_ops._HOOK_EXAMPLES_MAX],
         "tools": list(hook_compiler.GUARDABLE_TOOLS),
+        # S-HC-C3: MCP tools are watchable too, by name or by server.
+        "mcp_tools": {
+            "pattern": hook_compiler.MCP_TOOL_RE.pattern,
+            "forms": ["mcp__<server>__<tool>", "mcp__<server>__.*"],
+            "field": "optional, MCP tools only: the one tool_input key the regex reads; "
+                     "absent, the regex reads the tool's own name",
+            "field_pattern": hook_compiler.INPUT_FIELD_RE.pattern,
+        },
         "warn_message_max_chars": hook_compiler.WARN_MESSAGE_MAX,
     }
 

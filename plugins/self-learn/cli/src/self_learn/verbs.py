@@ -3035,7 +3035,9 @@ def _hook_route_meta(hook: dict, rel: str, script: str, examples: dict) -> dict:
     is exactly what it was before; a reader of an old payload with
     neither reads deny + PreToolUse (``hook_compiler.hook_mode``)."""
     meta: dict = {"tools": list(hook["tools"]), "path_regex": hook["path_regex"]}
-    for key in ("mode", "event"):
+    # S-HC-C3: `field` (the tool_input key an MCP tool's regex reads) is
+    # copied the same way, so a block that names none keeps its payload.
+    for key in ("mode", "event", "field"):
         if key in hook:
             meta[key] = hook[key]
     message_key = MODE_MESSAGE_KEY[hook_mode(hook)]

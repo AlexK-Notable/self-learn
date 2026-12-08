@@ -335,8 +335,9 @@ A real failure still needs a diagnosis, not just a label: consider a
 missed entry cue, a wrong or incomplete instruction, an exception that
 should have applied, or a tool defect before proposing a stronger
 delivery surface. A hook is yours to decide (`03-decisions.md` S-72): when
-the failure is one tool call a guard can see exactly (an Edit, Write or Bash
-call matching a pattern), write the route with its compile input — the
+the failure is one tool call a guard can see exactly (an Edit, Write, Read or
+Bash call matching a pattern, or a call to a named MCP tool such as a Claude
+in Chrome or znote tool), write the route with its compile input — the
 output contract shows the shape; the runner writes the script, replays your
 examples against it, and places it. Switching it on stays the user's
 setting; the overseer corrects a hook that was a mistake. A hook either

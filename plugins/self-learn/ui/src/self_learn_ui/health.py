@@ -144,13 +144,21 @@ def days_in_words(n: Any) -> str:
     return "1 day" if d == 1 else f"{d} days"
 
 
-def place_words(destination: Any, scope: Any, bucket_label: Any) -> tuple[str, str]:
+def place_words(destination: Any, scope: Any, bucket_label: Any, variant: Any = None,
+                topic: Any = None) -> tuple[str, str]:
     """``(what, where)`` for a placed rule: ``("Warning hook", "self-learn")``.
-    The user's own instructions file reads as one line."""
+    The user's own instructions file reads as one line. S-HC-C2: a rule in
+    a path-scoped rules file (``variant: rules``) reads as that file, never
+    as the user's instructions, which every session loads."""
     dest = _text(destination)
     label = place_names.short_name(_text(bucket_label))
+    if dest == "claude-md" and _text(variant) == "rules":
+        kind = f"Rules file {_text(topic)}" if _text(topic) else KIND_WORDS["claude-md:rules"]
+        return kind, ("For all your work" if scope == "user" else label)
     if dest == "claude-md" and scope == "user":
         return "Your instructions", ""
+    if dest == "claude-md" and _text(variant) == "local":
+        dest = "claude-md:local"
     kind = KIND_WORDS.get(dest, dest or "Placed")
     if scope == "user":
         # a user-level hook, skill or rule applies to all your work; the
@@ -274,7 +282,8 @@ def _lesson_title(row: dict) -> str:
 def _rule_rows(report: dict) -> list[dict]:
     rows = []
     for r in _list(report.get("routed_live")):
-        what, where = place_words(r.get("destination"), r.get("scope"), r.get("bucket_label") or r.get("bucket"))
+        what, where = place_words(r.get("destination"), r.get("scope"), r.get("bucket_label") or r.get("bucket"),
+                                  r.get("variant"), r.get("rules_topic"))
         seen = _int(r.get("recurrences"))  # None when the CLI sent none: "not known", never 0
         age = _int(r.get("routed_days_ago"))
         rows.append(
@@ -365,7 +374,62 @@ def _kind_count(key: str, n: int) -> str:
     return f"{n} {one if n == 1 else KIND_PLURALS.get(key, one + 's')}"
 
 
+#: S-HC-C2: where a rule loads (``report --json`` ``placements`` keys, the
+#: CLI's ``always_loaded.PLACEMENT_CLASSES``), in the CLI's order. An unknown
+#: key shows as sent.
+PLACEMENT_WORDS: dict[str, str] = {
+    "always": "your CLAUDE.md (every session)",
+    "rules": "path-scoped rules files",
+    "project": "projects' own files",
+    "hook": "warning or blocking hooks",
+    "new-skill": "skills self-learn wrote",
+    "skill-md": "skills it adds to",
+    "reference": "reference files",
+    "other": "elsewhere",
+}
+
+
+def _placement_parts(split: Any) -> list[str]:
+    if not isinstance(split, dict):
+        return []
+    order = [*PLACEMENT_WORDS, *sorted(k for k in split if k not in PLACEMENT_WORDS)]
+    return [f"{n} in {PLACEMENT_WORDS.get(k, k)}" for k in order
+            if (n := _int(split.get(k))) is not None and n > 0]
+
+
+def _recent_line(report: dict) -> str:
+    """S-HC-C2: the last 30 days, as the CLI counted them: what was placed
+    where, and how many rules left the always-loaded file and how."""
+    recent = report.get("placements_recent")
+    if not isinstance(recent, dict):
+        return ""
+    days = _int(recent.get("days")) or 30
+    placed = _placement_parts(recent.get("placed"))
+    raw_left = recent.get("left_always")
+    left: dict = raw_left if isinstance(raw_left, dict) else {}
+    how: list[str] = []
+    raw_moved = left.get("moved")
+    moved: dict = raw_moved if isinstance(raw_moved, dict) else {}
+    for where, n in sorted(((k, _int(v) or 0) for k, v in moved.items()), key=lambda kv: -kv[1]):
+        if n and where == "not placed yet":
+            how.append(f"{n} rewritten, the new version not placed yet")
+        elif n:
+            how.append(f"{n} moved to {PLACEMENT_WORDS.get(where, where)}")
+    for reason in ("retired", "rejected"):
+        n = _int(left.get(reason))
+        if n:
+            how.append(f"{n} {reason}")
+    total = _int(left.get("total")) or 0
+    gone = f"{total} left your CLAUDE.md" + (f" ({', '.join(how)})" if how else "")
+    return (f"Last {days} days: placed " + (", ".join(placed) or "none") + f"; {gone}.")
+
+
 def _destinations_line(report: dict) -> str:
+    # S-HC-C2: the split by where a rule loads, when the CLI sent it; a
+    # bare `claude-md` count lumps three different files.
+    parts = _placement_parts(report.get("placements"))
+    if parts:
+        return "Where they load: " + ", ".join(parts) + "."
     d = report.get("destinations")
     if not isinstance(d, dict):
         return ""
@@ -637,6 +701,7 @@ def build_health(
         "limit": DEFAULT_LIMIT,
         "generated": _text(report.get("generated")),
         "destinations_line": _destinations_line(report),
+        "recent_line": _recent_line(report),
         "deferred": _deferred_rows(report, titles),
         "dismissed": _dismissed_rows(report),
         "reach": _reach(report),

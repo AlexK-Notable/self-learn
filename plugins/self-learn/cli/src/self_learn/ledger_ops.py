@@ -970,7 +970,9 @@ _HOOK_KEYS = ("tools", "path_regex", "deny_message")
 #: S-73: a block's keys are a closed set PER MODE. `mode` and `event` are
 #: optional in both (absent = deny, PreToolUse); a warn block carries
 #: `warn_message` where a deny block carries `deny_message`.
-_HOOK_OPTIONAL_KEYS = ("mode", "event")
+#: S-HC-C3: `field` is optional too -- the tool_input key read for the
+#: block's MCP tools (`hook_compiler.tools_problem`).
+_HOOK_OPTIONAL_KEYS = ("mode", "event", "field")
 _HOOK_REQUIRED_KEYS = {
     "deny": _HOOK_KEYS,
     "warn": ("tools", "path_regex", "warn_message"),
@@ -993,13 +995,14 @@ def _validate_hook_extension(data: dict) -> None:
     at validation — the CLI stamps it (:func:`stamp_proposal`), the model's
     emitted value is never trusted with executable bytes."""
     from .hook_compiler import (
-        GUARDABLE_TOOLS,
         HOOK_EVENTS,
         HOOK_MODES,
         MODE_EVENTS,
         MODE_MESSAGE_KEY,
         MODE_VERDICTS,
         WARN_MESSAGE_MAX,
+        tool_covers,
+        tools_problem,
     )
 
     dest = data.get("destination")
@@ -1062,16 +1065,11 @@ def _validate_hook_extension(data: dict) -> None:
     if missing:
         raise ProposalError(f"hook block missing {missing}")
     tools = hook.get("tools")
-    if (
-        not isinstance(tools, list)
-        or not tools
-        or any(t not in GUARDABLE_TOOLS for t in tools)
-        or len(set(tools)) != len(tools)
-    ):
-        raise ProposalError(
-            f"hook.tools must be a non-empty duplicate-free list from "
-            f"{list(GUARDABLE_TOOLS)}, got {tools!r}"
-        )
+    # S-HC-C3: one rule with the compiler (built-in tools with a pinned
+    # field, Read among them, or MCP tools, and `field` only beside one).
+    problem = tools_problem(tools, hook.get("field"))
+    if problem is not None or not isinstance(tools, list):
+        raise ProposalError(f"{problem} (got {tools!r})")
     regex = hook.get("path_regex")
     if not isinstance(regex, str) or not regex.strip():
         raise ProposalError("hook.path_regex must be non-empty text")
@@ -1115,7 +1113,7 @@ def _validate_hook_extension(data: dict) -> None:
             if (
                 not isinstance(case, dict)
                 or not isinstance(case.get("tool_input"), dict)
-                or case.get("tool_name") not in tools
+                or not any(tool_covers(t, case.get("tool_name")) for t in tools)
             ):
                 raise ProposalError(
                     f"examples.{verdict}[{i}] must be "

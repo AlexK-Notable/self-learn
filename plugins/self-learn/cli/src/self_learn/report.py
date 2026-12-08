@@ -47,6 +47,7 @@ from .records import Record, RecordError, is_retirement
 from .refread import resolve_ref_target
 from .telemetry import filing_state, read_events
 from . import series as series_mod
+from . import placement_counts
 
 #: Answer 9 (attention round, 2026-10-31): lesson capture became silent --
 #: an agent composes and captures with `self-learn teach`, no offer, no
@@ -2227,6 +2228,10 @@ def gather(
 
     buckets: list[dict] = []
     destinations: Counter = Counter()
+    # S-HC-C2: every readable record and the live ones, for the split by
+    # where a lesson loads (placement_counts).
+    all_records: list[Record] = []
+    live_records: list[Record] = []
     routed_ever = 0  # any record that carries a routing block
     superseded_after_routing = 0
     graduated = 0
@@ -2278,6 +2283,7 @@ def gather(
                 except (RecordError, OSError, UnicodeDecodeError, YAMLError):
                     continue
                 counts[record.status] += 1
+                all_records.append(record)
                 if record.source == "session":
                     if record.status == "superseded":
                         if is_retirement(record.superseded_by):
@@ -2294,6 +2300,7 @@ def gather(
                     routed_ever += 1
                 if domain.is_canon_live(record):
                     destinations[(record.routing or {}).get("destination")] += 1
+                    live_records.append(record)
                     routed_live.append(
                         {
                             "id": record.id,
@@ -2306,6 +2313,11 @@ def gather(
                             "title": record_title_safe(record),
                             **resolve_title(record),
                             "destination": (record.routing or {}).get("destination"),
+                            # S-HC-C2: a path-scoped rule or a project's
+                            # CLAUDE.local.md is told from the file every
+                            # session loads.
+                            "variant": (record.routing or {}).get("variant"),
+                            "rules_topic": (record.routing or {}).get("rules_topic"),
                             "routed_days_ago": _days_since(
                                 (record.routing or {}).get("routed_at"), today
                             ),
@@ -2372,6 +2384,11 @@ def gather(
         "generated": str(today),
         "buckets": buckets,
         "destinations": dict(destinations),
+        # S-HC-C2: `destinations` lumps the user's always-loaded CLAUDE.md,
+        # path-scoped rules files and projects' files under `claude-md`;
+        # these split it by where a lesson loads, and count the last 30 days.
+        "placements": placement_counts.live_split(live_records),
+        "placements_recent": placement_counts.window_counts(home, all_records, today),
         "routed_live": sorted(
             routed_live, key=lambda r: -(r["routed_days_ago"] or 0)
         ),
@@ -2422,6 +2439,52 @@ def gather(
     }
 
 
+#: S-HC-C2: each placement class in words, for a count ("12 in …").
+PLACEMENT_WORDS = {
+    "always": "your CLAUDE.md (every session)",
+    "rules": "path-scoped rules files",
+    "project": "projects' own files",
+    "hook": "hooks",
+    "new-skill": "skills self-learn wrote",
+    "skill-md": "skills it appends to",
+    "reference": "reference files",
+    "other": "elsewhere",
+}
+
+
+def placement_split_words(split: dict) -> str:
+    """``"12 in your CLAUDE.md (every session), 40 in path-scoped rules
+    files, …"``: every class with a count, in the classes' order."""
+    from .always_loaded import PLACEMENT_CLASSES
+
+    parts = [f"{split[k]} in {PLACEMENT_WORDS[k]}" for k in PLACEMENT_CLASSES
+             if isinstance(split.get(k), int) and split[k]]
+    return ", ".join(parts) or "none"
+
+
+def placement_recent_words(recent: dict) -> str:
+    """The "last 30 days" line: what was placed where, and how many lessons
+    left the always-loaded file and how."""
+    days = recent.get("days") or placement_counts.WINDOW_DAYS
+    raw_placed, raw_left = recent.get("placed"), recent.get("left_always")
+    placed: dict = raw_placed if isinstance(raw_placed, dict) else {}
+    left: dict = raw_left if isinstance(raw_left, dict) else {}
+    how: list[str] = []
+    raw_moved = left.get("moved")
+    moved: dict = raw_moved if isinstance(raw_moved, dict) else {}
+    for where, n in sorted(moved.items(), key=lambda kv: (-kv[1], kv[0])):
+        if where == "not placed yet":
+            how.append(f"{n} rewritten, the new version not placed yet")
+        else:
+            how.append(f"{n} moved to {PLACEMENT_WORDS.get(where, where)}")
+    for reason in ("retired", "rejected"):
+        if left.get(reason):
+            how.append(f"{left[reason]} {reason}")
+    total = int(left.get("total") or 0)
+    gone = f"{total} left your CLAUDE.md" + (f" ({', '.join(how)})" if how else "")
+    return (f"last {days} days: placed {placement_split_words(placed)}; {gone}")
+
+
 def render_json(facts: dict) -> str:
     return json.dumps(facts)
 
@@ -2450,11 +2513,17 @@ def render_text(facts: dict) -> str:
             continue
         parts = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
         lines.append(f"  {b['bucket']} ({b['scope']}): {parts}")
-    if facts["destinations"]:
+    split = facts.get("placements")
+    if isinstance(split, dict) and any(split.values()):
+        lines.append(f"  live routed rules by where they load: {placement_split_words(split)}")
+    elif facts["destinations"]:
         parts = ", ".join(
             f"{n} → {dest}" for dest, n in sorted(facts["destinations"].items())
         )
         lines.append(f"  live routed rules by destination: {parts}")
+    recent = facts.get("placements_recent")
+    if isinstance(recent, dict):
+        lines.append(f"  {placement_recent_words(recent)}")
 
     lines.append("")
     lines.append(
