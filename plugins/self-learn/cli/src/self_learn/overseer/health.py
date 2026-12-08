@@ -84,15 +84,45 @@ def user_always_loaded_budget(home: Path) -> dict[str, Any]:
         value: Any = always_budget.summary(home)
     except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
         value = f"unavailable ({type(exc).__name__})"
-    return {
+    row: dict[str, Any] = {
         "kind": "user-claude-md-budget",
         "label": (
             "Words of lesson lines in the user's always-loaded CLAUDE.md against the budget "
             "(`always_loaded.user_word_budget`). Over it, do not add a line there without "
-            "moving one out in the same run; the steward is moving the least-met lines."
+            "moving one out in the same run; the steward is moving the least-met lines. "
+            "`kept_over_budget` lists the lines the steward kept in the file over the budget "
+            "since your last run, each listed once: it is not asked about them again until "
+            "the line, its placement or the budget changes or the file grows, so weighing "
+            "them against the other lines (a shorter wording, a cheaper place it now has, "
+            "or a weaker line to move instead) is yours."
         ),
         "value": value,
     }
+    row["kept_over_budget"] = kept_over_budget(home)
+    return row
+
+
+def kept_over_budget(home: Path) -> list[dict[str, str]] | str:
+    """S-HC-B2: the `@budget` keeps the steward made since the overseer's
+    last census (`report.read_census_cursor`'s ``at``; the last seven days
+    without one), newest keep per lesson, so each kept line is handed to the
+    overseer once instead of coming back to the steward every night or
+    month. ``"unavailable (...)"`` when the run records cannot be read."""
+    from .. import placement_keeps
+
+    try:
+        cursor = report.read_census_cursor(home)
+        since = (cursor or {}).get("at") or (
+            datetime.now(timezone.utc) - timedelta(days=7)
+        ).isoformat(timespec="seconds")
+        found = placement_keeps.kept_since(home, since)
+    except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
+        return f"unavailable ({type(exc).__name__})"
+    return [
+        {"lesson": keep.record_id, "case": keep.case, "kept_on": keep.at[:10],
+         "file_words_then": keep.marks.get("total", "?")}
+        for keep in found
+    ]
 
 
 def reference_read_verdict(gathered: dict[str, Any]) -> dict[str, Any]:

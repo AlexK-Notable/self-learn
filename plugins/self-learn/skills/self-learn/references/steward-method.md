@@ -792,6 +792,10 @@ sits:
   where it is, is `outcome: no-action` with §14's three tests evidenced
   again in `decision.always_loaded`, which the runner requires: a line kept
   keeps the file over its budget, so wording alone is never the evidence.
+  A line you keep is not asked about again until its text, its placement
+  or the budget changes or the file's lesson lines grow past what they held
+  when you kept it; the overseer is shown it once, to weigh against the
+  other lines.
   The budget is never a reason to reject a lesson: the runner refuses a
   `reject` on a lesson that came to you only for `@budget` (S-156). When
   nothing cheaper reaches its moment and you cannot evidence the three
@@ -806,7 +810,9 @@ sits:
   says, retire the lesson with `covered_by` naming the file, so one rule is
   not loaded twice; when they narrow or contradict it, rewrite the lesson
   to agree or retire it; when the resemblance is only of words, leave it
-  with a note saying what the lesson adds.
+  with a note saying what the lesson adds. A lesson you leave is not asked
+  about again for the same text until the user's text or the lesson's text
+  changes.
 - **`@disputed`: a newer lesson, still open, contradicts this placed one**
   (§12 says how such a link is recorded). The brief shows the newer
   lesson's words. Decide the placed lesson here: rewrite it to agree,

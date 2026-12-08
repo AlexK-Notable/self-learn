@@ -124,11 +124,13 @@ def test_user_lines_reads_the_block_the_records_and_the_fires(tmp_path):
     assert {line.fires for line in always_budget.user_lines(home, text, {}, now=NOW)} == {0}
 
 
-def test_the_failing_value_is_the_same_all_month_and_new_next_month():
+def test_the_failing_value_is_the_same_every_night_and_new_with_another_budget():
+    # S-HC-B2 (2026-12-07): the month left the value; a kept line is asked
+    # again when what it was kept on changes (test_hc_b_placement_keeps.py).
     assert always_budget.failing_value(1500, date(2026, 11, 2)) == always_budget.failing_value(
         1500, date(2026, 11, 29)
     )
-    assert always_budget.failing_value(1500, date(2026, 12, 1)) != always_budget.failing_value(
+    assert always_budget.failing_value(1500, date(2026, 12, 1)) == always_budget.failing_value(
         1500, date(2026, 11, 29)
     )
     assert always_budget.failing_value(1000, TODAY) != always_budget.failing_value(1500, TODAY)

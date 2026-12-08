@@ -4406,6 +4406,29 @@ lesson's own premises do not.
   offered again until something re-decides the placement. Nothing is written to the
   ledger for them. A lesson that already fails when this lands is offered
   once, like a `contradicts-claim` baseline.
+- **A kept content premise holds (S-HC-B1, S-HC-B2, 2026-12-07).**
+  `@canon` (S-148) and `@budget` (S-147) judge a lesson's content against
+  something else, and the steward may keep the lesson where it is. A keep is
+  read from the committed steward run records, nothing new is stored: an
+  `applied` decision of a `premise-moved` input carrying the mover, whose
+  case outcome is `no-action` or `route` (`placement_keeps.keeps`). The
+  sweep's mover carries `marks` (short hashes and counts only: for
+  `@canon` the change's hash and a hash of the lesson's body; for `@budget`
+  the budget, the file's lesson words, the line's words and a hash of its
+  text, and `routing.routed_at`), and so does the input row the run
+  records. While a keep stands the sweep writes the premise as holding,
+  value `kept:<case>`, so it is neither a failing placement for the
+  overseer nor a mover in any later input of the lesson. `@canon`: any keep
+  of the same change with the same lesson text stands. `@budget`: the
+  newest keep stands while the budget, the placement and the line's text
+  are the same and the file's lesson words are no more than at the keep.
+  When a keep no longer stands the failing value gains `:after:<case>`, so
+  it is a new input version, and the detail says what changed. Run records
+  written before carry no `marks`; their mover's `now` text and `basis`
+  are read instead, and what they cannot tell (the text hashes) is taken
+  as unchanged. `@budget`'s failing value is `over:<budget>`; it no longer
+  carries the month. The overseer's budget row lists, once, the lines kept
+  since its last run (`kept_over_budget`).
 - **One exception to `@reach`:** a `hook` lesson whose reason is
   `not-registered` or `no-registrations` while `overseer.hook_activation` is
   false holds. It waits for a person's switch; its placement is not broken.

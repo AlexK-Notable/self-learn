@@ -48,6 +48,7 @@ __all__ = [
     "Line",
     "Standing",
     "budget_words",
+    "entry_lines",
     "entry_words",
     "failing_value",
     "fire_stats",
@@ -224,12 +225,31 @@ def _window_days(line: Line, today: date) -> int:
     return max(0, min(FIRE_WINDOW_DAYS, age))
 
 
-def failing_value(budget: int, today: date) -> str:
-    """What a failing ``@budget`` is observed as. The same for every night of
-    a month, so the sweep's two-in-a-row count holds; a new month, or a
-    changed budget, is a new value, so a line the steward chose to keep while
-    the file stayed over the budget is asked about again."""
-    return f"over:{budget}:{today.year:04d}-{today.month:02d}"
+def failing_value(budget: int, today: date | None = None) -> str:
+    """What a failing ``@budget`` is observed as: the same every night, so
+    the sweep's two-in-a-row count holds; a changed budget is a new value.
+
+    S-HC-B2 (2026-12-07): it no longer carries the month. It did so that a
+    line the steward kept while the file stayed over the budget was asked
+    about again; in practice that asked on the 3rd about a line kept on the
+    30th with nothing changed (lrn-fefa56c1, case-8f64d5bc then
+    case-b4b4b1c3). A kept line is now asked again when something it was
+    kept on changes (`placement_keeps`: its text, its placement, the budget,
+    or the file's lesson words rising past where they were), and *today* is
+    accepted and ignored for callers written before."""
+    del today
+    return f"over:{budget}"
+
+
+def entry_lines(region_text: str) -> dict[str, str]:
+    """The text of each lesson's entry in a managed region, by the lesson id
+    the entry's line ends with (as :func:`entry_words` counts them)."""
+    out: dict[str, str] = {}
+    for line in region_text.splitlines():
+        ids = _ID_RE.findall(line)
+        if ids:
+            out[ids[-1]] = (out[ids[-1]] + "\n" + line) if ids[-1] in out else line
+    return out
 
 
 def user_lines(
