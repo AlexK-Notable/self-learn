@@ -1413,6 +1413,29 @@ preview's reason, in "Refused / could not do"; a sheet whose every item is refus
 is left whole and refused at apply. A `kind: maintenance` pair with such a line is
 not recorded.
 
+*(Added 2026-12-07, S-HC-D2.)* **Skills no session loads, and the skills loaded where
+always-loaded lines fire.** Two more rows in `catalogue_health`, built by code from the
+report's `skill_loads` block and the tracked `skill-load` and `fire` events (11 §4.3),
+never a model. **`skill-not-loaded`**: `value` is `[{skill, placed, owner, last_loaded}]`,
+each skill bucket holding placed lessons that no observed session loaded in `window_days`
+(30, or the days observed when observation began later; `observation_start` says when).
+`owner` is `self-learn` (a live `owned-skills.yaml` row), `registered`, or null. Before any
+observation the row is `state: not-observed` and lists nothing. **`fired-lines-skill-loads`**:
+for each always-loaded line with a `fire` in the last 30 days (a replaced lesson's fires count
+for its successor, as in `no-fire-always-loaded`), `fired_sessions`, `observed_sessions` (those
+whose transcript a sweep read or that have a load on file), `not_observed`,
+`sessions_with_no_skill_load`, and `skills`: `[{skill, sessions}]` for every skill loaded in at
+least one of the observed sessions, most first, at most eight (`more_skills` counts the rest).
+A fire and a load meet on the session id: a fire's `origin` is `transcript:<session>#L<n>`, or
+`transcript:<session>/subagents/<file>#L<n>` for a subagent's line, and a `skill-load` event
+carries the same `<session>` for a load in the session or in any of its subagents.
+`unjoinable_fires` counts fires in the window whose origin names no transcript. The overseer's
+phase-B prompt says what both rows mean (`health.SKILL_LOAD_FACTS_DOCTRINE`): for a skill no
+session loads, it rewrites the description of a skill self-learn owns or has registered, writes
+a notice for the project of a skill it does not own (or names it in the report), and weighs
+another surface for the lessons; the join is the evidence its skill dispositions asked for
+before moving an always-loaded line into a skill. Neither row moves anything by itself.
+
 *(Added 2026-10-31, S-105.)* **Phase B's premise-check facts and the hand-step
 census.** Phase B's `health.yaml` `catalogue_health` list (`overseer/health.py`
 `gather`) gains four rows (the fourth, `stranded-lessons`, is S-115's, §3a.8), all measured by code from the ledger and its git history,

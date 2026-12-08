@@ -983,6 +983,7 @@ tracked file and nobody has committed it yet ({{project, file, since, mixed}}; m
 with its file and how long it has waited; the agent working in that project commits it. Also name
 the unknown list (git could not answer, so they may be waiting). A state of unavailable means the
 notices could not be read: say that. Only both lists empty under state ok means none are waiting.
+{health.SKILL_LOAD_FACTS_DOCTRINE}
 Write report.md, findings.yaml, questions.yaml, user-model-delta.yaml, and either sheet.yaml or paired
 case-<name>.yaml plus sheet-<name>.yaml files. One successor case must supersede each parked
 case you decide. To correct a case that is not parked (for example a decision whose line the

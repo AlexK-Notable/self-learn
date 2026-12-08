@@ -69,14 +69,18 @@ __all__ = [
 #: this kind"), read-side mapped for old rows in `read_events` below. No
 #: consumer filters on this number (`read_events`, `report.gather`,
 #: `worker._recurrence_suspects` all key on `kind` alone — verified), so
-#: the bump is honest bookkeeping, not a migration.
-SCHEMA_VERSION = 4
+#: the bump is honest bookkeeping, not a migration. v4 → v5 (S-HC-D1,
+#: 2026-12-07): `skill-load` joins the set — one event per skill a
+#: session loaded, read from the transcripts by code (`skill_loads.py`).
+SCHEMA_VERSION = 5
 
-#: The closed set, unchanged since v3 (11 §4.3; v4 changed the `fire`
-#: payload's outcome values, not the kind set) — `route` and `reference-read` are
-#: code-emitted only (never via `telemetry note`; see NOTE_KINDS below).
-#: `reference-read` (U-readref §5.1) is the observation half of S-23's
-#: reopening condition — ids-only (§5.2/§5.3), never model-emittable.
+#: The closed set (11 §4.3; v4 changed the `fire` payload's outcome values,
+#: not the kind set; v5 added `skill-load`) — `route`, `reference-read` and
+#: `skill-load` are code-emitted only (never via `telemetry note`; see
+#: NOTE_KINDS below). `reference-read` (U-readref §5.1) is the observation
+#: half of S-23's reopening condition — ids-only (§5.2/§5.3), never
+#: model-emittable. `skill-load` carries a skill's name, a session id, a
+#: time and two enums, never text.
 EVENT_KINDS = frozenset(
     {
         "offer-made",
@@ -90,6 +94,7 @@ EVENT_KINDS = frozenset(
         "surface-budget",
         "route",
         "reference-read",
+        "skill-load",
     }
 )
 
