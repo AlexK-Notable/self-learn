@@ -67,10 +67,26 @@ def _reconsider(home: Path, tmp_path: Path, rid: str, supersedes: str) -> str:
 # ------------------------------------------------------------- W-294 hooks
 
 
+@pytest.fixture(autouse=True)
+def hooks_on(monkeypatch):
+    """S-243 (blind review MAJOR-3): with hook activation off, a placed
+    lesson is never moved onto a hook (it would load nowhere), so the
+    tests of that move in this file run with activation on."""
+    from self_learn import config
+
+    monkeypatch.setattr(config, "hook_activation_enabled", lambda home: True)
+    # the runner passes the setting in; these tests call the sheet path directly
+    for name in ("run", "dry_run"):
+        real = getattr(batch, name)
+        monkeypatch.setattr(
+            batch, name,
+            lambda *a, _real=real, **kw: _real(*a, **{"hook_activation": True, **kw}),
+        )
+
+
 def _placed_hook(env, tmp_path: Path, rid: str) -> tuple[str, Path]:
     """A lesson routed to its skill by a case, then moved to a hook by a
-    reconsider of that case (the steward's runner, activation off: placed
-    only). Returns the reconsider case and the script path."""
+    reconsider of that case (the steward's runner, activation on). Returns the reconsider case and the script path."""
     home = env.ledger
     (tmp_path / "setup").mkdir(exist_ok=True)
     first = _route_through_a_case(home, tmp_path / "setup", rid)
