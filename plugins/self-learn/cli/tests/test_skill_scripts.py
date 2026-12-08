@@ -229,6 +229,50 @@ def test_caps_screen_and_new_versions(env, monkeypatch):
         scripts.review(env.home, a["id"], note="old")
 
 
+def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(env, monkeypatch):
+    """Health check 2026-12-07 (A2): three weekly reports in a row carried
+    the same refused draft under "Decided in the user's stead" as
+    "review held; ValueError: screen refused: ...". A refused, unchanged
+    draft is now said once (the first run whose window holds its drafting),
+    as a sentence, among the held lines, and left alone after that."""
+    calls = fake(monkeypatch)
+    bad = held(env, name="fetcher", text=PY + "import socket\n")
+    assert bad["screen"]["ok"] is False  # positive control: the screen refused it
+    drafted_at = bad["at"]
+
+    held_now: list[str] = []
+    outcomes = scripts.review_pending(env.home, "r1", since=drafted_at, held=held_now)
+    assert outcomes == [] and len(held_now) == 1, (outcomes, held_now)
+    line = held_now[0]
+    assert line.startswith(f"script {sk1.NAME}/fetcher: not sent for review: the safety screen refused")
+    assert "ValueError" not in line and "imports" in line
+
+    # The next run's window starts after the draft: nothing is said again.
+    held_later: list[str] = []
+    assert scripts.review_pending(env.home, "r2", since="2999-01-01T00:00:00Z", held=held_later) == []
+    assert held_later == []
+    assert calls == [] and scripts.get(env.home, bad["id"])["review"] is None
+
+    # A changed version is a new draft, screened (and here reviewed) afresh.
+    good = held(env, name="fetcher")
+    outcomes = scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z", held=[])
+    assert len(calls) == 1 and any(line.startswith(f"script {sk1.NAME}/fetcher: active") for line in outcomes), outcomes
+    assert scripts.get(env.home, good["id"])["state"] == "active"
+
+
+def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
+    """A2's wording half: a lifecycle refusal (here the per-run cap) is said
+    as its own sentence, without the exception's class name."""
+    fake(monkeypatch)
+    (env.home / "config.yaml").write_text("overseer:\n  script_reviews_per_run: 1\n")
+    held(env)
+    held(env, name="second")
+    lines = scripts.review_pending(env.home, "r1")
+    assert any(": active" in line for line in lines), lines  # positive control
+    capped = [line for line in lines if "cap" in line]
+    assert capped == [f"script {sk1.NAME}/second: not reviewed this run: script review cap reached; version stays drafted"]
+
+
 def test_tampering_and_collision(env, monkeypatch):
     fake(monkeypatch)
     row = held(env)

@@ -47,6 +47,7 @@ from .records import Record, RecordError, is_retirement
 from .refread import resolve_ref_target
 from .telemetry import filing_state, read_events
 from . import series as series_mod
+from . import placement_counts
 
 #: Answer 9 (attention round, 2026-10-31): lesson capture became silent --
 #: an agent composes and captures with `self-learn teach`, no offer, no
@@ -62,10 +63,13 @@ __all__ = [
     "REFERENCE_READ_RATE_STATES",
     "SESSION_BASELINE_WORDS_ADVISORY",
     "TOKENS_PER_WORD_EST",
+    "HAND_STEP_GROUP_GAP_MINUTES",
     "HAND_STEP_LIMIT",
     "HAND_STEP_WINDOW_DAYS",
     "context_budget",
     "gather",
+    "hand_step_groups",
+    "hand_step_shape",
     "hand_steps",
     "ledger_metrics",
     "recurrence_suspects",
@@ -499,7 +503,85 @@ def hand_steps(
     steps.sort(key=lambda row: row["at"], reverse=True)
     result["total"] = len(steps)
     result["steps"] = steps[: max(int(limit), 0)]
+    result["groups"] = hand_step_groups(steps)
     return result
+
+
+#: Two hand steps of one shape and one maker belong to one group when no
+#: more than this many minutes separate them (a batch of commits a script or
+#: one sitting made). Health check 2026-12-07 (A3).
+HAND_STEP_GROUP_GAP_MINUTES = 60
+#: What a subject's varying parts are replaced with to find its shape: the
+#: ids of lessons, cases, statements, readings and scripts, dates, commit
+#: hashes and other numbers. ``self-learn: title lrn-29e78cde (model)`` and
+#: ``self-learn: title lrn-7d4fd990 (model)`` share a shape.
+_SHAPE_PARTS = (
+    (re.compile(r"\b(?:lrn|case|stmt|um|ss|sc|sr|q|grant|run)-[0-9a-z]+(?:@r\d+)?\b"), "<id>"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ][0-9:]+Z?)?\b"), "<date>"),
+    (re.compile(r"\b[0-9a-f]{7,64}\b"), "<sha>"),
+    (re.compile(r"\b\d+\b"), "<n>"),
+)
+
+
+def hand_step_shape(subject: str) -> str:
+    """*subject* with its varying parts replaced (:data:`_SHAPE_PARTS`)."""
+    shape = subject
+    for pattern, token in _SHAPE_PARTS:
+        shape = pattern.sub(token, shape)
+    return shape
+
+
+def hand_step_groups(steps: list[dict]) -> list[dict]:
+    """The census's steps put together by shape (health check 2026-12-07,
+    A3): steps whose subjects share a shape (:func:`hand_step_shape`), made
+    by the same ``by``, with no gap over :data:`HAND_STEP_GROUP_GAP_MINUTES`
+    between neighbours, are one group. A week of 501 title commits made in
+    four batches is four groups, not 501 lines. *steps* are every step of
+    the window (not only the packet's newest few), so a group covers steps
+    the packet does not list. Each group is ``{"commits" (every commit of
+    the group, newest first, as ONE space-separated string, so a week of
+    hundreds of steps stays a few lines of the packet),
+    "count", "first", "last" (the oldest and newest step's ``at``), "by",
+    "subject" and "note" (the newest step's; the note is "(reasons vary)"
+    when the steps' notes differ)}``; groups are newest first."""
+    def minutes(at: str) -> float | None:
+        try:
+            when = datetime.strptime(at, "%Y-%m-%d %H:%MZ").replace(tzinfo=timezone.utc)
+            return when.timestamp() / 60
+        except (TypeError, ValueError):
+            return None
+
+    by_shape: dict[tuple[str, str], list[dict]] = {}
+    for step in sorted(steps, key=lambda row: str(row.get("at") or "")):
+        key = (hand_step_shape(str(step.get("subject") or "")), str(step.get("by") or "none"))
+        by_shape.setdefault(key, []).append(step)
+    clusters: list[list[dict]] = []
+    for members in by_shape.values():
+        current: list[dict] = []
+        for step in members:
+            if current:
+                before, now_at = minutes(str(current[-1].get("at"))), minutes(str(step.get("at")))
+                if before is None or now_at is None or now_at - before > HAND_STEP_GROUP_GAP_MINUTES:
+                    clusters.append(current)
+                    current = []
+            current.append(step)
+        if current:
+            clusters.append(current)
+    groups: list[dict] = []
+    for cluster in clusters:
+        newest = cluster[-1]
+        notes = {str(step.get("note") or "") for step in cluster}
+        groups.append({
+            "commits": " ".join(str(step.get("commit")) for step in reversed(cluster)),
+            "count": len(cluster),
+            "first": cluster[0].get("at"),
+            "last": newest.get("at"),
+            "by": newest.get("by"),
+            "subject": newest.get("subject"),
+            "note": newest.get("note") if len(notes) == 1 else "(reasons vary)",
+        })
+    groups.sort(key=lambda group: (str(group["last"]), str(group["commits"])), reverse=True)
+    return groups
 
 
 def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
@@ -2095,6 +2177,19 @@ def _surface_reach(home: Path, claude_dir: Path, rows=None) -> dict:
     }
 
 
+def _skill_loads(home: Path, today: date, events: list[dict], *, flush_state: str) -> dict:
+    """S-248: the ``skill_loads`` block (``skill_loads.section``): per
+    skill bucket holding placed lessons, the sessions that loaded the skill
+    and since when that is observed. Never fails the report: a block that
+    cannot be built says so."""
+    from . import skill_loads  # deferred: skill_loads reaches the miner lazily
+
+    try:
+        return skill_loads.section(home, today=today, events=events, flush_state=flush_state)
+    except Exception as exc:  # noqa: BLE001 -- one block never ends the report
+        return {"state": "unavailable", "reason": f"{type(exc).__name__}: {exc}"[:200], "skills": []}
+
+
 def gather(
     home: Path | str,
     *,
@@ -2133,6 +2228,10 @@ def gather(
 
     buckets: list[dict] = []
     destinations: Counter = Counter()
+    # S-246: every readable record and the live ones, for the split by
+    # where a lesson loads (placement_counts).
+    all_records: list[Record] = []
+    live_records: list[Record] = []
     routed_ever = 0  # any record that carries a routing block
     superseded_after_routing = 0
     graduated = 0
@@ -2184,6 +2283,7 @@ def gather(
                 except (RecordError, OSError, UnicodeDecodeError, YAMLError):
                     continue
                 counts[record.status] += 1
+                all_records.append(record)
                 if record.source == "session":
                     if record.status == "superseded":
                         if is_retirement(record.superseded_by):
@@ -2200,6 +2300,7 @@ def gather(
                     routed_ever += 1
                 if domain.is_canon_live(record):
                     destinations[(record.routing or {}).get("destination")] += 1
+                    live_records.append(record)
                     routed_live.append(
                         {
                             "id": record.id,
@@ -2212,6 +2313,11 @@ def gather(
                             "title": record_title_safe(record),
                             **resolve_title(record),
                             "destination": (record.routing or {}).get("destination"),
+                            # S-246: a path-scoped rule or a project's
+                            # CLAUDE.local.md is told from the file every
+                            # session loads.
+                            "variant": (record.routing or {}).get("variant"),
+                            "rules_topic": (record.routing or {}).get("rules_topic"),
                             "routed_days_ago": _days_since(
                                 (record.routing or {}).get("routed_at"), today
                             ),
@@ -2278,6 +2384,11 @@ def gather(
         "generated": str(today),
         "buckets": buckets,
         "destinations": dict(destinations),
+        # S-246: `destinations` lumps the user's always-loaded CLAUDE.md,
+        # path-scoped rules files and projects' files under `claude-md`;
+        # these split it by where a lesson loads, and count the last 30 days.
+        "placements": placement_counts.live_split(live_records),
+        "placements_recent": placement_counts.window_counts(home, all_records, today),
         "routed_live": sorted(
             routed_live, key=lambda r: -(r["routed_days_ago"] or 0)
         ),
@@ -2312,6 +2423,8 @@ def gather(
         # web UI's read) events may wait in the spool, uncounted here.
         "telemetry_filing": {**filing_state(home), "flush_state": flush_state},
         "reference_shelf": _reference_shelf(home, today, flush_state=flush_state),
+        # S-248: per skill holding placed lessons, the sessions that loaded it.
+        "skill_loads": _skill_loads(home, today, events, flush_state=flush_state),
         "context_budget": context_budget(home, today, flush_state=flush_state),
         "surface_reach": _surface_reach(home, claude_dir, reach_rows),
         # S-203: lessons and guards inactive on this machine
@@ -2326,12 +2439,67 @@ def gather(
     }
 
 
+#: S-246: each placement class in words, for a count ("12 in …").
+PLACEMENT_WORDS = {
+    "always": "your CLAUDE.md (every session)",
+    "rules": "path-scoped rules files",
+    "project": "projects' own files",
+    "hook": "hooks",
+    "new-skill": "skills self-learn wrote",
+    "skill-md": "skills it appends to",
+    "reference": "reference files",
+    "other": "elsewhere",
+}
+
+
+def placement_split_words(split: dict) -> str:
+    """``"12 in your CLAUDE.md (every session), 40 in path-scoped rules
+    files, …"``: every class with a count, in the classes' order."""
+    from .always_loaded import PLACEMENT_CLASSES
+
+    parts = [f"{split[k]} in {PLACEMENT_WORDS[k]}" for k in PLACEMENT_CLASSES
+             if isinstance(split.get(k), int) and split[k]]
+    return ", ".join(parts) or "none"
+
+
+def placement_recent_words(recent: dict) -> str:
+    """The "last 30 days" line: what was placed where, and how many lessons
+    left the always-loaded file and how."""
+    days = recent.get("days") or placement_counts.WINDOW_DAYS
+    raw_placed, raw_left = recent.get("placed"), recent.get("left_always")
+    placed: dict = raw_placed if isinstance(raw_placed, dict) else {}
+    left: dict = raw_left if isinstance(raw_left, dict) else {}
+    how: list[str] = []
+    raw_moved = left.get("moved")
+    moved: dict = raw_moved if isinstance(raw_moved, dict) else {}
+    for where, n in sorted(moved.items(), key=lambda kv: (-kv[1], kv[0])):
+        if where == "not placed yet":
+            how.append(f"{n} rewritten, the new version not placed yet")
+        else:
+            how.append(f"{n} moved to {PLACEMENT_WORDS.get(where, where)}")
+    for reason in ("retired", "rejected"):
+        if left.get(reason):
+            how.append(f"{left[reason]} {reason}")
+    total = int(left.get("total") or 0)
+    gone = f"{total} left your CLAUDE.md" + (f" ({', '.join(how)})" if how else "")
+    return (f"last {days} days: placed {placement_split_words(placed)}; {gone}")
+
+
 def render_json(facts: dict) -> str:
     return json.dumps(facts)
 
 
 def _pct(value: float | None) -> str:
     return "n/a" if value is None else f"{round(value * 100)}%"
+
+
+def _skill_loads_lines(block: object) -> list[str]:
+    """S-248: the text of the ``skill_loads`` block, its own section."""
+    from . import skill_loads  # deferred, as in `_skill_loads`
+
+    if isinstance(block, dict) and block.get("state") == "unavailable":
+        return ["", f"Skill loads: could not be read ({block.get('reason')})"]
+    return skill_loads.render_lines(block if isinstance(block, dict) else None)
 
 
 def render_text(facts: dict) -> str:
@@ -2345,11 +2513,17 @@ def render_text(facts: dict) -> str:
             continue
         parts = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
         lines.append(f"  {b['bucket']} ({b['scope']}): {parts}")
-    if facts["destinations"]:
+    split = facts.get("placements")
+    if isinstance(split, dict) and any(split.values()):
+        lines.append(f"  live routed rules by where they load: {placement_split_words(split)}")
+    elif facts["destinations"]:
         parts = ", ".join(
             f"{n} → {dest}" for dest, n in sorted(facts["destinations"].items())
         )
         lines.append(f"  live routed rules by destination: {parts}")
+    recent = facts.get("placements_recent")
+    if isinstance(recent, dict):
+        lines.append(f"  {placement_recent_words(recent)}")
 
     lines.append("")
     lines.append(
@@ -2504,6 +2678,8 @@ def render_text(facts: dict) -> str:
             else:
                 reads = "reads: ABSENT (not instrumented)"
             lines.append(f"  {label}: {row['records']} record(s) — {reads}")
+
+    lines.extend(_skill_loads_lines(facts.get("skill_loads")))
 
     # u-cap code gate r1, MAJOR 4: `render_text` never consumed
     # `context_budget` at all (a `self-learn report` without --json

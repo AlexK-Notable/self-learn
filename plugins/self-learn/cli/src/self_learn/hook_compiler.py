@@ -51,6 +51,8 @@ from .primitives import names, procs
 
 __all__ = [
     "GUARDABLE_TOOLS",
+    "INPUT_FIELD_RE",
+    "MCP_TOOL_RE",
     "HOOK_EVENTS",
     "HOOK_MODES",
     "MODE_EVENTS",
@@ -62,11 +64,16 @@ __all__ = [
     "COMMAND_VIEW_AWK",
     "COMMAND_VIEW_MAX_BYTES",
     "hook_event",
+    "hook_field",
     "hook_message",
     "hook_mode",
+    "is_mcp_tool",
+    "tool_covers",
+    "tools_problem",
     "HookCompileError",
     "command_for",
     "command_root",
+    "deny_breadth_problem",
     "generate_script",
     "replay_examples",
     "script_for_hook",
@@ -78,14 +85,109 @@ __all__ = [
     "warn_output",
 ]
 
-#: The tool-name set a guard may decide on — exactly the tools whose
-#: ``tool_input`` field is pinned (M3-8). Anything else is refused at
-#: validation: a guard without a named field would have to regex the raw
-#: JSON blob, which the pin forbids.
-GUARDABLE_TOOLS = ("Edit", "Write", "Bash")
+#: The built-in tools a guard may decide on — exactly the tools whose
+#: ``tool_input`` field is pinned (M3-8). ``Read`` joined on 2026-12-07
+#: (S-247): Claude Code hands a PreToolUse hook a Read call's
+#: ``tool_input.file_path`` (always absolute) exactly as it does an Edit's
+#: or a Write's, so a Read guard is the same path match. Beside these, a
+#: guard may name MCP tools (:data:`MCP_TOOL_RE`); every other name is
+#: refused at validation: a guard without a named field would have to
+#: regex the raw JSON blob, which the pin forbids.
+GUARDABLE_TOOLS = ("Edit", "Write", "Bash", "Read")
 
 #: tool_name → the ``tool_input`` key the path regex applies to (M3-8).
-TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command"}
+TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command", "Read": "file_path"}
+
+#: S-247: an MCP tool a guard may name, as Claude Code names it in a hook
+#: input (``mcp__<server>__<tool>``), or every tool of one server
+#: (``mcp__<server>__.*``, the form Claude Code's own matcher documents).
+#: The character set is closed (letters, digits, ``_``, ``-``), so a name is
+#: never a shell word, a bash ``case`` glob or a regex beyond the one
+#: trailing ``.*``; the in-script ``case`` re-checks the exact name (or the
+#: server prefix), so a matcher that over-matches (Claude Code reads a
+#: matcher holding ``.`` as an UNANCHORED regex) still allows the extra tools.
+MCP_TOOL_RE = re.compile(r"mcp__[A-Za-z0-9_-]+__(?:[A-Za-z0-9_-]+|\.\*)")
+
+#: S-247: the optional ``hook.field`` -- the ONE top-level ``tool_input``
+#: key the regex reads for the block's MCP tools (an MCP tool has no pinned
+#: field). Absent, the regex reads the MCP tool's own name, so a guard can
+#: fire on every call of a tool or a server. A plain jq identifier only, so
+#: ``.tool_input.<field>`` is embedded as it is, like the pinned fields.
+INPUT_FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+#: The arm key of the MCP tools that read their own name (no ``field``).
+_NAME_SOURCE = "\0name"
+
+
+def is_mcp_tool(tool: object) -> bool:
+    """Whether *tool* is an MCP entry a guard may name (:data:`MCP_TOOL_RE`)."""
+    return isinstance(tool, str) and MCP_TOOL_RE.fullmatch(tool) is not None
+
+
+def tools_problem(tools: object, field: object = None) -> str | None:
+    """What is wrong with a block's ``tools`` (and its optional ``field``),
+    or ``None``: the ONE rule the compiler and the proposal validator share.
+    Each tool is a built-in with a pinned field (:data:`GUARDABLE_TOOLS`) or
+    an MCP entry (:data:`MCP_TOOL_RE`); no duplicates; ``field`` only beside
+    an MCP tool, and a plain identifier."""
+    if not isinstance(tools, list) or not tools:
+        return "hook.tools must name at least one tool"
+    bad = [t for t in tools if not (t in GUARDABLE_TOOLS or is_mcp_tool(t))]
+    if bad:
+        return (
+            f"hook.tools may only name {list(GUARDABLE_TOOLS)} (the tools with a "
+            "pinned tool_input field, M3-8) or an MCP tool as mcp__<server>__<tool> "
+            f"or mcp__<server>__.* (letters, digits, _ and - only); got {bad}"
+        )
+    if len(set(tools)) != len(tools):
+        return f"hook.tools has duplicates: {tools}"
+    if field is not None:
+        if not any(is_mcp_tool(t) for t in tools):
+            return ("hook.field names the tool_input key read for an MCP tool; "
+                    "this block names no MCP tool (a built-in tool's field is pinned)")
+        if not isinstance(field, str) or INPUT_FIELD_RE.fullmatch(field) is None:
+            return ("hook.field must be one tool_input key: a letter or _, then "
+                    f"letters, digits or _ (at most 64 in all), got {field!r}")
+    return None
+
+
+def tool_covers(entry: str, tool_name: object) -> bool:
+    """Whether the block's tool *entry* decides a call to *tool_name*: an
+    exact name, or for ``mcp__<server>__.*`` any name with that prefix
+    (the bash ``case`` glob :func:`_case_pattern` writes)."""
+    if not isinstance(tool_name, str):
+        return False
+    if entry.endswith("__.*") and is_mcp_tool(entry):
+        return tool_name.startswith(entry[:-2])
+    return tool_name == entry
+
+
+def _case_pattern(entry: str) -> str:
+    """The bash ``case`` pattern for one tool entry: the name itself, or the
+    server prefix and ``*`` for ``mcp__<server>__.*``."""
+    if entry.endswith("__.*") and is_mcp_tool(entry):
+        return entry[:-2] + "*"
+    return entry
+
+
+def _case_arms(tools: list[str], field: str | None, *, warn: bool) -> str:
+    """The ``case "$TOOL"`` arms: one per distinct ``tool_input`` field,
+    tools grouped (M3-8), in the order the tools are named. S-247: an MCP
+    tool reads *field*, or with none its own name (``VALUE=$TOOL``). A block
+    of built-in tools gives exactly the bytes it always has."""
+    tail = " 2>/dev/null) || exit 0" if warn else ")"
+    seen_fields: dict[str, list[str]] = {}
+    for tool in tools:
+        src = TOOL_FIELDS.get(tool) or field or _NAME_SOURCE
+        seen_fields.setdefault(src, []).append(_case_pattern(tool))
+    arms = []
+    for fld, fld_tools in seen_fields.items():
+        if fld == _NAME_SOURCE:
+            read = "        VALUE=$TOOL\n"
+        else:
+            read = f"        VALUE=$(jq -r '.tool_input.{fld} // empty' <<<\"$INPUT\"{tail}\n"
+        arms.append(f"    {'|'.join(fld_tools)})\n{read}        ;;")
+    return "\n".join(arms)
 
 #: S-73 (FW-161 items 1 and 2): what a hook does when its regex matches.
 #: ``deny`` (the default, byte-unchanged) blocks the call: exit 2, a
@@ -651,6 +753,89 @@ def validate_ere(pattern: str) -> str | None:
     return None
 
 
+def matches_empty(pattern: str) -> bool:
+    """Whether the ERE matches an empty value, judged by the engine that
+    runs it (`grep -E` under :data:`SCRIPT_LOCALE`; the rule evaluator on
+    native Windows). An empty line is the input: grep reads no line at all
+    from an empty one. Anything that cannot be judged reads as False; the
+    pattern's own validation (:func:`validate_ere`) reports it."""
+    if os.name == "nt":
+        from . import hook_rules
+
+        try:
+            return bool(hook_rules.compile_pattern(pattern).search(""))
+        except Exception:  # noqa: BLE001 -- validate_ere names a bad pattern
+            return False
+    if locale_problem() is not None:
+        return False
+    try:
+        proc = procs.run_bounded(
+            ["grep", "-qE", "--", pattern],
+            input="\n",
+            timeout=VALIDATE_ERE_TIMEOUT_S,
+            env=dict(os.environ, LC_ALL=SCRIPT_LOCALE),
+        )
+    except procs.BoundedTimeout:
+        return False
+    return proc.returncode == 0
+
+
+def _watched_value(tools: list[str], field: str | None, example: object) -> object:
+    """The value a guard over *tools* would match for *example*: the pinned
+    ``tool_input`` field of the built-in tool it names, the block's
+    ``field`` for an MCP tool, or the MCP tool's own name when the block
+    names no field; ``None`` when no tool of the block covers it."""
+    if not isinstance(example, dict):
+        return None
+    name = example.get("tool_name")
+    tool_input = example.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    for entry in tools:
+        if not tool_covers(entry, name):
+            continue
+        if entry in TOOL_FIELDS:
+            return tool_input.get(TOOL_FIELDS[entry])
+        return tool_input.get(field) if field else name
+    return None
+
+
+def deny_breadth_problem(hook: dict, examples: dict) -> str | None:
+    """S-247 fix round (blind review MINOR-2): why a NEW deny guard is too
+    broad to place, or ``None``. A deny guard blocks a tool call outright,
+    so what it may not match is bounded by two checks the code can make:
+
+    * its pattern must not match an empty value (``x*``, ``^``, ``(a|)``):
+      such a pattern matches every call's value;
+    * it must carry at least one ``allow`` example whose watched value (the
+      field the guard reads) is not empty -- the replay then shows a real
+      call it lets through. Without one, an allow set of empty inputs (which
+      every guard lets through unread) vouches for a pattern like ``.``
+      that denies every Read in every session.
+
+    A warning guard never blocks, so it is not bounded here. Placed guards
+    are never re-judged: this runs where a guard is about to be placed."""
+    if hook_mode(hook) != "deny":
+        return None
+    pattern = hook.get("path_regex")
+    if isinstance(pattern, str) and matches_empty(pattern):
+        return (
+            f"hook.path_regex {pattern!r} matches an empty value, so it would deny every call "
+            "of its tools: a deny guard's pattern must name what it blocks"
+        )
+    tools = [t for t in hook.get("tools") or [] if isinstance(t, str)]
+    field = hook_field(hook)
+    allows = examples.get("allow") if isinstance(examples, dict) else None
+    for example in allows if isinstance(allows, list) else []:
+        value = _watched_value(tools, field, example)
+        if value is not None and value != "":
+            return None
+    return (
+        "a deny guard needs at least one `allow` example whose watched value is not empty "
+        "(a real command, path or field the guard reads and lets through), so the replay "
+        "shows what it does NOT block"
+    )
+
+
 def _sq(text: str) -> str:
     """Embed ``text`` in a bash single-quoted string."""
     return "'" + text.replace("'", "'\\''") + "'"
@@ -664,6 +849,7 @@ def _validate_inputs(
     *,
     mode: str = "deny",
     event: str = "PreToolUse",
+    field: str | None = None,
 ) -> None:
     if mode not in HOOK_MODES:
         raise HookCompileError(f"hook.mode must be one of {list(HOOK_MODES)}, got {mode!r}")
@@ -671,16 +857,9 @@ def _validate_inputs(
         raise HookCompileError(
             f"a {mode} hook runs on {' or '.join(MODE_EVENTS[mode])} only, got {event!r}"
         )
-    if not tools:
-        raise HookCompileError("hook.tools must name at least one tool")
-    bad = [t for t in tools if t not in GUARDABLE_TOOLS]
-    if bad:
-        raise HookCompileError(
-            f"hook.tools may only name {list(GUARDABLE_TOOLS)} — the tools "
-            f"with a pinned tool_input field (M3-8); got {bad}"
-        )
-    if len(set(tools)) != len(tools):
-        raise HookCompileError(f"hook.tools has duplicates: {tools}")
+    problem = tools_problem(list(tools) if isinstance(tools, (list, tuple)) else tools, field)
+    if problem is not None:
+        raise HookCompileError(problem)
     if not path_regex or not path_regex.strip():
         raise HookCompileError("hook.path_regex must be non-empty")
     if mode == "warn":
@@ -707,6 +886,7 @@ def generate_script(
     *,
     mode: str = "deny",
     event: str = "PreToolUse",
+    field: str | None = None,
 ) -> str:
     """The deterministic guard script (08 §8.1 Generated-guard-shape pin).
 
@@ -718,24 +898,17 @@ def generate_script(
     placed guards are re-derived and byte-compared (verbs m-5); ``mode:
     warn`` produces :func:`_warn_script`.
     """
-    _validate_inputs(record_id, tools, path_regex, deny_message, mode=mode, event=event)
+    _validate_inputs(record_id, tools, path_regex, deny_message, mode=mode, event=event,
+                     field=field)
     if mode == "warn":
-        return _warn_script(record_id, trigger, tools, path_regex, deny_message, event)
+        return _warn_script(record_id, trigger, tools, path_regex, deny_message, event,
+                            field=field)
     name = script_name(record_id, trigger)
     matcher = "|".join(tools)
 
-    # One case arm per distinct tool_input field, tools grouped (M3-8).
-    arms = []
-    seen_fields: dict[str, list[str]] = {}
-    for tool in tools:
-        seen_fields.setdefault(TOOL_FIELDS[tool], []).append(tool)
-    for fld, fld_tools in seen_fields.items():
-        arms.append(
-            f"    {'|'.join(fld_tools)})\n"
-            f"        VALUE=$(jq -r '.tool_input.{fld} // empty' <<<\"$INPUT\")\n"
-            f"        ;;"
-        )
-    case_arms = "\n".join(arms)
+    # One case arm per distinct tool_input field, tools grouped (M3-8);
+    # S-247: an MCP tool reads hook.field, or its own name.
+    case_arms = _case_arms(tools, field, warn=False)
 
     regex_sq = _sq(path_regex)
     deny_line = _sq(prefixed_message(record_id, deny_message))
@@ -853,6 +1026,8 @@ def _warn_script(
     path_regex: str,
     message: str,
     event: str,
+    *,
+    field: str | None = None,
 ) -> str:
     """S-73: the warning script. The same input handling as the deny
     guard — the tool name, the NAMED ``tool_input`` field (M3-8), the ERE
@@ -881,17 +1056,7 @@ def _warn_script(
         )
     name = script_name(record_id, trigger)
     matcher = "|".join(tools)
-    arms = []
-    seen_fields: dict[str, list[str]] = {}
-    for tool in tools:
-        seen_fields.setdefault(TOOL_FIELDS[tool], []).append(tool)
-    for fld, fld_tools in seen_fields.items():
-        arms.append(
-            f"    {'|'.join(fld_tools)})\n"
-            f"        VALUE=$(jq -r '.tool_input.{fld} // empty' <<<\"$INPUT\" 2>/dev/null) || exit 0\n"
-            f"        ;;"
-        )
-    case_arms = "\n".join(arms)
+    case_arms = _case_arms(tools, field, warn=True)
     regex_sq = _sq(path_regex)
     output_sq = _sq(output)
     # S-133: a Bash command is matched through the command view, never a
@@ -959,7 +1124,14 @@ def script_for_hook(record_id: str, trigger: str, hook: dict) -> str:
         hook_message(hook),
         mode=hook_mode(hook),
         event=hook_event(hook),
+        field=hook_field(hook),
     )
+
+
+def hook_field(hook: dict) -> str | None:
+    """The block's ``field`` (S-247), or ``None`` when it names none."""
+    value = hook.get("field")
+    return value if isinstance(value, str) else None
 
 
 #: M-G: the guard script is a compiled bash script of fixed, small size —
@@ -1155,6 +1327,7 @@ def rule_artifact(
     event: str = "PreToolUse",
     examples: dict | None = None,
     powershell: bool = False,
+    field: str | None = None,
 ) -> dict:
     """The versioned JSON rule artifact for the script :func:`generate_script`
     makes from the same inputs (:mod:`hook_rules`). Raises
@@ -1169,6 +1342,15 @@ def rule_artifact(
     script, made from *tools* alone, is unchanged."""
     from . import hook_rules
 
+    if field is not None or any(is_mcp_tool(t) for t in tools):
+        # S-247: the native evaluator models the pinned fields of the
+        # built-in tools only. A guard on an MCP tool is refused here,
+        # never approximated (hook_rules' own rule), so native Windows
+        # neither replays nor places it.
+        raise hook_rules.RuleError(
+            "the native Windows rule evaluator does not decide MCP tools; a guard "
+            "on an MCP tool runs only where its Bash script runs"
+        )
     script = generate_script(record_id, trigger, tools, path_regex, deny_message,
                              mode=mode, event=event)
     if mode == "warn":
@@ -1220,4 +1402,5 @@ def rule_artifact_for_hook(record_id: str, trigger: str, hook: dict,
         event=hook_event(hook),
         examples=examples,
         powershell=powershell,
+        field=hook_field(hook),
     )

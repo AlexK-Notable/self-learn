@@ -24,6 +24,7 @@ KINDS = {
     "decided.overseer-run": "Weekly report",
     "weekly-report": "Archived weekly report",
     "decided.always-loaded": "Always-loaded change",
+    "decided.instruction-line": "Rules or project file change",
     "decided.hook-activated": "Hook enabled",
     "decided.registration": "Registration",
     "decided.skill": "Skill change",

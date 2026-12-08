@@ -434,8 +434,20 @@ def _sentences_51_linux() -> list[str]:
 
 
 #: Linux §5.1 sentences the Windows text leaves out on purpose, with why.
-#: None: every instruction of the Linux section still applies on Windows.
-LEFT_OUT_51: dict[str, str] = {}
+#: S-247 (2026-12-07): the MCP-tool bullet only. The native rule
+#: evaluator models the built-in tools' pinned fields, so a Windows hook
+#: cannot watch an MCP tool; the Windows text says so in its own bullet.
+_NO_MCP_ON_WINDOWS = "native Windows cannot place a hook on an MCP tool (S-247)"
+LEFT_OUT_51: dict[str, str] = {
+    "**A hook may watch MCP tool calls (S-247).** Name the tool as Claude Code names it, "
+    "`mcp__<server>__<tool>` (letters, digits, `_` and `-` only), or every tool of one "
+    "server as `mcp__<server>__.*` (`mcp__claude-in-chrome__.*`; a plugin's server is "
+    "`mcp__plugin_<plugin>_<server>__…`).": _NO_MCP_ON_WINDOWS,
+    "An MCP tool has no pinned field, so name the one `tool_input` key the regex reads in "
+    "`field` (for example `field: url`), or leave `field` out and the regex reads the "
+    "tool's own name:": _NO_MCP_ON_WINDOWS,
+    "`path_regex: '.'` then fires on every call of the named tools.": _NO_MCP_ON_WINDOWS,
+}
 
 
 def test_the_windows_doctrine_keeps_every_linux_51_instruction():

@@ -152,7 +152,11 @@ VIEW_COMMAND = "s133-command-view"
 #: Mirrors of :data:`hook_compiler.GUARDABLE_TOOLS`, ``TOOL_FIELDS``,
 #: ``MODE_EVENTS``, ``MODE_VERDICTS`` and ``COMMAND_VIEW_MAX_BYTES``
 #: (a test pins them equal) so the evaluator never imports the compiler.
-_TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command"}
+#: S-247: ``Read`` decides on ``tool_input.file_path`` as Edit and Write
+#: do. MCP tools, which the Bash script may also name, are refused before a
+#: rule is built (:func:`hook_compiler.rule_artifact`).
+_TOOL_FIELDS = {"Edit": "file_path", "Write": "file_path", "Bash": "command",
+                "Read": "file_path"}
 _MODE_EVENTS = {"deny": ("PreToolUse",), "warn": ("PreToolUse", "PostToolUse")}
 _MODE_VERDICTS = {"deny": ("allow", "deny"), "warn": ("allow", "warn")}
 COMMAND_VIEW_MAX_CHARS = 262144

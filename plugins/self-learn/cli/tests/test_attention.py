@@ -101,6 +101,8 @@ _TABLE = {
     "decided.overseer-run": ("decided", None, True),
     "decided.steward-run": ("decided", None, False),
     "decided.always-loaded": ("decided", None, True),
+    # S-245: a rules file's or a project's line; it does not light the icon.
+    "decided.instruction-line": ("decided", None, False),
     "decided.hook-activated": ("decided", None, True),
     "decided.ask-default": ("decided", None, False),
     "decided.reading": ("decided", None, False),

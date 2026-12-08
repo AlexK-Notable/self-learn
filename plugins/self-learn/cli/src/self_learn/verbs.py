@@ -2929,6 +2929,18 @@ def _resolve_hook_target(home: Path, record: Record, bucket_dir: Path) -> Target
     return spec
 
 
+def _refuse_broad_deny(hook: dict, examples: dict) -> None:
+    """S-247 fix round: a new deny guard too broad to place
+    (`hook_compiler.deny_breadth_problem`) is refused before its replay, on
+    every path that places a guard (a one-motion or sheet route, a replace
+    into a hook, a reviewed proposal). A placed guard is never re-judged."""
+    from .hook_compiler import deny_breadth_problem
+
+    problem = deny_breadth_problem(hook, examples)
+    if problem is not None:
+        raise VerbError(f"hook refused: {problem}")
+
+
 def _replay_hook_examples(
     script: str, examples: dict, hook: dict | None = None, record_id: str | None = None
 ) -> None:
@@ -3035,7 +3047,9 @@ def _hook_route_meta(hook: dict, rel: str, script: str, examples: dict) -> dict:
     is exactly what it was before; a reader of an old payload with
     neither reads deny + PreToolUse (``hook_compiler.hook_mode``)."""
     meta: dict = {"tools": list(hook["tools"]), "path_regex": hook["path_regex"]}
-    for key in ("mode", "event"):
+    # S-247: `field` (the tool_input key an MCP tool's regex reads) is
+    # copied the same way, so a block that names none keeps its payload.
+    for key in ("mode", "event", "field"):
         if key in hook:
             meta[key] = hook[key]
     message_key = MODE_MESSAGE_KEY[hook_mode(hook)]
@@ -3133,6 +3147,7 @@ def _prepare_one_motion_hook(
     # instead of leaving a live pyright false-positive.
     assert spec.target is not None
     hook = data["hook"]
+    _refuse_broad_deny(hook, data["examples"])
     _replay_hook_examples(data["script"], data["examples"], hook, record.id)
 
     rel = spec.target.relative_to(spec.host_path).as_posix()
@@ -3224,6 +3239,7 @@ def _prepare_hook_route(
     # instead of leaving a live pyright false-positive.
     assert spec.target is not None
     hook = data["hook"]
+    _refuse_broad_deny(hook, data["examples"])
     _replay_hook_examples(script, data["examples"], hook, record.id)
 
     rel = spec.target.relative_to(spec.host_path).as_posix()
@@ -7613,6 +7629,7 @@ def route_direct(
     subject: str | None = None,
     execution: execution_evidence.ExecutionRef | None = None,
     stamp_by: str | None = None,
+    sheet_hook: bool = False,
 ) -> VerbResult:
     """``teach --route``'s writer (02 §2 lifecycle note): the composed,
     not-yet-on-disk record is written DIRECTLY into its bucket's
@@ -7742,7 +7759,12 @@ def route_direct(
         # scan, and the M3-12 replay — every refusal lands before any
         # write.
         hook_route: _HookRoute | None = None
-        if destination == "hook":
+        if destination == "hook" and sheet_hook:
+            # S-243 fix round: a replace line's hook block, classed as a
+            # route line's is (`_prepare_sheet_hook`).
+            hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+            spec = hook_route.spec
+        elif destination == "hook":
             hook_route = _prepare_one_motion_hook(
                 home, record, bucket_dir, hook_input
             )
@@ -7890,6 +7912,8 @@ class _ReplacePlan:
     primary_done: bool
     also_todo: list[str]
     warnings: list[str] = field(default_factory=list)
+    #: S-243: the line's hook compile input when ``dest`` is ``hook``.
+    hook_input: dict | None = None
 
 
 def _replace_text_sections(
@@ -8219,13 +8243,17 @@ def _preflight_replace(
     by: str | None,
     user_claude_md: Path | str | None = None,
     actor: str = "human",
+    hook_input: dict | None = None,
 ) -> _ReplacePlan:
     """Every check `replace` makes before any lock, in the order the verb
     runs them -- shared with ``batch.dry_run`` (S-71 §6), so the preview
     refuses what the run would. Writes nothing.
 
     1. The line itself: ``because``, ``by``, ``also``, the text keys
-       (:func:`_replace_text_sections`), a ``dest`` that names a hook.
+       (:func:`_replace_text_sections`), a ``dest`` that names a hook with
+       no ``hook`` compile input (S-243: with one, the new lesson goes
+       to a hook in this same motion; its whole one-motion hook pre-flight,
+       script generation and example replay included, runs at step 5).
     2. The line's own text is secret-scanned FIRST (D-AUTHOR §2.6): a hit
        is the line's (``SecretRefusal(where="item")``, kind ``bad-line``).
     3. Every record this call rewrites -- the first lesson and each
@@ -8259,11 +8287,15 @@ def _preflight_replace(
     if dest is not None:
         if not isinstance(dest, str) or not dest:
             raise SheetLineUsageError(f"replace: dest must be a destination, got {dest!r}")
-        if _parse_dest(dest)[0] == "hook":
+        if _parse_dest(dest)[0] == "hook" and hook_input is None:
             raise SheetLineError(
                 "replace: a hook is written from a hook route's compile input, never "
-                "from lesson text -- route the new lesson to a hook by `route`"
+                "from lesson text -- a sheet line with dest: hook carries it as its `hook` "
+                "block (rationale, hook, examples, as on a route line), and the new lesson "
+                "goes to the hook in the same motion"
             )
+    if hook_input is not None and (dest is None or _parse_dest(dest)[0] != "hook"):
+        raise SheetLineUsageError("replace: `hook` (a compile input) needs dest: hook")
     if rules_paths is not None:
         problem = sheet_rules_paths_problem(dest, rules_paths)
         if problem is not None:
@@ -8369,7 +8401,26 @@ def _preflight_replace(
         )
     destination: str | None = None
     ref_name: str | None = None
-    if dest is not None:
+    if dest is not None and _parse_dest(dest)[0] == "hook":
+        # S-243: a lesson (a fact, say) that becomes a hook-delivered
+        # warning in one motion. The composed lesson must be a behavior
+        # lesson with a Trigger (`ledger_ops._generate_hook_script` refuses
+        # any other, by name); the hook pre-flight `route_direct` will run
+        # -- the CLI-generated script, the schema, the secret scan over the
+        # compile input, the replay of every example -- runs here first,
+        # writing nothing, so a preview refuses what the run would.
+        destination, ref_name = "hook", None
+        # Fix round (blind review MAJOR-1): through the route line's own
+        # wrapper, so a mistake in the line's hook block (a failed replay,
+        # an invalid block, a lesson with no Trigger) is the line's
+        # `bad-line`, sent back to the deciding agent, exactly as on a route
+        # line -- never `unclassified` or a question for a person.
+        hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+        _retirement_preflight(
+            home, first, first_path.parent.parent, warnings,
+            user_claude_md=user_claude_md, after_route=(hook_route.spec, record),
+        )
+    elif dest is not None:
         destination, ref_name = _parse_dest(dest)
         _abort_if_loaded_text_cut(record, destination)
         resolved = _inherit_rules_paths(
@@ -8409,6 +8460,7 @@ def _preflight_replace(
         first_id=record_id, first=first, new_id=new_id, record=record, dest=dest,
         destination=destination, ref_name=ref_name, project_path=project_path,
         follow_up=follow_up, primary_done=False, also_todo=also_todo, warnings=warnings,
+        hook_input=hook_input,
     )
 
 
@@ -8542,9 +8594,19 @@ def replace_lesson(
     execution: execution_evidence.ExecutionRef | None = None,
     actor: str = "human",
     stamp_by: str | None = None,
+    hook_input: dict | None = None,
 ) -> VerbResult:
     """``self-learn replace`` (D-AUTHOR §2.2, E1): write a new lesson that
     takes over from *record_id* (and every ``also`` lesson), in one motion.
+
+    S-243: with ``dest: hook`` and *hook_input* (a route line's compile
+    input), the new lesson -- a behavior lesson with a Trigger, typically a
+    placed fact rewritten as the rule about one call -- is routed straight
+    to a hook through the same one-motion hook path :func:`route_direct`
+    takes, and the old lesson's line leaves its file in that same commit.
+    The one-motion opt-in is not asked, as for every replace: a sheet's
+    hook route is already the steward's and the overseer's only
+    (``batch.HOOK_ROUTING_ACTORS``), and activation stays a separate leg.
 
     * With a destination -- ``dest``, or by default the place the first
       lesson has now -- the new lesson is written straight into
@@ -8574,7 +8636,7 @@ def replace_lesson(
         home, record_id, also=also, trigger=trigger, instruction=instruction,
         fact=fact, context=context, text_from=text_from, type=type, kind=kind,
         to=to, dest=dest, rules_paths=rules_paths, because=because, note=note,
-        by=by, user_claude_md=user_claude_md, actor=actor,
+        by=by, user_claude_md=user_claude_md, actor=actor, hook_input=hook_input,
     )
     if plan.primary_done and not plan.also_todo:
         raise VerbError(
@@ -8590,7 +8652,8 @@ def replace_lesson(
             result = route_direct(
                 home, plan.record, dest=plan.dest, by=by or "human", note=body,
                 no_push=no_push, user_claude_md=user_claude_md,
-                project_path=plan.project_path, hook_input=None,
+                project_path=plan.project_path, hook_input=plan.hook_input,
+                sheet_hook=plan.hook_input is not None,
                 follow_up=plan.follow_up, allow_empty_glob=False,
                 rules_paths=rules_paths, allow_unpathed=False, one_motion_gate=False,
                 subject=_replace_subject(record_id, plan.new_id, plan.dest),
@@ -10553,6 +10616,22 @@ def _feedback_already_applied(home: Path, action: str, record_id: str) -> VerbRe
     )
 
 
+def note_author(by: str | None) -> str:
+    """S-244: who a ``notes[]`` entry names as its writer. The caller's
+    ``by`` when it has one (the CLI's runner, a sheet's actor); else the
+    actor of the job or shell that is running (`attribution.current_actor`:
+    ``steward``, ``overseer``, ``agent``, ...); ``human`` only when nothing
+    is set at all (a library call). Before this every note read ``human``
+    whoever wrote it: ``Record.append_note``'s default was never overridden,
+    so the nightly steward's and the weekly overseer's notes were recorded
+    as a person's."""
+    if by:
+        return by
+    from . import attribution  # local: kept off verbs' import-time graph
+
+    return attribution.current_actor() or "human"
+
+
 def note(
     home: Path | str,
     record_id: str,
@@ -10602,7 +10681,7 @@ def note(
             record = Record.from_path(path)
             if key is not None and record.note_has_key(key):
                 return _feedback_already_applied(home, "note", record_id)
-            record.append_note(append, key=key)
+            record.append_note(append, by=note_author(by), key=key)
             record.write(path)
             staged, sha = _commit_ledger(
                 home, [path], message,
@@ -15351,14 +15430,13 @@ def reclassify(
                 raise VerbError(str(exc)) from exc
             if cleared_kind is not None:
                 # criterion 25 (test_route_observability.py): no `by=`
-                # string literal at a call site anywhere in verbs.py --
-                # `append_note`'s own default (`by="human"`) applies; a
-                # human genuinely did invoke reclassify, and the note
-                # TEXT already names the mechanism ("reclassify cleared
-                # kind=..."), so no separate actor literal is needed.
+                # string literal at a call site anywhere in verbs.py.
+                # S-244: the note names whoever ran reclassify (the
+                # CLI passes `human` or `agent`), never `human` by default.
                 record.append_note(
                     f"reclassify cleared kind={cleared_kind!r} (type -> "
-                    f"{type!r}); recoverable from the ledger's git history"
+                    f"{type!r}); recoverable from the ledger's git history",
+                    by=note_author(by),
                 )
             record.write(path)
             staged, sha = _commit_ledger(

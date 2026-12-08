@@ -272,7 +272,34 @@ or `PostToolUse` for `warn` only); a warn block carries `warn_message` (at most
 2,000 characters, newlines allowed) in place of `deny_message`, and its examples
 are `{allow, warn}`. The keys are a closed set per mode. `routing.hook` records
 `mode`/`event` when the block states them and the message under its mode's key;
-a payload with neither reads as deny + PreToolUse. The route verb applies that content **verbatim**
+a payload with neither reads as deny + PreToolUse. *S-247 (2026-12-07):*
+`tools` may name `Read` (matched on `tool_input.file_path`, as Edit and
+Write are) and MCP tools, as `mcp__<server>__<tool>` or
+`mcp__<server>__.*` for every tool of one server (letters, digits, `_`, `-`
+only; `hook_compiler.MCP_TOOL_RE`). An MCP tool has no pinned field: the
+block's optional `field` names the one top-level `tool_input` key its regex
+reads (a jq identifier, `hook_compiler.INPUT_FIELD_RE`), and without it the
+regex reads the tool's own name; `field` is refused on a block that names no
+MCP tool. An example's `tool_name` must be one the block's tools cover (a
+server pattern covers its server's tools). `routing.hook` records `field`
+when the block states it. Native Windows refuses an MCP block when it builds
+the rule (the evaluator models the built-in tools' pinned fields only), so
+such a hook is placed and replayed only where its Bash script runs.
+*Fix round after the blind review (2026-12-07):* what a NEW deny guard may
+block is bounded, on every watched tool, Bash included
+(`hook_compiler.deny_breadth_problem`, run before the replay wherever a guard
+is placed: a one-motion or sheet route, a replace into a hook). Its
+`path_regex` must not match an empty value (`x*`, `^`, `(a|)`), and it must
+carry at least one `allow` example whose watched value (the pinned field, the
+block's `field`, or an MCP tool's own name) is not empty, so the replay shows a
+real call it lets through; an allow set of empty values, which every guard lets
+through unread, no longer vouches for a pattern such as `.` that would deny
+every Read. A refusal reads `hook refused: …` and is the line's `bad-line` on a
+sheet. Warning guards never block and are not bounded. A guard already placed
+is never re-judged: activation, regeneration and the self-check replays do not
+run the check. The bytes of the warning scripts and of the Edit/Write deny
+script are pinned beside the Bash deny pin (`tests/test_hc_b_hook_bounds.py`).
+The route verb applies that content **verbatim**
 (byte-identical to the approved diff; P9 — the target is executable);
 a `record_sha` mismatch aborts and forces re-analysis + fresh approval,
 never silent regeneration (`08-build-plan.md` §8.1).
@@ -330,10 +357,15 @@ old retry to become a new observation. Exact retained keys are the audit trail.
 > destroyed; a later verb correcting a wrong routing destination displaces
 > the old `routing` block the same way (`event: "routing"`). `event` is a
 > **closed set** — `{"resolution", "routing"}` — a third displacement kind
-> is a decision, not a silent widening. `notes` records what a human
+> is a decision, not a silent widening. `notes` records what someone
 > **added**: `self-learn note <id> --append TEXT` appends `{at, by, text}`
 > (plus an optional `key`, the validated provider/batch event token from
-> 22 §4) to `notes[]`, in any status,
+> 22 §4) to `notes[]`, in any status. `by` names who wrote the entry
+> (S-244, 2026-12-07): the CLI's runner (`human` or `agent`), a sheet's
+> runner (`steward`, `overseer`, `agent`, `human`), else the job or shell
+> actor that is running (`attribution.current_actor`), and `human` only
+> for a library call with no actor set. Entries written before that date
+> say `human` whoever wrote them; they are left as written,
 > never touching `resolution_note` — `notes` is additive commentary,
 > `history` is what the record used to say; merging the two would make
 > both unreadable. `Record.clear_resolution_note()` is the **only**
@@ -456,6 +488,29 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   lesson it replaces: the apply adopts that region as it stands on disk (S-83) before compiling the new lesson,
   which folds a person's hand edit into the lesson, and only when the same case decides every hand edit in that
   region and quotes it (the whole-region rule, §3a.10.7).
+  *(2026-12-07, S-243.)* `replace` also takes `hook`, a route line's compile input (`rationale`, `hook`,
+  `examples`), and then only with `dest: hook`; `dest: hook` without it is refused ("never from lesson text").
+  The new lesson -- a behavior lesson with a Trigger and a `kind`, typically a placed fact rewritten as the rule
+  about one call -- is routed to the hook through the same one-motion hook path a `route_direct` takes (the
+  CLI-generated script, the schema, the secret scan of the compile input, the replay of every example), and the
+  old lesson's line leaves its file in the same commit. The preview runs that whole pre-flight. A sheet's
+  replace into a hook is the steward's and the overseer's only (`batch.HOOK_ROUTING_ACTORS`; a person's sheet
+  gets S-29's refusal, as for a hook route), and the activation leg then runs on the new lesson as it does after
+  a hook route; a re-run is already applied only when that activation matches the gate. Before this a fact could
+  not leave an always-loaded file for a hook in one run: its `route` to a hook is refused (a guard needs a
+  Trigger), and a `replace` into a pending behavior lesson is refused while the fact is placed.
+  *Fix round after the blind review (2026-12-07):* a mistake in the line's hook block (an example the
+  generated script gets wrong, an invalid block, a new lesson with no Trigger) is the line's `bad-line`, through
+  the same wrapper a route line's hook pre-flight uses, so the steward's repair turn sends it back. With hook
+  activation off (`overseer.hook_activation`), a hook placed now runs in no session, so moving a PLACED lesson
+  onto a hook -- this replace, or a reroute (`route` with `dest: hook` under a reconsider or a premise-moved
+  move) -- is refused as `destination-unavailable`, identically in the preview and the run, with a refusal that
+  says to keep the line where it is; a pending lesson routed to a hook is unchanged (placed-only, as before).
+  The budget brief offers a hook only while activation is on. A hook a replace switched on is announced as one
+  a route switched on: its effect row names the new lesson and carries `hook_activated`
+  (`effects.activates_hook`, `effects.placed_lesson`), so the inbox's "turned on a hook" item, the overseer's
+  `hook-activated` notice and its count see it. A re-run whose hook block differs from the one placed is not
+  already applied: it is refused by name, pointing at a reconsider `route` of the new lesson.
 - **`premises`** *(2026-10-31, S-104)*: a list of at most four premises the lesson rests on, each a
   claim with an optional read-only probe and the baseline the runner recorded when it was last decided; metadata
   class like `follow_up_done` (verb-written, mutable in every status, outside the substance freeze, absent until a
@@ -1054,6 +1109,17 @@ report names each repair; it writes
 `skills/<name>/` (one folder per skill to build or rewrite: `SKILL.md`,
 optional `references/*.md`) and `skill-dispositions.yaml`.
 
+*(Added 2026-12-07, health check A5.)* A deployed owned or registered skill's
+staged `row.yaml` carries `over_soft_limits` when its deployed `SKILL.md` is over a
+soft limit (`description-long-words`, `body-long-lines`), every run until a write
+brings it under; the template text and `closed-sets.yaml` name the description's soft
+word limit (`skill_template.description_soft_max_words`). *(Added 2026-12-07, health
+check A4.)* The machine's skill catalogue (`overseer/catalogue.py`, the source of
+the "skills on this machine" notes) skips an enabled plugin whose key ends in
+`@builtin`: such a plugin ships inside Claude Code and has no folder, and it was
+reported as "its folder could not be found" once per skill checked, every week since
+11-16. An enabled plugin of any other marketplace that cannot be found is still named.
+
 Phase S runs by phase A's rules unless named here. Before it the runner
 writes `formats/` holding only the phase-S files and their closed sets (the
 candidates format), so phase S stays blind to decision vocabulary and to
@@ -1402,6 +1468,29 @@ preview's reason, in "Refused / could not do"; a sheet whose every item is refus
 is left whole and refused at apply. A `kind: maintenance` pair with such a line is
 not recorded.
 
+*(Added 2026-12-07, S-249.)* **Skills no session loads, and the skills loaded where
+always-loaded lines fire.** Two more rows in `catalogue_health`, built by code from the
+report's `skill_loads` block and the tracked `skill-load` and `fire` events (11 §4.3),
+never a model. **`skill-not-loaded`**: `value` is `[{skill, placed, owner, last_loaded}]`,
+each skill bucket holding placed lessons that no observed session loaded in `window_days`
+(30, or the days observed when observation began later; `observation_start` says when).
+`owner` is `self-learn` (a live `owned-skills.yaml` row), `registered`, or null. Before any
+observation the row is `state: not-observed` and lists nothing. **`fired-lines-skill-loads`**:
+for each always-loaded line with a `fire` in the last 30 days (a replaced lesson's fires count
+for its successor, as in `no-fire-always-loaded`), `fired_sessions`, `observed_sessions` (those
+whose transcript a sweep read or that have a load on file), `not_observed`,
+`sessions_with_no_skill_load`, and `skills`: `[{skill, sessions}]` for every skill loaded in at
+least one of the observed sessions, most first, at most eight (`more_skills` counts the rest).
+A fire and a load meet on the session id: a fire's `origin` is `transcript:<session>#L<n>`, or
+`transcript:<session>/subagents/<file>#L<n>` for a subagent's line, and a `skill-load` event
+carries the same `<session>` for a load in the session or in any of its subagents.
+`unjoinable_fires` counts fires in the window whose origin names no transcript. The overseer's
+phase-B prompt says what both rows mean (`health.SKILL_LOAD_FACTS_DOCTRINE`): for a skill no
+session loads, it rewrites the description of a skill self-learn owns or has registered, writes
+a notice for the project of a skill it does not own (or names it in the report), and weighs
+another surface for the lessons; the join is the evidence its skill dispositions asked for
+before moving an always-loaded line into a skill. Neither row moves anything by itself.
+
 *(Added 2026-10-31, S-105.)* **Phase B's premise-check facts and the hand-step
 census.** Phase B's `health.yaml` `catalogue_health` list (`overseer/health.py`
 `gather`) gains four rows (the fourth, `stranded-lessons`, is S-115's, §3a.8), all measured by code from the ledger and its git history,
@@ -1464,7 +1553,16 @@ secret scan matches it, and a subject the scan matches is replaced whole by
 `(withheld)` (a hit in any stage file refuses the whole run, so none may reach one; a
 broken probe's reason and a refresh's change lines are scanned and withheld the same way). At most 60
 steps ride in the packet, newest first, and `total` counts all of them. `state:
-unavailable` (git could not be read) is never an empty week.
+unavailable` (git could not be read) is never an empty week. *(Added 2026-12-07, health
+check A3.)* The row also carries `groups`: EVERY step of the window, not only the 60,
+put together by shape — steps whose subjects are the same once ids, dates, hashes and
+numbers are blanked (`self-learn: title lrn-… (model)`), with the same `by`, and no more
+than 60 minutes between neighbours, are one group (`report.hand_step_groups`). Each
+group is `{commits, count, first, last, by, subject, note}`: `commits` is every commit
+of the group, newest first, as one space-separated string; `subject` and `note` are
+the newest step's, the note `(reasons vary)` when the steps' notes differ. The week of
+2026-12-06 (501 title commits in four batches) is four groups. The nightly title job's
+own commits carry `By: serve` and are never steps.
 
 The report (`report.md`) has one more heading than the seven the runner requires:
 **Hand steps this week**, directly after "Catalogue health". It is OPTIONAL in the
@@ -1472,9 +1570,17 @@ overseer's own file (a report without it is valid; present, it must sit there) a
 the phase B prompt asks for it: one line per hand step naming the gap in self-learn
 that made the step necessary, or saying the step is by design (a switch only the user
 sets, an answer they typed), or that the evidence does not show the gap. The runner
-completes it in the published report: a step of the census the overseer's section
-does not name is added as `- <commit> <when> by <by>: <subject> (<note>) — the
-overseer did not name the gap`, steps past the packet's cap are counted in one line,
+completes it in the published report: a group of the census none of whose commits the
+overseer's section names is added in ONE line, `- <newest commit> and <n> more like it,
+<first> to <last> by <by>: <subject> (<note>) — the overseer did not name the gap` (a
+group of one step reads `- <commit> <when> by <by>: <subject> (<note>) — the overseer
+did not name the gap`); a group whose commit the overseer named, any one of them, is
+covered whole, so "the first of 8 commits" explains all eight (health check A3,
+2026-12-07; before, every step was matched alone and 56 of one week's steps were
+re-listed beside the overseer's four grouped lines). The phase B prompt says a group
+may be explained in one line naming any one of its commits. A census staged before
+groups existed (a resumed run record) keeps the old form: one line per unnamed step,
+and the steps past the packet's cap counted in one line;
 an empty week reads `- none`, and a census that could not be read says so in words.
 A report the RUNNER builds (a refused phase B, a failed attempt that closes a week,
 a partial run) carries the same section: the census the run staged, every step marked
@@ -1551,7 +1657,19 @@ not selected this run, an unknown kind, empty text, a `dependency-moved` without
 `ref`), naming it by ordinal and selected case id, never its text, in "Refused /
 could not do" and the run record's `runner_notes`. A selected case left with no
 valid `examined` finding is NOT examined: it is named there too, left out of the
-report's "Cases examined" line, and does not advance `coverage.yaml`. Only a file
+report's "Cases examined" line, and does not advance `coverage.yaml`. *(Amended
+2026-12-07, health check A1.)* A selected case that a successor this run KEPT
+supersedes is examined, finding or not: the prompt sends what the overseer found about a
+parked case into its successor, never a finding, so every selected parked case it
+decided was reported "not examined — no valid examined finding" in the same report that
+named its successor (of the 36 cases so reported from 10-04 to 12-06, 26 were parked
+cases and 4 decided cases that a successor of the same run superseded). Such a case is in "Cases examined" and advances its stratum; coverage is
+recomputed after the pairs are checked, inside the run's intent as before. A selected
+case whose successor was staged but dropped (or only kept as a skill draft) reads `case
+<id>: not decided — its successor <file> was dropped or only drafted this run, so the
+case stands as it was; coverage not advanced for it`; any other case with no valid
+finding keeps the "not examined" line. The phase B prompt says a selected case that is
+also parked is examined by deciding it and needs no finding. Only a file
 that parses but is not a mapping holding just a `findings` list refuses the run;
 a `findings.yaml` that does not parse at all reads as no findings (2026-09-27, run
 `c2b9192b`), named in one line by its parse position and problem, never its text.
@@ -1744,6 +1862,19 @@ own subtree.*
    `{lesson, verb, destination, always_loaded, hook_activated, at}`, written
    by both runners. It is never mixed into `ledger_effects`, which stays
    `execution_evidence`'s crash-recovery proof list.
+   *S-245 (2026-12-07):* `always_loaded` is true only for a line of the
+   user's own `CLAUDE.md` (a user-scope `claude-md` route with no `rules`
+   variant, or a retirement covered by it); a path-scoped rules file loads
+   only when a matching file is read and is never always-loaded. `replace`
+   joins `route`, `retire` and `supersede` as a verb that can change such a
+   line. A row for one of those verbs also records `placement: {class,
+   destination, topic, project, local}`, where `class` is one of `always`,
+   `rules`, `project`, `hook`, `new-skill`, `skill-md`, `reference`, `other`
+   (`always_loaded.placement_class`). Rows written before this carry no
+   `placement`; readers (`effects.row_always_loaded`, `row_some_sessions`)
+   derive it from the row's `destination` and the lesson, so an older row
+   that called a rules file always-loaded, or missed a `replace` in the
+   user's `CLAUDE.md`, reads correctly.
 
 ### 3a.2 Decision-case record
 
@@ -4401,6 +4532,29 @@ lesson's own premises do not.
   offered again until something re-decides the placement. Nothing is written to the
   ledger for them. A lesson that already fails when this lands is offered
   once, like a `contradicts-claim` baseline.
+- **A kept content premise holds (S-241, S-242, 2026-12-07).**
+  `@canon` (S-148) and `@budget` (S-147) judge a lesson's content against
+  something else, and the steward may keep the lesson where it is. A keep is
+  read from the committed steward run records, nothing new is stored: an
+  `applied` decision of a `premise-moved` input carrying the mover, whose
+  case outcome is `no-action` or `route` (`placement_keeps.keeps`). The
+  sweep's mover carries `marks` (short hashes and counts only: for
+  `@canon` the change's hash and a hash of the lesson's body; for `@budget`
+  the budget, the file's lesson words, the line's words and a hash of its
+  text, and `routing.routed_at`), and so does the input row the run
+  records. While a keep stands the sweep writes the premise as holding,
+  value `kept:<case>`, so it is neither a failing placement for the
+  overseer nor a mover in any later input of the lesson. `@canon`: any keep
+  of the same change with the same lesson text stands. `@budget`: the
+  newest keep stands while the budget, the placement and the line's text
+  are the same and the file's lesson words are no more than at the keep.
+  When a keep no longer stands the failing value gains `:after:<case>`, so
+  it is a new input version, and the detail says what changed. Run records
+  written before carry no `marks`; their mover's `now` text and `basis`
+  are read instead, and what they cannot tell (the text hashes) is taken
+  as unchanged. `@budget`'s failing value is `over:<budget>`; it no longer
+  carries the month. The overseer's budget row lists, once, the lines kept
+  since its last run (`kept_over_budget`).
 - **One exception to `@reach`:** a `hook` lesson whose reason is
   `not-registered` or `no-registrations` while `overseer.hook_activation` is
   false holds. It waits for a person's switch; its placement is not broken.
@@ -5347,7 +5501,13 @@ a STOPPED intent 24 hours old; a job with no completed run for 72 hours and
 failures since, with no hold cause), the case index for tampered parked
 cases, `cases/runs/*.json` for run digests and their `attention_effects`
 (whichever runner wrote them: answer 5; a digest's refs lead with the
-run's case ids, then its decided lessons), `grant-uses.jsonl`, `hosts.yaml`
+run's case ids, then its decided lessons; *S-245:* a row that changed a
+line of the user's `CLAUDE.md` is `decided.always-loaded`, "a line every
+session loads", flagged; one that changed a path-scoped rules file or a
+project's `CLAUDE.md`/`CLAUDE.local.md` is `decided.instruction-line`, not
+flagged, titled with the rules file's topic or the project's name and saying
+which sessions load it; a hook item says whether the hook warns or blocks),
+`grant-uses.jsonl`, `hosts.yaml`
 (a plain registration that appeared since the inbox last looked; the first
 read only learns, `<cache>/attention/registrations.json`, and records that
 it looked even when it found none; no record names who registered it, so

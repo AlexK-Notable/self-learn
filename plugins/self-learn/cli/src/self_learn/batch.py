@@ -172,6 +172,9 @@ PERMITTED_KEYS: dict[str, frozenset[str]] = {
             # person's hand edit in the lesson's managed block into the
             # new lesson -- the steward's only (`REGION_WRITE_ACTORS`).
             "adopt_region",
+            # S-243: with `dest: hook`, the hook's compile input, as on a
+            # route line: the new lesson goes to the hook in the same motion.
+            "hook",
         }
     ),
     # S-108 (C4): a corrected version of a CLOSED lesson (rejected or
@@ -981,6 +984,13 @@ def _route_shape_problem(raw: dict) -> str | None:
         problem = verbs.sheet_rules_paths_problem(raw.get("dest"), raw.get("rules_paths"))
         if problem is not None:
             return problem
+    return _hook_shape_problem(raw)
+
+
+def _hook_shape_problem(raw: dict) -> str | None:
+    """The SHAPE of a line's `hook` compile input (a `route` line's, and
+    since S-243 a `replace` line's): it needs `dest: hook` and holds
+    :data:`HOOK_INPUT_KEYS`."""
     hook = raw.get("hook")
     if hook is not None:
         if raw.get("dest") != REFUSED_HOOK_DESTINATION:
@@ -1013,7 +1023,9 @@ def _replace_shape_problem(raw: dict) -> str | None:
         # S-104: a fold keeps the lesson where it sits.
         if raw.get("adopt_region") is not True:
             return f"`adopt_region` is `true` or absent, got {raw.get('adopt_region')!r}"
-        mixed = sorted(key for key in ("also", "to", "dest", "rules_paths") if raw.get(key) is not None)
+        mixed = sorted(
+            key for key in ("also", "to", "dest", "rules_paths", "hook") if raw.get(key) is not None
+        )
         if mixed:
             return (
                 f"`adopt_region` folds a hand edit into the lesson where it sits; it takes "
@@ -1023,7 +1035,7 @@ def _replace_shape_problem(raw: dict) -> str | None:
         problem = verbs.sheet_rules_paths_problem(raw.get("dest"), raw.get("rules_paths"))
         if problem is not None:
             return problem
-    return None
+    return _hook_shape_problem(raw)
 
 
 def _resolved_route_dest(home: Path, path: Path, item: SheetItem):
@@ -1096,7 +1108,8 @@ def hook_input_changes_placed(record: Record, fields: Mapping) -> bool:
     for key in ("tools", "path_regex", "warn_message", "deny_message"):
         if key in wanted and wanted.get(key) != placed.get(key):
             return True
-    return False
+    # S-247: an optional key, so dropping it is a change too.
+    return wanted.get("field") != placed.get("field")
 
 
 def replace_made(home: Path | str, record_id: str, fields: dict) -> Record | None:
@@ -1320,7 +1333,26 @@ def classify(
         # `superseded_by` a lesson that `supersedes` it with this line's
         # text, and every `also` lesson reads `superseded_by` that same lesson. A
         # half-applied merge is not applied: the verb finishes it.
-        return replace_made(home, item.id, f) is not None
+        made = replace_made(home, item.id, f)
+        if made is None:
+            return False
+        if (
+            f.get("dest") == REFUSED_HOOK_DESTINATION and actor in HOOK_ROUTING_ACTORS
+            and (made.routing or {}).get("destination") == REFUSED_HOOK_DESTINATION
+        ):
+            # S-243: as for a hook route (Fold r1 F4 above): the hook the
+            # replace placed is applied only when its activation leg matches
+            # the current gate; otherwise `_dispatch_replace` re-attempts the
+            # activation alone on the lesson the replace made.
+            if hook_input_changes_placed(made, f):
+                # Fix round (blind review MINOR-1, as W-294 for a route
+                # line): another block than the placed one is not applied.
+                return False
+            registered = _hook_activation_registered(made)
+            if registered is None:
+                return False
+            return registered or not hook_activation
+        return True
     if verb == "restate":
         # S-108 (C4): applied iff the closed lesson already carries
         # the note this line's text leaves (`verbs.restate_applied`). The state
@@ -1579,10 +1611,14 @@ def _dispatch_hook_activation(
     actor: str,
     hook_activation: bool,
     route_result: "verbs.VerbResult | None",
+    record_id: str | None = None,
 ) -> "ItemResult":
     """Fold r1 (F4, F5, F9): the activation leg of an overseer hook
     route, factored out of :func:`_dispatch` (pyright's own complexity
     limit flagged `_dispatch` once this logic was inlined there too).
+
+    *record_id*: the lesson whose hook is activated when it is not the
+    line's own id -- the lesson a ``replace`` line made (S-243).
 
     *route_result* is the FRESH route's own :class:`verbs.VerbResult`
     when this call just landed a NEW route commit, or ``None`` when the
@@ -1604,20 +1640,21 @@ def _dispatch_hook_activation(
     and hook_activate's is the more RECENT of the two commits."""
     verb = item.verb
     f = item.fields
+    rid = record_id or item.id
     try:
         hook_result = verbs.hook_activate(
-            home, item.id, register=hook_activation, no_push=True,
+            home, rid, register=hook_activation, no_push=True,
             by=(f.get("by") or actor),
         )
     except Exception as exc:  # noqa: BLE001 — F5: nothing escapes `run`
         if route_result is None:
             detail = (
-                f"{item.id}: already routed; the activation re-attempt "
+                f"{rid}: already routed; the activation re-attempt "
                 f"failed — {exc}"
             )
         else:
             detail = (
-                f"{item.id}: routed (commit {route_result.commit_sha}) "
+                f"{rid}: routed (commit {route_result.commit_sha}) "
                 f"but activation failed — {exc}"
             )
         return ItemResult(
@@ -1678,6 +1715,10 @@ def _dispatch_reroute(
     it cannot undo refuses here, before any lock."""
     f = item.fields
     by = f.get("by") or (actor if actor != "human" else None)
+    if is_hook_dest:
+        # Fix round (blind review MAJOR-3): the replace's rule, for the
+        # reroute that has the same shape.
+        _refuse_inert_hook_move(home, item, [item.id], hook_activation=hook_activation)
     result = verbs.reroute(
         home, item.id, dest=_reroute_dest(item), by=by, note=f.get("note"),
         no_push=True, hook_input=f.get("hook"), rules_paths=f.get("rules_paths"),
@@ -1769,6 +1810,7 @@ def _dispatch_replace(
     *,
     actor: str,
     execution: execution_evidence.ExecutionRef | None,
+    hook_activation: bool = False,
 ) -> "ItemResult":
     """E1: the ``replace`` leg of :func:`_dispatch`, factored out for the
     same reason its siblings were (pyright's per-function complexity
@@ -1783,6 +1825,10 @@ def _dispatch_replace(
     _refuse_agent_reference(
         item.id, verbs.replace_destination(home, item.id, f.get("dest")), actor
     )
+    if f.get("dest") == REFUSED_HOOK_DESTINATION:
+        hooked = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
+        if hooked is not None:
+            return hooked
     try:
         # S-104: a fold (`adopt_region: true`) runs inside
         # `verbs.fold_region`, which checks the block and lets the replace
@@ -1795,7 +1841,7 @@ def _dispatch_replace(
                 type=f.get("type"), kind=f.get("kind"), to=f.get("to"), dest=f.get("dest"),
                 rules_paths=f.get("rules_paths"), note=f.get("note"),
                 by=(f.get("by") or (actor if actor != "human" else None)),
-                no_push=True, execution=execution, actor=actor,
+                no_push=True, execution=execution, actor=actor, hook_input=f.get("hook"),
             )
     except (verbs.VerbError, LedgerOpsError) as exc:
         made = getattr(exc, "replace_made", None)
@@ -1812,11 +1858,99 @@ def _dispatch_replace(
             detail=f"{refusal_text(exc)} -- {made}", evidence=made,
             kind=refusal_kind(exc, rc=rc, state="refused"),
         )
+    if f.get("dest") == REFUSED_HOOK_DESTINATION and result.new_record_id:
+        # S-243: the hook the replace placed runs the same activation leg
+        # as a hook route by the steward or the overseer.
+        activated = _dispatch_hook_activation(
+            home, item, actor=actor, hook_activation=hook_activation,
+            route_result=result, record_id=result.new_record_id,
+        )
+        if activated.state == "applied":
+            activated.detail = (
+                f"{_replace_detail(result.new_record_id, None)}; {activated.detail}"
+            )
+        return activated
     return ItemResult(
         n=item.n, id=item.id, verb=item.verb, rc=0, sha=result.commit_sha,
         state="applied", warnings=list(result.warnings),
         detail=_replace_detail(result.new_record_id, result.compiled_line),
     )
+
+
+def _refuse_inert_hook_move(
+    home: Path, item: SheetItem, record_ids: list[str], *, hook_activation: bool,
+) -> None:
+    """S-243 fix round (blind review MAJOR-3): with hook activation off
+    (`overseer.hook_activation`), a hook placed now is not registered and
+    runs in no session. A line that takes a PLACED lesson (a CLAUDE.md
+    line, a rule, a skill line) off its placement onto a hook -- a `replace`
+    into a hook, or a reroute into one -- would therefore leave it loaded
+    nowhere until a person switches activation on. It is refused, the same
+    in the preview and the run, as `destination-unavailable`, which the
+    steward's repair turn sends back to the model: keep the lesson where it
+    is. A lesson already on a hook (correcting its block) and a lesson not
+    yet placed (a fresh hook route, which stays placed-only as before) are
+    not refused."""
+    if hook_activation:
+        return
+    for rid in record_ids:
+        try:
+            record = read_record_or_refuse(find_record_path(home, rid))
+        except LedgerOpsError:
+            continue  # the verb refuses an unreadable lesson by name
+        destination = (record.routing or {}).get("destination")
+        if record.status == "routed" and destination != REFUSED_HOOK_DESTINATION:
+            raise verbs.DestinationUnavailable(
+                f"{item.verb} {item.id}: hook activation is off (`overseer.hook_activation`), "
+                f"so a hook placed now runs in no session; moving {rid} off its {destination} "
+                "placement onto a hook would leave it loaded nowhere. Keep the lesson where it "
+                "is (outcome no-action, or another destination); it can move to a hook once "
+                "hook activation is on"
+            )
+
+
+def _replace_to_hook_gate(
+    home: Path, item: SheetItem, *, actor: str, hook_activation: bool,
+) -> "ItemResult | None":
+    """S-243: the gates a ``replace`` line into a hook passes before the
+    verb runs, the same a hook ``route`` line passes in
+    :func:`_dispatch_route`: refused on a platform where hooks are off,
+    refused for any runner but the steward and the overseer (S-29, the one
+    :func:`_hook_refused_detail` sentence), and, when an earlier run of
+    this very line already made the lesson and placed its hook but the
+    activation leg did not match the gate (:func:`classify` said so), the
+    activation alone is re-attempted on the lesson it made. ``None``: go
+    on to the verb."""
+    if sys.platform == "win32":
+        from ._windows_integration import refuse_hook
+
+        refuse_hook(item.id)
+    if actor not in HOOK_ROUTING_ACTORS:
+        raise verbs.VerbError(_hook_refused_detail(item.id))
+    made = replace_made(home, item.id, item.fields)
+    if made is not None and made.status == "routed" and (
+        (made.routing or {}).get("destination") == REFUSED_HOOK_DESTINATION
+    ):
+        if hook_input_changes_placed(made, item.fields):
+            # Fix round (blind review MINOR-1): the line asks for another
+            # guard than the one its earlier run placed; a replace cannot
+            # re-place it (its lesson is already superseded), so it says how.
+            raise verbs.SheetLineError(
+                f"replace {item.id}: the hook this line already placed for {made.id} has "
+                f"another block than the line now carries -- correct it with a reconsider "
+                f"`route` on {made.id} (dest: hook, the whole new `hook` input)"
+            )
+        retried = _dispatch_hook_activation(
+            home, item, actor=actor, hook_activation=hook_activation,
+            route_result=None, record_id=made.id,
+        )
+        retried.detail = f"{_replace_detail(made.id, None)}; {retried.detail}"
+        return retried
+    _refuse_inert_hook_move(
+        home, item, [item.id, *(item.fields.get("also") or [])],
+        hook_activation=hook_activation,
+    )
+    return None
 
 
 def _dispatch_restate(
@@ -2158,8 +2292,12 @@ def _dispatch(
                 execution=execution,
             )
         elif verb == "note":
+            # S-244: the entry names the sheet's runner (the steward,
+            # the overseer, an agent's shell), not `human` by default; a
+            # person's sheet adds no `By:` paragraph, as before.
             result = verbs.note(
                 home, item.id, append=f["append"], key=f.get("key"),
+                by=(actor if actor != "human" else None),
                 no_push=True,
                 execution=execution,
             )
@@ -2190,7 +2328,9 @@ def _dispatch(
             _refuse_region_lines(item, actor)  # S-104: restore-region
             result = _dispatch_record_metadata(home, item, execution)
         elif verb == "replace":
-            return _dispatch_replace(home, item, actor=actor, execution=execution)
+            return _dispatch_replace(
+                home, item, actor=actor, execution=execution, hook_activation=hook_activation,
+            )
         elif verb == "restate":
             return _dispatch_restate(home, item, actor=actor, execution=execution)
         elif verb == "revise":
@@ -2600,7 +2740,7 @@ def _preview_revise(
 
 def _preview_replace(
     home: Path, item: SheetItem, by: str | None, rc: str | None,
-    actor: str = "human",
+    actor: str = "human", hook_activation: bool = False,
 ) -> None:
     """E1: the replace's own pre-lock checks (`verbs._preflight_replace`),
     the S-81 gates on every lesson it rewrites included. *actor* as
@@ -2609,6 +2749,19 @@ def _preview_replace(
     # S-104: a fold previews inside the same approval its run
     # gets (`_fold_context`), so the preview neither refuses the confirmed
     # hand edit nor lets a newer one through.
+    if f.get("dest") == REFUSED_HOOK_DESTINATION:
+        # S-243: the gates `_dispatch_replace` runs before the verb.
+        if sys.platform == "win32":
+            from ._windows_integration import refuse_hook
+
+            refuse_hook(item.id)
+        if actor not in HOOK_ROUTING_ACTORS:
+            raise verbs.VerbError(_hook_refused_detail(item.id))
+        if replace_made(home, item.id, f) is None:
+            # MAJOR-3: what `_replace_to_hook_gate` refuses, refused here.
+            _refuse_inert_hook_move(
+                home, item, [item.id, *(f.get("also") or [])], hook_activation=hook_activation,
+            )
     with _fold_context(home, item):
         verbs._preflight_replace(
             home, item.id, also=f.get("also"), trigger=f.get("trigger"),
@@ -2616,6 +2769,7 @@ def _preview_replace(
             text_from=f.get("text_from"), type=f.get("type"), kind=f.get("kind"),
             to=f.get("to"), dest=f.get("dest"), rules_paths=f.get("rules_paths"),
             because=f["because"], note=f.get("note"), by=by, actor=actor,
+            hook_input=f.get("hook"),
         )
 
 
@@ -2675,6 +2829,7 @@ def _preview_checks(
     sheet_case: str | None,
     reconsidered: frozenset[str] = frozenset(),
     record_override: Record | None = None,
+    hook_activation: bool = False,
 ) -> Record | None:
     """Run the checks the verb would run for a non-`route` *item*, with
     the same `by` and `reconsider_case` `_dispatch` would pass it -- after
@@ -2707,7 +2862,9 @@ def _preview_checks(
             home, item, by, reconsider_case, record_override=record_override
         )
     if item.verb == "replace":
-        return _preview_replace(home, item, by, reconsider_case, actor=actor)
+        return _preview_replace(
+            home, item, by, reconsider_case, actor=actor, hook_activation=hook_activation,
+        )
     if item.verb == "restate":
         return _preview_restate(home, item, by, reconsider_case, actor=actor)
     if item.verb == "reopen":
@@ -2724,7 +2881,9 @@ def _reroute_dest(item: SheetItem) -> str:
     return dest
 
 
-def _preview_reroute(home: Path, item: SheetItem, actor: str, is_hook_dest: bool) -> "DryRunItem":
+def _preview_reroute(
+    home: Path, item: SheetItem, actor: str, is_hook_dest: bool, hook_activation: bool = False,
+) -> "DryRunItem":
     """U3b: the preview of `_dispatch_reroute` -- the SAME checks the verb
     runs before any lock (`verbs._reroute_plan`), nothing written."""
     if is_hook_dest and actor not in HOOK_ROUTING_ACTORS:
@@ -2733,6 +2892,8 @@ def _preview_reroute(home: Path, item: SheetItem, actor: str, is_hook_dest: bool
                           detail=detail, kind=_preview_kind([verbs.VerbError(detail)]))
     f = item.fields
     try:
+        if is_hook_dest:
+            _refuse_inert_hook_move(home, item, [item.id], hook_activation=hook_activation)
         verbs._reroute_plan(
             home, item.id, dest=_reroute_dest(item),
             by=f.get("by") or (actor if actor != "human" else None),
@@ -2948,7 +3109,9 @@ def _dry_run_items(
                 # E0b: no overlay can reach a reroute. This branch needs the
                 # lesson ROUTED on disk, and a revise previews would-apply
                 # only for a pending or deferred one (DRAFT_STATUSES).
-                result.items.append(_preview_reroute(home, item, actor, is_hook_dest))
+                result.items.append(
+                    _preview_reroute(home, item, actor, is_hook_dest, hook_activation)
+                )
                 continue
             if is_hook_dest:
                 result.hook_items.append(item.id)
@@ -3023,6 +3186,7 @@ def _dry_run_items(
             revised = _preview_checks(
                 home, item, actor=actor, sheet_case=sheet_case,
                 reconsidered=reconsidered, record_override=overlay.get(item.id),
+                hook_activation=hook_activation,
             )
         except _PREVIEW_REFUSALS as exc:
             result.items.append(

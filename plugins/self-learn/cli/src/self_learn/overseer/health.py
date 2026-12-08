@@ -84,15 +84,45 @@ def user_always_loaded_budget(home: Path) -> dict[str, Any]:
         value: Any = always_budget.summary(home)
     except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
         value = f"unavailable ({type(exc).__name__})"
-    return {
+    row: dict[str, Any] = {
         "kind": "user-claude-md-budget",
         "label": (
             "Words of lesson lines in the user's always-loaded CLAUDE.md against the budget "
             "(`always_loaded.user_word_budget`). Over it, do not add a line there without "
-            "moving one out in the same run; the steward is moving the least-met lines."
+            "moving one out in the same run; the steward is moving the least-met lines. "
+            "`kept_over_budget` lists the lines the steward kept in the file over the budget "
+            "since your last run, each listed once: it is not asked about them again until "
+            "the line, its placement or the budget changes or the file grows, so weighing "
+            "them against the other lines (a shorter wording, a cheaper place it now has, "
+            "or a weaker line to move instead) is yours."
         ),
         "value": value,
     }
+    row["kept_over_budget"] = kept_over_budget(home)
+    return row
+
+
+def kept_over_budget(home: Path) -> list[dict[str, str]] | str:
+    """S-242: the `@budget` keeps the steward made since the overseer's
+    last census (`report.read_census_cursor`'s ``at``; the last seven days
+    without one), newest keep per lesson, so each kept line is handed to the
+    overseer once instead of coming back to the steward every night or
+    month. ``"unavailable (...)"`` when the run records cannot be read."""
+    from .. import placement_keeps
+
+    try:
+        cursor = report.read_census_cursor(home)
+        since = (cursor or {}).get("at") or (
+            datetime.now(timezone.utc) - timedelta(days=7)
+        ).isoformat(timespec="seconds")
+        found = placement_keeps.kept_since(home, since)
+    except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
+        return f"unavailable ({type(exc).__name__})"
+    return [
+        {"lesson": keep.record_id, "case": keep.case, "kept_on": keep.at[:10],
+         "file_words_then": keep.marks.get("total", "?")}
+        for keep in found
+    ]
 
 
 def reference_read_verdict(gathered: dict[str, Any]) -> dict[str, Any]:
@@ -135,6 +165,134 @@ def never_fired_always_loaded(
         "value": sorted({record_id for record_id in always_loaded if record_id not in fired}),
         "caution": _SILENCE_CAUTION,
     }
+
+
+#: S-248: what the two skill-load rows mean and what the overseer may do
+#: about them, for its phase-B prompt (`overseer/run.py`).
+SKILL_LOAD_FACTS_DOCTRINE = """\
+health.yaml's catalogue_health also holds two rows about skills being loaded, read from the
+transcripts by code. skill-not-loaded: skills that hold placed lessons and that no observed session
+loaded in its window_days (the full 30 days, or fewer when observation began later: never claim more
+than the window says). A lesson in such a skill reaches nobody. For each, read the skill's description
+and its lessons' triggers: for a skill self-learn wrote or has registered (owner self-learn or
+registered), rewrite the description so it triggers at the moments those lessons name; for a skill
+self-learn does not own (owner null), write a notice for the project that holds it when projects.yaml
+lists that project, and otherwise name it in the report; and weigh whether a lesson whose moment the
+skill never reaches needs another surface. Nothing moves by itself: you decide, case by case.
+fired-lines-skill-loads: for each always-loaded line that fired in the last 30 days, the sessions it
+fired in and, for each skill loaded in at least one of them, in how many (a fired session the
+observation did not cover is counted in not_observed, never as "no skill"). This is the evidence
+earlier runs deferred on ("fire records showing these lines fire only in sessions that load a given
+skill"): a line that fires mostly in sessions that load one skill is a candidate to move into that
+skill; a line that fires in sessions loading no common skill has no skill to move to. Under Catalogue
+health, name what each row shows, or that its state is not-observed."""
+
+
+def skill_not_loaded(block: Any) -> dict[str, Any]:
+    """S-248: skills holding placed lessons that no observed session
+    loaded in the window, from the report's ``skill_loads`` block. Says
+    ``not-observed`` (and lists nothing) before any observation, and names
+    a window shorter than 30 days when observation began later."""
+    row: dict[str, Any] = {
+        "kind": "skill-not-loaded",
+        "caution": (
+            "Observation reads this machine's transcripts nightly; a session on another "
+            "machine is counted only once that machine's own sweep files it."
+        ),
+    }
+    if not isinstance(block, dict) or block.get("state") != "ok":
+        state = block.get("state") if isinstance(block, dict) else None
+        row.update(state=state or "unavailable", value=[],
+                   label="Skill loads are not observed yet: nothing is claimed")
+        return row
+    window = block.get("effective_window_days")
+    row.update(
+        state="ok",
+        window_days=window,
+        observation_start=block.get("observation_start"),
+        label=(
+            f"Skills holding placed lessons that no observed session loaded in the last {window} "
+            f"day(s) (observed since {str(block.get('observation_start'))[:10]})"
+        ),
+        value=[
+            {
+                "skill": entry.get("skill"),
+                "placed": entry.get("placed"),
+                "owner": entry.get("owner"),
+                "last_loaded": entry.get("last_loaded"),
+            }
+            for entry in block.get("skills") or []
+            if isinstance(entry, dict) and entry.get("sessions_window") == 0
+        ],
+    )
+    return row
+
+
+def fired_lines_skill_loads(
+    home: Path, block: Any, events: list[dict], always_loaded: Iterable[str],
+) -> dict[str, Any]:
+    """S-248: for each always-loaded line that fired in the last 30 days,
+    the sessions it fired in and the skills loaded in them
+    (:func:`skill_loads.fire_skill_join`). A fire and a load meet on the
+    session id: a ``fire`` event's ``origin`` names
+    ``transcript:<session>#L<n>`` (a subagent's line names its parent
+    session), and a ``skill-load`` event carries the same key."""
+    from .. import skill_loads
+
+    row: dict[str, Any] = {
+        "kind": "fired-lines-skill-loads",
+        "window_days": _FIRE_WINDOW_DAYS,
+        "caution": (
+            "Session-level co-occurrence, not order: a skill loaded after the line fired counts. "
+            "A fire's ts is when the miner filed it, normally the night after the session."
+        ),
+    }
+    if not isinstance(block, dict) or block.get("state") != "ok":
+        row.update(state=(block.get("state") if isinstance(block, dict) else None) or "unavailable",
+                   value=[], label="Skill loads are not observed yet: no join is made")
+        return row
+    try:
+        from ..worker import cache_dir
+
+        joined = skill_loads.fire_skill_join(
+            events, always_loaded, _replacement_successors(home),
+            since=skill_loads.window_since(_FIRE_WINDOW_DAYS),
+            observed_sessions=skill_loads.swept_sessions(cache_dir(home)),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
+        row.update(state="unavailable", value=[], reason=f"{type(exc).__name__}: {exc}"[:200])
+        return row
+    row.update(
+        state="ok",
+        observation_start=block.get("observation_start"),
+        label=(
+            f"Always-loaded lines that fired in the last {_FIRE_WINDOW_DAYS} days: the sessions they "
+            "fired in, and in how many of those each skill was loaded"
+        ),
+        value=joined["rows"],
+        unjoinable_fires=joined["unjoinable_fires"],
+    )
+    return row
+
+
+def skill_load_rows(home: Path, gathered: dict[str, Any]) -> list[dict[str, Any]]:
+    """S-248: the two skill-load rows, from the report's ``skill_loads``
+    block and the tracked telemetry plane."""
+    block = gathered.get("skill_loads")
+    try:
+        events = telemetry.read_events(home)
+        always_loaded = _always_loaded_ids(home)
+    except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
+        why = f"{type(exc).__name__}: {exc}"[:200]
+        return [
+            {"kind": "skill-not-loaded", "state": "unavailable", "reason": why, "value": []},
+            {"kind": "fired-lines-skill-loads", "state": "unavailable",
+             "reason": why, "value": []},
+        ]
+    return [
+        skill_not_loaded(block),
+        fired_lines_skill_loads(home, block, events, always_loaded),
+    ]
 
 
 def _flatten(data: Any, prefix: str = "") -> dict[str, Any]:
@@ -627,6 +785,8 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
         surface_reach(gathered),
         recurrence_suspects(gathered),
         never_fired_always_loaded(_always_loaded_ids(resolved), fired),
+        # S-248: skills no session loads, and the skills loaded where lines fire.
+        *skill_load_rows(resolved, gathered),
         user_always_loaded_budget(resolved),
         user_instruction_changes(resolved),
         condition_row,

@@ -57,6 +57,7 @@ from . import attribution, gitops, intents, invocation, provenance, provider, re
 from .primitives import chrono, fsops, locks
 from . import transcript_lines
 from . import reconcile as reconcile_mod
+from . import skill_loads
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
 from .hosts import HostsError, capture_host_path, load_hosts
 from .import_common import existing_origins
@@ -3151,6 +3152,10 @@ def _run_locked(
             f"run {run_id}: {swept.unchecked} tracked sessions were not checked for "
             "scheduled jobs this time; they are checked again next run"
         )
+
+    # S-248: which skills sessions loaded, read from the transcripts by
+    # code under this lock (skill_loads.py); never stops the mine
+    skill_loads.nightly(home, log=lambda line: log(f"run {run_id}: {line}"), no_push=no_push)
 
     # a run that stopped between saving an answer and moving its
     # session's cursor moves it here, before the walk: a saved answer

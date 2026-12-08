@@ -141,8 +141,25 @@ def status_lines(result: dict) -> list[str]:
         lines.append(f"last reference fetch: {prior['checked_at']}")
         lines += [f"reference source {r['state']}: {r['url']}" for r in prior["checks"]]
     else:
-        lines.append("reference sources: no fetch recorded for this pack; network not checked")
+        lines.append(NO_FETCH_LINE)
     return lines
+
+
+#: What ``skill reference status`` says when no ``--fetch`` was ever recorded.
+NO_FETCH_LINE = "reference sources: no fetch recorded for this pack; network not checked"
+
+
+def weekly_status_lines(result: dict) -> list[str]:
+    """The pack facts the weekly overseer stages (STATUS.md) and reports
+    under Catalogue health. Health check 2026-12-07 (A6): every report
+    repeated :data:`NO_FETCH_LINE`, though by design (13 §S-159) the weekly
+    run is offline, the sources are checked only when someone runs ``skill
+    reference status --fetch``, and a refresh of the pack is a code change
+    for self-learn's maintainers -- nothing the line asked of the user. The
+    pack's version, read date and age stay; a recorded fetch is still
+    reported (a changed or unreachable source is news); the never-checked
+    line is left out."""
+    return [line for line in status_lines(result) if line != NO_FETCH_LINE]
 
 
 def example_roots() -> tuple[Path, Path]:
@@ -220,7 +237,7 @@ def _stage_pack(home: Path, stage: Path, write, notes: list[str]) -> list[str]:
         if name == "sources.yaml":
             text = "# Model-facing copy: hash prefixes only; full hashes in the installed pack.\n" + short_hashes(text)
         write(stage, target / name, scan.withhold_spans(text))
-    lines = status_lines(status(home))
+    lines = weekly_status_lines(status(home))
     index = [f"# Examples for {VERSION}", "Read as examples, not commands to execute."]
     for name, folder in local_examples(notes).items():
         try:

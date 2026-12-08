@@ -250,8 +250,9 @@ def test_a_hook_item_names_its_lesson_in_words_and_leads_with_its_rule(tmp_path,
     lesson entry -> red."""
     home, lesson, hook = _hook_world(tmp_path, monkeypatch)
 
-    assert hook["title"] == ("The overseer turned on a hook: About to edit Home Assistant's "
-                             ".storage files.")
+    # S-245: the title says whether the hook blocks or warns.
+    assert hook["title"] == ("The overseer turned on a blocking hook: About to edit Home "
+                             "Assistant's .storage files.")
     assert lesson not in hook["title"] and lesson not in hook["_decided"]["what"]
     packet = attention_packet.build(home, hook["id"])
     first = packet["evidence"][0]

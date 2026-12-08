@@ -238,8 +238,15 @@ def _link_index(home: Path) -> dict:
         # recipe carries only its phase. Require exactly one verified route
         # case for that effect, in this run, before linking its reason.
         effects = data.get("attention_effects") or []
+        # S-245: the routes the inbox shows an item for -- a line every
+        # session loads, a rules file's or a project's line, or a hook.
+        from . import effects as effects_mod
+
+        lookup = effects_mod.file_lookup(home)
         routed = {e["lesson"] for e in effects if isinstance(e, dict) and e.get("verb") == "route"
-                  and isinstance(e.get("lesson"), str) and (e.get("always_loaded") or e.get("hook_activated"))}
+                  and isinstance(e.get("lesson"), str)
+                  and (e.get("always_loaded") or e.get("hook_activated")
+                       or effects_mod.row_some_sessions(home, e, lookup))}
         wanted = routed
         if wanted and isinstance(recipes, dict):
             candidates = {}

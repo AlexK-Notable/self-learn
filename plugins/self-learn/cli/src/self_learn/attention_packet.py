@@ -1385,25 +1385,35 @@ def _run_decisions(home: Path, item: dict, limits: _Limits) -> dict | None:
     # effects rows; never written by a model.
     effects = manifest.get("attention_effects") if isinstance(manifest, dict) else None
     effects = [e for e in effects if isinstance(e, dict)] if isinstance(effects, list) else []
+    from . import effects as effects_mod  # deferred: effects reaches ledger_ops
+
     hooks_on = sum(1 for e in effects if e.get("hook_activated"))
-    always_loaded = sum(1 for e in effects if e.get("always_loaded"))
+    # S-245: a path-scoped rule or a project's line is not a line every
+    # session loads; an older row's stored flag said it was, so it is read
+    # again from its placement (effects.row_always_loaded).
+    lookup = effects_mod.file_lookup(home)
+    always_loaded = sum(1 for e in effects if effects_mod.row_always_loaded(home, e, lookup))
+    some_sessions = sum(1 for e in effects if effects_mod.row_some_sessions(home, e, lookup))
     return {"decisions": rows, "counts": counts, "other": other,
             "omitted": sum(dropped.values()), "omitted_groups": dropped, "error": None,
             "hooks_on": hooks_on, "always_loaded": always_loaded,
+            "some_sessions": some_sessions,
             "in_short": counted_in_short(counts, other, hooks_on=hooks_on,
-                                         always_loaded=always_loaded)}
+                                         always_loaded=always_loaded,
+                                         some_sessions=some_sessions)}
 
 
 def counted_in_short(counts: dict, other: int = 0, *, hooks_on: int = 0,
-                     always_loaded: int = 0) -> str:
+                     always_loaded: int = 0, some_sessions: int = 0) -> str:
     """A nightly review's summary in words, counted (humane UI lane 5; gate
     r1 MINOR 4): "27 decisions: 9 put to use, 4 turned down, 3 left for
     later and 11 looked at and kept as they are. 2 were not carried out, so
     nothing changed for them." One unit, decisions (the run's cases), so the
     total is the number the item's title says; the groups are
     :data:`self_learn.series.OUTCOME_GROUPS`'s and :data:`REFUSED_GROUP`, the
-    bar's own; a group with no decision is left out; the warnings the run
-    turned on and the always-loaded lines it changed are added when any."""
+    bar's own; a group with no decision is left out; the hooks the run
+    turned on, the always-loaded lines it changed and (S-245) the lines of
+    rules files and projects' files it changed are added when any."""
     from .attention import plural
 
     use, no, later, kept = (int(counts.get(g) or 0) for g in ("use", "no", "later", "kept"))
@@ -1433,10 +1443,15 @@ def counted_in_short(counts: dict, other: int = 0, *, hooks_on: int = 0,
         if other:
             sentences.append(f"{other} ended another way.")
     if hooks_on:
-        sentences.append(f"It turned on {plural(hooks_on, 'warning')} that "
-                         f"{'runs' if hooks_on == 1 else 'run'} before matching commands.")
+        # S-245: a hook may block or warn, before or after a call, on a
+        # file path as well as a command.
+        sentences.append(f"It turned on {plural(hooks_on, 'hook')} that "
+                         f"{'runs' if hooks_on == 1 else 'run'} on matching tool calls.")
     if always_loaded:
         sentences.append(f"It changed {plural(always_loaded, 'line')} that every session loads.")
+    if some_sessions:
+        sentences.append(f"It changed {plural(some_sessions, 'line')} that only some sessions "
+                         "load (a path-scoped rules file or a project's own file).")
     return " ".join(sentences)
 
 

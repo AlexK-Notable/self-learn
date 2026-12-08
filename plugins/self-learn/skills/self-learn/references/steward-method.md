@@ -102,6 +102,15 @@ a finding for the overseer (never permission to start unrelated work
 yourself). You do not need to compare every possible destination — only
 the ones a reasonable second reader would ask about.
 
+A skill reaches a lesson's moment only in the sessions that load it. The
+conditions' `report.skill_loads` says, for each skill that holds placed
+lessons, how many sessions loaded it in the window and when it was last
+loaded, read from the transcripts. Before you route into an existing
+skill, look at its row: a skill no observed session loaded is not a cheap
+place that reaches the moment, it is a place nothing reaches, and the
+reason you would give for it does not hold. A `state` of `not-observed`
+means nobody has looked yet; then the row is no evidence either way.
+
 Then name the exact intended change, or the deliberate no-action choice,
 and what would change your mind. Write the deciding reason, not a vote:
 "reject" or "route" is not itself a decision, the reason and its evidence
@@ -326,8 +335,9 @@ A real failure still needs a diagnosis, not just a label: consider a
 missed entry cue, a wrong or incomplete instruction, an exception that
 should have applied, or a tool defect before proposing a stronger
 delivery surface. A hook is yours to decide (`03-decisions.md` S-72): when
-the failure is one tool call a guard can see exactly (an Edit, Write or Bash
-call matching a pattern), write the route with its compile input — the
+the failure is one tool call a guard can see exactly (an Edit, Write, Read or
+Bash call matching a pattern, or a call to a named MCP tool such as a Claude
+in Chrome or znote tool), write the route with its compile input — the
 output contract shows the shape; the runner writes the script, replays your
 examples against it, and places it. Switching it on stays the user's
 setting; the overseer corrects a hook that was a mistake. A hook either
@@ -337,7 +347,12 @@ PostToolUse`, after it; S-73). Choose `warn` when the lesson is advice the
 agent may rightly override (a pattern that is usually a mistake but
 sometimes right); choose `deny` when the call is always wrong. Park as
 `hook` only when you cannot tell whether a deny guard would block
-legitimate work and a warning would not do.
+legitimate work and a warning would not do. A guard watches for a
+Trigger, so a Fact (type knowledge) is never routed to a hook as it is.
+When a fact is really a rule about one call, one `replace` line makes it
+a hook: `type: behavior`, a `kind`, `trigger` and `instruction`,
+`dest: hook` and the `hook` block as on a route line. The new lesson takes
+the hook and the fact's line leaves its file in the same motion.
 
 **A suspected-violation input.** Some briefs are not a pending lesson but
 a ROUTED one that the miner reported as possibly broken: its brief lists
@@ -786,12 +801,16 @@ sits:
   the lines by how often sessions were seen meeting them; the lines ranked
   past the budget come to you, ten a night. For each, find the cheapest
   place it is still met: a warning hook when it is about one command or
-  tool call; a path-scoped rule when it only matters around certain files;
+  tool call (a fact gets there by the one `replace` line of §10); a path-scoped rule when it only matters around certain files;
   the project its evidence comes from; an existing skill whose moment it
   belongs to; retirement when something already loaded says it. Keeping it
   where it is, is `outcome: no-action` with §14's three tests evidenced
   again in `decision.always_loaded`, which the runner requires: a line kept
   keeps the file over its budget, so wording alone is never the evidence.
+  A line you keep is not asked about again until its text, its placement
+  or the budget changes or the file's lesson lines grow past what they held
+  when you kept it; the overseer is shown it once, to weigh against the
+  other lines.
   The budget is never a reason to reject a lesson: the runner refuses a
   `reject` on a lesson that came to you only for `@budget` (S-156). When
   nothing cheaper reaches its moment and you cannot evidence the three
@@ -806,7 +825,9 @@ sits:
   says, retire the lesson with `covered_by` naming the file, so one rule is
   not loaded twice; when they narrow or contradict it, rewrite the lesson
   to agree or retire it; when the resemblance is only of words, leave it
-  with a note saying what the lesson adds.
+  with a note saying what the lesson adds. A lesson you leave is not asked
+  about again for the same text until the user's text or the lesson's text
+  changes.
 - **`@disputed`: a newer lesson, still open, contradicts this placed one**
   (§12 says how such a link is recorded). The brief shows the newer
   lesson's words. Decide the placed lesson here: rewrite it to agree,

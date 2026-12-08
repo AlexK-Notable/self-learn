@@ -310,6 +310,40 @@ plane, fixes the mechanism.
 | `recurrence-suspect` | worker harness (CLI) | matched record id, origin id, similarity basis label, optional `moment` (entry UUID), `line_format: newline-v1` on new miner events |
 | `staleness-flag` | env sweep (CLI) | component, from-version, to-version |
 | `surface-budget` | compilers (CLI, inside verb flow) | target, words, cap, overflow: bool |
+| `skill-load` | the nightly miner's skill-load sweep (`skill_loads.py`, S-248), code only, never `telemetry note` | `skill` (the skill directory's name), `session` (the transcript's session id; a subagent's load carries its parent session), `loaded_at` (the transcript row's own time), `how: tool \| command` (the Skill tool, or started without it: a typed `/<name>`), `subagent: bool` — ids, times and enums only |
+
+**Skill loads (2026-12-07, S-248; schema v5).** A lesson placed in a skill
+reaches a session only when the session loads the skill, and until this
+amendment no load was observed. Claude Code writes one row for both ways a
+skill starts: a `user` row marked `isMeta` whose text begins `Base directory
+for this skill: <dir>`, carrying a `sourceToolUseID` when the Skill tool
+started it. The nightly miner, under its lock and before it walks, reads every
+transcript under the transcripts directory (main files and
+`<session>/subagents/**/agent-*.jsonl`) from the byte offset its last sweep
+reached (`<cache>/skill-loads/state.json`) and spools one `skill-load` per
+skill per file, then flushes. It skips a session whose first user turn is
+self-learn's own prompt (the miner's M-5 test) and a session in
+`miner.skip_sessions`. It was chosen over a hook on the Skill tool because a
+hook never sees a typed `/<name>`, needs a `settings.json` entry on every
+machine, and cannot look back; the first sweep covers every transcript still on
+disk and records the earliest row time it saw as `observed_since`. Readers
+count sessions, not events, so a re-read after a lost cache or a load in both
+a session and its subagent counts once. `self-learn report` prints, per skill
+bucket holding placed lessons, the placed count, the sessions that loaded it in
+30 days, how many ever, and the last load, or "not loaded since <start>"; before
+any sweep or load it says the loads are not observed and prints no counts
+(`report --json` key `skill_loads`; `state: not-observed` with every count
+null). The block is also a conditions-feed row (`report.skill_loads`), so the
+steward weighs a skill destination with it, and it feeds two overseer health
+rows (02 §3a, S-249). *Fix round after the blind review (2026-12-07):* the
+sweep skips what it cannot read instead of failing. A transcript row that does
+not parse or read back as a load (malformed JSON, or nested deep enough to raise
+`RecursionError`) is skipped and the offset still moves past it, and a damaged
+entry in the cache's `files` map (not a mapping, an offset that is not a
+number, a `skills` value that is not a list of names) reads as a file not read
+yet; the state is then saved as usual. Before, one such row or entry raised out
+of the sweep, the state was never saved, and the same failure repeated every
+night.
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
@@ -402,6 +436,28 @@ window or fires undercount further) · ROI proxy (incident_cost buckets
 on fired lessons) · analyst calibration (override rate) · staleness
 queue (user-pinned env moved; last_confirmed old) · contradiction queue
 · deferred aging.
+
+*S-246 (2026-12-07):* where live rules load. `report --json` keeps
+`destinations` (the raw routing destination, which lumps the user's own
+`CLAUDE.md`, path-scoped rules files and every project's file under
+`claude-md`) and adds `placements`, the live routed lessons per
+`always_loaded.PLACEMENT_CLASSES` class (`always`: the user's `CLAUDE.md`,
+every session; `rules`: a path-scoped rules file; `project`: a project's
+`CLAUDE.md` or `CLAUDE.local.md`; `hook`; `new-skill`: a skill self-learn
+wrote; `skill-md`: a skill it appends to; `reference`; `other`), and
+`placements_recent` for the last 30 days (`placement_counts`): `placed` per
+class, counting every routing block whose `routed_at` falls in the window
+(the current one and each one a re-route displaced into `history`), and
+`left_always`, one count per lesson that left the user's `CLAUDE.md` in the
+window and is not back in it: `moved` per class it went to (a displaced
+`always` routing block, or a `replace` whose new lesson is placed elsewhere
+or not yet placed), `retired`, `rejected` (removals read from the run
+manifests' `attention_effects`, so a removal a person made by hand at the
+CLI, which records no time on the lesson, is not counted). The text report
+prints the split in place of the "by destination" line, and a "last 30
+days" line; `routed_live` rows carry `variant` and `rules_topic`. The web
+UI's Health page shows both lines from these keys and names a rule in a
+rules file as that file, never as "Your instructions".
 
 **Event ordering (audit v2 — replaces v1's ancestry rule):** "before/
 after routing" is decided by **event `ts` vs `routing.routed_at`**

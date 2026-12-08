@@ -91,7 +91,7 @@ lookbehind), `\d` (write `[0-9]`), `\t`, `\n` and every other backslash
 escape not listed above, back-references (`\1`), a range with a non-ASCII
 end, and an anchor or word boundary inside a repeated group.
 
-**On this Windows machine: paths.** An Edit or Write `file_path` is an
+**On this Windows machine: paths.** An Edit, Write or Read `file_path` is an
 absolute Windows path: a drive letter, backslashes
 (`C:\Users\you\ha\.storage\auth`), sometimes forward slashes, in any letter
 case (NTFS names are case-insensitive). Match a folder as `[\\/]name[\\/]`
@@ -103,9 +103,10 @@ which keep every backslash as written.
 destination: hook
 alternates: [skill-md]     # always include a non-hook alternate
 hook:
-  tools: [Edit, Write]     # subset of Edit | Write | Bash; on Windows a guard
-                           #   on Bash also watches the PowerShell tool
-  path_regex: '[\\/]\.[Ss]torage[\\/]'  # ERE, applied to Edit/Write
+  tools: [Edit, Write]     # subset of Edit | Write | Read | Bash; on Windows a
+                           #   guard on Bash also watches the PowerShell tool,
+                           #   and no guard can watch an MCP tool
+  path_regex: '[\\/]\.[Ss]torage[\\/]'  # ERE, applied to Edit/Write/Read
                            #   .tool_input.file_path or the command — never the raw JSON
   deny_message: "stop the HA container first — .storage is rewritten on shutdown"
 examples:                  # 2–3 each; replayed against the generated script
@@ -148,6 +149,13 @@ Rules for the hook block:
 - `deny_message` is one line, shown to the blocked model as
   `self-learn lrn-…: <deny_message>` — carry the *why* so the model can
   explain the refusal and pick the sanctioned alternative.
+- **A hook may watch a file read (S-247).** `Read` is one of the
+  tools, and its `file_path` is matched exactly as an Edit's or a
+  Write's is.
+- **On this Windows machine a hook cannot watch an MCP tool.** The rule
+  evaluator that decides a hook here models the built-in tools only, so
+  a block naming an `mcp__…` tool is refused before it is placed; deliver
+  such a lesson another way.
 - Every example's `tool_name` must be in `hook.tools` (an example naming
   an unguarded tool is vacuous — guards allow unguarded tools by design).
   Make the allow examples REALISTIC near-misses, not strawmen: the
@@ -270,15 +278,24 @@ def _unavailable_note(kind: str, reason: str) -> str:
 
 #: The steward contract's hook-block lines (Linux) and their Windows lines.
 _STEWARD_HOOK_LINUX = [
+    "                tools from Edit, Write, Bash, Read, or MCP tools by name:",
+    "                mcp__<server>__<tool>, or mcp__<server>__.* for every tool of one server",
+    "                (a Claude in Chrome call, a znote search);",
+    "                field (optional, MCP tools only) the one tool_input key the regex reads",
+    "                for them; without it the regex reads the MCP tool's own name;",
     "                path_regex an extended regular expression matched against the file path",
-    "                (Edit, Write) or the command (Bash); a warning hook matches a Bash command's",
+    "                (Edit, Write, Read) or the command (Bash); a warning hook matches a Bash command's",
     "                raw text with only a commit or gh message and the body of a heredoc",
     "                written to a file (cat > FILE, tee FILE) blanked, a deny hook the raw",
     "                command;",
 ]
+#: S-247: the native rule evaluator decides the built-in tools only, so
+#: the Windows contract offers Read and no MCP tool.
 _STEWARD_HOOK_WINDOWS = [
+    "                tools from Edit, Write, Bash, Read (on this Windows machine a hook",
+    "                cannot watch an MCP tool, so never name one);",
     "                path_regex an extended regular expression (GNU grep -E; no (?...) groups,",
-    "                no \\d, no back-references) matched against the file path (Edit, Write;",
+    "                no \\d, no back-references) matched against the file path (Edit, Write, Read;",
     "                on this Windows machine C:\\...\\name, any letter case: match a folder as",
     "                [\\\\/]name[\\\\/]) or the command (Bash; here a guard on Bash also watches",
     "                Claude Code's PowerShell tool, so match the command as either shell spells",

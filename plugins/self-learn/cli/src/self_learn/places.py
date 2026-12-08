@@ -18,7 +18,7 @@ from pathlib import Path
 from .primitives import names
 from .ledger import Bucket
 
-__all__ = ["USER_LABEL", "bucket_places", "display_path"]
+__all__ = ["USER_LABEL", "bucket_places", "display_path", "project_label"]
 
 #: The user bucket's label: it compiles into the user's own instructions
 #: (`~/.claude/CLAUDE.md`, rules and hooks).
@@ -48,6 +48,14 @@ def _project_label(path: Path) -> str:
         name = rest.split("/", 1)[0]
         return f"{Path(repo).name} (worktree {name})"
     return path.name or text
+
+
+def project_label(path: Path) -> str:
+    """A project folder's name as a person reads it (S-245: the inbox
+    names the project a placed line belongs to the way the Health page
+    does). Unlike :func:`bucket_places` it does not compare one project
+    with the others, so two projects of one name read alike."""
+    return _project_label(path)
 
 
 def bucket_places(buckets: list[Bucket]) -> dict[tuple[str, str], dict]:

@@ -194,6 +194,46 @@ def test_a_maintenance_recompile_is_not_a_hand_step(repo):
     assert "self-learn: recompile 2 record(s)" not in subjects
 
 
+def test_the_nightly_title_job_is_not_a_hand_step_but_a_shell_backfill_is(repo):
+    """Health check 2026-12-07 (A3): since 12-07 the host service writes
+    lesson titles itself; its commits carry ``By: serve`` and must not reach
+    next week's census, while the 12-04 backfill run from a shell
+    (``By: agent``, or no trailer) did and still does."""
+    _commit(repo, "self-learn: title lrn-0000a001 (model)", trailer="By: agent")
+    _commit(repo, "self-learn: title lrn-0000a002 (model)")
+    _commit(repo, "self-learn: title lrn-0000a003 (model)", trailer="By: serve")
+    subjects = _subjects(_census(repo))
+    assert "self-learn: title lrn-0000a001 (model)" in subjects  # positive control
+    assert "self-learn: title lrn-0000a002 (model)" in subjects
+    assert "self-learn: title lrn-0000a003 (model)" not in subjects
+
+
+def test_steps_of_one_shape_maker_and_batch_are_one_group_covering_every_step(repo):
+    """Health check 2026-12-07 (A3): 501 title commits in four batches were
+    listed one per line (60 of them) plus "441 more". The census now groups
+    every step of the window, beyond the packet's cap too, by subject shape,
+    maker and batch (no gap over an hour)."""
+    for n in range(5):  # one batch by an agent, a minute apart
+        _commit(repo, f"self-learn: title lrn-0000b00{n} (model)", trailer="By: agent",
+                days_ago=2 - n / 1440)
+    for n in range(3):  # the same shape by an agent, four hours later: a second batch
+        _commit(repo, f"self-learn: title lrn-0000c00{n} (model)", trailer="By: agent",
+                days_ago=2 - (240 + n) / 1440)
+    for n in range(2):  # the same shape with no trailer: another maker
+        _commit(repo, f"self-learn: title lrn-0000d00{n} (model)", days_ago=2 - n / 1440)
+    _commit(repo, "self-learn: reject lrn-0000e001", note="too narrow", trailer="By: human")
+    census = _census(repo, limit=3)
+    assert census["total"] == 11 and len(census["steps"]) == 3  # positive control: capped packet
+    groups = census["groups"]
+    shapes = sorted((g["by"], g["count"]) for g in groups)
+    assert shapes == [("agent", 3), ("agent", 5), ("human", 1), ("none", 2)], groups
+    assert sum(g["count"] for g in groups) == census["total"]  # every step, not only the packet's
+    five = next(g for g in groups if g["count"] == 5)
+    assert len(five["commits"].split()) == 5
+    assert five["subject"] == "self-learn: title lrn-0000b004 (model)"  # the newest
+    assert five["note"] == "(no reason recorded)"
+
+
 def test_every_actor_serve_stamps_on_a_job_is_a_job_actor_for_the_census():
     """w31b integration: each scheduled job's `By:` actor (`serve._JOB_ACTORS`)
     is one the census counts as a job, so no new job's commits read as hand

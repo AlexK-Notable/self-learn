@@ -119,6 +119,9 @@ _REPORT_KEYS = (
     "recurrence_suspects",
     "deferred",
     "reference_shelf",
+    # S-248: per skill holding placed lessons, the sessions that loaded it
+    # (the steward weighs a skill destination with it, as it does a shelf).
+    "skill_loads",
     "context_budget",
     "surface_reach",
 )
