@@ -1481,7 +1481,13 @@ never a model. **`skill-not-loaded`**: `value` is `[{skill, placed, owner, last_
 each skill bucket holding placed lessons that no observed session loaded in `window_days`
 (30, or the days observed when observation began later; `observation_start` says when).
 `owner` is `self-learn` (a live `owned-skills.yaml` row), `registered`, or null. Before any
-observation the row is `state: not-observed` and lists nothing. **`fired-lines-skill-loads`**:
+observation the row is `state: not-observed` and lists nothing. *(Added 2026-12-08, S-252.)*
+Each entry also carries `text_last_written` (the skill's `last_write.at` in
+`owned-skills.yaml`; null for a skill self-learn does not own), `days_since_text_written`,
+`sessions_since_text_written` and `settling`, true while that write is younger than the
+window: the overseer leaves a settling skill's description alone and reports the day its
+window ends, and treats a skill whose rewritten text had a full window and still reached no
+session as one a further rewrite will not fix. **`fired-lines-skill-loads`**:
 for each always-loaded line with a `fire` in the last 30 days (a replaced lesson's fires count
 for its successor, as in `no-fire-always-loaded`), `fired_sessions`, `observed_sessions` (those
 whose transcript a sweep read or that have a load on file), `not_observed`,

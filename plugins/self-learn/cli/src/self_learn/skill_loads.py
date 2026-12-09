@@ -505,6 +505,26 @@ def _owners(home: Path) -> dict[str, str]:
     return out
 
 
+def _last_writes(home: Path) -> dict[str, str]:
+    """``{skill: when its text was last written}`` from ``owned-skills.yaml``
+    (S-252), for the skills self-learn wrote or has registered; empty when
+    the registry cannot be read. A skill self-learn does not own has no
+    write on record."""
+    try:
+        from . import skill_registry
+
+        registry = skill_registry.load(home)
+    except Exception:  # noqa: BLE001 -- a report row never fails on the registry
+        return {}
+    out: dict[str, str] = {}
+    for rows in (registry.registrations, registry.skills):
+        for name, row in rows.items():
+            at = (row.get("last_write") or {}).get("at") if isinstance(row, dict) else None
+            if isinstance(at, str):
+                out[name] = at
+    return out
+
+
 def _day(stamp: str | None) -> date | None:
     parsed = chrono.to_dt(stamp)
     return parsed.astimezone(timezone.utc).date() if parsed is not None else None
@@ -536,10 +556,15 @@ def section(
     effective = min(window_days, max(observed_days, 0)) if observed_days is not None else None
     window_start = today - timedelta(days=window_days)
 
+    writes = _last_writes(home)
     by_skill: dict[str, dict[str, Any]] = {}
     for event in loads:
-        row = by_skill.setdefault(event["skill"], {"all": set(), "window": set(), "last": None})
+        row = by_skill.setdefault(
+            event["skill"], {"all": set(), "window": set(), "last": None, "since_write": set()})
         row["all"].add(event["session"])
+        written = writes.get(event["skill"])
+        if written is not None and event["at"] is not None and event["at"] >= written:
+            row["since_write"].add(event["session"])
         day = _day(event["at"])
         if day is not None and day >= window_start:
             row["window"].add(event["session"])
@@ -553,6 +578,9 @@ def section(
         if placed <= 0:
             continue
         seen = by_skill.get(skill)
+        written = writes.get(skill)
+        written_day = _day(written)
+        since_days = chrono.calendar_days(written_day, today) if written_day is not None else None
         rows.append(
             {
                 "skill": skill,
@@ -561,6 +589,16 @@ def section(
                 "sessions_window": (len(seen["window"]) if seen else 0) if observed else None,
                 "sessions_all_time": (len(seen["all"]) if seen else 0) if observed else None,
                 "last_loaded": (seen["last"] if seen else None) if observed else None,
+                # S-252: when self-learn or a person last wrote the skill's text
+                # (description included), and what has loaded it since. A text
+                # written less than a full window ago has not had its trial yet.
+                "text_last_written": written,
+                "days_since_text_written": since_days,
+                "sessions_since_text_written": (
+                    (len(seen["since_write"]) if seen else 0)
+                    if observed and written is not None else None
+                ),
+                "settling": bool(since_days is not None and since_days < window_days),
             }
         )
     rows.sort(key=lambda r: (r["sessions_window"] or 0, -r["placed"], r["skill"]))
@@ -614,6 +652,13 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
             loads = (
                 f"{row['sessions_window']} session(s)/{window}d, "
                 f"{row['sessions_all_time']} ever, last loaded {str(row['last_loaded'])[:10]}"
+            )
+        if row.get("text_last_written") and row.get("sessions_window") is not None:
+            # S-252: a recent rewrite is still on trial
+            loads += (
+                f"; text written {str(row['text_last_written'])[:10]}, "
+                f"{row.get('sessions_since_text_written') or 0} session(s) since"
+                + (" (on trial: a full window has not passed)" if row.get("settling") else "")
             )
         lines.append(f"  {row['skill']}{owner}: {row['placed']} placed -- {loads}")
     return lines
