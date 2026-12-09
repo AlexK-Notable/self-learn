@@ -179,6 +179,14 @@ registered), rewrite the description so it triggers at the moments those lessons
 self-learn does not own (owner null), write a notice for the project that holds it when projects.yaml
 lists that project, and otherwise name it in the report; and weigh whether a lesson whose moment the
 skill never reaches needs another surface. Nothing moves by itself: you decide, case by case.
+Each entry also says when the skill's text was last written (text_last_written, by you or by a
+person) and how many sessions loaded it since. settling: true means that write is younger than the
+window, so the zero is mostly about the text it replaced: leave the description alone this run, say
+in the report that it is on trial and on what day its window ends, and do not move its lessons out
+on this row alone. settling: false with a write on record and no session since means a rewritten
+description had its full trial and still reached nobody: another rewrite is not the answer, so weigh
+the other surfaces for its lessons, or say plainly that the skill needs something that makes a
+session load it.
 fired-lines-skill-loads: for each always-loaded line that fired in the last 30 days, the sessions it
 fired in and, for each skill loaded in at least one of them, in how many (a fired session the
 observation did not cover is counted in not_observed, never as "no skill"). This is the evidence
@@ -220,6 +228,10 @@ def skill_not_loaded(block: Any) -> dict[str, Any]:
                 "placed": entry.get("placed"),
                 "owner": entry.get("owner"),
                 "last_loaded": entry.get("last_loaded"),
+                "text_last_written": entry.get("text_last_written"),
+                "days_since_text_written": entry.get("days_since_text_written"),
+                "sessions_since_text_written": entry.get("sessions_since_text_written"),
+                "settling": bool(entry.get("settling")),
             }
             for entry in block.get("skills") or []
             if isinstance(entry, dict) and entry.get("sessions_window") == 0

@@ -451,3 +451,46 @@ def test_the_event_kind_is_code_emitted_only():
 def test_the_window_bound_is_thirty_days_back():
     now = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
     assert skill_loads.window_since(30, now) == (now - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ------------------------------------------- S-252: a rewrite gets a full window
+
+
+def _owned(home: Path, writes: dict[str, str]) -> None:
+    """owned-skills.yaml with one live owned skill per name, last written at
+    the given time."""
+    lines = ["version: 1", "skills:"]
+    for name, at in writes.items():
+        lines += [
+            f"  {name}:",
+            "    status: live",
+            f"    plugin: plugins/{name}",
+            f"    created: {{at: '{days_ago(90)}', case: null, by: agent}}",
+            f"    last_write: {{at: '{at}', case: null, by: agent, authored_sha256: '{'a' * 64}'}}",
+        ]
+    (home / "owned-skills.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_a_skill_rewritten_inside_the_window_is_marked_as_still_settling(tmp_path):
+    home = make_home(tmp_path)
+    _write_skill_lesson(home, "alpha", "lrn-aaaaaaf1")   # text written 3 days ago
+    _write_skill_lesson(home, "gamma", "lrn-aaaaaaf2")   # text written 45 days ago
+    _write_skill_lesson(home, "delta", "lrn-aaaaaaf3")   # not self-learn's: no write on record
+    _owned(home, {"alpha": days_ago(3), "gamma": days_ago(45)})
+    _tracked(home, [
+        {"ts": days_ago(40), "kind": "skill-load", "skill": "beta", "session": SESSION_B,
+         "loaded_at": days_ago(40)},
+    ])
+
+    row = {r["kind"]: r for r in health.gather(home)}["skill-not-loaded"]
+    by = {entry["skill"]: entry for entry in row["value"]}
+
+    assert set(by) == {"alpha", "gamma", "delta"}  # positive control: all three are listed
+    assert by["alpha"]["text_last_written"] == days_ago(3)
+    assert by["alpha"]["days_since_text_written"] == 3
+    assert by["alpha"]["settling"] is True          # a full window has not passed since the write
+    assert by["gamma"]["days_since_text_written"] == 45
+    assert by["gamma"]["settling"] is False         # written, a full window passed, still unloaded
+    assert by["gamma"]["sessions_since_text_written"] == 0
+    assert by["delta"]["text_last_written"] is None and by["delta"]["settling"] is False
+    assert "settling" in health.SKILL_LOAD_FACTS_DOCTRINE
