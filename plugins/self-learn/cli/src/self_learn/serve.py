@@ -79,6 +79,7 @@ from . import (
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
+from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
 
@@ -1942,6 +1943,15 @@ def _run_maintenance_job(home: Path, cache_dir: Path, now: float) -> "maintenanc
     return maintenance.run(home, cache_dir, now=now)
 
 
+def _run_user_model_job(home: Path, now: float) -> dict[str, Any] | None:
+    """One night of :mod:`portrait`; None when a reading started by hand
+    is still going."""
+    try:
+        return user_model_job.run(home, now=now)
+    except user_model_job.Busy:
+        return None
+
+
 def _run_steward_job(home: Path) -> "steward.RunResult":
     # Asked here, at the job's start, with the same clock the due check
     # used moments before: whether new lessons are due beside a run that
@@ -2179,6 +2189,13 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                     home=home,
                 )
             )
+        # S-253: what the person said today, before the steward
+        # decides in their stead.
+        if _due_or_hold("user-model", home, cache_dir, now, lambda: user_model_job.is_due(home, now)):
+            ran.append(run_one_job(
+                cache_dir, Job("user-model", "ask", lambda: _run_user_model_job(home, now)),
+                pid=pid, tick_secs=tick_secs, home=home,
+            ))
         if _due_or_hold(
             "steward", home, cache_dir, now, lambda: _steward_is_due(home, cache_dir, now)
         ):

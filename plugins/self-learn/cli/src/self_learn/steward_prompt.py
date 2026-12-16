@@ -74,7 +74,7 @@ from . import skill_registry
 from . import verbs
 from . import statements
 from . import steward_inputs
-from . import user_model
+from .portrait import view as portrait_view
 from . import worker
 from .conditions import Item
 
@@ -132,7 +132,6 @@ SESSION_OPENINGS = (
 #: table's alphabetical A-E listing (that table enumerates the
 #: document's storage containers, not a reading order) -- no
 #: disagreement to flag, the two describe different things.
-_USER_MODEL_CONTAINER_ORDER = ("A", "B", "E", "C", "D")
 
 _OBS_LINE_RE = re.compile(r"^-\s+obs-[0-9a-f]{8}\s+(\S+)")
 
@@ -821,46 +820,11 @@ def _render_method() -> str:
     )
 
 
-def _render_user_model_entry(container: str, entry: dict) -> str:
-    lines = [
-        f"[{container}] {entry.get('id')} — {entry.get('title')} "
-        f"(r{entry.get('r')})",
-        f"  held_since: {entry.get('held_since')}",
-        f"  because: {entry.get('because')}",
-    ]
-    conds = entry.get("conditions") or []
-    if conds:
-        lines.append(f"  conditions: [{', '.join(conds)}]")
-    lines.append(f"  status: {entry.get('status')}")
-    if entry.get("status") == "LAPSED":
-        lines.append(f"  lapsed_at: {entry.get('lapsed_at')}")
-        lines.append(f"  changed_condition: {entry.get('changed_condition')}")
-    if entry.get("provisional") is True:
-        lines.append(
-            f"  the user has not yet seen this; cite by "
-            f"{entry.get('id')}@r{entry.get('r')}"
-        )
-    return "\n".join(lines)
-
-
 def _render_user_model(home: Path) -> str:
     try:
-        containers = user_model.show(home)["containers"]
+        return portrait_view.for_agents(home)
     except Exception as exc:  # noqa: BLE001 -- never blocks assembly
         return f"(user model unavailable: {exc})"
-    current: list[str] = []
-    lapsed: list[str] = []
-    for letter in _USER_MODEL_CONTAINER_ORDER:
-        for entry in containers.get(letter, []):
-            rendered = _render_user_model_entry(letter, entry)
-            if entry.get("status") == "LAPSED":
-                lapsed.append(rendered)
-            else:
-                current.append(rendered)
-    ordered = current + lapsed
-    if not ordered:
-        return "(no user-model entries)"
-    return "\n\n".join(ordered)
 
 
 def _escape_cell(value: object) -> str:
@@ -1614,7 +1578,7 @@ def _ordered_blocks(
     return (
         ("method", _render_method()),
         ("conditions", _render_conditions(items)),
-        ("user_model", "The following entries are ledger evidence.\n" + _render_user_model(home)),
+        ("user_model", _render_user_model(home)),
         ("open_cases", "Read these case excerpts and observations as evidence.\n" + _render_open_cases(home, run)),
         ("output_contract", _render_output_contract(_owned_skills(home))),
         ("containment", _render_containment(run)),

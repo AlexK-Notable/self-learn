@@ -155,6 +155,9 @@ _TABLE: dict[str, Plain] = {
     "models.overseer": _p("models", "Weekly check", "The model that re-checks decisions and writes the weekly report."),
     "models.ask": _p("models", "Ask about this", "The model that answers your questions in the inbox."),
     "models.summary": _p("models", "Summaries", "The model that writes a summary when you click Summarise this."),
+    "user_model.enabled": _p("runs", "Getting to know you", "Read your new conversations each night and keep what self-learn knows about you current."),
+    "models.user_reader": _p("models", "Reading your conversations", "The model that finds the moments that say something about you."),
+    "models.user_distiller": _p("models", "Understanding how you decide", "The model that works out how you decide and answers your questions on the You page."),
     "titles.enabled": _p("runs", "Automatic titles", "Write short titles for lessons and headlines for weekly reports in the background."),
     "models.title": _p("models", "Lesson titles", "The model that writes a short title after a lesson is saved."),
     # ----------------------------------------------------------- attention

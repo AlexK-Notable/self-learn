@@ -35,6 +35,7 @@ from typing import Any, cast
 
 from ruamel.yaml import YAML, YAMLError
 
+from ..portrait import view as portrait_view
 from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, user_model, verbs, worker
 from .. import effects as effects_mod
 from .. import prompt_platform
@@ -175,6 +176,8 @@ READING_CORRECTION_LINE = (
     "--recorded-by agent --answers-kind proposition --answers-ref <um-id>@r<revision>`, "
     "and the next overseer run acts on them."
 )
+#: S-253: the model of the user as a person reads it, beside user-model.yaml.
+HOW_THEY_DECIDE = "how-they-decide.md"
 REQUIRED_OUTPUT_FILES = ("report.md", "findings.yaml", "questions.yaml", "user-model-delta.yaml")
 MAINTENANCE_CASE_FIELDS = ("kind", "trigger", "outcome", "records", "scope", "question", "evidence", "decision")
 SUCCESSOR_CASE_FIELDS = (*MAINTENANCE_CASE_FIELDS, "supersedes")
@@ -939,6 +942,9 @@ scripts and their usage block belong to the runner and are preserved across rewr
 
 You may now read the steward rationale and full decided account in full/*.md.
 This folder, {stage}, is your workspace: you can read and write only inside it.
+Read {HOW_THEY_DECIDE} first: who the user is and how they decide, and how to reason from it. It is the
+ground for every decision you make in their stead, and for judging whether the steward's were what
+they would have wanted. user-model.yaml holds the same entries as data, for their ids.
 {_FORMATS_LINE}Read selection.yaml, initial-views.yaml, every parked/*.md, user-model.yaml, health.yaml, and
 answers.yaml (the user's answers to earlier overseer questions, and corrections of your readings
 made since your last completed run, newest first, each with its kind: question or proposition;
@@ -1116,6 +1122,9 @@ user-model-delta.yaml is {{updates: [...]}}. Each update is either
 {{action: add, container, title, because, source: system-reading, ref, held_since?, conditions?, statements?, basis?}}
 or {{action: lapse, id, changed_condition?|contrary?|consolidated_into?}}. Adds are provisional
 system readings only. A lapse must name exactly one changed condition, contrary item, or consolidation.
+Another job reads the user's conversations every night and keeps the principles and most readings. Add
+one only for something your own examination of the cases showed that the model lacks, and lapse one only
+when a case proves it wrong. An entry in the user's own words is never yours to lapse. An empty list is usual.
 {textwrap.fill(formats.user_model_one_line_rule(), width=100, break_long_words=False, break_on_hyphens=False)}
 report.md should stay under about 60 lines: it is the summary, not the record. Its
 "Questions for you" section lists each question as - <id>: <a few words>; the full text lives
@@ -1868,6 +1877,7 @@ def _full_inputs(
     _stage_lessons(home, stage)
     model_doc = user_model.show(home)
     _write_stage(stage, stage / "user-model.yaml", _yaml_text(model_doc))
+    _write_stage(stage, stage / HOW_THEY_DECIDE, portrait_view.for_agents(home) + "\n")
     # S-122 (§3.8): the person's option clicks, labelled
     # as chosen (never as said), and their feedback clicks on asks.
     asks_now = [

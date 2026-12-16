@@ -1,0 +1,316 @@
+"""The model of the user learned from conversations (S-253, 02 §3a.14).
+
+What would hurt: crediting the person with words they did not type, changing
+back what they corrected, losing the place in the reading, or a page that
+goes down with one bad row."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from self_learn import ask, provenance, refs, settings, statements, user_model
+from self_learn.portrait import call, distil, foresight, job, moments, page, reader, view, words
+from support import make_home
+
+S1, S2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+
+
+def typed(text, at, uuid, **extra):
+    return {"type": "user", "uuid": uuid, "timestamp": at, "cwd": "/w/folio", "promptSource": "typed",
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": text}, **extra}
+
+
+def said(text):
+    return {"type": "assistant", "uuid": "a", "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    root = tmp_path / "projects"
+    (root / "p").mkdir(parents=True)
+    (home / "config.yaml").write_text(f"miner:\n  transcripts_dir: {root}\n")
+    monkeypatch.setattr(refs, "sent_index", lambda *a, **k: provenance.SentIndex())
+    monkeypatch.setattr(ask, "spec_billing", lambda spec: None)
+    monkeypatch.setattr(settings, "agent_caller", lambda: False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    return home
+
+
+def write(home, session, *rows):
+    path = home.parent / "projects" / "p" / f"{session}.jsonl"
+    path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+
+
+def model(monkeypatch, *replies):
+    """The model answers *replies* in turn; returns the prompts it was sent."""
+    prompts, left = [], list(replies)
+
+    def session(spec):
+        prompts.append(spec.prompt)
+        reply = left.pop(0)
+        if isinstance(reply, SimpleNamespace):
+            return reply
+        return SimpleNamespace(ok=True, stdout=reply if isinstance(reply, str) else json.dumps(reply), cost_usd=0)
+
+    monkeypatch.setattr(ask, "summary_session", session)
+    return prompts
+
+
+def seed(home, n=4, start=1, **extra):
+    """*n* moments, alternating between two conversations, already read."""
+    rows = [{"op": "moment", "id": f"mo-{start + i:08x}", "at": f"2026-01-{start + i:02d}T10:00:00.000Z",
+             "ref": f"transcript:{(S1, S2)[i % 2]}#L{i + 1}", "uuid": f"u{start + i}", "project": "folio",
+             "quote": f"bind it properly {start + i}", "picked": None, "situation": "A spine had cracked.",
+             "shows": "Would rather rebind than glue.", "mood": "plain", "call": None, **extra} for i in range(n)]
+    moments.append(home, moments.path(home), [*rows, {
+        "op": "read", "through": rows[-1]["at"], "turns": n, "sessions": [S1, S2]}], subject="seed")
+    return [r["id"] for r in rows]
+
+
+def proposal(ids, **extra):
+    return {"changes": [{"do": "principle", "key": "root", "title": "Would rather fix the cause", "because": "So it stays fixed.",
+                         "limits": "not when it is thrown away tomorrow", "about": "quality", "moments": ids,
+                         "against": [], "yields_to": [], "replaces": []}],
+            "order": ["root"], "portrait": ["You fix things once."], "unsure": [{"text": "Does it hold for toys?"}], **extra}
+
+
+# ------------------------------------------------------------------ the words
+
+
+def test_only_the_persons_own_typing_is_their_words(home):
+    write(home, S1, said("Shall I glue it?"),
+          typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"),
+          typed("<agent-message>rebind everything</agent-message>", "2026-01-01T10:01:00.000Z", "u2"),
+          typed("look at this <pasted_content id=\"1\">an agent wrote this long report</pasted_content id=\"1\">",
+                "2026-01-01T10:02:00.000Z", "u3"),
+          typed("and later", "2026-03-01T10:00:00.000Z", "u4"))
+    got = words.turns(home, after="", until="2026-02-01T00:00:00.000Z")
+    assert [t.uuid for t in got] == ["u1", "u3"]
+    assert got[0].before == "Shall I glue it?" and got[0].project == "folio"
+    assert words.holds(got[0], "rebind  it")
+    assert "[pasted:" in got[1].text
+
+
+def test_a_clicked_option_is_never_quotable(home):
+    question = {"question": "Which glue?", "options": [{"label": "Wheat paste (Recommended)"}, {"label": "PVA"}]}
+
+    def row(answer, uuid, at):
+        return {"type": "user", "uuid": uuid, "timestamp": at, "cwd": "/w/folio",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]},
+                "toolUseResult": {"questions": [question], "answers": {"Which glue?": answer}}}
+
+    write(home, S1, row("Wheat paste (Recommended)", "u1", "2026-01-01T10:00:00.000Z"),
+          row("neither, sew it", "u2", "2026-01-01T11:00:00.000Z"))
+    click, other = words.turns(home, after="", until="2026-02-01T00:00:00.000Z")
+    assert click.text == "" and "not chosen: PVA" in click.picked
+    assert not words.holds(click, "Wheat paste")
+    assert other.text == "neither, sew it" and other.picked is None
+
+
+def test_a_forked_conversation_is_read_once_and_own_agents_never(home):
+    row = typed("keep the linen", "2026-01-01T10:00:00.000Z", "u1")
+    write(home, S1, row)
+    write(home, S2, row, typed("and the thread", "2026-01-01T10:05:00.000Z", "u2"))
+    write(home, "33333333-3333-4333-8333-333333333333",
+          typed("You are the self-learn transcript miner.", "2026-01-01T10:06:00.000Z", "u3"))
+    assert [t.uuid for t in words.turns(home, after="", until="2026-02-01T00:00:00.000Z")] == ["u1", "u2"]
+
+
+def test_chunks_never_split_one_moment_in_time():
+    def turn(uuid, at):
+        return words.Turn(uuid, S1, 1, at, "p", "x" * 100, None, "")
+
+    out = words.chunks([turn("a", "1"), turn("b", "2"), turn("c", "2"), turn("d", "3")], 200)
+    assert [[t.uuid for t in c] for c in out] == [["a"], ["b", "c"], ["d"]]
+
+
+# ---------------------------------------------------------------- the reading
+
+
+def test_a_reading_keeps_true_quotes_only_and_moves_the_bookmark(home, monkeypatch):
+    write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
+    item = {"turn": "T1", "situation": "A spine had cracked.", "shows": "Would rather rebind.", "mood": "elated", "call": None}
+    model(monkeypatch, {"moments": [{**item, "quote": "no, rebind it"}, {**item, "quote": "always rebind"},
+                                    {**item, "quote": None}, {**item, "turn": "T9", "quote": "no"}]})
+    done = reader.read(home)
+    assert (done["moments"], done["refused"], done["problem"]) == (1, 3, None)
+    store = moments.load(home)
+    (kept,) = store.moments.values()
+    assert kept["quote"] == "no, rebind it" and kept["mood"] == "plain" and kept["ref"] == f"transcript:{S1}#L1"
+    assert (store.through, store.turns, store.sessions) == ("2026-01-01T10:00:00.000Z", 1, 1)
+    assert reader.read(home)["chunks"] == 0  # no reply is left: a second call would fail
+
+
+def test_a_failed_reading_keeps_its_place_and_a_hopeless_one_is_passed(home, monkeypatch):
+    write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
+    model(monkeypatch, *["not json"] * reader.TRIES)
+    for _ in range(reader.TRIES - 1):
+        assert reader.read(home)["problem"]
+        assert moments.load(home).through == ""
+    assert reader.read(home)["problem"] is None
+    assert moments.load(home).through and not moments.load(home).moments
+
+
+def test_no_login_is_never_held_against_the_text(home, monkeypatch):
+    write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
+
+    def refuse(*a, **k):
+        raise call.CallFailed("not logged in", environment=True)
+
+    monkeypatch.setattr(reader, "answer", refuse)
+    for _ in range(reader.TRIES + 2):
+        assert reader.read(home)["problem"] == "not logged in"
+    assert moments.load(home).through == ""
+
+
+# ------------------------------------------------------------- the distilling
+
+
+def test_a_distilled_model_reaches_the_agents(home, monkeypatch):
+    ids = seed(home)
+    prompts = model(monkeypatch, proposal(ids))
+    assert distil.distil(home)["principles"] == 1
+    assert "bind it properly 3" in prompts[0]
+    (entry,) = user_model.show(home)["containers"]["F"]
+    assert entry["limits"] == "not when it is thrown away tomorrow" and entry["moments"] == ids
+    text = view.for_agents(home)
+    for expected in ("Would rather fix the cause", "You fix things once.", "Seen four times, in 2 conversations",
+                     "not yet seen by them", "bind it properly 4", "Does it hold for toys?"):
+        assert expected in text
+
+
+def test_a_faulty_proposal_goes_back_with_the_reasons(home, monkeypatch):
+    ids = seed(home)
+    bad = proposal([*ids[:1], "mo-ffffffff"], order=["nobody"])
+    prompts = model(monkeypatch, bad, proposal(ids))
+    distil.distil(home)
+    for reason in ("no such moment mo-ffffffff", "three moments", "order must name exactly"):
+        assert reason in prompts[1]
+
+
+def test_the_distiller_cannot_touch_the_persons_own_words(home, monkeypatch):
+    ids = seed(home)
+    mine = page.tell(home, "I like linen")["entry"]
+    containers = user_model.show(home)["containers"]
+    known = moments.load(home).moments
+    drop = proposal(ids)
+    drop["changes"].append({"do": "drop", "id": mine, "why": "old"})
+    assert any("stays" in w for w in distil.check(drop, containers, known))
+    distil._apply(home, drop, known, "2026")  # even unchecked
+    assert user_model.show(home)["containers"]["A"][0]["status"] == "CURRENT"
+
+
+def test_rewording_keeps_the_evidence_and_the_history(home, monkeypatch):
+    ids = seed(home)
+    model(monkeypatch, proposal(ids[:3]))
+    distil.distil(home)
+    old = user_model.show(home)["containers"]["F"][0]["id"]
+    again = proposal(ids[1:])
+    again["changes"][0].update(title="Wants it fixed once", replaces=[old])
+    model(monkeypatch, again)
+    distil.distil(home)
+    before, after = user_model.show(home)["containers"]["F"]
+    assert before["status"] == "LAPSED" and before["changed_condition"] == f"consolidated-into:{after['id']}"
+    assert set(after["moments"]) == set(ids)
+
+
+def test_what_they_said_is_not_them_stays_gone(home, monkeypatch):
+    ids = seed(home)
+    model(monkeypatch, proposal(ids))
+    distil.distil(home)
+    entry = user_model.show(home)["containers"]["F"][0]["id"]
+    page.answer(home, entry, verdict="not-me")
+    prompts = model(monkeypatch, proposal(ids))
+    distil.distil(home)
+    assert "THE PERSON SAID THIS IS NOT THEM\n- Would rather fix the cause" in prompts[0]
+    assert [e["status"] for e in user_model.show(home)["containers"]["F"]] == ["LAPSED"]
+
+
+# -------------------------------------------------------------- the foresight
+
+
+def test_guesses_are_made_only_on_what_was_not_learned(home, monkeypatch):
+    ids = seed(home)
+    assert foresight.guess(home, limit=5) == 0
+    model(monkeypatch, proposal(ids))
+    distil.distil(home)
+    seed(home, 2, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
+    prompts = model(monkeypatch, {"guesses": [{"n": 1, "guess": "Sew"}, {"n": 2, "guess": "Glue"}]},
+                    {"verdicts": [{"n": 1, "verdict": "same", "why": "w"}, {"n": 2, "verdict": "different", "why": "w"}]})
+    assert foresight.guess(home, limit=5) == 2
+    assert "Glue or sew?" in prompts[0] and "Chose to sew." not in prompts[0] and "bind it properly 10" not in prompts[0]
+    shown = page.data(home)["foresight"]
+    assert (shown["total"], shown["same"], shown["different"]) == (2, 1, 1)
+    assert foresight.guess(home, limit=5) == 0
+
+
+# ------------------------------------------------------------------- the page
+
+
+def test_their_answers_take_effect_at_once(home, monkeypatch):
+    ids = seed(home)
+    model(monkeypatch, proposal(ids))
+    distil.distil(home)
+    entry = page.data(home)["principles"][0]
+    assert entry["standing"] == "unreviewed" and len(entry["moments"]) == 4
+
+    assert page.answer(home, entry["id"], verdict="right")["standing"] == "confirmed"
+    assert "they have confirmed this" in view.for_agents(home)
+
+    text = "# mine\nI ruled on this: rebind, [always], unless it's a toy"
+    new = page.answer(home, entry["id"], words=text)["entry"]
+    shown = page.data(home)
+    assert shown["principles"] == [] and shown["yours"][0]["id"] == new
+    assert shown["yours"][0]["title"] == "mine I ruled on this: rebind, [always], unless it's a toy"
+    assert statements.list_statements(home)[-1]["verbatim"] == text
+
+    assert page.restore(home, entry["id"])["standing"] == "confirmed"
+    shown = page.data(home)
+    assert [p["id"] for p in shown["principles"]] == [entry["id"]] and shown["yours"] == []
+
+
+def test_an_agent_cannot_speak_for_them(home, monkeypatch):
+    monkeypatch.setattr(settings, "agent_caller", lambda: True)
+    for act in (lambda: page.tell(home, "x"), lambda: page.answer(home, "um-0000", verdict="right"),
+                lambda: page.restore(home, "um-0000")):
+        with pytest.raises(page.PageError, match="Only the person"):
+            act()
+    assert user_model.show(home)["containers"]["A"] == []
+
+
+def test_the_page_survives_an_empty_ledger_and_a_damaged_row(home):
+    assert page.data(home)["state"] == "empty"
+    seed(home)
+    with moments.path(home).open("a") as f:
+        f.write("{half a row\n")
+    assert page.data(home)["reading"]["moments"] == 4
+
+
+def test_asking_answers_from_the_evidence_and_is_kept(home, monkeypatch):
+    seed(home)
+    prompts = model(monkeypatch, "Because you said so in January.")
+    assert page.ask(home, "why do you think I rebind things properly?").startswith("Because")
+    assert "bind it properly 1" in prompts[0]
+    assert page.data(home)["talk"][0]["answer"] == "Because you said so in January."
+
+
+# --------------------------------------------------------------------- the job
+
+
+def test_the_night_learns_when_there_is_enough_or_they_answered(home, monkeypatch):
+    ids = seed(home)
+    model(monkeypatch, proposal(ids))
+    assert job.is_due(home, 1e9)
+    assert job.run(home, now=1e9)["distilled"]["principles"] == 1
+    assert not job.is_due(home, 1e9 + 3600) and job.is_due(home, 1e9 + job.EVERY)
+    now = job._epoch(view.portrait(home)["at"])
+    assert not job.worth_distilling(home, now)
+    seed(home, 1, start=20)
+    assert not job.worth_distilling(home, now) and job.worth_distilling(home, now + job.WEEK)
+    seed(home, job.ENOUGH - 1, start=21)
+    assert job.worth_distilling(home, now)
