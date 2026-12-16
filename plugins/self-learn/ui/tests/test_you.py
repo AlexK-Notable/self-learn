@@ -1,4 +1,5 @@
-"""The "You" page: one read, five user-model verbs, and a background question."""
+"""The "You" page: one read and its user-model verbs. (Talking a part of it
+through, with a draft, is test_you_talk.py.)"""
 
 from __future__ import annotations
 
@@ -188,42 +189,17 @@ def test_a_refusal_keeps_the_form_and_its_text(world):
 def test_telling_from_the_box_and_from_a_doubt(world):
     client, runner, *_ = world
     runner.queue_result(RunResult(0, stdout=json.dumps({"entry": "um-e502", "message": "Kept, in your words."})))
-    told = client.post("/you/talk", data={"text": TRICKY, "do": "tell"}, headers=HX).text
+    told = client.post("/you/talk", data={"words": TRICKY}, headers=HX).text
     assert runner.calls[-1] == ["user-model", "tell", f"--words={TRICKY.strip()}", "--json"]
-    assert 'id="you-talk-now"' in told and "Kept, in your words." in told
+    assert "Kept, in your words." in told
     assert 'data-draft-done="talk"' in told and "<textarea" not in told
     runner.queue_result(RunResult(1, stderr="That is already what it believes.\n"))
-    refused = client.post("/you/talk", data={"text": "again", "do": "tell"}, headers=HX).text
-    assert "That is already what it believes." in refused and "data-draft-done" not in refused
-    assert "<textarea" not in refused
+    refused = client.post("/you/talk", data={"words": "again"}, headers=HX)
+    assert refused.headers["HX-Retarget"] == "#you-talk-said"
+    assert "That is already what it believes." in refused.text and "data-draft-done" not in refused.text
     said = client.post("/you/unsure/2/tell", data={"words": "-this week"}, headers=HX)
     assert runner.calls[-1] == ["user-model", "tell", "--words=-this week", "--json"]
     assert 'data-draft-done="unsure-2"' in said.text and "HX-Retarget" not in said.headers
-
-
-def test_a_question_runs_in_the_background_and_reports_back(world):
-    client, runner, ask, _ = world
-    ask.hold = True
-    ask.command_script = [{"ev": "done", "text": "Mostly from November.", "data": {"answer": "Mostly from November."}}]
-    started = client.post("/you/talk", data={"text": TRICKY, "do": "ask", "about": "um-a101"}, headers=HX).text
-    assert ask.command_calls == [("you-ask", ["user-model", "ask", f"--question={TRICKY.strip()}",
-                                              "--about", "um-a101", "--json"])]
-    assert runner.calls == []  # never behind the verb runner
-    assert 'hx-trigger="every 1s"' in started and "You asked:" in started
-    assert "data-draft-done" not in started
-    # A reload while it runs shows it running; a second question is refused in words.
-    assert 'hx-get="/you/talk/now"' in client.get("/you").text
-    second = client.post("/you/talk", data={"text": "and?", "do": "ask"}, headers=HX).text
-    assert "Still answering your last question." in second and len(ask.command_calls) == 1
-    ask.release("you-ask")
-    client.portal.call(ask.wait, "you-ask")
-    now = client.get("/you/talk/now").text
-    assert "Mostly from November." in now and 'hx-trigger' not in now
-    assert 'data-draft-done="talk"' in now
-    # A bad about is dropped, never passed on.
-    ask.hold = False
-    client.post("/you/talk", data={"text": "x", "do": "ask", "about": "--about=um-1"}, headers=HX)
-    assert "--about" not in ask.command_calls[-1][1]
 
 
 def test_foresight_in_words():
@@ -246,11 +222,16 @@ if os.environ.get("FAKE_MODE") == "refuse":
     print("starting", file=sys.stderr)
     print("It has not read any conversations yet.", file=sys.stderr)
     sys.exit(2)
+if os.environ.get("FAKE_MODE") == "stream":
+    for event in ({"ev": "delta", "text": "From your "}, {"ev": "drafting"},
+                  {"ev": "done", "text": "From your reviews.", "moved": True}):
+        print(json.dumps(event), flush=True)
+    sys.exit(0)
 print(json.dumps({"answer": "From your November reviews."}))
 '''
 
 
-@pytest.mark.parametrize("mode", ["ok", "refuse"])
+@pytest.mark.parametrize("mode", ["ok", "refuse", "stream"])
 def test_the_real_runner_runs_one_command_and_relays_its_answer(tmp_path, mode):
     import asyncio
     import os
@@ -267,7 +248,8 @@ def test_the_real_runner_runs_one_command_and_relays_its_answer(tmp_path, mode):
     async def go():
         runner = RealAskRunner(home=tmp_path / "home", publish=events.append,
                                argv_prefix=[sys.executable, str(script)], env=env, ask_timeout=30)
-        assert await runner.start_command("you-ask", argv, message="why") is None
+        assert await runner.start_command("you-ask", argv, message="why", stream=mode == "stream",
+                                          channel="talk" if mode == "stream" else "command") is None
         await asyncio.wait_for(runner._tasks["you-ask"], timeout=15)  # noqa: SLF001
         return runner.summary_view("you-ask")
 
@@ -277,7 +259,13 @@ def test_the_real_runner_runs_one_command_and_relays_its_answer(tmp_path, mode):
     if mode == "ok":
         assert view["result"] == {"ev": "done", "text": "From your November reviews.",
                                   "data": {"answer": "From your November reviews."}}
+    elif mode == "stream":
+        # Each line is relayed as it comes, under the conversation's channel.
+        assert [e["ev"] for e in events] == ["delta", "drafting", "done", "end"]
+        assert view["result"]["moved"] is True and view["drafting"] is True
+        assert view["text"] == "From your reviews."
     else:
         assert view["result"]["ev"] == "error"
         assert view["result"]["message"] == "It has not read any conversations yet."
-    assert events[-1]["ev"] == "end" and all(e["type"] == "command" for e in events)
+    kind = "talk" if mode == "stream" else "command"
+    assert events[-1]["ev"] == "end" and all(e["type"] == kind for e in events)

@@ -760,6 +760,13 @@ def user_model(home: Path) -> dict:
     return _page(home, "user-model", {}, "state")
 
 
+def user_discussion(home: Path, disc: str) -> dict:
+    """One conversation about the model (the "You" page's talk, S-254):
+    the ``user-discussion`` read, host service first. Only ``id`` is
+    required here; the page reads every other field defensively."""
+    return _page(home, "user-discussion", {"id": disc}, "id")
+
+
 @dataclass(frozen=True)
 class RecordLocation:
     """Where one record's file lives, resolved across every bucket."""

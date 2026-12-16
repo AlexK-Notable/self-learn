@@ -1,11 +1,11 @@
-// The "You" page (templates/you.html). Five small jobs:
+// The "You" page (templates/you.html). Four small jobs:
 // 1. The page is never reloaded under the person: every act updates its
 //    belief in place, so a ledger refresh broadcast is taken here.
 // 2. What they type is kept (sessionStorage) until it has been sent and
 //    taken, so a failed request or a refresh never loses it.
 // 3. Focus is not lost when the control that had it is swapped away.
-// 4. "Ask it about this" points the question box at one belief.
-// 5. The overview beside the page marks the part being read.
+// 4. The overview beside the page marks the part being read.
+// (Talking a part through has its own page: static/you-talk.js.)
 (() => {
   "use strict";
   const page = document.querySelector(".you-page");
@@ -52,7 +52,6 @@
       if (box && box.value.trim() !== was.trim()) return;
       store.set(key, null);
       if (box) box.value = "";
-      if (key === "talk") pointAt(null, null);
     });
   }
 
@@ -80,28 +79,6 @@
     const box = fold.querySelector("textarea");
     if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
   }, true);
-
-  const about = page.querySelector("[data-talk-about]");
-  const talk = document.getElementById("you-talk-text");
-  function pointAt(id, title) {
-    if (!about) return;
-    about.querySelector("[data-talk-about-id]").value = id || "";
-    about.querySelector("[data-talk-about-title]").textContent = title || "";
-    about.hidden = !id;
-  }
-  page.addEventListener("click", event => {
-    const ask = event.target.closest("[data-ask-about]");
-    if (ask && talk) {
-      pointAt(ask.dataset.askAbout, ask.dataset.askTitle);
-      talk.scrollIntoView({block: "center"});
-      talk.focus();
-      return;
-    }
-    if (event.target.closest("[data-talk-about-clear]")) {
-      pointAt(null, null);
-      if (talk) talk.focus();
-    }
-  });
 
   // A link to a belief opens it.
   function openTarget() {

@@ -1,0 +1,196 @@
+/* A conversation about the "You" page (templates/you_talk.html), on top
+   of you.css, whose type roles and colours it keeps:
+   - your words: serif italic under a green rule, as your words are there;
+   - its replies: serif upright, the page's letter voice;
+   - a line it believes or would believe: sans, heavier; why: sans, regular;
+   - labels: small and muted; green for what you can do or what would be,
+     amber for an exception, red only for an example that goes too far. */
+
+.talk-back { margin: 0 0 10px; font-size: 14px; }
+.talk-back a { color: var(--muted); text-decoration: none; }
+.talk-back a::before { content: "← "; }
+.talk-back a:hover { color: var(--action); text-decoration: underline; text-underline-offset: 3px; }
+.talk-head .astra-head { margin-bottom: 14px; }
+
+/* What it is about, as it reads on the page. */
+.talk-about { border-inline-start: 3px solid var(--action); padding: 2px 0 2px 18px; max-width: 70ch; }
+.talk-about p { margin: 0; }
+.talk-about-label {
+  font: 600 11.5px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.talk-about-when { text-transform: none; letter-spacing: 0; font-weight: normal; }
+.talk-about .talk-about-text { margin-top: 6px; font: 600 18px/1.45 var(--sans); letter-spacing: -.005em; }
+.talk-about-portrait p.talk-about-text { font: 18px/1.6 var(--serif); }
+.talk-about-guess p.talk-about-text { font: 16px/1.55 var(--sans); color: var(--you-soft); }
+.talk-about-link { display: inline-block; margin-top: 6px; font-size: 13.5px; color: var(--action); }
+
+.talk-grid {
+  display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(320px, 1fr);
+  gap: 48px; align-items: start; margin-top: 30px;
+}
+.talk-main { min-width: 0; }
+.talk-side {
+  position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto;
+  display: flex; flex-direction: column; gap: 24px; min-width: 0; padding: 2px;
+}
+
+/* The talk. */
+.talk-pin {
+  position: sticky; top: 0; z-index: 1; margin: 0 0 12px; padding: 8px 0;
+  background: var(--paper); border-bottom: 1px solid var(--rule);
+  font: 13.5px/1.4 var(--sans); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.talk-pin span { color: var(--ink); font-weight: 600; }
+.talk-pin[hidden] { display: none; }
+.talk-opening { font: 17px/1.6 var(--serif); color: var(--you-soft); max-width: 60ch; margin: 0 0 18px; }
+.talk-said { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 20px; }
+.said p { margin: 0 0 .6em; }
+.said p:last-child { margin-bottom: 0; }
+.said-you {
+  padding-inline-start: 14px; border-inline-start: 2px solid var(--you-words);
+  font: italic 17px/1.55 var(--serif); max-width: 62ch;
+}
+.said-it { font: 17px/1.62 var(--serif); max-width: 64ch; }
+.said .said-problem {
+  margin-top: .6em; padding-inline-start: 11px; border-inline-start: 2px solid var(--you-other);
+  font: 14.5px/1.5 var(--sans); color: var(--muted);
+}
+.said-mark {
+  align-self: stretch; display: flex; align-items: center; gap: 12px;
+  font: 600 12.5px/1.4 var(--sans); color: var(--action);
+}
+.said-mark::before, .said-mark::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.said-live-text { white-space: pre-wrap; }
+.said-live-text:empty { display: none; }
+.talk-wait {
+  display: flex; align-items: flex-start; gap: 4px 10px;
+  margin: 6px 0 0; font: 14.5px/1.5 var(--sans); color: var(--muted);
+}
+.said-live-text:not(:empty) + .talk-wait { margin-top: 10px; }
+.talk-secs { font-variant-numeric: tabular-nums; }
+.talk-dots { flex: none; display: inline-flex; gap: 4px; margin-top: .55em; }
+.talk-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--action); animation: talk-dot 1.2s ease-in-out infinite; }
+.talk-dots i:nth-child(2) { animation-delay: .15s; }
+.talk-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes talk-dot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .talk-dots i { animation: none; opacity: .7; } }
+.talk-stop { margin-top: 10px; min-height: 30px; font-size: 13px; }
+.said-owed { font: 15px/1.5 var(--sans); }
+.said .said-owed-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; }
+
+/* Writing: the box stays in view at the foot of the talk. */
+.talk-compose {
+  position: sticky; bottom: 0; z-index: 1; margin-top: 26px; padding: 12px 0 14px;
+  background: var(--paper); border-top: 1px solid var(--rule);
+}
+.talk-compose textarea { min-height: 84px; }
+.talk-compose-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 8px; }
+.talk-hint { font-size: 13px; color: var(--muted); }
+.you-send:disabled { opacity: .55; cursor: default; }
+.talk-moved { margin: 8px 0 0; font-size: 14px; }
+.talk-moved a { color: var(--action); font-weight: 600; }
+
+/* The draft and what it would do. */
+.talk-draft, .talk-outcomes {
+  background: var(--panel); border: 1px solid var(--rule); border-top: 2px solid var(--ink);
+  padding: 16px 18px 18px;
+}
+#self-learn-ui-content .talk-side h2 { font: 22px/1.25 var(--serif); margin: 0 0 4px; }
+.talk-draft-note { margin: 0 0 12px; font-size: 13.5px; color: var(--muted); }
+.talk-draft-empty { margin: 0; font-size: 15px; color: var(--you-soft); }
+.talk-draft-summary { margin: 0 0 6px; font: 15.5px/1.5 var(--sans); }
+.talk-since { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); }
+.talk-flash { margin: 0 0 12px; }
+.talk-in-force { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+.talk-warn { margin: 14px 0 0; padding: 8px 12px; background: var(--warning-surface); color: var(--ink); font-size: 14px; }
+
+.change-cards { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px; }
+.change-card { border-top: 1px solid var(--rule); padding: 12px 0 8px; }
+.draft-fresh { padding-inline-start: 12px; border-inline-start: 3px solid var(--action); }
+.draft-kind {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px;
+  font: 600 11.5px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.draft-mark {
+  padding: 1px 8px; border-radius: 999px; background: var(--selection); color: var(--action);
+  letter-spacing: 0; text-transform: none; font-size: 12px;
+}
+.draft-side { margin: 10px 0 4px; font: 600 12.5px/1.4 var(--sans); color: var(--muted); }
+.draft-was, .draft-would { padding-inline-start: 12px; border-inline-start: 2px solid var(--rule); }
+.draft-would { border-inline-start-color: var(--action); }
+.draft-was .draft-side { margin-top: 0; }
+.draft-line { position: relative; margin: 0 0 8px; }
+.draft-line + .draft-because { margin-top: -4px; }
+.draft-title { margin: 0; font: 600 15.5px/1.45 var(--sans); }
+.draft-was .draft-title { font-weight: 500; color: var(--you-soft); }
+.draft-prose .draft-title { font: 15.5px/1.6 var(--serif); }
+.draft-line:has(.draft-n) { display: grid; grid-template-columns: 24px minmax(0, 1fr); }
+.draft-line:has(.draft-n) > :not(.draft-n) { grid-column: 2; }
+.draft-n {
+  grid-row: 1 / span 2; width: 17px; height: 17px; margin-top: 2px; border-radius: 50%;
+  background: var(--action); color: var(--button-ink); font: 600 11px/17px var(--sans); text-align: center;
+}
+.draft-would:has(.draft-n) .draft-because { padding-inline-start: 24px; }
+.draft-limits {
+  margin: 4px 0 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--you-other);
+  font: 14px/1.5 var(--sans); color: var(--muted);
+}
+/* What a rewording takes out (in "Now") and puts in (in what it would hold). */
+.draft-line mark { color: inherit; border-radius: 2px; padding: 0 1px; }
+.diff-out { background: var(--warning-surface); }
+.diff-in { background: var(--selection); box-shadow: inset 0 -2px 0 var(--you-words); }
+.draft-because { margin: 0 0 10px; font: 14px/1.55 var(--sans); color: var(--you-soft); }
+.draft-moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.draft-moves li { display: grid; gap: 1px; padding-inline-start: 12px; border-inline-start: 2px solid var(--action); }
+.move-words { font-size: 13px; color: var(--action); font-weight: 600; }
+.move-title { font: 600 15px/1.45 var(--sans); }
+.draft-rest { margin: 8px 0 0; font-size: 13.5px; color: var(--muted); }
+.draft-acts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+
+.talk-applied { padding: 12px 14px; background: var(--selection); border-inline-start: 3px solid var(--action); }
+.talk-applied-head { margin: 0; font: 600 15.5px/1.45 var(--sans); }
+.talk-applied-list { margin: 0; padding-inline-start: 18px; font-size: 15px; line-height: 1.45; }
+.talk-applied-list li { margin: 3px 0; }
+.talk-applied-list .draft-limits { display: block; }
+.talk-applied-gone { color: var(--muted); }
+.talk-applied-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 14px 0 0; }
+.talk-back-link { color: var(--action); font-size: 14.5px; }
+
+.out-note { margin: 4px 0 0; font: 15.5px/1.5 var(--sans); }
+.out-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+.out { padding: 8px 12px 10px; border-inline-start: 3px solid var(--rule); }
+.out-changes { border-inline-start-color: var(--you-words); }
+.out-too-far {
+  border-inline-start-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 9%, var(--panel));
+}
+.out p { margin: 0 0 .35em; }
+.out-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font: 600 12.5px/1.4 var(--sans); }
+.out-effect { color: var(--muted); letter-spacing: .06em; text-transform: uppercase; font-size: 11.5px; }
+.out-changes .out-effect { color: var(--action); }
+.out-too-far .out-effect { color: var(--danger); }
+.out-source { font-weight: normal; color: var(--muted); }
+.out .out-situation { font: 600 15px/1.45 var(--sans); margin-top: 2px; }
+.out-row {
+  display: grid; grid-template-columns: 9.2rem minmax(0, 1fr); column-gap: 10px; align-items: baseline;
+  font: 14.5px/1.5 var(--sans); color: var(--you-soft);
+}
+.out-then { color: var(--ink); }
+.out-label { font: 600 11px/1.4 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.out-take { min-height: 30px; margin-top: 4px; font-size: 13px; }
+.out-foot { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+
+@media (max-width: 900px) {
+  .talk-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .talk-side { position: static; max-height: none; overflow: visible; }
+}
+@media (max-width: 520px) {
+  .talk-about { padding-inline-start: 12px; }
+  .talk-about-text { font-size: 16.5px; }
+  .said-you, .said-it { font-size: 16px; }
+  .talk-draft, .talk-outcomes { padding: 14px; }
+  .out-row { display: block; }
+  .out-label { display: block; }
+  .talk-hint { display: none; }
+}

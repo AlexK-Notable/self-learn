@@ -100,6 +100,9 @@ class AskTurn:
     #: The turn's last ``done`` or ``error`` event, kept after it ends so a
     #: page reopened later can show what happened.
     result: dict | None = None
+    #: A ``drafting`` event came: the reply is written and the answer is
+    #: being put right (the "You" page's conversations, S-254).
+    drafting: bool = False
 
     def view(self) -> dict[str, Any]:
         return {"item": self.item, "message": self.message, "text": self.text,
@@ -110,6 +113,8 @@ class AskTurn:
         ev = event.get("ev")
         if ev in ("done", "error"):
             self.result = dict(event)
+        elif ev == "drafting":
+            self.drafting = True
         if ev == "delta" and isinstance(event.get("text"), str):
             self.text += event["text"]
         elif ev == "done" and isinstance(event.get("text"), str):
@@ -120,6 +125,10 @@ class AskTurn:
             self.tool = f"{_tool_words(name)} {target}" if target else _tool_words(name)
         elif ev == "draft":
             self.drafts.append({k: event.get(k) for k in ("draft_id", "option", "text")})
+
+
+#: Who stopped, in an error with no words of its own, by channel.
+_WHO = {"summary": "summary", "talk": "conversation"}
 
 
 def _tool_words(name: str) -> str:
@@ -195,7 +204,7 @@ class AskRunner(ABC):
             except RuntimeError:
                 seconds = 0
         return {"running": not turn.finished, "seconds": seconds, "text": turn.text,
-                "result": turn.result, "message": turn.message}
+                "result": turn.result, "message": turn.message, "drafting": turn.drafting}
 
     def _relay(self, turn: AskTurn, event: dict) -> None:
         turn.absorb(event)
@@ -233,14 +242,17 @@ class AskRunner(ABC):
         a page view never does. :meth:`stop` with the key stops it."""
         raise NotImplementedError
 
-    async def start_command(self, key: str, argv: list[str], *, message: str = "") -> str | None:
-        """The "You" page's question: run ``self-learn <argv>`` once in the
-        background under *key*, sharing the cap, the watchdog and Stop with
-        the other turns. The command prints one JSON object at the end (no
-        stream); it is relayed as one ``done`` event (``text`` = its
-        ``answer``, ``data`` = the whole object), or as an ``error`` event
-        with the command's own sentence when it exits non-zero. *message*
-        is kept on the turn, so a page reopened meanwhile can say what was
+    async def start_command(self, key: str, argv: list[str], *, message: str = "",
+                            stream: bool = False, channel: str = "command") -> str | None:
+        """The "You" page's model calls: run ``self-learn <argv>`` once in
+        the background under *key*, sharing the cap, the watchdog and Stop
+        with the other turns, its events sent out under *channel*. Without
+        *stream* the command prints one JSON object at the end; it is
+        relayed as one ``done`` event (``text`` = its ``answer``, ``data`` =
+        the whole object), or as an ``error`` event with the command's own
+        sentence when it exits non-zero. With *stream* it prints NDJSON
+        events, relayed as they come, as an ask turn's are. *message* is
+        kept on the turn, so a page reopened meanwhile can say what was
         asked. ``None`` when it started, else the refusal in words."""
         raise NotImplementedError
 
@@ -347,11 +359,12 @@ class RealAskRunner(AskRunner):
         self._tasks[key] = asyncio.ensure_future(self._drive(turn, proc))
         return None
 
-    async def start_command(self, key: str, argv: list[str], *, message: str = "") -> str | None:
+    async def start_command(self, key: str, argv: list[str], *, message: str = "",
+                            stream: bool = False, channel: str = "command") -> str | None:
         refused = self.refusal(key)
         if refused is not None:
             return refused
-        turn = self._begin(key, message, channel="command")
+        turn = self._begin(key, message, channel=channel)
         try:
             proc = await procs.async_owned_child(
                 *self._argv_prefix, *argv,
@@ -364,7 +377,8 @@ class RealAskRunner(AskRunner):
             self._end(turn, None)
             return None
         self._procs[key] = proc
-        self._tasks[key] = asyncio.ensure_future(self._drive_once(turn, proc))
+        self._tasks[key] = asyncio.ensure_future(
+            self._drive(turn, proc) if stream else self._drive_once(turn, proc))
         return None
 
     async def _drive_once(self, turn: AskTurn, proc: asyncio_subprocess.Process) -> None:
@@ -463,7 +477,7 @@ class RealAskRunner(AskRunner):
                 tail = stderr.decode("utf-8", "replace").strip()[-600:]
                 self._relay(turn, {
                     "ev": "error", "code": "interrupted" if code in (-15, -9, 7) else "failed",
-                    "message": tail or (f"the {'summary' if turn.channel == 'summary' else 'ask agent'}"
+                    "message": tail or (f"the {_WHO.get(turn.channel, 'ask agent')}"
                                         f" stopped (exit {code})"), "fix": None,
                 })
             self._end(turn, code)
@@ -701,12 +715,13 @@ class FakeAskRunner(AskRunner):
         self._tasks[key] = asyncio.ensure_future(self._play_summary(turn, kind, ref))
         return None
 
-    async def start_command(self, key: str, argv: list[str], *, message: str = "") -> str | None:
+    async def start_command(self, key: str, argv: list[str], *, message: str = "",
+                            stream: bool = False, channel: str = "command") -> str | None:
         refused = self.refusal(key)
         if refused is not None:
             return refused
         self.command_calls.append((key, list(argv)))
-        turn = self._begin(key, message, channel="command")
+        turn = self._begin(key, message, channel=channel)
         self._release[key] = asyncio.Event()
         self._tasks[key] = asyncio.ensure_future(self._play_command(turn))
         return None

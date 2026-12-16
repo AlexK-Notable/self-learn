@@ -40,6 +40,17 @@
 .portrait-prose p:first-child { font-size: 21px; line-height: 1.55; }
 .portrait-empty { font: 20px/1.55 var(--serif); margin: 0 0 .6em; }
 .portrait-source, .portrait-problem { font-size: 13.5px; color: var(--muted); margin: .6em 0 0; }
+/* Talking a paragraph through: a small mark in the margin beside it. */
+.portrait-prose p { position: relative; }
+.para-talk {
+  position: absolute; inset-inline-start: -30px; top: .2em; width: 24px; height: 24px;
+  display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
+  background: var(--paper); color: var(--muted); cursor: pointer;
+}
+.para-talk svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.para-talk:hover, .para-talk:focus-visible, .para-talk[data-talking] { color: var(--action); }
+.para-talk[data-talking] svg { fill: var(--selection); }
+.portrait-prose p:hover > .para-talk { color: var(--action); }
 
 /* Telling and asking. */
 .you-talk {
@@ -57,27 +68,25 @@
 .you-page textarea:focus { border-color: var(--action); }
 .talk-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .talk-note { font-size: 13px; color: var(--muted); margin: 10px 0 0; }
-.talk-about { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 14px; color: var(--muted); }
-.talk-about[hidden] { display: none; }
-.talk-about [data-talk-about-title] { color: var(--ink); font-style: italic; }
-.talk-now:has(> *) { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule); }
-.talk-now p { margin: 0 0 .6em; }
-.talk-answer p:not(.talk-asked) { font: 17px/1.6 var(--serif); }
-.talk-asked { color: var(--muted); font-size: 14px; }
-.talk-wait { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
-.talk-spinner {
-  flex: none; width: 14px; height: 14px; margin-top: 4px; border-radius: 50%;
-  border: 2px solid var(--rule); border-top-color: var(--action);
-  animation: you-turn 1s linear infinite;
-}
-@keyframes you-turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .talk-spinner { animation: none; } }
-.talk-earlier { margin-top: 22px; }
-#self-learn-ui-content .talk-earlier h2 { font-size: 20px; margin: 0 0 6px; }
+#you-talk-said:not(:empty) { margin-top: 10px; }
+#you-talk-said .you-told { margin: 0; }
+
+/* Your conversations about the page: a short list, the unfinished first. */
+.talk-recent { margin-top: 24px; }
+#self-learn-ui-content .talk-recent h2 { font-size: 20px; margin: 0 0 6px; }
+.talk-recent-list { list-style: none; margin: 0; padding: 0; }
+.talk-recent-list li { border-top: 1px solid var(--rule); }
+.talk-recent-list a { display: block; padding: 9px 0; color: var(--ink); text-decoration: none; }
+.talk-recent-about { display: block; font: 15px/1.4 var(--sans); }
+.talk-recent-state { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
+.talk-recent-draft .talk-recent-state { color: var(--action); font-weight: 600; }
+.talk-recent-list a:hover .talk-recent-about { color: var(--action); text-decoration: underline; text-underline-offset: 3px; }
+.talk-more { margin-top: 18px; }
 .talk-list { list-style: none; margin: 0; padding: 0; }
 .talk-list li { border-top: 1px solid var(--rule); padding: 10px 0 4px; }
 .talk-list li p { margin: 0 0 .5em; font-size: 15px; }
 .talk-list .talk-asked { font: italic 16px/1.45 var(--serif); color: var(--ink); }
+.talk-list .talk-asked + p { margin-top: .3em; }
 .talk-list time { margin-inline-end: 4px; color: var(--muted); font-style: normal; }
 .talk-list .talk-about-link { display: block; font: 13px/1.4 var(--sans); color: var(--muted); text-decoration: none; margin-top: 2px; }
 .talk-list .talk-about-link:hover { color: var(--action); text-decoration: underline; }
@@ -296,6 +305,7 @@ details[open] > summary.you-act { border-color: var(--action); color: var(--acti
 }
 @media (max-width: 520px) {
   .you-portrait { padding-inline-start: 16px; }
+  .para-talk { position: static; display: inline-grid; vertical-align: -5px; margin-inline-start: 4px; }
   .portrait-prose p { font-size: 17px; }
   .portrait-prose p:first-child { font-size: 19px; }
   .you-talk { padding: 14px; }

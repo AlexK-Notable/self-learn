@@ -1,0 +1,168 @@
+{#- One conversation about the model (you_talk_routes / you_talk_view): its
+    three live regions, each swapped whole by its id (static/you-talk.js).
+    Every string here came from the person's ledger or the model and is
+    escaped as text. -#}
+
+{#- Text with the words a rewording changes marked (you_talk_view.marked). -#}
+{% macro words(text, runs, how) -%}
+{%- if runs %}{% for run, changed in runs %}{% if changed %}<mark class="diff-{{ how }}">{{ run }}</mark>{% else %}{{ run }}{% endif %}{% endfor %}
+{%- else %}{{ text }}{% endif -%}
+{%- endmacro %}
+
+{% macro line(x, kind, n=none, how="in") -%}
+<div class="draft-line{% if kind == 'portrait' %} draft-prose{% endif %}">
+  {%- if n %}<span class="draft-n" aria-hidden="true">{{ n }}</span>{% endif %}
+  <p class="draft-title">{{ words(x.title, x.title_marked, how) }}</p>
+  {%- if x.limits %}<p class="draft-limits">{{ words(x.limits, x.limits_marked, how) }}</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro card(c) -%}
+<li class="change-card draft-{{ c.kind }}" data-key="{{ c.key }}" data-sig="{{ c.sig }}" data-name="{{ c.name }}">
+  <p class="draft-kind">{{ c.label }}<span class="draft-mark" data-mark hidden></span></p>
+  {%- if c.kind == "order" %}
+  <ol class="draft-moves">
+    {%- for m in c.moves %}<li><span class="move-words">{{ m.words }}</span><span class="move-title">{{ m.title }}</span></li>{% endfor %}
+  </ol>
+  <p class="draft-rest">Everything else keeps its place.</p>
+  {%- else %}
+  {%- set was = {"drop": "It would let go of", "settle": "It wonders"}.get(c.kind, "Now") %}
+  {%- set would = {"settle": "Settled, in your words", "new": "It would add"}.get(c.kind, "It would hold" if c.kind != "portrait" else "It would read") %}
+  {%- if c.before %}
+  <div class="draft-was">
+    <p class="draft-side">{{ was }}</p>
+    {%- for b in c.before %}{{ line(b, c.kind, how="out") }}{% endfor %}
+  </div>
+  {%- endif %}
+  {%- if c.after %}
+  <div class="draft-would">
+    <p class="draft-side">{{ would }}</p>
+    {%- for a in c.after %}
+    {{ line(a, c.kind, loop.index if c.after | length > 1 else none) }}
+    {%- if a.because and c.kind not in ("portrait", "settle") %}<p class="draft-because">{{ a.because }}</p>{% endif %}
+    {%- endfor %}
+  </div>
+  {%- endif %}
+  {%- if c.why %}<p class="draft-because">{{ c.why }}</p>{% endif %}
+  {%- endif %}
+</li>
+{%- endmacro %}
+
+{% macro log(v) -%}
+{%- set turn = v.turn or {} %}
+<div id="talk-log" class="talk-log"{% if turn.running %} data-running data-seconds="{{ turn.seconds }}"{% endif %}{% if turn.owed %} data-owed{% endif %}>
+  {%- if not v.said and not turn.running %}
+  <p class="talk-opening">Tell it what feels off, or ask why it thinks this. Anything you arrive at together is kept in the draft, for you to apply or not.</p>
+  {%- endif %}
+  <ol class="talk-said" aria-label="The conversation">
+    {%- for s in v.said %}
+    {%- if s.who == "you" %}
+    <li class="said said-you" data-you-said><span class="visually-hidden">You said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}</li>
+    {%- elif s.who == "agent" %}
+    <li class="said said-it"><span class="visually-hidden">It said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}
+      {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
+    {%- else %}
+    <li class="said said-mark">{{ "You applied the draft" if s.who == "applied" else "You undid it" }}{% if s.when %} · {{ s.when }}{% endif %}</li>
+    {%- endif %}
+    {%- endfor %}
+    {%- if turn.running %}
+    {%- if turn.message %}<li class="said said-you" data-you-said><span class="visually-hidden">You said: </span>{% for p in turn.message.split("\n\n") if p.strip() %}<p>{{ p }}</p>{% endfor %}</li>{% endif %}
+    <li class="said said-it said-live" data-live>
+      <span class="visually-hidden">It is replying: </span>
+      <div class="said-live-text" data-live-reply>{{ turn.text }}</div>
+      <p class="talk-wait" data-live-wait><span class="talk-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span data-live-words>{% if turn.drafting %}Getting the draft right…{% elif turn.text %}Writing…{% else %}Thinking it over…{% endif %}</span>
+        <span class="talk-secs" data-live-secs>{% if not turn.text %}{{ turn.seconds }} s{% endif %}</span></p>
+      <button type="button" class="you-act talk-stop" data-talk-stop>Stop</button>
+    </li>
+    {%- elif turn.owed %}
+    <li class="said said-owed">
+      <p class="you-error" role="alert">{% if turn.stopped %}You stopped it before it answered.{% elif turn.error %}No reply came: {{ turn.error }}{% else %}No reply came to this.{% endif %}</p>
+      <p class="said-owed-acts"><button type="button" class="you-send you-send-quiet" data-talk-retry>Try again</button>
+        <span class="you-quiet">It sends the same words.</span></p>
+    </li>
+    {%- endif %}
+  </ol>
+</div>
+{%- endmacro %}
+
+{% macro draft(v, flash) -%}
+{%- set flash = flash or {} %}
+<section id="talk-draft" class="talk-draft" aria-labelledby="talk-draft-h" data-draft="{{ v.draft.n if v.draft else '' }}">
+  <h2 id="talk-draft-h">The draft</h2>
+  <p class="talk-draft-note">Nothing here changes anything until you apply it.</p>
+  {%- if flash.error %}<p class="you-error talk-flash" role="alert" tabindex="-1" data-talk-focus>{{ flash.error }}</p>{% endif %}
+  {%- if flash.applied %}
+  <div class="talk-applied" role="status" tabindex="-1" data-talk-focus>
+    <p class="talk-applied-head">{{ flash.applied }}</p>
+    {%- if flash.now %}
+    <p class="draft-side">What it holds now</p>
+    <ul class="talk-applied-list">{% for a in flash.now %}<li>{{ a.title }}{% if a.limits %} <span class="draft-limits">{{ a.limits }}</span>{% endif %}</li>{% endfor %}</ul>
+    {%- endif %}
+    {%- if flash.gone %}
+    <p class="draft-side">What it let go</p>
+    <ul class="talk-applied-list talk-applied-gone">{% for b in flash.gone %}<li>{{ b.title }}</li>{% endfor %}</ul>
+    {%- endif %}
+    {%- if flash.order %}
+    <p class="draft-side">How you decide, in its new order</p>
+    <ul class="talk-applied-list">{% for m in flash.order %}<li>{{ m.title }} <span class="you-quiet">({{ m.words | lower }})</span></li>{% endfor %}</ul>
+    {%- endif %}
+    <p class="talk-applied-acts">
+      <button type="button" class="you-act" data-talk-post="undo">Undo</button>
+      <a href="/you" class="talk-back-link">Back to your page</a>
+    </p>
+  </div>
+  {%- elif flash.said %}
+  <p class="you-told talk-flash" role="status" tabindex="-1" data-talk-focus>{{ flash.said }}{% if flash.undone and v.draft %} The draft is still here, if you want it.{% endif %}</p>
+  {%- endif %}
+  {%- if v.can_undo and not flash.applied %}
+  <p class="talk-in-force">What you applied from this conversation is in use.
+    <button type="button" class="you-act" data-talk-post="undo">Undo it</button></p>
+  {%- endif %}
+  {%- if v.draft %}
+  {%- if v.draft.summary %}<p class="talk-draft-summary">{{ v.draft.summary }}</p>{% endif %}
+  <p class="talk-since" data-draft-since hidden></p>
+  <ol class="change-cards">{% for c in v.draft.cards %}{{ card(c) }}{% endfor %}</ol>
+  {%- if not v.draft.fits %}
+  <p class="talk-warn" role="status">Something this draft builds on has changed since it was written. Say a word in the conversation and it will be brought up to date.</p>
+  {%- endif %}
+  <div class="draft-acts">
+    <button type="button" class="you-send" data-talk-post="apply" data-draft-n="{{ v.draft.n }}"{% if not v.draft.fits %} disabled{% endif %}>Apply these changes</button>
+    <button type="button" class="you-act" data-talk-post="clear">Empty the draft</button>
+  </div>
+  {%- elif not flash.applied %}
+  <p class="talk-draft-empty">Nothing to change yet. When the talk comes to a change, it shows here, before and after.</p>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{% macro outcomes(v, waiting=false) -%}
+{%- set o = v.outcomes %}
+{%- set busy = o.state in ("pending", "running") or waiting %}
+<section id="talk-outcomes" class="talk-outcomes" aria-labelledby="talk-out-h" data-state="{{ 'waiting' if waiting else o.state }}"
+  data-draft="{{ o.n or '' }}"{% if busy %} aria-busy="true"{% endif %}{% if o.state == 'none' %} hidden{% endif %}>
+  <h2 id="talk-out-h">What it would do differently</h2>
+  {%- if busy %}
+  <p class="talk-wait" role="status"><span class="talk-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span>{% if waiting %}Waiting for a free moment to work out what this draft would change.{% else %}Working out what this draft would change, with examples. It takes about twenty seconds; you can keep talking.{% endif %}</span></p>
+  {%- elif o.state == "failed" %}
+  <p class="you-error" role="alert">It couldn’t work that out{% if o.error %}: {{ o.error }}{% else %}.{% endif %}</p>
+  <button type="button" class="you-act" data-talk-predict>Try again</button>
+  {%- elif o.state == "ready" %}
+  {%- if o.note %}<p class="out-note">{{ o.note }}</p>{% endif %}
+  <ol class="out-list">
+    {%- for x in o.examples %}
+    <li class="out out-{{ x.effect | replace(' ', '-') }}" data-out>
+      <p class="out-head"><span class="out-effect">{{ x.effect_words }}</span>
+        <span class="out-source">{% if x.made_up %}A made-up example{% elif x.when %}From {{ x.when }}{% endif %}</span></p>
+      <p class="out-situation" data-out-situation>{{ x.situation }}</p>
+      <p class="out-row"><span class="out-label">Today</span> <span>{{ x.now }}</span></p>
+      <p class="out-row out-then"><span class="out-label">With this change</span> <span data-out-then>{{ x.then }}</span></p>
+      <button type="button" class="you-act out-take" data-take>Talk about this</button>
+    </li>
+    {%- endfor %}
+  </ol>
+  <p class="out-foot">These are its predictions, not things that happened.</p>
+  {%- endif %}
+</section>
+{%- endmacro %}

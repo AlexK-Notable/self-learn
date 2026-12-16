@@ -17,11 +17,16 @@ from typing import Any
 
 from .rendering import calendar_words
 
-__all__ = ["BELIEF_ID", "build", "find", "foresight_sentence", "plural"]
+__all__ = ["BELIEF_ID", "DISC_ID", "build", "find", "foresight_sentence", "plural"]
 
 BELIEF_ID = re.compile(r"um-[0-9a-z]{4,32}")
 CASE_ID = re.compile(r"case-[0-9a-f]{8}")
 MOMENT_ID = re.compile(r"mo-[0-9a-z]{4,32}")
+DISC_ID = re.compile(r"disc-[0-9a-f]{8}")
+#: What a conversation's ``about.kind`` may be (``discuss start --about``).
+TALK_KINDS = ("entry", "portrait", "unsure", "guess", "all")
+#: How a conversation stands, in the list on the page.
+TALK_STATES = {"draft": "Changes not applied yet", "applied": "Applied", "talk": "Talked it over"}
 STANDINGS = ("yours", "confirmed", "unreviewed")
 VERDICTS = ("same", "partly", "different")
 #: The mood said in words; "plain" says nothing.
@@ -166,7 +171,7 @@ def _foresight(raw: object) -> dict | None:
         if verdict not in VERDICTS:
             continue
         guesses.append({
-            "verdict": verdict, "when": _day(row.get("at")),
+            "verdict": verdict, "when": _day(row.get("at")), "moment": _id(row.get("moment"), MOMENT_ID),
             "situation": _text(row.get("situation")), "guessed": _text(row.get("guessed")),
             "did": _text(row.get("did")), "why": _text(row.get("why")),
         })
@@ -230,7 +235,40 @@ def build(data: object) -> dict[str, Any]:
     held = view["principles"] or view["groups"] or view["yours"] or paragraphs
     view["state"] = "ok" if data.get("state") != "empty" or held else "empty"
     view["titles"] = {b["id"]: b["title"] for b in _all(view) if b["id"]}
+    _talks(view, data.get("discussions"))
     return view
+
+
+def talk(raw: dict) -> dict | None:
+    """One conversation in the read's ``discussions`` list, or None."""
+    disc, about = _id(raw.get("id"), DISC_ID), _dict(raw.get("about"))
+    kind, state = about.get("kind"), raw.get("state")
+    if disc is None or kind not in TALK_KINDS:
+        return None
+    ref = about.get("ref")
+    return {"id": disc, "kind": kind, "ref": str(ref) if isinstance(ref, (str, int)) else None,
+            "text": _text(about.get("text")) or "", "at": raw.get("at") if isinstance(raw.get("at"), str) else "",
+            "when": _day(raw.get("at")), "state": state if state in TALK_STATES else "talk",
+            "state_words": TALK_STATES.get(str(state)) or TALK_STATES["talk"]}
+
+
+def _talks(view: dict, raw: object) -> None:
+    """The recent conversations, unfinished drafts first; and on each part
+    of the page, whether a conversation about it is still open (``talking``),
+    so its button can say it picks that one up."""
+    talks = [t for t in (talk(r) for r in _list(raw)) if t is not None]
+    talks.sort(key=lambda t: t["at"], reverse=True)
+    talks.sort(key=lambda t: t["state"] != "draft")
+    view["talks"] = talks
+    open_ = {(t["kind"], t["ref"]) for t in talks if t["state"] != "applied"}
+    for b in _all(view):
+        b["talking"] = ("entry", b["id"]) in open_
+    view["all_talking"] = ("all", None) in open_
+    view["portrait_talking"] = [("portrait", str(n)) in open_ for n in range(len(view["portrait"]))]
+    for n, u in enumerate(view["unsure"]):
+        u["talking"] = ("unsure", str(n)) in open_
+    for g in (view["foresight"] or {}).get("guesses", []):
+        g["talking"] = bool(g["moment"]) and ("guess", g["moment"]) in open_
 
 
 def _all(view: dict) -> list[dict]:

@@ -29,7 +29,13 @@
   {%- if view.state == "empty" %}
   <p class="portrait-empty">It hasn’t read your conversations yet. It will on its next nightly run, and this page fills in then.</p>
   {%- elif view.portrait %}
-  <div class="portrait-prose">{% for p in view.portrait %}<p>{{ p }}</p>{% endfor %}</div>
+  <div class="portrait-prose">{% for p in view.portrait %}<p>{{ p }}
+    <button type="button" class="para-talk" hx-post="/you/talk/start" hx-swap="none"
+      hx-vals='{{ {"about": "portrait", "ref": loop.index0 | string, "at": "#portrait-said"} | tojson }}'
+      aria-label="{{ 'Back to your conversation about this paragraph' if view.portrait_talking[loop.index0] else 'Talk this paragraph through' }}"
+      title="{{ 'Back to your conversation' if view.portrait_talking[loop.index0] else 'Talk this through' }}"
+      {%- if view.portrait_talking[loop.index0] %} data-talking{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5Z"/></svg></button></p>{% endfor %}</div>
+  <p class="you-said" id="portrait-said" role="status" aria-live="polite"></p>
   {%- else %}
   <p class="portrait-empty">It hasn’t put you into words yet. What it has noticed so far is below.</p>
   {%- endif %}
@@ -39,32 +45,35 @@
 
 <div class="you-side">
 <aside class="you-talk" aria-labelledby="you-talk-label">
-  <form id="you-talk-form" hx-post="/you/talk" hx-target="#you-talk-now" hx-swap="outerHTML">
-    <label id="you-talk-label" for="you-talk-text">Tell it something about you, or ask it something</label>
-    <textarea id="you-talk-text" name="text" rows="3" data-draft-key="talk"
+  <form id="you-talk-form" hx-post="/you/talk" hx-target="#you-talk-said" hx-swap="innerHTML">
+    <label id="you-talk-label" for="you-talk-text">Tell it something about you, or talk it over</label>
+    <textarea id="you-talk-text" name="words" rows="3" data-draft-key="talk"
       placeholder="For example: I only want a second opinion when a change touches someone else’s code."></textarea>
-    <div class="talk-about" data-talk-about hidden>
-      <span>About: <span data-talk-about-title></span></span>
-      <button type="button" class="you-act" data-talk-about-clear>Not about that</button>
-      <input type="hidden" name="about" value="" data-talk-about-id>
-    </div>
     <div class="talk-buttons">
-      <button type="submit" name="do" value="tell" class="you-send">Tell it</button>
-      <button type="submit" name="do" value="ask" class="you-send you-send-quiet">Ask it</button>
+      <button type="submit" class="you-send">Tell it</button>
+      <button type="button" class="you-send you-send-quiet" hx-post="/you/talk/start" hx-swap="none"
+        hx-vals='{"about": "all", "at": "#you-talk-said"}' data-you-act="talk-all">Talk it over</button>
     </div>
-    <p class="talk-note">What you tell it is kept at once, in your words. Asking takes a model call and can take a couple of minutes.</p>
+    <p class="talk-note">What you tell it is kept at once, in your words. Talking it over opens a conversation about your whole page, where any change waits for you to apply it.</p>
   </form>
-  {% with now = talk_now %}{% include "partials/you_talk_now.html" %}{% endwith %}
-  {%- if view.talk %}
-  <div class="talk-earlier">
-    <h2>What you’ve asked it</h2>
-    <ol class="talk-list">{% for t in view.talk[:3] %}{{ talk_item(t) }}{% endfor %}</ol>
-    {%- if view.talk | length > 3 %}
-    <details class="talk-more"><summary>Earlier questions</summary>
-      <ol class="talk-list">{% for t in view.talk[3:] %}{{ talk_item(t) }}{% endfor %}</ol>
-    </details>
-    {%- endif %}
+  <p class="you-said" id="you-talk-said" role="status" aria-live="polite"></p>
+  {%- if view.talks %}
+  <div class="talk-recent">
+    <h2>Your conversations</h2>
+    <ul class="talk-recent-list">
+      {%- for c in view.talks[:4] %}
+      <li class="talk-recent-{{ c.state }}"><a href="/you/talk/{{ c.id }}">
+        <span class="talk-recent-about">{{ c.text | truncate(90, true, "…", 0) }}</span>
+        <span class="talk-recent-state">{{ c.state_words }}{% if c.when %} · {{ c.when }}{% endif %}</span></a></li>
+      {%- endfor %}
+    </ul>
   </div>
+  {%- endif %}
+  {%- if view.talk %}
+  <details class="talk-more">
+    <summary>Questions you asked it before</summary>
+    <ol class="talk-list">{% for t in view.talk %}{{ talk_item(t) }}{% endfor %}</ol>
+  </details>
   {%- endif %}
 </aside>
 {%- if view.state != "empty" %}
@@ -126,6 +135,7 @@
           <button type="submit" class="you-send">Tell it</button>
         </form>
       </details>
+      {{ y.talk_button("unsure", loop.index0 | string, "#unsure-" ~ n ~ "-said", u.talking) }}
       <p class="you-said" id="unsure-{{ n }}-said" role="status" aria-live="polite"></p>
     </li>
     {%- endfor %}
@@ -148,6 +158,10 @@
         {%- if g.guessed %}<p><span class="guess-label">Its guess</span> {{ g.guessed }}</p>{% endif %}
         {%- if g.did %}<p><span class="guess-label">What you did</span> {{ g.did }}</p>{% endif %}
         {%- if g.why %}<p class="guess-why">{{ g.why }}</p>{% endif %}
+        {%- if g.moment %}
+        {{ y.talk_button("guess", g.moment, "#guess-" ~ g.moment ~ "-said", g.talking) }}
+        <p class="you-said" id="guess-{{ g.moment }}-said" role="status" aria-live="polite"></p>
+        {%- endif %}
       </li>
       {%- endfor %}
     </ol>

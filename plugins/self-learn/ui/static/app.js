@@ -2376,8 +2376,10 @@
           break;
         case "ask":
         case "attention":
-          // The inbox's own envelopes (§4.8): relayed to static/inbox.js
-          // as a DOM event; a page without the inbox ignores them.
+        case "talk":
+          // The inbox's own envelopes (§4.8), and a conversation's on the
+          // "You" page (S-254): relayed to the page's own script as a DOM
+          // event; a page without one ignores them.
           document.dispatchEvent(new CustomEvent("self-learn:sse", { detail: envelope }));
           break;
         default:
