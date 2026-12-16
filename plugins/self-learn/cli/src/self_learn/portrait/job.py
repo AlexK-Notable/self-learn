@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import intents, settings, user_model
+from .. import intents, miner, settings, user_model
 from ..primitives import fsops, locks
 from . import foresight, moments, reader, view
 from .call import CallFailed, cache_dir
@@ -38,7 +38,8 @@ def enabled(home: Path) -> bool:
 
 
 def is_due(home: Path, now: float) -> bool:
-    if not enabled(home) or intents.classify_status(home).stopped:
+    if (not enabled(home) or intents.classify_status(home).stopped
+            or not miner.transcripts_root(home).is_dir()):
         return False
     last = _state(home).get("attempt")
     return not isinstance(last, (int, float)) or last > now or now - last >= EVERY

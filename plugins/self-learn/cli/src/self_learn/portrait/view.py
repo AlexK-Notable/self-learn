@@ -99,9 +99,9 @@ def for_agents(home: Path) -> str:
         parts.append("WHO THEY ARE (written to them)\n" + "\n\n".join(doc["portrait"]))
     for title, entries, show in (
         ("IN THEIR OWN WORDS", held("A"), 1),
+        ("FACTS ABOUT THEIR SETUP, FROM THEM", held("E"), 1),
         ("HOW THEY DECIDE, most important first", in_order(containers.get("F", []), doc.get("order") or []), 2),
         ("WHAT ELSE HAS BEEN NOTICED", held("BCD"), 1),
-        ("FACTS ABOUT THEIR SETUP, FROM THEM", held("E"), 1),
     ):
         if entries:
             parts.append(title + "\n" + "\n\n".join(entry_text(e, known, show=show) for e in entries))
