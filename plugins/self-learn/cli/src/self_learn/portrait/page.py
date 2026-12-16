@@ -73,6 +73,8 @@ def data(home: Path | str) -> dict[str, Any]:
     known = store.moments
     doc = view.portrait(home)
     used = _used(home)
+    from . import discuss  # it builds on this module
+
     entries = {e["id"]: e for c in containers.values() for e in c}
 
     def names(ids: list[str] | None) -> list[dict]:
@@ -126,6 +128,7 @@ def data(home: Path | str) -> dict[str, Any]:
             "recent": [{k: r.get(k) for k in ("at", "situation", "guessed", "did", "verdict", "why")}
                        for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
         } if guesses else None,
+        "discussions": discuss.recent(home),
         "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
     }
 

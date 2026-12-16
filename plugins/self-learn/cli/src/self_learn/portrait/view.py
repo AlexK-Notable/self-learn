@@ -59,8 +59,8 @@ def in_order(principles: list[dict], order: list[str]) -> list[dict]:
 
 
 def _evidence(entry: dict, known: dict[str, dict], show: int) -> list[str]:
-    lines = []
-    for key, label in (("moments", "e.g."), ("against", "but")):
+    lines: list[str] = []
+    for key, label in (("moments", "e.g."), ("against", "but")) if show else ():
         rows = [known[m] for m in entry.get(key) or [] if m in known]
         for m in rows[-show:]:
             words = f'"{m["quote"]}"' if m.get("quote") else f"chose: {m.get('picked')}"

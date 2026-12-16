@@ -337,6 +337,9 @@ def test_cold_case_packet_imports_no_more_package_modules(packet_store):
     edited = original.replace("it changes the user's desktop", "the owner edited this")
     assert edited != original
     case.write_text(edited)
+    talk = home / "user-discussions" / "disc-00000000.jsonl"
+    talk.parent.mkdir()
+    talk.write_text('{"op": "start", "at": "2026-01-01T00:00:00Z", "about": {"kind": "all", "ref": null, "text": "All"}}\n')
     probe = """
 import json, sys
 from pathlib import Path
@@ -362,6 +365,7 @@ requests = {
     'nightly-run': {'run_id': 'run-bbbbbbbbbbbb'}, 'case-reason': {'case_id': item['subject']},
     'weekly-archive': {}, 'summary-state': {'kind': 'overseer-report', 'ref': 'latest'},
     'health-detail': {}, 'nightly-week': {}, 'user-model': {},
+    'user-discussion': {'id': 'disc-00000000'},
 }
 assert set(requests) == set(reads.READS)
 for name, args in [*requests.items(), ('status', {'fast': True})]:

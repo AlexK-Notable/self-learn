@@ -126,15 +126,30 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     everything = [e for c in containers.values() for e in c]
     cited = {m for e in everything if e["status"] == "CURRENT" for m in (e.get("moments") or []) + (e.get("against") or [])}
     evidence, left_out = _evidence(known, cited & known.keys(), upto)
-    refused = [e for e in everything if e["status"] == "LAPSED" and e.get("changed_condition") == NOT_THEM]
+    refused = [e for e in everything if e["status"] == "LAPSED" and str(e.get("changed_condition")).startswith(NOT_THEM)]
     said = [f"{str(s.get('at'))[:10]}: {json.dumps(s['verbatim'], ensure_ascii=False)}"
             + (f" (answering: {s['answers']['text']})" if (s.get("answers") or {}).get("text") else "")
             for s in statements.list_statements(home)
             if isinstance(s.get("verbatim"), str) and (not upto or str(s.get("at")) <= upto)]
+    from . import discuss  # it builds on this module
+
     misses = [r for r in foresight.rows(home) if r["verdict"] != "same"][-20:]
     parts = [ASK, "THE MODEL AS IT STANDS\n" + view.for_agents(home)]
     if refused:
         parts.append("THE PERSON SAID THIS IS NOT THEM\n" + "\n".join(f"- {e['title']}" for e in refused))
+    doc = view.portrait(home)
+    pinned = [(title, doc[key]) for title, key in (
+        ("PARAGRAPHS THEY AGREED TO (each must appear in the portrait exactly as it is here)", "kept"),
+        ("PARAGRAPHS THEY HAD CHANGED OR REMOVED (do not say these again)", "gone")) if doc.get(key)]
+    parts += [title + "\n" + "\n".join(f"- {p}" for p in rows) for title, rows in pinned]
+    if doc.get("settled"):
+        parts.append("QUESTIONS THEY HAVE ANSWERED (do not ask these again)\n" + "\n".join(
+            f"- {s['text']} They said: {s['answer']}" for s in doc["settled"]))
+    if doc.get("order_kept"):
+        parts.append("THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(doc["order_kept"]))
+    talked = "" if upto else discuss.for_distiller(home)
+    if talked:
+        parts.append("THEIR SIDE OF CONVERSATIONS ABOUT THIS MODEL\n" + talked)
     if said:
         parts.append("THINGS THEY SAID THAT WERE WRITTEN DOWN AT THE TIME\n" + "\n".join(said))
     if misses:
@@ -159,8 +174,11 @@ def _ids(item: dict, key: str) -> list[str]:
     return list(dict.fromkeys(v for v in value if isinstance(v, str))) if isinstance(value, list) else []
 
 
-def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, dict]) -> list[str]:
-    """What is wrong with the proposal, in words the model can act on."""
+def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, dict],
+          doc: dict | None = None) -> list[str]:
+    """What is wrong with the proposal, in words the model can act on.
+    *doc* is the portrait as it stands, for what the person pinned in it."""
+    doc = doc or {}
     wrong: list[str] = []
     entries = {e["id"]: e for c in containers.values() for e in c if e["status"] == "CURRENT"}
     own = {e["id"] for c in containers for e in containers[c] if c in "AE" or user_model.vouched(e)}
@@ -213,10 +231,22 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
         wrong.append(f"order must name exactly the principles that stand: {', '.join(sorted(stands))}")
     told = proposed.get("portrait")
     prose = [p for p in told if isinstance(p, str) and p.strip()] if isinstance(told, list) else []
+    wrong += _unpinned(doc, prose, _ids(proposed, "order"))
     if not prose:
         wrong.append("the portrait must be a list of paragraphs")
     if secret_scan("\n".join(prose)):
         wrong.append("the portrait holds something that looks like a secret")
+    return wrong
+
+
+def _unpinned(doc: dict, prose: list[str], order: list[str]) -> list[str]:
+    """What the person settled in a conversation (`discuss.py`) that a new
+    portrait or order would undo."""
+    flat = {" ".join(p.split()) for p in prose}
+    wrong = [f"the portrait must keep this paragraph exactly: {p}" for p in doc.get("kept") or [] if p not in flat]
+    chosen = [i for i in doc.get("order_kept") or [] if i in order]
+    if [i for i in order if i in chosen] != chosen:
+        wrong.append(f"order: they chose this order, keep it: {', '.join(chosen)}")
     return wrong
 
 
@@ -228,7 +258,7 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str) -> 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
         touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e)}
-        refused = {e["title"] for c in containers.values() for e in c if e.get("changed_condition") == NOT_THEM}
+        refused = {e["title"] for c in containers.values() for e in c if str(e.get("changed_condition")).startswith(NOT_THEM)}
         made: dict[str, dict] = {}
         changes = [c for c in proposed["changes"] if isinstance(c, dict)]
         for change in changes:
@@ -278,7 +308,14 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str) -> 
         unsure = [{"text": _text(u, "text", 1000), "beliefs": resolve(_ids(u, "beliefs")),
                    "moments": [m for m in _ids(u, "moments") if m in known]}
                   for u in proposed.get("unsure") or [] if isinstance(u, dict) and _text(u, "text", 1000)]
-        return {"at": chrono.now_iso(), "learned": learned, "order": resolve(_ids(proposed, "order")),
+        doc = view.portrait(home)  # as it is now: they may have settled something meanwhile
+        order = resolve(_ids(proposed, "order"))
+        if late := _unpinned(doc, [p for p in proposed["portrait"] if isinstance(p, str)], order):
+            raise CallFailed(f"They settled something while this was being written. {late[0]}")
+        answered = {s["text"] for s in doc.get("settled") or []}
+        unsure = [u for u in unsure if u["text"] not in answered]
+        return {**{k: doc[k] for k in ("kept", "gone", "settled", "order_kept") if doc.get(k)},
+                "at": chrono.now_iso(), "learned": learned, "order": order,
                 "portrait": [" ".join(p.split()) for p in proposed["portrait"] if isinstance(p, str) and p.strip()],
                 "unsure": unsure}
 
@@ -305,7 +342,7 @@ def distil(home: Path, *, upto: str | None = None) -> dict[str, int]:
                       prompt=prompt, timeout=TIMEOUT)
         try:
             proposed = as_json(text)
-            wrong = check(proposed, containers, seen)
+            wrong = check(proposed, containers, seen, view.portrait(home))
         except CallFailed as exc:
             wrong = [str(exc)]
         else:

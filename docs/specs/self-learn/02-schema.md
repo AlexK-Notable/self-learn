@@ -879,6 +879,7 @@ older home):*
   user-foresight.jsonl             # their decisions, guessed before they were learned from
   user-portrait.json               # who they are, in prose, and the order of the principles
   user-talk.jsonl                  # what they asked the model about itself
+  user-discussions/disc-<8hex>.jsonl  # conversations about the model, with their drafts (§3a.15)
   overseer/{<date>-report.md, latest-report.md, coverage.yaml,
     open-questions.yaml, withdrawn.yaml, evaluation-<date>.md,
     journal/<date>-<run>.md}        # the overseer's own
@@ -1811,7 +1812,7 @@ own subtree.*
 
 1. `<ledger>/cases/**` (including committed delegated-run manifests at
    `<ledger>/cases/runs/<run_id>.json`), `<ledger>/user-statements.jsonl`,
-   `<ledger>/user-model.md`, the `user-*` files of §3a.14, and `<ledger>/overseer/**` (the overseer's own
+   `<ledger>/user-model.md`, the `user-*` files of §3a.14 and §3a.15, and `<ledger>/overseer/**` (the overseer's own
    subtree — reports, the coverage record, open questions, evaluations) are
    ledger truth: written only under `intents.ledger_write`, committed in the
    same section, secret-scanned before commit, never edited by an agent's
@@ -6046,6 +6047,45 @@ from and the times it did not hold.
   a night before the steward, at most four stretches. `self-learn user-model
   learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
   on), `models.user_reader`, `models.user_distiller`.
+
+### 3a.15 Talking the model through *(S-254)*
+
+The person can open a conversation about an entry, a paragraph of the portrait,
+a question it is unsure about, a guess, or the whole page
+(`portrait/discuss.py`). It may end in any change, or none.
+
+**File:** `user-discussions/disc-<8 hex>.jsonl`, append only, one per
+conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
+(`who: you | agent`), `draft` (`n`, the whole draft or null), `outcomes`
+(for one draft), `applied` (what it made, and what stood before), `undone`.
+
+- **A turn** (`say`) keeps the person's words first, then replies from the
+  model, what lies behind the subject, related moments and the draft. The reply
+  streams; a draft, when it moves, follows a marker line that is never shown.
+  Code checks the draft and returns a faulty one once; if it is still faulty
+  the old draft stands and the page says so.
+- **The draft** holds entries (`from` names what each replaces: one to reword,
+  shared to split, several to merge, none for new), drops, an order, portrait
+  paragraphs and answered questions. Nothing reads it but this conversation.
+- **Outcomes** are a separate call, run beside the talk: three to five
+  situations, from past cases and moments where one fits, each with what an
+  agent would do today and with the draft, marked `changes`, `same` or
+  `too far`. A source the code did not offer is shown as invented. They belong
+  to one draft and are predictions, never evidence.
+- **Apply** takes the number of the draft on the person's screen and refuses any
+  other, or one whose ground has shifted. One commit, no model call. The entries
+  it makes are the person's (`confirmed_at`, ref `discussion:disc-...`): no job
+  rewords or drops them.
+- **What stays settled** is kept in `user-portrait.json`: `kept` (paragraphs a
+  new portrait must repeat word for word), `gone` (paragraphs not to say again),
+  `settled` (questions answered) and `order_kept`. The distiller is told, its
+  proposal is checked against them, and checked again under the lock. It also
+  reads the person's side of recent conversations.
+- **Undo** takes back the last applied draft of a conversation and nothing
+  settled or rewritten since.
+- `user-model discuss start | say | outcomes | clear | apply | undo`; all but
+  `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
+  `user-model` read lists recent ones.
 
 ## 4. Managed sections (the compile targets' contract)
 
