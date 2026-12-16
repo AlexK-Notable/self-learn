@@ -1,0 +1,12 @@
+{#- A belief after an act on it (you_routes._after), in the place it had on
+    the page. `b` is where the read now has it (`where`), or none when the
+    read could not say; `slot` is the list it was shown in. -#}
+{% import "partials/you_belief.html" as y %}
+{%- set after = {"message": message, "undo": undo, "old_id": old_id} -%}
+{%- if b and where != "dropped" and slot != "dropped" -%}
+{{ y.belief(b, slot, after) }}
+{%- elif b and where == "dropped" and slot == "dropped" -%}
+{{ y.belief(b, slot, after) }}
+{%- else -%}
+{{ y.moved(b.title if b else title, slot, message, undo, old_id) }}
+{%- endif -%}
