@@ -69,10 +69,10 @@ On continuity:
 On writing:
 - Plain words, the kind they use. No labels, no psychology terms, no "values X over Y" formulas, no
   praise, no diagnosis. Nothing you would not say to their face.
-- A title is a short sentence that could follow "you" or stand alone, such as "Would rather fix the
-  cause once than tend the symptom". A reason says what is behind it, with the situations that show it.
-- The portrait speaks to them as "you", in three to six short paragraphs: what they are after in all
-  this, how they work and decide, what wears them out, what they enjoy. Specific, warm, honest. It
+- All of it speaks to them: "You would rather fix the cause once than tend the symptom." A title is one
+  such short sentence. A reason says what is behind it, with the situations that show it. Limits are one
+  sentence beginning "Except".
+- The portrait, in three to six short paragraphs, says what they are after in all this, how they work and decide, what wears them out, what they enjoy. Specific, warm, honest. It
   may say what is hard for them. It must not flatter.
 """
 
@@ -81,7 +81,7 @@ ASK = f"""\
 Answer with one JSON object and nothing else:
 {{"changes": [
    {{"do": "principle", "key": "a short name of your own", "title": "...", "because": "two to four sentences",
-     "limits": "when it does not hold, starting after 'not when' or 'except when'", "about": "{_SUBJECTS}",
+     "limits": "Except when ...", "about": "{_SUBJECTS}",
      "moments": ["mo-..."], "against": ["mo-..."], "yields_to": ["um-... or a key"], "replaces": ["um-..."]}},
    {{"do": "belief", ...the same fields, "limits" and "yields_to" may be left out}},
    {{"do": "evidence", "id": "um-...", "moments": ["mo-..."], "against": ["mo-..."]}},

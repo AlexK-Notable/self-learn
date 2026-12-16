@@ -23,7 +23,7 @@ SUBJECTS = {
 
 HOW_TO_USE = """\
 This is what is known about the one person you act for. Decide as they would, which is not the same
-as applying a rule that mentions the subject.
+as applying a rule that mentions the subject. It is written to them, so "you" below means that person.
 
 - Ask what they would want here, and why. The reasons and the limits matter more than the titles.
 - Their own words come first, and newer words come before older ones.
@@ -77,7 +77,7 @@ def entry_text(entry: dict, known: dict[str, dict], *, show: int = 1) -> str:
             else "not yet seen by them" if entry.get("provisional") is not False else "shown to them")
     lines = [f"{entry['id']}@r{entry['r']}  {entry['title']}", f"    why: {entry.get('because')}"]
     if entry.get("limits"):
-        lines.append(f"    not when: {entry['limits']}")
+        lines.append(f"    limits: {entry['limits']}")
     if entry.get("yields_to"):
         lines.append(f"    gives way to: {', '.join(entry['yields_to'])}")
     lines.append(f"    behind it: {moments.strength(entry, known, 'they')}" + (f" ({seen})" if seen else ""))
