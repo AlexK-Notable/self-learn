@@ -2,10 +2,9 @@
    record. Colours are astra.css's, so light and dark both follow.
 
    Roles, so each kind of text can be told apart before it is read:
-   - serif, upright: what it says to you (the portrait, its questions,
-     how well it guesses) and the headings that frame them;
+    - serif, upright: the portrait, and the headings;
    - serif, italic: your own words, set off by a green rule;
-   - sans, heavier: what it believes (a belief's title);
+   - sans, heavier: what it believes, and what it asks you;
    - sans, regular: why it believes it;
    - sans, small and muted: where and when (context, dates, counts);
    - small capitals: the label of a part inside an open belief.
@@ -229,7 +228,7 @@ details[open] > summary.you-act { border-color: var(--action); color: var(--acti
 .unsure > :is(p, .unsure-why[open]) { max-width: 64ch; }
 .unsure:first-child { padding-top: 6px; }
 .unsure:last-child { border-bottom: 0; }
-.unsure-text { font: 19px/1.5 var(--serif); margin: 0 0 8px; }
+.unsure-text { font: 600 17px/1.5 var(--sans); letter-spacing: -.005em; margin: 0 0 8px; }
 .unsure > :is(.unsure-why, .unsure-say) { display: inline-block; vertical-align: middle; margin: 0 18px 0 0; }
 .unsure > :is(.unsure-why, .unsure-say)[open] { display: block; margin-inline-end: 0; }
 .unsure-why[open] { margin-bottom: 10px; }
@@ -251,7 +250,7 @@ details[open] > summary.you-act { border-color: var(--action); color: var(--acti
 .unsure-why > summary:hover, .you-fold > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* How well it knows you. */
-.foresight-line { font: 20px/1.5 var(--serif); margin: 2px 0 14px; max-width: 58ch; }
+.foresight-line { font: 600 17px/1.5 var(--sans); letter-spacing: -.005em; margin: 6px 0 14px; max-width: 58ch; }
 .you-fold > summary { color: var(--action); font-size: 15px; }
 .you-fold > summary h2 { display: inline; }
 #told .you-fold { margin-bottom: 18px; }
