@@ -5,10 +5,8 @@ One read, ``user-model`` (:func:`ledger.user_model`: the host service
 first, then ``self-learn read user-model``), shaped by :mod:`you_view`.
 Every act is one ``self-learn user-model`` verb through the app's verb
 runner, the person's text always one argv element in ``--flag=TEXT`` form
-(so a text that begins with "-" is still a value). A question runs in the
-background through the ask runner (it is a model call of up to a couple
-of minutes, and a click elsewhere must never wait behind it); the page
-asks for its state every second until it ends.
+(so a text that begins with "-" is still a value). Talking a part of the
+page through, with a draft of changes, is :mod:`you_talk_routes`.
 
 A refused act answers 200 with the refusal retargeted (``HX-Retarget``) to
 the line under the form, so the form and the text typed in it stay as
@@ -28,8 +26,6 @@ from .runner import RunResult
 
 router = APIRouter()
 
-#: The ask runner's key for the page's one question at a time.
-ASK_KEY = "you-ask"
 SLOTS = ("principle", "group", "yours", "dropped")
 #: Longer than this is refused before any verb runs.
 MAX_WORDS = 4000
@@ -46,12 +42,6 @@ DONE_WORDS = {
 
 def _home(request: Request):
     return request.app.state.env.self_learn_home
-
-
-def _ask_runner(request: Request):
-    from .inbox_routes import ask_runner
-
-    return ask_runner(request)
 
 
 async def _view(request: Request) -> tuple[dict | None, str | None]:
@@ -97,35 +87,11 @@ def _refused_at(request: Request, target: str, message: str) -> HTMLResponse:
 # ---------------------------------------------------------------- the page
 
 
-def _talk_now(request: Request, *, on_load: bool = False) -> dict:
-    """The question box's live line, from the ask runner. On a page load
-    only a question still being answered is shown: a finished one is in
-    the read's ``talk`` already."""
-    view = _ask_runner(request).summary_view(ASK_KEY)
-    if view is None:
-        return {}
-    if view.get("running"):
-        return {"running": True, "seconds": view.get("seconds") or 0,
-                "question": view.get("message") or ""}
-    if on_load:
-        return {}
-    raw = view.get("result")
-    result: dict = raw if isinstance(raw, dict) else {}
-    question = view.get("message") or ""
-    if result.get("ev") == "done":
-        return {"answer": result.get("text") or "It gave no answer.", "question": question,
-                "done_was": question}
-    if result.get("code") == "interrupted":
-        return {"stopped": True, "question": question}
-    return {"error": str(result.get("message") or "it could not answer"), "question": question}
-
-
 @router.get("/you", response_class=HTMLResponse)
 async def you(request: Request) -> HTMLResponse:
     view, error = await _view(request)
-    return _render(request, "you.html", {
-        "view": view, "read_error": error, "talk_now": _talk_now(request, on_load=True),
-    }, status_code=503 if error else 200)
+    return _render(request, "you.html", {"view": view, "read_error": error},
+                   status_code=503 if error else 200)
 
 
 # ------------------------------------------------------------- on a belief
@@ -199,44 +165,19 @@ async def restore(request: Request, belief_id: str, slot: str | None = Form(None
 
 
 @router.post("/you/talk", response_class=HTMLResponse)
-async def talk(request: Request, text: str | None = Form(None), do: str | None = Form(None),
-               about: str | None = Form(None)) -> HTMLResponse:
-    words, problem = _words(text)
+async def talk(request: Request, words: str | None = Form(None)) -> HTMLResponse:
+    """Telling it something from the box at the top: kept at once, in the
+    person's words. (Talking it over from the same box opens a
+    conversation: ``/you/talk/start``.)"""
+    said_at = "#you-talk-said"
+    text, problem = _words(words)
     if problem:
-        return _render(request, "partials/you_talk_now.html", {"now": {"error": problem}})
-    if do == "tell":
-        result = await request.app.state.runner.run(
-            ["user-model", "tell", f"--words={words}", "--json"])
-        if not result.ok:
-            return _render(request, "partials/you_talk_now.html", {"now": {
-                "error": _refusal(result, "It could not record that.")}})
-        return _render(request, "partials/you_talk_now.html", {"now": {
-            "told": _said(result, "tell"), "done_was": words}})
-    if do != "ask":
-        return HTMLResponse("Unknown request.", status_code=400)
-    about_id = about if about and you_view.BELIEF_ID.fullmatch(about) else None
-    argv = ["user-model", "ask", f"--question={words}",
-            *(["--about", about_id] if about_id else []), "--json"]
-    refused = await _ask_runner(request).start_command(ASK_KEY, argv, message=words or "")
-    if refused is not None:
-        return _render(request, "partials/you_talk_now.html", {"now": {"error": refused}})
-    return _render(request, "partials/you_talk_now.html", {"now": _talk_now(request)})
-
-
-@router.get("/you/talk/now", response_class=HTMLResponse)
-async def talk_now(request: Request) -> HTMLResponse:
-    return _render(request, "partials/you_talk_now.html", {"now": _talk_now(request)})
-
-
-@router.post("/you/talk/stop", response_class=HTMLResponse)
-async def talk_stop(request: Request) -> HTMLResponse:
-    runner = _ask_runner(request)
-    await runner.stop(ASK_KEY)
-    for _ in range(20):  # the turn ends within moments of the stop
-        if not (runner.summary_view(ASK_KEY) or {}).get("running"):
-            break
-        await asyncio.sleep(0.05)
-    return _render(request, "partials/you_talk_now.html", {"now": _talk_now(request)})
+        return _refused_at(request, said_at, problem)
+    result = await request.app.state.runner.run(["user-model", "tell", f"--words={text}", "--json"])
+    if not result.ok:
+        return _refused_at(request, said_at, _refusal(result, "It could not record that."))
+    return _render(request, "partials/you_said.html", {
+        "told": _said(result, "tell"), "done_key": "talk", "done_was": text})
 
 
 @router.post("/you/unsure/{n}/tell", response_class=HTMLResponse)

@@ -11,6 +11,7 @@ refused with what to do.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -59,7 +60,9 @@ def test_a_hand_edit_is_waited_on_a_bounded_number_of_times(tmp_path, monkeypatc
     path.parent.mkdir(exist_ok=True)
     path.write_text("unrelated edit\n")
     waits: list[float] = []
-    monkeypatch.setattr(answers.time, "sleep", waits.append)
+    clock = SimpleNamespace(**vars(answers.time))  # a copy: subprocess waits on the real one
+    monkeypatch.setattr(answers, "time", clock)
+    clock.sleep = waits.append
     with pytest.raises(answers.AnswerError) as refused:
         answers.done(home, item, session="ours", note="finished")
     assert len(waits) == answers.OUTCOME_DIRTY_RETRIES
@@ -69,7 +72,7 @@ def test_a_hand_edit_is_waited_on_a_bounded_number_of_times(tmp_path, monkeypatc
         waits.append(seconds)
         path.unlink()
 
-    monkeypatch.setattr(answers.time, "sleep", cleared)
+    clock.sleep = cleared
     waits.clear()
     receipt = answers.done(home, item, session="ours", note="finished")
     assert len(waits) == 1 and receipt.startswith("out-")

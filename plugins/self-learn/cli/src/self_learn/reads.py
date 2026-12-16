@@ -606,7 +606,20 @@ def _read_user_model(home: Path, args: dict) -> dict:
     return page.data(home)
 
 
+def _read_user_discussion(home: Path, args: dict) -> dict:
+    """One conversation about the model, with its draft and what that
+    would change (`portrait/discuss.py`)."""
+    from .portrait import discuss, page
+    _only(args, "id")
+    _gate(home)
+    try:
+        return discuss.data(home, _id(args, "id", discuss.ID_RE.pattern))
+    except page.PageError as exc:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, str(exc)) from exc
+
+
 READS: dict[str, Callable[[Path, dict], Any]] = {
+    "user-discussion": _read_user_discussion,
     "user-model": _read_user_model,
     "library": _read_library,
     "host-add-info": _read_host_add_info,
@@ -1107,6 +1120,7 @@ def _load_readers() -> None:
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
+    from .portrait import discuss  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401
 
     record_page.optional_producer("lesson_titles")

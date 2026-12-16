@@ -105,6 +105,8 @@ def strength(entry: dict, known: dict[str, dict], who: str = "you") -> str:
     against = [m for m in entry.get("against") or [] if m in known]
     if entry.get("source") == "own-words":
         text = "You told me this yourself." if who == "you" else "The person's own words."
+    elif not seen and str(entry.get("ref")).startswith("discussion:"):
+        text = f"{'You' if who == 'you' else 'They'} worked this out in a conversation about this model."
     elif not seen:
         text = "Noticed while going over decisions, not from a conversation read in full."
     else:

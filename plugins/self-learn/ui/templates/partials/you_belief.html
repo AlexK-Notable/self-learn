@@ -41,8 +41,17 @@
     {{ hidden(b, slot) }}<input type="hidden" name="verdict" value="not-me">
     <button type="submit" class="you-act" data-you-act="not-me">That’s not me</button>
   </form>
-  <button type="button" class="you-act you-act-ask" data-ask-about="{{ b.id }}" data-ask-title="{{ b.title }}">Ask it about this</button>
+  {{ talk_button("entry", b.id, "#said-" ~ b.id, b.talking) }}
 </div>
+{%- endmacro %}
+
+{#- Opening (or picking up) a conversation about one part of the page
+    (you_talk_routes.start). A refusal is said on the line at `at`. -#}
+{% macro talk_button(about, ref, at, talking=false, label=none) -%}
+<button type="button" class="you-act you-act-talk" hx-post="/you/talk/start" hx-swap="none"
+  hx-vals='{{ {"about": about, "ref": ref, "at": at} | tojson }}' data-you-act="talk">
+  {{- label or ("Back to your conversation" if talking else "Talk it through") -}}
+</button>
 {%- endmacro %}
 
 {% macro undo_form(undo, slot, title) -%}

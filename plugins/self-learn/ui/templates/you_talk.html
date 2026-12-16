@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% import "partials/components.html" as ui %}
+{% import "partials/you_talk.html" as t %}
+{#- One conversation about the model (you_talk_routes): the talk on the
+    left, the draft and what it would do on the right; one column on a
+    narrow screen. static/you-talk.js streams the reply in and keeps what
+    is typed until it has been sent and taken. -#}
+{% block title %}Talking it over · You · self-learn{% endblock %}
+{% block page_kind %}you{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/you.css"><link rel="stylesheet" href="/static/you-talk.css">{% endblock %}
+{% block extra_scripts %}<script defer src="/static/you-talk.js"></script>{% endblock %}
+{% block content %}
+<div class="you-page talk-page"{% if v %} data-talk="{{ v.id }}"{% endif %}>
+<p class="talk-back"><a href="/you">Your page</a></p>
+{%- if not v %}
+{{ ui.page_header("Talking it over") }}
+{{ ui.state("error", gone, "/you", "Back to your page") }}
+{%- if detail %}<details class="ws-ids"><summary>What went wrong, for an agent</summary><code>{{ detail }}</code></details>{% endif %}
+{%- else %}
+<div class="talk-head">
+  {{ ui.page_header("Talking it over") }}
+  <div class="talk-about talk-about-{{ v.about.kind }}">
+    <p class="talk-about-label">{{ v.about.label }}{% if v.about.when %} <span class="talk-about-when">· started {{ v.about.when }}</span>{% endif %}</p>
+    {%- if v.about.kind != "all" %}<p class="talk-about-text">{{ v.about.text }}</p>{% endif %}
+    <a class="talk-about-link" href="{{ v.about.link }}">See it on your page</a>
+  </div>
+</div>
+
+<div class="talk-grid">
+  <div class="talk-main">
+    <p class="talk-pin" data-talk-pin aria-hidden="true" hidden>{{ v.about.label }}{% if v.about.kind != "all" %}: <span>{{ v.about.text }}</span>{% endif %}</p>
+    {{ t.log(v) }}
+    <div class="talk-compose" data-talk-form>
+      <label for="talk-text" class="visually-hidden">Your message</label>
+      <textarea id="talk-text" name="words" rows="3" data-talk-key="talk-{{ v.id }}"
+        placeholder="{% if v.said %}Say more, push back, or ask it something.{% else %}What feels off, or what would you like to know?{% endif %}"></textarea>
+      <div class="talk-compose-row">
+        <button type="button" class="you-send" data-talk-send>Send</button>
+        <span class="talk-hint">Ctrl+Enter sends. Enter starts a new line.</span>
+      </div>
+      <p class="you-said" id="talk-said" role="status" aria-live="polite"></p>
+      <p class="talk-moved" data-draft-moved hidden><a href="#talk-draft">The draft changed. See it below.</a></p>
+    </div>
+  </div>
+  <div class="talk-side">
+    {{ t.draft(v, flash) }}
+    {{ t.outcomes(v, waiting) }}
+  </div>
+</div>
+<div class="visually-hidden" id="talk-announce" aria-live="polite"></div>
+{%- endif %}
+</div>
+{% endblock %}

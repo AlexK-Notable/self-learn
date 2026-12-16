@@ -428,7 +428,16 @@ def _add_user_model_parser(sub) -> None:
     uask = um_sub.add_parser("ask", help="ask why it believes something (a real model call)")
     uask.add_argument("--question", required=True)
     uask.add_argument("--about", metavar="um-...")
-    for verb in (ulearn, utell, uanswer, urestore, uask):
+    udiscuss = um_sub.add_parser(
+        "discuss", help="talk part of the model through, with a draft you can apply (say and outcomes call a model)")
+    udiscuss.add_argument("step", choices=("start", "say", "outcomes", "clear", "apply", "undo"))
+    udiscuss.add_argument("id", nargs="?", metavar="disc-...")
+    udiscuss.add_argument("--about", choices=("entry", "portrait", "unsure", "guess", "all"), help="start: what it is about")
+    udiscuss.add_argument("--ref", help="start: the entry or guess id, or the place of the paragraph or question")
+    udiscuss.add_argument("--words", help="say: what you say")
+    udiscuss.add_argument("--draft", type=int, help="apply: the number of the draft you are looking at")
+    udiscuss.add_argument("--stream", action="store_true", help="say: print the reply as it is written, one JSON event a line")
+    for verb in (ulearn, utell, uanswer, urestore, uask, udiscuss):
         verb.add_argument("--json", action="store_true", dest="as_json")
 
     ulapse = um_sub.add_parser("lapse", help="mark one entry LAPSED")
@@ -5167,6 +5176,29 @@ def _cmd_statement(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _user_model_discuss(home: Path, args: argparse.Namespace) -> dict:
+    """One step of a conversation about the model (S-254)."""
+    from .portrait import discuss, page
+
+    if args.step == "start":
+        return discuss.start(home, args.about or "all", args.ref)
+    if not args.id:
+        raise page.PageError("Say which conversation: disc-...")
+    if args.step == "say":
+        def send(event: dict) -> None:
+            print(json.dumps(event, ensure_ascii=False), flush=True)
+
+        result = discuss.say(home, args.id, args.words or "", send=send if args.stream else None)
+        if args.stream:
+            send({"ev": "done", "text": result["reply"], **{k: result[k] for k in ("draft", "moved", "problem")}})
+        return result
+    if args.step == "apply":
+        if args.draft is None:
+            raise page.PageError("Say which draft: --draft N.")
+        return discuss.apply(home, args.id, args.draft)
+    return {"outcomes": discuss.outcomes, "clear": discuss.clear, "undo": discuss.undo}[args.step](home, args.id)
+
+
 def _user_model_person(home: Path, args: argparse.Namespace) -> int:
     """The verbs behind the person's page, and the reading by hand (S-253)."""
     from .portrait import job, page
@@ -5179,6 +5211,10 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
                              say=lambda line: print(line, file=sys.stderr, flush=True))
         elif verb == "ask":
             result = {"answer": page.ask(home, args.question, args.about)}
+        elif verb == "discuss":
+            result = _user_model_discuss(home, args)
+            if args.stream:
+                return EXIT_OK
         elif verb == "tell":
             result = page.tell(home, args.words)
         elif verb == "restore":
@@ -5194,7 +5230,7 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
     if args.as_json:
         print(json.dumps(result))
     else:
-        print(result.get("answer") or result.get("message") or json.dumps(result, indent=1))
+        print(result.get("answer") or result.get("reply") or result.get("message") or json.dumps(result, indent=1))
     return 1 if result.get("problem") else EXIT_OK
 
 
@@ -5218,7 +5254,7 @@ def _cmd_user_model(args: argparse.Namespace) -> int:
                     for e in entries:
                         print(f"  {e['id']} (r{e['r']}) {e['title']} — {e['status']}")
             return EXIT_OK
-        if args.user_model_command in ("learn", "tell", "answer", "restore", "ask"):
+        if args.user_model_command in ("learn", "tell", "answer", "restore", "ask", "discuss"):
             return _user_model_person(home, args)
         if args.user_model_command == "add":
             entry_id = user_model.add_entry(

@@ -1,0 +1,6 @@
+{#- A conversation's three live regions in one answer (you_talk_routes._parts);
+    the page swaps each into place by its id. -#}
+{%- import "partials/you_talk.html" as t -%}
+{{ t.log(v) }}
+{{ t.draft(v, flash) }}
+{{ t.outcomes(v, waiting) }}

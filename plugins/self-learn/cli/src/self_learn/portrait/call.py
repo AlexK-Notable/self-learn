@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -35,9 +36,11 @@ def _journal(home: Path, row: dict) -> None:
         stream.write(json.dumps(row) + "\n")
 
 
-def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float) -> str:
+def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float,
+           on_event: Callable[[dict], None] | None = None) -> str:
     """The model's answer to *prompt*. *task* is the ``models.*`` setting
-    that picks the model; *name* keeps parallel calls apart."""
+    that picks the model; *name* keeps parallel calls apart; *on_event* is
+    given the answer as it is written."""
     if locks.held_here(gitops.commit_lock_path(home)):
         raise RuntimeError("a model call must not hold the ledger lock")
     from ..invocation import failure_class
@@ -54,7 +57,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
         ),
         log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="portrait",
-        sidecar_key="portrait-" + name, skip_orphan_sweep=True,
+        sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
     )
     refused = ask.spec_billing(spec)
     if refused is not None:
