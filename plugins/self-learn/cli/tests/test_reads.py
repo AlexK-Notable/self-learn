@@ -166,7 +166,7 @@ def test_only_reads_are_offered():
         "attention", "bucket", "buckets", "case-reason", "config", "decisions", "health-detail",
         "host-add-info", "host-state", "inbox-item", "lessons", "library", "list", "locate",
         "mine-status", "nightly-run", "nightly-week", "packet", "record", "report", "status",
-        "summary-state", "weekly-archive", "weekly-report",
+        "summary-state", "user-model", "weekly-archive", "weekly-report",
     ]
 
 

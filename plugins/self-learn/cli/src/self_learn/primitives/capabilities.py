@@ -108,7 +108,10 @@ REQUIRES = {
                      "case index", "case refreeze"), _L),
     **dict.fromkeys(("statement add", "statement list"), _L),
     **dict.fromkeys(("grant add", "grant revoke", "grant list"), _L),
-    **dict.fromkeys(("user-model show", "user-model add", "user-model lapse"), _L),
+    **dict.fromkeys(("user-model show", "user-model add", "user-model lapse",
+                     "user-model tell", "user-model answer", "user-model restore"), _L),
+    # Both are model calls on the person's own conversations (S-253).
+    **dict.fromkeys(("user-model learn", "user-model ask"), frozenset({"ledger", "sdk"})),
     "doctor settings": _L,
     **dict.fromkeys(("doctor invocation", "doctor miner", "doctor premises"), frozenset({"sdk"})),
     **dict.fromkeys(("config get", "config set", "config unset"), _L),

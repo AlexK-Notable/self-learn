@@ -1,0 +1,118 @@
+"""The model as agents read it (the steward's and overseer's inputs)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from .. import user_model
+from . import moments
+
+#: What a belief is about. Closed, so the page can group them.
+SUBJECTS = {
+    "agents": "Working with agents",
+    "talk": "How you like to be spoken to",
+    "quality": "What good work looks like to you",
+    "risk": "Money, privacy and risk",
+    "attention": "Your time and attention",
+    "machine": "Your machines and tools",
+    "taste": "Taste",
+    "person": "You, generally",
+}
+
+HOW_TO_USE = """\
+This is what is known about the one person you act for. Decide as they would, which is not the same
+as applying a rule that mentions the subject. It is written to them, so "you" below means that person.
+
+- Ask what they would want here, and why. The reasons and the limits matter more than the titles.
+- Their own words come first, and newer words come before older ones.
+- Principles are in order: when two pull apart the earlier usually wins, unless an entry says what
+  it gives way to. The situation in front of you can still outweigh the order; say so when it does.
+- Look at how much stands behind an entry. One remark on a bad evening is not a way of life, and
+  "not yet seen by them" means it is our reading, which they may not recognise.
+- People change and contradict themselves. Where the record is split, or marked unsure, take the
+  course that is easiest for them to undo, and say plainly in your reasons that you were unsure.
+- Nothing here asks you to check with them more often. When it does not settle a question, use your
+  judgement and report what you did.
+- In your reasons, name the entry you leaned on (its um- id, in `dependencies.user_model`) and say
+  in a few words how it applies. Do not cite one that did not change your mind."""
+
+
+def portrait_path(home: Path) -> Path:
+    return home / "user-portrait.json"
+
+
+def portrait(home: Path) -> dict[str, Any]:
+    try:
+        found = json.loads(portrait_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def in_order(principles: list[dict], order: list[str]) -> list[dict]:
+    """The CURRENT principles, the distiller's order first."""
+    place = {entry_id: n for n, entry_id in enumerate(order)}
+    held = [e for e in principles if e.get("status") == "CURRENT"]
+    return sorted(held, key=lambda e: place.get(e["id"], len(place)))
+
+
+def _evidence(entry: dict, known: dict[str, dict], show: int) -> list[str]:
+    lines = []
+    for key, label in (("moments", "e.g."), ("against", "but")):
+        rows = [known[m] for m in entry.get(key) or [] if m in known]
+        for m in rows[-show:]:
+            words = f'"{m["quote"]}"' if m.get("quote") else f"chose: {m.get('picked')}"
+            lines.append(f"    {label} {str(m.get('at'))[:10]}, {m.get('project')}"
+                         + (f", {m['mood']}" if m.get("mood") not in (None, "plain") else "")
+                         + f": {words} ({m.get('situation')})")
+    return lines
+
+
+def entry_text(entry: dict, known: dict[str, dict], *, show: int = 1) -> str:
+    """One entry with its reason, its limits and what stands behind it."""
+    seen = ("" if entry.get("source") == "own-words"
+            else "they have confirmed this" if entry.get("confirmed_at")
+            else "not yet seen by them" if entry.get("provisional") is not False else "shown to them")
+    lines = [f"{entry['id']}@r{entry['r']}  {entry['title']}", f"    why: {entry.get('because')}"]
+    if entry.get("limits"):
+        lines.append(f"    limits: {entry['limits']}")
+    if entry.get("conditions"):
+        lines.append(f"    holds while: {', '.join(entry['conditions'])}")
+    if entry.get("yields_to"):
+        lines.append(f"    gives way to: {', '.join(entry['yields_to'])}")
+    lines.append(f"    behind it: {moments.strength(entry, known, 'they')}" + f" Held since {entry.get('held_since')}."
+                 + (f" ({seen})" if seen else ""))
+    return "\n".join(lines + _evidence(entry, known, show))
+
+
+def for_agents(home: Path) -> str:
+    """The whole model as one text. Raises when the store cannot be read;
+    the caller says so in the prompt instead of going without silently."""
+    containers = user_model.show(home)["containers"]
+    known = moments.load(home).moments
+    doc = portrait(home)
+
+    def held(letters: str) -> list[dict]:
+        return [e for c in letters for e in containers.get(c, []) if e.get("status") == "CURRENT"]
+
+    parts = [HOW_TO_USE]
+    if doc.get("portrait"):
+        parts.append("WHO THEY ARE (written to them)\n" + "\n\n".join(doc["portrait"]))
+    for title, entries, show in (
+        ("IN THEIR OWN WORDS", held("A"), 1),
+        ("FACTS ABOUT THEIR SETUP, FROM THEM", held("E"), 1),
+        ("HOW THEY DECIDE, most important first", in_order(containers.get("F", []), doc.get("order") or []), 2),
+        ("WHAT ELSE HAS BEEN NOTICED", held("BCD"), 1),
+    ):
+        if entries:
+            parts.append(title + "\n" + "\n\n".join(entry_text(e, known, show=show) for e in entries))
+    if doc.get("unsure"):
+        parts.append("NOT SURE\n" + "\n".join(f"- {u['text']}" for u in doc["unsure"]))
+    gone = [e for c in containers.values() for e in c if e.get("status") == "LAPSED"
+            and not str(e.get("changed_condition")).startswith("consolidated-into:")]
+    if gone:
+        parts.append("NO LONGER HELD (do not act on these)\n" + "\n".join(
+            f"{e['id']}@r{e['r']}  {e['title']}: {e.get('changed_condition')}" for e in gone[-20:]))
+    return "\n\n".join(parts) if len(parts) > 1 else "(nothing is known about them yet)"

@@ -361,7 +361,7 @@ requests = {
     'library': {}, 'host-add-info': {'scope': 'project', 'name': 'example'}, 'decisions': {},
     'nightly-run': {'run_id': 'run-bbbbbbbbbbbb'}, 'case-reason': {'case_id': item['subject']},
     'weekly-archive': {}, 'summary-state': {'kind': 'overseer-report', 'ref': 'latest'},
-    'health-detail': {}, 'nightly-week': {},
+    'health-detail': {}, 'nightly-week': {}, 'user-model': {},
 }
 assert set(requests) == set(reads.READS)
 for name, args in [*requests.items(), ('status', {'fast': True})]:

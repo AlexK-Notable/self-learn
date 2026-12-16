@@ -394,12 +394,13 @@ def _add_user_model_parser(sub) -> None:
     uadd.add_argument("--title", required=True)
     uadd.add_argument("--because", required=True)
     uadd.add_argument("--source", required=True, choices=sorted(user_model.SOURCES))
-    uadd.add_argument("--by", required=True, choices=sorted(user_model.ACTORS))
+    shells = sorted(user_model.ACTORS - {"distiller"})
+    uadd.add_argument("--by", required=True, choices=shells)
     uadd.add_argument("--held-since", dest="held_since", metavar="YYYY-MM-DD")
     uadd.add_argument("--conditions", metavar="key[,key]")
     uadd.add_argument("--ref")
     uadd.add_argument("--statements", metavar="stmt-...[,stmt-...]")
-    uadd.add_argument("--recorded-by", dest="recorded_by", choices=sorted(user_model.ACTORS))
+    uadd.add_argument("--recorded-by", dest="recorded_by", choices=shells)
     uadd.add_argument("--basis", metavar="um-...@r...[,um-...@r...]")
     # D-f: `--no-provisional` is GONE — the flag that let a caller create
     # an already-seen (`provisional: false`) system-reading entry at
@@ -412,12 +413,30 @@ def _add_user_model_parser(sub) -> None:
     # flag forward.
     uadd.add_argument("--json", action="store_true", dest="as_json")
 
+    ulearn = um_sub.add_parser(
+        "learn", help="read what is new in your conversations and rethink the model (real model calls)")
+    ulearn.add_argument("--chunks", type=int, help="read at most this many stretches (default: all)")
+    ulearn.add_argument("--no-distil", action="store_true", help="read only; leave the model as it is")
+    utell = um_sub.add_parser("tell", help="say something about yourself, in your words")
+    utell.add_argument("--words", required=True)
+    uanswer = um_sub.add_parser("answer", help="say whether one entry is right")
+    uanswer.add_argument("id", metavar="um-...")
+    uanswer.add_argument("--verdict", choices=("right", "not-me"))
+    uanswer.add_argument("--words", help="your own wording, which replaces the entry")
+    urestore = um_sub.add_parser("restore", help="put back an entry that was dropped")
+    urestore.add_argument("id", metavar="um-...")
+    uask = um_sub.add_parser("ask", help="ask why it believes something (a real model call)")
+    uask.add_argument("--question", required=True)
+    uask.add_argument("--about", metavar="um-...")
+    for verb in (ulearn, utell, uanswer, urestore, uask):
+        verb.add_argument("--json", action="store_true", dest="as_json")
+
     ulapse = um_sub.add_parser("lapse", help="mark one entry LAPSED")
     ulapse.add_argument("id", metavar="um-...")
     ulapse.add_argument("--changed-condition", dest="changed_condition")
     ulapse.add_argument("--contrary")
     ulapse.add_argument("--consolidated-into", dest="consolidated_into", metavar="um-...")
-    ulapse.add_argument("--by", required=True, choices=sorted(user_model.ACTORS))
+    ulapse.add_argument("--by", required=True, choices=shells)
     ulapse.add_argument("--at", metavar="YYYY-MM-DD")
     ulapse.add_argument("--json", action="store_true", dest="as_json")
 
@@ -5076,6 +5095,10 @@ def _cmd_statement(args: argparse.Namespace) -> int:
         return code
     try:
         if args.statement_command == "add":
+            if args.message_ref.startswith("page:"):  # S-253: only the page itself writes these
+                print("self-learn statement add: a page: reference is written only by the person's own "
+                      "page (`user-model tell`); give the transcript line they typed the words on", file=sys.stderr)
+                return EXIT_USAGE
             # C7 (attention round, design r2 §3.9): an agent's shell records
             # as `agent`, never as the person. The words stay the user's
             # through the transcript ref rule 10 checks. Only this CLI
@@ -5144,6 +5167,37 @@ def _cmd_statement(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _user_model_person(home: Path, args: argparse.Namespace) -> int:
+    """The verbs behind the person's page, and the reading by hand (S-253)."""
+    from .portrait import job, page
+    from .portrait.call import CallFailed
+
+    verb = args.user_model_command
+    try:
+        if verb == "learn":
+            result = job.run(home, chunks=args.chunks, distilling=False if args.no_distil else None,
+                             say=lambda line: print(line, file=sys.stderr, flush=True))
+        elif verb == "ask":
+            result = {"answer": page.ask(home, args.question, args.about)}
+        elif verb == "tell":
+            result = page.tell(home, args.words)
+        elif verb == "restore":
+            result = page.restore(home, args.id)
+        else:
+            result = page.answer(home, args.id, verdict=args.verdict, words=args.words)
+    except job.Busy:
+        print("A reading is already under way.", file=sys.stderr)
+        return EXIT_USAGE
+    except (page.PageError, CallFailed, statements.StatementError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.as_json:
+        print(json.dumps(result))
+    else:
+        print(result.get("answer") or result.get("message") or json.dumps(result, indent=1))
+    return 1 if result.get("problem") else EXIT_OK
+
+
 def _cmd_user_model(args: argparse.Namespace) -> int:
     """`user-model show|add|lapse` (U2). No `mark-seen` verb here —
     §3a.4: "an entry is marked seen only via `case observe --kind
@@ -5164,6 +5218,8 @@ def _cmd_user_model(args: argparse.Namespace) -> int:
                     for e in entries:
                         print(f"  {e['id']} (r{e['r']}) {e['title']} — {e['status']}")
             return EXIT_OK
+        if args.user_model_command in ("learn", "tell", "answer", "restore", "ask"):
+            return _user_model_person(home, args)
         if args.user_model_command == "add":
             entry_id = user_model.add_entry(
                 home,
@@ -5699,7 +5755,7 @@ def _main(argv: list[str] | None = None) -> int:
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
     # `read` (02 §3a.10b) is a pure read, answered exactly as the host
     # service's listener answers it, and the listener starts no mining run.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title"):
+    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used

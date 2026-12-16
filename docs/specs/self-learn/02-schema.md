@@ -875,6 +875,10 @@ older home):*
   cases/<yyyy-mm>/case-<8hex>.md   # decision cases (§3a); one per decision
   user-statements.jsonl            # append-only; the user's own words (§3a)
   user-model.md                    # the model of the user (§3a)
+  user-moments.jsonl               # what it was learned from (§3a.14)
+  user-foresight.jsonl             # their decisions, guessed before they were learned from
+  user-portrait.json               # who they are, in prose, and the order of the principles
+  user-talk.jsonl                  # what they asked the model about itself
   overseer/{<date>-report.md, latest-report.md, coverage.yaml,
     open-questions.yaml, withdrawn.yaml, evaluation-<date>.md,
     journal/<date>-<run>.md}        # the overseer's own
@@ -1807,7 +1811,7 @@ own subtree.*
 
 1. `<ledger>/cases/**` (including committed delegated-run manifests at
    `<ledger>/cases/runs/<run_id>.json`), `<ledger>/user-statements.jsonl`,
-   `<ledger>/user-model.md`, and `<ledger>/overseer/**` (the overseer's own
+   `<ledger>/user-model.md`, the `user-*` files of §3a.14, and `<ledger>/overseer/**` (the overseer's own
    subtree — reports, the coverage record, open questions, evaluations) are
    ledger truth: written only under `intents.ledger_write`, committed in the
    same section, secret-scanned before commit, never edited by an agent's
@@ -2903,7 +2907,7 @@ a new line naming the line it amends.
   checked by rule 11 of §3a.6: the row must exist and be sealed, be
   `role: user, origin: typed` of kind `reply` or `question`, and hold the
   words; unlike a transcript, a missing or still-pending row refuses).
-  Grammar: `^(transcript:.+#L\d+|conversation:obs-[0-9a-f]{8}|workspace:att-[0-9a-f]{12}#T\d+)$`.
+  Grammar: `^(transcript:.+#L\d+|conversation:obs-[0-9a-f]{8}|workspace:att-[0-9a-f]{12}#T\d+|page:you#[0-9a-f]{8})$`.
   `answers.ref` is not validated by kind, so a conflict ruling answers
   `conflict:<stmt-a>+<stmt-b>` as an `instruction` with no further form.
   Dedupe key: `(source.message_ref, verbatim)`.
@@ -3032,6 +3036,7 @@ updated_by: human           # human | steward | overseer | agent
 | `## B. System readings the user has seen` | `system-reading, provisional: false`; ≥1 `stmt-…` each | nobody directly — an entry moves here when a presentation record names it in `entries` (§3a.2) | steward, overseer, human, agent |
 | `## C. System readings, provisional` | `system-reading, provisional: true`; ≥1 `stmt-…` each | steward; overseer, including a consolidation of two or more entries into one, with a `basis` citing the lapsed entries and their statements | steward, overseer, human, agent |
 | `## D. Observed regularities` | system readings whose reference is telemetry or receipts rather than one episode; `provisional` as above; ≥1 `stmt-…` where the regularity is about a preference, else the telemetry refs alone | overseer | overseer, human, agent |
+| `## F. How the user decides` *(S-253)* | principles distilled from the evidence, `provisional` until seen | the distiller (§3a.14) | human or agent; overseer, distiller |
 | `## E. Declared conditions` | facts about the environment no probe observes (§3a.5) | human or agent; steward or overseer with an own-words reference | human or agent; steward or overseer, when the feed starts observing the key |
 
 One entry, and the same entry after its condition clears:
@@ -5990,6 +5995,57 @@ five plain sentences, no ids) is accepted, not required: the runner's
 heading check takes the seven headings, with or without "Hand steps this
 week", each with or without "In short" first; an "In short" written
 elsewhere is moved first, like any misordered heading.
+
+### 3a.14 The model of the user, learned on purpose *(S-253)*
+
+The entries of §3a.4 used to be a by-product of other work. A nightly job now
+keeps them from the person's own conversations (`portrait/`). It is a model of
+a person, not a rule set: each belief keeps the words and the situation it came
+from and the times it did not hold.
+
+**Files**, all ledger content: `user-moments.jsonl`, `user-foresight.jsonl`,
+`user-talk.jsonl` (append only; a damaged row is skipped) and
+`user-portrait.json` (replaced whole). Beliefs stay in `user-model.md`.
+
+- **Words.** What counts as the person's typing is rule 10 of §3a.6. In a
+  multiple-choice answer the typed part is theirs; the clicked label is kept
+  apart as `picked`, never as a quote. Pasted text is cut to a marker.
+  `miner.skip_sessions`, self-learn's own sessions and scheduled jobs are not
+  read. Turns newer than an hour wait.
+- **Moments.** `{op: moment, id: mo-<8 hex>, at, ref, uuid, project, quote,
+  picked, situation, shows, mood, call}`. A quote that is not in the turn, or a
+  row that trips the secret scan, is dropped. `call: {before, did}` is a
+  decision as it stood before they made it, and what they did. A
+  `{op: read, through, turns, sessions, refused, passed_over?}` row committed
+  with each stretch is the bookmark. A stretch that fails three times for its
+  own sake is passed over; a missing login or quota never counts.
+- **Foresight.** Decisions newer than what the model learned are guessed from
+  the model first; a second session compares (`same | partly | different`).
+- **Distilling.** Runs when eight moments are new, when the person answered
+  something, or a week after the last one if any moment is new. It proposes
+  principles (container F; at least three moments, from two conversations or
+  more), beliefs (container D), evidence for or against an entry, and drops; it
+  orders the principles and writes the portrait and what is unsure. Code checks
+  the proposal and returns it with the faults, twice at most, before applying it
+  in one commit with actor `distiller`. Containers A and E are out of its reach.
+  So is every entry the person wrote on their page, confirmed or put back: no
+  job may drop or reword it (`user_model.vouched`), only add evidence to it.
+- **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
+  `against`, `confirmed_at`. Adding evidence does not bump `r`. How strong an
+  entry is gets counted from its moments when it is read and is never stored.
+- **The person's acts** (`user-model answer | tell | restore`) write at once,
+  with no model call, and refuse an agent's shell. Their words become a
+  statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
+  the one they answered. An entry they say is not them lapses and is shown to
+  the distiller so it is not inferred again.
+- **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
+  the overseer's `how-they-decide.md`. Their own words first, then the
+  principles in order, then the beliefs, each with its limits, its evidence and
+  whether they have seen it. Nothing waits for them to look.
+- **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
+  a night before the steward, at most four stretches. `self-learn user-model
+  learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
+  on), `models.user_reader`, `models.user_distiller`.
 
 ## 4. Managed sections (the compile targets' contract)
 

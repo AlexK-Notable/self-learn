@@ -60,7 +60,10 @@ STMT_ID_RE = re.compile(r"^stmt-[0-9a-f]{8}$")
 #: `workspace:att-<12 hex>#T<n>` (attention round, design r2 §3.4.2): a row
 #: the person typed into an inbox item's decision workspace.
 _MESSAGE_REF_RE = re.compile(
-    r"^(transcript:.+#L\d+|conversation:obs-[0-9a-f]{8}|workspace:att-[0-9a-f]{12}#T\d+)$"
+    r"^(transcript:.+#L\d+|conversation:obs-[0-9a-f]{8}|workspace:att-[0-9a-f]{12}#T\d+"
+    # S-253: words typed on the person's own page (`portrait/page.py`), which
+    # refuses an agent's shell; the statement row is their only record.
+    r"|page:you#[0-9a-f]{8})$"
 )
 
 

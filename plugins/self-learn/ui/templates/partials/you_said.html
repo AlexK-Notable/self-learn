@@ -1,0 +1,7 @@
+{#- The line under a form on the "You" page: a refusal (the form and its
+    text are left as they were), or what was told, in place of the form. -#}
+{%- if error -%}
+<span class="you-error" role="alert">{{ error }}</span>
+{%- elif told -%}
+<p class="you-told" role="status" tabindex="-1" data-you-focus data-draft-done="{{ done_key }}" data-draft-was="{{ done_was }}">{{ told }}</p>
+{%- endif -%}

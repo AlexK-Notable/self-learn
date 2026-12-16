@@ -1,7 +1,7 @@
 """The model of the user (U2, `02-schema.md` §3a.4, S-65).
 
-``<ledger>/user-model.md`` — one Markdown file, YAML frontmatter, five
-containers (A-E) grouping entries by source. **No entry is ever deleted
+``<ledger>/user-model.md`` — one Markdown file, YAML frontmatter, six
+containers (A-F) grouping entries by source. **No entry is ever deleted
 or edited into a different claim** — a change is either a new
 ``LAPSED`` status (naming its date and cause) or a brand new entry.
 **There is no time-based lapse anywhere in this module** — D6, seam
@@ -45,12 +45,13 @@ a content difference; see this unit's report for the note."""
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from . import gitops, intents, sentinel
 from .primitives import chrono, fsops
@@ -67,18 +68,23 @@ __all__ = [
     "UserModelError",
     "UserModelUsageError",
     "add_entry",
+    "fresh_entry",
     "lapse_entry",
+    "lapsed",
     "mark_seen",
+    "revise",
+    "vouched",
     "show",
 ]
 
-CONTAINERS = ("A", "B", "C", "D", "E")
+CONTAINERS = ("A", "B", "C", "D", "E", "F")
 _CONTAINER_TITLES = {
     "A": "## A. From the user's own words",
     "B": "## B. System readings the user has seen",
     "C": "## C. System readings, provisional",
     "D": "## D. Observed regularities",
     "E": "## E. Declared conditions",
+    "F": "## F. How the user decides",
 }
 #: §3a.4 table — who may ADD directly to each container. B is empty on
 #: purpose: "nobody writes here directly — an entry moves here when a
@@ -89,23 +95,28 @@ _WHO_MAY_ADD: dict[str, frozenset[str]] = {
     "A": frozenset({"human", "agent", "steward", "overseer"}),
     "B": frozenset(),
     "C": frozenset({"steward", "overseer"}),
-    "D": frozenset({"overseer"}),
+    "D": frozenset({"overseer", "distiller"}),
     "E": frozenset({"human", "agent", "steward", "overseer"}),
+    # S-253: the principles the user decides by. Only the distilling
+    # session writes here (`portrait/distil.py`), over all the evidence at
+    # once, so they stay one coherent set.
+    "F": frozenset({"distiller"}),
 }
 #: Who may mark an entry LAPSED, per container.
 _WHO_MAY_LAPSE: dict[str, frozenset[str]] = {
     "A": frozenset({"human", "agent", "steward", "overseer"}),
-    "B": frozenset({"human", "agent", "steward", "overseer"}),
-    "C": frozenset({"human", "agent", "steward", "overseer"}),
-    "D": frozenset({"human", "agent", "overseer"}),
+    "B": frozenset({"human", "agent", "steward", "overseer", "distiller"}),
+    "C": frozenset({"human", "agent", "steward", "overseer", "distiller"}),
+    "D": frozenset({"human", "agent", "overseer", "distiller"}),
     "E": frozenset({"human", "agent", "steward", "overseer"}),
+    "F": frozenset({"human", "agent", "overseer", "distiller"}),
 }
 #: Same universe as `cases.ACTORS` / `statements.RECORDED_BY_VALUES` (`agent`
 #: joined in the attention round, C7: an agent records its own act as its own)
 #: — kept as this module's own constant so this module never imports
 #: `cases` (which imports THIS module, for `mark_seen`; a reverse import
 #: would cycle).
-ACTORS = frozenset({"human", "steward", "overseer", "agent"})
+ACTORS = frozenset({"human", "steward", "overseer", "agent", "distiller"})
 SOURCES = frozenset({"own-words", "system-reading"})
 STATUSES = frozenset({"CURRENT", "LAPSED"})
 
@@ -206,7 +217,7 @@ def _refuse_structural_fields(
 
 _DELIM = "---"
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n(.*)$", re.DOTALL)
-_CONTAINER_HEADING_RE = re.compile(r"^## ([A-E])\.[^\n]*$", re.MULTILINE)
+_CONTAINER_HEADING_RE = re.compile(r"^## ([A-F])\.[^\n]*$", re.MULTILINE)
 _ENTRY_HEADING_RE = re.compile(
     r"^### (um-[0-9a-f]{4}) — (.*?)\s+\(r(\d+)\)\s*$", re.MULTILINE
 )
@@ -292,6 +303,12 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
     return out
 
 
+#: S-253, all optional. Free text is kept as text even when it
+#: looks like a list or a boolean; the rest are lists of plain ids.
+_TEXT_FIELDS = frozenset({"about", "limits", "confirmed_at"})
+_ID_LIST_FIELDS = ("yields_to", "moments", "against")
+
+
 def _parse_entry_fields(body: str) -> dict:
     fields: dict[str, Any] = {}
     for raw in body.splitlines():
@@ -301,7 +318,8 @@ def _parse_entry_fields(body: str) -> dict:
         key, sep, value = line[2:].partition(": ")
         if not sep:
             continue
-        fields[key.strip()] = _parse_scalar(value.strip())
+        name = key.strip()
+        fields[name] = value.strip() if name in _TEXT_FIELDS else _parse_scalar(value.strip())
     return fields
 
 
@@ -483,6 +501,9 @@ def _render_entry(e: dict) -> str:
     lines = [f"### {e['id']} — {e['title']}          (r{e['r']})"]
     lines.append(f"- held_since: {e['held_since']}")
     lines.append(f"- because: {e['because']}")
+    for name in ("about", "limits"):
+        if e.get(name):
+            lines.append(f"- {name}: {e[name]}")
     lines.append(f"- conditions: {_fmt_list(e.get('conditions') or [])}")
     lines.append(f"- status: {e['status']}")
     if e["status"] == "LAPSED":
@@ -497,6 +518,11 @@ def _render_entry(e: dict) -> str:
         lines.append(f"- recorded_by: {e['recorded_by']}")
     if e.get("basis"):
         lines.append(f"- basis: {_fmt_list(e['basis'])}")
+    for name in _ID_LIST_FIELDS:
+        if e.get(name):
+            lines.append(f"- {name}: {_fmt_list(e[name])}")
+    if e.get("confirmed_at"):
+        lines.append(f"- confirmed_at: {e['confirmed_at']}")
     if "provisional" in e and e["provisional"] is not None:
         lines.append(f"- provisional: {'true' if e['provisional'] else 'false'}")
     return "\n".join(lines) + "\n"
@@ -746,6 +772,9 @@ def lapse_entry(
                 raise UserModelError(f"user-model lapse: container {letter} may not be lapsed by {by!r}")
             if found.get("status") == "LAPSED":
                 raise UserModelError(f"user-model lapse: {entry_id} is already LAPSED")
+            if by in ("steward", "overseer", "distiller") and vouched(found):
+                raise UserModelError(
+                    f"user-model lapse: the user wrote or confirmed {entry_id} themselves; only they drop it")
 
             new_entry = dict(found)
             new_entry["r"] = int(found["r"]) + 1
@@ -888,12 +917,106 @@ def mark_seen(home: Path | str, entry_id: str) -> Path:
     return path
 
 
+# ------------------------------------------------- many changes, one commit
+
+_R = TypeVar("_R")
+
+
+def one_line(text: str) -> str:
+    """*text* as this file can hold it: one line, no leading heading mark."""
+    return " ".join(text.split()).lstrip("#").strip()
+
+
+def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any) -> dict:
+    """Append a new CURRENT entry to *container* and return it; for an
+    ``edit`` passed to :func:`revise`. The caller has checked the text."""
+    entry: dict[str, Any] = {
+        "id": _new_um_id(containers), "r": 1, "held_since": chrono.now_iso()[:10],
+        "conditions": [], "status": "CURRENT", "source": "system-reading", "ref": None,
+        **fields,
+    }
+    if entry["source"] == "system-reading":
+        entry.setdefault("provisional", True)
+    containers[container].append(entry)
+    return entry
+
+
+def vouched(entry: dict) -> bool:
+    """The person wrote this on their page, or said it is right. No job may
+    drop or reword it; only they can."""
+    return bool(entry.get("confirmed_at")) or (
+        entry.get("source") == "own-words" and entry.get("recorded_by") == "human")
+
+
+def lapsed(entry: dict, why: str) -> None:
+    """Mark *entry* (inside an ``edit``) as no longer held, saying why."""
+    entry.update(r=int(entry["r"]) + 1, status="LAPSED",
+                 lapsed_at=chrono.now_iso()[:10], changed_condition=one_line(why))
+
+
+def commit_files(home: Path, writes: dict[Path, str], *, op: str, subject: str,
+                 body: str | None = None) -> None:
+    """Write *writes* and commit them as one recorded transaction. Called
+    under the ledger lock. A refused commit puts every file back."""
+    paths = list(writes)
+    before = {p: p.read_bytes() if p.is_file() else None for p in paths}
+    intent = intents.begin(home, op, paths, subject)
+    for path, text in writes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fsops.atomic_write(path, text, fsync=True)
+    intents.complete(intent)
+    try:
+        gitops.stage_and_commit(home, paths, subject, body)
+    except gitops.GitOpsError:
+        for path, old in before.items():
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                fsops.atomic_write(path, old, fsync=True)
+        gitops.unstage(home, paths)
+        intents.finish(intent)
+        raise
+    intents.finish(intent)
+
+
+def revise(
+    home: Path | str, edit: Callable[[dict[str, list[dict]]], _R], *, by: str, message: str,
+    body: str | None = None, also: Callable[[_R], dict[Path, str]] | None = None,
+) -> _R:
+    """Apply *edit* to the entries and commit the result once (S-253).
+
+    *edit* runs under the ledger lock on the entries as they are at that
+    moment, so it must re-check anything it decided earlier; raising from it
+    writes nothing. *also* names other ledger files that belong to the same
+    change."""
+    home = Path(home)
+    if by not in ACTORS:
+        raise UserModelUsageError(f"user-model: by must be one of {sorted(ACTORS)}, got {by!r}")
+    hold = sentinel.hold()
+    sentinel.heartbeat()
+    try:
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+            fm, loaded = _load(home)
+            containers = copy.deepcopy(loaded)
+            result = edit(containers)
+            new_fm = {**fm, "revision": int(fm.get("revision") or 0) + 1,
+                      "updated_at": chrono.now_iso(), "updated_by": by}
+            if by == "human":  # read by `portrait/job.py`: they said something new
+                new_fm["answered_at"] = new_fm["updated_at"]
+            writes = {_doc_path(home): _render_doc(new_fm, containers), **(also(result) if also else {})}
+            commit_files(home, writes, op="user-model", subject=message, body=body)
+    finally:
+        hold.release()
+    return result
+
+
 # ---------------------------------------------------------------- show
 
 
 def show(home: Path | str) -> dict:
     """Read-only: the whole document as `{"frontmatter": {...},
-    "containers": {"A": [...], ..., "E": [...]}}`."""
+    "containers": {"A": [...], ..., "F": [...]}}`."""
     home = Path(home)
     fm, containers_map = _load(home)
     return {"frontmatter": fm, "containers": containers_map}

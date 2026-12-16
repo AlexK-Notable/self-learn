@@ -1208,6 +1208,16 @@ REGISTRY: tuple[Setting, ...] = (
         tier="C",
     ),
     Setting(
+        name="user_model.enabled",
+        env_var=None,
+        config_section="user_model",
+        config_key="enabled",
+        kind="bool",
+        default=True,
+        description="read new conversations each night and keep the model of the user current (S-253)",
+        tier="C",
+    ),
+    Setting(
         name="steward.enabled",
         env_var=None,
         config_section="steward",
@@ -1965,6 +1975,26 @@ REGISTRY: tuple[Setting, ...] = (
         default="haiku",
         description="model id for lesson titles and weekly report headlines and gists",
         direction="env-first",
+    ),
+    # S-253. The reading is many short judgements; putting them
+    # together is the one place that needs the strongest model.
+    Setting(
+        name="models.user_reader",
+        env_var=None,
+        config_section="models",
+        config_key="user_reader",
+        kind="str",
+        default="opus",
+        description="model id that finds, in your conversations, the moments that say something about you",
+    ),
+    Setting(
+        name="models.user_distiller",
+        env_var=None,
+        config_section="models",
+        config_key="user_distiller",
+        kind="str",
+        default="fable",
+        description="model id that works out how you decide, and answers your questions about it",
     ),
 )
 

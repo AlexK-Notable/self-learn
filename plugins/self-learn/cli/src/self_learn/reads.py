@@ -598,7 +598,16 @@ def _read_nightly_week(home: Path, args: dict) -> dict:
     return health_page.nightly_week(home, _day(args, "end") or date.today())
 
 
+def _read_user_model(home: Path, args: dict) -> dict:
+    """What self-learn believes about the person (`portrait/page.py`)."""
+    from .portrait import page
+    _only(args)
+    _gate(home)
+    return page.data(home)
+
+
 READS: dict[str, Callable[[Path, dict], Any]] = {
+    "user-model": _read_user_model,
     "library": _read_library,
     "host-add-info": _read_host_add_info,
     "decisions": _read_decisions,

@@ -1,0 +1,313 @@
+"""The person's page: what it shows, and what they can do about it.
+
+Everything they do takes effect at once, with no model in between. Their
+own words replace what was inferred and no job may change them back."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .. import settings, statements, user_model
+from ..primitives import chrono
+from ..scan import scan as secret_scan
+from . import foresight, moments, view
+from .call import answer as model_answer
+from .call import cache_dir
+from .distil import NOT_THEM, TITLE_MAX
+
+SHOWN = 6
+WORDS_MAX = 4000
+
+
+class PageError(Exception):
+    """One sentence the person can read."""
+
+
+# ------------------------------------------------------------------ the read
+
+_CITED = re.compile(r"^- user_model: \[(.*)\]\s*$", re.M)
+_DATED = re.compile(r"^(?:opened_at|created_at): ['\"]?(\d{4}-\d{2}-\d{2})", re.M)
+_cases: dict[str, tuple[int, str, frozenset[str]]] = {}
+
+
+def _used(home: Path) -> dict[str, list[dict]]:
+    """Which decisions leaned on which entry, newest first. Case files
+    rarely change, so each is read again only when it does."""
+    found: dict[str, list[dict]] = {}
+    for path in (home / "cases").glob("[0-9]*/case-*.md"):
+        key = str(path)
+        try:
+            stamp = path.stat().st_mtime_ns
+            kept = _cases.get(key)
+            if kept is None or kept[0] != stamp:
+                text = path.read_text(encoding="utf-8")
+                cited = frozenset(i for line in _CITED.findall(text) for i in re.findall(r"um-[0-9a-f]{4}", line))
+                day = _DATED.search(text)
+                kept = (stamp, day.group(1) if day else path.parent.name, cited)
+                _cases[key] = kept
+        except (OSError, UnicodeError):
+            continue
+        for entry_id in kept[2]:
+            found.setdefault(entry_id, []).append({"case": path.stem, "date": kept[1]})
+    for rows in found.values():
+        rows.sort(key=lambda r: (r["date"], r["case"]), reverse=True)
+    return found
+
+
+def _moment(m: dict) -> dict:
+    row = {k: m.get(k) for k in ("id", "at", "project", "quote", "picked", "situation", "shows", "mood")}
+    if row["picked"]:  # the question and the other options are for the agents; the situation tells it here
+        row["picked"] = "; ".join(p.partition(" (asked: ")[0] for p in row["picked"].split(" | "))
+    return row
+
+
+def data(home: Path | str) -> dict[str, Any]:
+    home = Path(home)
+    containers = user_model.show(home)["containers"]
+    store = moments.load(home)
+    known = store.moments
+    doc = view.portrait(home)
+    used = _used(home)
+    entries = {e["id"]: e for c in containers.values() for e in c}
+
+    def names(ids: list[str] | None) -> list[dict]:
+        return [{"id": i, "title": entries[i]["title"]} for i in ids or []
+                if i in entries and entries[i]["status"] == "CURRENT"]
+
+    def belief(e: dict) -> dict:
+        rows = sorted((known[m] for m in e.get("moments") or [] if m in known),
+                      key=lambda m: str(m["at"]), reverse=True)
+        mine = e.get("source") == "own-words"
+        lapsed = e["status"] == "LAPSED"
+        into = str(e.get("changed_condition") or "").removeprefix("consolidated-into:")
+        why = e.get("changed_condition")
+        if lapsed and into in entries:
+            why = f"Became: {entries[into]['title']}"
+        uses = used.get(e["id"], [])
+        return {
+            "id": e["id"], "r": e["r"], "title": e["title"], "because": e.get("because"),
+            "limits": e.get("limits"), "yields_to": names(e.get("yields_to")), "about": e.get("about") or "person",
+            "strength": moments.strength(e, known),
+            "standing": "yours" if mine else "confirmed" if e.get("confirmed_at") else "unreviewed",
+            "moments": [_moment(m) for m in rows[:SHOWN]], "more_moments": max(0, len(rows) - SHOWN),
+            "against": [_moment(known[m]) for m in e.get("against") or [] if m in known],
+            "used": {"count": len(uses), "recent": uses[:5]},
+            "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
+            "dropped_because": why if lapsed else None,
+        }
+
+    held = {c: [e for e in containers[c] if e["status"] == "CURRENT"] for c in containers}
+    rest = [belief(e) for c in "BCD" for e in held[c]]
+    groups = [{"about": key, "label": label, "items": items} for key, label in view.SUBJECTS.items()
+              if (items := [b for b in rest if b["about"] == key])]
+    gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
+                  key=lambda e: str(e.get("lapsed_at")), reverse=True)
+    guesses = foresight.rows(home)
+    state = _state(home)
+    return {
+        "state": "ok" if store.through or any(held.values()) else "empty",
+        "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at")} if doc.get("portrait") else None,
+        "reading": {"through": store.through or None, "turns": store.turns, "moments": len(known),
+                    "conversations": store.sessions, "problem": state.get("problem")},
+        "principles": [belief(e) for e in view.in_order(containers["F"], doc.get("order") or [])],
+        "groups": groups,
+        "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
+        "dropped": [belief(e) for e in gone[:30]],
+        "unsure": [{"text": u.get("text"), "beliefs": names(u.get("beliefs")),
+                    "moments": [_moment(known[m]) for m in u.get("moments") or [] if m in known]}
+                   for u in doc.get("unsure") or [] if isinstance(u, dict)],
+        "foresight": {
+            "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
+            "recent": [{k: r.get(k) for k in ("at", "situation", "guessed", "did", "verdict", "why")}
+                       for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
+        } if guesses else None,
+        "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
+    }
+
+
+def _state(home: Path) -> dict:
+    try:
+        found = json.loads((cache_dir(home) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+# ------------------------------------------------------------------- the acts
+
+
+def _person_only() -> None:
+    if settings.agent_caller():
+        raise PageError("Only the person this is about answers here. An agent relaying their words uses "
+                        "`self-learn statement add` with the transcript line they typed them on.")
+
+
+def _entry(containers: dict[str, list[dict]], entry_id: str) -> tuple[str, dict]:
+    letter, entry = user_model._find(containers, entry_id)  # noqa: SLF001
+    if letter is None or entry is None:
+        raise PageError("That entry is no longer there. Reload the page to see what is.")
+    return letter, entry
+
+
+def _words(text: str) -> str:
+    text = text.strip()
+    if not user_model.one_line(text):
+        raise PageError("There were no words to keep.")
+    if len(text) > WORDS_MAX:
+        raise PageError(f"That is longer than {WORDS_MAX:,} characters. Say it a little shorter.")
+    if secret_scan(text):
+        raise PageError("That looks like it holds a password or key, so it was not saved.")
+    return text
+
+
+def _own_entry(containers: dict[str, list[dict]], text: str, statement: str, because: str) -> dict:
+    title = user_model.one_line(text)
+    full = title
+    if len(title) > TITLE_MAX:
+        title = title[:TITLE_MAX - 3].rsplit(" ", 1)[0] + "..."
+        because = f"{because} In full: {full}"
+    return user_model.fresh_entry(containers, "A", title=title, because=because, source="own-words",
+                                  ref=statement, recorded_by="human")
+
+
+def _say(home: Path, text: str, answering: dict | None) -> str:
+    """Keep the words as a statement of theirs, whatever becomes of them."""
+    return statements.add(
+        home, verbatim=text, recorded_by="human",
+        source={"message_ref": f"page:you#{uuid.uuid4().hex[:8]}", "surface": "page"},
+        answers={"kind": "proposition", "ref": f"{answering['id']}@r{answering['r']}" if answering else None,
+                 "text": answering["title"] if answering else None})
+
+
+def tell(home: Path, text: str) -> dict:
+    """Something they want known, as an entry in their own words."""
+    _person_only()
+    text = _words(text)
+    statement = _say(home, text, None)
+    entry = user_model.revise(home, lambda c: _own_entry(c, text, statement, "You wrote this on your page."),
+                              by="human", message="self-learn: user-model told by the person")
+    return {"entry": entry["id"], "standing": "yours", "message": "Kept, in your words. It counts from now on."}
+
+
+def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str | None = None) -> dict:
+    """Their answer to one entry: right, not them, or said their way."""
+    _person_only()
+    if (verdict is None) == (words is None):
+        raise PageError("Say either that it is right or not you, or put it in your own words.")
+    if words is not None:
+        text = _words(words)
+        _letter, old = _entry(user_model.show(home)["containers"], entry_id)
+        statement = _say(home, text, old)
+
+        def replace(containers: dict[str, list[dict]]) -> dict:
+            _l, entry = _entry(containers, entry_id)
+            new = _own_entry(containers, text, statement, f"You wrote this in place of: {entry['title'].rstrip('.')}.")
+            for key in ("about", "moments"):  # what led to it still stands behind their version
+                if entry.get(key):
+                    new[key] = entry[key]
+            if entry["status"] == "CURRENT":
+                user_model.lapsed(entry, f"consolidated-into:{new['id']}")
+            return new
+
+        made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded")
+        return {"entry": made["id"], "standing": "yours", "message": "Changed to your words. They count from now on."}
+
+    def mark(containers: dict[str, list[dict]]) -> dict:
+        _l, entry = _entry(containers, entry_id)
+        if entry["status"] != "CURRENT":
+            raise PageError("That one is already no longer held. Put it back first if it is right after all.")
+        if verdict == "right":
+            entry["confirmed_at"] = chrono.now_iso()[:10]
+            if "provisional" in entry:
+                entry["provisional"] = False
+        else:
+            user_model.lapsed(entry, NOT_THEM)
+        return entry
+
+    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}")
+    if verdict == "right":
+        return {"entry": entry["id"], "standing": "yours" if entry.get("source") == "own-words" else "confirmed",
+                "message": "Good to know."}
+    return {"entry": entry["id"], "standing": "dropped", "message": "Dropped. It won't be used again."}
+
+
+def restore(home: Path, entry_id: str) -> dict:
+    """Put back an entry that was dropped."""
+    _person_only()
+
+    def back(containers: dict[str, list[dict]]) -> dict:
+        _l, entry = _entry(containers, entry_id)
+        if entry["status"] == "LAPSED":
+            into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
+            _i, newer = user_model._find(containers, into)  # noqa: SLF001
+            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at"):
+                user_model.lapsed(newer, "you put back what it had replaced")
+            entry.update(r=int(entry["r"]) + 1, status="CURRENT")
+            if entry.get("source") != "own-words":  # they vouch for it, so no job drops it again
+                entry["confirmed_at"] = chrono.now_iso()[:10]
+                if "provisional" in entry:
+                    entry["provisional"] = False
+            entry.pop("lapsed_at", None)
+            entry.pop("changed_condition", None)
+        return entry
+
+    entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back")
+    standing = ("yours" if entry.get("source") == "own-words"
+                else "confirmed" if entry.get("confirmed_at") else "unreviewed")
+    return {"entry": entry["id"], "standing": standing, "message": "Put back."}
+
+
+# ------------------------------------------------------------------ the talk
+
+TALK_TIMEOUT = 180.0
+TALK = """\
+You speak for self-learn's model of a person, to that person. They are on the page that shows what is
+believed about them, and they ask about it: why something is believed, where it came from, what an
+agent would do with it, whether two things fit together.
+
+Answer as someone who has paid attention to them and is being asked about it, to their face. Lead with
+the answer. Quote their words exactly when they are the reason, and say when and where they said them.
+Say plainly when there is little behind a belief, when it is a guess, or when you do not know. If they
+are right and the model is wrong, say so without ceremony, and tell them that "Not quite" or "That's not
+me" beside the entry changes it at once. You cannot change anything yourself and never say you did.
+Speak to them as "you". No ids, no headings, no lists unless they ask for one. Usually a paragraph or two."""
+
+
+def _talk_path(home: Path) -> Path:
+    return home / "user-talk.jsonl"
+
+
+def ask(home: Path, question: str, about: str | None = None) -> str:
+    """Answer a question of theirs from the model and its evidence."""
+    question = _words(question)
+    known = moments.load(home).moments
+    parts = ["THE MODEL, AS THE AGENTS READ IT\n" + view.for_agents(home)]
+    if about:
+        _letter, entry = _entry(user_model.show(home)["containers"], about)
+        parts.append("THEY ASK ABOUT THIS ENTRY, with everything behind it\n" + view.entry_text(entry, known, show=40))
+        for row in _used(home).get(about, [])[:4]:
+            for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):
+                parts.append(f"A DECISION THAT LEANED ON IT, {row['date']}\n" + path.read_text(encoding="utf-8")[:3000])
+    else:
+        wanted = {w for w in re.findall(r"\w{4,}", question.lower())}
+        scored = [(len(wanted & set(re.findall(r"\w{4,}", json.dumps(m, ensure_ascii=False).lower()))), m)
+                  for m in known.values()]
+        near = [m for score, m in sorted(scored, key=lambda s: s[0], reverse=True)[:30] if score]
+        if near:
+            parts.append("MOMENTS THAT SHARE WORDS WITH THE QUESTION\n" + "\n".join(
+                json.dumps(_moment(m), ensure_ascii=False) for m in near))
+    earlier = moments.jsonl(_talk_path(home))[-4:]
+    if earlier:
+        parts.append("WHAT WAS SAID BEFORE\n" + "\n".join(f"They: {t['question']}\nYou: {t['answer']}" for t in earlier))
+    text = model_answer(home, task="user_distiller", name=f"talk-{int(time.time()):x}", doctrine=TALK,
+                        prompt="\n\n".join(parts) + f"\n\nTHEY ASK\n{question}", timeout=TALK_TIMEOUT)
+    if not settings.agent_caller() and not secret_scan(text):  # kept only when they asked
+        moments.append(home, _talk_path(home), [
+            {"at": chrono.now_iso(), "question": question, "answer": text, "about": about}],
+            subject="self-learn: user-model talk")
+    return text

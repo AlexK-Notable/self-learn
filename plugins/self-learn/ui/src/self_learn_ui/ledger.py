@@ -59,7 +59,7 @@ __all__ = [
     "attention_packet",
     "host_state",
     "library", "decisions", "nightly_run", "case_reason", "weekly_archive",
-    "summary_state", "health_detail", "nightly_week", "host_add_info",
+    "summary_state", "health_detail", "nightly_week", "host_add_info", "user_model",
     "inbox_item",
     "WeeklyReport",
     "weekly_report",
@@ -750,6 +750,14 @@ def health_detail(home: Path) -> dict:
 
 def host_add_info(home: Path, scope: str, name: str) -> dict:
     return _page(home, "host-add-info", dict(scope=scope, name=name), "default_mode")
+
+
+def user_model(home: Path) -> dict:
+    """What self-learn believes about the person (the "You" page): the
+    ``user-model`` read, asked of the host service first and then of
+    ``self-learn read user-model``. Only its ``state`` key is required
+    here; every other field is the page's to read defensively."""
+    return _page(home, "user-model", {}, "state")
 
 
 @dataclass(frozen=True)

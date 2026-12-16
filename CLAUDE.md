@@ -123,6 +123,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   rollback, drafts only), `skill_discovery` and `premises.enabled` on,
   `backfill_per_night` at 10, `rotation_days` at 90 (0 turns the rotation
   off) and `rotation_per_night` at `auto`.
+- `user_model.enabled` (S-253, tier C, ships on) is the nightly job that reads the
+  user's conversations and keeps the model of them; off is the rollback. `user-model
+  learn` and `user-model ask` make real model calls. `user-model answer|tell|restore`
+  are the person's alone and refuse an agent's shell: never work around that. An agent
+  relaying their words uses `statement add` with the transcript line.
 - The miner has one engine, the session engine (S-91); the digest engine was
   retired on 2026-11-12. `miner.engine` survives only as a key old configs may
   still carry: its one value is `session`, and an old `digest` reads as `session`

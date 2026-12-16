@@ -1,0 +1,96 @@
+"""One model answer for the portrait's jobs, on the subscription only."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, cast
+
+from .. import ask, attention_packet, gitops, invocation, settings
+from ..primitives import chrono, locks, names
+
+
+class CallFailed(Exception):
+    """``environment``: nothing was wrong with the request (no login, no
+    quota left), so it should not count against the text that was sent."""
+
+    def __init__(self, why: str, *, environment: bool = False) -> None:
+        super().__init__(why)
+        self.environment = environment
+
+
+def cache_dir(home: Path) -> Path:
+    return names.home_cache_for(names.cache_root(), home) / "portrait"
+
+
+def model(home: Path, which: str) -> str:
+    value, _source = settings.resolve_setting(home, settings.by_name(f"models.{which}"))
+    return cast(str, value)
+
+
+def _journal(home: Path, row: dict) -> None:
+    with (cache_dir(home) / "journal.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row) + "\n")
+
+
+def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float) -> str:
+    """The model's answer to *prompt*. *task* is the ``models.*`` setting
+    that picks the model; *name* keeps parallel calls apart."""
+    if locks.held_here(gitops.commit_lock_path(home)):
+        raise RuntimeError("a model call must not hold the ledger lock")
+    from ..invocation import failure_class
+    from ..invocation_sdk import lifecycle
+
+    work = cache_dir(home) / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    chosen = model(home, task)
+    spec = invocation.SessionSpec(
+        surface="ask", prompt=prompt, cwd=work, timeout=timeout,
+        containment=invocation.containment_for(
+            "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
+            read_denied_names=attention_packet.SECRET_DENY.names,
+        ),
+        log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
+        extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="portrait",
+        sidecar_key="portrait-" + name, skip_orphan_sweep=True,
+    )
+    refused = ask.spec_billing(spec)
+    if refused is not None:
+        raise CallFailed(f"It runs only on a Claude subscription: {refused}", environment=True)
+    lifecycle.sweep_orphan("ask", "portrait-" + name, spec.log)
+    started = time.monotonic()
+    outcome: Any = ask.summary_session(spec)
+    ok = bool(getattr(outcome, "ok", False))
+    row = {"at": chrono.now_iso(), "name": name, "model": chosen, "ok": ok,
+           "cost_usd": getattr(outcome, "cost_usd", None),
+           "duration_secs": round(time.monotonic() - started, 1)}
+    _journal(home, row)
+    text = str(getattr(outcome, "stdout", "") or "").strip()
+    if not ok:
+        if getattr(outcome, "failure", None) == "timeout":
+            raise CallFailed(f"The model did not answer within {timeout:g} seconds.")
+        raise CallFailed(ask._failure(outcome, home)[2],  # noqa: SLF001
+                         environment=failure_class.outcome_class(outcome) == "environment")
+    if not text:
+        raise CallFailed("The model answered with nothing.")
+    return text
+
+
+_FENCED = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.S)
+
+
+def as_json(text: str) -> dict:
+    """The JSON object in *text*, with or without a fence or words around."""
+    tries = [m.group(1) for m in _FENCED.finditer(text)]
+    if "{" in text:
+        tries.append(text[text.index("{"):text.rindex("}") + 1] if "}" in text else text)
+    for attempt in tries:
+        try:
+            value = json.loads(attempt)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise CallFailed("The answer was not the JSON asked for.")

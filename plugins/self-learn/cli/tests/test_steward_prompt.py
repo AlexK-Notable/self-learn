@@ -182,8 +182,8 @@ def test_user_model_lapsed_a_entry_renders_after_current_d_entry(tmp_path):
 
     assert d_id in um_text and a_id in um_text
     assert um_text.index(d_id) < um_text.index(a_id)
-    assert "LAPSED" in um_text
-    assert "changed_condition: report.destinations" in um_text
+    assert "NO LONGER HELD" in um_text
+    assert "own words test: report.destinations" in um_text
 
 
 # ------------------------------------------------ test 4: open cases
@@ -366,7 +366,7 @@ def test_user_model_container_order_is_a_b_e_before_c_then_lapsed(tmp_path):
     assert um.index(e_id) < um.index(c_id)
     # the LAPSED A entry renders after every CURRENT entry, including C.
     assert um.index(a_id) > um.index(c_id)
-    assert "the user has not yet seen this" in um
+    assert "not yet seen by them" in um
 
 
 # --------------------------------------------------- fold r1: S5 (superseded)

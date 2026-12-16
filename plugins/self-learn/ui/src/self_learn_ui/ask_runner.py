@@ -195,7 +195,7 @@ class AskRunner(ABC):
             except RuntimeError:
                 seconds = 0
         return {"running": not turn.finished, "seconds": seconds, "text": turn.text,
-                "result": turn.result}
+                "result": turn.result, "message": turn.message}
 
     def _relay(self, turn: AskTurn, event: dict) -> None:
         turn.absorb(event)
@@ -231,6 +231,17 @@ class AskRunner(ABC):
         under :func:`summary_key`. ``None`` when it started, else the
         refusal in words (the route answers 409). Only a click calls this;
         a page view never does. :meth:`stop` with the key stops it."""
+        raise NotImplementedError
+
+    async def start_command(self, key: str, argv: list[str], *, message: str = "") -> str | None:
+        """The "You" page's question: run ``self-learn <argv>`` once in the
+        background under *key*, sharing the cap, the watchdog and Stop with
+        the other turns. The command prints one JSON object at the end (no
+        stream); it is relayed as one ``done`` event (``text`` = its
+        ``answer``, ``data`` = the whole object), or as an ``error`` event
+        with the command's own sentence when it exits non-zero. *message*
+        is kept on the turn, so a page reopened meanwhile can say what was
+        asked. ``None`` when it started, else the refusal in words."""
         raise NotImplementedError
 
     async def shutdown(self) -> None:  # noqa: B027 - optional hook
@@ -335,6 +346,76 @@ class RealAskRunner(AskRunner):
         self._procs[key] = proc
         self._tasks[key] = asyncio.ensure_future(self._drive(turn, proc))
         return None
+
+    async def start_command(self, key: str, argv: list[str], *, message: str = "") -> str | None:
+        refused = self.refusal(key)
+        if refused is not None:
+            return refused
+        turn = self._begin(key, message, channel="command")
+        try:
+            proc = await procs.async_owned_child(
+                *self._argv_prefix, *argv,
+                env=self._full_env(), stdin=asyncio_subprocess.DEVNULL,
+                stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
+            )
+        except OSError as exc:
+            self._relay(turn, {"ev": "error", "code": "failed",
+                               "message": f"it could not be started: {exc}", "fix": None})
+            self._end(turn, None)
+            return None
+        self._procs[key] = proc
+        self._tasks[key] = asyncio.ensure_future(self._drive_once(turn, proc))
+        return None
+
+    async def _drive_once(self, turn: AskTurn, proc: asyncio_subprocess.Process) -> None:
+        """:meth:`start_command`'s rest: wait for the one JSON answer."""
+        deadline = self._turn_timeout() + self._watchdog_grace
+        try:
+            timed_out = False
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=deadline)
+            except TimeoutError:
+                uilog.log(f"command {turn.item}: watchdog after {deadline:.0f}s; terminating")
+                timed_out = True
+                await self._terminate(proc)
+                out, err = b"", b""
+            code = await proc.wait()
+            if os.name == "nt":
+                code = windows_stopped_code(proc, code)
+            data = None
+            if code == 0:
+                try:
+                    data = json.loads(out.decode("utf-8", "replace").strip() or "null")
+                except ValueError:
+                    data = None
+            if isinstance(data, dict):
+                answer = data.get("answer")
+                self._relay(turn, {"ev": "done", "text": answer if isinstance(answer, str) else "",
+                                   "data": data})
+            else:
+                lines = [ln for ln in err.decode("utf-8", "replace").strip().splitlines() if ln.strip()]
+                if timed_out:
+                    words = f"it took longer than {deadline:.0f} seconds and was stopped"
+                elif code == 0:
+                    words = "it finished without giving an answer"
+                else:
+                    words = lines[-1].strip()[-600:] if lines else f"it stopped (exit {code})"
+                self._relay(turn, {"ev": "error",
+                                   "code": "interrupted" if code in (-15, -9, 7) else "failed",
+                                   "message": words, "fix": None})
+            self._end(turn, code)
+        except asyncio.CancelledError:
+            await self._terminate(proc)
+            self._end(turn, None)
+            raise
+        finally:
+            self._procs.pop(turn.item, None)
+            self._tasks.pop(turn.item, None)
+            if os.name == "nt":
+                try:
+                    procs.release_owned(proc)
+                except Exception as exc:  # noqa: BLE001 - never replaces how the turn ended
+                    uilog.log(f"command {turn.item}: releasing the job of PID {proc.pid}: {exc!r}")
 
     async def _feed_windows(self, turn: AskTurn, proc: asyncio_subprocess.Process,
                             message: str) -> str | None:
@@ -549,6 +630,11 @@ SANDBOX_SUMMARY = ("(Sandbox: this summary is scripted. No model was called.) Th
                    "checked and nothing in it needs you.")
 
 
+#: The walk world's scripted answer to a question on the "You" page.
+SANDBOX_COMMAND_ANSWER = ("(Sandbox: this answer is scripted. No model was called.) A real answer "
+                          "would come from what it has read of your conversations.")
+
+
 def _summary_script(text: str = SANDBOX_SUMMARY) -> list[dict]:
     return [
         {"ev": "start", "model": "sandbox-fake"},
@@ -585,6 +671,10 @@ class FakeAskRunner(AskRunner):
         #: Humane UI lane 5: every summary start, ``(kind, ref, again)``.
         self.summary_calls: list[tuple[str, str, bool]] = []
         self.summary_script: list[dict] = _summary_script()
+        #: Every :meth:`start_command`, ``(key, argv)``, and what it plays.
+        self.command_calls: list[tuple[str, list[str]]] = []
+        self.command_script: list[dict] = [
+            {"ev": "done", "text": SANDBOX_COMMAND_ANSWER, "data": {"answer": SANDBOX_COMMAND_ANSWER}}]
         self.stops: list[str] = []
         self.login_checks = 0
         self._release: dict[str, asyncio.Event] = {}
@@ -610,6 +700,33 @@ class FakeAskRunner(AskRunner):
         self._release[key] = asyncio.Event()
         self._tasks[key] = asyncio.ensure_future(self._play_summary(turn, kind, ref))
         return None
+
+    async def start_command(self, key: str, argv: list[str], *, message: str = "") -> str | None:
+        refused = self.refusal(key)
+        if refused is not None:
+            return refused
+        self.command_calls.append((key, list(argv)))
+        turn = self._begin(key, message, channel="command")
+        self._release[key] = asyncio.Event()
+        self._tasks[key] = asyncio.ensure_future(self._play_command(turn))
+        return None
+
+    async def _play_command(self, turn: AskTurn) -> None:
+        try:
+            for event in self.command_script:
+                if event.get("ev") in ("done", "error") and self.hold:
+                    await self._release[turn.item].wait()
+                    if turn.item in self.stops:
+                        self._relay(turn, {"ev": "error", "code": "interrupted",
+                                           "message": "stopped by you", "fix": None})
+                        self._end(turn, 7)
+                        return
+                self._relay(turn, dict(event))
+                await asyncio.sleep(0)
+            self._end(turn, 0)
+        except asyncio.CancelledError:
+            self._end(turn, None)
+            raise
 
     async def _play_summary(self, turn: AskTurn, kind: str, ref: str) -> None:
         try:

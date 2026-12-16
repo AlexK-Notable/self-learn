@@ -128,6 +128,7 @@ def test_foundation_front_doors_render_each_section(tmp_path, monkeypatch):
     for name in ("settings", "list_items"):
         monkeypatch.setattr(ledger, name, lambda home, **kw: ledger.CliRead(data=[]))
     monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(ok=True))
+    monkeypatch.setattr(ledger, "user_model", lambda home: {"state": "empty"})
     client, app = make_client(make_env(tmp_path))
 
     async def deny_write(argv):
@@ -136,7 +137,7 @@ def test_foundation_front_doors_render_each_section(tmp_path, monkeypatch):
     monkeypatch.setattr(app.state.runner, "run", deny_write)
     pages = [("/", "Today"), ("/inbox", "Inbox"), ("/decisions", "Decisions"),
              ("/lessons", "Lessons"), ("/weekly-reports", "Weekly reports"),
-             ("/report", "Health"), ("/settings", "Settings")]
+             ("/report", "Health"), ("/you", "You"), ("/settings", "Settings")]
     # Inbox's full workspace read has its own fixture suite. The shell's
     # navigation works on a ledger whose most urgent item is already decided.
     for path, label in pages:

@@ -1,0 +1,93 @@
+"""The nightly run: read what is new, guess, learn.
+
+It runs before the steward, so the night's decisions are made from what the
+person said that day. Each step saves what it finished; one that fails says
+why on the page and is tried again the next night."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .. import attribution, intents, miner, settings, user_model
+from ..primitives import fsops, locks
+from . import foresight, moments, reader, view
+from .call import CallFailed, cache_dir
+from .distil import distil
+from .page import _state
+
+EVERY = 22 * 3600
+#: A night's reading, so a long backlog cannot hold up the other jobs; about
+#: twenty ordinary days of typing. The first reading of the history is
+#: `self-learn user-model learn`, which has no such limit.
+CHUNKS_A_NIGHT = 4
+GUESSES_A_NIGHT = 12
+#: New moments worth rethinking the model for, or this many days with any.
+ENOUGH = 8
+WEEK = 7 * 86400
+
+
+class Busy(Exception):
+    pass
+
+
+def enabled(home: Path) -> bool:
+    return bool(settings.resolve_setting(home, settings.by_name("user_model.enabled"))[0])
+
+
+def is_due(home: Path, now: float) -> bool:
+    if (not enabled(home) or intents.classify_status(home).stopped
+            or not miner.transcripts_root(home).is_dir()):
+        return False
+    last = _state(home).get("attempt")
+    return not isinstance(last, (int, float)) or last > now or now - last >= EVERY
+
+
+def _epoch(at: Any) -> float:
+    from ..provenance import _epoch as parse
+
+    return parse(at) or 0.0
+
+
+def worth_distilling(home: Path, now: float) -> bool:
+    """New evidence enough, or the person answered something."""
+    doc = view.portrait(home)
+    if not doc.get("learned"):
+        return bool(moments.load(home).moments)
+    new = sum(str(m["at"]) > doc["learned"] for m in moments.load(home).moments.values())
+    fm = user_model.show(home)["frontmatter"]
+    answered = _epoch(fm.get("answered_at")) > _epoch(doc.get("at"))
+    return new >= ENOUGH or answered or (new > 0 and now - _epoch(doc.get("at")) >= WEEK)
+
+
+@attribution.as_job("distiller")
+def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_NIGHT,
+        guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None,
+        say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
+    """One run. *distilling* None lets the evidence decide."""
+    now = time.time() if now is None else now
+    folder = cache_dir(home)
+    folder.mkdir(parents=True, exist_ok=True)
+    with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
+        state = {"attempt": now, "problem": None}
+        fsops.private_write(folder / "state.json", json.dumps(state))
+        done: dict[str, Any] = {"read": None, "guessed": 0, "distilled": None, "problem": None}
+        try:
+            done["read"] = reader.read(home, limit=chunks, say=say)
+            done["problem"] = done["read"]["problem"]
+            if done["problem"] is None:
+                try:
+                    done["guessed"] = foresight.guess(home, limit=guesses)
+                    say(f"guessed {done['guessed']} decisions")
+                except CallFailed as exc:  # a missed test never stops the learning
+                    say(f"no guesses this time: {exc}")
+                if worth_distilling(home, now) if distilling is None else distilling:
+                    say("rethinking the model")
+                    done["distilled"] = distil(home)
+        except CallFailed as exc:
+            done["problem"] = str(exc)
+        finally:
+            fsops.private_write(folder / "state.json", json.dumps({**state, "problem": done["problem"]}))
+        return done
