@@ -163,8 +163,8 @@ def test_the_night_never_brings_back_what_they_removed_or_reworded(learned, monk
     model(monkeypatch, drafted("Yes.", entries=[line("a", [entry], "You rebind books")],
                                portrait=[{"was": "You like linen.", "now": None}]))
     discuss.say(home, disc, "books only, and I don't care for linen")
-    assert job.worth_distilling(home, 0)
     discuss.apply(home, disc, 1)
+    assert job.worth_distilling(home, 0)
     mine = page.data(home)["principles"][0]
     assert mine["title"] == "You rebind books" and len(mine["moments"]) == 4  # what stood behind the old line
     again = {"changes": proposal(ids)["changes"], "order": [mine["id"], "root"], "unsure": []}
@@ -173,6 +173,25 @@ def test_the_night_never_brings_back_what_they_removed_or_reworded(learned, monk
     assert "Would rather fix the cause" in prompts[0].split("REPLACED THESE")[1].split("\n\n")[0]
     assert "had it removed: You like linen." in prompts[1]
     assert standing(home) == ["You rebind books"]
+
+
+def test_the_night_leaves_an_unapplied_draft_to_them(learned, monkeypatch):
+    home, entry, ids = learned
+    disc = discuss.start(home, "entry", entry)["discussion"]
+    model(monkeypatch, drafted("Split.", **split(entry, ids)), f"Fine.\n{discuss.MARK}\nnull")
+    discuss.say(home, disc, "toys are another matter")
+    assert not job.worth_distilling(home, 0)
+    change = {**proposal(ids)["changes"][0], "title": "You patch toys", "replaces": [entry]}
+    night = {"unsure": [], "portrait": ["You fix things once.", "You like linen."]}
+    prompts = model(monkeypatch, {**night, "changes": [change], "order": ["root"], "portrait": ["P."]},
+                    {**night, "changes": [], "order": [entry]}, f"Fine.\n{discuss.MARK}\nnull")
+    distil.distil(home)
+    assert "toys are another matter" not in prompts[0] and f"leave them as they are): {entry}" in prompts[0]
+    assert "is changing it now" in prompts[1] and "exactly: You like linen." in prompts[1]
+    assert standing(home) == ["Would rather fix the cause"] and not view.portrait(home).get("kept")
+    assert discuss.data(home, disc)["draft"]["fits"]
+    discuss.say(home, disc, "no, leave it")
+    assert job.worth_distilling(home, 0) and "toys are another matter" in discuss.for_distiller(home)
 
 
 def test_a_reworded_principle_still_gives_way_to_the_same_one(learned, monkeypatch):

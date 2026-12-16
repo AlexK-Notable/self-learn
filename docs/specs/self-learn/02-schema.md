@@ -6081,7 +6081,9 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one, applied or not.
+  new one. While a conversation holds an unapplied draft, the change is the
+  person's to make: the distiller does not read it, and may not touch the
+  entries and paragraphs the draft would change.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. Once a line it made has been changed again, there
   is nothing to undo.

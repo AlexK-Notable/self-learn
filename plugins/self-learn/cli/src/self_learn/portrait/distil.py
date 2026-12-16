@@ -140,7 +140,9 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     if replaced:
         parts.append("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)\n"
                      + "\n".join(f"- {t}" for t in sorted(replaced)))
-    doc = view.portrait(home)
+    doc, hold = _pinned(home)
+    if hold:
+        parts.append("THE PERSON IS IN THE MIDDLE OF CHANGING THESE (leave them as they are): " + ", ".join(sorted(hold)))
     pinned = [(title, doc[key]) for title, key in (
         ("PARAGRAPHS THEY AGREED TO (each must appear in the portrait exactly as it is here)", "kept"),
         ("PARAGRAPHS THEY HAD CHANGED OR REMOVED (do not say these again)", "gone")) if doc.get(key)]
@@ -179,13 +181,14 @@ def _ids(item: dict, key: str) -> list[str]:
 
 
 def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, dict],
-          doc: dict | None = None) -> list[str]:
+          doc: dict | None = None, hold: set[str] | None = None) -> list[str]:
     """What is wrong with the proposal, in words the model can act on.
-    *doc* is the portrait as it stands, for what the person pinned in it."""
+    *doc* is the portrait as it stands, for what the person pinned in it;
+    *hold*, the entries they are in the middle of changing."""
     doc = doc or {}
     wrong: list[str] = []
     entries = {e["id"]: e for c in containers.values() for e in c if e["status"] == "CURRENT"}
-    own = {e["id"] for c in containers for e in containers[c] if c in "AE" or user_model.vouched(e)}
+    own = {e["id"] for c in containers for e in containers[c] if c in "AE" or user_model.vouched(e) or e["id"] in (hold or ())}
     if not isinstance(proposed.get("changes"), list) or not isinstance(proposed.get("unsure") or [], list):
         return ["changes and unsure must be lists"]
     changes = [c for c in proposed["changes"] if isinstance(c, dict)]
@@ -228,7 +231,7 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
         if bad:
             wrong.append(f"{what}: no such entry {', '.join(bad[:5])}")
     if gone & own:
-        wrong.append(f"{', '.join(sorted(gone & own))}: the person wrote or confirmed it; it stays as it is")
+        wrong.append(f"{', '.join(sorted(gone & own))}: the person wrote or confirmed it, or is changing it now; it stays as it is")
     stands = ({e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - gone
               | {c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str)})
     if set(_ids(proposed, "order")) != stands:
@@ -259,6 +262,17 @@ def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
     return not_them, replaced
 
 
+def _pinned(home: Path) -> tuple[dict, set[str]]:
+    """The portrait as it stands, with every paragraph that must stay under
+    ``kept``, and the entries that must stay, for an unapplied draft."""
+    from . import discuss  # it builds on this module
+
+    doc = view.portrait(home)
+    hold, paragraphs = discuss.in_hand(home)
+    stays = [p for p in paragraphs if p in (doc.get("portrait") or [])]
+    return {**doc, "kept": list(dict.fromkeys([*(doc.get("kept") or []), *stays]))}, hold
+
+
 def _unpinned(doc: dict, prose: list[str], order: list[str]) -> list[str]:
     """What the person settled in a conversation (`discuss.py`) that a new
     portrait or order would undo."""
@@ -279,7 +293,8 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
-        touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e)}
+        pinned, hold = _pinned(home)  # as it is now: they may have settled something meanwhile
+        touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e) and i not in hold}
         refused = set().union(*_refused(containers))
         made: dict[str, dict] = {}
         changes = [c for c in proposed["changes"] if isinstance(c, dict)]
@@ -330,9 +345,9 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         unsure = [{"text": _text(u, "text", 1000), "beliefs": resolve(_ids(u, "beliefs")),
                    "moments": [m for m in _ids(u, "moments") if m in known]}
                   for u in proposed.get("unsure") or [] if isinstance(u, dict) and _text(u, "text", 1000)]
-        doc = view.portrait(home)  # as it is now: they may have settled something meanwhile
+        doc = view.portrait(home)
         order = resolve(_ids(proposed, "order"))
-        if late := _unpinned(doc, [p for p in proposed["portrait"] if isinstance(p, str)], order):
+        if late := _unpinned(pinned, [p for p in proposed["portrait"] if isinstance(p, str)], order):
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         answered = {s["text"] for s in doc.get("settled") or []}
         unsure = [u for u in unsure if u["text"] not in answered]
@@ -364,7 +379,7 @@ def distil(home: Path, *, upto: str | None = None) -> dict[str, int]:
                       prompt=prompt, timeout=TIMEOUT)
         try:
             proposed = as_json(text)
-            wrong = check(proposed, containers, seen, view.portrait(home))
+            wrong = check(proposed, containers, seen, *_pinned(home))
         except CallFailed as exc:
             wrong = [str(exc)]
         else:

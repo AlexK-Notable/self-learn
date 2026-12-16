@@ -758,10 +758,23 @@ def recent(home: Path, n: int = 12) -> list[dict]:
     return sorted(out, key=lambda r: r["at"], reverse=True)[:n]
 
 
+def _files(home: Path) -> list[list[dict]]:
+    return [rows for p in folder(home).glob("disc-*.jsonl") if (rows := moments.jsonl(p))]
+
+
+def in_hand(home: Path) -> tuple[set[str], list[str]]:
+    """The entries and paragraphs an unapplied draft would change. Whether
+    it goes in is the person's to choose, so no job touches them meanwhile."""
+    drafts = [live["draft"] for rows in _files(home) if (live := _live(rows))]
+    return ({i for d in drafts for i in _replaced(d)},
+            [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")])
+
+
 def _talks(home: Path) -> list[list[dict]]:
-    """Every conversation in which they said something, latest first."""
-    files = [moments.jsonl(p) for p in folder(home).glob("disc-*.jsonl")]
-    return sorted((r for r in files if r and any(x.get("who") == "you" for x in r)), key=lambda r: r[-1]["at"], reverse=True)
+    """Every conversation in which they said something and that holds no
+    unapplied draft, latest first."""
+    return sorted((r for r in _files(home) if _live(r) is None and any(x.get("who") == "you" for x in r)),
+                  key=lambda r: r[-1]["at"], reverse=True)
 
 
 def talked_since(home: Path, at: str) -> bool:
@@ -770,8 +783,8 @@ def talked_since(home: Path, at: str) -> bool:
 
 def for_distiller(home: Path) -> str:
     """What they said in these conversations, newest last, for the nightly
-    rethinking, which runs after every new one. What they applied is in the
-    model already; the oldest conversations make way when there are too many."""
+    rethinking, which runs after every new one. One with an unapplied draft
+    waits: its change is theirs to make. The oldest conversations make way when there are too many."""
     parts: list[str] = []
     for rows in _talks(home):
         state = "they applied a change" if _in_force(rows) else "nothing is applied; thinking aloud"
