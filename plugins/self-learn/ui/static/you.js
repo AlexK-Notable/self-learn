@@ -1,10 +1,11 @@
-// The "You" page (templates/you.html). Four small jobs:
+// The "You" page (templates/you.html). Five small jobs:
 // 1. The page is never reloaded under the person: every act updates its
 //    belief in place, so a ledger refresh broadcast is taken here.
 // 2. What they type is kept (sessionStorage) until it has been sent and
 //    taken, so a failed request or a refresh never loses it.
 // 3. Focus is not lost when the control that had it is swapped away.
 // 4. "Ask it about this" points the question box at one belief.
+// 5. The overview beside the page marks the part being read.
 (() => {
   "use strict";
   const page = document.querySelector(".you-page");
@@ -114,4 +115,40 @@
   }
   window.addEventListener("hashchange", openTarget);
   openTarget();
+
+  // The overview marks the part of the page being read: the last part
+  // whose heading has passed near the top of the window.
+  const marks = [...page.querySelectorAll(".you-toc a[data-toc]")]
+    .map(link => {
+      let id = "";
+      try { id = decodeURIComponent(link.getAttribute("href").slice(1)); } catch { /* skip */ }
+      return {link, target: id && document.getElementById(id)};
+    })
+    .filter(mark => mark.target);
+  let pending = false;
+  function mark() {
+    pending = false;
+    const line = Math.min(120, window.innerHeight / 3);
+    let here = null;
+    for (const m of marks) {
+      if (m.target.getBoundingClientRect().top <= line) here = m;
+    }
+    if (!here && marks.length) here = marks[0];
+    // At the very end, the last part on screen is the one being read.
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
+      for (const m of marks) {
+        if (m.target.getBoundingClientRect().top < window.innerHeight) here = m;
+      }
+    }
+    marks.forEach(m => {
+      if (m === here) m.link.setAttribute("aria-current", "location");
+      else m.link.removeAttribute("aria-current");
+    });
+  }
+  if (marks.length) {
+    window.addEventListener("scroll", () => {
+      if (!pending) { pending = true; requestAnimationFrame(mark); }
+    }, {passive: true});
+    mark();
+  }
 })();

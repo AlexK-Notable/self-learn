@@ -53,6 +53,28 @@ def test_page_reads_as_a_letter_and_starts_nothing(world):
     assert runner.calls == [] and ask.command_calls == []
 
 
+def test_overview_points_at_every_part_and_doubts_keep_their_evidence_folded(world):
+    client, *_ = world
+    text = client.get("/you").text
+    # Positive control first: the overview rendered, apart from the site's own nav.
+    assert '<nav class="you-toc" aria-label="On this page">' in text
+    overview = text.split('aria-label="On this page">')[1].split("</nav>")[0]
+    targets = [part.split('"')[0] for part in overview.split('href="#')[1:]]
+    assert targets[:3] == ["portrait", "how-you-decide", "noticed"]
+    assert {"unsure", "foresight", "told-fold", "dropped-fold"} <= set(targets)
+    # Every link lands on an element of the page, one per group of beliefs, in order.
+    for target in targets:
+        assert f'id="{target}"' in text, target
+    groups = [t for t in targets if t.startswith("noticed-")]
+    assert groups == [f"noticed-{n}" for n in range(1, len(you_fixture.GROUPS) + 1)]
+    for n, group in enumerate(you_fixture.GROUPS, 1):
+        assert f'<h3 id="noticed-{n}">{group["label"]}</h3>' in text
+    # A doubt's moments sit inside its own fold, not laid open.
+    doubt = text.split('class="unsure"')[1].split("</li>")[0]
+    fold = doubt.split('<details class="unsure-why">')[1].split("</details>")[0]
+    assert "<summary>Where it saw this</summary>" in fold and 'class="moment"' in fold
+
+
 def test_empty_and_unreadable(world, monkeypatch):
     client, *_ = world
     monkeypatch.setattr(ledger, "user_model", lambda home: {"state": "empty", "portrait": None})

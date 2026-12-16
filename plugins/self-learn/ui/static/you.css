@@ -1,28 +1,45 @@
 /* The "You" page: written to one person about themself. A letter, not a
-   record: serif prose, thin rules, quiet controls that appear where they
-   are needed. Colours are astra.css's, so light and dark both follow. */
-.you-page { color: var(--ink); }
+   record. Colours are astra.css's, so light and dark both follow.
+
+   Roles, so each kind of text can be told apart before it is read:
+    - serif, upright: the portrait, and the headings;
+   - serif, italic: your own words, set off by a green rule;
+   - sans, heavier: what it believes, and what it asks you;
+   - sans, regular: why it believes it;
+   - sans, small and muted: where and when (context, dates, counts);
+   - small capitals: the label of a part inside an open belief.
+   Colour means the same thing everywhere, in small amounts:
+   green, what is yours or what you can do (your words, links, controls,
+   the order of principles); amber, the other side of a belief (its
+   exception, the times you did the opposite, a guess partly right);
+   red, only a guess it got wrong. */
+.you-page {
+  color: var(--ink);
+  --you-words: color-mix(in srgb, var(--action) 62%, var(--paper));
+  --you-other: color-mix(in srgb, var(--warning) 75%, var(--paper));
+  --you-soft: color-mix(in srgb, var(--ink) 86%, var(--paper));
+}
 .you-page .astra-deck { max-width: 62ch; }
 .you-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
-  grid-template-areas: "portrait talk" "body talk";
-  gap: 36px 56px;
+  grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr);
+  grid-template-areas: "portrait side" "body side";
+  gap: 40px 64px;
   align-items: start;
 }
 .you-portrait { grid-area: portrait; min-width: 0; }
-.you-talk { grid-area: talk; min-width: 0; }
+.you-side { grid-area: side; min-width: 0; align-self: stretch; display: flex; flex-direction: column; gap: 32px; }
 .you-body { grid-area: body; min-width: 0; }
 
-/* The portrait leads. */
+/* The portrait leads, in the letter's voice; a reading size, not a display one. */
 .you-portrait {
   border-inline-start: 3px solid var(--action);
-  padding-inline-start: 26px;
+  padding-inline-start: 28px;
 }
-.portrait-prose p { font: 21px/1.6 var(--serif); margin: 0 0 .75em; max-width: 64ch; }
-.portrait-prose p:first-child { font-size: 25px; line-height: 1.45; }
-.portrait-empty { font: 21px/1.55 var(--serif); margin: 0 0 .6em; }
-.portrait-source, .portrait-problem { font-size: 14px; color: var(--muted); margin: .4em 0 0; }
+.portrait-prose p { font: 18px/1.65 var(--serif); margin: 0 0 .85em; max-width: 62ch; }
+.portrait-prose p:first-child { font-size: 21px; line-height: 1.55; }
+.portrait-empty { font: 20px/1.55 var(--serif); margin: 0 0 .6em; }
+.portrait-source, .portrait-problem { font-size: 13.5px; color: var(--muted); margin: .6em 0 0; }
 
 /* Telling and asking. */
 .you-talk {
@@ -45,7 +62,7 @@
 .talk-about [data-talk-about-title] { color: var(--ink); font-style: italic; }
 .talk-now:has(> *) { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule); }
 .talk-now p { margin: 0 0 .6em; }
-.talk-answer p:not(.talk-asked) { font: 18px/1.55 var(--serif); }
+.talk-answer p:not(.talk-asked) { font: 17px/1.6 var(--serif); }
 .talk-asked { color: var(--muted); font-size: 14px; }
 .talk-wait { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
 .talk-spinner {
@@ -56,15 +73,27 @@
 @keyframes you-turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .talk-spinner { animation: none; } }
 .talk-earlier { margin-top: 22px; }
-#self-learn-ui-content .talk-earlier h2 { font-size: 20px; margin: 0 0 4px; }
+#self-learn-ui-content .talk-earlier h2 { font-size: 20px; margin: 0 0 6px; }
 .talk-list { list-style: none; margin: 0; padding: 0; }
 .talk-list li { border-top: 1px solid var(--rule); padding: 10px 0 4px; }
 .talk-list li p { margin: 0 0 .5em; font-size: 15px; }
-.talk-list .talk-asked { font: italic 16px/1.4 var(--serif); color: var(--ink); }
+.talk-list .talk-asked { font: italic 16px/1.45 var(--serif); color: var(--ink); }
 .talk-list time { margin-inline-end: 4px; color: var(--muted); font-style: normal; }
 .talk-list .talk-about-link { display: block; font: 13px/1.4 var(--sans); color: var(--muted); text-decoration: none; margin-top: 2px; }
 .talk-list .talk-about-link:hover { color: var(--action); text-decoration: underline; }
 .talk-more summary { color: var(--action); cursor: pointer; font-size: 14px; padding-block: 6px; }
+
+/* The overview: where everything is, kept in view on a wide screen. */
+.you-toc { position: sticky; top: 20px; padding-inline-start: 2px; }
+.you-toc ul { list-style: none; margin: 0; padding: 0; }
+.you-toc li { margin: 0; }
+.you-toc a {
+  display: block; padding: 5px 0 5px 14px; border-inline-start: 2px solid var(--rule);
+  font: 14.5px/1.35 var(--sans); color: var(--muted); text-decoration: none;
+}
+.you-toc ul ul a { padding-block: 3px; padding-inline-start: 28px; font-size: 13.5px; }
+.you-toc a:hover { color: var(--ink); }
+.you-toc a[aria-current] { color: var(--ink); border-inline-start-color: var(--action); }
 
 /* Controls: quiet until wanted. */
 .you-act {
@@ -81,141 +110,198 @@ details[open] > summary.you-act { border-color: var(--action); color: var(--acti
   background: var(--action); color: var(--button-ink); font: 600 14px var(--sans); cursor: pointer;
 }
 .you-send-quiet { background: transparent; color: var(--action); }
+/* style.css's button:hover turns text the accent colour, which on a filled
+   button is its own background: keep the words readable under the pointer. */
+.you-send:hover { color: var(--button-ink); background: color-mix(in srgb, var(--action) 86%, var(--ink)); }
+.you-send-quiet:hover { color: var(--action); background: var(--selection); }
 .you-quiet { color: var(--muted); font-size: 14px; }
 .you-error { color: var(--danger); }
 .you-said:empty { display: none; }
 .you-said { margin: 8px 0 0; font-size: 15px; }
 .you-told { margin: 8px 0 0; padding: 8px 12px; background: var(--selection); border-inline-start: 3px solid var(--action); }
 
-/* Sections. */
-.you-section { border-top: 2px solid var(--ink); padding-top: 14px; margin-bottom: 44px; }
-#self-learn-ui-content .you-section h2 { margin: 0 0 4px; }
-.you-section-note { color: var(--muted); margin: 0 0 10px; font-size: 15px; }
+/* Sections: the largest type on the page after the page's own title. */
+.you-section { border-top: 2px solid var(--ink); padding-top: 18px; margin-bottom: 64px; }
+#self-learn-ui-content .you-section h2 { margin: 0 0 6px; }
+.you-section-note { color: var(--muted); margin: 0 0 14px; font-size: 15px; }
+/* A group of beliefs: a smaller serif heading in green, with room above it. */
 #self-learn-ui-content .you-section h3 {
-  font: 600 13px/1.4 var(--sans); letter-spacing: .06em; text-transform: uppercase;
-  color: var(--muted); margin: 22px 0 2px;
+  font: 21px/1.3 var(--serif); letter-spacing: -.01em; color: var(--action);
+  margin: 40px 0 4px; padding-bottom: 8px; border-bottom: 1px solid var(--rule);
 }
+#self-learn-ui-content .you-section h2 + h3 { margin-top: 22px; }
 
 /* Beliefs. */
 .belief-list { list-style: none; margin: 0; padding: 0; }
-.belief { border-bottom: 1px solid var(--rule); padding: 12px 0; }
+.belief { border-bottom: 1px solid var(--rule); padding: 14px 0; }
 .belief:last-child { border-bottom: 0; }
-.belief-open > summary { list-style: none; cursor: pointer; display: block; padding-inline-start: 22px; position: relative; }
+.belief-open > summary { list-style: none; cursor: pointer; display: block; padding-inline-start: 24px; position: relative; }
 .belief-open > summary::-webkit-details-marker { display: none; }
 .belief-open > summary::before {
-  content: ""; position: absolute; left: 2px; top: .6em; width: 7px; height: 7px;
+  content: ""; position: absolute; left: 2px; top: .5em; width: 6px; height: 6px;
   border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
   transform: rotate(-45deg); transition: transform .15s;
 }
-.belief-open[open] > summary::before { transform: rotate(45deg); top: .45em; }
-.belief-title { display: block; font: 21px/1.35 var(--serif); color: var(--ink); }
-.belief-limits { display: block; font-size: 15px; font-style: italic; color: var(--muted); margin-top: 3px; }
+.belief-open[open] > summary::before { transform: rotate(45deg); top: .36em; }
+.belief-open > summary:hover::before { border-color: var(--action); }
+/* What it believes: sans, heavier than everything around it. */
+.belief-title { display: block; font: 600 17px/1.42 var(--sans); letter-spacing: -.005em; color: var(--ink); }
+/* Its exception: the other side, under an amber rule, lighter and smaller. */
+.belief-limits {
+  display: block; margin-top: 6px; padding-inline-start: 11px;
+  border-inline-start: 2px solid var(--you-other);
+  font: 14.5px/1.5 var(--sans); color: var(--muted);
+}
 .belief-open > summary:hover .belief-title { color: var(--action); }
-.belief-body { padding: 10px 0 6px 22px; max-width: 66ch; }
-.belief-body > p { margin: 0 0 .6em; }
-.belief-because { font-size: 17px; }
-.belief-strength, .belief-since { color: var(--muted); font-size: 14px; }
-.belief-part { margin: 16px 0 10px; }
-#self-learn-ui-content .belief-part h4 { font: 600 14px/1.4 var(--sans); color: var(--muted); margin: 0 0 6px; }
-.belief-against .moment-quote { border-inline-start-color: var(--warning); }
-.belief-refs { margin: 0; padding-inline-start: 18px; }
-.belief-cases { list-style: none; margin: 0; padding: 0; }
+.belief-body { padding: 14px 0 4px 24px; max-width: 64ch; }
+.belief-body > p { margin: 0 0 .7em; }
+/* Why it believes it: regular weight, a reading size. */
+.belief-because { font: 15.5px/1.65 var(--sans); color: var(--you-soft); }
+.belief-strength, .belief-since { color: var(--muted); font-size: 13.5px; }
+.belief-part { margin: 22px 0 12px; }
+#self-learn-ui-content .belief-part h4 {
+  font: 600 11.5px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); margin: 0 0 10px;
+}
+#self-learn-ui-content .belief-against h4 { color: var(--warning); }
+.belief-against .moment-quote, .belief-against .moment-picked, .belief-against .moment-shows { border-inline-start-color: var(--you-other); }
+.belief-refs { margin: 0; padding-inline-start: 18px; font-size: 15px; }
+.belief-cases { list-style: none; margin: 0; padding: 0; font-size: 15px; }
 .belief-refs li, .belief-cases li { margin: 4px 0; }
 .belief-case summary { color: var(--action); cursor: pointer; }
 .belief-case .run-case { margin: 8px 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--rule); }
-.belief-acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 16px; }
+.belief-acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 18px; }
 .belief-acts form { margin: 0; }
 .belief-reword[open] { flex-basis: 100%; }
 .you-say { display: grid; gap: 6px; margin-top: 10px; max-width: 60ch; }
 .you-say .you-send { justify-self: start; }
 .belief-after {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
-  margin: 10px 0 0 22px; padding: 8px 12px;
+  margin: 10px 0 0 24px; padding: 8px 12px;
   background: var(--selection); border-inline-start: 3px solid var(--action);
 }
 .belief-after p { margin: 0; }
 .belief-after form { margin: 0; }
 .belief-moved .belief-after, .belief-moved .you-said { margin-inline-start: 0; }
-.belief-moved-title { color: var(--muted); font-size: 18px; margin: 0; }
+.belief-moved-title { color: var(--muted); font-weight: 500; margin: 0; }
 .belief-principle.belief-moved::before { content: "·"; }
-.belief-principle.belief-moved .belief-moved-title { padding-inline-start: 22px; }
+.belief-principle.belief-moved .belief-moved-title { padding-inline-start: 24px; }
 .belief-just > details > summary .belief-title { color: var(--action); }
-.belief .you-said { margin-inline-start: 22px; }
+.belief .you-said { margin-inline-start: 24px; }
 
 /* "How you decide": an ordered list, the earlier usually winning. */
 .belief-principles { counter-reset: principle; }
 .belief-principle {
   counter-increment: principle;
-  display: grid; grid-template-columns: 2.1rem minmax(0, 1fr); column-gap: 4px;
+  display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); column-gap: 2px;
 }
 .belief-principle > * { grid-column: 2; }
 .belief-principle::before {
   content: counter(principle); grid-column: 1; grid-row: 1 / span 4;
-  font: 21px/1.35 var(--serif); color: var(--muted); text-align: right; padding-inline-end: 8px;
+  font: 20px/25px var(--serif); color: var(--action); text-align: right; padding-inline-end: 10px;
 }
-.belief-principle .belief-title { font-size: 22px; }
+.belief-principle .belief-title { font-size: 17.5px; }
 
 /* Quieter: what else it has noticed, what you told it, what it dropped. */
-.you-quieter .belief-title { font-size: 18px; }
-.you-quieter .belief { padding-block: 9px; }
+.you-quieter .belief-title { font-size: 16px; font-weight: 500; }
+.you-quieter .belief { padding-block: 12px; }
 .belief-dropped .belief-title { color: var(--muted); }
-.belief-gone-why { margin: 4px 0 6px 22px; font-size: 14px; color: var(--muted); }
-.belief-dropped .belief-undo { margin-inline-start: 22px; }
+.belief-gone-why { margin: 6px 0 6px 24px; font-size: 14px; color: var(--muted); }
+.belief-dropped .belief-undo { margin-inline-start: 24px; }
 
-/* Moments: their words. */
-.moment { margin: 0 0 14px; }
+/* Moments: your words, then where and when. */
+.moment { margin: 0 0 18px; }
 .moment-quote {
-  margin: 0; padding-inline-start: 14px; border-inline-start: 2px solid var(--rule);
-  font: italic 18px/1.5 var(--serif); quotes: "“" "”";
+  margin: 0; padding-inline-start: 14px; border-inline-start: 2px solid var(--you-words);
+  font: italic 17px/1.55 var(--serif); quotes: "“" "”";
 }
 .moment-quote::before { content: open-quote; }
 .moment-quote::after { content: close-quote; }
-.moment-picked, .moment-shows { margin: 0; padding-inline-start: 14px; border-inline-start: 2px solid var(--rule); font-size: 16px; }
-.moment-when { margin: 4px 0 0 16px; font-size: 14px; color: var(--muted); }
-.moment-when time { font-size: 13px; }
+.moment-picked, .moment-shows { margin: 0; padding-inline-start: 14px; border-inline-start: 2px solid var(--you-words); font-size: 15.5px; }
+.moment-when { margin: 5px 0 0 16px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.moment-when time { font-size: 12px; }
 .moment-mood { font-style: italic; }
 
-/* Where it isn't sure. */
+/* Where it isn't sure: its question first; what led to it, folded. */
 .unsure-list { list-style: none; margin: 0; padding: 0; }
-.unsure { border-bottom: 1px solid var(--rule); padding: 12px 0 14px; }
+.unsure { border-bottom: 1px solid var(--rule); padding: 18px 0 20px; }
+.unsure > :is(p, .unsure-why[open]) { max-width: 64ch; }
+.unsure:first-child { padding-top: 6px; }
 .unsure:last-child { border-bottom: 0; }
-.unsure-text { font: 20px/1.4 var(--serif); margin: 0 0 6px; }
-.unsure-bears { color: var(--muted); font-size: 15px; margin: 0 0 8px; }
-.unsure-moments { margin: 8px 0; }
-.unsure-say { margin-top: 6px; }
+.unsure-text { font: 600 17px/1.5 var(--sans); letter-spacing: -.005em; margin: 0 0 8px; }
+.unsure > :is(.unsure-why, .unsure-say) { display: inline-block; vertical-align: middle; margin: 0 18px 0 0; }
+.unsure > :is(.unsure-why, .unsure-say)[open] { display: block; margin-inline-end: 0; }
+.unsure-why[open] { margin-bottom: 10px; }
+.unsure-bears { color: var(--muted); font-size: 14px; line-height: 1.55; margin: 0 0 12px; }
+.unsure-moments { margin: 12px 0 4px; }
+
+/* Folds that open a part in place share one small chevron. */
+:is(.unsure-why, .you-fold) > summary {
+  list-style: none; cursor: pointer; position: relative; padding: 4px 0 4px 18px;
+}
+:is(.unsure-why, .you-fold) > summary::-webkit-details-marker { display: none; }
+:is(.unsure-why, .you-fold) > summary::before {
+  content: ""; position: absolute; left: 2px; top: calc(4px + .5lh - 5px); width: 5px; height: 5px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg); transition: transform .15s;
+}
+:is(.unsure-why, .you-fold)[open] > summary::before { transform: rotate(45deg); top: calc(4px + .5lh - 7px); }
+.unsure-why > summary { display: inline-block; color: var(--action); font-size: 14px; line-height: 26px; }
+.unsure-why > summary:hover, .you-fold > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* How well it knows you. */
-.foresight-line { font: 22px/1.45 var(--serif); margin: 4px 0 12px; max-width: 60ch; }
-.you-fold > summary { cursor: pointer; color: var(--action); padding-block: 4px; }
+.foresight-line { font: 600 17px/1.5 var(--sans); letter-spacing: -.005em; margin: 6px 0 14px; max-width: 58ch; }
+.you-fold > summary { color: var(--action); font-size: 15px; }
 .you-fold > summary h2 { display: inline; }
 #told .you-fold { margin-bottom: 18px; }
 #told .you-fold > summary { color: var(--ink); }
 #self-learn-ui-content #told .you-fold > summary h2 { font-size: 24px; }
-.guess-list { list-style: none; margin: 8px 0 0; padding: 0; }
-.guess { padding: 10px 0 10px 14px; border-inline-start: 3px solid var(--rule); margin-bottom: 12px; }
+#told .you-fold > summary { padding-inline-start: 22px; font: 24px/1.2 var(--serif); }
+#told .you-fold > summary::before { width: 7px; height: 7px; top: calc(4px + .5lh - 6px); }
+#told .you-fold[open] > summary::before { top: calc(4px + .5lh - 8px); }
+.guess-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.guess { padding: 2px 0 2px 16px; border-inline-start: 3px solid var(--rule); margin-bottom: 28px; max-width: 66ch; }
 .guess-different { border-inline-start-color: var(--danger); }
-.guess-partly { border-inline-start-color: var(--warning); }
-.guess-same { border-inline-start-color: var(--action); }
-.guess p { margin: 0 0 .35em; }
-.guess-verdict { font-weight: 600; }
+.guess-partly { border-inline-start-color: var(--you-other); }
+.guess-same { border-inline-start-color: var(--you-words); }
+.guess p { margin: 0 0 .45em; }
+.guess-verdict { font: 600 14.5px/1.4 var(--sans); margin-bottom: .5em; }
 .guess-different .guess-verdict { color: var(--danger); }
-.guess-verdict time { font-weight: normal; color: var(--muted); margin-inline-start: 6px; }
-.guess-situation { font: 18px/1.4 var(--serif); }
-.guess-label { display: inline-block; min-width: 7.5em; font-size: 13px; color: var(--muted); }
-.guess-why { color: var(--muted); font-size: 15px; }
+.guess-partly .guess-verdict { color: var(--warning); }
+.guess-same .guess-verdict { color: var(--action); }
+.guess-verdict time { font-weight: normal; color: var(--muted); margin-inline-start: 8px; font-size: 12px; }
+.guess-situation { font: 15.5px/1.6 var(--sans); color: var(--you-soft); }
+.guess p:has(> .guess-label) {
+  display: grid; grid-template-columns: 7.6rem minmax(0, 1fr); column-gap: 10px; align-items: baseline;
+  font-size: 15px; line-height: 1.55;
+}
+.guess-label {
+  font: 600 11.5px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.guess-why { color: var(--muted); font-size: 14px; line-height: 1.55; }
 
-.you-page :target { scroll-margin-top: 16px; }
+.you-page :is(.unsure-bears, .belief-refs) a {
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px;
+}
+.you-page :is(.unsure-bears, .belief-refs) a:hover { text-decoration-color: currentColor; }
+.you-page :target { scroll-margin-top: 20px; }
 
 @media (max-width: 900px) {
-  .you-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "portrait" "talk" "body"; gap: 28px; }
+  .you-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "portrait" "side" "body"; gap: 28px; }
+  .you-side { gap: 20px; }
+  .you-toc { position: static; }
+  .you-toc > ul { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  .you-toc > ul > li > ul { display: none; }
+  .you-toc a { border: 0; padding: 4px 0; }
 }
 @media (max-width: 520px) {
   .you-portrait { padding-inline-start: 16px; }
-  .portrait-prose p { font-size: 19px; }
-  .portrait-prose p:first-child { font-size: 21px; }
+  .portrait-prose p { font-size: 17px; }
+  .portrait-prose p:first-child { font-size: 19px; }
   .you-talk { padding: 14px; }
-  .belief-title, .belief-principle .belief-title { font-size: 19px; }
-  .belief-principle { grid-template-columns: 1.6rem minmax(0, 1fr); }
-  .belief-principle::before { font-size: 19px; padding-inline-end: 4px; }
+  .belief-principle { grid-template-columns: 1.7rem minmax(0, 1fr); }
+  .belief-principle::before { font-size: 18px; padding-inline-end: 6px; }
+  .belief-body { padding-inline-start: 0; }
+  .guess p:has(> .guess-label) { display: block; }
   .guess-label { display: block; }
 }
