@@ -125,7 +125,7 @@ def data(home: Path | str) -> dict[str, Any]:
                    for u in doc.get("unsure") or [] if isinstance(u, dict)],
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
-            "recent": [{k: r.get(k) for k in ("at", "situation", "guessed", "did", "verdict", "why")}
+            "recent": [{k: r.get(k) for k in ("moment", "at", "situation", "guessed", "did", "verdict", "why")}
                        for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
         } if guesses else None,
         "discussions": discuss.recent(home),
