@@ -73,6 +73,7 @@ __all__ = [
     "lapsed",
     "mark_seen",
     "revise",
+    "vouched",
     "show",
 ]
 
@@ -771,6 +772,9 @@ def lapse_entry(
                 raise UserModelError(f"user-model lapse: container {letter} may not be lapsed by {by!r}")
             if found.get("status") == "LAPSED":
                 raise UserModelError(f"user-model lapse: {entry_id} is already LAPSED")
+            if by in ("steward", "overseer", "distiller") and vouched(found):
+                raise UserModelError(
+                    f"user-model lapse: the user wrote or confirmed {entry_id} themselves; only they drop it")
 
             new_entry = dict(found)
             new_entry["r"] = int(found["r"]) + 1
@@ -937,6 +941,13 @@ def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any
     return entry
 
 
+def vouched(entry: dict) -> bool:
+    """The person wrote this on their page, or said it is right. No job may
+    drop or reword it; only they can."""
+    return bool(entry.get("confirmed_at")) or (
+        entry.get("source") == "own-words" and entry.get("recorded_by") == "human")
+
+
 def lapsed(entry: dict, why: str) -> None:
     """Mark *entry* (inside an ``edit``) as no longer held, saying why."""
     entry.update(r=int(entry["r"]) + 1, status="LAPSED",
@@ -991,6 +1002,8 @@ def revise(
             result = edit(containers)
             new_fm = {**fm, "revision": int(fm.get("revision") or 0) + 1,
                       "updated_at": chrono.now_iso(), "updated_by": by}
+            if by == "human":  # read by `portrait/job.py`: they said something new
+                new_fm["answered_at"] = new_fm["updated_at"]
             writes = {_doc_path(home): _render_doc(new_fm, containers), **(also(result) if also else {})}
             commit_files(home, writes, op="user-model", subject=message, body=body)
     finally:

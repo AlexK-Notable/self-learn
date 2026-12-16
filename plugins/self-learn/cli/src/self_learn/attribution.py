@@ -72,7 +72,7 @@ __all__ = [
 ACTORS = frozenset(
     {
         "human", "agent", "miner", "worker", "sweep", "steward", "overseer", "serve", "policy",
-        "maintenance", "analyst",
+        "maintenance", "analyst", "distiller",
     }
 )
 #: The actors that are a shell someone typed into, not a job.

@@ -62,7 +62,9 @@ On weighing evidence:
 On continuity:
 - The model carries over. Change what the new evidence changes and leave the rest alone, including
   its wording. Entries have histories; decisions were made on them.
-- Entries in their own words are theirs. You cannot alter or drop them. Build around them.
+- Entries in their own words, and entries they confirmed, are theirs. You cannot alter or drop them.
+  Build around them. You may add evidence to one they confirmed, for or against; when they seem to have
+  moved on from something they said, ask about it under "unsure".
 - What they said is not them is not them. Do not bring it back in other words.
 - A wrong guess is the best evidence there is. Ask what the model believed that made it guess so.
 
@@ -161,8 +163,10 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
     """What is wrong with the proposal, in words the model can act on."""
     wrong: list[str] = []
     entries = {e["id"]: e for c in containers.values() for e in c if e["status"] == "CURRENT"}
-    own = {e["id"] for c in "AE" for e in containers[c]}
-    changes = [c for c in proposed.get("changes") or [] if isinstance(c, dict)]
+    own = {e["id"] for c in containers for e in containers[c] if c in "AE" or user_model.vouched(e)}
+    if not isinstance(proposed.get("changes"), list) or not isinstance(proposed.get("unsure") or [], list):
+        return ["changes and unsure must be lists"]
+    changes = [c for c in proposed["changes"] if isinstance(c, dict)]
     keys = {c["key"] for c in changes if c.get("do") in ("principle", "belief") and isinstance(c.get("key"), str)}
     gone: set[str] = set()
     for n, change in enumerate(changes, 1):
@@ -185,13 +189,13 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
                 wrong.append(f"{what}: rests on no moment")
             elif change["do"] == "principle" and (len(good) < 3 or len({moments.session_of(m) for m in good}) < 2):
                 wrong.append(f"{what}: a principle needs three moments from more than one conversation")
-            if change.get("about") not in view.SUBJECTS:
+            if not isinstance(change.get("about"), str) or change["about"] not in view.SUBJECTS:
                 wrong.append(f"{what}: about must be one of {', '.join(view.SUBJECTS)}")
             bad = [i for i in _ids(change, "yields_to") if i not in entries and i not in keys]
             bad += [i for i in _ids(change, "replaces") if i not in entries]
             gone |= set(_ids(change, "replaces"))
         elif change.get("do") in ("evidence", "drop"):
-            bad = [] if change.get("id") in entries else [str(change.get("id"))]
+            bad = [] if str(change.get("id")) in entries else [str(change.get("id"))]
             if change["do"] == "drop":
                 gone.add(str(change.get("id")))
                 if not _text(change, "why", 500):
@@ -202,14 +206,15 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
         if bad:
             wrong.append(f"{what}: no such entry {', '.join(bad[:5])}")
     if gone & own:
-        wrong.append(f"{', '.join(sorted(gone & own))}: in the person's own words; it stays")
+        wrong.append(f"{', '.join(sorted(gone & own))}: the person wrote or confirmed it; it stays as it is")
     stands = ({e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - gone
               | {c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str)})
     if set(_ids(proposed, "order")) != stands:
         wrong.append(f"order must name exactly the principles that stand: {', '.join(sorted(stands))}")
-    prose = [p for p in proposed.get("portrait") or [] if isinstance(p, str) and p.strip()]
+    told = proposed.get("portrait")
+    prose = [p for p in told if isinstance(p, str) and p.strip()] if isinstance(told, list) else []
     if not prose:
-        wrong.append("the portrait is missing")
+        wrong.append("the portrait must be a list of paragraphs")
     if secret_scan("\n".join(prose)):
         wrong.append("the portrait holds something that looks like a secret")
     return wrong
@@ -222,7 +227,7 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str) -> 
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
-        touchable = {i: e for i, (c, e) in held.items() if c not in "AE"}
+        touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e)}
         refused = {e["title"] for c in containers.values() for e in c if e.get("changed_condition") == NOT_THEM}
         made: dict[str, dict] = {}
         changes = [c for c in proposed["changes"] if isinstance(c, dict)]
@@ -255,11 +260,13 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str) -> 
                     or (i in held and held[i][1]["status"] == "CURRENT")]
 
         for change in changes:
-            entry = touchable.get(str(change.get("id")))
-            if change["do"] == "drop" and entry is not None:
+            entry = held.get(str(change.get("id")), ("", None))[1]
+            if entry is None or entry["status"] != "CURRENT":
+                continue
+            if change["do"] == "drop" and entry["id"] in touchable:
                 user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", 500))
                 counts["dropped"] += 1
-            elif change["do"] == "evidence" and entry is not None:
+            elif change["do"] == "evidence":
                 for key in ("moments", "against"):
                     both = (entry.get(key) or []) + [m for m in _ids(change, key) if m in known]
                     if both:

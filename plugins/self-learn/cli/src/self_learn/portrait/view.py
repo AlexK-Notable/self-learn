@@ -78,9 +78,12 @@ def entry_text(entry: dict, known: dict[str, dict], *, show: int = 1) -> str:
     lines = [f"{entry['id']}@r{entry['r']}  {entry['title']}", f"    why: {entry.get('because')}"]
     if entry.get("limits"):
         lines.append(f"    limits: {entry['limits']}")
+    if entry.get("conditions"):
+        lines.append(f"    holds while: {', '.join(entry['conditions'])}")
     if entry.get("yields_to"):
         lines.append(f"    gives way to: {', '.join(entry['yields_to'])}")
-    lines.append(f"    behind it: {moments.strength(entry, known, 'they')}" + (f" ({seen})" if seen else ""))
+    lines.append(f"    behind it: {moments.strength(entry, known, 'they')}" + f" Held since {entry.get('held_since')}."
+                 + (f" ({seen})" if seen else ""))
     return "\n".join(lines + _evidence(entry, known, show))
 
 

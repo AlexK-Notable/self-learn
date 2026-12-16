@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from self_learn import ask, provenance, refs, settings, statements, user_model
+from self_learn import ask, conditions, provenance, refs, settings, statements, user_model
 from self_learn.portrait import call, distil, foresight, job, moments, page, reader, view, words
 from support import make_home
 
@@ -94,6 +94,7 @@ def test_only_the_persons_own_typing_is_their_words(home):
     assert got[0].before == "Shall I glue it?" and got[0].project == "folio"
     assert words.holds(got[0], "rebind  it")
     assert "[pasted:" in got[1].text
+    assert words.holds(got[1], "look at this") and not words.holds(got[1], "an agent wrote this long report")
 
 
 def test_a_clicked_option_is_never_quotable(home):
@@ -203,6 +204,47 @@ def test_the_distiller_cannot_touch_the_persons_own_words(home, monkeypatch):
     assert any("stays" in w for w in distil.check(drop, containers, known))
     distil._apply(home, drop, known, "2026")  # even unchecked
     assert user_model.show(home)["containers"]["A"][0]["status"] == "CURRENT"
+
+
+def test_no_job_undoes_what_they_vouched_for(home, monkeypatch):
+    ids = seed(home)
+    model(monkeypatch, proposal(ids))
+    distil.distil(home)
+    entry = user_model.show(home)["containers"]["F"][0]["id"]
+    page.answer(home, entry, verdict="not-me")
+    page.restore(home, entry)  # putting it back is saying it is right
+    known = moments.load(home).moments
+    again = proposal(ids)
+    again["changes"][0]["replaces"] = [entry]
+    again["changes"].append({"do": "evidence", "id": entry, "against": ids[:1]})
+    assert any("stays as it is" in w for w in distil.check(again, user_model.show(home)["containers"], known))
+    distil._apply(home, again, known, "2026")
+    (held,) = user_model.show(home)["containers"]["F"]
+    assert held["status"] == "CURRENT" and held["against"] == ids[:1]
+    mine = page.tell(home, "I like linen")["entry"]
+    for who in ("steward", "overseer", "distiller"):
+        for target in (entry, mine):
+            with pytest.raises(user_model.UserModelError, match="only they drop it|may not be lapsed"):
+                user_model.lapse_entry(home, target, contrary="x", by=who)
+
+
+def test_a_misshapen_proposal_is_a_fault_not_a_crash(home):
+    ids = seed(home)
+    containers, known = user_model.show(home)["containers"], moments.load(home).moments
+    odd = proposal(ids, portrait="one string")
+    odd["changes"][0]["about"] = ["quality"]
+    odd["changes"].append({"do": "drop", "id": ["um-0000"], "why": "x"})
+    faults = " ".join(distil.check(odd, containers, known))
+    assert "about must be" in faults and "list of paragraphs" in faults and "no such entry" in faults
+    assert distil.check({"changes": "none"}, containers, known)
+
+
+def test_a_corrected_fact_leaves_the_conditions(home):
+    made = user_model.add_entry(home, container="E", title="declared.editor: helix", because="said so",
+                                source="own-words", by="human", ref="stmt-00000000")
+    assert [i.value for i in conditions._declared_items(home, "now")] == ["helix"]
+    page.answer(home, made, words="I use neovim now")
+    assert conditions._declared_items(home, "now") == []
 
 
 def test_rewording_keeps_the_evidence_and_the_history(home, monkeypatch):

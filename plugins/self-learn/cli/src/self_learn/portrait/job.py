@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import intents, miner, settings, user_model
+from .. import attribution, intents, miner, settings, user_model
 from ..primitives import fsops, locks
 from . import foresight, moments, reader, view
 from .call import CallFailed, cache_dir
@@ -58,10 +58,11 @@ def worth_distilling(home: Path, now: float) -> bool:
         return bool(moments.load(home).moments)
     new = sum(str(m["at"]) > doc["learned"] for m in moments.load(home).moments.values())
     fm = user_model.show(home)["frontmatter"]
-    answered = fm.get("updated_by") == "human" and _epoch(fm.get("updated_at")) > _epoch(doc.get("at"))
+    answered = _epoch(fm.get("answered_at")) > _epoch(doc.get("at"))
     return new >= ENOUGH or answered or (new > 0 and now - _epoch(doc.get("at")) >= WEEK)
 
 
+@attribution.as_job("distiller")
 def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_NIGHT,
         guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:

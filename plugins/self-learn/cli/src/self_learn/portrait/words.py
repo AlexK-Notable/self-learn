@@ -22,6 +22,9 @@ TURN_CHARS = 4000
 BEFORE_CHARS = 900
 
 _PASTED = re.compile(r"<pasted_content\b[^>]*>\n?(.*?)\n?</pasted_content\b[^>]*>", re.S)
+#: What :func:`_own_words` leaves in place of a paste. A bracket inside the
+#: paste becomes a round one, so the first "]" always ends the marker.
+_PASTE_MARK = re.compile(r"\[pasted: [^\]]*\]?")
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 _NOT_WORDS = ("[Request interrupted", "<command-", "<local-command", "<bash-")
 
@@ -52,7 +55,7 @@ def _clip(text: str, cap: int) -> str:
 def _own_words(text: str) -> str:
     """*text* without what was pasted into it or added by a program."""
     def pasted(m: re.Match[str]) -> str:
-        inside = " ".join(m.group(1).split())
+        inside = " ".join(m.group(1).split()).replace("[", "(").replace("]", ")")
         return f"[pasted: {inside[:160]}{'...' if len(inside) > 160 else ''}]"
 
     text = _PASTED.sub(pasted, _REMINDER.sub("", text)).strip()
@@ -210,4 +213,5 @@ def holds(turn: Turn, quote: Any) -> bool:
     """Whether *quote* is the person's own typing in *turn* (spaces aside)."""
     if not isinstance(quote, str) or not quote.strip():
         return False
-    return " ".join(quote.split()) in " ".join(turn.text.split())
+    typed = _PASTE_MARK.sub("\0", " ".join(turn.text.split()))
+    return " ".join(quote.split()) in typed

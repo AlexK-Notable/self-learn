@@ -156,7 +156,7 @@ def _entry(containers: dict[str, list[dict]], entry_id: str) -> tuple[str, dict]
 
 def _words(text: str) -> str:
     text = text.strip()
-    if not text:
+    if not user_model.one_line(text):
         raise PageError("There were no words to keep.")
     if len(text) > WORDS_MAX:
         raise PageError(f"That is longer than {WORDS_MAX:,} characters. Say it a little shorter.")
@@ -245,9 +245,13 @@ def restore(home: Path, entry_id: str) -> dict:
         if entry["status"] == "LAPSED":
             into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
             _i, newer = user_model._find(containers, into)  # noqa: SLF001
-            if newer is not None and newer["status"] == "CURRENT" and newer.get("source") == "own-words":
+            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at"):
                 user_model.lapsed(newer, "you put back what it had replaced")
             entry.update(r=int(entry["r"]) + 1, status="CURRENT")
+            if entry.get("source") != "own-words":  # they vouch for it, so no job drops it again
+                entry["confirmed_at"] = chrono.now_iso()[:10]
+                if "provisional" in entry:
+                    entry["provisional"] = False
             entry.pop("lapsed_at", None)
             entry.pop("changed_condition", None)
         return entry
@@ -302,7 +306,7 @@ def ask(home: Path, question: str, about: str | None = None) -> str:
         parts.append("WHAT WAS SAID BEFORE\n" + "\n".join(f"They: {t['question']}\nYou: {t['answer']}" for t in earlier))
     text = model_answer(home, task="user_distiller", name=f"talk-{int(time.time()):x}", doctrine=TALK,
                         prompt="\n\n".join(parts) + f"\n\nTHEY ASK\n{question}", timeout=TALK_TIMEOUT)
-    if not secret_scan(text):
+    if not settings.agent_caller() and not secret_scan(text):  # kept only when they asked
         moments.append(home, _talk_path(home), [
             {"at": chrono.now_iso(), "question": question, "answer": text, "about": about}],
             subject="self-learn: user-model talk")

@@ -6028,6 +6028,8 @@ from and the times it did not hold.
   orders the principles and writes the portrait and what is unsure. Code checks
   the proposal and returns it with the faults, twice at most, before applying it
   in one commit with actor `distiller`. Containers A and E are out of its reach.
+  So is every entry the person wrote on their page, confirmed or put back: no
+  job may drop or reword it (`user_model.vouched`), only add evidence to it.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.

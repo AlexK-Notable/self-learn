@@ -331,7 +331,7 @@ def _declared_items(home: Path, observed_at: str) -> list[Item]:
     except Exception as exc:  # noqa: BLE001
         return [Item("declared.*", "unavailable", observed_at, f"{source} failed: {exc}")]
     items: list[Item] = []
-    for entry in containers.get("E", []):
+    for entry in (e for e in containers.get("E", []) if e.get("status") != "LAPSED"):
         title = (entry.get("title") or "").strip()
         if not title:
             continue

@@ -394,12 +394,13 @@ def _add_user_model_parser(sub) -> None:
     uadd.add_argument("--title", required=True)
     uadd.add_argument("--because", required=True)
     uadd.add_argument("--source", required=True, choices=sorted(user_model.SOURCES))
-    uadd.add_argument("--by", required=True, choices=sorted(user_model.ACTORS))
+    shells = sorted(user_model.ACTORS - {"distiller"})
+    uadd.add_argument("--by", required=True, choices=shells)
     uadd.add_argument("--held-since", dest="held_since", metavar="YYYY-MM-DD")
     uadd.add_argument("--conditions", metavar="key[,key]")
     uadd.add_argument("--ref")
     uadd.add_argument("--statements", metavar="stmt-...[,stmt-...]")
-    uadd.add_argument("--recorded-by", dest="recorded_by", choices=sorted(user_model.ACTORS))
+    uadd.add_argument("--recorded-by", dest="recorded_by", choices=shells)
     uadd.add_argument("--basis", metavar="um-...@r...[,um-...@r...]")
     # D-f: `--no-provisional` is GONE — the flag that let a caller create
     # an already-seen (`provisional: false`) system-reading entry at
@@ -435,7 +436,7 @@ def _add_user_model_parser(sub) -> None:
     ulapse.add_argument("--changed-condition", dest="changed_condition")
     ulapse.add_argument("--contrary")
     ulapse.add_argument("--consolidated-into", dest="consolidated_into", metavar="um-...")
-    ulapse.add_argument("--by", required=True, choices=sorted(user_model.ACTORS))
+    ulapse.add_argument("--by", required=True, choices=shells)
     ulapse.add_argument("--at", metavar="YYYY-MM-DD")
     ulapse.add_argument("--json", action="store_true", dest="as_json")
 
@@ -5094,6 +5095,10 @@ def _cmd_statement(args: argparse.Namespace) -> int:
         return code
     try:
         if args.statement_command == "add":
+            if args.message_ref.startswith("page:"):  # S-253: only the page itself writes these
+                print("self-learn statement add: a page: reference is written only by the person's own "
+                      "page (`user-model tell`); give the transcript line they typed the words on", file=sys.stderr)
+                return EXIT_USAGE
             # C7 (attention round, design r2 §3.9): an agent's shell records
             # as `agent`, never as the person. The words stay the user's
             # through the transcript ref rule 10 checks. Only this CLI
@@ -5750,7 +5755,7 @@ def _main(argv: list[str] | None = None) -> int:
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
     # `read` (02 §3a.10b) is a pure read, answered exactly as the host
     # service's listener answers it, and the listener starts no mining run.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title"):
+    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used
