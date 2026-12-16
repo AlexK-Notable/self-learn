@@ -413,6 +413,10 @@ def test_every_spawn_moved_onto_owned_children_with_its_arguments(name):
     after = ast.parse((_UI_SRC / name).read_text(encoding="utf-8"))
     old = _calls(before, ("create_subprocess_exec", "asyncio.create_subprocess_exec"))
     new = _calls(after, ("procs.async_owned_child",))
+    if name == "ask_runner.py":  # S-253 added one spawn of the same shape: `start_command`
+        added = [c for c in new if _shape(c)[0] == ["*self._argv_prefix", "*argv"]]
+        assert len(added) == 1
+        new = [c for c in new if c is not added[0]]
     assert len(old) == {"runner.py": 1, "ask_runner.py": 3}[name]
     for call in old:
         assert ast.unparse([k for k in call.keywords if k.arg == "start_new_session"][0].value) == "True"

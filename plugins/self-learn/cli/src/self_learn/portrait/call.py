@@ -30,6 +30,11 @@ def model(home: Path, which: str) -> str:
     return cast(str, value)
 
 
+def _journal(home: Path, row: dict) -> None:
+    with (cache_dir(home) / "journal.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row) + "\n")
+
+
 def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float) -> str:
     """The model's answer to *prompt*. *task* is the ``models.*`` setting
     that picks the model; *name* keeps parallel calls apart."""
@@ -61,8 +66,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
     row = {"at": chrono.now_iso(), "name": name, "model": chosen, "ok": ok,
            "cost_usd": getattr(outcome, "cost_usd", None),
            "duration_secs": round(time.monotonic() - started, 1)}
-    with (cache_dir(home) / "journal.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(row) + "\n")
+    _journal(home, row)
     text = str(getattr(outcome, "stdout", "") or "").strip()
     if not ok:
         if getattr(outcome, "failure", None) == "timeout":

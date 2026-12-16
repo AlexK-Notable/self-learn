@@ -152,6 +152,7 @@ class TestConfigGet:
             "worker.autokick",
             "miner.autokick",
             "titles.enabled",  # Owner-controlled automatic title job.
+            "user_model.enabled",  # S-253: reading the person's conversations.
             "steward.enabled",
             "provider.name",
             # U8 (17-invocation-runbook.md §1): `invocation.backend_<surface>`
