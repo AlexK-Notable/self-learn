@@ -126,7 +126,7 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     everything = [e for c in containers.values() for e in c]
     cited = {m for e in everything if e["status"] == "CURRENT" for m in (e.get("moments") or []) + (e.get("against") or [])}
     evidence, left_out = _evidence(known, cited & known.keys(), upto)
-    refused = [e for e in everything if e["status"] == "LAPSED" and str(e.get("changed_condition")).startswith(NOT_THEM)]
+    not_them, replaced = _refused(containers)
     said = [f"{str(s.get('at'))[:10]}: {json.dumps(s['verbatim'], ensure_ascii=False)}"
             + (f" (answering: {s['answers']['text']})" if (s.get("answers") or {}).get("text") else "")
             for s in statements.list_statements(home)
@@ -135,8 +135,11 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
 
     misses = [r for r in foresight.rows(home) if r["verdict"] != "same"][-20:]
     parts = [ASK, "THE MODEL AS IT STANDS\n" + view.for_agents(home)]
-    if refused:
-        parts.append("THE PERSON SAID THIS IS NOT THEM\n" + "\n".join(f"- {e['title']}" for e in refused))
+    if not_them:
+        parts.append("THE PERSON SAID THIS IS NOT THEM\n" + "\n".join(f"- {t}" for t in sorted(not_them)))
+    if replaced:
+        parts.append("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)\n"
+                     + "\n".join(f"- {t}" for t in sorted(replaced)))
     doc = view.portrait(home)
     pinned = [(title, doc[key]) for title, key in (
         ("PARAGRAPHS THEY AGREED TO (each must appear in the portrait exactly as it is here)", "kept"),
@@ -145,8 +148,9 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     if doc.get("settled"):
         parts.append("QUESTIONS THEY HAVE ANSWERED (do not ask these again)\n" + "\n".join(
             f"- {s['text']} They said: {s['answer']}" for s in doc["settled"]))
-    if doc.get("order_kept"):
-        parts.append("THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(doc["order_kept"]))
+    standing = {e["id"] for e in everything if e["status"] == "CURRENT"}
+    if chosen := [i for i in doc.get("order_kept") or [] if i in standing]:
+        parts.append("THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(chosen))
     talked = "" if upto else discuss.for_distiller(home)
     if talked:
         parts.append("THEIR SIDE OF CONVERSATIONS ABOUT THIS MODEL\n" + talked)
@@ -239,26 +243,44 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
     return wrong
 
 
+def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
+    """Titles no job may bring back: what the person said is not them, and
+    what they replaced with a line of their own."""
+    held = {e["id"]: e for c in containers.values() for e in c}
+    not_them, replaced = set(), set()
+    for e in held.values():
+        why = str(e.get("changed_condition"))
+        if e["status"] == "CURRENT":
+            continue
+        if why.startswith(NOT_THEM):
+            not_them.add(e["title"])
+        elif user_model.vouched(held.get(why.removeprefix("consolidated-into:"), {})):
+            replaced.add(e["title"])
+    return not_them, replaced
+
+
 def _unpinned(doc: dict, prose: list[str], order: list[str]) -> list[str]:
     """What the person settled in a conversation (`discuss.py`) that a new
     portrait or order would undo."""
     flat = {" ".join(p.split()) for p in prose}
     wrong = [f"the portrait must keep this paragraph exactly: {p}" for p in doc.get("kept") or [] if p not in flat]
+    wrong += [f"the portrait must not say this again, they had it removed: {p}" for p in doc.get("gone") or [] if p in flat]
     chosen = [i for i in doc.get("order_kept") or [] if i in order]
     if [i for i in order if i in chosen] != chosen:
         wrong.append(f"order: they chose this order, keep it: {', '.join(chosen)}")
     return wrong
 
 
-def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str) -> dict[str, int]:
+def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
+           heard: str | None = None) -> dict[str, int]:
     """Write a checked proposal in one commit. The person may have acted
-    since the model was read, so entries are looked up again here."""
+    since the model was read (at *heard*), so entries are looked up again here."""
     counts = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0}
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
         touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e)}
-        refused = {e["title"] for c in containers.values() for e in c if str(e.get("changed_condition")).startswith(NOT_THEM)}
+        refused = set().union(*_refused(containers))
         made: dict[str, dict] = {}
         changes = [c for c in proposed["changes"] if isinstance(c, dict)]
         for change in changes:
@@ -315,7 +337,7 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str) -> 
         answered = {s["text"] for s in doc.get("settled") or []}
         unsure = [u for u in unsure if u["text"] not in answered]
         return {**{k: doc[k] for k in ("kept", "gone", "settled", "order_kept") if doc.get(k)},
-                "at": chrono.now_iso(), "learned": learned, "order": order,
+                "at": chrono.now_iso(), "heard": heard, "learned": learned, "order": order,
                 "portrait": [" ".join(p.split()) for p in proposed["portrait"] if isinstance(p, str) and p.strip()],
                 "unsure": unsure}
 
@@ -333,7 +355,7 @@ def distil(home: Path, *, upto: str | None = None) -> dict[str, int]:
     if not seen:
         return {}
     learned = max(str(m["at"]) for m in seen.values())
-    stamp = f"{int(time.time()):x}"
+    heard, stamp = chrono.now_iso(), f"{int(time.time()):x}"
     containers = user_model.show(home)["containers"]
     prompt = _prompt(home, containers, known, upto)
     wrong: list[str] = []
@@ -347,7 +369,7 @@ def distil(home: Path, *, upto: str | None = None) -> dict[str, int]:
             wrong = [str(exc)]
         else:
             if not wrong:
-                return _apply(home, proposed, seen, learned)
+                return _apply(home, proposed, seen, learned, heard)
         prompt = (f"{_prompt(home, containers, known, upto)}\n\nYOUR LAST ANSWER\n{text}\n\nIt cannot be used "
                   "yet:\n" + "\n".join(f"- {w}" for w in wrong[:40])
                   + "\n\nGive the whole corrected answer, keeping everything that was right.")

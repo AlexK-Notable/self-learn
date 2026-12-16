@@ -34,6 +34,7 @@ from .distil import NOT_THEM, TITLE_MAX, _ids, _text
 ID_RE = re.compile(r"^disc-[0-9a-f]{8}$")
 KINDS = ("entry", "portrait", "unsure", "guess", "all")
 TIMEOUT = 300.0
+DISTILLER_CHARS = 40_000
 MARK = "===DRAFT==="
 
 DOCTRINE = """\
@@ -188,8 +189,8 @@ def check(draft: Any, home: Path) -> list[str]:
     held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
     entries, wrong = draft.get("entries") or [], []
     keys = [e.get("key") for e in entries]
-    if len(set(map(str, keys))) != len(keys) or not all(isinstance(k, str) and k for k in keys):
-        wrong.append("every entry needs a key of its own")
+    if len(set(map(str, keys))) != len(keys) or not all(isinstance(k, str) and k and k[:3] != "um-" for k in keys):
+        wrong.append("every entry needs a key of its own, a short name and not an id")
     gone: set[str] = set()
     for e in entries:
         what = f"entry {e.get('key')}"
@@ -215,11 +216,16 @@ def check(draft: Any, home: Path) -> list[str]:
         elif str(d["id"]) in gone:
             wrong.append(f"drop: {d['id']} is already replaced by an entry")
         gone.add(str(d.get("id")))
+        if user_model._FORBIDDEN_RE.search(_text(d, "why", 500)):  # noqa: SLF001
+            wrong.append("drop: why uses one of the words that are never used")
     if draft.get("order"):
         stands = ({i for i, (c, _e) in held.items() if c == "F"} - gone
                   | {e["key"] for e in entries if e.get("kind") == "principle" and isinstance(e.get("key"), str)})
         if set(_ids(draft, "order")) != stands:
             wrong.append(f"order must name exactly the principles that would stand: {', '.join(sorted(stands))}")
+    changed = [p["was"] for p in draft.get("portrait") or [] if isinstance(p.get("was"), str)]
+    if len(set(changed)) != len(changed):
+        wrong.append("portrait: each paragraph may be changed only once")
     for p in draft.get("portrait") or []:
         if p.get("was") is not None and p["was"] not in (doc.get("portrait") or []):
             wrong.append("portrait: 'was' must be a paragraph exactly as it stands")
@@ -227,7 +233,7 @@ def check(draft: Any, home: Path) -> list[str]:
             wrong.append("portrait: give the paragraph it changes, or the text to add")
     questions = {u.get("text") for u in doc.get("unsure") or []}
     for s in draft.get("settled") or []:
-        if s.get("text") not in questions or not _text(s, "answer", 1000):
+        if not isinstance(s.get("text"), str) or s["text"] not in questions or not _text(s, "answer", 1000):
             wrong.append("settled: give a question exactly as it stands and what they answered")
     if secret_scan(json.dumps(draft, ensure_ascii=False)):
         wrong.append("the draft holds something that looks like a secret")
@@ -425,10 +431,13 @@ def say(home: Path, disc: str, text: str, *, send: Callable[[dict], None] | None
             if attempt == 1:
                 if send:
                     send({"ev": "drafting"})
-                tail = answer(home, task="user_distiller", name=f"{name}-fix", doctrine=DOCTRINE, timeout=TIMEOUT,
-                              prompt=f"{prompt}\n\nYOUR REPLY\n{reply}\n\nYOUR DRAFT\n{tail}\n\nThe draft cannot be "
-                              "used yet:\n" + "\n".join(f"- {w}" for w in wrong[:20])
-                              + "\n\nGive only the corrected draft, as one JSON object.")
+                try:
+                    tail = answer(home, task="user_distiller", name=f"{name}-fix", doctrine=DOCTRINE, timeout=TIMEOUT,
+                                  prompt=f"{prompt}\n\nYOUR REPLY\n{reply}\n\nYOUR DRAFT\n{tail}\n\nThe draft "
+                                  "cannot be used yet:\n" + "\n".join(f"- {w}" for w in wrong[:20])
+                                  + "\n\nGive only the corrected draft, as one JSON object.")
+                except CallFailed:
+                    break  # the reply they have read is kept all the same
         if wrong:
             moved, draft, problem = False, None, "That change could not be put into the draft. Say it once more, or differently."
     if moved and draft and not _empty(draft):
@@ -569,13 +578,17 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 user_model.lapsed(entry, why)
 
         for e in draft.get("entries") or []:
-            mine = _ids(e, "moments")
             sources = _ids(e, "from")
+            # What stood behind the old line stands behind the new one, unless the draft says otherwise.
+            mine, against = ([m for m in _ids(e, key) or [m for i in sources for m in held[i][1].get(key) or []]
+                              if m in known] for key in ("moments", "against"))
+            mine = list(dict.fromkeys(mine))
             since = [str(known[m]["at"])[:10] for m in mine] + [held[i][1]["held_since"] for i in sources]
             entry = user_model.fresh_entry(
                 containers, "F" if e["kind"] == "principle" else "D", title=_text(e, "title", TITLE_MAX),
                 because=_text(e, "because", 2000), limits=_text(e, "limits", 1000) or None, about=e["about"],
-                ref=f"discussion:{disc}", moments=mine, against=_ids(e, "against"),
+                ref=f"discussion:{disc}", moments=mine, against=list(dict.fromkeys(m for m in against if m not in mine)),
+                yields_to=list(dict.fromkeys(y for i in sources for y in held[i][1].get("yields_to") or [])),
                 held_since=min(since) if since else today, confirmed_at=today, provisional=False)
             made[e["key"]] = entry["id"]
         order = _order(order, draft.get("entries") or [], _replaced(draft), made)
@@ -596,6 +609,9 @@ def apply(home: Path, disc: str, n: int) -> dict:
         if draft.get("order"):
             order = [made.get(i, i) for i in _ids(draft, "order")]
             doc["order_kept"] = order
+        elif doc.get("order_kept"):  # a place they chose passes to the line that takes it over
+            heirs = {made[e["key"]] for e in draft.get("entries") or [] if set(_ids(e, "from")) & set(doc["order_kept"])}
+            doc["order_kept"] = [i for i in order if i in heirs or i in doc["order_kept"]]
         doc["order"] = [i for i in order if i in standing]
         prose, kept = list(doc.get("portrait") or []), list(doc.get("kept") or [])
         for p in draft.get("portrait") or []:
@@ -623,6 +639,13 @@ def apply(home: Path, disc: str, n: int) -> dict:
     user_model.revise(home, edit, by="human", message=f"self-learn: user-model discuss {disc} applied",
                       also=lambda _row: {view.portrait_path(home): file_after["doc"], path: file_after["log"]})
     return {"message": "Applied. The agents go by this from now on."}
+
+
+def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
+    """Something stands applied, and no line it made was changed since."""
+    applied = _in_force(rows)
+    standing = {e["id"] for c in containers.values() for e in c if e["status"] == "CURRENT"}
+    return applied is not None and set(applied["made"]) <= standing
 
 
 def _unapplied(now: dict, old: dict, new: dict) -> dict:
@@ -673,6 +696,9 @@ def undo(home: Path, disc: str) -> dict:
         last = next((r for r in reversed(rows) if r["op"] in ("applied", "undone")), None)
         if last is None or last["op"] != "applied":
             raise page.PageError("There is nothing here to undo.")
+        if not _undoable(rows, containers):
+            raise page.PageError("You have changed this again since, so undoing it here would bring back something "
+                                 "you already replaced.")
         for entry_id in last["made"]:
             _c, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if entry is not None and entry["status"] == "CURRENT":
@@ -710,10 +736,10 @@ def data(home: Path, disc: str) -> dict[str, Any]:
         "said": [{"at": r["at"], "who": r["who"], "text": r["text"], "problem": r.get("problem")} if r["op"] == "said"
                  else {"at": r["at"], "who": r["op"], "text": "Applied" if r["op"] == "applied" else "Undone"}
                  for r in rows if r["op"] in ("said", "applied", "undone")],
-        "draft": {"n": live["n"], "summary": live["draft"].get("summary"), "cards": cards(home, live["draft"]),
+        "draft": {"n": live["n"], "summary": _text(live["draft"], "summary", 500) or None, "cards": cards(home, live["draft"]),
                   "fits": not check(live["draft"], home)} if live else None,
         "outcomes": {"examples": told["examples"], "note": told["note"]} if told else None,
-        "can_undo": _in_force(rows) is not None,
+        "can_undo": _undoable(rows, user_model.show(home)["containers"]),
     }
 
 
@@ -729,13 +755,26 @@ def recent(home: Path, n: int = 12) -> list[dict]:
     return sorted(out, key=lambda r: r["at"], reverse=True)[:n]
 
 
+def _talks(home: Path) -> list[list[dict]]:
+    """Every conversation in which they said something, latest first."""
+    files = [moments.jsonl(p) for p in folder(home).glob("disc-*.jsonl")]
+    return sorted((r for r in files if r and any(x.get("who") == "you" for x in r)), key=lambda r: r[-1]["at"], reverse=True)
+
+
+def talked_since(home: Path, at: str) -> bool:
+    return any(r["at"] >= at for rows in _talks(home) for r in rows if r.get("who") == "you")
+
+
 def for_distiller(home: Path) -> str:
     """What they said in these conversations, newest last, for the nightly
-    rethinking. What they applied is in the model already."""
-    parts = []
-    for row in reversed(recent(home, 12)):
-        rows = moments.jsonl(folder(home) / f"{row['id']}.jsonl")
-        lines = [r["text"] for r in rows if r["op"] == "said" and r["who"] == "you"]
-        parts.append(f"About \"{row['about']['text']}\" ({'they applied a change' if row['state'] == 'applied' else 'nothing was applied; thinking aloud'}):\n"
-                     + "\n".join(f"  {json.dumps(x[:600], ensure_ascii=False)}" for x in lines[-12:]))
-    return "\n".join(parts)[-12_000:]
+    rethinking, which runs after every new one. What they applied is in the
+    model already; the oldest conversations make way when there are too many."""
+    parts: list[str] = []
+    for rows in _talks(home):
+        state = "they applied a change" if _in_force(rows) else "nothing is applied; thinking aloud"
+        part = f"About {json.dumps(rows[0]['about']['text'], ensure_ascii=False)} ({state}):\n" + "\n".join(
+            f"  {json.dumps(r['text'][:2000], ensure_ascii=False)}" for r in _of(rows, "said") if r["who"] == "you")
+        if parts and sum(map(len, parts)) + len(part) > DISTILLER_CHARS:
+            break
+        parts.insert(0, part[:DISTILLER_CHARS])
+    return "\n".join(parts)

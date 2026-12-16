@@ -6080,9 +6080,14 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   new portrait must repeat word for word), `gone` (paragraphs not to say again),
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
-  reads the person's side of recent conversations.
+  reads the person's side of these conversations, and runs the night after any
+  new one, applied or not.
 - **Undo** takes back the last applied draft of a conversation and nothing
-  settled or rewritten since.
+  settled or rewritten since. Once a line it made has been changed again, there
+  is nothing to undo.
+- **A line that replaces another** keeps what it gave way to and, unless the
+  draft names its own moments, the moments behind it. No job may bring back a
+  title the person replaced.
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.

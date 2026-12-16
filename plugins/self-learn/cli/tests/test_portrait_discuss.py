@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from self_learn import cli, settings, user_model
-from self_learn.portrait import call, discuss, distil, page, view
+from self_learn.portrait import call, discuss, distil, job, page, view
 from test_portrait import home, model, proposal, seed  # noqa: F401  (home is a fixture)
 
 
@@ -154,6 +154,70 @@ def test_what_they_let_go_stays_gone_and_their_order_holds(learned, monkeypatch)
     assert "Would rather fix the cause" in prompts[0].split("THIS IS NOT THEM")[1]
     assert "keep it" in prompts[1]
     assert standing(home) == ["You label", "You sew"]
+
+
+def test_the_night_never_brings_back_what_they_removed_or_reworded(learned, monkeypatch):
+    home, entry, ids = learned
+    disc = discuss.start(home, "entry", entry)["discussion"]
+    model(monkeypatch, drafted("Yes.", entries=[line("a", [entry], "You rebind books")],
+                               portrait=[{"was": "You like linen.", "now": None}]))
+    discuss.say(home, disc, "books only, and I don't care for linen")
+    assert job.worth_distilling(home, 0)
+    discuss.apply(home, disc, 1)
+    mine = page.data(home)["principles"][0]
+    assert mine["title"] == "You rebind books" and len(mine["moments"]) == 4  # what stood behind the old line
+    again = {"changes": proposal(ids)["changes"], "order": [mine["id"], "root"], "unsure": []}
+    prompts = model(monkeypatch, {**again, "portrait": ["You like linen."]}, {**again, "portrait": ["You sew."]})
+    distil.distil(home)
+    assert "Would rather fix the cause" in prompts[0].split("REPLACED THESE")[1].split("\n\n")[0]
+    assert "had it removed: You like linen." in prompts[1]
+    assert standing(home) == ["You rebind books"]
+
+
+def test_a_reworded_principle_still_gives_way_to_the_same_one(learned, monkeypatch):
+    home, entry, _ids = learned
+    disc = discuss.start(home, "all")["discussion"]
+    model(monkeypatch, drafted("A.", entries=[line("a", [], "You sew")]), drafted("B.", entries=[line("b", [entry], "You mend")]),
+          drafted("C.", entries=[line("c", [], "x")]))
+    discuss.say(home, disc, "one")
+    discuss.apply(home, disc, 1)
+    sew = next(p["id"] for p in page.data(home)["principles"] if p["title"] == "You sew")
+
+    def edit(containers):
+        user_model._find(containers, entry)[1]["yields_to"] = [sew]
+
+    user_model.revise(home, edit, by="human", message="test")
+    discuss.say(home, disc, "two")
+    discuss.apply(home, disc, 2)
+    held = {e["title"]: e for e in user_model.show(home)["containers"]["F"] if e["status"] == "CURRENT"}
+    assert held["You mend"]["yields_to"] == [sew]
+
+
+def test_undo_never_brings_back_a_line_replaced_since(learned, monkeypatch):
+    home, entry, _ids = learned
+    disc = discuss.start(home, "entry", entry)["discussion"]
+    model(monkeypatch, drafted("A.", entries=[line("a", [entry], "You patch toys")]))
+    discuss.say(home, disc, "toys")
+    discuss.apply(home, disc, 1)
+    page.answer(home, page.data(home)["principles"][0]["id"], words="I patch most toys")
+    assert not discuss.data(home, disc)["can_undo"]
+    with pytest.raises(page.PageError, match="changed this again"):
+        discuss.undo(home, disc)
+    assert standing(home) == []
+
+
+def test_misshapen_drafts_are_faults_and_the_reply_is_kept(learned, monkeypatch):
+    home, entry, _ids = learned
+    twice = {"portrait": [{"was": "You like linen.", "now": "A."}, {"was": "You like linen.", "now": "B."}]}
+    assert "only once" in discuss.check(twice, home)[0]
+    assert discuss.check({"settled": [{"text": ["x"], "answer": "y"}], "portrait": [{"was": ["x"], "now": 3}],
+                          "entries": [{"key": [], "from": "x", "kind": [], "about": {}}], "drop": [{"id": []}]}, home)
+    disc = discuss.start(home, "entry", entry)["discussion"]
+    down = SimpleNamespace(ok=False, stdout="", stderr="down", error="down", timed_out=False, cost_usd=0)
+    model(monkeypatch, drafted("Moved.", **twice), down)
+    said = discuss.say(home, disc, "linen")
+    assert said["reply"] == "Moved." and said["problem"]
+    assert discuss.data(home, disc)["said"][-1]["text"] == "Moved."
 
 
 def test_words_survive_a_reply_that_never_came(learned, monkeypatch):
