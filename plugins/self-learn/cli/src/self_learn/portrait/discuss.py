@@ -214,7 +214,7 @@ def check(draft: Any, home: Path) -> list[str]:
         if str(d.get("id")) not in held:
             wrong.append(f"drop: no such entry {d.get('id')}")
         elif str(d["id"]) in gone:
-            wrong.append(f"drop: {d['id']} is already replaced by an entry")
+            wrong.append(f"drop: {d['id']} already gives way to an entry")
         gone.add(str(d.get("id")))
         if user_model._FORBIDDEN_RE.search(_text(d, "why", 500)):  # noqa: SLF001
             wrong.append("drop: why uses one of the words that are never used")
@@ -762,12 +762,13 @@ def _files(home: Path) -> list[list[dict]]:
     return [rows for p in folder(home).glob("disc-*.jsonl") if (rows := moments.jsonl(p))]
 
 
-def in_hand(home: Path) -> tuple[set[str], list[str]]:
-    """The entries and paragraphs an unapplied draft would change. Whether
+def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
+    """The entries, paragraphs and questions an unapplied draft would change. Whether
     it goes in is the person's to choose, so no job touches them meanwhile."""
     drafts = [live["draft"] for rows in _files(home) if (live := _live(rows))]
     return ({i for d in drafts for i in _replaced(d)},
-            [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")])
+            [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
+            {s["text"] for d in drafts for s in d.get("settled") or []})
 
 
 def _talks(home: Path) -> list[list[dict]]:

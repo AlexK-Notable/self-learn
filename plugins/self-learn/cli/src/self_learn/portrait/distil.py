@@ -268,7 +268,7 @@ def _pinned(home: Path) -> tuple[dict, set[str]]:
     from . import discuss  # it builds on this module
 
     doc = view.portrait(home)
-    hold, paragraphs = discuss.in_hand(home)
+    hold, paragraphs, _questions = discuss.in_hand(home)
     stays = [p for p in paragraphs if p in (doc.get("portrait") or [])]
     return {**doc, "kept": list(dict.fromkeys([*(doc.get("kept") or []), *stays]))}, hold
 
@@ -289,6 +289,8 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
            heard: str | None = None) -> dict[str, int]:
     """Write a checked proposal in one commit. The person may have acted
     since the model was read (at *heard*), so entries are looked up again here."""
+    from . import discuss  # it builds on this module
+
     counts = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0}
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
@@ -351,6 +353,8 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         answered = {s["text"] for s in doc.get("settled") or []}
         unsure = [u for u in unsure if u["text"] not in answered]
+        asked = discuss.in_hand(home)[2] - {u["text"] for u in unsure}
+        unsure += [u for u in doc.get("unsure") or [] if u["text"] in asked]
         return {**{k: doc[k] for k in ("kept", "gone", "settled", "order_kept") if doc.get(k)},
                 "at": chrono.now_iso(), "heard": heard, "learned": learned, "order": order,
                 "portrait": [" ".join(p.split()) for p in proposed["portrait"] if isinstance(p, str) and p.strip()],

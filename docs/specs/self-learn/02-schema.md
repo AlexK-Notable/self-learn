@@ -6083,7 +6083,7 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   reads the person's side of these conversations, and runs the night after any
   new one. While a conversation holds an unapplied draft, the change is the
   person's to make: the distiller does not read it, and may not touch the
-  entries and paragraphs the draft would change.
+  entries, paragraphs and questions the draft would change.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. Once a line it made has been changed again, there
   is nothing to undo.
