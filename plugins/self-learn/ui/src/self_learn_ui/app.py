@@ -22,7 +22,7 @@ from self_learn import verbs
 
 from . import _package_data, charts, ledger, models, pane, rendering
 from . import decision_routes, health_routes, inbox_routes, library_routes
-from . import settings_routes, summary_routes, today_routes, title_routes, weekly_routes
+from . import settings_routes, summary_routes, today_routes, title_routes, weekly_routes, you_routes
 from .ask_runner import AskRunner, build_ask_runner
 from .env import EnvConfig
 from .idle import ActivityTracker, IdleMonitor
@@ -223,7 +223,7 @@ def create_app(
     app.add_middleware(SecurityMiddleware, port=env.ui_port, token=token, tracker=tracker)
     app.include_router(router)
     for pages in (today_routes, library_routes, decision_routes, weekly_routes,
-                  health_routes, settings_routes):
+                  health_routes, settings_routes, you_routes):
         app.include_router(pages.router)
     # The legacy functions remain importable by the old workspaces. Their
     # URL registrations now belong to the page modules above.

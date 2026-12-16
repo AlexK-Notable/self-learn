@@ -97,7 +97,7 @@
           {% for page, label, href in [
             ("decisions", "Decisions", "/decisions"), ("lessons", "Lessons", "/lessons"),
             ("weekly-reports", "Weekly reports", "/weekly-reports"), ("health", "Health", "/report"),
-            ("settings", "Settings", "/settings")] %}
+            ("you", "You", "/you"), ("settings", "Settings", "/settings")] %}
           <a href="{{ href }}"{% if _here == page %} aria-current="page"{% endif %}>{{ label }}</a>
           {% endfor %}
         </nav>

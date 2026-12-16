@@ -1,0 +1,261 @@
+"""The "You" page: one read, five user-model verbs, and a background question."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from self_learn_ui import ledger, you_view
+from self_learn_ui.runner import FakeRunner, RunResult
+
+import you_fixture
+from test_inbox import HX, Reads, _doc, make_client
+
+TRICKY = '-- don\'t "always"\nask me <b>twice</b>'
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    state = {"model": you_fixture.user_model()}
+    monkeypatch.setattr(ledger, "user_model", lambda home: state["model"])
+    runner = FakeRunner(RunResult(0, stdout=json.dumps(
+        {"entry": "um-a101", "standing": "confirmed", "message": "Noted from the verb."})))
+    client, runner, ask, _hub = make_client(tmp_path, monkeypatch, Reads(_doc()), runner=runner, enter=True)
+    return client, runner, ask, state
+
+
+def test_page_reads_as_a_letter_and_starts_nothing(world):
+    client, runner, ask, _ = world
+    page = client.get("/you")
+    assert page.status_code == 200
+    text = page.text
+    nav = text.split('aria-label="Pages">')[1].split("</nav>")[0]
+    assert 'href="/you" aria-current="page">You</a>' in nav
+    assert "You build things carefully and alone" in text
+    assert "From 214 conversations you have had with coding agents, read through" in text
+    # Principles in order, each with its limits visible on the closed summary.
+    order = [text.index(b["title"]) for b in you_fixture.PRINCIPLES]
+    assert order == sorted(order)
+    summary = text.split('id="belief-um-a101"')[1].split("</summary>")[0]
+    assert "Except when the narrow fix would only hide the real fault." in summary
+    assert "You picked “Keep them separate”." in text
+    assert "You sounded tired." in text and "You were joking." in text and "You were warm about it." in text
+    assert "Times you did the opposite" in text and "What usually wins over it" in text
+    assert 'hx-get="/inbox/case/case-1a2b3c4d"' in text
+    assert "Before learning from your last 30 decisions, it guessed 22 of them right, 5 partly, and got 3 wrong." in text
+    # Misses first.
+    assert text.index("It got this one wrong") < text.index("It got this partly right") < text.index("It got this right")
+    assert '<details class="you-fold" id="told-fold">' in text and '<details class="you-fold" id="dropped-fold">' in text
+    # Nothing nags: no counts of what has not been looked at.
+    for nag in ("unreviewed", "waiting on you", "needs your review", "yours to do"):
+        assert nag not in text.lower()
+    assert runner.calls == [] and ask.command_calls == []
+
+
+def test_empty_and_unreadable(world, monkeypatch):
+    client, *_ = world
+    monkeypatch.setattr(ledger, "user_model", lambda home: {"state": "empty", "portrait": None})
+    empty = client.get("/you")
+    assert empty.status_code == 200
+    assert "It hasn’t read your conversations yet. It will on its next nightly run" in empty.text
+    assert "How well it knows you" not in empty.text
+
+    def broken(home):
+        raise ledger.ReadFailed("no read named user-model")
+
+    monkeypatch.setattr(ledger, "user_model", broken)
+    failed = client.get("/you")
+    assert failed.status_code == 503
+    assert 'role="alert"' in failed.text and '<a href="/you">Try again</a>' in failed.text
+    assert "no read named user-model" in failed.text
+
+
+@pytest.mark.parametrize("data", [
+    {}, [], "nope", {"state": "ok", "portrait": {"paragraphs": 3}, "reading": [1],
+                     "principles": "x", "groups": [None, {"items": "x"}], "talk": [None, 4]},
+    {"state": "ok", "future_field": {"anything": True},
+     "principles": [{"title": 5}, "x", {"title": "Kept without an id", "id": "not an id; rm -rf",
+                                         "moments": "nope", "used": [1], "yields_to": {"a": 1},
+                                         "standing": "promoted", "more_moments": "lots"}],
+     "groups": [{"label": None, "items": [{"title": "A newer belief", "id": "um-ffff",
+                                           "moments": [{"mood": "ecstatic", "quote": "hi", "at": 7}]}]}],
+     "unsure": [{"text": "A doubt", "beliefs": "x", "moments": [{}]}],
+     "foresight": {"total": "30", "same": 1}, "talk": [{"question": "Q?", "about": "um-zz zz"}]},
+])
+def test_any_shape_degrades_and_never_fails(world, monkeypatch, data):
+    client, *_ = world
+    monkeypatch.setattr(ledger, "user_model", lambda home: data)
+    page = client.get("/you")
+    assert page.status_code == 200, page.text[-400:]
+    if isinstance(data, dict) and data.get("future_field"):
+        assert "Kept without an id" in page.text and "A newer belief" in page.text
+        kept = page.text.split("Kept without an id")[1].split("</li>")[0]
+        assert "data-you-act" not in kept and "rm -rf" not in page.text
+        assert "How well it knows you" not in page.text
+        assert "Other things" in page.text and "A doubt" in page.text
+
+
+def test_every_string_is_escaped(world):
+    client, _, _, state = world
+    nasty = "<script>alert(1)</script>"
+    first = state["model"]["principles"][0]
+    first["title"] = nasty
+    first["moments"][0]["quote"] = "<b>bold</b> & \"quoted\""
+    state["model"]["portrait"]["paragraphs"] = [nasty]
+    state["model"]["talk"][0]["answer"] = nasty
+    text = client.get("/you").text
+    assert nasty not in text and "<b>bold</b>" not in text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text
+    assert "&lt;b&gt;bold&lt;/b&gt; &amp; &#34;quoted&#34;" in text
+
+
+def test_belief_verbs_take_text_as_one_argument(world):
+    client, runner, *_ = world
+    right = client.post("/you/belief/um-a101/answer", data={"verdict": "right", "slot": "principle"}, headers=HX)
+    client.post("/you/belief/um-a101/answer", data={"verdict": "not-me", "slot": "principle"}, headers=HX)
+    client.post("/you/belief/um-a101/answer", data={"words": TRICKY, "slot": "principle"}, headers=HX)
+    client.post("/you/belief/um-d401/restore", data={"slot": "dropped"}, headers=HX)
+    assert runner.calls == [
+        ["user-model", "answer", "um-a101", "--verdict", "right", "--json"],
+        ["user-model", "answer", "um-a101", "--verdict", "not-me", "--json"],
+        ["user-model", "answer", "um-a101", f"--words={TRICKY.strip()}", "--json"],
+        ["user-model", "restore", "um-d401", "--json"],
+    ]
+    # The belief is rendered again in place, with the verb's own words.
+    assert right.status_code == 200 and "HX-Retarget" not in right.headers
+    assert right.text.lstrip().startswith("<li") and 'id="belief-um-a101"' in right.text
+    assert "Noted from the verb." in right.text
+
+
+def test_an_act_moves_the_belief_and_offers_undo(world):
+    client, runner, _, state = world
+    model = state["model"]
+    gone = model["principles"].pop(3)
+    model["dropped"].insert(0, gone)
+    runner.queue_result(RunResult(0, stdout=json.dumps(
+        {"entry": "um-a104", "standing": "dropped", "message": "It has stopped believing this."})))
+    out = client.post("/you/belief/um-a104/answer",
+                      data={"verdict": "not-me", "slot": "principle", "title": gone["title"]}, headers=HX).text
+    assert "It has stopped believing this." in out and gone["title"] in out
+    assert 'hx-post="/you/belief/um-a104/restore"' in out and ">Undo</button>" in out
+    model["dropped"].pop(0)
+    model["principles"].insert(3, gone)
+    runner.queue_result(RunResult(0, stdout=json.dumps({"entry": "um-a104", "message": "Back again."})))
+    back = client.post("/you/belief/um-a104/restore", data={"slot": "principle"}, headers=HX).text
+    assert "Back again." in back and 'data-you-act="not-me"' in back and ">Undo<" not in back
+
+
+def test_a_refusal_keeps_the_form_and_its_text(world):
+    client, runner, *_ = world
+    runner.queue_result(RunResult(2, stderr="warming up\nIt is rewriting its notes just now; try again in a minute.\n"))
+    out = client.post("/you/belief/um-b206/answer", data={"words": TRICKY, "slot": "group"}, headers=HX)
+    assert out.status_code == 200
+    assert out.headers["HX-Retarget"] == "#said-um-b206" and out.headers["HX-Reswap"] == "innerHTML"
+    assert "It is rewriting its notes just now; try again in a minute." in out.text
+    assert "<textarea" not in out.text and "<form" not in out.text
+    # Nothing typed goes to the verb when there is nothing to send.
+    calls = len(runner.calls)
+    blank = client.post("/you/belief/um-b206/answer", data={"words": "   ", "slot": "group"}, headers=HX)
+    assert blank.headers["HX-Retarget"] == "#said-um-b206" and "Write something first." in blank.text
+    assert len(runner.calls) == calls
+    assert client.post("/you/belief/rm -rf/answer", data={"verdict": "right"}, headers=HX).status_code == 404
+    assert len(runner.calls) == calls
+
+
+def test_telling_from_the_box_and_from_a_doubt(world):
+    client, runner, *_ = world
+    runner.queue_result(RunResult(0, stdout=json.dumps({"entry": "um-e502", "message": "Kept, in your words."})))
+    told = client.post("/you/talk", data={"text": TRICKY, "do": "tell"}, headers=HX).text
+    assert runner.calls[-1] == ["user-model", "tell", f"--words={TRICKY.strip()}", "--json"]
+    assert 'id="you-talk-now"' in told and "Kept, in your words." in told
+    assert 'data-draft-done="talk"' in told and "<textarea" not in told
+    runner.queue_result(RunResult(1, stderr="That is already what it believes.\n"))
+    refused = client.post("/you/talk", data={"text": "again", "do": "tell"}, headers=HX).text
+    assert "That is already what it believes." in refused and "data-draft-done" not in refused
+    assert "<textarea" not in refused
+    said = client.post("/you/unsure/2/tell", data={"words": "-this week"}, headers=HX)
+    assert runner.calls[-1] == ["user-model", "tell", "--words=-this week", "--json"]
+    assert 'data-draft-done="unsure-2"' in said.text and "HX-Retarget" not in said.headers
+
+
+def test_a_question_runs_in_the_background_and_reports_back(world):
+    client, runner, ask, _ = world
+    ask.hold = True
+    ask.command_script = [{"ev": "done", "text": "Mostly from November.", "data": {"answer": "Mostly from November."}}]
+    started = client.post("/you/talk", data={"text": TRICKY, "do": "ask", "about": "um-a101"}, headers=HX).text
+    assert ask.command_calls == [("you-ask", ["user-model", "ask", f"--question={TRICKY.strip()}",
+                                              "--about", "um-a101", "--json"])]
+    assert runner.calls == []  # never behind the verb runner
+    assert 'hx-trigger="every 1s"' in started and "You asked:" in started
+    assert "data-draft-done" not in started
+    # A reload while it runs shows it running; a second question is refused in words.
+    assert 'hx-get="/you/talk/now"' in client.get("/you").text
+    second = client.post("/you/talk", data={"text": "and?", "do": "ask"}, headers=HX).text
+    assert "Still answering your last question." in second and len(ask.command_calls) == 1
+    ask.release("you-ask")
+    client.portal.call(ask.wait, "you-ask")
+    now = client.get("/you/talk/now").text
+    assert "Mostly from November." in now and 'hx-trigger' not in now
+    assert 'data-draft-done="talk"' in now
+    # A bad about is dropped, never passed on.
+    ask.hold = False
+    client.post("/you/talk", data={"text": "x", "do": "ask", "about": "--about=um-1"}, headers=HX)
+    assert "--about" not in ask.command_calls[-1][1]
+
+
+def test_foresight_in_words():
+    assert you_view.foresight_sentence(30, 22, 5, 3) == (
+        "Before learning from your last 30 decisions, it guessed 22 of them right, 5 partly, and got 3 wrong.")
+    assert you_view.foresight_sentence(30, 22, 0, 8) == (
+        "Before learning from your last 30 decisions, it guessed 22 of them right and got 8 wrong.")
+    assert you_view.foresight_sentence(4, 4, 0, 0) == (
+        "Before learning from your last 4 decisions, it guessed 4 of them right.")
+    assert you_view.foresight_sentence(1, 0, 0, 1) == "Before learning from your last decision, it guessed it wrong."
+    assert you_view.build({"foresight": {"total": 0, "same": 0}})["foresight"] is None
+
+
+ONE_ANSWER_CLI = r'''
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as fh:
+    fh.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_MODE") == "refuse":
+    print("starting", file=sys.stderr)
+    print("It has not read any conversations yet.", file=sys.stderr)
+    sys.exit(2)
+print(json.dumps({"answer": "From your November reviews."}))
+'''
+
+
+@pytest.mark.parametrize("mode", ["ok", "refuse"])
+def test_the_real_runner_runs_one_command_and_relays_its_answer(tmp_path, mode):
+    import asyncio
+    import os
+    import sys
+
+    from self_learn_ui.ask_runner import RealAskRunner
+
+    script = tmp_path / "fake_self_learn.py"
+    script.write_text(ONE_ANSWER_CLI, encoding="utf-8")
+    env = {**os.environ, "FAKE_LOG": str(tmp_path / "fake.log"), "FAKE_MODE": mode}
+    events: list[dict] = []
+    argv = ["user-model", "ask", "--question=-why \"small\"?\nreally", "--json"]
+
+    async def go():
+        runner = RealAskRunner(home=tmp_path / "home", publish=events.append,
+                               argv_prefix=[sys.executable, str(script)], env=env, ask_timeout=30)
+        assert await runner.start_command("you-ask", argv, message="why") is None
+        await asyncio.wait_for(runner._tasks["you-ask"], timeout=15)  # noqa: SLF001
+        return runner.summary_view("you-ask")
+
+    view = asyncio.run(go())
+    assert json.loads((tmp_path / "fake.log").read_text()) == argv
+    assert view["running"] is False and view["message"] == "why"
+    if mode == "ok":
+        assert view["result"] == {"ev": "done", "text": "From your November reviews.",
+                                  "data": {"answer": "From your November reviews."}}
+    else:
+        assert view["result"]["ev"] == "error"
+        assert view["result"]["message"] == "It has not read any conversations yet."
+    assert events[-1]["ev"] == "end" and all(e["type"] == "command" for e in events)

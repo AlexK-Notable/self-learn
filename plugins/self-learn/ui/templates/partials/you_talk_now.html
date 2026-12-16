@@ -1,0 +1,24 @@
+{#- The talk box's live line (you_routes._talk_now). While a question is
+    being answered it asks for itself again every second (a read: GET) and
+    stops once the answer is in. Swapped by outerHTML, so the form above
+    it, and what is typed there, is never touched. -#}
+{%- set now = now or {} -%}
+<div id="you-talk-now" class="talk-now"
+  {%- if now.running %} aria-busy="true" hx-get="/you/talk/now" hx-trigger="every 1s" hx-swap="outerHTML" data-you-poll{% endif %}>
+  {%- if now.running %}
+  <p class="talk-asked">You asked: “{{ now.question }}”</p>
+  <p class="talk-wait" role="status"><span class="talk-spinner" aria-hidden="true"></span>Thinking it over… {{ now.seconds or 0 }} second{{ "s" if now.seconds != 1 }} so far. It can take a couple of minutes; you can leave this page and the answer will be kept.</p>
+  <button type="button" class="you-act" hx-post="/you/talk/stop" hx-target="#you-talk-now" hx-swap="outerHTML">Stop</button>
+  {%- elif now.answer %}
+  <div class="talk-answer" role="status" tabindex="-1" data-you-focus data-draft-done="talk" data-draft-was="{{ now.done_was }}">
+    <p class="talk-asked">You asked: “{{ now.question }}”</p>
+    {% for part in now.answer.split("\n\n") if part.strip() %}<p>{{ part }}</p>{% endfor %}
+  </div>
+  {%- elif now.told %}
+  <p class="you-told" role="status" tabindex="-1" data-you-focus data-draft-done="talk" data-draft-was="{{ now.done_was }}">{{ now.told }}</p>
+  {%- elif now.stopped %}
+  <p class="you-quiet" role="status">Stopped before it answered{% if now.question %}. Your question was “{{ now.question }}”{% endif %}.</p>
+  {%- elif now.error %}
+  <p class="you-error" role="alert">{% if now.question %}It could not answer “{{ now.question }}”: {% endif %}{{ now.error }}</p>
+  {%- endif %}
+</div>

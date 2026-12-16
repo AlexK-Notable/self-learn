@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% import "partials/components.html" as ui %}
+{% import "partials/you_belief.html" as y %}
+{#- The "You" page (you_routes): what the agents believe about the person,
+    written to them. Nothing here waits on them or counts what they have
+    not looked at: an unreviewed belief is simply used. -#}
+{% block title %}You · self-learn{% endblock %}
+{% block page_kind %}you{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/you.css">{% endblock %}
+{% block extra_scripts %}<script defer src="/static/you.js"></script>{% endblock %}
+{% block content %}
+{% macro talk_item(t) -%}
+<li>
+  <p class="talk-asked">{% if t.when %}<time>{{ t.when }}</time> {% endif %}{% if t.question %}“{{ t.question }}”{% endif %}
+    {%- if t.about and view.titles.get(t.about) %} <a href="#belief-{{ t.about }}" data-belief-link class="talk-about-link">about “{{ view.titles[t.about] }}”</a>{% endif %}</p>
+  {%- if t.answer %}{% for part in t.answer.split("\n\n") if part.strip() %}<p>{{ part }}</p>{% endfor %}{% endif %}
+</li>
+{%- endmacro %}
+<div class="you-page">
+{{ ui.page_header("You", "The agents that look after your lessons overnight make some decisions for you. They decide the way they think you would, from what is on this page. Where it has you wrong, say so.") }}
+
+{% if read_error %}
+{{ ui.state("error", "It could not read what it believes about you just now.", "/you") }}
+<details class="ws-ids"><summary>What went wrong, for an agent</summary><code>{{ read_error }}</code></details>
+{% else %}
+<div class="you-grid">
+
+<section class="you-portrait" aria-label="How it sees you">
+  {%- if view.state == "empty" %}
+  <p class="portrait-empty">It hasn’t read your conversations yet. It will on its next nightly run, and this page fills in then.</p>
+  {%- elif view.portrait %}
+  <div class="portrait-prose">{% for p in view.portrait %}<p>{{ p }}</p>{% endfor %}</div>
+  {%- else %}
+  <p class="portrait-empty">It hasn’t put you into words yet. What it has noticed so far is below.</p>
+  {%- endif %}
+  {%- if view.reading_line %}<p class="portrait-source">{{ view.reading_line }}</p>{% endif %}
+  {%- if view.problem %}<p class="portrait-problem">Its last reading did not finish: {{ view.problem }}</p>{% endif %}
+</section>
+
+<aside class="you-talk" aria-labelledby="you-talk-label">
+  <form id="you-talk-form" hx-post="/you/talk" hx-target="#you-talk-now" hx-swap="outerHTML">
+    <label id="you-talk-label" for="you-talk-text">Tell it something about you, or ask it something</label>
+    <textarea id="you-talk-text" name="text" rows="3" data-draft-key="talk"
+      placeholder="For example: I only want a second opinion when a change touches someone else’s code."></textarea>
+    <div class="talk-about" data-talk-about hidden>
+      <span>About: <span data-talk-about-title></span></span>
+      <button type="button" class="you-act" data-talk-about-clear>Not about that</button>
+      <input type="hidden" name="about" value="" data-talk-about-id>
+    </div>
+    <div class="talk-buttons">
+      <button type="submit" name="do" value="tell" class="you-send">Tell it</button>
+      <button type="submit" name="do" value="ask" class="you-send you-send-quiet">Ask it</button>
+    </div>
+    <p class="talk-note">What you tell it is kept at once, in your words. Asking takes a model call and can take a couple of minutes.</p>
+  </form>
+  {% with now = talk_now %}{% include "partials/you_talk_now.html" %}{% endwith %}
+  {%- if view.talk %}
+  <div class="talk-earlier">
+    <h2>What you’ve asked it</h2>
+    <ol class="talk-list">{% for t in view.talk[:3] %}{{ talk_item(t) }}{% endfor %}</ol>
+    {%- if view.talk | length > 3 %}
+    <details class="talk-more"><summary>Earlier questions</summary>
+      <ol class="talk-list">{% for t in view.talk[3:] %}{{ talk_item(t) }}{% endfor %}</ol>
+    </details>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</aside>
+
+<div class="you-body">
+{%- if view.principles %}
+<section class="you-section" id="how-you-decide" aria-labelledby="h-decide">
+  <h2 id="h-decide">How you decide</h2>
+  <p class="you-section-note">When two of these pull different ways, the one higher up usually wins.</p>
+  <ol class="belief-list belief-principles">
+    {%- for b in view.principles %}{{ y.belief(b, "principle") }}{% endfor %}
+  </ol>
+</section>
+{%- endif %}
+
+{%- if view.groups %}
+<section class="you-section you-quieter" id="noticed" aria-labelledby="h-noticed">
+  <h2 id="h-noticed">What else it has noticed</h2>
+  {%- for g in view.groups %}
+  <h3>{{ g.label }}</h3>
+  <ul class="belief-list">{% for b in g["items"] %}{{ y.belief(b, "group") }}{% endfor %}</ul>
+  {%- endfor %}
+</section>
+{%- endif %}
+
+{%- if view.unsure %}
+<section class="you-section" id="unsure" aria-labelledby="h-unsure">
+  <h2 id="h-unsure">Where it isn’t sure</h2>
+  <ul class="unsure-list">
+    {%- for u in view.unsure %}{% set n = loop.index %}
+    <li class="unsure">
+      <p class="unsure-text">{{ u.text }}</p>
+      {%- if u.beliefs %}<p class="unsure-bears">It bears on {% for r in u.beliefs %}{% if r.id and view.titles.get(r.id) %}<a href="#belief-{{ r.id }}" data-belief-link>{{ r.title.rstrip(".") }}</a>{% else %}“{{ r.title.rstrip(".") }}”{% endif %}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+      {%- if u.moments %}<div class="unsure-moments">{% for m in u.moments %}{{ y.moment(m) }}{% endfor %}</div>{% endif %}
+      <details class="unsure-say" id="unsure-{{ n }}-say">
+        <summary class="you-act">Say something about this</summary>
+        <form hx-post="/you/unsure/{{ n }}/tell" hx-target="#unsure-{{ n }}-say" hx-swap="outerHTML" class="you-say">
+          <label for="unsure-{{ n }}-words">In your own words</label>
+          <textarea id="unsure-{{ n }}-words" name="words" rows="3" data-draft-key="unsure-{{ n }}"></textarea>
+          <button type="submit" class="you-send">Tell it</button>
+        </form>
+      </details>
+      <p class="you-said" id="unsure-{{ n }}-said" role="status" aria-live="polite"></p>
+    </li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endif %}
+
+{%- if view.foresight %}
+<section class="you-section" id="foresight" aria-labelledby="h-foresight">
+  <h2 id="h-foresight">How well it knows you</h2>
+  <p class="foresight-line">{{ view.foresight.sentence }}</p>
+  {%- if view.foresight.guesses %}
+  <details class="you-fold">
+    <summary>Its recent guesses{% if view.foresight.missed %}, the misses first{% endif %}</summary>
+    <ol class="guess-list">
+      {%- for g in view.foresight.guesses %}
+      <li class="guess guess-{{ g.verdict }}">
+        <p class="guess-verdict">{{ {"different": "It got this one wrong", "partly": "It got this partly right", "same": "It got this right"}[g.verdict] }}{% if g.when %} <time>{{ g.when }}</time>{% endif %}</p>
+        {%- if g.situation %}<p class="guess-situation">{{ g.situation }}</p>{% endif %}
+        {%- if g.guessed %}<p><span class="guess-label">Its guess</span> {{ g.guessed }}</p>{% endif %}
+        {%- if g.did %}<p><span class="guess-label">What you did</span> {{ g.did }}</p>{% endif %}
+        {%- if g.why %}<p class="guess-why">{{ g.why }}</p>{% endif %}
+      </li>
+      {%- endfor %}
+    </ol>
+  </details>
+  {%- endif %}
+</section>
+{%- endif %}
+
+{%- if view.state != "empty" %}
+<section class="you-section you-quieter" id="told" aria-labelledby="h-told">
+  <details class="you-fold" id="told-fold">
+    <summary><h2 id="h-told">What you’ve told it</h2></summary>
+    {%- if view.yours %}
+    <ul class="belief-list">{% for b in view.yours %}{{ y.belief(b, "yours") }}{% endfor %}</ul>
+    {%- else %}
+    <p class="you-quiet">Nothing yet. Whatever you tell it in the box at the top is kept here, in your words.</p>
+    {%- endif %}
+  </details>
+  {%- if view.dropped %}
+  <details class="you-fold" id="dropped-fold">
+    <summary><h2>What it no longer believes</h2></summary>
+    <ul class="belief-list">{% for b in view.dropped %}{{ y.belief(b, "dropped") }}{% endfor %}</ul>
+  </details>
+  {%- endif %}
+</section>
+{%- endif %}
+</div>
+
+</div>
+{% endif %}
+</div>
+{% endblock %}
