@@ -10,7 +10,7 @@
   <figcaption class="moment-when">
     {%- if m.when %}<time datetime="{{ m.at }}">{{ m.when }}</time>{% endif %}
     {%- if m.situation %}{% if m.when %}<span aria-hidden="true"> · </span>{% endif %}<span class="moment-situation">{{ m.situation }}</span>{% endif %}
-    {%- if m.project %} <span class="moment-project">in {{ m.project }}</span>{% endif %}
+    {%- if m.project %} · <span class="moment-project">{{ m.project }}</span>{% endif %}
     {%- if m.mood %}<span aria-hidden="true"> · </span><span class="moment-mood">{{ m.mood }}</span>{% endif -%}
   </figcaption>
 </figure>

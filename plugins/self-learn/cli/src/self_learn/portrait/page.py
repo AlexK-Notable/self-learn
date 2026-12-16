@@ -60,7 +60,10 @@ def _used(home: Path) -> dict[str, list[dict]]:
 
 
 def _moment(m: dict) -> dict:
-    return {k: m.get(k) for k in ("id", "at", "project", "quote", "picked", "situation", "shows", "mood")}
+    row = {k: m.get(k) for k in ("id", "at", "project", "quote", "picked", "situation", "shows", "mood")}
+    if row["picked"]:  # the question and the other options are for the agents; the situation tells it here
+        row["picked"] = "; ".join(p.partition(" (asked: ")[0] for p in row["picked"].split(" | "))
+    return row
 
 
 def data(home: Path | str) -> dict[str, Any]:
@@ -203,8 +206,10 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
 
         def replace(containers: dict[str, list[dict]]) -> dict:
             _l, entry = _entry(containers, entry_id)
-            new = _own_entry(containers, text, statement, f"You wrote this in place of: {entry['title']}.")
-            new["about"] = entry.get("about")
+            new = _own_entry(containers, text, statement, f"You wrote this in place of: {entry['title'].rstrip('.')}.")
+            for key in ("about", "moments"):  # what led to it still stands behind their version
+                if entry.get(key):
+                    new[key] = entry[key]
             if entry["status"] == "CURRENT":
                 user_model.lapsed(entry, f"consolidated-into:{new['id']}")
             return new
