@@ -167,7 +167,8 @@ def test_apply_takes_the_draft_on_screen_and_offers_undo(world):
     assert "The draft has moved on since then." in refused and 'data-draft-n="3"' in refused
     runner.queue_result(RunResult(0, stdout=json.dumps({"message": "Applied. The agents go by this from now on."})))
     applied_talk = copy.deepcopy(state["talk"])
-    applied_talk.update(draft=None, outcomes=None, can_undo=True)
+    applied_talk.update(draft=None, outcomes=None, can_undo=True, applied=[
+        {"kind": "reword", "before": [], "after": [{"title": "You sand twice, then oil."}]}])
     applied = client.post(f"/you/talk/{DISC}/apply", data={"draft": 3}, headers=HX)
     state["talk"] = applied_talk
     text = applied.text
@@ -177,6 +178,7 @@ def test_apply_takes_the_draft_on_screen_and_offers_undo(world):
     assert 'data-talk-post="undo"' in text and 'href="/you"' in text
     reloaded = client.get(f"/you/talk/{DISC}").text
     assert "What you applied from this conversation is in use." in reloaded and "Undo it" in reloaded
+    assert "You sand twice, then oil." in reloaded
     runner.queue_result(RunResult(0, stdout=json.dumps({"message": "Undone. It is as it was before."})))
     client.post(f"/you/talk/{DISC}/undo", headers=HX)
     assert runner.calls[-1] == ["user-model", "discuss", "undo", DISC, "--json"]

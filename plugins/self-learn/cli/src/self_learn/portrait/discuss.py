@@ -731,6 +731,8 @@ def data(home: Path, disc: str) -> dict[str, Any]:
     rows = moments.jsonl(_path(home, disc))
     live = _live(rows)
     told = next((r for r in reversed(_of(rows, "outcomes")) if live and r["draft"] == live["n"]), None)
+    undoable = _undoable(rows, user_model.show(home)["containers"])
+    applied = _in_force(rows) if undoable else None
     return {
         "id": disc, "about": rows[0]["about"], "started": rows[0]["at"],
         "said": [{"at": r["at"], "who": r["who"], "text": r["text"], "problem": r.get("problem")} if r["op"] == "said"
@@ -739,7 +741,8 @@ def data(home: Path, disc: str) -> dict[str, Any]:
         "draft": {"n": live["n"], "summary": _text(live["draft"], "summary", 500) or None, "cards": cards(home, live["draft"]),
                   "fits": not check(live["draft"], home)} if live else None,
         "outcomes": {"examples": told["examples"], "note": told["note"]} if told else None,
-        "can_undo": _undoable(rows, user_model.show(home)["containers"]),
+        "can_undo": undoable,
+        "applied": [c for r in _of(rows, "draft") if applied and r["n"] == applied["draft"] for c in cards(home, r["draft"])],
     }
 
 

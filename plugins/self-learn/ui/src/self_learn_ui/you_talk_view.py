@@ -227,4 +227,5 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
                   "link": "/you" + link.format(ref=ref or ""), "when": _day(data.get("started"))},
         "said": said, "turn": turn, "draft": draft, "outcomes": predicted,
         "can_undo": data.get("can_undo") is True,
+        "in_use": [a for c in map(card, _list(data.get("applied"))) if c and c["kind"] != "order" for a in c["after"]],
     }

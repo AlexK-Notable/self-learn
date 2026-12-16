@@ -78,6 +78,7 @@ def test_applying_makes_it_theirs_and_undo_puts_it_back(learned, monkeypatch):
     assert "You patch toys" in view.for_agents(home)
     shown = discuss.data(home, disc)
     assert shown["draft"] is None and shown["can_undo"]
+    assert [a["title"] for a in shown["applied"][0]["after"]] == ["You rebind books", "You patch toys"]
     with pytest.raises(discuss.Stale, match="already applied"):
         discuss.apply(home, disc, 1)
 

@@ -27,7 +27,7 @@
   <p class="draft-rest">Everything else keeps its place.</p>
   {%- else %}
   {%- set was = {"drop": "It would let go of", "settle": "It wonders"}.get(c.kind, "Now") %}
-  {%- set would = {"settle": "Settled, in your words", "new": "It would add"}.get(c.kind, "It would hold" if c.kind != "portrait" else "It would read") %}
+  {%- set would = {"settle": "Settled", "new": "It would add"}.get(c.kind, "It would hold" if c.kind != "portrait" else "It would read") %}
   {%- if c.before %}
   <div class="draft-was">
     <p class="draft-side">{{ was }}</p>
@@ -116,8 +116,11 @@
   <p class="you-told talk-flash" role="status" tabindex="-1" data-talk-focus>{{ flash.said }}{% if flash.undone and v.draft %} The draft is still here, if you want it.{% endif %}</p>
   {%- endif %}
   {%- if v.can_undo and not flash.applied %}
-  <p class="talk-in-force">What you applied from this conversation is in use.
-    <button type="button" class="you-act" data-talk-post="undo">Undo it</button></p>
+  <div class="talk-in-force"><p>What you applied from this conversation is in use.</p>
+    {%- if v.in_use %}
+    <ul class="talk-applied-list">{% for a in v.in_use %}<li>{{ a.title }}{% if a.limits %} <span class="draft-limits">{{ a.limits }}</span>{% endif %}</li>{% endfor %}</ul>
+    {%- endif %}
+    <p><button type="button" class="you-act" data-talk-post="undo">Undo it</button></p></div>
   {%- endif %}
   {%- if v.draft %}
   {%- if v.draft.summary %}<p class="talk-draft-summary">{{ v.draft.summary }}</p>{% endif %}
