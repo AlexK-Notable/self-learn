@@ -25,7 +25,7 @@
 {% else %}
 <div class="you-grid">
 
-<section class="you-portrait" aria-label="How it sees you">
+<section class="you-portrait" id="portrait" aria-label="How it sees you">
   {%- if view.state == "empty" %}
   <p class="portrait-empty">It hasn’t read your conversations yet. It will on its next nightly run, and this page fills in then.</p>
   {%- elif view.portrait %}
@@ -37,6 +37,7 @@
   {%- if view.problem %}<p class="portrait-problem">Its last reading did not finish: {{ view.problem }}</p>{% endif %}
 </section>
 
+<div class="you-side">
 <aside class="you-talk" aria-labelledby="you-talk-label">
   <form id="you-talk-form" hx-post="/you/talk" hx-target="#you-talk-now" hx-swap="outerHTML">
     <label id="you-talk-label" for="you-talk-text">Tell it something about you, or ask it something</label>
@@ -66,6 +67,21 @@
   </div>
   {%- endif %}
 </aside>
+{%- if view.state != "empty" %}
+<nav class="you-toc" aria-label="On this page">
+  <ul>
+    <li><a href="#portrait" data-toc>How it sees you</a></li>
+    {%- if view.principles %}<li><a href="#how-you-decide" data-toc>How you decide</a></li>{% endif %}
+    {%- if view.groups %}<li><a href="#noticed" data-toc>What else it has noticed</a>
+      <ul>{% for g in view.groups %}<li><a href="#noticed-{{ loop.index }}" data-toc>{{ g.label }}</a></li>{% endfor %}</ul></li>{% endif %}
+    {%- if view.unsure %}<li><a href="#unsure" data-toc>Where it isn’t sure</a></li>{% endif %}
+    {%- if view.foresight %}<li><a href="#foresight" data-toc>How well it knows you</a></li>{% endif %}
+    <li><a href="#told-fold" data-toc>What you’ve told it</a></li>
+    {%- if view.dropped %}<li><a href="#dropped-fold" data-toc>What it no longer believes</a></li>{% endif %}
+  </ul>
+</nav>
+{%- endif %}
+</div>
 
 <div class="you-body">
 {%- if view.principles %}
@@ -82,7 +98,7 @@
 <section class="you-section you-quieter" id="noticed" aria-labelledby="h-noticed">
   <h2 id="h-noticed">What else it has noticed</h2>
   {%- for g in view.groups %}
-  <h3>{{ g.label }}</h3>
+  <h3 id="noticed-{{ loop.index }}">{{ g.label }}</h3>
   <ul class="belief-list">{% for b in g["items"] %}{{ y.belief(b, "group") }}{% endfor %}</ul>
   {%- endfor %}
 </section>
@@ -96,7 +112,12 @@
     <li class="unsure">
       <p class="unsure-text">{{ u.text }}</p>
       {%- if u.beliefs %}<p class="unsure-bears">It bears on {% for r in u.beliefs %}{% if r.id and view.titles.get(r.id) %}<a href="#belief-{{ r.id }}" data-belief-link>{{ r.title.rstrip(".") }}</a>{% else %}“{{ r.title.rstrip(".") }}”{% endif %}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
-      {%- if u.moments %}<div class="unsure-moments">{% for m in u.moments %}{{ y.moment(m) }}{% endfor %}</div>{% endif %}
+      {%- if u.moments %}
+      <details class="unsure-why">
+        <summary>Where it saw this</summary>
+        <div class="unsure-moments">{% for m in u.moments %}{{ y.moment(m) }}{% endfor %}</div>
+      </details>
+      {%- endif %}
       <details class="unsure-say" id="unsure-{{ n }}-say">
         <summary class="you-act">Say something about this</summary>
         <form hx-post="/you/unsure/{{ n }}/tell" hx-target="#unsure-{{ n }}-say" hx-swap="outerHTML" class="you-say">
