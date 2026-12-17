@@ -17,12 +17,13 @@ from typing import Any
 
 from .rendering import calendar_words
 
-__all__ = ["BELIEF_ID", "DISC_ID", "build", "find", "foresight_sentence", "plural"]
+__all__ = ["ARGUED_ID", "BELIEF_ID", "DISC_ID", "build", "find", "foresight_sentence", "plural"]
 
 BELIEF_ID = re.compile(r"um-[0-9a-z]{4,32}")
 CASE_ID = re.compile(r"case-[0-9a-f]{8}")
 MOMENT_ID = re.compile(r"mo-[0-9a-z]{4,32}")
 DISC_ID = re.compile(r"disc-[0-9a-f]{8}")
+ARGUED_ID = re.compile(r"chal-[0-9a-f]{8}")
 #: What a conversation's ``about.kind`` may be (``discuss start --about``).
 TALK_KINDS = ("entry", "portrait", "unsure", "guess", "all")
 #: How a conversation stands, in the list on the page.
@@ -231,12 +232,24 @@ def build(data: object) -> dict[str, Any]:
         "unsure": unsure,
         "foresight": _foresight(data.get("foresight")),
         "talk": talk,
+        "argued": [a for a in map(_argued, _list(data.get("argued"))) if a],
     }
     held = view["principles"] or view["groups"] or view["yours"] or paragraphs
     view["state"] = "ok" if data.get("state") != "empty" or held else "empty"
     view["titles"] = {b["id"]: b["title"] for b in _all(view) if b["id"]}
     _talks(view, data.get("discussions"))
     return view
+
+
+def _argued(raw: dict) -> dict | None:
+    """Something they had settled that a case has since changed (S-255)."""
+    was, case = _text(raw.get("was")), _id(raw.get("id"), ARGUED_ID)
+    if was is None or case is None:
+        return None
+    return {"id": case, "was": was, "now": _text(raw.get("now")), "limits": _text(raw.get("limits")),
+            "not_them": raw.get("kind") == "not them", "since": _day(raw.get("since")), "why": _text(raw.get("why")),
+            "argument": _text(raw.get("argument")), "for_keeping": _text(raw.get("for_keeping")),
+            "new": _id(raw.get("new"), BELIEF_ID), "moments": _moments(raw.get("moments"))}
 
 
 def talk(raw: dict) -> dict | None:

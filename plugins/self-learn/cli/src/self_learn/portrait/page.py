@@ -1,7 +1,8 @@
 """The person's page: what it shows, and what they can do about it.
 
 Everything they do takes effect at once, with no model in between. Their
-own words replace what was inferred and no job may change them back."""
+own words replace what was inferred, and it takes a won case to move them
+again (`challenge.py`)."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import foresight, moments, view
+from . import challenge, foresight, moments, view
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -129,6 +130,11 @@ def data(home: Path | str) -> dict[str, Any]:
                        for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
         } if guesses else None,
         "discussions": discuss.recent(home),
+        "argued": [{k: r.get(k) for k in ("id", "at", "kind", "since", "was", "new", "argument", "for_keeping", "why")}
+                   | {"now": r["now"]["title"] if isinstance(r["now"], dict) else r["now"],
+                      "limits": r["now"].get("limits") if isinstance(r["now"], dict) else None,
+                      "moments": [_moment(known[m]) for m in r["moments"] if m in known]}
+                   for r in challenge.waiting(home, containers, doc)],
         "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
     }
 
@@ -200,6 +206,8 @@ def tell(home: Path, text: str) -> dict:
 def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str | None = None) -> dict:
     """Their answer to one entry: right, not them, or said their way."""
     _person_only()
+    if entry_id.startswith("chal-"):
+        return _case(home, entry_id, fair=True)
     if (verdict is None) == (words is None):
         raise PageError("Say either that it is right or not you, or put it in your own words.")
     if words is not None:
@@ -239,27 +247,71 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
     return {"entry": entry["id"], "standing": "dropped", "message": "Dropped. It won't be used again."}
 
 
+def _case(home: Path, case_id: str, *, fair: bool) -> dict:
+    """Their word on a case that changed something they had settled: it is
+    *fair*, and the new version is theirs now, or it goes back as it was."""
+    row = next((r for r in challenge.rows(home) if r["id"] == case_id and r["upheld"]), None)
+    if row is None:
+        raise PageError("That is no longer there. Reload the page to see what is.")
+    if row["kind"] == "entry" and not fair:
+        restore(home, row["target"])
+    elif row["kind"] != "paragraph" and fair:
+        if row["new"]:
+            answer(home, row["new"], verdict="right")
+    else:
+        doc = view.portrait(home)
+        today = chrono.now_iso()[:10]
+
+        def edit(containers: dict[str, list[dict]]) -> None:
+            doc.update(view.portrait(home))
+            if row["kind"] == "not them":  # still not them, in either wording, from today
+                for i in (row["new"], row["target"]):
+                    _l, entry = _entry(containers, i)
+                    user_model.lapsed(entry, NOT_THEM)
+                return
+            prose, stands = list(doc.get("portrait") or []), row["now"] if fair else row["was"]
+            if not fair and stands not in prose:
+                at = prose.index(row["now"]) if row["now"] in prose else len(prose)
+                prose[at:at + 1] = [stands]
+            if stands in prose:
+                doc.update(portrait=prose, kept=list(dict.fromkeys([*(doc.get("kept") or []), stands])),
+                           kept_at={**(doc.get("kept_at") or {}), stands: today})
+
+        user_model.revise(home, edit, by="human", message=f"self-learn: user-model {case_id} answered",
+                          also=lambda _none: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"})
+    moments.append(home, challenge.path(home), [
+        {"op": "answered", "id": case_id, "at": chrono.now_iso(), "verdict": "fair" if fair else "put back"}],
+        subject=f"self-learn: user-model {case_id} answered")
+    return {"entry": case_id, "standing": "confirmed" if fair else "restored",
+            "message": "Good to know." if fair else "Put back, as you had it."}
+
+
 def restore(home: Path, entry_id: str) -> dict:
-    """Put back an entry that was dropped."""
+    """Put back an entry that was dropped, in the place it had."""
     _person_only()
+    if entry_id.startswith("chal-"):
+        return _case(home, entry_id, fair=False)
+    doc: dict[str, Any] = {}
 
     def back(containers: dict[str, list[dict]]) -> dict:
         _l, entry = _entry(containers, entry_id)
+        doc.update(view.portrait(home))
         if entry["status"] == "LAPSED":
             into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
             _i, newer = user_model._find(containers, into)  # noqa: SLF001
             if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at"):
                 user_model.lapsed(newer, "you put back what it had replaced")
-            entry.update(r=int(entry["r"]) + 1, status="CURRENT")
-            if entry.get("source") != "own-words":  # they vouch for it, so no job drops it again
-                entry["confirmed_at"] = chrono.now_iso()[:10]
-                if "provisional" in entry:
-                    entry["provisional"] = False
+                challenge.swap(containers, doc, newer["id"], entry["id"])
+            entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])
+            if "provisional" in entry:  # they vouch for it, from today
+                entry["provisional"] = False
             entry.pop("lapsed_at", None)
             entry.pop("changed_condition", None)
         return entry
 
-    entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back")
+    entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back",
+                              also=lambda _e: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+                              if doc else {})
     standing = ("yours" if entry.get("source") == "own-words"
                 else "confirmed" if entry.get("confirmed_at") else "unreviewed")
     return {"entry": entry["id"], "standing": standing, "message": "Put back."}

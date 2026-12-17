@@ -221,7 +221,7 @@ def test_undo_never_brings_back_a_line_replaced_since(learned, monkeypatch):
     discuss.apply(home, disc, 1)
     page.answer(home, page.data(home)["principles"][0]["id"], words="I patch most toys")
     assert not discuss.data(home, disc)["can_undo"]
-    with pytest.raises(page.PageError, match="changed this again"):
+    with pytest.raises(page.PageError, match="changed again since"):
         discuss.undo(home, disc)
     assert standing(home) == []
 

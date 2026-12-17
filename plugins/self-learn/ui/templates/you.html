@@ -80,6 +80,7 @@
 <nav class="you-toc" aria-label="On this page">
   <ul>
     <li><a href="#portrait" data-toc>How it sees you</a></li>
+    {%- if view.argued %}<li><a href="#argued" data-toc>What changed</a></li>{% endif %}
     {%- if view.principles %}<li><a href="#how-you-decide" data-toc>How you decide</a></li>{% endif %}
     {%- if view.groups %}<li><a href="#noticed" data-toc>What else it has noticed</a>
       <ul>{% for g in view.groups %}<li><a href="#noticed-{{ loop.index }}" data-toc>{{ g.label }}</a></li>{% endfor %}</ul></li>{% endif %}
@@ -93,6 +94,38 @@
 </div>
 
 <div class="you-body">
+{%- if view.argued %}
+<section class="you-section you-argued" id="argued" aria-labelledby="h-argued">
+  <h2 id="h-argued">It changed something you had settled</h2>
+  <p class="you-section-note">It needs a lot of new evidence for this, and a second agent has to agree. You still have the last word.</p>
+  <ul class="argued-list">
+    {%- for a in view.argued %}
+    <li class="argued">
+      <p class="argued-label">{{ "You said this was not you" if a.not_them else "You had settled on" }}{% if a.since %} <time>{{ a.since }}</time>{% endif %}</p>
+      <p class="argued-was">{{ a.was }}</p>
+      <p class="argued-label">{{ "It now thinks" if a.now else "It has let this go" }}</p>
+      {%- if a.now %}<p class="argued-now">{{ a.now }}</p>{% endif %}
+      {%- if a.limits %}<p class="belief-limits">{{ a.limits }}</p>{% endif %}
+      {%- if a.why %}<p class="belief-because">{{ a.why }}</p>{% endif %}
+      <details class="unsure-why">
+        <summary>The case it made</summary>
+        <div class="argued-case">
+          {%- if a.argument %}<p class="belief-because">{{ a.argument }}</p>{% endif %}
+          {%- if a.for_keeping %}<div class="belief-part belief-against"><h4>What spoke for keeping yours</h4><p class="belief-because">{{ a.for_keeping }}</p></div>{% endif %}
+          {%- if a.moments %}<div class="belief-part"><h4>What you said since</h4>{% for m in a.moments %}{{ y.moment(m) }}{% endfor %}</div>{% endif %}
+        </div>
+      </details>
+      <div class="belief-acts">
+        <button type="button" class="you-act" hx-post="/you/argued/{{ a.id }}/fair" hx-swap="none">That’s fair</button>
+        <button type="button" class="you-act" hx-post="/you/argued/{{ a.id }}/back" hx-swap="none">Put mine back</button>
+        {%- if a.new %}{{ y.talk_button("entry", a.new, "#said-" ~ a.id) }}{% endif %}
+      </div>
+      <p class="you-said" id="said-{{ a.id }}" role="status" aria-live="polite"></p>
+    </li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endif %}
 {%- if view.principles %}
 <section class="you-section" id="how-you-decide" aria-labelledby="h-decide">
   <h2 id="h-decide">How you decide</h2>

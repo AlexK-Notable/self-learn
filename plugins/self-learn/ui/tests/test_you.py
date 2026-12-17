@@ -76,6 +76,30 @@ def test_overview_points_at_every_part_and_doubts_keep_their_evidence_folded(wor
     assert "<summary>Where it saw this</summary>" in fold and 'class="moment"' in fold
 
 
+def test_a_settled_line_that_changed_is_shown_with_its_case_and_can_go_back(world):
+    client, runner, _ask, state = world
+    assert "It changed something you had settled" not in client.get("/you").text
+    state["model"]["argued"] = [
+        {"id": "chal-0a1b2c3d", "kind": "entry", "since": "2026-12-01", "was": "You sand everything twice.",
+         "now": "You sand once and oil.", "new": "um-a101", "limits": None, "why": "Seven pieces since, one pass each.",
+         "argument": "Since spring you stop after one pass.", "for_keeping": "They were all small pieces.",
+         "moments": [{"id": "mo-1", "at": "2026-12-09T10:00:00Z", "quote": "one pass is plenty", "situation": "A shelf."}]},
+        {"id": "not-an-id", "was": "Never shown."}]
+    text = client.get("/you").text
+    part = text.split('id="argued"')[1].split("</section>")[0]
+    for words in ("You sand everything twice.", "You sand once and oil.", "Seven pieces since", "They were all small pieces.",
+                  "one pass is plenty", "You still have the last word."):
+        assert words in part
+    assert "Never shown." not in text
+    for word, argv in (("fair", ["user-model", "answer", "chal-0a1b2c3d", "--verdict", "right", "--json"]),
+                       ("back", ["user-model", "restore", "chal-0a1b2c3d", "--json"])):
+        assert f'/you/argued/chal-0a1b2c3d/{word}' in part
+        answered = client.post(f"/you/argued/chal-0a1b2c3d/{word}", headers=HX)
+        assert answered.headers["HX-Refresh"] == "true" and runner.calls[-1] == argv
+    calls = len(runner.calls)
+    assert client.post("/you/argued/um-a101/back", headers=HX).status_code == 404 and len(runner.calls) == calls
+
+
 def test_empty_and_unreadable(world, monkeypatch):
     client, *_ = world
     monkeypatch.setattr(ledger, "user_model", lambda home: {"state": "empty", "portrait": None})
