@@ -126,7 +126,7 @@ def _since(known: dict[str, dict], day: str) -> list[dict]:
 def _enough(ms: list[dict]) -> bool:
     days = sorted({str(m["at"])[:10] for m in ms})
     return (len(ms) >= QUOTES and len({moments.session_of(m) for m in ms}) >= TALKS and len(days) >= DAYS
-            and (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days >= SPAN)
+            and chrono.calendar_days(date.fromisoformat(days[0]), date.fromisoformat(days[-1])) >= SPAN)
 
 
 def _stands(home: Path, containers: dict[str, list[dict]]) -> dict[str, dict]:
