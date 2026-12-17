@@ -879,6 +879,7 @@ older home):*
   user-foresight.jsonl             # their decisions, guessed before they were learned from
   user-portrait.json               # who they are, in prose, and the order of the principles
   user-talk.jsonl                  # what they asked the model about itself
+  user-challenges.jsonl            # cases against something the person settled, won or lost (§3a.16)
   user-discussions/disc-<8hex>.jsonl  # conversations about the model, with their drafts (§3a.15)
   overseer/{<date>-report.md, latest-report.md, coverage.yaml,
     open-questions.yaml, withdrawn.yaml, evaluation-<date>.md,
@@ -1812,7 +1813,7 @@ own subtree.*
 
 1. `<ledger>/cases/**` (including committed delegated-run manifests at
    `<ledger>/cases/runs/<run_id>.json`), `<ledger>/user-statements.jsonl`,
-   `<ledger>/user-model.md`, the `user-*` files of §3a.14 and §3a.15, and `<ledger>/overseer/**` (the overseer's own
+   `<ledger>/user-model.md`, the `user-*` files of §3a.14 to §3a.16, and `<ledger>/overseer/**` (the overseer's own
    subtree — reports, the coverage record, open questions, evaluations) are
    ledger truth: written only under `intents.ledger_write`, committed in the
    same section, secret-scanned before commit, never edited by an agent's
@@ -6029,8 +6030,9 @@ from and the times it did not hold.
   orders the principles and writes the portrait and what is unsure. Code checks
   the proposal and returns it with the faults, twice at most, before applying it
   in one commit with actor `distiller`. Containers A and E are out of its reach.
-  So is every entry the person wrote on their page, confirmed or put back: no
-  job may drop or reword it (`user_model.vouched`), only add evidence to it.
+  Every entry the person wrote on their page, confirmed or put back
+  (`user_model.vouched`) stands against ordinary changes: a job may add
+  evidence to it, and move it only by winning a case (§3a.16).
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
@@ -6074,8 +6076,8 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   to one draft and are predictions, never evidence.
 - **Apply** takes the number of the draft on the person's screen and refuses any
   other, or one whose ground has shifted. One commit, no model call. The entries
-  it makes are the person's (`confirmed_at`, ref `discussion:disc-...`): no job
-  rewords or drops them.
+  it makes are the person's (`confirmed_at`, ref `discussion:disc-...`): it
+  takes a won case (§3a.16) to move them.
 - **What stays settled** is kept in `user-portrait.json`: `kept` (paragraphs a
   new portrait must repeat word for word), `gone` (paragraphs not to say again),
   `settled` (questions answered) and `order_kept`. The distiller is told, its
@@ -6090,6 +6092,37 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
 - **A line that replaces another** keeps what it gave way to and, unless the
   draft names its own moments, the moments behind it. No job may bring back a
   title the person replaced.
+
+### 3a.16 Arguing against what the person settled *(S-255)*
+
+What the person confirmed, wrote, applied, put back or turned down ("not me"),
+and the paragraphs they settled, stands against ordinary changes, but not for
+ever. The distiller may make a case against one (`portrait/challenge.py`), at
+most three a night. The kept order and the answered questions are not open to
+this; an unapplied draft's lines are not either.
+
+- **The bar, checked in code:** at least five moments holding their own typed
+  words, all from after the day they settled it, from three conversations on
+  three days, fourteen days apart from first to last. Clicked options do not
+  count. The distiller is told of a settled line only when that much has been
+  said since. The case carries what should stand instead, the argument, and the
+  best case for leaving it alone.
+- **The hearing:** a second session gets the line, their words when they
+  settled it, the moments then and since (its own pick as well as the case's),
+  the argument and earlier cases. It starts from "it stays". Anything but a
+  clear `changes` with a reason leaves the line as it is.
+- **Won:** the new entry takes the old one's place as an ordinary, unconfirmed
+  one. The page shows what they had, what it holds now, why, and the whole case
+  until they answer: `user-model answer chal-... --verdict right` makes the new
+  one theirs, `user-model restore chal-...` puts theirs back. Either restarts
+  the day the bar counts from.
+- **Lost:** the line stays, and the same case needs three quotes it did not
+  have. The distiller is shown why it lost.
+- **File:** `user-challenges.jsonl`, append only: `{op: case, id: chal-<8 hex>,
+  at, target, kind: entry | not them | paragraph, since, was, now, new,
+  moments, argument, for_keeping, upheld, why}` and `{op: answered, id, at,
+  verdict: fair | put back}`. The `user-model` read lists the unanswered won
+  ones as `argued`.
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.

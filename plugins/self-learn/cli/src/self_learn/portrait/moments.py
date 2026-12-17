@@ -67,15 +67,19 @@ def new_id() -> str:
     return "mo-" + uuid.uuid4().hex[:8]
 
 
+def with_rows(file: Path, rows: list[dict[str, Any]]) -> str:
+    """The text of *file* with *rows* added."""
+    old = file.read_text(encoding="utf-8") if file.exists() else ""
+    if old and not old.endswith("\n"):
+        old += "\n"
+    return old + "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows)
+
+
 def append(home: Path, file: Path, rows: list[dict[str, Any]], *, subject: str) -> None:
     """Add rows to a ledger JSONL file in one commit."""
     with intents.ledger_write(home) as recovered:
         intents.announce_recovered(recovered)
-        old = file.read_text(encoding="utf-8") if file.exists() else ""
-        if old and not old.endswith("\n"):
-            old += "\n"
-        text = old + "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows)
-        user_model.commit_files(home, {file: text}, op="user-model", subject=subject)
+        user_model.commit_files(home, {file: with_rows(file, rows)}, op="user-model", subject=subject)
 
 
 def session_of(moment: dict) -> str:

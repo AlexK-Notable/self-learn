@@ -3,8 +3,8 @@
 One session reads all the evidence, the model as it stands, the person's own
 corrections and the wrong guesses, and says what should change. Code then
 applies the changes it can check: every entry rests on moments that exist,
-the person's own entries are never touched, and nothing they said is not
-them comes back."""
+and what the person settled stands unless a case against it is won
+(`challenge.py`)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typing import Any
 from .. import statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import foresight, moments, view
+from . import challenge, foresight, moments, view
 from .call import CallFailed, answer, as_json
 
 TIMEOUT = 2400.0
@@ -62,9 +62,10 @@ On weighing evidence:
 On continuity:
 - The model carries over. Change what the new evidence changes and leave the rest alone, including
   its wording. Entries have histories; decisions were made on them.
-- Entries in their own words, and entries they confirmed, are theirs. You cannot alter or drop them.
-  Build around them. You may add evidence to one they confirmed, for or against; when they seem to have
-  moved on from something they said, ask about it under "unsure".
+- Entries in their own words, and entries they confirmed, are theirs. Build around them. You may add
+  evidence to one they confirmed, for or against. When they seem to have moved on from something they
+  said, ask about it under "unsure"; only when what they have done since makes it plain, argue the case,
+  if you are told below how.
 - What they said is not them is not them. Do not bring it back in other words.
 - A wrong guess is the best evidence there is. Ask what the model believed that made it guess so.
 
@@ -156,6 +157,8 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     talked = "" if upto else discuss.for_distiller(home)
     if talked:
         parts.append("THEIR SIDE OF CONVERSATIONS ABOUT THIS MODEL\n" + talked)
+    if not upto and (cases := challenge.brief(home, containers, known)):
+        parts.append(cases)
     if said:
         parts.append("THINGS THEY SAID THAT WERE WRITTEN DOWN AT THE TIME\n" + "\n".join(said))
     if misses:
@@ -286,12 +289,13 @@ def _unpinned(doc: dict, prose: list[str], order: list[str]) -> list[str]:
 
 
 def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
-           heard: str | None = None) -> dict[str, int]:
+           heard: str | None = None, cases: list[dict] | None = None) -> dict[str, int]:
     """Write a checked proposal in one commit. The person may have acted
     since the model was read (at *heard*), so entries are looked up again here."""
     from . import discuss  # it builds on this module
 
-    counts = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0}
+    counts = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0, "argued": 0}
+    kept_rows: list[dict] = []
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
@@ -355,14 +359,21 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         unsure = [u for u in unsure if u["text"] not in answered]
         asked = discuss.in_hand(home)[2] - {u["text"] for u in unsure}
         unsure += [u for u in doc.get("unsure") or [] if u["text"] in asked]
-        return {**{k: doc[k] for k in ("kept", "gone", "settled", "order_kept") if doc.get(k)},
+        after = {**{k: doc[k] for k in ("kept", "kept_at", "gone", "settled", "order_kept") if doc.get(k)},
                 "at": chrono.now_iso(), "heard": heard, "learned": learned, "order": order,
                 "portrait": [" ".join(p.split()) for p in proposed["portrait"] if isinstance(p, str) and p.strip()],
                 "unsure": unsure}
+        kept_rows.extend(challenge.settle(home, containers, after, cases or [], known))
+        counts["argued"] = sum(r["upheld"] for r in kept_rows)
+        return after
 
-    user_model.revise(
-        home, edit, by="distiller", message="self-learn: user-model distil",
-        also=lambda doc: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"})
+    def also(doc: dict) -> dict[Path, str]:
+        files = {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+        if kept_rows:
+            files[challenge.path(home)] = moments.with_rows(challenge.path(home), kept_rows)
+        return files
+
+    user_model.revise(home, edit, by="distiller", message="self-learn: user-model distil", also=also)
     return counts
 
 
@@ -383,12 +394,13 @@ def distil(home: Path, *, upto: str | None = None) -> dict[str, int]:
                       prompt=prompt, timeout=TIMEOUT)
         try:
             proposed = as_json(text)
-            wrong = check(proposed, containers, seen, *_pinned(home))
+            wrong = check(proposed, containers, seen, *_pinned(home)) or challenge.faults(home, proposed, containers, seen)
         except CallFailed as exc:
             wrong = [str(exc)]
         else:
             if not wrong:
-                return _apply(home, proposed, seen, learned, heard)
+                cases = challenge.hear(home, proposed, containers, seen, stamp)
+                return _apply(home, proposed, seen, learned, heard, cases)
         prompt = (f"{_prompt(home, containers, known, upto)}\n\nYOUR LAST ANSWER\n{text}\n\nIt cannot be used "
                   "yet:\n" + "\n".join(f"- {w}" for w in wrong[:40])
                   + "\n\nGive the whole corrected answer, keeping everything that was right.")

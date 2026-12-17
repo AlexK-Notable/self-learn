@@ -625,6 +625,7 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 prose.append(now)
             if now:
                 kept.append(now)
+                doc["kept_at"] = {**(doc.get("kept_at") or {}), now: today}
                 doc["gone"] = [g for g in doc.get("gone") or [] if g != now]
         doc.update(portrait=prose, kept=kept)
         for s in draft.get("settled") or []:
@@ -697,8 +698,8 @@ def undo(home: Path, disc: str) -> dict:
         if last is None or last["op"] != "applied":
             raise page.PageError("There is nothing here to undo.")
         if not _undoable(rows, containers):
-            raise page.PageError("You have changed this again since, so undoing it here would bring back something "
-                                 "you already replaced.")
+            raise page.PageError("This has changed again since, so undoing it here would bring back something "
+                                 "that was already replaced.")
         for entry_id in last["made"]:
             _c, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if entry is not None and entry["status"] == "CURRENT":

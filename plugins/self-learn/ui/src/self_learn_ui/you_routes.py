@@ -161,6 +161,21 @@ async def restore(request: Request, belief_id: str, slot: str | None = Form(None
                         message=_said(result, "restore"), undo=None, title=title)
 
 
+@router.post("/you/argued/{case_id}/{word}", response_class=HTMLResponse)
+async def argued(request: Request, case_id: str, word: str) -> HTMLResponse:
+    """Their word on something they had settled that a case has changed:
+    ``fair``, or ``back`` to what they had. The page is read again, since
+    the change can touch several parts of it."""
+    if not you_view.ARGUED_ID.fullmatch(case_id) or word not in ("fair", "back"):
+        return HTMLResponse("No such change.", status_code=404)
+    result = await request.app.state.runner.run(
+        ["user-model", "answer", case_id, "--verdict", "right", "--json"] if word == "fair"
+        else ["user-model", "restore", case_id, "--json"])
+    if not result.ok:
+        return _refused_at(request, f"#said-{case_id}", _refusal(result, "It could not record that."))
+    return HTMLResponse("", headers={"HX-Refresh": "true"})
+
+
 # ------------------------------------------------------------ telling, asking
 
 

@@ -218,6 +218,17 @@ details[open] > summary.you-act { border-color: var(--action); color: var(--acti
 .belief-gone-why { margin: 6px 0 6px 24px; font-size: 14px; color: var(--muted); }
 .belief-dropped .belief-undo { margin-inline-start: 24px; }
 
+/* Something you settled that a case has changed: yours, then the new one. */
+.argued-list { list-style: none; margin: 0; padding: 0; }
+.argued { border-bottom: 1px solid var(--rule); padding: 18px 0 20px; max-width: 66ch; }
+.argued:last-child { border-bottom: 0; }
+.argued > p { margin: 0 0 .7em; }
+.argued > .argued-label { font: 600 13px/1.4 var(--sans); color: var(--muted); margin: 0 0 3px; }
+.argued-label time { font-weight: normal; }
+.argued > .argued-was { font: 16px/1.5 var(--sans); color: var(--muted); margin-bottom: 14px; padding-inline-start: 11px; border-inline-start: 2px solid var(--you-other); }
+.argued > .argued-now { font: 600 17px/1.45 var(--sans); padding-inline-start: 11px; border-inline-start: 2px solid var(--action); }
+.argued-case { padding: 12px 0 4px; }
+
 /* Moments: your words, then where and when. */
 .moment { margin: 0 0 18px; }
 .moment-quote {
