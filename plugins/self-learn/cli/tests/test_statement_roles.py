@@ -461,7 +461,7 @@ def test_question_reader_uses_refs_line_boundaries(tmp_path, separator):
         {"type": "tool_result", "tool_use_id": "read", "content": "New typed words."}]},
         "toolUseResult": {"type": "text"}}
     rows.insert(2 if separator == "\u2028" else 3, read_row)
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).replace("\\r", "\r"))
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).replace("\\r", "\r"), encoding="utf-8")
     # Ask refs which row holds each result rather than implementing line splitting.
     logical = refs._lines(path)
     result_line = next(i for i, raw in enumerate(logical, 1) if '"type": "text"' in raw)

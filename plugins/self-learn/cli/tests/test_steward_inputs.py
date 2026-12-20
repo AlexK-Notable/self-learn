@@ -65,7 +65,7 @@ def test_fire_pack_uses_shared_event_line_counts(tmp_path, monkeypatch, metadata
             {'type': 'assistant', 'uuid': 'target', 'message': {'content': 'observed action'}},
             {'type': 'assistant', 'uuid': 'later', 'message': {'content': 'later action'}},
         ]
-        path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows))
+        path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
         event = dict(nonce='synthetic-fire', origin=f'transcript:fire-session#L{line}',
                      outcome='suspected-violation', **metadata)
         before = dict(event)

@@ -707,6 +707,31 @@ def test_a_hook_run_at_the_cap_is_bounded(tmp_path):
     assert time.monotonic() - start < 10.0
 
 
+def test_a_warning_hook_reads_compact_json_and_is_quick_on_blank_input(tmp_path):
+    """Claude Code sends compact JSON: a payload can hold no whitespace
+    character at all, and the hook must still read it. Input that is only
+    whitespace is no input, and saying so must not cost a pass over it
+    (S-256: stripping 256 KB of spaces took seconds)."""
+    guard = _guard(tmp_path, PGREP_REGEX)
+
+    def run(payload: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(guard)], input=payload, capture_output=True, text=True, timeout=60)
+
+    compact = json.dumps({"tool_name": "Bash", "tool_input": {"command": "pkill\t-f\tx"}},
+                         separators=(",", ":"))
+    assert not any(ch.isspace() for ch in compact)  # control: the tabs travel as escapes
+    warned = run(compact)
+    assert warned.returncode == 0 and warned.stderr == ""
+    assert json.loads(warned.stdout)["hookSpecificOutput"]["additionalContext"] == f"self-learn {RID}: careful"
+    quiet = run(compact.replace("pkill", "ls"))
+    assert (quiet.returncode, quiet.stdout, quiet.stderr) == (0, "", "")  # control: no match, no warning
+
+    start = time.monotonic()
+    blank = run(" \n\t" * (COMMAND_VIEW_MAX_BYTES // 3))
+    assert (blank.returncode, blank.stdout, blank.stderr) == (0, "", "")
+    assert time.monotonic() - start < 2.0
+
+
 def _file_heredocs(count: int) -> str:
     return "".join(f"cat > f{i:03d}.md <<'E'\nnever run {BAD}\nE\n" for i in range(count))
 

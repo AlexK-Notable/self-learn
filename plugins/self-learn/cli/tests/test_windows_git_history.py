@@ -418,7 +418,11 @@ def test_windows_ssh_override(repo, tmp_path, monkeypatch, source):
         remote = f"ssh://127.0.0.1:{reserved.getsockname()[1]}/unreachable"
         start = time.monotonic()
         try:
-            result = gitops._git(repo, "push", remote, "HEAD", timeout=8)
+            # The refusal is local but not instant: on a loaded Windows runner
+            # ssh took 4 s to start and 2 s more to be refused (CI run
+            # 50596243463). This test is about WHICH ssh runs, so the bound
+            # only has to end a real hang.
+            result = gitops._git(repo, "push", remote, "HEAD", timeout=30)
         except gitops.GitOpsError:
             _explain_slow_push(repo, trace, start, reserved.getsockname()[1])
             raise
