@@ -348,7 +348,10 @@ jobs:
       # the namespace-hermetic wrapper tests run.
       - name: Install system tools required by CLI tests
         run: |
-          sudo apt-get update
+          # A runner image carries package sources these tests never use; one of
+          # them answering 403 must not stop the job. The install below still
+          # fails if a package it needs could not be found.
+          sudo apt-get update || echo "::warning::apt-get update reported an error; installing from the lists that did refresh"
           sudo apt-get install -y --no-install-recommends git jq libnotify-bin gawk locales
           if ! grep -qix 'en_US.utf8' <<<"$(locale -a)"; then sudo locale-gen en_US.UTF-8; fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
