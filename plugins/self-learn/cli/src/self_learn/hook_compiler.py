@@ -258,7 +258,8 @@ COMMAND_VIEW_MAX_HIDDEN_FILES = 64
 #:   in one command; one more ends the scan (the RAW command, below). Each
 #:   one costs a search of the whole command for its file's name, so
 #:   without the bound a command of thousands of them, each to a different
-#:   file, took time quadratic in its size (8 s at the size cap under gawk).
+#:   file, took time quadratic in its size (about 2 s at the size cap
+#:   under gawk on a desktop, 5 to 9 s on a CI runner).
 #:
 #: To find those shapes the scan tokenizes a small, exact subset of the
 #: shell: words, single quotes, double quotes holding no ``$(``, ``${`` or
@@ -1103,7 +1104,10 @@ trap 'exit 0' ERR
 command -v jq &>/dev/null || exit 0
 
 INPUT=$(cat) || exit 0
-[[ -n "${{INPUT//[[:space:]]/}}" ]] || exit 0
+# All whitespace is no input. A regex match stops at the first other
+# character; the substitution this replaces rewrote the whole input, and
+# took seconds on a command of 256 KB with a space every few characters.
+[[ "$INPUT" =~ [^[:space:]] ]] || exit 0
 TOOL=$(jq -r '.tool_name // empty' <<<"$INPUT" 2>/dev/null) || exit 0
 
 case "$TOOL" in

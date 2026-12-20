@@ -90,11 +90,11 @@ def test_registered_tools_adds_powershell_after_bash_only():
 #: for each fixture: script digest and snippet text.
 MASTER_GUARDS = {
     "deny-bash": ("c2afbed6187285270ed2b12f7091e13bd114e03c0e6a1433bda92a1d380c2db4", "Bash", DENY),
-    "warn-bash": ("7ecd321c47b1e644427ad7689c7af847653464f60f0b9c179d4e7b62fb53436f", "Bash", WARN_BASH),
+    "warn-bash": ("161a719cab7822f6c5c2855d4df464d4e8ea220e29a1695c79a6ae752e050c7a", "Bash", WARN_BASH),
     "deny-edit-write": ("42b0344d8094da7eede5a3d404beb6a58b104ad3f9767e3ff09d5038b76fc5bf", "Edit|Write",
                         {"tools": ["Edit", "Write"], "path_regex": r"\.storage/",
                          "deny_message": "stop the HA container first"}),
-    "warn-post-edit": ("f27bd4a2deadf1cd39525945e65a690bd6e49f8389ab21eb39b181b48ab3dc16", "Edit|Write",
+    "warn-post-edit": ("a537b2ad809daf1a1140fd70431d285ff61baa0972a46a63ab392164652a6a35", "Edit|Write",
                        {"mode": "warn", "event": "PostToolUse", "tools": ["Edit", "Write"],
                         "path_regex": r"\.storage/", "warn_message": "HA rewrites .storage on shutdown"}),
     "deny-bash-edit": ("1289cdf83420b3159378f8b9bc70253051a0a0d246e3f5705eb328019687ad43", "Bash|Edit",
