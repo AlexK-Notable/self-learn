@@ -307,11 +307,15 @@ def _run_with_short_timeouts(env: dict[str, str], bindir: Path) -> list[str]:
     finish normally, so it cannot appear in the log. Keep real timeout's
     exit status so the launcher still exercises its degradation paths.
     """
-    (bindir / "timeout").rename(bindir / "real-timeout")
+    # The real program keeps its own name, one folder down: where the core
+    # utilities are one multi-call binary (Ubuntu 26.04), a link called
+    # anything but `timeout` no longer runs timeout.
+    (bindir / "real").mkdir()
+    (bindir / "timeout").rename(bindir / "real" / "timeout")
     _write_fake(bindir, "timeout", """
-        [[ "$1" == 4 ]] || exec real-timeout "$@"
+        [[ "$1" == 4 ]] || exec "$PATH/real/timeout" "$@"
         shift
-        real-timeout 0.25 "$@"
+        "$PATH/real/timeout" 0.25 "$@"
         rc=$?
         if [[ $rc == 124 ]]; then echo "$*" >> "$PATH/expired"; fi
         exit "$rc"
