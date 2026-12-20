@@ -32,6 +32,7 @@ import pytest
 from self_learn.hook_compiler import (
     COMMAND_VIEW_AWK,
     COMMAND_VIEW_MAX_BYTES,
+    COMMAND_VIEW_MAX_HIDDEN_FILES,
     generate_script,
     replay_examples,
     script_for_hook,
@@ -694,6 +695,24 @@ def test_a_hook_run_at_the_cap_is_bounded(tmp_path):
     start = time.monotonic()
     _warns(guard, AT_CAP["commit messages"])
     assert time.monotonic() - start < 10.0
+
+
+def _file_heredocs(count: int) -> str:
+    return "".join(f"cat > f{i:03d}.md <<'E'\nnever run {BAD}\nE\n" for i in range(count))
+
+
+def test_file_heredocs_are_hidden_up_to_a_bound_then_the_view_is_raw(tmp_path):
+    """Each hidden file heredoc costs one search of the whole command for
+    its file's name, so the view hides a bounded number of them; one more
+    and the hook matches the raw command, as it did before S-133."""
+    assert f"    A2MAX = {COMMAND_VIEW_MAX_HIDDEN_FILES}\n" in COMMAND_VIEW_AWK
+    guard = _guard(tmp_path)
+    at_bound = _file_heredocs(COMMAND_VIEW_MAX_HIDDEN_FILES)
+    assert BAD in at_bound and BAD not in _viewed(at_bound)  # control: all hidden
+    assert not _warns(guard, at_bound)
+    over = _file_heredocs(COMMAND_VIEW_MAX_HIDDEN_FILES + 1)
+    assert _viewed(over) == over.rstrip("\n")
+    assert _warns(guard, over)
 
 
 def test_random_shell_text_never_breaks_the_hook(tmp_path):

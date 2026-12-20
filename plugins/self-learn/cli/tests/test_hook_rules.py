@@ -1886,6 +1886,23 @@ def test_command_view_is_linear_at_the_size_cap():
         assert time.monotonic() - start < 1.0, name_len
 
 
+def test_command_view_hides_a_bounded_number_of_file_heredocs():
+    """The awk program's ``A2MAX``: the port stops at the same count."""
+    bound = hook_compiler.COMMAND_VIEW_MAX_HIDDEN_FILES
+    assert hook_rules._V_A2MAX == bound
+
+    def heredocs(count):
+        return "".join(f"cat > f{i:03d}.md <<'E'\nbody\nE\n" for i in range(count))
+
+    assert "body" not in hook_rules.command_view(heredocs(bound))  # control: all hidden
+    assert hook_rules.command_view(heredocs(bound + 1)) == heredocs(bound + 1).rstrip("\n")
+    for count in (bound, bound + 1):
+        proc = subprocess.run(["awk", hook_compiler.COMMAND_VIEW_AWK], input=heredocs(count).encode(),
+                              capture_output=True, env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"},
+                              timeout=60)
+        assert proc.stdout.rstrip(b"\n").decode() == hook_rules.command_view(heredocs(count)).rstrip("\n")
+
+
 def test_command_view_examples():
     """A few views by hand (the awk comparison above covers the corpus)."""
     v = hook_rules.command_view
