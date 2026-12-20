@@ -1118,7 +1118,7 @@ class TestCommitRaceAndPathspec:
             commit_all(home, "record + telemetry seed")
 
             go = tmp_path / f"go{i}"
-            racer_done = tmp_path / f"racer-done{i}"
+            blocked = tmp_path / f"blocked{i}"
             fired = tmp_path / f"fired{i}"
 
             # The racer: a REAL process. It waits for the hook's GO, then
@@ -1130,28 +1130,29 @@ class TestCommitRaceAndPathspec:
                 from pathlib import Path
                 from self_learn import gitops
                 home, f = Path({str(home)!r}), Path({str(racer_file)!r})
-                go, done = Path({str(go)!r}), Path({str(racer_done)!r})
+                go, blocked = Path({str(go)!r}), Path({str(blocked)!r})
                 deadline = time.monotonic() + 30
                 while not go.exists() and time.monotonic() < deadline:
                     time.sleep(0.005)
                 f.write_text('{{"kind":"capture","n":2}}\\n')
+                # A failed nonblocking attempt tells the hook we really
+                # reached the lock while the reject was being committed.
                 try:
-                    with gitops.commit_lock(home):
-                        gitops.stage(home, [f])
-                        gitops.commit(
-                            home,
-                            "self-learn: telemetry flush 3 events",
-                            paths=[f],
-                        )
-                finally:
-                    done.touch()
+                    with gitops.commit_lock(home, timeout=0):
+                        raise AssertionError("reject did not hold the commit lock")
+                except gitops.GitOpsError:
+                    blocked.touch()
+                with gitops.commit_lock(home):
+                    gitops.stage(home, [f])
+                    gitops.commit(
+                        home,
+                        "self-learn: telemetry flush 3 events",
+                        paths=[f],
+                    )
                 """
             )
 
-            # The pre-commit hook: fires once, inside the VERB's commit,
-            # with the rename already staged. Releases the racer, then
-            # waits a BOUNDED time for it. Under the commit lock the racer
-            # is blocked and this simply times out — which is the point.
+            # Let the verb continue as soon as the racer reports contention.
             hook = home / ".git" / "hooks" / "pre-commit"
             hook.parent.mkdir(parents=True, exist_ok=True)
             hook.write_text(
@@ -1159,8 +1160,8 @@ class TestCommitRaceAndPathspec:
                 f"[ -f '{fired}' ] && exit 0\n"   # racer's own commit: no-op
                 f"touch '{fired}'\n"
                 f"touch '{go}'\n"
-                f"for _ in $(seq 1 150); do\n"
-                f"  [ -f '{racer_done}' ] && break\n"
+                "for _ in $(seq 1 500); do\n"
+                f"  [ -f '{blocked}' ] && break\n"
                 "  sleep 0.01\n"
                 "done\n"
                 "exit 0\n",
@@ -1177,7 +1178,9 @@ class TestCommitRaceAndPathspec:
                 verbs.reject(home, record.id, note="nope", no_push=True)
             finally:
                 go.touch()  # never strand the racer if the verb refused
-                racer.wait(timeout=60)
+                _, err = racer.communicate(timeout=60)
+            assert racer.returncode == 0, err
+            assert blocked.exists()
 
             log = git(home, "log", "--format=%s").stdout
 
@@ -1203,9 +1206,11 @@ class TestCommitRaceAndPathspec:
                 f"round {i}: the reject commit swept the racer's file: "
                 f"{reject_files}"
             )
-            for sha in git(
+            flushes = git(
                 home, "log", "--format=%H", "--grep", "^self-learn: telemetry flush"
-            ).stdout.split():
+            ).stdout.split()
+            assert flushes, log
+            for sha in flushes:
                 files = git(
                     home, "diff-tree", "--no-commit-id", "--name-only", "-r", sha
                 ).stdout.split()
