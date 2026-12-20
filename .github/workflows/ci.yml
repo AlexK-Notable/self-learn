@@ -339,7 +339,16 @@ jobs:
       # test_armor.py compares HEAD with the local `master` branch, which a
       # branch or pull-request checkout does not create.
       - name: Make sure a local master branch exists
-        run: git show-ref --verify --quiet refs/heads/master || git branch master origin/master
+        # `landing` is the staging branch a commit waits on before it may be
+        # pushed to master (the required checks run here first), so on it the
+        # commit under test is master's next tip and the armor's anchor checks
+        # measure against it.
+        run: |
+          if [ "$GITHUB_REF_NAME" = landing ]; then
+            git branch -f master HEAD
+          else
+            git show-ref --verify --quiet refs/heads/master || git branch master origin/master
+          fi
 
       # jq, gawk and an en_US.UTF-8 locale for the hook-rule differential;
       # libnotify for the notification script. An empty ~/.claude lets the
