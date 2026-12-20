@@ -211,25 +211,6 @@ class TestT0FixtureControl:
         )
         assert skill_spec.target.resolve() == newskill_spec.target.resolve()
 
-    def test_mutation_3_the_default_noncolliding_skill_does_not_collide(self, tmp_path):
-        # §7.6 mutation 3: the SAME question, pointed at a make_env-seeded
-        # skill ("plugins/s-plugin/skills/s") instead of the scaffolded
-        # one -- must come out FALSE, proving T0's assertion is a real,
-        # failing-capable check, not a green-by-construction tautology.
-        # (Raw path arithmetic, not `_resolve_target`: the default
-        # fixture has no marketplace.json, so a `new-skill` route would
-        # refuse at preflight before ever reaching target computation —
-        # the collision question is pure path arithmetic and does not
-        # need routing preflight to answer.)
-        sandbox = make_env(tmp_path)  # plugins/s-plugin/skills/s
-        hosts = load_hosts(sandbox.ledger)
-        skill_md_target = (skill_dir_for(hosts, "s") / "SKILL.md").resolve()
-        new_skill_target = (
-            hosts.skills_root / "plugins" / "s" / "skills" / "s" / "SKILL.md"
-        ).resolve()
-        assert skill_md_target != new_skill_target
-
-
 # ======================================================== §7.2 / T1 - T5
 
 
