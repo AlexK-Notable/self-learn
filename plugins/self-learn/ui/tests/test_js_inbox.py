@@ -185,12 +185,6 @@ class Server:
         raise AssertionError("the page never opened its event stream")
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture(scope="module")
 def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
     state = State()
@@ -229,7 +223,9 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
         [dict(r) for r in OO7_ROWS] if item_id == ID_OO7 else []))
     home = tmp_path_factory.mktemp("js-inbox") / "home"
     home.mkdir()
-    port = _free_port()
+    # Hand the bound socket to uvicorn so no other worker can claim the port.
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     env = EnvConfig(self_learn_home=home, ui_port=port, ui_browser=None, pane_model="m",
                     pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
     hub = AppEventHub()
@@ -241,7 +237,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
 
     def _run() -> None:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(uv_server.serve())
+        loop.run_until_complete(uv_server.serve(sockets=[listener]))
 
     thread = threading.Thread(target=_run, name="js-inbox-uvicorn", daemon=True)
     thread.start()

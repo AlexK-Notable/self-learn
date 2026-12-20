@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run from any directory. SUITE_OUT keeps suite.log at a chosen location.
+# SUITE_WORKERS overrides the eight-worker default. SUITE_SERIAL=1 is for bisection.
+set -u
+out=${SUITE_OUT:-$(mktemp -d -t self-learn-ui-suite.XXXXXX)} || exit 2
+mkdir -p "$out" || exit 2
+out=$(cd "$out" && pwd) || exit 2
+cd "$(dirname "$0")/.." || exit 2
+
+unset SELF_LEARN_ANALYST_MODEL SELF_LEARN_ANALYST_TIMEOUT
+uv sync --locked -q || exit 2
+workers=()
+if [[ ${SUITE_SERIAL:-0} != 1 ]]; then
+    workers=(-n "${SUITE_WORKERS:-8}")
+fi
+
+start=$SECONDS
+uv run --no-sync pytest tests -p no:cacheprovider -q "${workers[@]}" >"$out/suite.log" 2>&1
+rc=$?
+printf 'suite rc=%s  %s\n' "$rc" "$(tail -1 "$out/suite.log")"
+printf 'suite total rc=%s  %ss  logs=%s\n' "$rc" "$((SECONDS - start))" "$out"
+exit "$rc"

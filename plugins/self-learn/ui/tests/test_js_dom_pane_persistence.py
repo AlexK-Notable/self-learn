@@ -72,12 +72,6 @@ REC_REHOMED = "lrn-bb000002"  # still pending, but bucket_dir moved -> NOT resum
 REC_RETRY = "lrn-cc000003"  # F3: retry/close_pane keymap targets (§6, this module's own fixture)
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class ServerHandle:
     def __init__(self, base_url: str, app, loop: asyncio.AbstractEventLoop) -> None:
         self.base_url = base_url
@@ -119,7 +113,9 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServerHandle]:
     # the page.
     seed_record(sandbox.ledger, make_behavior(scope="skill:s", record_id=REC_RETRY))
 
-    port = _free_port()
+    # Hand the bound socket to uvicorn so no other worker can claim the port.
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     env = EnvConfig(
         self_learn_home=sandbox.ledger,
         ui_port=port,
@@ -159,7 +155,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServerHandle]:
 
     def _run() -> None:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(uv_server.serve())
+        loop.run_until_complete(uv_server.serve(sockets=[listener]))
 
     thread = threading.Thread(target=_run, name="js-dom-pane-persist-uvicorn", daemon=True)
     thread.start()
@@ -241,12 +237,12 @@ def _hold_post(page: "Page", suffix: str) -> dict:
     return held
 
 
-def _wait_for_held(held: dict, timeout: float = 5.0) -> None:
+def _wait_for_held(page: "Page", held: dict, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while "route" not in held:
         if time.monotonic() > deadline:
             raise AssertionError("the expected POST was never intercepted")
-        time.sleep(0.02)
+        page.wait_for_timeout(20)  # keep dispatching route callbacks
 
 
 # ------------------------------------------------------------------ tests
@@ -322,7 +318,7 @@ def test_retry_presses_r_and_posts_pane_retry(page: "Page", server: ServerHandle
     page.wait_for_selector('[data-key-action="retry"]')
     held = _hold_post(page, "/pane/retry")
     page.keyboard.press("r")
-    _wait_for_held(held)
+    _wait_for_held(page, held)
     assert held["route"].request.url.endswith(f"/record/{REC_RETRY}/pane/retry")
     held["route"].fulfill(status=200, content_type="text/html", body="<div>ok</div>")
 

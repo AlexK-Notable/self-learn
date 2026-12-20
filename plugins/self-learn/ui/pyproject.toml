@@ -78,6 +78,7 @@ dev = [
     # auto-skips them — set SELF_LEARN_UI_NO_BROWSER=1 to restore the
     # old skip on an environment that genuinely has no browser.
     "playwright>=1.47",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.uv.sources]
