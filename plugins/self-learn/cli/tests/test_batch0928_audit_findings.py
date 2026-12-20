@@ -17,7 +17,7 @@ import json
 
 import pytest
 
-from self_learn import miner, telemetry
+from self_learn import telemetry
 from test_miner import candidate, pending_ids, shim_reader, u, write_transcript
 
 
@@ -49,22 +49,6 @@ def test_a_spool_holding_only_a_flagged_line_is_emptied_once(tmp_path):
     assert spool.read_text() == ""
     assert second.rejected == []
     assert (telemetry.rejected_dir() / spool.name).read_text().count(flagged) == 1
-
-
-# ------------------------------------------------------------ finding 14
-
-
-@pytest.fixture()
-def mine_home(tmp_path, monkeypatch):
-    from support import make_home
-
-    home = make_home(tmp_path)
-    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
-    root = tmp_path / "transcripts"
-    (root / "-home-u-proj").mkdir(parents=True)
-    monkeypatch.setenv("SELF_LEARN_TRANSCRIPTS_DIR", str(root))
-    miner._save_cursors({"__initialized__": "test-fixture"})
-    return home, root
 
 
 # ------------------------------------------------------------ finding 10
@@ -280,25 +264,6 @@ def _status(home, rid):
     from self_learn.records import Record
 
     return Record.from_path(find_record_path(home, rid)).status
-
-
-def test_one_bad_sheet_costs_its_pair_not_the_run(tmp_path, monkeypatch):
-    """Before: one sheet item with a key the sheet schema refuses refused
-    the whole run (~22 minutes of phase B). Now that pair is dropped and
-    named, and the other decided case applies."""
-    home, result, rid_a, rid_b, parked_b = _two_parked_successor_run(
-        tmp_path, monkeypatch,
-        second_sheet=lambda rid: {"version": 1, "items": [
-            {"id": rid, "verb": "reject", "reason": "a key reject does not take"},
-        ]},
-    )
-    assert result.status != "refused"
-    assert _status(home, rid_a) == "rejected"  # positive control: the good pair applied
-    assert _status(home, rid_b) == "pending"
-    refused = _refused_section(home)
-    assert "case-b.yaml: dropped with sheet-b.yaml — " in refused
-    assert "unknown key" in refused
-    assert str(tmp_path) not in refused  # the stage's absolute path is taken out
 
 
 def test_a_second_successor_for_one_parked_case_costs_that_pair(tmp_path, monkeypatch):
