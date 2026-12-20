@@ -262,18 +262,16 @@ class TestHookDependencyDegradation:
         self_learn: bool = True,
         timeout: bool = True,
         status_json: str | None = None,
-        self_learn_sleep_s: float | None = None,
         home: Path | None = None,
     ) -> Path:
         bindir = tmp_path / f"bin-{name}"
         bindir.mkdir()
         # `git` is required by the real-CLI shim's `home_state()` (it
         # shells out to `git -C <home> rev-parse --show-toplevel` via
-        # hosts.is_repo_root) — irrelevant to the `status_json=`/
-        # `self_learn_sleep_s=` tests, but the real CLI ones below would
+        # hosts.is_repo_root) — the real CLI tests below would
         # otherwise crash with FileNotFoundError before ever reaching the
         # hook's own guards.
-        for tool in ("bash", "cat", "sleep", "git"):
+        for tool in ("bash", "cat", "git"):
             real = shutil.which(tool)
             assert real, f"{tool} not found on host PATH"
             (bindir / tool).symlink_to(real)
@@ -287,23 +285,7 @@ class TestHookDependencyDegradation:
             (bindir / "timeout").symlink_to(real)
         if self_learn:
             shim = bindir / "self-learn"
-            if self_learn_sleep_s is not None:
-                # MAJOR 1 (fold r1): a `self-learn` that never returns on
-                # its own — proves the hook's `timeout 4` wrap around
-                # `self-learn status --fast` is actually bounded, not
-                # merely preceded by a `command -v self-learn` presence
-                # check (presence says nothing about a hung/wedged CLI).
-                shim.write_text(
-                    "#!/usr/bin/env bash\n"
-                    'if [ "$1" = status ] && [ "$2" = --fast ]; then\n'
-                    f"  sleep {self_learn_sleep_s}\n"
-                    "  echo '{}'\n"
-                    "  exit 0\n"
-                    "fi\n"
-                    "exit 1\n",
-                    encoding="utf-8",
-                )
-            elif status_json is not None:
+            if status_json is not None:
                 # A literal, hand-authored JSON payload on stdout for
                 # `status --fast` — the only way to drive a JSON shape
                 # the real CLI does not currently produce. Also the
@@ -332,7 +314,7 @@ class TestHookDependencyDegradation:
                 # required here rather than silently inventing one.
                 assert home is not None, (
                     "the real-CLI dispatch shim needs an actual ledger "
-                    "home; pass status_json= (or self_learn_sleep_s=) "
+                    "home; pass status_json= "
                     "instead when the test never actually reaches "
                     "self-learn"
                 )
@@ -350,7 +332,7 @@ class TestHookDependencyDegradation:
             shim.chmod(0o755)
         return bindir
 
-    def _run(self, tmp_path: Path, bindir: Path, run_timeout: int = 60):
+    def _run(self, tmp_path: Path, bindir: Path):
         return subprocess.run(
             [str(HOOK)],
             capture_output=True,
@@ -360,7 +342,7 @@ class TestHookDependencyDegradation:
                 "HOME": str(tmp_path),
                 "XDG_CACHE_HOME": str(tmp_path / "xdg-cache"),
             },
-            timeout=run_timeout,
+            timeout=60,
         )
 
     def test_jq_missing_prints_degraded_line(self, tmp_path):
@@ -653,27 +635,6 @@ class TestHookDependencyDegradation:
             "intent may be hidden; run `self-learn status`"
         ) in proc.stdout
         assert "🛑" not in proc.stdout
-
-    def test_status_call_is_bounded_by_timeout(self, tmp_path):
-        """MAJOR 1 (fold r1): the `timeout 4` wrap around `self-learn
-        status --fast` was itself uncovered by any test node — a fake
-        `self-learn` that sleeps well past the bound (using the
-        already-symlinked real `sleep`) proves the hook actually RETURNS,
-        with the fold r1 degraded line, instead of hanging for the
-        fake's full sleep.
-
-        This node gets its own generous-but-finite `subprocess.run`
-        bound (well under the fake's 30s sleep, comfortably above the
-        hook's ~4s wrap) so a reverted wrap fails this node FAST — via
-        `TimeoutExpired` at ~10s — rather than hanging for the full 30s.
-
-        Mutation target: strip the `timeout 4` prefix from the `self-learn
-        status --fast` call (or the rc-124 branch that follows it) and
-        this node times out / never sees the degraded line."""
-        bindir = self._bin_dir(tmp_path, "slowcli", self_learn_sleep_s=30)
-        proc = self._run(tmp_path, bindir, run_timeout=10)
-        assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stderr}"
-        assert "self-learn status timed out after 4s" in proc.stdout
 
 
 # ================================================ BLOCKER 2: teach exit codes

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import pytest
@@ -335,6 +336,8 @@ def observe(argv, tmp_path, env, log, done, case, *, console=False):
     if case.hold_stdin or case.slow:
         elapsed = time.monotonic() - started
         assert elapsed < DEADLINE_WITH_MARGIN, f"{case.name} took {elapsed:.2f}s"
+        if case.slow:
+            assert elapsed >= 3.5, f"{case.name} exited before the four-second timeout"
     if console:
         assert result.stderr == b"", result.stderr.decode("utf-8", errors="replace")
     invocations = []
@@ -353,11 +356,26 @@ def test_bash_differential(tmp_path, case):
     bash = shutil.which("bash")
     if not bash or not shutil.which("jq"):
         pytest.skip("Bash differential requires bash and jq")
-    env, log, done = fixture_env(tmp_path, case)
-    oracle = observe([bash, str(HOOKS / BASH_HOOKS[case.command])], tmp_path, env, log, done, case)
+
+    def run(folder, argv, *, console=False):
+        folder.mkdir()
+        env, log, done = fixture_env(folder, case)
+        return observe(argv, folder, env, log, done, case, console=console)
+
+    script = [bash, str(HOOKS / BASH_HOOKS[case.command])]
+    entry = [str(installed("self-learn-hook")), case.command]
+    if case.slow:
+        # Both real four-second deadlines can run together. Each child
+        # needs its own log and completion marker to prove it was killed.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(run, tmp_path / "bash", script)
+            actual = run(tmp_path / "console", entry, console=True)
+            oracle = future.result()
+    else:
+        oracle = run(tmp_path / "bash", script)
+        actual = run(tmp_path / "console", entry, console=True)
     assert oracle == case.expected()
-    assert observe([str(installed("self-learn-hook")), case.command],
-                   tmp_path, env, log, done, case, console=True) == oracle
+    assert actual == oracle
 
 
 @pytest.mark.skipif(not WINDOWS, reason="native Windows console executable")
