@@ -1317,7 +1317,7 @@ def _this_week():
 
 def _git(home, *args):
     return subprocess.run(
-        ["git", "-C", str(home), *args], check=True, capture_output=True, text=True,
+        ["git", "-C", str(home), *args], check=True, capture_output=True, encoding="utf-8",
     ).stdout
 
 
