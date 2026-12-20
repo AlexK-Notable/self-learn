@@ -201,15 +201,14 @@ def _write_self_learn_shim(bin_dir: Path) -> Path:
 def _minimal_bin_dir(tmp_path, name, *, jq=True, self_learn=True, timeout=True) -> Path:
     """A PATH directory built from scratch with only the named binaries
     symlinked in (plus `bash`/`cat`, which the hook script always needs to
-    even start, and `sleep`, which a slow-CLI test double needs so its
-    delay is real rather than an instant "command not found") -- gives
+    even start) -- gives
     exact per-test control over which of the three guarded binaries
     (§4.2-3) is absent."""
     import shutil
 
     bindir = tmp_path / f"bin-{name}"
     bindir.mkdir()
-    for tool in ("bash", "cat", "sleep"):
+    for tool in ("bash", "cat"):
         real = shutil.which(tool)
         assert real, f"{tool} not found on the host PATH"
         (bindir / tool).symlink_to(real)
@@ -1171,35 +1170,8 @@ class TestT9RoundTrip:
 
 
 class TestT10InnerTimeout:
-    def test_t10_1_hook_returns_rc0_within_inner_budget(self, env, tmp_path):
-        bin_dir = _minimal_bin_dir(tmp_path, "t10")
-        slow = bin_dir / "self-learn"
-        slow.write_text("#!/usr/bin/env bash\nsleep 999\n", encoding="utf-8")
-        slow.chmod(slow.stat().st_mode | stat.S_IEXEC)
-
-        skill_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
-        skill_refs.mkdir(parents=True)
-        target = skill_refs / "LEARNINGS.md"
-
-        import time
-
-        start = time.monotonic()
-        result = run_hook(
-            json.dumps(_base_payload(str(target))),
-            env_vars={"SELF_LEARN_HOME": str(env.ledger), "HOME": str(tmp_path)},
-            bin_dir=bin_dir,
-            timeout_s=20,
-        )
-        elapsed = time.monotonic() - start
-        assert result.returncode == 0
-        # Bounded from BELOW too: a slow CLI that sleeps 999s must
-        # actually run into the hook's own `timeout 4` (~4s), not exit
-        # near-instantly (the bug this exact assertion caught during
-        # development: an incomplete PATH made the slow shim's `sleep`
-        # itself unresolvable, so it exited immediately with "command not
-        # found" and the timeout path was never really exercised).
-        assert 3.5 <= elapsed < 10.0  # comfortably inside the harness's 5s bound + slack
-
+    # test_hook_entry.py::test_bash_differential[read-slow] times the
+    # actual timeout and checks both the exit status and stdout.
     def test_t10_3_source_level_wrapped_in_timeout(self):
         text = HOOK_SCRIPT.read_text(encoding="utf-8")
         assert "timeout 4 self-learn telemetry read-observed" in text
@@ -1217,7 +1189,7 @@ class TestT11StdoutSilence:
         ordinary.write_text("x", encoding="utf-8")
         return target, ordinary
 
-    def test_t11_1_stdout_empty_across_six_stimuli(self, env, tmp_path):
+    def test_t11_1_stdout_empty_across_five_stimuli(self, env, tmp_path):
         target, ordinary = self._stimuli(env, tmp_path)
         base_env = {"SELF_LEARN_HOME": str(env.ledger), "HOME": str(tmp_path)}
 
@@ -1235,14 +1207,8 @@ class TestT11StdoutSilence:
         bad.write_text("#!/usr/bin/env bash\necho should-not-appear\nexit 1\n", encoding="utf-8")
         bad.chmod(bad.stat().st_mode | stat.S_IEXEC)
         r5 = run_hook(json.dumps(_base_payload(str(target))), env_vars=base_env, bin_dir=bin5)
-        # 6. CLI timeout
-        bin6 = _minimal_bin_dir(tmp_path, "s6")
-        slow = bin6 / "self-learn"
-        slow.write_text("#!/usr/bin/env bash\nsleep 999\n", encoding="utf-8")
-        slow.chmod(slow.stat().st_mode | stat.S_IEXEC)
-        r6 = run_hook(json.dumps(_base_payload(str(target))), env_vars=base_env, bin_dir=bin6, timeout_s=20)
 
-        for r in (r1, r2, r3, r4, r5, r6):
+        for r in (r1, r2, r3, r4, r5):
             assert r.returncode == 0
             assert r.stdout == ""
 

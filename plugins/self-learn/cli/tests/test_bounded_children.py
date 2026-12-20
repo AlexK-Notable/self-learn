@@ -272,8 +272,18 @@ def unallowed(
 PRODUCTION_ALLOWLIST: dict[tuple[str, int], dict[str, str]] = {}
 
 
-def test_p3_gate_src_has_no_unallowed_bounded_children_violations():
-    bad = unallowed(scan(SRC), PRODUCTION_ALLOWLIST)
+@pytest.fixture(scope="module")
+def source_violations():
+    return scan(SRC)
+
+
+@pytest.fixture(scope="module")
+def source_sites():
+    return census(SRC)
+
+
+def test_p3_gate_src_has_no_unallowed_bounded_children_violations(source_violations):
+    bad = unallowed(source_violations, PRODUCTION_ALLOWLIST)
     assert not bad, "\n".join(f"{v.path}:{v.lineno} {v.kind}" for v in bad)
 
 
@@ -348,7 +358,7 @@ def _create_process_sites(root):
     return sorted(sites)
 
 
-def test_native_launch_has_one_owner_and_rejects_a_second(tmp_path):
+def test_native_launch_has_one_owner_and_rejects_a_second(tmp_path, source_violations):
     # Count the native API separately from the stdlib subprocess census.
     # One owner module; inside it, each launching function is named, so a
     # new CreateProcess there is as visible as one anywhere else.
@@ -361,7 +371,7 @@ def test_native_launch_has_one_owner_and_rejects_a_second(tmp_path):
         encoding="utf-8")
     assert _create_process_sites(tmp_path) == [("moved.py", "start_supervised.helper")]
     (tmp_path / "moved.py").unlink()
-    assert not [v for v in scan(SRC) if v.kind == "native-launch-outside-backend"]
+    assert not [v for v in source_violations if v.kind == "native-launch-outside-backend"]
     calls = [
         "CreateProcess()", "native.CreateProcessW()", "native.CreateProcessA()",
         "native.CreateProcessAsUser()", "shell.ShellExecute()", "shell.ShellExecuteEx()",
@@ -937,16 +947,16 @@ def test_windows_group_exemption_covers_only_the_backend_popen_with_creationflag
         assert scan(tmp_path) == [elsewhere, Violation(rel, line, "popen-no-new-session")], body
 
 
-def test_windows_attention_exemption_covers_only_its_start(tmp_path):
+def test_windows_attention_exemption_covers_only_its_start(tmp_path, source_violations, source_sites):
     """S-190: the second owner of the flags exemption is
     `attention_windows._start` and nothing else: not another function of that
     module, not a `_start` in another module, not a `_start` that passes a
     constant, not one nested elsewhere; and `_popen` named in that module is
     not exempt there (the pairs are exact). Red control first: the real module
     carries exactly one Popen, in `_start`, and it is not flagged."""
-    real = [v for v in scan(SRC) if v.path.replace("\\", "/") == "attention_windows.py"]
+    real = [v for v in source_violations if v.path.replace("\\", "/") == "attention_windows.py"]
     assert real == []
-    sites = [s for s in census(SRC) if s.path.replace("\\", "/") == "attention_windows.py"]
+    sites = [s for s in source_sites if s.path.replace("\\", "/") == "attention_windows.py"]
     assert [s.kind for s in sites] == ["Popen"]
     flagged = "def _start(argv, *, flags, cwd):\n    return subprocess.Popen(argv, creationflags=flags)\n"
     constant = "def _start(argv, *, flags, cwd):\n    return subprocess.Popen(argv, creationflags=16)\n"

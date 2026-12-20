@@ -42,6 +42,7 @@ from self_learn.invocation_sdk import SdkBackend
 from self_learn.invocation_sdk import backend as backend_mod
 from self_learn.invocation_sdk import lifecycle as lifecycle_mod
 
+from test_invocation_sdk import short_sdk_teardown  # noqa: F401 -- pytest fixture
 from test_invocation_sdk import (  # noqa: F401 -- fixture resolved by name
     sdk_absent,
 )
@@ -586,6 +587,7 @@ def test_to1_transport_timeout_is_the_patched_value(reader_leg, monkeypatch):
     assert run.spec.timeout == TIMEOUT_PATCH
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_to2_rendered_log_line_carries_the_patched_value(reader_leg, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_READER_TIMEOUT_SECS", str(TIMEOUT_PATCH))
     before = _log_text(reader_leg.home)
@@ -682,6 +684,7 @@ def test_to7_pid_sidecar_present_during_absent_after(monkeypatch, tmp_path):
 # ===================================================================== #
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_sw1_early_returns_precede_the_sweep_transport_kinds(reader_leg, monkeypatch, tmp_path):
     """The three transport failures (not-found, os-error, timeout) are
     driven through the real SDK transport against the fake CLI, never

@@ -282,6 +282,12 @@ def _run_wrapper_uv_masked(
         mirror_bin = Path(mirror_bin_str)
         clone_bin = Path(clone_bin_str)
 
+        # Point at the future bind mount. Building these links here saves
+        # two child processes (basename and ln) per entry in /usr/bin.
+        for name in os.listdir("/usr/bin"):
+            if name != "uv":
+                (clone_bin / name).symlink_to(mirror_bin / name)
+
         plant_local = ""
         plant_bin = ""
         if plant_stub_uv_at == "usr-local-bin":
@@ -302,18 +308,12 @@ def _run_wrapper_uv_masked(
         )
         script = f"""
 set -euo pipefail
-shopt -s nullglob
 mount --make-rprivate / 2>/dev/null || true
 [ -d /usr/local/bin ] || mkdir -p /usr/local/bin
 mount -t tmpfs tmpfs /usr/local/bin
 {plant_local}MIRROR_BIN={shlex.quote(str(mirror_bin))}
 CLONE_BIN={shlex.quote(str(clone_bin))}
 mount --bind /usr/bin "$MIRROR_BIN"
-for e in "$MIRROR_BIN"/*; do
-  name="$(basename "$e")"
-  if [ "$name" = "uv" ]; then continue; fi
-  ln -s "$e" "$CLONE_BIN/$name"
-done
 {plant_bin}mount --bind "$CLONE_BIN" /usr/bin
 exec env -i HOME={shlex.quote(str(home))} PATH={shlex.quote(str(path_dir))} {wrapper_argv}
 """

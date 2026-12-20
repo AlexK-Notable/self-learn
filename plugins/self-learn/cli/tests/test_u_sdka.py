@@ -44,6 +44,7 @@ from support import git, make_behavior, make_env
 
 from test_invocation import _clear_backend_env, _clear_config, _write_config
 from test_invocation import miner_capture  # noqa: F401 -- fixture resolved by name
+from test_invocation_sdk import short_sdk_teardown  # noqa: F401 -- pytest fixture
 from test_invocation_sdk import sdk_absent  # noqa: F401 -- fixture resolved by name
 from test_repair import _defect_script, _t4_missing_target, _t4_target_fixed
 from test_worker import sdk_fake_worker, env, seed_pending  # noqa: F401 -- fixtures resolved by name (NOT the "claude_shim" legacy alias -- FX4 permits exactly one importer, test_invocation.py)
@@ -578,6 +579,7 @@ def _ac7_unavailable_and_refused_config(leg):
     (leg.home / "config.yaml").unlink()
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_ac7_never_lost_chain_per_failure_kind(leg, monkeypatch, capsys):
     for kind in ("exit", "timeout", "not-found", "os-error"):
         leg.fail(kind)
@@ -663,6 +665,7 @@ def test_hd2_sdk_leg_claudesdkerror_flavor_is_caught(tmp_path, monkeypatch):
     assert "Permission denied" in str(exc_info.value)
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_hd4_seam_is_total_on_the_analyst_surface(leg):
     assert contract_mod.TRANSPORT["analyst"] is True
     assert contract_mod.LOG_TEMPLATES["analyst"].os_error is not None

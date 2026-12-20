@@ -107,6 +107,11 @@ def test_try_timed_blocking_between_interpreters(tmp_path):
                     elapsed = time.monotonic() - start
                     assert max(0, wait) <= elapsed < 3
                     print("BUSY", wait)
+            # Accelerate only this contender's indefinite wait. A mistaken
+            # ten-second deadline now expires after 0.1 real seconds. Both
+            # the kernel lock and the earlier timed attempts stay real.
+            clock = time.monotonic
+            time.monotonic = lambda: clock() * 100
             print("WAITING")
             with locks.acquire(fh.fileno(), path=path, wait=None):
                 print("ACQUIRED")
@@ -122,7 +127,7 @@ def test_try_timed_blocking_between_interpreters(tmp_path):
                 _probe(control, "ACQUIRED")
             # A default ten-second timeout would report failure or EOF here.
             with pytest.raises(queue.Empty):
-                contender.lines.get(timeout=10.2)
+                contender.lines.get(timeout=0.5)
             owner.send("release")
             owner.expect("RELEASED")
             contender.expect("ACQUIRED")

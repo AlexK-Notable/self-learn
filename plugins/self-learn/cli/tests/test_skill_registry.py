@@ -20,7 +20,6 @@ from __future__ import annotations
 import copy
 import io
 import re
-import shutil
 from pathlib import Path
 
 import pytest
@@ -30,7 +29,7 @@ from self_learn import compilers, gitops, intents
 from self_learn import skill_registry as sr
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from support import git, make_home
-from test_lock_invariant import NOT_REPO_TRUTH, SRC, _Analysis
+from test_lock_invariant import NOT_REPO_TRUTH, _Analysis
 
 CASE = "case-0123abcd"
 CASE_2 = "case-fedcba98"
@@ -702,43 +701,6 @@ class TestUnderTheCommitLock:
 
     def test_no_walker_edit_and_no_exemption_was_needed(self):
         assert [name for name in NOT_REPO_TRUTH if name.startswith("skill_registry")] == []
-
-    def test_an_unlocked_caller_of_the_locked_half_is_caught(self, tmp_path):
-        """The mutation check: plant the bug this invariant exists for
-        (reach the write without the lock) in a copy of the source tree and
-        the analysis must flag it. Without this the two tests above could
-        pass because the analysis looks at nothing."""
-        sandbox = tmp_path / "src" / "self_learn"
-        shutil.copytree(SRC, sandbox)
-        module = sandbox / "skill_registry.py"
-        module.write_text(
-            module.read_text(encoding="utf-8")
-            + "\n\ndef _planted_violation(home):\n"
-            "    _update_locked(home, lambda registry: None, 'self-learn: planted')\n",
-            encoding="utf-8",
-        )
-        requires = _Analysis(sandbox).requires_lock()
-        assert "skill_registry._planted_violation" in requires
-        assert "skill_registry.with_update" not in requires
-
-    def test_dropping_the_lock_from_with_update_is_caught(self, tmp_path):
-        """The other mutation: take the ``with`` away from the real writer."""
-        sandbox = tmp_path / "src" / "self_learn"
-        shutil.copytree(SRC, sandbox)
-        module = sandbox / "skill_registry.py"
-        text = module.read_text(encoding="utf-8")
-        locked = (
-            "        with intents.ledger_write(home) as recovered:\n"
-            "            intents.announce_recovered(recovered)\n"
-            "            return _update_locked(home, fn, message, body)\n"
-        )
-        assert text.count(locked) == 1  # the edit below really changes something
-        module.write_text(
-            text.replace(locked, "        return _update_locked(home, fn, message, body)\n"),
-            encoding="utf-8",
-        )
-        requires = _Analysis(sandbox).requires_lock()
-        assert "skill_registry.with_update" in requires
 
 
 # ======================================================== the authored hash

@@ -1851,7 +1851,10 @@ def _view_inputs() -> list[str]:
 def test_command_view_matches_the_awk_program():
     awks = _awks()
     assert awks, "no awk found"
-    inputs = _view_inputs()
+    # The Python port is independent of which awk reads the command.
+    # Compute it once per input, including the large size-cap cases.
+    views = {command: hook_rules.command_view(command).encode("utf-8", "surrogateescape")
+             for command in _view_inputs()}
 
     def one(args):
         awk, command = args
@@ -1860,13 +1863,13 @@ def test_command_view_matches_the_awk_program():
                               env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"},
                               timeout=120)
         want = proc.stdout.rstrip(b"\n")
-        got = hook_rules.command_view(command).encode("utf-8", "surrogateescape")
+        got = views[command]
         if proc.returncode != 0 or want != got:
             return f"{' '.join(awk)}: {command[:120]!r}: awk {want[:200]!r} port {got[:200]!r}"
         return None
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        bad = [r for r in pool.map(one, [(a, c) for a in awks for c in inputs]) if r]
+        bad = [r for r in pool.map(one, [(a, c) for a in awks for c in views]) if r]
     assert bad == []
 
 

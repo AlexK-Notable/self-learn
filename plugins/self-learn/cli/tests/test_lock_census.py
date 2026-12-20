@@ -31,6 +31,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parent.parent / "src" / "self_learn"
 
 #: (module stem, qualified function name) -> category, one entry per
@@ -108,7 +110,8 @@ class _Found(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _collect() -> dict[tuple[str, str], list[tuple[int, str]]]:
+@pytest.fixture(scope="module")
+def found() -> dict[tuple[str, str], list[tuple[int, str]]]:
     """(module, qualname) -> [(lineno, form), ...] for every real call
     site found under ``src/self_learn/``."""
     found: dict[tuple[str, str], list[tuple[int, str]]] = {}
@@ -129,8 +132,7 @@ def _collect() -> dict[tuple[str, str], list[tuple[int, str]]]:
 
 
 class TestLockCensus:
-    def test_every_found_site_is_on_the_census(self):
-        found = _collect()
+    def test_every_found_site_is_on_the_census(self, found):
         unlisted = sorted(set(found) - set(_CENSUS))
         assert not unlisted, (
             "commit_lock call site(s) not on the H-8 census (module, "
@@ -141,8 +143,7 @@ class TestLockCensus:
             "§7.2a.5(1))"
         )
 
-    def test_every_census_entry_still_matches_a_real_site(self):
-        found = _collect()
+    def test_every_census_entry_still_matches_a_real_site(self, found):
         stale = sorted(set(_CENSUS) - set(found))
         assert not stale, (
             f"H-8 census entries with no matching call site left: {stale} "
@@ -152,14 +153,13 @@ class TestLockCensus:
             "that no longer exists"
         )
 
-    def test_positive_control_the_bare_form_in_gitops_is_detected(self):
+    def test_positive_control_the_bare_form_in_gitops_is_detected(self, found):
         """§7.2a.5(1): "the census's positive control is the bare
         `commit_lock(repo)` in `gitops.py`" — the attribute-form
         detector alone would miss it silently (a bare `Name` looks
         nothing like an `Attribute`), so this asserts the bare-form
         branch specifically fired, not just that SOME form of the
         push_with_retry site was found."""
-        found = _collect()
         forms = {form for _, form in found[("gitops", "push_with_retry")]}
         assert "bare" in forms, (
             "push_with_retry's host-repo branch is the positive control "
@@ -167,11 +167,10 @@ class TestLockCensus:
             "as bare, so the detector's bare-form branch is dead"
         )
 
-    def test_ledger_write_itself_uses_the_attribute_form(self):
+    def test_ledger_write_itself_uses_the_attribute_form(self, found):
         """The wrapper's own acquisition is `gitops.commit_lock(home)`
         (intents.py cannot spell it bare — `commit_lock` is not a name
         in that module's scope), proving the attribute-form branch
         fires on the wrapper specifically, not only on host-repo sites."""
-        found = _collect()
         forms = {form for _, form in found[("intents", "ledger_write")]}
         assert forms == {"attribute"}
