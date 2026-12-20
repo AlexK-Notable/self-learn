@@ -258,10 +258,19 @@ jobs:
           uv run --no-sync python -m pytest tests/test_windows_desktop.py tests/test_windows_tray_e2e.py `
             -p _test_selection_guard --selection-guard -o xfail_strict=true -p no:cacheprovider -q -rfEs -s
 
+  # The suite in two shares of its test files, each on its own 4-CPU
+  # runner with 4 workers (scripts/suite's SUITE_SHARD): one runner took
+  # 17.6 minutes.
   linux-cli:
-    name: Linux CLI suite
+    name: Linux CLI suite (share ${{ matrix.shard }} of 2)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SUITE_SHARD: ${{ matrix.shard }}/2
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -308,7 +317,7 @@ jobs:
           rc=0
           SUITE_WORKERS=4 plugins/self-learn/cli/scripts/suite || rc=$?
           if [ "$rc" -ne 0 ]; then
-            echo "Failing tests (the whole log is the linux-cli-suite-log artifact):"
+            echo "Failing tests (the whole log is the linux-cli-suite-log-${{ matrix.shard }} artifact):"
             grep -E '^(FAILED|ERROR) ' "$SUITE_OUT/suite.log" | cut -c1-400 || tail -40 "$SUITE_OUT/suite.log"
             grep -E '^[0-9]+ (passed|failed|error)' "$SUITE_OUT/suite.log" | tail -1 || true
           fi
@@ -330,7 +339,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-cli-suite-log
+          name: linux-cli-suite-log-${{ matrix.shard }}
           path: ${{ runner.temp }}/suite-out/suite.log
           if-no-files-found: warn
 
@@ -350,21 +359,22 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
-      # Chromium for the browser tests (Playwright reads XDG_CACHE_HOME, so
-      # the browsers get a path of their own), and the user-namespace limit
-      # lifted as in the CLI job.
+      # Chromium's headless shell for the browser tests, in
+      # ~/.cache/ms-playwright: Playwright would look under XDG_CACHE_HOME,
+      # which points at scratch, and test_browser_gate.py launches from that
+      # exact folder. The user-namespace limit is lifted as in the CLI job.
       - name: Sync the environments and install Chromium
         run: |
           uv sync --locked --project plugins/self-learn/cli
           uv sync --locked --project plugins/self-learn/ui
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          for name in self-learn-home xdg-cache ms-playwright; do mkdir -p "${RUNNER_TEMP}/${name}"; done
+          for name in self-learn-home xdg-cache; do mkdir -p "${RUNNER_TEMP}/${name}"; done
           {
             echo "SELF_LEARN_HOME=${RUNNER_TEMP}/self-learn-home"
             echo "XDG_CACHE_HOME=${RUNNER_TEMP}/xdg-cache"
-            echo "PLAYWRIGHT_BROWSERS_PATH=${RUNNER_TEMP}/ms-playwright"
+            echo "PLAYWRIGHT_BROWSERS_PATH=${HOME}/.cache/ms-playwright"
           } >> "$GITHUB_ENV"
-          PLAYWRIGHT_BROWSERS_PATH="${RUNNER_TEMP}/ms-playwright" \
+          PLAYWRIGHT_BROWSERS_PATH="${HOME}/.cache/ms-playwright" \
             uv run --no-sync --project plugins/self-learn/ui python -m playwright install --with-deps --only-shell chromium
 
       # The whole UI suite, guarded, with the wheel-building packaging tests
