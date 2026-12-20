@@ -148,10 +148,11 @@ def test_each_listed_reason_is_one_a_test_gives():
     removed, so the guard never accepts a skip nothing should make."""
     data = tomllib.loads(REASONS.read_text(encoding="utf-8"))
     assert set(data) == {"windows", "linux"}
-    sources = "\n".join(
-        path.read_text(encoding="utf-8", errors="replace")
-        for package in ("cli", "ui") for path in (PLUGIN / package / "tests").rglob("test_*.py")
-    )
+    # The shared platform marks (`_test_platform.py`) hold the reasons of the
+    # tests that carry them, so that module counts as a place a test gives one.
+    files = [path for package in ("cli", "ui") for path in (PLUGIN / package / "tests").rglob("test_*.py")]
+    files.append(PLUGIN / "cli" / "_test_platform.py")
+    sources = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in files)
     for platform, table in data.items():
         reasons = table["reasons"]
         assert reasons and len(reasons) == len(set(reasons)), platform
