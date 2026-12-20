@@ -133,11 +133,11 @@ PINS = {
     "warn PreToolUse Bash|Edit": (
         (_RID, "About to run pkill -f", ["Bash", "Edit"], _REGEX, _MESSAGE),
         {"mode": "warn", "event": "PreToolUse"},
-        "dd83df97cdb69aca1aacc7b114839b9aed013fafb27b80a883533c79b78a0e33"),
+        "9fb4c7cd6d11a5b2f57bc659629ce55c623cd2bcd5772d7da2335b8995601583"),
     "warn PostToolUse Bash": (
         (_RID, "About to run pkill -f", ["Bash"], _REGEX, _MESSAGE),
         {"mode": "warn", "event": "PostToolUse"},
-        "655d9aa7330aef08f212ddabe18824b3c4b612c7806c835bb96f4250e66f2814"),
+        "88ebad4d5fbab17884fea5ba2ce8c3acde28ec752a5efb3b830166d0d6aaf35a"),
     "warn PreToolUse Write": (
         (_RID, "About to write a lock file", ["Write"], r"\.lock$",
          "a lock file is written by its tool"),

@@ -90,7 +90,7 @@ def test_registered_tools_adds_powershell_after_bash_only():
 #: for each fixture: script digest and snippet text.
 MASTER_GUARDS = {
     "deny-bash": ("c2afbed6187285270ed2b12f7091e13bd114e03c0e6a1433bda92a1d380c2db4", "Bash", DENY),
-    "warn-bash": ("b3289529ecd8db57688873f0717ff50ac24b3422943b6f8d4577d71f66517294", "Bash", WARN_BASH),
+    "warn-bash": ("7ecd321c47b1e644427ad7689c7af847653464f60f0b9c179d4e7b62fb53436f", "Bash", WARN_BASH),
     "deny-edit-write": ("42b0344d8094da7eede5a3d404beb6a58b104ad3f9767e3ff09d5038b76fc5bf", "Edit|Write",
                         {"tools": ["Edit", "Write"], "path_regex": r"\.storage/",
                          "deny_message": "stop the HA container first"}),

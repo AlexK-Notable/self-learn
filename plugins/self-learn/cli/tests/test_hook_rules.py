@@ -1834,6 +1834,9 @@ def _view_inputs() -> list[str]:
 
     out = [command for command, _ in view_tests.CORPUS.values()]
     out += list(view_tests.AT_CAP.values())
+    # at and one past the bound on hidden file heredocs (the awk program's A2MAX)
+    bound = hook_compiler.COMMAND_VIEW_MAX_HIDDEN_FILES
+    out += [view_tests._file_heredocs(bound), view_tests._file_heredocs(bound + 1)]
     atoms = ["'", '"', "\\", "$'", "$(", "$((", "((", ")", "`", "<<", "<<-", "<<<", "EOF",
              "\n", "\t", " ", "#", ";", "&", "|", "&>", ">>", "bash -c ", "git commit -m ",
              "gh pr create -t ", "gh issue comment --body ", "cat > f ", "cat >> 'a b' ",
@@ -1890,7 +1893,8 @@ def test_command_view_is_linear_at_the_size_cap():
 
 
 def test_command_view_hides_a_bounded_number_of_file_heredocs():
-    """The awk program's ``A2MAX``: the port stops at the same count."""
+    """The awk program's ``A2MAX``: the port stops at the same count (the
+    comparison with awk itself runs both inputs, in ``_view_inputs``)."""
     bound = hook_compiler.COMMAND_VIEW_MAX_HIDDEN_FILES
     assert hook_rules._V_A2MAX == bound
 
@@ -1899,11 +1903,6 @@ def test_command_view_hides_a_bounded_number_of_file_heredocs():
 
     assert "body" not in hook_rules.command_view(heredocs(bound))  # control: all hidden
     assert hook_rules.command_view(heredocs(bound + 1)) == heredocs(bound + 1).rstrip("\n")
-    for count in (bound, bound + 1):
-        proc = subprocess.run(["awk", hook_compiler.COMMAND_VIEW_AWK], input=heredocs(count).encode(),
-                              capture_output=True, env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"},
-                              timeout=60)
-        assert proc.stdout.rstrip(b"\n").decode() == hook_rules.command_view(heredocs(count)).rstrip("\n")
 
 
 def test_command_view_examples():
