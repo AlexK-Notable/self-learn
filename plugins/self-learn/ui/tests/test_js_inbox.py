@@ -330,12 +330,16 @@ def _confirm_armed(page: "Page") -> None:
     page.click("[data-confirm-armed]")
 
 
-def _wait_for(predicate, timeout: float = 10.0) -> None:
+def _wait_for(predicate, timeout: float = 10.0, *, page: Page | None = None) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
             return
-        time.sleep(0.05)
+        if page is None:
+            time.sleep(0.05)
+        else:
+            # A request listener or route handler runs only while Playwright dispatches events.
+            page.wait_for_timeout(50)
     raise AssertionError("condition not met in time")
 
 
@@ -431,7 +435,7 @@ def test_enter_on_a_focused_control_does_not_reload_the_workspace(page, server):
     # Positive control: with nothing focused, Enter opens the selected item.
     page.evaluate("document.activeElement && document.activeElement.blur()")
     page.keyboard.press("Enter")
-    _wait_for(lambda: any(workspace in u for u in seen))
+    _wait_for(lambda: any(workspace in u for u in seen), page=page)
     page.wait_for_selector(f'#ws[data-item-id="{ID_OO7}"] #ws-packet summary', timeout=_WAIT_MS)
     time.sleep(0.3)
     seen.clear()
