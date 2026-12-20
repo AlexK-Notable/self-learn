@@ -57,7 +57,6 @@ sprint tree.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import time
 from pathlib import Path
@@ -65,7 +64,6 @@ from pathlib import Path
 import pytest
 
 from self_learn import worker
-from self_learn.primitives import _locks_posix
 
 
 @pytest.fixture()
@@ -408,19 +406,33 @@ def test_run_registers_the_pid_before_the_coalesce_sleep_and_the_lock(
 
     monkeypatch.setattr(worker.time, "sleep", recording_sleep)
 
-    real_flock = fcntl.flock
+    if os.name == "nt":
+        # The kernel lock lives on a sidecar. Observe its logical path.
+        real_acquire = worker.locks.acquire
 
-    def recording_flock(fd, op, *args, **kwargs):
-        if "lock" not in events:
-            try:
-                fd_path = os.readlink(f"/proc/self/fd/{fd}")
-            except OSError:
-                fd_path = ""
-            if fd_path.endswith("worker.lock"):
+        def recording_acquire(fd, *, path, **kwargs):
+            if path.name == "worker.lock" and "lock" not in events:
                 events.append("lock")
-        return real_flock(fd, op, *args, **kwargs)
+            return real_acquire(fd, path=path, **kwargs)
 
-    monkeypatch.setattr(_locks_posix.fcntl, "flock", recording_flock)
+        monkeypatch.setattr(worker.locks, "acquire", recording_acquire)
+    else:
+        import fcntl
+        from self_learn.primitives import _locks_posix
+
+        real_flock = fcntl.flock
+
+        def recording_flock(fd, op, *args, **kwargs):
+            if "lock" not in events:
+                try:
+                    fd_path = os.readlink(f"/proc/self/fd/{fd}")
+                except OSError:
+                    fd_path = ""
+                if fd_path.endswith("worker.lock"):
+                    events.append("lock")
+            return real_flock(fd, op, *args, **kwargs)
+
+        monkeypatch.setattr(_locks_posix.fcntl, "flock", recording_flock)
 
     real_register = worker._register_running_pid
 

@@ -6,12 +6,12 @@ ledger home. No real ~/.cache, no real ledger.
 """
 
 import contextlib
-import fcntl
 import json
 from datetime import datetime, timezone
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import cli, gitops, telemetry
 from support import make_home
 
@@ -405,16 +405,17 @@ def test_flush_releases_each_spool_flock_before_the_git_commit(home, monkeypatch
     probed: list[int] = []
     real_commit = gitops.commit
 
+    # A probe which always succeeds could never detect a late release.
+    with hold_lock(spool), pytest.raises(BlockingIOError), hold_lock(spool):
+        pass
+
     def probing_commit(h, msg, body=None, paths=None):
         probed.append(1)
-        fh = open(spool, "r+b")
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            with hold_lock(spool):
+                pass
         except BlockingIOError:
             held.append(1)
-        finally:
-            fh.close()
         return real_commit(h, msg, body=body, paths=paths)
 
     monkeypatch.setattr(gitops, "commit", probing_commit)

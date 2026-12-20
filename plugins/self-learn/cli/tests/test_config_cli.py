@@ -14,13 +14,13 @@ convention `test_settings.py`'s own `doctor settings` tests already use).
 
 from __future__ import annotations
 
-import fcntl
 import json
 import time
 from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import cli as cli_mod
 from self_learn import gitops, settings
 
@@ -735,15 +735,10 @@ class TestConfigSetLockMisdiagnosis:
 
         lock_path = gitops.commit_lock_path(home)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(lock_path, "w")
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)  # "another self-learn producer"
-        try:
+        with hold_lock(lock_path):  # another self-learn producer
             start = time.monotonic()
             rc = cli_mod.main(["config", "set", "worker.no_notify", "1"])
             elapsed = time.monotonic() - start
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            fh.close()
 
         err = capsys.readouterr().err
         assert rc == 1

@@ -1,7 +1,6 @@
 """T7 sentinel: hold / heartbeat / release on the XDG-resolved pause file
 (08 §1 Sentinel + Sentinel-scoping pins; 02 §3 mtime-TTL contract)."""
 
-import fcntl
 import os
 import re
 import time
@@ -9,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import cli, sentinel
 
 LINE_RE = re.compile(
@@ -199,14 +199,9 @@ class TestLockDiagnostics:
         path = sentinel.sentinel_path()
         lock_path = sentinel._lock_path(path)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        holder = open(lock_path, "a+", encoding="utf-8")
-        try:
-            fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        with hold_lock(lock_path):
             with sentinel._lock_section(path, timeout=0.05) as acquired:
                 assert not acquired
-        finally:
-            fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
-            holder.close()
         captured = capsys.readouterr()
         assert "sentinel" in captured.err
         assert "timeout" in captured.err
@@ -268,13 +263,8 @@ class TestCliSentinelHoldAction:
 
         monkeypatch.setattr(sentinel, "_lock_section", fast_lock_section)
 
-        holder = open(lock_path, "a+", encoding="utf-8")
-        try:
-            fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        with hold_lock(lock_path):
             rc = cli._cmd_sentinel("hold")
-        finally:
-            fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
-            holder.close()
 
         assert rc == cli.EXIT_OK
         captured = capsys.readouterr()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import io
 import json
 import re
@@ -14,6 +13,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import cli as cli_mod
 from self_learn import (
     cases,
@@ -244,8 +244,7 @@ def test_held_steward_lock_is_idle_without_a_session(tmp_path, monkeypatch):
         "write_session",
         lambda spec: (_ for _ in ()).throw(AssertionError("held lock invoked a session")),
     )
-    with open(lock_path, "w", encoding="utf-8") as held:
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with hold_lock(lock_path):
         result = steward.run(home, dry_run=True)
 
     assert result.status == "idle"

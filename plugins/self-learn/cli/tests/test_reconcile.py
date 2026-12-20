@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, compiled, gitops, intents, ledger_ops, miner, reconcile as reconcile_mod
 from self_learn.ledger_ops import create_record
 from support import (
@@ -243,8 +244,10 @@ def test_reconcile_refuses_a_record_with_invalid_utf8_bytes(home):
     assert any("lrn-90000009" in line for line in result.invalid), result.invalid
 
 
+@requires.posix_permissions
 @pytest.mark.skipif(
-    os.geteuid() == 0, reason="root bypasses file permissions — chmod 000 is a no-op"
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root bypasses file permissions — chmod 000 is a no-op",
 )
 def test_reconcile_refuses_an_unreadable_record_orphan(home, monkeypatch, tmp_path):
     """BLOCKER-1 (fold r1): `Record.from_path` calls `Path.read_text`

@@ -8,15 +8,14 @@ Every test works under the autouse scratch ``XDG_CACHE_HOME`` /
 
 from __future__ import annotations
 
-import fcntl
 import os
 import time
 from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cache_gc, gitops, serve, worker
-from self_learn.primitives import _locks_posix
 
 DAY = 86400.0
 
@@ -252,7 +251,10 @@ def test_a_tmp_host_lock_goes_after_a_day(tmp_path):
     assert real.is_file()
 
 
+@requires.posix_locks
 def test_a_held_lock_is_never_removed(tmp_path):
+    import fcntl
+
     lock = _lock("host--home-x-aaaaaaaa.commit.lock", age_days=400)
     with open(lock, "r+") as held:
         fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -262,10 +264,14 @@ def test_a_held_lock_is_never_removed(tmp_path):
     assert cache_gc.prune().removed_locks == [lock.name]
 
 
+@requires.posix_locks
 def test_flock_lock_retries_on_a_fresh_file_when_its_file_was_unlinked(monkeypatch, tmp_path):
     """The race the inode re-check closes: a pruner unlinks the lock file
     between our `open` and our `flock`. Without the re-check the lock is
     taken on an orphaned inode and excludes nobody."""
+    import fcntl
+    from self_learn.primitives import _locks_posix
+
     path = tmp_path / "locks" / "host-x.commit.lock"
     path.parent.mkdir()
     real_flock = fcntl.flock
