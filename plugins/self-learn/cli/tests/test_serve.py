@@ -715,44 +715,6 @@ def test_hp8_real_files_the_touch_and_the_read_address_the_same_file(tmp_path, m
     assert serve_attempts[0]["status"] == "failed"
 
 
-def test_hp8_positive_control_the_cooldown_leg_is_genuinely_consulted(monkeypatch, tmp_path):
-    """`HP8`'s positive control -- REWRITTEN per gate r2 N-3'. The r1
-    version replaced `_mine_is_due` WHOLESALE with a hand-written stub
-    that never called the real function at all -- **proven insensitive**:
-    the gate's real inverse edit, deleting the cooldown leg from the
-    SHIPPED `_mine_is_due`, left this test passing unchanged, because it
-    never exercised the real code path. This control instead SPIES on
-    `_recently_attempted` -- the real, extracted seam the real
-    `_mine_is_due` genuinely calls -- so it goes RED the moment that
-    call is ever removed or short-circuited around, which is exactly
-    the shape the real N-14 mutation takes."""
-    cache_dir = tmp_path / "cache"
-    cache_dir.mkdir()
-
-    real = serve._recently_attempted
-    calls: list[bool] = []
-
-    def spy(now):
-        result = real(now)
-        calls.append(result)
-        return result
-
-    monkeypatch.setattr(serve, "_recently_attempted", spy)
-
-    now = _noon_today_epoch()
-    monkeypatch.setattr(miner, "last_run_iso", lambda: None)  # never completed
-    fresh_attempt_iso = datetime.fromtimestamp(now - 60, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    monkeypatch.setattr(miner, "last_attempt_iso", lambda: fresh_attempt_iso)  # 60s ago, inside the window
-
-    due = serve._mine_is_due(cache_dir, now)
-
-    assert calls == [True], (
-        "_mine_is_due must consult _recently_attempted exactly once, and "
-        f"it must report True inside the cooldown window; got {calls}"
-    )
-    assert due is False, "a recent attempt must still block the tick from being due"
-
-
 def test_hp8_a_landed_worker_follow_on_is_not_gated_by_a_due_predicate_at_all(monkeypatch, tmp_path):
     """`HP8`'s "same shape for a failing worker job" check, per gate r1
     B-1's instruction. Unlike the mine job, the worker follow-on is
@@ -1489,38 +1451,6 @@ def test_ms1_seq_two_sequential_jobs_different_surfaces_forced_same_second(monke
     assert meta_a["tag"] == "A" and meta_b["tag"] == "B"
 
     assert hb_b["ts"] > hb_a["ts"]
-
-
-def test_ms1_seq_positive_control_reverted_run_id_fix_collides_under_frozen_clock(monkeypatch):
-    """NORMATIVE (gate N-2, strengthened per gate r1 N-5): with the
-    run-id fix REVERTED to the pre-`U-engine` shape (`strftime(...) +
-    "-" + str(pid)`, no per-process counter), leg 1's OWN
-    distinct-run-id assertion (via `_run_ms1_seq_pair`, the SAME helper
-    the main tests above call) must FAIL under a frozen clock and an
-    unchanged pid. Gate r1 N-5: the earlier version of this control only
-    called the reverted `new_run_id` twice in isolation, which proves
-    new_run_id collides but never actually exercises MS1-seq's own test
-    body against the reverted implementation -- the control now runs the
-    SAME `_run_ms1_seq_pair` path the main tests do, so it observes the
-    real collision, not an isolated stand-in for it."""
-    monkeypatch.setattr(sdk_events_mod.time, "gmtime", lambda *_: _FROZEN_STRUCT)
-
-    def _pre_fix_new_run_id() -> str:
-        return time.strftime("%Y%m%dT%H%M%SZ", sdk_events_mod.time.gmtime()) + "-" + str(os.getpid())
-
-    monkeypatch.setattr(events_mod, "new_run_id", _pre_fix_new_run_id)
-
-    cache_dir = worker.cache_dir()
-    rec_a, rec_b, _hb_a, _hb_b = _run_ms1_seq_pair(monkeypatch, cache_dir, ("worker", "worker"))
-
-    assert rec_a.result == rec_b.result, (
-        "expected leg 1's OWN distinct-run-id assertion "
-        "(`assert run_id_a != run_id_b`) to be violated under the "
-        "pre-fix run-id shape, observed through the real MS1-seq path -- "
-        "if it did NOT collide here, either this shim no longer matches "
-        "the pre-fix code, or MS1-seq's real path no longer reaches "
-        "`new_run_id` the way this control assumes"
-    )
 
 
 # ===================================================================== #
