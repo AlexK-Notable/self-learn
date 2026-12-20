@@ -51,13 +51,17 @@ import ast
 import copy
 import dataclasses
 import hashlib
+import io
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import types
+import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -167,6 +171,12 @@ def _key(node: ast.AST) -> str:
     return "other:" + hashlib.sha256(_norm_dump(node).encode("utf-8")).hexdigest()[:16]
 
 
+# Cache only pure parsing results, keyed by exact source text. Callers
+# still read both sides and get private maps, even if an anchor and the
+# working file are identical. BEH7 can still replace _census itself.
+_CENSUS_BY_SOURCE: dict[str, dict[str, str]] = {}
+
+
 def _census(source: str) -> dict[str, str]:
     """Every top-level node, keyed by `_key` and compared by
     `_norm_dump`. The MODULE docstring is stripped before the body is
@@ -178,9 +188,11 @@ def _census(source: str) -> dict[str, str]:
     produce, so this already satisfies "resolved through the imported
     module, never an ast first-match" (section 2.9's `SU4B` leg 1
     requirement) without an actual dynamic import."""
-    mod = _Strip().visit(ast.parse(source))
-    ast.fix_missing_locations(mod)
-    return {_key(n): _norm_dump(n) for n in mod.body}
+    if source not in _CENSUS_BY_SOURCE:
+        mod = _Strip().visit(ast.parse(source))
+        ast.fix_missing_locations(mod)
+        _CENSUS_BY_SOURCE[source] = {_key(n): _norm_dump(n) for n in mod.body}
+    return _CENSUS_BY_SOURCE[source].copy()
 
 
 def _dump_sha(census: Mapping[str, str]) -> str:
@@ -554,12 +566,76 @@ def _all_tree_paths(rev: str | None) -> list[str]:
     return [p for p in proc.stdout.splitlines() if p.endswith(".py")]
 
 
+@lru_cache(maxsize=32)
+def _top_level_defs(source: str) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    # _exported_def_source has always selected the first match.
+    defs = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs.setdefault(node.name, node)
+    return defs
+
+
 def _top_level_def_names(source: str) -> set[str]:
-    tree = ast.parse(source)
-    return {
-        n.name for n in tree.body
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    return set(_top_level_defs(source))
+
+
+def _tree_sources(rev: str | None):
+    """Read the same paths as before, in order. One Git process per
+    tree instead of one per Python file. Frame blobs by byte length
+    before decoding, so a bad encoding affects only that file."""
+    paths = _all_tree_paths(rev)
+    if rev is None:
+        for path in paths:
+            try:
+                yield path, (_REPO_ROOT / path).read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+        return
+
+    batch = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=_REPO_ROOT,
+        input="".join(f"{rev}:{path}\n" for path in paths).encode(),
+        capture_output=True, check=True,
+    )
+    stream = io.BytesIO(batch.stdout)
+    for path in paths:
+        header = stream.readline()
+        if header.endswith(b" missing\n"):
+            continue  # as for a failed git show on a consumer
+        _oid, kind, size = header.split()
+        if kind != b"blob":
+            raise AssertionError(f"expected a blob for {path}: {header!r}")
+        data = stream.read(int(size))
+        if stream.read(1) != b"\n":
+            raise AssertionError(f"truncated git cat-file response for {path}")
+        try:
+            # Match the universal newlines and encoding of text=True.
+            yield path, io.TextIOWrapper(io.BytesIO(data)).read()
+        except UnicodeDecodeError:
+            continue
+
+
+_Imports = tuple[tuple[str, tuple[str, ...]], ...]
+_IMPORTS_BY_SOURCE: dict[tuple[str, tuple[str, ...]], _Imports] = {}
+
+
+def _imports(source: str, stems: tuple[str, ...]) -> _Imports:
+    """One record per matching ImportFrom, including nested imports.
+    A module name must occur in the source after Python's identifier
+    normalization. Only the AST decides which names are imported."""
+    key = (source, stems)
+    if key not in _IMPORTS_BY_SOURCE:
+        normalized = unicodedata.normalize("NFKC", source)
+        if not any(stem in normalized for stem in stems):
+            _IMPORTS_BY_SOURCE[key] = ()
+            return ()
+        _IMPORTS_BY_SOURCE[key] = tuple(
+            (node.module, tuple(alias.name for alias in node.names))
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.ImportFrom) and node.module in stems
+        )
+    return _IMPORTS_BY_SOURCE[key]
 
 
 def _exported_names_one_side(rev: str | None) -> dict[str, set[str]]:
@@ -574,28 +650,16 @@ def _exported_names_one_side(rev: str | None) -> dict[str, set[str]]:
         defs_by_key[key] = _top_level_def_names(src)
 
     result: dict[str, set[str]] = {k: set() for k in BEHAVIOUR_KEYS}
-    for path in _all_tree_paths(rev):
+    stems = tuple(stem_to_key)
+    for path, src in _tree_sources(rev):
         try:
-            src = (
-                (_REPO_ROOT / path).read_text(encoding="utf-8")
-                if rev is None
-                else subprocess.run(
-                    ["git", "show", f"{rev}:{path}"],
-                    cwd=_REPO_ROOT, capture_output=True, text=True, check=True,
-                ).stdout
-            )
-            tree = ast.parse(src)
-        except (SyntaxError, UnicodeDecodeError, subprocess.CalledProcessError):
+            imports = _imports(src, stems)
+        except SyntaxError:
             continue
-        this_stem = Path(path).stem
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module in stem_to_key:
-                target_key = stem_to_key[node.module]
-                if path == _relpath(target_key):
-                    continue  # self-import, not a consumer
-                for alias in node.names:
-                    if alias.name in defs_by_key[target_key]:
-                        result[target_key].add(alias.name)
+        for module, names in imports:
+            target_key = stem_to_key[module]
+            if path != _relpath(target_key):  # exclude self-imports
+                result[target_key].update(defs_by_key[target_key].intersection(names))
     return result
 
 
@@ -615,10 +679,9 @@ def _exported_names_head() -> dict[str, set[str]]:
 
 
 def _exported_def_source(key: str, name: str, source: str) -> str:
-    tree = ast.parse(source)
-    for n in tree.body:
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
-            return ast.get_source_segment(source, n) or ""
+    node = _top_level_defs(source).get(name)
+    if node is not None:
+        return ast.get_source_segment(source, node) or ""
     raise AssertionError(f"{name} not found at top level of {key}")
 
 
@@ -1173,8 +1236,7 @@ MEASURED: dict[str, Measured] = {
 def _module_relpath() -> str:
     """This module's repo-relative path, for the refusal output. Falls
     back to the bare filename rather than ever printing an absolute
-    path (the scratch copies `ARM6`/`ANC1` exec live inside the repo,
-    so the relative form normally resolves)."""
+    path (the scratch copies live outside the repository)."""
     p = Path(__file__).resolve()
     try:
         return p.relative_to(_REPO_ROOT).as_posix()
@@ -1974,12 +2036,23 @@ def test_arm5_anchor_is_not_stale():
     assert count_form.isdigit()
 
 
+@contextmanager
+def _scratch_armor_dir():
+    """Let Git find this exact worktree from an external copy, including
+    ANC7's subprocess. Keep the copy and the atomic replace beside it
+    in the system temp area even if the run is killed."""
+    git_dir = subprocess.run(
+        ["git", "rev-parse", "--absolute-git-dir"], cwd=_REPO_ROOT,
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_DIR", git_dir)
+        patch.setenv("GIT_WORK_TREE", str(_REPO_ROOT))
+        yield Path(directory)
+
+
 def _scratch_armor_namespace(scratch_dir: Path, mod_name: str) -> tuple[Path, dict]:
-    """`(scratch_module_path, namespace)` -- a COPY of this module
-    exec'd in an isolated namespace whose `__file__` points at a
-    throwaway file INSIDE the repo tree, so the copy's own
-    `_REPO_ROOT` computation (`git rev-parse --show-toplevel` from
-    `Path(__file__).parent`) still resolves.
+    """Exec a scratch copy in an isolated namespace.
 
     Every `--remeasure` drive in this file goes through here: the real
     `test_armor.py`, the real `ARMOR` and the real `MEASURED` are
@@ -1996,6 +2069,11 @@ def _scratch_armor_namespace(scratch_dir: Path, mod_name: str) -> tuple[Path, di
         exec(code, ns)
     finally:
         del sys.modules[mod_name]
+    assert ns["_REPO_ROOT"] == _REPO_ROOT
+    # Share pure source analyses only. Each copy has its own tables,
+    # revision caches, read seams and refusal decisions.
+    ns["_CENSUS_BY_SOURCE"] = _CENSUS_BY_SOURCE
+    ns["_IMPORTS_BY_SOURCE"] = _IMPORTS_BY_SOURCE
     return scratch_module, ns
 
 
@@ -2023,8 +2101,7 @@ def test_arm6_refusal_writes_nothing(capsys):
     # `--remeasure` against `15fb676` (one merge stale) is a real anchor
     # the spec's own census measures as owing 5 unexempted `edited`
     # entries (section 2.10) -- a genuine owed set, not a synthetic one.
-    scratch_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as scratch_dir:
         scratch_module, ns = _scratch_armor_namespace(scratch_dir, "_armor_scratch")
 
         owed = ns["_compute_owed"]("15fb676")
@@ -2119,8 +2196,6 @@ def test_arm6_refusal_writes_nothing(capsys):
         # Positive control: a clean run against a genuinely new anchor
         # with nothing owed rewrites the file (sha differs from a fresh
         # copy) and exits 0 -- already proven by rc2/new_text above.
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
 
     # Plain CLI invocation, no --remeasure: refuses (nonzero exit).
     proc = subprocess.run([sys.executable, str(real_module)], cwd=real_module.parent, capture_output=True)
@@ -2902,6 +2977,11 @@ def test_beh5_exported_fixtures_are_byte_pinned():
     correct = {a.name for a in import_from.names}
     broken = _line_regex_derive(multiline_src)
     assert correct == {"_clear_backend_env", "miner_capture"}
+    # Exercise the real collector too, including a Python identifier
+    # spelled with a fullwidth letter that normalizes to the same name.
+    for spelling in ("test_invocation", "\uff54est_invocation"):
+        imports = _imports(multiline_src.replace("test_invocation", spelling), ("test_invocation",))
+        assert imports == (("test_invocation", ("_clear_backend_env", "miner_capture")),)
     assert broken == set(), "the line regex must fail to see a parenthesized multi-line import"
 
 
@@ -2917,17 +2997,17 @@ def test_beh6_export_surface_cannot_shrink():
     # M42: delete test_u_corrob.py and confirm _skill_gates_yaml would
     # lose its only importer.
     importers_of = []
-    for path in _all_tree_paths(None):
+    stems = tuple(Path(k).stem for k in BEHAVIOUR_KEYS)
+    for path, source in _tree_sources(None):
         if path == _relpath("test_route_cli.py"):
             continue
         try:
-            tree = ast.parse((_REPO_ROOT / path).read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):
+            imports = _imports(source, stems)
+        except SyntaxError:
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "test_route_cli":
-                if any(a.name == "_skill_gates_yaml" for a in node.names):
-                    importers_of.append(path)
+        for module, names in imports:
+            if module == "test_route_cli" and "_skill_gates_yaml" in names:
+                importers_of.append(path)
     assert importers_of == [_relpath("test_u_corrob.py")], importers_of
 
 
@@ -3310,8 +3390,7 @@ def test_anc1_remeasure_refuses_a_stale_measured_literal(capsys):
     anchor-ADVANCE half of the story is `ANC2`'s second leg (these
     rows genuinely move at a different real anchor) and `ARM6`'s
     refuse -> transcribe -> succeed loop at `15fb676`."""
-    scratch_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as scratch_dir:
         scratch_module, ns = _scratch_armor_namespace(scratch_dir, "_armor_anc1")
         # The SAME commit as `ANCHOR`, named by its 40-character sha
         # (gate r1 Minor 3). The census is identical either way, so the
@@ -3361,8 +3440,6 @@ def test_anc1_remeasure_refuses_a_stale_measured_literal(capsys):
         assert report[1] == f"STALE:       shipped value: {corrupted!r}", report[1]
         assert report[2] == f"STALE:   value at {anchor}: {row.value!r}", report[2]
         assert not [ln for ln in report if ln.startswith(("OWED:", "VACUOUS:"))], report
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
 def test_anc2_the_refusal_does_not_fire_when_the_literals_are_current():
@@ -3478,8 +3555,7 @@ def test_anc5_remeasure_refuses_a_vacuous_exemption(capsys):
     `Behaviour.missing` entry naming a node that is still present at
     head, and a `Fixture.repinned` entry on a file identical to its
     anchor."""
-    scratch_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as scratch_dir:
         scratch_module, ns = _scratch_armor_namespace(scratch_dir, "_armor_anc5")
         # A content-changing render -- see `ANC1` (gate r1 Minor 3).
         anchor = ns["_full_sha"](ns["ANCHOR"])
@@ -3547,8 +3623,6 @@ def test_anc5_remeasure_refuses_a_vacuous_exemption(capsys):
             f"VACUOUS: {behaviour_key}: missing:{live_node}",
             f"VACUOUS: {fixture_key}: repinned",
         ]), report
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
 #: The four `--remeasure` outcomes, as a caller sees them (`ANC6`, and
@@ -3602,8 +3676,7 @@ def test_anc6_refusal_leg_contract(capsys):
     That was caught by this unit's own first test run, not by review.
 
     The rc-0 success leg is asserted by `ARM6` (which already drives a
-    genuine write at `15fb676`); duplicating its ~35s here would buy
-    nothing."""
+    genuine write at `15fb676`)."""
     # --- Leg 0 (gate r2 MINOR-1): the published line shapes are
     # DERIVED. Re-derived here independently of the constant, so a
     # reversion to a hand-written tuple reddens; then exercised
@@ -3647,8 +3720,7 @@ def test_anc6_refusal_leg_contract(capsys):
     # leg that is post-write: the file IS rewritten, with byte-
     # identical content whenever the table was already current --
     # measured here rather than assumed.
-    scratch_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as scratch_dir:
         scratch_module, ns = _scratch_armor_namespace(scratch_dir, "_armor_anc6a")
         anchor = ns["ANCHOR"]
         sha_before = hashlib.sha256(scratch_module.read_bytes()).hexdigest()
@@ -3676,8 +3748,6 @@ def test_anc6_refusal_leg_contract(capsys):
             "no-op leg: os.replace must still have written the file "
             "(runbook §5.1 documents this leg as post-write)"
         )
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
 
     # --- Leg 2: one run carrying all three pre-write tokens at once,
     # which is what a real landing behind a sibling unit looks like.
@@ -3709,8 +3779,7 @@ def test_anc6_refusal_leg_contract(capsys):
     # one too IF the victim also exists at the retired control
     # anchor), and hardcoding any of those totals would just plant the
     # same landmine again.
-    scratch_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as scratch_dir:
         scratch_module, ns = _scratch_armor_namespace(scratch_dir, "_armor_anc6b")
         # A content-changing render -- see `ANC1` (gate r1 Minor 3).
         anchor = ns["_full_sha"](ns["ANCHOR"])
@@ -3826,8 +3895,6 @@ def test_anc6_refusal_leg_contract(capsys):
         # vacuously true of this stream.
         for token in _REFUSAL_TOKENS:
             assert token.strip() in cap.err, token
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
 #: The module attributes `_observed_scope` instruments -- every seam a
@@ -3963,8 +4030,7 @@ def test_anc7_vacuity_coverage_is_structural_not_enumerated():
     assert ast_keys, ast_keys
     assert ast_keys == set(live_mod.SCENARIOS), ast_keys ^ set(live_mod.SCENARIOS)
 
-    scratch_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as scratch_dir:
         _scratch_module, ns = _scratch_armor_namespace(scratch_dir, "_armor_anc7")
         anchor = ns["ANCHOR"]
         pristine = {t: dict(rules) for t, rules in ns["VACUITY_MODEL"].items()}
@@ -4031,8 +4097,6 @@ def test_anc7_vacuity_coverage_is_structural_not_enumerated():
             "new_scenario_keys:__anc7_scenario",
             "new_stmt_keys:assign|__anc7_stmt",
         ], vacuous
-    finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
 
     # --- Leg 4: the REAL CLI, in a subprocess, reaches the `Additive`
     # checks. The injection goes immediately BEFORE the `__main__`
@@ -4045,8 +4109,7 @@ def test_anc7_vacuity_coverage_is_structural_not_enumerated():
         "the `__main__` guard must be the LAST top-level statement -- "
         "`--remeasure` cannot call a helper defined after it"
     )
-    cli_dir = Path(tempfile.mkdtemp(dir=str(_REPO_ROOT)))
-    try:
+    with _scratch_armor_dir() as cli_dir:
         cli_module = cli_dir / "test_armor.py"
         lines = source.splitlines(keepends=True)
         # All THREE `Additive` sets, not just `new_funcs`: only
@@ -4080,8 +4143,6 @@ def test_anc7_vacuity_coverage_is_structural_not_enumerated():
             f"VACUOUS: {_FAKE_CLAUDE_KEY}: new_stmt_keys:assign|__anc7_cli_stmt",
         ):
             assert expected in cli_report, (expected, proc.stderr[-3000:])
-    finally:
-        shutil.rmtree(cli_dir, ignore_errors=True)
 
 
 def test_anc8_every_scope_label_is_measured():
