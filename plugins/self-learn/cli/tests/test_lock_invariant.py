@@ -827,17 +827,23 @@ def analysis() -> _Analysis:
 # ================================================================ the check
 
 
-def test_skill_installation_mutators_require_the_host_lock(analysis):
-    required = analysis.requires_lock()
+@pytest.fixture(scope="module")
+def lock_requirements(analysis):
+    # Compute this for the unmodified package. The installer test removes
+    # exemptions only while querying individual sites with mutations().
+    return analysis.requires_lock()
+
+
+def test_skill_installation_mutators_require_the_host_lock(analysis, lock_requirements):
     for function, operations in (
         ("skill_writer._place_link", {"links.create", "links.replace_staged", "links.remove"}),
         ("skill_writer._drop_link", {"links.remove"}),
     ):
-        assert function in required
+        assert function in lock_requirements
         assert operations <= {name for _, name in analysis.mutations(function, set())}
 
 
-def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch):
+def test_the_installer_exemptions_each_cover_a_real_write(analysis, lock_requirements, monkeypatch):
     """Red control for the installer's NOT_REPO_TRUTH entries: without its
     entry, each writer carries exactly the lock obligations listed (the
     operation and how many call sites), so each entry is load-bearing, says
@@ -851,7 +857,7 @@ def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch)
         "install_windows._replace_once": ["os.replace"],
     }
     assert sorted(k for k in NOT_REPO_TRUTH if k.startswith("install_windows.")) == sorted(expected)
-    required = set(analysis.requires_lock())
+    required = set(lock_requirements)
     for function, operations in expected.items():
         assert analysis.mutations(function, required) == []
         monkeypatch.delitem(NOT_REPO_TRUTH, function)
@@ -860,7 +866,7 @@ def test_the_installer_exemptions_each_cover_a_real_write(analysis, monkeypatch)
 
 
 class TestNoMutationPrecedesItsLock:
-    def test_no_entrypoint_reaches_a_mutation_without_a_lock(self, analysis):
+    def test_no_entrypoint_reaches_a_mutation_without_a_lock(self, analysis, lock_requirements):
         """THE test. A "root" is a function no other package function
         calls — an entrypoint, derived, not declared. If a root carries an
         undischarged lock obligation, there is a path from a program
@@ -869,7 +875,7 @@ class TestNoMutationPrecedesItsLock:
         in ``verbs.recompile``'s reference path and in the miner's fold —
         which is the point of asserting the graph property instead of the
         three sites."""
-        requires = analysis.requires_lock()
+        requires = lock_requirements
         callers = analysis.callers()
         roots = [q for q in analysis.funcs if not callers[q]]
         violations = []
@@ -900,7 +906,7 @@ class TestNoMutationPrecedesItsLock:
             "with the root it writes under."
         )
 
-    def test_the_analysis_actually_sees_the_code(self, analysis):
+    def test_the_analysis_actually_sees_the_code(self, analysis, lock_requirements):
         """A structural check that silently parses nothing passes forever.
         Pin the shape it depends on: the modules are found, the known
         primitives are found, and the known locks are found."""
@@ -923,7 +929,7 @@ class TestNoMutationPrecedesItsLock:
         assert analysis._resolve(
             ast.parse("runner.run(None)").body[0].value, "overseer/cli"  # type: ignore[attr-defined]
         ) == ["overseer/run.run"]
-        requires = analysis.requires_lock()
+        requires = lock_requirements
         # the leaves REALLY are classified as needing a lock — if these
         # ever come out clean, the primitive detector has gone blind and
         # every assertion above it is vacuous
@@ -972,9 +978,15 @@ class TestNoMutationPrecedesItsLock:
             f"NOT_REPO_TRUTH names functions that no longer exist: {stale}"
         )
 
-    @pytest.mark.parametrize(
-        "module, snippet",
-        [
+    def test_it_catches_a_planted_violation(self, tmp_path):
+        """Each independent function mutates before locking. Parse the
+        package once and require every one of the eight distinct callers
+        to be flagged, including all four telemetry append forms."""
+        import shutil
+
+        sandbox = tmp_path / "src" / "self_learn"
+        shutil.copytree(SRC, sandbox)
+        snippets = [
             # the four files round 7 found — each one's real shape
             ("hosts", "    save_hosts(home, hosts)\n    with gitops.commit_lock(home):\n        gitops.commit(home, 'm', paths=[])\n"),
             ("verbs", "    compile_reference(a, b)\n    with gitops.commit_lock(home):\n        gitops.commit(home, 'm', paths=[])\n"),
@@ -991,31 +1003,16 @@ class TestNoMutationPrecedesItsLock:
             ("telemetry", "    with open(home / 'x.jsonl', 'a+') as out:\n        out.writelines(['x'])\n    with gitops.commit_lock(home):\n        gitops.commit(home, 'm', paths=[])\n"),
             ("telemetry", "    with open(home / 'x.jsonl', 'a+') as out:\n        print('x', file=out)\n    with gitops.commit_lock(home):\n        gitops.commit(home, 'm', paths=[])\n"),
             ("telemetry", "    with open(home / 'x.jsonl', 'a+') as out:\n        json.dump({'a': 1}, out)\n    with gitops.commit_lock(home):\n        gitops.commit(home, 'm', paths=[])\n"),
-        ],
-    )
-    def test_it_catches_a_planted_violation(self, module, snippet, tmp_path):
-        """The check is only worth its runtime if it FAILS on the bug. A
-        violation of the exact shape round 7 found — mutate, THEN lock, then
-        commit — is planted into each of the four files, one at a time, in a
-        COPY of the source tree, and the analysis must flag every one.
-
-        This is the test that keeps the checker honest: a structural test
-        that cannot be shown catching its own bug class is a structural
-        test that passes because it looks at nothing."""
-        import shutil
-
-        sandbox = tmp_path / "src" / "self_learn"
-        shutil.copytree(SRC, sandbox)
-        planted = f"\n\ndef _planted_violation(home):\n{snippet}"
-        (sandbox / f"{module}.py").write_text(
-            (sandbox / f"{module}.py").read_text(encoding="utf-8") + planted,
-            encoding="utf-8",
-        )
+        ]
+        planted = set()
+        for index, (module, snippet) in enumerate(snippets):
+            name = f"_planted_violation_{index}"
+            planted.add(f"{module}.{name}")
+            with (sandbox / f"{module}.py").open("a", encoding="utf-8") as out:
+                out.write(f"\n\ndef {name}(home):\n{snippet}")
         requires = _Analysis(sandbox).requires_lock()
-        assert f"{module}._planted_violation" in requires, (
-            f"the planted mutate-then-lock violation in {module}.py was NOT "
-            "flagged — the checker is blind to its own bug class"
-        )
+        missing = planted.difference(requires)
+        assert not missing, f"missed unlocked writes: {sorted(missing)}"
 
 
 # ====================================== the runtime half: every _cmd_*, live
