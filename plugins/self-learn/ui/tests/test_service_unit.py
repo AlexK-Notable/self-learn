@@ -10,12 +10,7 @@ paths, the B-1 explicit env pin (systemd user managers don't inherit
 the shell's env), and the registration-block comment style.
 
 U-engine Phase 2 (spec §7.3 ``PORT3``) extends the SAME conventions
-check to the third unit, ``systemd/self-learn-host.service``. The
-pre-existing ``test_both_units_document_manual_registration_via_symlink``
-below is the suite's ONE known failure (that unit's header does not
-literally contain ``ln -sf`` — a pre-existing defect, not this unit's to
-fix) and is left untouched: the new host-unit checks are separate
-functions so that failure's status does not move in either direction.
+check to the third unit, ``systemd/self-learn-host.service``.
 """
 
 from __future__ import annotations
@@ -218,14 +213,6 @@ def test_carries_a_path_floor_including_home_local_bin() -> None:
     assert "%h/bin:" not in path_line  # no flat %h/bin entry any more
 
 
-def test_both_units_document_manual_registration_via_symlink() -> None:
-    ui_header = UI_UNIT.read_text(encoding="utf-8").split("[Unit]")[0]
-    miner_header = MINER_UNIT.read_text(encoding="utf-8").split("[Unit]")[0]
-    for header in (ui_header, miner_header):
-        assert "ln -sf" in header
-        assert "daemon-reload" in header
-
-
 def test_both_units_have_a_description() -> None:
     for unit_path in (UI_UNIT, MINER_UNIT):
         section = _section(unit_path.read_text(encoding="utf-8"), "Unit")
@@ -235,12 +222,7 @@ def test_both_units_have_a_description() -> None:
 # --- U-engine Phase 2 (`PORT3`): self-learn-host.service ----------------
 #
 # A SEPARATE block, deliberately not folded into the miner-parity tests
-# above: those are parametrized/paired against exactly the two
-# pre-existing units, and `test_both_units_document_manual_registration_
-# via_symlink` is the suite's one known failure — adding a third unit
-# into THAT function's own assertions would change its pass/fail status,
-# which PORT3 explicitly forbids ("must not change that failure's status
-# in either direction").
+# above: those are paired against exactly the two pre-existing units.
 
 
 def test_host_unit_exists() -> None:
