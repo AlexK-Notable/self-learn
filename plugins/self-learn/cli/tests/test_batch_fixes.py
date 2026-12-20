@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, gitops, intents, worker
 from self_learn.ledger_ops import create_record
 from support import commit_all, git, init_repo, make_behavior, make_env
@@ -129,6 +130,7 @@ class TestHookHomeWarning:
             timeout=60,
         )
 
+    @requires.posix_shell
     def test_uninitialized_home_warns_and_exits_zero(self, tmp_path):
         home = tmp_path / "uninit"
         init_repo(home)
@@ -161,6 +163,7 @@ class TestHookHomeWarning:
         assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stderr}"
         assert proc.stdout == ""
 
+    @requires.posix_shell
     def test_a_stopped_intent_names_its_own_id_not_a_literal_placeholder(self, tmp_path):
         """Gate r1 MINOR-2: this line used to read `--clear-intent <id>`
         literally even though the real id sits right there in the same

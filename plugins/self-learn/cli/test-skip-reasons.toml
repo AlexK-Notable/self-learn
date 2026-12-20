@@ -14,6 +14,19 @@
 
 [windows]
 reasons = [
+  # Shared platform marks in cli/_test_platform.py
+  "POSIX FIFO",
+  "requires /proc process identity",
+  "requires Linux mountinfo and fstab",
+  "requires POSIX permission bits",
+  "requires POSIX process groups",
+  "requires POSIX signal delivery",
+  "requires a POSIX shell and Unix executables",
+  "requires fsync on a directory descriptor",
+  "requires the pacman probe",
+  "requires the systemctl probe",
+  "the read listener uses a Unix socket",
+
   "Bash differential runs on POSIX",                                  # cli/tests/test_hook_entry.py
   "historical POSIX storage contract",                                # cli/tests/test_platform_names.py
   "Linux attention contract",                                         # cli/tests/test_windows_attention.py

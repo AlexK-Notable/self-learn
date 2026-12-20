@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import analyst, cli, sentinel
 from self_learn.analyst import ANALYST_ALLOWED_TOOLS, DEFAULT_ANALYST_MODEL
 from self_learn.ledger_ops import create_record, write_proposal
@@ -769,7 +770,9 @@ def test_analyst_analyze_runs_in_ledger_home(env, sdk_fake_analyst, monkeypatch,
     assert recorded == str(Path(env.home).resolve())
 
 
-@pytest.mark.parametrize("kind", ["missing", "file", "unenterable"])
+@pytest.mark.parametrize("kind", [
+    "missing", "file", pytest.param("unenterable", marks=requires.posix_permissions),
+])
 def test_analyst_analyze_bad_home_refuses_pre_spawn(sdk_fake_analyst, tmp_path, kind):
     """A6 — a home that is not an ENTERABLE directory refuses pre-spawn,
     naming the offending path in the message. `is_dir()` alone does not

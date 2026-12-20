@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import attention, attention_packet, inbox_page, provenance as p, reads, reads_wire as wire, refs
 from test_attention_packet import LESSON, _case_with_links, _now
 from test_inbox_reads import _request, _settled, person  # noqa: F401
@@ -297,6 +298,7 @@ def test_sweep_stops_between_cache_misses(packet_store, monkeypatch):
     assert len(parsed) == 1
 
 
+@requires.unix_socket
 def test_queued_request_rechecks_the_running_code(packet_store, monkeypatch):
     home, item, _, _ = packet_store
     listener = reads.start(home)
@@ -634,6 +636,7 @@ def test_only_one_transcript_packet_can_build(packet_store, monkeypatch):
     assert context(host(home, item)["data"])
 
 
+@requires.unix_socket
 @pytest.mark.parametrize("elapsed", [1.0, 2.1])
 def test_listener_replies_after_the_transcript_turn_is_granted(packet_store, monkeypatch, elapsed):
     from concurrent.futures import ThreadPoolExecutor
@@ -974,6 +977,7 @@ def test_quote_size_belongs_to_the_admitted_copy(packet_store):
         reader.check_copies()
 
 
+@requires.unix_socket
 @pytest.mark.parametrize("endpoint", ["packet", "inbox-item"])
 def test_only_sender_scan_refusals_schedule_a_retry(enable_sender_rebuild, packet_store, monkeypatch, capsys, endpoint):
     home, item, _, _ = packet_store

@@ -18,6 +18,7 @@ import subprocess
 
 import pytest
 
+import _test_platform as requires
 from self_learn import verbs
 from self_learn.hook_compiler import script_name
 from self_learn.ledger_ops import create_record, stamp_proposal, write_proposal
@@ -127,6 +128,7 @@ NAME = script_name(RID, TRIGGER)  # self-learn-0000aaaa-about-to-edit.sh
 
 
 class TestRouteHook:
+    @requires.generated_hook
     def test_two_phase_route_lands_a_working_guard(self, env):
         seed_hook(env)
         result = verbs.route(env.home, RID)  # proposal carries the destination
@@ -291,6 +293,7 @@ class TestHookRollback:
 
 
 class TestHookRecompile:
+    @requires.posix_permissions
     def test_recompile_restores_deleted_script_byte_identical(self, env):
         # H-2: a two-phase interruption (script vanished after the ledger
         # committed) is repaired by recompile — re-applying the APPROVED
@@ -318,6 +321,7 @@ class TestHookRecompile:
         assert all(e.commit_sha is None for e in rres.entries)
 
 
+@requires.generated_hook
 class TestWorklistGuards:
     """The three real open-follow-up records, replicated: each routes to a
     guard that denies its incident command and allows the near-miss."""

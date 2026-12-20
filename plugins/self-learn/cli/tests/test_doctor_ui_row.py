@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import subprocess
 
+import _test_platform as requires
 from self_learn import provider, serve
 
 
@@ -37,6 +38,7 @@ def _ui_row(home):
     return next(r for r in rows if r.name == "ui")
 
 
+@requires.supervisor
 def test_ui_row_not_linked_skips(tmp_path, monkeypatch):
     """No `self-learn-ui.service` file anywhere under `unit_dir()` ->
     SKIP, mirroring `_serve_row`'s unconfigured leg.
@@ -59,6 +61,7 @@ def test_ui_row_not_linked_skips(tmp_path, monkeypatch):
     assert "self-learn-ui.service" in row.detail
 
 
+@requires.supervisor
 def test_ui_row_linked_but_not_enabled_warns(tmp_path, monkeypatch):
     """Unit file present but no `default.target.wants/` entry -> WARN,
     never PASS/FAIL/SKIP.
@@ -77,6 +80,7 @@ def test_ui_row_linked_but_not_enabled_warns(tmp_path, monkeypatch):
     assert "no heartbeat" in row.detail.lower()
 
 
+@requires.supervisor
 def test_ui_row_linked_and_enabled_passes(tmp_path, monkeypatch):
     """Unit file present AND a `default.target.wants/` symlink-
     equivalent -> PASS, and the detail says plainly that this is a

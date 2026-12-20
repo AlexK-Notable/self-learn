@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import provenance as p
 from test_provenance_senders import BRIEF, ORCH, _ts, bash, brief_file, harness, role, send_file, write
 
@@ -174,8 +175,15 @@ def test_relative_cwd_never_uses_the_process_directory(tmp_path, monkeypatch):
     assert role(root) == "user"
 
 
-@pytest.mark.parametrize("filename", ["$brief", "brief*", "brief?", "brief[1]", "~brief",
-                                      "brief;x", "brief&x", "brief|x", "brief<x", "brief>x"])
+@pytest.mark.parametrize("filename", [
+    "$brief",
+    pytest.param("brief*", marks=requires.posix_filename),
+    pytest.param("brief?", marks=requires.posix_filename),
+    "brief[1]", "~brief", "brief;x", "brief&x",
+    pytest.param("brief|x", marks=requires.posix_filename),
+    "brief<x",
+    pytest.param("brief>x", marks=requires.posix_filename),
+])
 def test_filename_character_filter_has_a_real_matching_file(tmp_path, filename):
     path = brief_file(tmp_path)
     root = send_file(tmp_path, f'herdr agent prompt worker "$(cat \'{path}\')"')

@@ -10,6 +10,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import _test_platform as requires
+
 
 HOOK = Path(__file__).resolve().parents[2] / "hooks" / "self-learn-pending.sh"
 _MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
@@ -85,6 +87,7 @@ def _loud_payload() -> dict[str, object]:
     return payload
 
 
+@requires.posix_shell
 def test_hook_prints_only_what_the_session_must_act_on(tmp_path: Path) -> None:
     """Attention round test 3 (design r2 §3.9, §5.7): with every old line's
     field set, the hook prints a project notice under the M9 header and the
@@ -110,6 +113,7 @@ def test_hook_prints_only_what_the_session_must_act_on(tmp_path: Path) -> None:
         assert gone not in result.stdout.lower().replace("self-learn notice done", ""), gone
 
 
+@requires.posix_shell
 def test_hook_is_silent_on_a_healthy_ledger_whatever_the_queue(tmp_path: Path) -> None:
     """The same loud payload with no notice, no STOPPED intent and nothing
     unreadable prints nothing at all. Positive control first: adding an
@@ -123,6 +127,7 @@ def test_hook_is_silent_on_a_healthy_ledger_whatever_the_queue(tmp_path: Path) -
     assert result.stdout == ""
 
 
+@requires.posix_shell
 def test_notices_print_under_one_header_with_the_more_line(tmp_path: Path) -> None:
     """M9: one header before the notices, never one per notice, and the
     count of the rest after them."""
@@ -146,6 +151,7 @@ def test_hook_is_executable() -> None:
     assert os.access(HOOK, os.X_OK)
 
 
+@requires.posix_shell
 def test_failed_status_without_output_is_reported(tmp_path):
     result = _run_hook(tmp_path, None, rc=1)
     assert result.returncode == 0

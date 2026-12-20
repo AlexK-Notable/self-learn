@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn.import_common import ImporterError
 from self_learn.import_memory import _drop_index_line, import_memory, prune_memory
 from self_learn.ledger import discover_buckets
@@ -375,6 +376,7 @@ def test_drop_index_line_symlink_at_index_is_refused_and_untouched(tmp_path):
     assert real_index.read_text(encoding="utf-8") == "- [a](a.md) — hook\n"
 
 
+@requires.posix_permissions
 def test_drop_index_line_preserves_mode_under_restrictive_umask(tmp_path):
     """`preserve_mode=True`: MEMORY.md's existing permission bits survive
     the rewrite bit-for-bit regardless of the process umask. Mutation

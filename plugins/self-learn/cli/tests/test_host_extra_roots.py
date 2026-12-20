@@ -116,7 +116,12 @@ def test_a_root_the_user_does_not_own_is_ignored(tmp_path, monkeypatch):
     root, proj = _outside(tmp_path)
     _list_roots(env.ledger, root)
     assert registration_problem(env.ledger, str(proj)) is None  # control
-    monkeypatch.setattr(os, "getuid", lambda: os.stat(root).st_uid + 1)
+    if os.name == "nt":
+        # Native ownership is a SID check, with no getuid to substitute.
+        owned = settings.fsops.owned_by_current_user
+        monkeypatch.setattr(settings.fsops, "owned_by_current_user", lambda path: path != root and owned(path))
+    else:
+        monkeypatch.setattr(os, "getuid", lambda: os.stat(root).st_uid + 1)
     good, bad = settings.host_extra_roots(env.ledger)
     assert good == [] and any("not owned" in b for b in bad)
     assert registration_problem(env.ledger, str(proj)) is not None

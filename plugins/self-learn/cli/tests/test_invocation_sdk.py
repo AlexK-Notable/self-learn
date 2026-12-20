@@ -43,6 +43,7 @@ from claude_agent_sdk import (
     PermissionResultDeny,
 )
 
+import _test_platform as requires
 from self_learn import provider as provider_mod
 from self_learn import worker
 from self_learn.invocation.contract import (
@@ -1400,6 +1401,7 @@ def test_kl4b_child_pid_is_none_on_a_path_where_no_child_ever_spawned(tmp_path, 
     assert (outcome.failure, outcome.child_pid) == ("not-found", None)
 
 
+@requires.process_group
 def test_kl5_getpgid_guard_via_recorders_no_real_signal(monkeypatch):
     calls = {"kill": [], "killpg": []}
     monkeypatch.setattr(lifecycle_mod.os, "kill", lambda pid, sig: calls["kill"].append((pid, sig)))

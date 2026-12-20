@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import config, worker
 from self_learn.hosts import Hosts, load_hosts, save_hosts
 from self_learn.primitives import fsops
@@ -139,6 +140,7 @@ def test_c_follow_symlinks_true_writes_the_target_and_leaves_the_link(tmp_path):
 # ------------------------------------------------------------------- (d)/(e) mode
 
 
+@requires.posix_permissions
 def test_d_mode_preserved_from_the_existing_file(tmp_path):
     target = tmp_path / "f.txt"
     target.write_text("old", encoding="utf-8")
@@ -168,6 +170,7 @@ def _umask() -> int:
     return current
 
 
+@requires.posix_permissions
 def test_e_explicit_mode_overrides_preserve_mode(tmp_path):
     """Mutation this catches: checking ``preserve_mode`` before the
     explicit ``mode=`` argument -- the assertion below would then see
@@ -181,6 +184,7 @@ def test_e_explicit_mode_overrides_preserve_mode(tmp_path):
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
+@requires.posix_permissions
 def test_e2_explicit_mode_lands_exactly_regardless_of_umask(tmp_path):
     """Fold r2 (r2-2): Finding 6's fix created the temp via `os.open(...,
     mode)`, whose `mode` argument the process umask masks -- so under
@@ -212,6 +216,7 @@ def test_e2_explicit_mode_lands_exactly_regardless_of_umask(tmp_path):
 # --------------------------------------------------------------- (f) fsync witness
 
 
+@requires.directory_fsync
 def test_f_fsync_witness_sees_file_fd_then_directory_fd(tmp_path, monkeypatch):
     """Mutation this catches: dropping either fsync call, or swapping
     their order -- the recorded sequence below would then be ``[]``,
@@ -270,6 +275,7 @@ def test_g_private_write_yields_0600_and_refuses_symlink(tmp_path):
     assert real.read_text(encoding="utf-8") == "old-secret"
 
 
+@requires.posix_permissions
 def test_g2_private_write_never_preserves_a_widened_existing_mode(tmp_path):
     """A secret's mode must never accidentally widen because the file
     already existed at some other mode (e.g. 0o644 from a pre-migration

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn.overseer import notify
 
 
@@ -46,6 +47,7 @@ def _spawns(monkeypatch):
     return calls
 
 
+@requires.notification
 def test_o6_hook_cue_message_names_record_and_deactivate_command(monkeypatch, tmp_path):
     """The cue wording survives; since the attention round only a
     credentials hold spawns, so the cue is exercised under that kind."""
@@ -65,6 +67,7 @@ def test_o6_hook_cue_message_names_record_and_deactivate_command(monkeypatch, tm
     assert kwargs["start_new_session"] is True
 
 
+@requires.notification
 def test_only_a_credentials_hold_pops_up_and_it_opens_the_inbox(monkeypatch, tmp_path):
     """Attention round test 2 (design r2 §3.9, answer 1): `notify.send` with
     `kind="hold.credentials"` spawns once (the control, asserted first), and
@@ -97,6 +100,7 @@ def test_hold_kind_is_credentials_only_for_a_login_step(cause, kind):
     assert notify.hold_kind(cause) == kind
 
 
+@requires.notification
 def test_o6_cli_harness_accounts_for_every_companion_binary():
     missing = [name for name in _REQUIRED_REAL_BINS if shutil.which(name) is None]
     assert missing == []
