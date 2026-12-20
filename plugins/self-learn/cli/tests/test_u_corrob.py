@@ -1176,19 +1176,6 @@ def test_scrub3_no_new_or_edited_test_reads_an_event_log_back():
 # ===================================================================== #
 
 
-def test_un2_corroborate_module_introduces_no_new_mutation_exemption():
-    """UN2: `RunEvidence.observe` performs no filesystem mutation at all
-    (pure in-memory) -- `test_lock_invariant.py`'s exemption map needs no
-    new entry for it. Confirmed by literal sweep: none of the mutating
-    primitives that module's docstring names appear in `corroborate.py`."""
-    corrob_src = (_SRC / "corroborate.py").read_text(encoding="utf-8")
-    for primitive in (
-        "write_text", ".rename(", ".unlink(", "shutil.move", "os.replace",
-        "Record.write", "gitops.stage", "gitops.commit", "mkdir",
-    ):
-        assert primitive not in corrob_src, primitive
-
-
 def test_un5_serve_py_byte_unchanged():
     """UN5/M30 (post-landing form, 2026-08-28): `serve` is unaffected by
     the corroborator -- `serve.py` references none of this unit's names.
