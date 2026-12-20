@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import gitops, miner, provider, serve, steward, worker
 from self_learn import overseer as overseer_package
 from self_learn.overseer import run as overseer_run
@@ -341,6 +342,7 @@ def _run_serve_subprocess(tmp_path: Path, *, extra_env: dict[str, str] | None = 
     return subprocess.Popen([sys.executable, "-m", "self_learn.cli", "serve"], env=env)
 
 
+@requires.signals
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
 def test_hp1_serve_exits_0_on_sigterm_and_sigint_within_a_bound(tmp_path, sig):
     """`HP1` -- driven as a REAL subprocess. No job is scheduled (a
@@ -1002,9 +1004,9 @@ def test_a_healthy_tick_prints_no_refusal_line(monkeypatch, tmp_path, capsys):
     "setup, expected_verdict",
     [
         ("unconfigured_no_heartbeat", "SKIP"),
-        ("configured_no_heartbeat", "FAIL"),
+        pytest.param("configured_no_heartbeat", "FAIL", marks=requires.supervisor),
         ("fresh_heartbeat", "PASS"),
-        ("stale_heartbeat", "FAIL"),
+        pytest.param("stale_heartbeat", "FAIL", marks=requires.supervisor),
     ],
 )
 def test_sup2_all_four_verdict_legs(tmp_path, monkeypatch, setup, expected_verdict):
@@ -1034,6 +1036,7 @@ def test_sup2_all_four_verdict_legs(tmp_path, monkeypatch, setup, expected_verdi
     assert row.verdict == expected_verdict, row.detail
 
 
+@requires.supervisor
 def test_sup3_the_alarm_is_genuinely_outside_the_daemon(tmp_path, monkeypatch):
     """`SUP3` -- start `serve`, KILL it (SIGKILL, no graceful shutdown
     chance to log anything), then observe `doctor`'s row read `FAIL` --
@@ -1093,6 +1096,7 @@ def test_sup4_timer_and_serve_both_enabled_reports_warn_not_fail(tmp_path, monke
     assert "belt-and-braces" in row.detail or "deliberate" in row.detail
 
 
+@requires.supervisor
 def test_sup4_negative_control_both_enabled_must_not_read_as_fail(tmp_path, monkeypatch):
     """`N-13`'s own shape, observed directly: a verdict function that
     reported both-enabled as `FAIL` would be caught by the assertion
@@ -1252,6 +1256,7 @@ def _port2_systemctl_verbs(calls: list[str]) -> list[str]:
     return verbs
 
 
+@requires.supervisor
 def test_port2_install_sh_links_the_host_unit_without_enabling_it(tmp_path):
     """`PORT2`."""
     repo_root = Path(__file__).resolve().parents[4]
@@ -1283,6 +1288,7 @@ def test_port2_install_sh_links_the_host_unit_without_enabling_it(tmp_path):
     assert "is-enabled" in verbs, calls
 
 
+@requires.supervisor
 def test_port2_positive_control_xdg_config_home_governs_the_link_target(tmp_path):
     """`PORT2` extension, U-servehermetic (2026-08-27): `install.sh`'s
     `UNIT_DIR` must resolve the same way `serve.unit_dir()` does --
@@ -1316,6 +1322,7 @@ def test_port2_positive_control_xdg_config_home_governs_the_link_target(tmp_path
     )
 
 
+@requires.supervisor
 def test_port2_negative_control_enabling_the_unit_is_caught(tmp_path):
     """`N-11`'s positive control, observed directly: mutate a COPY of
     `install.sh` so it actually runs `systemctl --user enable --now

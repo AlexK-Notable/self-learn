@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+import _test_platform as requires
 from self_learn import premises
 from self_learn.premises import ProbeEnv
 
@@ -131,6 +132,7 @@ def test_a_large_file_behind_a_refused_location_is_still_refused(tmp_path):
         premises.run_probe(_probe("~/.ssh/config", "SENTINEL"), env)
 
 
+@requires.fifo
 def test_a_fifo_is_not_streamed(tmp_path):
     env = _env(tmp_path)
     os.mkfifo(env.home / "pipe")

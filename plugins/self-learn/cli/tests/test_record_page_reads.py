@@ -15,6 +15,7 @@ import subprocess
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, miner, reads, record_page
 from self_learn import reads_wire as wire
 from self_learn.ledger_ops import create_record
@@ -539,6 +540,7 @@ def test_the_bucket_read_places_and_reads_lessons_asked_for(home):
 # ------------------------------------------------------------ the listener
 
 
+@requires.unix_socket
 def test_the_listener_answers_the_new_reads(home, monkeypatch):
     """The whole way over the socket. Mutation: leave a read out of
     `READS` -> no answer, red. Independent of whether this checkout's

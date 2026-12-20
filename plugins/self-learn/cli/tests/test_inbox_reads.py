@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import _test_platform as requires
 from self_learn import attention, attention_packet, cli, inbox_page, reads, settings
 from self_learn import reads_wire as wire
 from support import make_home
@@ -346,6 +347,7 @@ def test_the_listener_loads_what_a_packet_imports_before_any_request(monkeypatch
     assert sorted(set(imported)) == sorted(wanted)
 
 
+@requires.unix_socket
 def test_command_only_sends_the_client_to_the_command(tmp_path, monkeypatch):
     """Over the real socket. Mutation: leave `command-only` out of the
     kinds that mean "start the command" -> `ask` hands the page an error
@@ -395,6 +397,7 @@ def test_a_packet_that_names_files_is_left_to_the_command_before_any_is_looked_a
     assert looked == []
 
 
+@requires.unix_socket
 def test_packet_reads_cap_their_own_turns_and_leave_fast_reads_free(run_home, monkeypatch):
     """At most `MAX_PACKETS_AT_ONCE` packet builds run at once, so slow
     transcript sweeps never starve fast reads (`host-state`) of the

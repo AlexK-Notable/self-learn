@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+import _test_platform as requires
 from support import make_env
 
 from self_learn import steward, worker
@@ -67,6 +68,7 @@ def _steward_payload(**extra) -> dict:
     return payload
 
 
+@requires.posix_shell
 @pytest.mark.parametrize("steward_enabled", [True, False, None])
 def test_the_hook_prints_no_queue_line_whoever_owns_the_queue(tmp_path, steward_enabled):
     """Attention round (design r2 §3.9): the steward's stale, held and

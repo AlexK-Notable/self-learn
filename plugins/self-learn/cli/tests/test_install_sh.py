@@ -34,6 +34,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 INSTALL_SH = REPO_ROOT / "install.sh"
 
@@ -193,6 +195,7 @@ def _snapshot(home: Path) -> str:
 # ------------------------------------------------------------------- (a)
 
 
+@requires.posix_shell
 def test_a_dry_run_leaves_a_nonempty_apostrophe_home_byte_identical(tmp_path):
     """`--dry-run` must touch NOTHING, proven against a NONEMPTY home
     whose path itself contains an apostrophe -- the exact character
@@ -235,6 +238,7 @@ def test_a_dry_run_leaves_a_nonempty_apostrophe_home_byte_identical(tmp_path):
 # ------------------------------------------------------------------- (b)
 
 
+@requires.posix_shell
 def test_b_same_nanosecond_backup_collision_aborts_and_leaves_dst_untouched(tmp_path):
     """`date +%s%N` shimmed to a FIXED value simulates the same-
     nanosecond collision the old code silently no-op'd through (`mv -n`
@@ -267,6 +271,7 @@ def test_b_same_nanosecond_backup_collision_aborts_and_leaves_dst_untouched(tmp_
 # ------------------------------------------------------------------- (c)
 
 
+@requires.posix_shell
 def test_c_ln_failure_after_backup_restores_it_and_aborts(tmp_path):
     """`ln` shimmed to fail for exactly one destination (everything else
     still runs the real `ln`): the backup that already happened for
@@ -307,6 +312,7 @@ def test_c_ln_failure_after_backup_restores_it_and_aborts(tmp_path):
 # ------------------------------------------------------------------- (d)
 
 
+@requires.posix_shell
 def test_d_real_directory_at_skills_dir_is_backed_up_not_nested(tmp_path):
     """A REAL (non-symlink) directory sitting at the skill's link target
     must be moved aside intact and the symlink placed in its stead --
@@ -333,6 +339,7 @@ def test_d_real_directory_at_skills_dir_is_backed_up_not_nested(tmp_path):
 # ------------------------------------------------------------------- (e)
 
 
+@requires.posix_shell
 def test_e_legacy_miner_flag_links_units_and_its_absence_does_not(tmp_path):
     env, fake_home, _log = _install_env(tmp_path)
     unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
@@ -366,6 +373,7 @@ def test_e_legacy_miner_flag_links_units_and_its_absence_does_not(tmp_path):
 # ------------------------------------------------------------------- (f)
 
 
+@requires.posix_shell
 def test_f_is_enabled_enabled_prints_disable_command_never_calls_a_disallowed_verb(
     tmp_path,
 ):
@@ -398,6 +406,7 @@ def test_f_is_enabled_enabled_prints_disable_command_never_calls_a_disallowed_ve
     assert not disallowed, f"install.sh invoked disallowed systemctl verb(s) {disallowed}: {calls}"
 
 
+@requires.posix_shell
 @pytest.mark.parametrize("verb", ["enable", "restart"])
 def test_negative_control_a_real_mutating_verb_would_be_caught(tmp_path, verb):
     """Proves the allowlist above is not vacuous for TWO verbs: `enable`
@@ -438,6 +447,7 @@ def test_negative_control_a_real_mutating_verb_would_be_caught(tmp_path, verb):
 # ------------------------------------------------------------------- (g)
 
 
+@requires.posix_shell
 def test_g_every_external_command_is_timeout_wrapped(tmp_path):
     """A `bash -x` trace names the literal command line as it was
     invoked -- checked here for every bound external command install.sh
@@ -478,6 +488,7 @@ def test_g_every_external_command_is_timeout_wrapped(tmp_path):
 # ------------------------------------------------------------------- (h)
 
 
+@requires.posix_shell
 def test_h_unknown_flag_is_rejected_with_usage_error(tmp_path):
     env, _fake_home, _log = _install_env(tmp_path)
     result = _run(["--bogus-flag"], env)
@@ -510,6 +521,7 @@ def test_help_flag_prints_usage_and_exits_zero(tmp_path):
 # ------------------------------------------------------------------- (i)
 
 
+@requires.posix_shell
 def test_i_missing_timeout_on_path_refuses_to_start(tmp_path):
     env, _fake_home, _log = _install_env(tmp_path, omit_timeout=True)
     result = _run([], env)
@@ -521,6 +533,7 @@ def test_i_missing_timeout_on_path_refuses_to_start(tmp_path):
 # --------------------------------------------------- (fold r1's nit 6, r2 nit C)
 
 
+@requires.posix_shell
 def test_dry_run_never_executes_the_cleanup_trap(tmp_path):
     """M-U fold r3: --dry-run's promise is EXECUTE nothing, not merely
     "leave the filesystem unchanged" -- a bare, unconditional EXIT trap
@@ -540,6 +553,7 @@ def test_dry_run_never_executes_the_cleanup_trap(tmp_path):
     assert "rm -f" not in trace, trace
 
 
+@requires.posix_shell
 def test_desktop_temp_is_cleaned_up_when_generation_fails(tmp_path):
     """M-U fold r1 added `trap 'rm -f "$DESKTOP_TMP"' EXIT` so a failed
     `.desktop` generation (a broken `sed`, here) never leaves its temp
@@ -560,6 +574,7 @@ def test_desktop_temp_is_cleaned_up_when_generation_fails(tmp_path):
     assert stray == [], f"the failed .desktop generation left a temp file behind: {stray}"
 
 
+@requires.posix_shell
 @pytest.mark.parametrize("rc", [1, 124])
 def test_sync_failure_explains_partial_install(tmp_path, rc):
     env, _, log = _install_env(tmp_path, shim_overrides={"uv": f"exit {rc}"})

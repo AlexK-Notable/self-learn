@@ -35,6 +35,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_watchdog import windows_watchdog
 from self_learn.overseer import health, population
 from self_learn.records import Record
 from support import days_ago, make_home
@@ -54,6 +55,11 @@ class _ChainWalkHung(BaseException):
 def _no_hang():
     """Fail, never hang, if a chain walk loops. SIGALRM raises in the main
     thread, which is where these pure-Python walks run."""
+
+    if not hasattr(signal, "SIGALRM"):
+        with windows_watchdog(20):
+            yield
+        return
 
     def _boom(signum, frame):
         raise _ChainWalkHung("fire-credit chain walk did not finish in 20s (loop?)")

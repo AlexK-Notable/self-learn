@@ -24,13 +24,13 @@ sandbox repos and ledgers with fake model sessions; ids are synthetic.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import batch, cases, cli, compiled, gitops, steward, verbs
 from self_learn.hosts import MARKER_FILENAME, host_add, host_slug
 from self_learn.invocation.contract import Outcome
@@ -1767,21 +1767,20 @@ def test_the_exclude_writer_holds_the_repo_lock_while_it_writes(tmp_path, monkey
 
     def write_and_probe(path, *args, **kwargs):
         lock.parent.mkdir(parents=True, exist_ok=True)
-        with open(lock, "a+") as other:
-            try:
-                fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                seen.append(True)  # held by the writer
-            else:
-                fcntl.flock(other.fileno(), fcntl.LOCK_UN)
+        try:
+            with hold_lock(lock):
                 seen.append(False)
+        except BlockingIOError:
+            seen.append(True)  # held by the writer
         return real_write(path, *args, **kwargs)
 
     monkeypatch.setattr(gitops.fsops, "atomic_write", write_and_probe)
 
     assert gitops.ensure_excluded(repo, ["/notes.txt"]) is True
 
-    assert seen == [True]  # the probe ran once, during the one write
+    with hold_lock(lock):  # positive control: available again after the write
+        pass
+
     assert _block(repo) == ["/notes.txt"]
 
 

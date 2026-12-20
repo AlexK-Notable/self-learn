@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import (
     cli, compiled, compilers, gitops, hosts as hosts_mod, reconcile, selfcheck, teach, verbs,
 )
@@ -3931,18 +3932,11 @@ class TestUn8HostLockPathAndCommitLockUnchanged:
         git(repo, "init", "-q", "-b", "main")
         lock_path = gitops.commit_lock_path(repo)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        import fcntl
-
-        fh = open(lock_path, "w", encoding="utf-8")
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
+        with hold_lock(lock_path):
             with pytest.raises(gitops.GitOpsError) as excinfo:
                 with gitops.commit_lock(repo, timeout=0.05):
                     pass
             assert str(excinfo.value).endswith("wedged mid-commit")
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            fh.close()
 
     def test_m39_changing_the_git_mode_lock_path_breaks_the_un8_equality(self, tmp_path):
         """M39: mutate `host_lock_path`'s git-mode branch to return a

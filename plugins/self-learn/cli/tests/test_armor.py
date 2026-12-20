@@ -120,7 +120,7 @@ def _git_show_text(rev: str, key: str) -> str:
 # anchor is byte-identical to what the spec measured at `fe5a012`
 # (`= 3b8e037`'s child). The landing chain rewrites this via
 # `--remeasure`, never a human (section 4.2).
-ANCHOR = "c12f215"
+ANCHOR = "28824fb"
 
 
 # ===================================================================== #
@@ -274,7 +274,12 @@ _NO_WORKER_POPUPS_REASON = (
 
 ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # --- FIXTURES: ground truth, whole-file byte-pinned (section 4.3) -
-    "support.py": Fixture(),  # 62 importers  (NEW under this unit -- FIX3)
+    "support.py": Fixture(  # 62 importers  (NEW under this unit -- FIX3)
+        repinned=(
+            "cfec64b79434daf69e06e0bc4411481704149aacb8a48865f260d2c591a180a0",
+            "2026-12-20 03-decisions.md S-256 (6): the git helper decodes git's text output as UTF-8 on every host instead of the locale's encoding.",
+        ),
+    ),
     # r1 gate fold note: support.py briefly carried a `repinned` entry
     # (U-verbs' force_past_deferred, landed at 9c7ebdd) while ANCHOR sat
     # at 99d310e; a second landing-chain round (U-land-spec, 8c7a220,
@@ -328,24 +333,11 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # ask.py seam caller, S-124/S-127) was dropped as VACUOUS by this landing's own refusal; it is anchor-side now.
     # 2026-11-16, ANCHOR 786a5d5 (S-160 screen derivation landing): this row's 1 `edited` door (S-160's
     # script-review seam caller) was dropped as VACUOUS by this landing's own refusal; it is anchor-side now.
+    # 2026-12-20, ANCHOR 28824fb (S-256 Windows marks landing): S-256's 19 `missing` and `edited` doors on
+    # test_invocation.py, test_invocation_sdk.py, test_attrib.py and test_u_fake.py were dropped as VACUOUS by this
+    # landing's own refusal; the testing and CI pass is anchor-side now.
     "test_invocation.py": Behaviour(
-        nodes=72, dump_sha="669c652c7530f912015530f5be23d92b42c0f3a85379303b7f6a98f79c73b48a",
-        edited={
-            "func:test_lg1_twelve_byte_identical_log_lines":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_lg3b_miner_no_g_format":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_lg7_analyst_invocation_never_grows_worker_or_miner_log":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_fk2_each_fakestep_matches_sdkbackend_for_the_same_failure":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_wr1_invoke_claude_signature_and_never_raises":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_wr5_analyst_error_carries_cause_for_not_found_and_timeout":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_wr6_analyst_failure_mappings_are_byte_exact_and_rendered_through_log_templates":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-        },
+        nodes=73, dump_sha="397e5a2e9ea26505a381161d01a3a8a611bf469e075fcf4f66431dcb52edb6e1",
     ),
     # 2026-08-30, ANCHOR ee62df0: RS8's `edited` exemption was dropped as
     # VACUOUS by this landing's refusal -- U-xdist landed, so the widened
@@ -372,30 +364,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # Ubuntu 26.04 test repair (KL4 reaps its exited child; KL8 runs a native sleeper named claude)
     # were dropped as VACUOUS by this landing's own refusal; those edits are anchor-side now.
     "test_invocation_sdk.py": Behaviour(
-        nodes=139, dump_sha="885c9e888ac8ab0a22b547352469a381bdb9e43c0ed3fc067024e5f8ea312954",
-        missing={
-            "func:test_kl4a_pid_check_reddens_when_the_explicit_kill_is_disabled":
-                "2026-12-19 03-decisions.md S-256: a saved mutation run; it disables the kill in a copy and cannot fail when the product regresses. KL4 guards the kill.",
-            "func:test_op13_argv_read_set_is_closed":
-                "2026-12-19 03-decisions.md S-256: a source-text check that a removed argv relay stayed removed; the options_kwargs tests check the behaviour.",
-            "func:test_templates_byte_pinned_ro6":
-                "2026-12-19 03-decisions.md S-256: byte-pinned log wording nothing parses; the one template read end to end stays covered where it is read.",
-            "func:test_hg1_no_bare_claude_list_literal_outside_the_worker_invoke_claude_pattern":
-                "2026-12-19 03-decisions.md S-256: a lint over this test file itself; no product change can make it fail.",
-            "importfrom:self_learn.invocation.contract:Containment,DEGRADED_WORKER_CONTAINMENT,LOG_TEMPLATES,LogTemplates,Outcome,SessionSpec,containment_for":
-                "2026-12-19 03-decisions.md S-256: LogTemplates was imported only by the deleted RO6 test; the shorter import takes its place.",
-            "importfrom:self_learn.sdksession:teardown":
-                "2026-12-19 03-decisions.md S-256: imported only by the deleted KL4a mutation run.",
-        },
+        nodes=135, dump_sha="2b5dc02ee23408b0000ac3b183846256ab651dbdd39cf38c3666ab074c3eb4da",
         edited={
-            "func:test_kl7_pid_sidecar_present_during_and_absent_after":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_ou1_every_row_of_the_map_1_table":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_ou2_rc_synthetic_one_and_none_by_failure_kind":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
-            "func:test_ev3_jsonl_written_at_the_right_path_with_meta_and_survives_a_timeout":
-                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_kl5_getpgid_guard_via_recorders_no_real_signal":
+                "2026-12-20 03-decisions.md S-256 (6): the recorders replace os.getpgid and os.killpg, which Windows lacks; the test gains the shared Unix-only mark and its body is unchanged.",
         },
     ),
     # 2026-11-01, attention round lane `surfaces` (design r2 §3.9, answer 1;
@@ -425,11 +397,7 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # (test_hy4 asks for the staged replace by its facade spelling) was dropped as VACUOUS
     # by this landing's own refusal; that edit is anchor-side now.
     "test_attrib.py": Behaviour(
-        nodes=61, dump_sha="f36a93b6ba751affadfdc575d1ba8aeff03e3edb4ea2bb7e4560fd7d74a8cf02",
-        edited={
-            "func:test_in7_every_install_happens_under_the_lock":
-                "2026-12-19 03-decisions.md S-256: the source-count tail is dropped; the behaviour check that installs happen under the lock stays.",
-        },
+        nodes=61, dump_sha="6ca62b8dbce8fd3cddcd51be098489472241541b8a39f6f035220945565cbd4f",
     ),
     # 2026-10-24, ANCHOR 7cb185a (stmt-role): this row's 1 `edited` doors (the retirement's deleted and edited tests)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
@@ -442,6 +410,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
     "test_route_cli.py": Behaviour(
         nodes=59, dump_sha="64de0b46f124f0d9d07466034c651626409282127b6a5d57e4ab7edfabf305b3",
+        edited={
+            "func:test_analyst_analyze_bad_home_refuses_pre_spawn":
+                "2026-12-20 03-decisions.md S-256 (6): only the parameter with a directory nobody can enter needs a POSIX search bit; that one parameter gains the shared Unix-only mark.",
+        },
     ),
     # 2026-09-20, ANCHOR 1a0220b (liveness landing): A12's `edited` door (U7's cases block in the
     # batch prompt) was dropped as VACUOUS by this landing's own refusal; U7
@@ -452,11 +424,7 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # 2026-10-24, ANCHOR 9f50345 (engine-fix landing): this row's 5 `missing` doors (the test audit's deletions and edits)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
     "test_u_fake.py": Behaviour(
-        nodes=26, dump_sha="3002f84a40b779129e22acbd441b019678e64abd95276aaf950a124f96bc81fb",
-        missing={
-            "func:test_sh2_fixture_retains_the_three_guarded_literals":
-                "2026-12-19 03-decisions.md S-256: it asserts where a test fixture computes two scratch paths; no product change can make it fail.",
-        },
+        nodes=25, dump_sha="a76f8ddb46e09f2663b67f80abeeff286ac21abf8abc7a865abe6f8b61ded83c",
         # 2026-08-30, ANCHOR a768696: the fourteen DS1-era `missing`
         # doors that lived here were dropped as VACUOUS by this
         # landing's own refusal -- u-armor's retirement is now at or
@@ -658,8 +626,8 @@ def _tree_sources(rev: str | None):
         if stream.read(1) != b"\n":
             raise AssertionError(f"truncated git cat-file response for {path}")
         try:
-            # Match the universal newlines and encoding of text=True.
-            yield path, io.TextIOWrapper(io.BytesIO(data)).read()
+            # Match universal newlines, decoding source as UTF-8 on every host.
+            yield path, io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
         except UnicodeDecodeError:
             continue
 
@@ -961,9 +929,12 @@ class Measured:
 
 MEASURED: dict[str, Measured] = {
     "BEH7.node_counts": Measured(
-        value=(72, 139, 75, 84, 61, 59, 63, 26),
+        value=(73, 135, 75, 84, 61, 59, 63, 25),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
+            "STALE refusal (S-256 Windows marks landing): (72, 139, 75, 84, 61, 59, 63, 26) -> (73, 135, 75, 84, 61, 59, 63, 25); the testing and CI pass's test edits and deletions are anchor-side now. "
+            "Previous entry: "
             "2026-11-01, transcribed at ANCHOR 208289b from this module's own "
             "STALE refusal (um-basis): (72, 139, 83, 84, 61, 59, 63, 26) -> (72, 139, 75, 84, 61, 59, 63, 26); the attention round's test edits and deletions "
             "are anchor-side now. Previous entry: "
@@ -994,9 +965,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_node_counts,
     ),
     "BEH7.dump_prefixes": Measured(
-        value=('669c652c7530', '885c9e888ac8', 'feb9e42b0a25', '1a6ef0d78003', 'f36a93b6ba75', '64de0b46f124', '95bbfe93d6c0', '3002f84a40b7'),
+        value=('397e5a2e9ea2', '2b5dc02ee234', 'feb9e42b0a25', '1a6ef0d78003', '6ca62b8dbce8', '64de0b46f124', '95bbfe93d6c0', 'a76f8ddb46e0'),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
+            "STALE refusal (S-256 Windows marks landing): (669c652c7530, 885c9e888ac8, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (397e5a2e9ea2, 2b5dc02ee234, feb9e42b0a25, 1a6ef0d78003, 6ca62b8dbce8, 64de0b46f124, 95bbfe93d6c0, a76f8ddb46e0); the testing and CI pass's test edits and deletions are anchor-side now. "
+            "Previous entry: "
             "2026-11-28, transcribed at ANCHOR 845af53 from this module's own "
             "STALE refusal (S-168 Windows backends landing): (669c652c7530, 972fd5320007, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (669c652c7530, 885c9e888ac8, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7); test_invocation_sdk.py moved because the KL4 and KL8 edits "
             "are anchor-side now. Previous entry: "
@@ -1044,9 +1018,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_dump_prefixes,
     ),
     "BEH7.node_total": Measured(
-        value=579,
+        value=575,
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
+            "STALE refusal (S-256 Windows marks landing): 579 -> 575; the testing and CI pass's test edits and deletions are anchor-side now. "
+            "Previous entry: "
             "2026-11-01, transcribed at ANCHOR 208289b from this module's own "
             "STALE refusal (um-basis): 587 -> 579; the attention round's test edits and deletions "
             "are anchor-side now. Previous entry: "
@@ -1104,9 +1081,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_export_total,
     ),
     "EXM3.census_missing": Measured(
-        value=7,
+        value=0,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
+            "STALE refusal (S-256 Windows marks landing): 7 -> 0; S-256's seven `missing` doors are anchor-side now. "
+            "Previous entry: "
             "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
             "in a rehearsal of the landing at master c12f215: 0 -> 7; the seven `missing` doors on test_invocation_sdk.py and test_u_fake.py (five tests that could not fail on a product regression, and two imports only they used). "
             "Previous entry: "
@@ -1141,9 +1121,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_census_missing,
     ),
     "EXM3.census_edited": Measured(
-        value=12,
+        value=2,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
+            "STALE refusal (S-256 Windows marks landing): 12 -> 2; S-256's twelve `edited` doors are anchor-side now; two remain, the Windows marks on test_kl5 (test_invocation_sdk.py) and on test_analyst_analyze_bad_home (test_route_cli.py), S-256 (6). "
+            "Previous entry: "
             "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
             "in a rehearsal of the landing at master c12f215: 0 -> 12; the twelve `edited` doors on test_invocation.py, test_invocation_sdk.py and test_attrib.py (eleven tests on a shorter real teardown, one with its source-count tail dropped). "
             "Previous entry: "
@@ -1255,9 +1238,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_control_missing,
     ),
     "BEH3.control_edited": Measured(
-        value=173,
+        value=174,
         scope=_SCOPE_HEAD,
         reason=(
+            "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
+            "STALE refusal (S-256 Windows marks landing): 173 -> 174; one of the two tests given a Windows mark did not already differ from the retired control c3b48e7. "
+            "Previous entry: "
             "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
             "in a rehearsal of the landing at master c12f215: 170 -> 173; three of the edited tests did not already differ from the retired control c3b48e7. "
             "Previous entry: "

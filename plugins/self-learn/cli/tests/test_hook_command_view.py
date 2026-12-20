@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn.hook_compiler import (
     COMMAND_VIEW_AWK,
     COMMAND_VIEW_MAX_BYTES,
@@ -466,6 +467,7 @@ def corpus_hooks(tmp_path_factory):
     return _guard(tmp, CORPUS_REGEX), _guard(tmp, CORPUS_REGEX, mode="deny")
 
 
+@requires.generated_hook
 @pytest.mark.parametrize("name", sorted(CORPUS))
 def test_the_corpus(corpus_hooks, name):
     """Everything outside an A1/A2 hidden span is matched as the raw text;
@@ -487,6 +489,7 @@ def test_the_corpus(corpus_hooks, name):
         assert viewed or not raw, f"the view hid what the raw text shows: {command!r}"
 
 
+@requires.generated_hook
 def test_the_corpus_controls(corpus_hooks):
     warn_hook, raw_hook = corpus_hooks
     assert _warns(warn_hook, "pkill -f foo") and not _warns(warn_hook, "ls -la")
@@ -550,6 +553,7 @@ def test_the_view_hides_only_what_it_understands(command, view):
 # ----------------------------------------------------- what stays the same
 
 
+@requires.generated_hook
 def test_a_deny_guard_still_matches_the_raw_command(tmp_path):
     """A deny guard keeps matching the raw text: quoting must never get a
     command past a guard (``"sudo" npm i -g``, ``python -c "os.system(...)"``,
@@ -563,6 +567,7 @@ def test_a_deny_guard_still_matches_the_raw_command(tmp_path):
     assert "awk" not in generate_script(RID, TRIGGER, ["Bash"], PGREP_REGEX, "stop")
 
 
+@requires.generated_hook
 def test_a_file_path_hook_never_runs_the_view(tmp_path):
     guard = _guard(tmp_path, r"'x'", tools=("Edit", "Write"))
     assert "awk" not in guard.read_text()
@@ -609,6 +614,7 @@ def _bin_dir(tmp_path: Path, name: str, *, omit: tuple[str, ...] = (),
     return {**os.environ, "PATH": str(bindir)}
 
 
+@requires.generated_hook
 def test_without_awk_the_hook_matches_the_raw_text(tmp_path):
     guard = _guard(tmp_path)
     full = _bin_dir(tmp_path, "full")
@@ -619,6 +625,7 @@ def test_without_awk_the_hook_matches_the_raw_text(tmp_path):
     assert not _warns(guard, "ls", env)
 
 
+@requires.generated_hook
 @pytest.mark.parametrize("body", ["exit 2", "cat >/dev/null; echo garbage >&2; exit 1",
                                   "kill -SEGV $$"])
 def test_a_failing_awk_falls_back_to_the_raw_text_and_never_blocks(tmp_path, body):
@@ -628,6 +635,7 @@ def test_a_failing_awk_falls_back_to_the_raw_text_and_never_blocks(tmp_path, bod
     assert not _warns(guard, "ls", env)
 
 
+@requires.generated_hook
 def test_an_unbalanced_quote_shows_the_rest_as_written(tmp_path):
     """bash itself refuses an unbalanced quote, so nothing runs; the view
     is the raw command, so the hook warns as before S-133."""
@@ -639,6 +647,7 @@ def test_an_unbalanced_quote_shows_the_rest_as_written(tmp_path):
     assert not _warns(guard, f'git commit -m "{BAD}"')  # control: balanced, silent
 
 
+@requires.generated_hook
 def test_a_command_over_the_size_bound_is_matched_raw(tmp_path):
     guard = _guard(tmp_path)
     filler = "x" * 80 + "\n"
@@ -690,6 +699,7 @@ def test_the_view_is_linear_at_the_size_cap(name):
     assert took < 5.0, f"{name}: {took:.1f}s"
 
 
+@requires.generated_hook
 def test_a_hook_run_at_the_cap_is_bounded(tmp_path):
     guard = _guard(tmp_path, PGREP_REGEX)
     start = time.monotonic()
@@ -726,6 +736,7 @@ def _file_heredocs(count: int) -> str:
     return "".join(f"cat > f{i:03d}.md <<'E'\nnever run {BAD}\nE\n" for i in range(count))
 
 
+@requires.generated_hook
 def test_file_heredocs_are_hidden_up_to_a_bound_then_the_view_is_raw(tmp_path):
     """Each hidden file heredoc costs one search of the whole command for
     its file's name, so the view hides a bounded number of them; one more
@@ -740,6 +751,7 @@ def test_file_heredocs_are_hidden_up_to_a_bound_then_the_view_is_raw(tmp_path):
     assert _warns(guard, over)
 
 
+@requires.generated_hook
 def test_random_shell_text_never_breaks_the_hook(tmp_path):
     """Fuzz: arbitrary mixes of quotes, escapes, heredoc operators and
     separators either warn with the exact line or stay silent -- never

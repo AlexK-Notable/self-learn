@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn.hook_compiler import (
     GUARDABLE_TOOLS,
     HookCompileError,
@@ -121,6 +122,7 @@ class TestGenerate:
 # ----------------------------------------------------- generated behavior
 
 
+@requires.generated_hook
 class TestGuardBehavior:
     @pytest.fixture()
     def storage_guard(self, tmp_path: Path) -> Path:
@@ -377,6 +379,7 @@ LS = {"tool_name": "Bash", "tool_input": {"command": "ls -la"}}
 
 
 class TestWarnScript:
+    @requires.generated_hook
     @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
     def test_match_prints_the_exact_json_and_exits_0(self, tmp_path, event):
         proc = run_guard(_warn(tmp_path, event), PKILL)
@@ -388,12 +391,14 @@ class TestWarnScript:
         }
         assert proc.stderr == ""
 
+    @requires.generated_hook
     def test_no_match_prints_nothing_and_exits_0(self, tmp_path):
         guard = _warn(tmp_path)
         assert run_guard(guard, PKILL).stdout != ""  # positive control
         proc = run_guard(guard, LS)
         assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
 
+    @requires.generated_hook
     def test_the_named_field_is_the_one_matched(self, tmp_path):
         guard = _warn(tmp_path)
         edit = {"tool_name": "Edit", "tool_input": {"file_path": "x pkill -f y"}}
@@ -404,6 +409,7 @@ class TestWarnScript:
         other = {"tool_name": "Write", "tool_input": {"file_path": "x pkill -f y"}}
         assert run_guard(guard, other).stdout == ""  # an unlisted tool
 
+    @requires.generated_hook
     def test_posttooluse_input_with_a_tool_response_still_matches(self, tmp_path):
         guard = _warn(tmp_path, "PostToolUse")
         payload = {**PKILL, "hook_event_name": "PostToolUse",
@@ -411,6 +417,7 @@ class TestWarnScript:
         assert json.loads(run_guard(guard, payload).stdout)["hookSpecificOutput"][
             "hookEventName"] == "PostToolUse"
 
+    @requires.generated_hook
     @pytest.mark.parametrize("payload", ["this is not json {", "", "   \n",
                                          {"tool_name": "Bash", "tool_input": {}},
                                          {"tool_name": "Bash"}])
@@ -423,6 +430,7 @@ class TestWarnScript:
         else:
             assert deny.returncode == 0  # a missing field allows in both
 
+    @requires.generated_hook
     def test_a_broken_regex_fails_open_where_the_deny_guard_fails_closed(self, tmp_path):
         warn_text = generate_script(RID, "t", ["Bash"], r"placeholder", "careful",
                                     mode="warn")
@@ -436,6 +444,7 @@ class TestWarnScript:
         proc = run_guard(warn, payload)
         assert (proc.returncode, proc.stdout) == (0, "")
 
+    @requires.generated_hook
     def test_a_missing_jq_fails_open_where_the_deny_guard_fails_closed(self, tmp_path):
         import os
         import shutil
@@ -456,12 +465,14 @@ class TestWarnScript:
         proc = run(_warn(tmp_path))
         assert (proc.returncode, proc.stdout) == (0, "")
 
+    @requires.generated_hook
     def test_quotes_newlines_and_multibyte_round_trip(self, tmp_path):
         message = "naïve — «don't» \"x\" $HOME `id` \\n\n\tsecond line ✓"
         proc = run_guard(_warn(tmp_path, message=message), PKILL)
         assert json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"] == (
             f"self-learn {RID}: {message}")
 
+    @requires.generated_hook
     def test_the_output_is_bounded_under_the_cap(self, tmp_path):
         from self_learn.hook_compiler import WARN_MESSAGE_MAX, WARN_OUTPUT_CAP
 
@@ -588,6 +599,7 @@ class TestWarningNamesItsLesson:
     prefix a deny message carries, built in one place for the generator
     and the replay."""
 
+    @requires.generated_hook
     def test_the_context_is_prefixed_with_the_record_id(self, tmp_path):
         from self_learn.hook_compiler import warn_context
 

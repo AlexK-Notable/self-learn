@@ -13,13 +13,13 @@ every intent involved — completed ones included, never just the STOP.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import batch, cli, gitops, hosts, intents, settings, telemetry, verbs
 from self_learn.ledger_ops import create_record
 from self_learn.primitives import fsops
@@ -496,18 +496,8 @@ class TestClearStopped:
         monkeypatch.setattr(intents, "_CLEAR_INTENT_TIMEOUT", 0.05)
         lock_path = gitops.commit_lock_path(home)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(lock_path, "w", encoding="utf-8")
-        # A SEPARATE `open()` from this same process, not routed through
-        # `gitops._flock_lock` -- `flock` conflicts across independent
-        # open-file-descriptions even within one process, so this holds
-        # against `clear_stopped`'s own `commit_lock` acquisition exactly
-        # like a genuinely different process would, without needing one.
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
+        with hold_lock(lock_path):
             outcome = intents.clear_stopped(home, stop.id)
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            fh.close()
         assert outcome == "refused"
         assert stop.file_path.exists()  # untouched -- refusal never reaches the file
 
@@ -620,21 +610,12 @@ class TestClassifyStatus:
 
         lock_path = gitops.commit_lock_path(home)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(lock_path, "w", encoding="utf-8")
-        # Same SEPARATE-open-file-description technique as
-        # `test_refused_when_another_holder_has_the_ledger_lock` above:
-        # a genuinely conflicting flock from this same process, standing
-        # in for a second process holding the lock.
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fh.write("999999\n")
-        fh.flush()
-        try:
+        with hold_lock(lock_path) as fh:
+            fh.write("999999\n")
+            fh.flush()
             before = lock_path.read_bytes()
             status = intents.classify_status(home)
             after = lock_path.read_bytes()
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            fh.close()
 
         assert status.probe == "busy"
         assert status.busy

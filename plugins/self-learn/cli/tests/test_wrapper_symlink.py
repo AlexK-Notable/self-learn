@@ -89,6 +89,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+
 WRAPPER = Path(__file__).resolve().parents[2] / "scripts" / "self-learn"
 
 _BASH = shutil.which("bash")
@@ -301,6 +303,7 @@ exec /usr/bin/env -i HOME={shlex.quote(str(home))} PATH={shlex.quote(str(path_di
         )
 
 
+@requires.posix_shell
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv not on PATH")
 def test_wrapper_runs_through_symlink(tmp_path):
     assert WRAPPER.is_file() and os.access(WRAPPER, os.X_OK)
@@ -355,6 +358,7 @@ def test_wrapper_runs_through_symlink(tmp_path):
     }
 
 
+@requires.posix_shell
 def test_wrapper_falls_back_to_home_local_bin_uv_when_path_lacks_it(tmp_path):
     """The minimal-PATH positive control (measured 2026-08-29):
     `env -i HOME="$HOME" PATH=/usr/local/bin:/usr/bin:/bin bash -c
@@ -458,6 +462,7 @@ def test_wrapper_fails_loudly_with_no_bare_127_when_uv_is_nowhere(tmp_path):
     assert "/usr/bin/uv" in result.stderr
 
 
+@requires.posix_shell
 def test_wrapper_prefers_a_path_visible_uv_over_the_fallback_location(tmp_path):
     """Gate r1 MAJOR-2: the wrapper's own comment promises "a normal
     interactive invocation, or any user-chosen uv earlier on PATH, is
@@ -554,6 +559,7 @@ def test_resolve_uv_bin_returns_failure_when_no_candidate_is_valid(tmp_path):
     assert result.stdout == ""
 
 
+@requires.posix_shell
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
 def test_resolve_uv_bin_rejects_a_mode_0111_candidate(tmp_path):
     """Gate r2 Minor (continued from gate r1 MINOR-2/MINOR-5): `-f`+`-x`

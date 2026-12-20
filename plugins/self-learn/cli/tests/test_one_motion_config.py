@@ -13,6 +13,7 @@ import subprocess
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, verbs
 from self_learn.config import one_motion_enabled
 from self_learn.hook_compiler import script_name
@@ -150,6 +151,7 @@ class TestDefaultUnchanged:
 
 
 class TestEnabledHook:
+    @requires.generated_hook
     def test_end_to_end_full_chain_and_visibility(self, env):
         env.enable("hook")
         record = record_for(env)

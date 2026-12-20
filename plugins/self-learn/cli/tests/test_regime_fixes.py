@@ -19,7 +19,6 @@ carry (the last item above) is deleted, not rewritten — its subject,
 the whole dotfiles-management module, no longer exists.
 """
 
-import fcntl
 import json
 import os
 import subprocess
@@ -28,8 +27,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, telemetry, verbs
-from self_learn.primitives import _locks_posix
 from self_learn.compilers import BEGIN_MARKER, compile_managed_file
 from self_learn.ledger_ops import create_record, write_proposal
 from self_learn.records import Record
@@ -127,10 +126,14 @@ def test_report_counts_each_terminal_status(env, capsys):
 # --------------------------------------------------------- spool locking
 
 
+@requires.posix_locks
 def test_spool_event_holds_exclusive_lock_around_write(monkeypatch, tmp_path):
     """Mutation k (flock removed) survived: nothing observed locking.
     Record the flock ops around a spool append: LOCK_EX before the
     write, LOCK_UN after."""
+    import fcntl
+    from self_learn.primitives import _locks_posix
+
     calls: list[int] = []
     real_flock = fcntl.flock
 
@@ -144,7 +147,11 @@ def test_spool_event_holds_exclusive_lock_around_write(monkeypatch, tmp_path):
     assert calls[-1] == fcntl.LOCK_UN
 
 
+@requires.posix_locks
 def test_flush_locks_spool_and_target(monkeypatch, tmp_path, env):
+    import fcntl
+    from self_learn.primitives import _locks_posix
+
     calls: list[int] = []
     real_flock = fcntl.flock
 

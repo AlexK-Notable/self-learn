@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cases, ledger_ops, premises, verbs
 from self_learn.premises import (
     OBS_OK,
@@ -491,6 +492,7 @@ class TestCommandGate:
 
 
 class TestSystemd:
+    @requires.systemd
     def test_show_runs_read_only_with_stdin_from_dev_null_and_a_scrubbed_env(
         self, fakes, monkeypatch
     ):
@@ -518,6 +520,7 @@ class TestSystemd:
             assert set(env) - allowed == set()
         assert not fakes.forbidden()
 
+    @requires.systemd
     def test_an_unknown_unit_is_unavailable_not_an_empty_value(self, fakes):
         # systemctl show prints an empty value and exits 0 for a unit it
         # does not know; 02 §3a.10.2 rule 4 makes "unit unknown" unavailable.
@@ -531,6 +534,7 @@ class TestSystemd:
         asked = premises.run_probe(dict(probe, property="LoadState"), fakes.env())
         assert asked.state == OBS_OK and asked.shown == "not-found"  # asked for itself
 
+    @requires.systemd
     def test_system_scope_uses_the_system_flag(self, fakes):
         fakes.set("systemctl", stdout="active\n")
         probe = {"kind": "systemd-show", "scope": "system", "unit": "x.service",
@@ -545,6 +549,7 @@ class TestSystemd:
         obs = premises.run_probe(probe, fakes.env())
         assert obs.state == OBS_UNAVAILABLE and obs.value_sha is None
 
+    @requires.systemd
     def test_a_probe_that_blocks_is_unavailable_within_its_bound(self, fakes):
         fakes.set("systemctl", sleep=30, stdout="never\n")
         probe = {"kind": "systemd-show", "scope": "user", "unit": "x.service",
@@ -555,6 +560,7 @@ class TestSystemd:
         assert obs.state == OBS_UNAVAILABLE
         assert "timed out" in obs.reason
 
+    @requires.systemd
     def test_the_timeout_is_capped_at_five_seconds(self, fakes):
         seen: list[float] = []
 
@@ -570,6 +576,7 @@ class TestSystemd:
         assert all(0 < t <= premises.PROBE_TIMEOUT for t in seen)
         assert seen[0] > premises.PROBE_TIMEOUT - 1 and seen[1] <= seen[0]
 
+    @requires.systemd
     def test_a_missing_program_is_unavailable(self, fakes, tmp_path):
         empty = tmp_path / "empty-bin"
         empty.mkdir()
@@ -580,6 +587,7 @@ class TestSystemd:
 
 
 class TestPackage:
+    @requires.pacman
     def test_version_and_not_installed_are_observations(self, fakes):
         probe = {"kind": "package", "name": "hyprland"}
         fakes.set("pacman", stdout="hyprland 0.56.2-1\n")
@@ -602,6 +610,7 @@ class TestPackage:
         obs = premises.run_probe({"kind": "package", "name": "hyprland"}, fakes.env())
         assert obs.state == OBS_UNAVAILABLE
 
+    @requires.pacman
     def test_version_range_judges_the_claim(self, fakes):
         premise = _premise({"kind": "package", "name": "hyprland"},
                            holds_if="version", match=">=0.56, <0.57")
@@ -761,6 +770,7 @@ class TestFiles:
         conf.write_text("a\n", encoding="utf-8")
         assert premises.run_probe(probe, fakes.env()).shown == premises.OUT_OF_RANGE
 
+    @requires.fifo
     def test_a_fifo_is_unavailable_and_does_not_block(self, fakes):
         os.mkfifo(fakes.home / "pipe")
         start = time.monotonic()
@@ -781,6 +791,7 @@ class TestFiles:
         )
         assert big.state == OBS_UNAVAILABLE and "read limit" in big.reason
 
+    @requires.posix_permissions
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
     def test_an_unreadable_file_is_unavailable_never_missing(self, fakes):
         conf = fakes.home / "app.conf"

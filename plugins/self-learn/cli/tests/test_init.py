@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, gitops
 from self_learn.hosts import is_repo_root
 from self_learn.ledger import (
@@ -287,6 +288,7 @@ def test_o12_nested_non_empty_dir_refuses(tmp_path):
 # --------------------------------------------------------------------- O-13
 
 
+@requires.fifo
 def test_o13_fifo_refuses_cleanly_never_a_raw_mkdir_error(tmp_path):
     target = tmp_path / "a-fifo"
     os.mkfifo(target)

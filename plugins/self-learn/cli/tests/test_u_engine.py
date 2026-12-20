@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import worker
 from self_learn.invocation_sdk import backend as backend_mod
 from self_learn.invocation_sdk import charter as charter_mod
@@ -533,6 +534,7 @@ def test_ms2_ten_thousand_run_ids_distinct_regardless_of_surface():
     assert len(bare_ids) == 10_000
 
 
+@requires.procfs
 def test_ms3_full_messages_two_sidecars_each_declined_independently(tmp_path):
     cache_dir = tmp_path / "ms3b-cache"
     cache_dir.mkdir()
@@ -604,6 +606,7 @@ def test_ms4_production_retention_runs_exactly_once_and_after_the_log_write(tmp_
     assert calls.index("write") < calls.index("prune"), calls
 
 
+@requires.procfs
 def test_ms5_staleness_anchor_is_a_parameter_two_anchors_decide_differently(tmp_path, monkeypatch):
     """`MS5` -- two sweeps in one process with different anchors decide
     differently on the SAME sidecar. `pid_alive` is stubbed `True` so

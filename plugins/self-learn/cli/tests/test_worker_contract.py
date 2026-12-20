@@ -41,6 +41,7 @@ from claude_agent_sdk import (
     PermissionResultDeny,
 )
 
+from _test_watchdog import windows_watchdog
 from self_learn import invocation, worker
 from self_learn.invocation import Writes
 from self_learn.invocation.contract import Outcome, SessionSpec
@@ -88,6 +89,31 @@ from test_invocation_sdk import FAKE_CLI, sdk_absent, sdk_cli_path  # noqa: F401
 _DECOY_SCRIPT_TEMPLATE = '#!/bin/sh\necho -n . >> "{counter}"\nexit 1\n'
 
 
+def _windows_decoy(decoy: Path, counter: Path) -> None:
+    """Use the isolated interpreter stand-in from test_windows_attention.
+    sitecustomize counts the hit and exits before processing a script."""
+    import sysconfig
+
+    folder = decoy.parent
+    base = Path(sys._base_executable)
+    stdlib = sysconfig.get_path("stdlib")
+    for dll in base.parent.glob("*.dll"):
+        shutil.copy2(dll, folder / dll.name)
+    (folder / "claude._pth").write_text(
+        f"{stdlib}\n{Path(sys.base_prefix) / 'DLLs'}\n.\nimport site\n", encoding="utf-8"
+    )
+    (folder / "sitecustomize.py").write_text(
+        "import os\n"
+        "try:\n"
+        f"    with open({str(counter)!r}, 'ab') as stream:\n"
+        "        stream.write(b'.')\n"
+        "finally:\n"
+        "    os._exit(1)\n",
+        encoding="utf-8",
+    )
+    shutil.copy2(base, decoy)
+
+
 def _install_decoy_shadow(base_dir: Path, monkeypatch) -> Path:
     """Idempotent per ``base_dir``: writes the decoy once, then prepends
     its directory to PATH every call (harmless if repeated -- callers
@@ -98,11 +124,16 @@ def _install_decoy_shadow(base_dir: Path, monkeypatch) -> Path:
     counter = base_dir / "decoy-claude-counter"
     if not counter.exists():
         counter.write_text("", encoding="utf-8")
-    decoy = decoy_dir / "claude"
+    decoy = decoy_dir / ("claude.exe" if os.name == "nt" else "claude")
     if not decoy.exists():
-        decoy.write_text(_DECOY_SCRIPT_TEMPLATE.format(counter=counter), encoding="utf-8")
-        decoy.chmod(0o755)
+        if os.name == "nt":
+            _windows_decoy(decoy, counter)
+        else:
+            decoy.write_text(_DECOY_SCRIPT_TEMPLATE.format(counter=counter), encoding="utf-8")
+            decoy.chmod(0o755)
     monkeypatch.setenv("PATH", f"{decoy_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    resolved = shutil.which("claude")
+    assert resolved and Path(resolved).samefile(decoy), resolved
     return counter
 
 
@@ -128,6 +159,11 @@ class _Watchdog:
         self.seconds = seconds
 
     def __enter__(self):
+        if not hasattr(signal, "SIGALRM"):
+            self._timer = windows_watchdog(self.seconds)
+            self._timer.__enter__()
+            return self
+
         def _handler(signum, frame):
             raise TimeoutError(
                 f"TO-group watchdog fired after {self.seconds}s -- the call did not return in time"
@@ -138,6 +174,8 @@ class _Watchdog:
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        if not hasattr(signal, "SIGALRM"):
+            return self._timer.__exit__(exc_type, exc, tb)
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, self._old)
         return False
@@ -164,7 +202,7 @@ def _step0_real_claude_shadow(tmp_path, monkeypatch):
     resolved = shutil.which("claude")
     if resolved is not None:
         resolved_path = Path(resolved).resolve()
-        assert str(resolved_path).startswith(str(tmp_path.resolve())), (
+        assert resolved_path.is_relative_to(tmp_path.resolve()), (
             "STEP 0 module-wide guard (HY5 leg 1, extended): `claude` "
             f"resolved OUTSIDE tmp_path at test end -- {resolved_path}"
         )
@@ -1529,7 +1567,7 @@ def test_hy2_sdk_sessions_always_use_the_fake():
         )
 
 
-def test_hy3_tripwire_untouched_and_live():
+def test_hy3_tripwire_untouched_and_live(_step0_real_claude_shadow):
     """U-armor DELETE (build note): the whole-file sha check this test
     used to run against `_ARMOR_SHAS["...conftest.py"]` is retired along
     with that table -- `conftest.py`'s byte-identity is now `test_armor.
@@ -1540,6 +1578,13 @@ def test_hy3_tripwire_untouched_and_live():
 
     with pytest.raises(AssertionError, match=r"claude_agent_sdk\._find_cli\(\) was called"):
         subprocess_cli.SubprocessCLITransport._find_cli(None)
+
+    if os.name == "nt":
+        counter = _step0_real_claude_shadow
+        decoy = counter.parent / "decoy-claude-bin" / "claude.exe"
+        assert _decoy_hits(counter) == 0
+        result = subprocess.run([str(decoy), "--version"], timeout=10)
+        assert result.returncode == 1 and _decoy_hits(counter) == 1
 
 
 def test_hy4_no_writes_outside_tmp_path_or_xdg(env, sdk_cli_path, monkeypatch, tmp_path):

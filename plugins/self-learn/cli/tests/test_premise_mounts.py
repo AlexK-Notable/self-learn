@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import premise_sweep, premises, steward_inputs
 from self_learn.overseer import health
 from self_learn.premises import CommandResult, MountTable, ProbeEnv
@@ -57,6 +58,7 @@ def disk(tmp_path):
 
 
 class TestPathProbe:
+    @requires.mount_table
     def test_a_declared_mount_that_is_not_mounted_is_unavailable(self, tmp_path, disk):
         point, target = disk
         obs = path_obs(target, penv(tmp_path, table(declared={str(point)})))
@@ -81,6 +83,7 @@ class TestPathProbe:
         obs = path_obs(target, penv(tmp_path, table(declared={"/elsewhere"})))
         assert obs.state == premises.OBS_OK and obs.shown == premises.MISSING, obs
 
+    @requires.mount_table
     def test_an_unreadable_table_with_a_covering_declared_mount_is_unavailable(self, tmp_path, disk):
         point, target = disk
         obs = path_obs(target, penv(tmp_path, table(declared={str(point)}, readable=False)))
@@ -93,6 +96,7 @@ class TestPathProbe:
         obs = path_obs(target, penv(tmp_path, table(declared={"/elsewhere"}, readable=False)))
         assert obs.shown == premises.MISSING, obs
 
+    @requires.mount_table
     def test_a_reader_that_raises_reads_as_an_unreadable_table(self, tmp_path, disk):
         point, target = disk
         declared_only = table(declared={str(point)})
@@ -105,6 +109,7 @@ class TestPathProbe:
         assert path_obs(target, env).shown == premises.MISSING
         assert path_obs(target, penv(tmp_path, declared_only)).cause == premises.CAUSE_MOUNT_ABSENT
 
+    @requires.mount_table
     def test_a_removable_media_root_that_is_absent_is_unavailable(self, tmp_path):
         # `/media/<label>` through a path probe; `/run/media/<user>/<label>`
         # (never probed directly: /run is a denied root) through `which`'s PATH.
@@ -126,12 +131,14 @@ class TestPathProbe:
         )
         assert mounted.shown == premises.NOT_FOUND, mounted  # control
 
+    @requires.mount_table
     def test_an_automount_that_did_not_mount_is_unavailable(self, tmp_path, disk):
         point, target = disk
         obs = path_obs(target, penv(tmp_path, table(current={str(point): "autofs"}, declared={str(point)})))
         assert obs.state == premises.OBS_UNAVAILABLE and obs.cause == premises.CAUSE_MOUNT_ABSENT, obs
         assert "automount" in obs.reason
 
+    @requires.mount_table
     def test_the_longest_covering_mount_decides(self, tmp_path, disk):
         point, target = disk
         outer = tmp_path
@@ -146,6 +153,7 @@ class TestPathProbe:
         obs = path_obs(target, penv(tmp_path, table(declared={str(tmp_path / "mnt-x")})))
         assert obs.shown == premises.MISSING, obs
 
+    @requires.mount_table
     def test_the_mount_table_is_read_once_per_env(self, tmp_path, disk):
         point, target = disk
         reads = []
@@ -160,6 +168,7 @@ class TestPathProbe:
         assert reads == [1]
 
 
+@requires.mount_table
 class TestTheOtherKinds:
     def test_a_file_match_says_why_with_the_cause(self, tmp_path, disk):
         point, target = disk
@@ -192,6 +201,7 @@ class TestTheOtherKinds:
 
 
 class TestReadMountTable:
+    @requires.mount_table
     def test_it_parses_mountinfo_fstab_and_units(self, tmp_path):
         mountinfo = tmp_path / "mountinfo"
         mountinfo.write_text(

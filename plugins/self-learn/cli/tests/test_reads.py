@@ -16,6 +16,7 @@ import threading
 
 import pytest
 
+import _test_platform as requires
 from self_learn import attention, cli, reads, serve
 from self_learn import reads_wire as wire
 from self_learn.ledger_ops import create_record
@@ -173,6 +174,7 @@ def test_only_reads_are_offered():
 # --------------------------------------------------------------- the listener
 
 
+@requires.unix_socket
 def test_asking_over_the_socket_gets_what_the_command_prints(home, listener, capsys):
     """The whole way: a socket only this user can open, under this
     ledger's cache folder. Mutation: leave the socket at the default mode
@@ -190,12 +192,14 @@ def test_asking_over_the_socket_gets_what_the_command_prints(home, listener, cap
         "generated_at": document.data["generated_at"]}
 
 
+@requires.unix_socket
 def test_the_kinds_that_mean_ask_the_command_come_back_as_no_answer(home, listener, tmp_path):
     """Mutation: turn any refusal into an error for the page -> red."""
     assert wire.ask(home, "not-a-read") is None  # a read this listener does not know
     assert wire.ask(home, "list", {"brand_new_flag": True}) is None
 
 
+@requires.unix_socket
 def test_a_failed_read_comes_back_as_its_error(home, listener, monkeypatch):
     """A read that failed here would fail in a command too: it is the
     answer, not a reason to start the same work again. Mutation: treat
@@ -213,6 +217,7 @@ def test_nobody_listening_is_no_answer(home):
     assert wire.ask(home, "list") is None
 
 
+@requires.unix_socket
 def test_closing_removes_the_socket_and_a_stale_one_is_replaced(home):
     """A socket left by a process that died is taken over; one somebody
     still answers on is left alone. Mutations: never unlink at close ->
@@ -245,6 +250,7 @@ def test_the_setting_off_means_no_listener(home, monkeypatch):
     assert not wire.socket_path(home).exists()
 
 
+@requires.unix_socket
 def test_more_requests_than_turns_are_told_to_ask_the_command(home, listener, monkeypatch):
     """A few reads at a time: the rest are sent to the command instead of
     piling up inside the service. Mutation: drop the turn limit -> red."""
@@ -273,6 +279,7 @@ def test_more_requests_than_turns_are_told_to_ask_the_command(home, listener, mo
     assert results == [wire.Answer(data=[])] * reads.MAX_AT_ONCE
 
 
+@requires.unix_socket
 def test_the_service_listens_while_it_runs_and_stops_when_it_stops(home, tmp_path, monkeypatch):
     """`run_forever` starts the listener and closes it on the way out.
     Mutations: never start it -> red; never close it -> the socket is
@@ -498,6 +505,7 @@ def _look_again(monkeypatch):
     monkeypatch.setattr(reads, "_stale_state", state)
 
 
+@requires.unix_socket
 def test_a_service_still_on_old_code_sends_the_asker_to_the_command(home, listener, monkeypatch, capsys):
     """After a landing the service runs its old code until it restarts
     between jobs; until then every request is refused and the client
@@ -515,6 +523,7 @@ def test_a_service_still_on_old_code_sends_the_asker_to_the_command(home, listen
     assert capsys.readouterr().err.count("the self-learn code on disk has changed") == 1
 
 
+@requires.unix_socket
 def test_a_file_only_touched_is_the_same_code(home, listener, monkeypatch):
     """A touch, a checkout that rewrites the same bytes, an edit taken
     back: the content is what was loaded, the service will never restart
@@ -526,6 +535,7 @@ def test_a_file_only_touched_is_the_same_code(home, listener, monkeypatch):
     assert wire.ask(home, "list") is not None
 
 
+@requires.unix_socket
 def test_code_put_back_is_the_running_code_again(home, listener, monkeypatch, capsys):
     """Mutation: once stale, stale for good -> red."""
     loaded = reads._stale_state["loaded"]  # noqa: SLF001
@@ -541,6 +551,7 @@ def test_code_put_back_is_the_running_code_again(home, listener, monkeypatch, ca
     assert "is the running code again" in capsys.readouterr().err
 
 
+@requires.unix_socket
 def test_a_listener_that_never_took_a_fingerprint_answers_nothing(home, listener, monkeypatch):
     """What is on disk later is not adopted as the running code: an edit
     saved in between would be answered for by old code. Mutation: take the
@@ -552,6 +563,7 @@ def test_a_listener_that_never_took_a_fingerprint_answers_nothing(home, listener
     assert state["loaded"] is None
 
 
+@requires.unix_socket
 def test_code_that_cannot_be_fingerprinted_answers_nothing(home, listener, monkeypatch):
     """Mutation: treat an unknown fingerprint as unchanged -> red."""
     monkeypatch.setattr(reads, "_files_now", lambda: "")
@@ -560,6 +572,7 @@ def test_code_that_cannot_be_fingerprinted_answers_nothing(home, listener, monke
     assert wire.ask(home, "list") is None
 
 
+@requires.unix_socket
 def test_the_content_is_read_only_when_the_files_moved(home, listener, monkeypatch):
     """Mutations: read every source file on every request -> red; or on
     every two-second look when nothing moved -> red."""
@@ -576,6 +589,7 @@ def test_the_content_is_read_only_when_the_files_moved(home, listener, monkeypat
     assert len(reads_of_content) == 1  # nothing moved: the content was not read again
 
 
+@requires.unix_socket
 def test_a_request_thread_that_cannot_start_does_not_end_the_listener(home, listener, monkeypatch):
     """Mutation: let the accepting thread die on it -> the second ask
     waits out its time and fails, red."""
@@ -623,6 +637,7 @@ def test_an_override_somebody_set_is_still_shown(home, monkeypatch):
 # ------------------------------------------------------- making the socket
 
 
+@requires.unix_socket
 def test_closing_is_immediate(home):
     """Mutation: wait for a poll interval at close -> red."""
     import time
@@ -636,6 +651,7 @@ def test_closing_is_immediate(home):
     started.close()  # a second close is harmless
 
 
+@requires.unix_socket
 def test_a_socket_that_cannot_be_made_private_leaves_nothing_behind(home, monkeypatch, capsys):
     """Mutation: bind on the real name first, or keep the socket when the
     mode cannot be set -> red (a file is left, or something accepts)."""
@@ -650,6 +666,7 @@ def test_a_socket_that_cannot_be_made_private_leaves_nothing_behind(home, monkey
     assert wire.ask(home, "list") is None
 
 
+@requires.unix_socket
 def test_starting_does_not_touch_the_process_s_file_mode_mask(home):
     """Mutation: change the umask around the bind -> red."""
     mask = os.umask(0o022)
@@ -676,6 +693,7 @@ def test_starting_does_not_touch_the_process_s_file_mode_mask(home):
         os.umask(mask)
 
 
+@requires.unix_socket
 def test_start_rebuilds_only_a_cold_enabled_index(enable_sender_rebuild, home, monkeypatch):
     from self_learn import provenance
 
@@ -696,6 +714,7 @@ def test_start_rebuilds_only_a_cold_enabled_index(enable_sender_rebuild, home, m
             assert calls == ([home] if state == "cold" else [])
 
 
+@requires.unix_socket
 def test_reexec_waits_for_running_rebuild_and_excludes_another(enable_sender_rebuild, home, tmp_path, monkeypatch):
     from self_learn import provenance
 
@@ -738,8 +757,6 @@ def _cold_listener_calls(tmp_path, monkeypatch):
     from self_learn import provenance
     from self_learn.primitives import procs
 
-    if os.name == "nt":
-        pytest.skip("the read listener uses a Unix socket")
     home = tmp_path / "listener-home"
     home.mkdir()
     calls = []
@@ -756,11 +773,13 @@ def _cold_listener_calls(tmp_path, monkeypatch):
     return calls
 
 
+@requires.unix_socket
 def test_cold_listener_skips_rebuild_by_default(tmp_path, monkeypatch):
     commands = [argv for argv, _env in _cold_listener_calls(tmp_path, monkeypatch)]
     assert commands == []
 
 
+@requires.unix_socket
 def test_cold_listener_passes_only_scratch_sender_roots(enable_sender_rebuild, tmp_path, monkeypatch):
     import subprocess
     import sys

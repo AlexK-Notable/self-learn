@@ -206,7 +206,7 @@ def test_the_schema_and_the_method_carry_tasks_only_while_it_is_on():
     assert "## Unfinished work" in on and "## Unfinished work" not in off
     assert "<!-- tasks:" not in on and "<!-- tasks:" not in off
     # off, the method reads exactly as it did before the section existed
-    method = (Path(miner.worker.package_skill_refs()) / "miner-method.md").read_text()
+    method = (Path(miner.worker.package_skill_refs()) / "miner-method.md").read_text(encoding="utf-8")
     before = re.sub(r"\n*<!-- tasks:begin -->.*?<!-- tasks:end -->\n*", "\n\n", method, flags=re.S)
     assert off.startswith(before.rstrip("\n"))
     assert "\n\n\n## Subagent causes" not in off and "\n\n## Subagent causes" in off
@@ -295,7 +295,7 @@ def test_with_tasks_off_the_section_is_not_sent_and_nothing_is_kept(home, root, 
     cbackend.answers[sid] = answer(tasks=[task()])
     result = run(home)
     assert result.status == "ok", result.engine
-    shared = Path(cbackend.specs[0].append_system_prompt_file).read_text()
+    shared = Path(cbackend.specs[0].append_system_prompt_file).read_text(encoding="utf-8")
     assert "## Unfinished work" not in shared
     assert store().items == {}
     assert cbackend.check_prompts == []

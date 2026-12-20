@@ -8,7 +8,6 @@ worker suite: shims emit what the model actually would, never
 pre-satisfied spec-forbidden fields.
 """
 
-import fcntl
 import json
 import os
 import time
@@ -16,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import cli, intents, miner, telemetry
 from self_learn.ledger_ops import create_record
 from self_learn.records import Record
@@ -248,8 +248,7 @@ def test_run_disabled(home, monkeypatch):
 
 def test_run_busy_under_live_lock(home, transcripts):
     lock = miner.miner_dir() / "miner.lock"
-    with open(lock, "w", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    with hold_lock(lock):
         assert miner.run(home).status == "busy"
 
 

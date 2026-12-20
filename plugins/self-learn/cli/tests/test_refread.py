@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, refread, report, telemetry
 from self_learn.hosts import load_hosts
 from self_learn.ledger_ops import bucket_dir_for_scope, ensure_project_meta
@@ -372,6 +373,7 @@ class TestT2EmissionFixture:
         assert event["scope"] == "skill"
         assert event["bucket"] == "s"
 
+    @requires.posix_shell
     def test_t2_2_ordinary_source_file_emits_nothing(self, env, tmp_path):
         ordinary = tmp_path / "src" / "main.py"
         ordinary.parent.mkdir(parents=True)
@@ -390,6 +392,7 @@ class TestT2EmissionFixture:
         assert result.stdout == ""
         assert list(telemetry.spool_dir().glob("*.jsonl")) == []
 
+    @requires.posix_shell
     def test_t2_3_agent_id_present_means_subagent_true(self, env, tmp_path):
         skill_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
         skill_refs.mkdir(parents=True)
@@ -412,6 +415,7 @@ class TestT2EmissionFixture:
         assert len(lines) == 1
         assert lines[0]["subagent"] is True
 
+    @requires.posix_shell
     def test_t2_4_no_agent_id_means_subagent_false(self, env, tmp_path):
         skill_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
         skill_refs.mkdir(parents=True)
@@ -434,6 +438,7 @@ class TestT2EmissionFixture:
         assert len(lines) == 1
         assert lines[0]["subagent"] is False
 
+    @requires.posix_shell
     def test_t2_5a_jq_absent_self_learn_present(self, env, tmp_path):
         bin_dir = _minimal_bin_dir(tmp_path, "t25a", jq=False)
         result = run_hook(
@@ -445,6 +450,7 @@ class TestT2EmissionFixture:
         assert result.stdout == ""
         assert list(telemetry.spool_dir().glob("*.jsonl")) == []
 
+    @requires.posix_shell
     def test_t2_5b_self_learn_absent_jq_present(self, env, tmp_path):
         bin_dir = _minimal_bin_dir(tmp_path, "t25b", self_learn=False)
         result = run_hook(
@@ -456,6 +462,7 @@ class TestT2EmissionFixture:
         assert result.stdout == ""
         assert list(telemetry.spool_dir().glob("*.jsonl")) == []
 
+    @requires.posix_shell
     def test_t2_5c_timeout_absent_jq_and_self_learn_present(self, env, tmp_path):
         bin_dir = _minimal_bin_dir(tmp_path, "t25c", timeout=False)
         result = run_hook(
@@ -467,6 +474,7 @@ class TestT2EmissionFixture:
         assert result.stdout == ""
         assert list(telemetry.spool_dir().glob("*.jsonl")) == []
 
+    @requires.posix_shell
     def test_t2_6_no_registered_host_emits_nothing(self, tmp_path):
         # a bare ledger with NO hosts.yaml at all
         home = tmp_path / "bare-home"
@@ -489,6 +497,7 @@ class TestT2EmissionFixture:
         assert result.stdout == ""
         assert list(telemetry.spool_dir().glob("*.jsonl")) == []
 
+    @requires.posix_shell
     def test_t2_7_no_absolute_path_in_emitted_line(self, env, tmp_path):
         skill_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
         skill_refs.mkdir(parents=True)
@@ -667,6 +676,7 @@ class TestT4IdsOnlyScan:
         )
         return canary, secret_literal, lines, raw_spooled
 
+    @requires.posix_shell
     def test_t4_skill_scope_no_content_leakage(self, env, tmp_path):
         skill_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
         skill_refs.mkdir(parents=True)
@@ -1189,6 +1199,7 @@ class TestT11StdoutSilence:
         ordinary.write_text("x", encoding="utf-8")
         return target, ordinary
 
+    @requires.posix_shell
     def test_t11_1_stdout_empty_across_five_stimuli(self, env, tmp_path):
         target, ordinary = self._stimuli(env, tmp_path)
         base_env = {"SELF_LEARN_HOME": str(env.ledger), "HOME": str(tmp_path)}

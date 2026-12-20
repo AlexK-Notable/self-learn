@@ -342,7 +342,7 @@ class TestBrokenTargets:
 class TestManagedFile:
     def test_writes_only_when_changed(self, tmp_path):
         target = tmp_path / "SKILL.md"
-        target.write_text((GOLDEN / "managed-pre.md").read_text(encoding="utf-8"))
+        target.write_text((GOLDEN / "managed-pre.md").read_text(encoding="utf-8"), encoding="utf-8")
         first = compile_managed_file(target, golden_records())
         assert first.changed
         assert target.read_text(encoding="utf-8") == (

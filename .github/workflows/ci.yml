@@ -4,12 +4,17 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      windows_full_suite:
+        description: Also collect diagnostics from the full Windows CLI suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.windows_full_suite && '-windows-full' || '' }}
   cancel-in-progress: true
 
 # How the test steps are judged
@@ -28,6 +33,60 @@ concurrency:
 # others; the job is red if any step was.
 
 jobs:
+  windows-full:
+    name: Windows CLI suite (diagnostic)
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_full_suite
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Prepare CLI and scratch directories
+        shell: pwsh
+        working-directory: plugins/self-learn/cli
+        run: |
+          # Armor reads the local master history even on a topic branch.
+          if (!(git branch --list master)) {
+            git branch master origin/master
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/sl-home", "$env:RUNNER_TEMP/sl-cache" | Out-Null
+          uv sync --locked --extra desktop
+
+      # The curated Windows contracts below remain the gate. Keep collecting
+      # evidence here even if one of the other modules cannot import.
+      - name: Run all CLI tests
+        shell: pwsh
+        working-directory: plugins/self-learn/cli
+        timeout-minutes: 165
+        continue-on-error: true
+        env:
+          SELF_LEARN_HOME: ${{ runner.temp }}/sl-home
+          XDG_CACHE_HOME: ${{ runner.temp }}/sl-cache
+        run: |
+          uv run --no-sync python -m pytest tests -n 4 -p no:cacheprovider -q -ra `
+            --continue-on-collection-errors --junitxml="$env:RUNNER_TEMP/windows-cli.xml" `
+            *> "$env:RUNNER_TEMP/windows-cli.log"
+          $code = $LASTEXITCODE
+          Get-Content "$env:RUNNER_TEMP/windows-cli.log" -Tail 20
+          exit $code
+
+      - name: Upload Windows CLI diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-cli-full
+          path: |
+            ${{ runner.temp }}/windows-cli.xml
+            ${{ runner.temp }}/windows-cli.log
+          if-no-files-found: warn
+
   windows:
     name: Windows contracts
     runs-on: windows-latest
@@ -289,7 +348,10 @@ jobs:
       # the namespace-hermetic wrapper tests run.
       - name: Install system tools required by CLI tests
         run: |
-          sudo apt-get update
+          # A runner image carries package sources these tests never use; one of
+          # them answering 403 must not stop the job. The install below still
+          # fails if a package it needs could not be found.
+          sudo apt-get update || echo "::warning::apt-get update reported an error; installing from the lists that did refresh"
           sudo apt-get install -y --no-install-recommends git jq libnotify-bin gawk locales
           if ! grep -qix 'en_US.utf8' <<<"$(locale -a)"; then sudo locale-gen en_US.UTF-8; fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

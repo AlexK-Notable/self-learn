@@ -8,7 +8,6 @@ rule, (d) `receipt` not-attempted tail, (e) index rebuild == incremental,
 
 from __future__ import annotations
 
-import fcntl
 import json
 import threading
 import sys
@@ -16,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_locks import hold_lock
 from self_learn import cases, gitops, intents, user_model, worker
 from support import make_home
 
@@ -1176,9 +1176,6 @@ def test_r2_n5_index_lock_is_mutually_exclusive_across_two_writers(tmp_path):
     lock_path = cases._index_path(cache_dir).parent / "index.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
 
-    outside_fh = open(lock_path, "w", encoding="utf-8")
-    fcntl.flock(outside_fh.fileno(), fcntl.LOCK_EX)
-
     acquired = threading.Event()
     events: list[str] = []
 
@@ -1188,14 +1185,11 @@ def test_r2_n5_index_lock_is_mutually_exclusive_across_two_writers(tmp_path):
         acquired.set()
 
     t = threading.Thread(target=writer)
-    t.start()
-    try:
+    with hold_lock(lock_path):
+        t.start()
         t.join(timeout=0.3)
         assert not acquired.is_set(), "the second writer must still be blocked"
         assert events == []
-    finally:
-        fcntl.flock(outside_fh.fileno(), fcntl.LOCK_UN)
-        outside_fh.close()
 
     t.join(timeout=5)
     assert acquired.is_set(), "the second writer must acquire once released"

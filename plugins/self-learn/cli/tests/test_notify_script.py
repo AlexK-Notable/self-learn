@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+
 #: <repo>/plugins — tests/ → cli/ → self-learn/ → plugins/
 PLUGINS_ROOT = Path(__file__).resolve().parents[3]
 REAL_SCRIPT = PLUGINS_ROOT / "self-learn" / "scripts" / "self-learn-notify"
@@ -108,12 +110,14 @@ exit "$rc"
     assert not log.exists(), "must not have taken the 'open' action branch"
 
 
+@requires.posix_shell
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 def test_blocking_daemon_is_bounded_and_takes_the_no_action_branch(tmp_path):
     """A daemon can hang before the popup expiry timer even starts."""
     _check_blocked_leg(tmp_path, blocked="primary")
 
 
+@requires.posix_shell
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 def test_blocking_fallback_leg_is_independently_bounded(tmp_path):
     """A fast failure of the action-capable call leaves the plain call to hang."""
@@ -143,6 +147,7 @@ def test_every_notify_send_invocation_is_timeout_bounded():
         )
 
 
+@requires.posix_shell
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 def test_open_action_fires_self_learn_ui_open_with_the_first_id(tmp_path):
     """The action-output branching survives the timeout wrap: a
@@ -176,6 +181,7 @@ def test_open_action_fires_self_learn_ui_open_with_the_first_id(tmp_path):
     assert argv == ["--record", "lrn-bbbbbbbb"]
 
 
+@requires.posix_shell
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 def test_missing_daemon_exits_silently(tmp_path):
     """Degradation ladder, unchanged by Bug A: no notify-send on PATH at
@@ -208,6 +214,7 @@ def test_missing_daemon_exits_silently(tmp_path):
     assert not log.exists()
 
 
+@requires.posix_shell
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 def test_open_action_with_page_opens_that_inbox_page(tmp_path):
     """Attention round (design r2 §3.9, answer 1): the one popup left, a
@@ -229,6 +236,7 @@ def test_open_action_with_page_opens_that_inbox_page(tmp_path):
     assert argv == ["--page", "/inbox"]
 
 
+@requires.posix_shell
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 @pytest.mark.parametrize("args", [["--line", "x"], ["--line", "x", "--ids", "lrn-1", "--page", "/inbox"]])
 def test_exactly_one_of_ids_or_page_is_required(tmp_path, args):
