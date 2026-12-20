@@ -354,23 +354,11 @@ class TestOneMotionHookGatesSurviveContainmentAndDerivation:
         assert data["alternates"] == ["skill-md", "reference"], data["alternates"]
         return data
 
-    def test_accepts_under_record_text(self):
+    @pytest.mark.parametrize("context", [("record_text",), ("scope",), ("record_text", "scope")])
+    def test_accepts_with_record_context(self, context):
         record = make_behavior(scope="skill:s")
-        data = self._full_proposal(record)
-        # ACCEPT: raises nothing.
-        validate_proposal(data, record_text=record.to_text())
-
-    def test_accepts_under_scope(self):
-        record = make_behavior(scope="skill:s")
-        data = self._full_proposal(record)
-        # ACCEPT: raises nothing.
-        validate_proposal(data, scope=record.scope)
-
-    def test_accepts_under_both_together(self):
-        record = make_behavior(scope="skill:s")
-        data = self._full_proposal(record)
-        # ACCEPT under both simultaneously — the actual future-caller shape.
-        validate_proposal(data, record_text=record.to_text(), scope=record.scope)
+        values = {"record_text": record.to_text(), "scope": record.scope}
+        validate_proposal(self._full_proposal(record), **{key: values[key] for key in context})
 
     def test_quote_is_genuinely_contained_not_fabricated(self):
         # Positive control (gate M1 discipline): pin the OLD fabricated
