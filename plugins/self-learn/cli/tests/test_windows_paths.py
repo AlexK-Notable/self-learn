@@ -527,7 +527,7 @@ from self_learn import verbs  # noqa: E402
 from self_learn.overseer import conversation  # noqa: E402
 from self_learn.overseer import run as overseer_run  # noqa: E402
 from self_learn.records import Record  # noqa: E402
-from support import make_behavior  # noqa: E402
+from support import init_repo, make_behavior  # noqa: E402
 
 
 def _old_credential_path_problem(path, *, reads_content=True):
@@ -1135,7 +1135,7 @@ def test_windows_typed_yes_never_registers_a_parent_of_the_path_shown():
 @windows
 def test_windows_set_mode_never_follows_a_link_at_the_host(base):
     home = base / "ledger"
-    home.mkdir()
+    init_repo(home)  # set-mode takes the ledger's commit lock before it judges the path (2987dfcb)
     victim = base / "victim"
     victim.mkdir()
     repo = base / "repo"
