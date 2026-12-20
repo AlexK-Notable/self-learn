@@ -459,7 +459,12 @@ class TestGitTimeouts:
         shims = tmp_path / "wedge"
         shims.mkdir()
         shim = shims / "git"
-        shim.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+        # Only status wedges. Let the diagnostic rev-parse fail immediately
+        # instead of also exhausting its independent five-second budget.
+        shim.write_text(
+            '#!/usr/bin/env bash\n[[ "$3" == status ]] || exit 1\nexec sleep 3\n',
+            encoding="utf-8",
+        )
         shim.chmod(0o755)
         return shims
 
