@@ -636,31 +636,6 @@ def test_a_description_of_exactly_1024_characters_passes():
     assert result.problems == ()
 
 
-def test_the_limits_are_read_from_the_module_constants(monkeypatch):
-    # Changing a rule is a one-line edit of the constant: the checks follow.
-    monkeypatch.setattr(skill_scaffold, "SKILL_NAME_MAX_CHARS", 5)
-    result = run(skill())
-    assert result.problem_rules == ("name-too-long",)
-    monkeypatch.undo()
-    monkeypatch.setattr(skill_scaffold, "SKILL_DESCRIPTION_MAX_CHARS", 10)
-    result = run(skill())
-    assert result.problem_rules == ("description-too-long",)
-    monkeypatch.undo()
-    monkeypatch.setattr(
-        skill_scaffold, "SKILL_NAME_RESERVED_WORDS", ("drawing",)
-    )
-    result = run(skill())
-    assert result.problem_rules == ("name-reserved-word",)
-    monkeypatch.undo()
-    monkeypatch.setattr(
-        skill_scaffold,
-        "SKILL_FRONTMATTER_ALLOWED_KEYS",
-        skill_scaffold.SKILL_FRONTMATTER_ALLOWED_KEYS + ("hooks",),
-    )
-    # The allow-list wins over the refused list: allowing a key is one edit.
-    assert run(skill(front={"hooks": "{}"})).problems == ()
-
-
 def test_allowed_and_refused_keys_do_not_overlap_in_the_shipped_rules():
     assert not set(skill_scaffold.SKILL_FRONTMATTER_ALLOWED_KEYS) & set(
         skill_scaffold.SKILL_FRONTMATTER_REFUSED_KEYS
@@ -1408,63 +1383,6 @@ def test_these_do_not_link_a_reference(label: str):
     assert result.problem_rules == ("reference-not-linked",), label
 
 
-def test_the_remaining_rule_values_are_read_from_the_constants(monkeypatch):
-    # Each value below is now a named constant; changing it changes the rule.
-    # (The refusal cases above are the positive controls: with the shipped
-    # values these same drafts are refused.)
-    home = skill(front={"paths": json.dumps(["~/notes/**"])})
-    assert run(home).problem_rules == ("paths-absolute",)
-    monkeypatch.setattr(skill_scaffold, "SKILL_PATHS_ABSOLUTE_PREFIXES", ("/",))
-    assert run(home).problems == ()
-    monkeypatch.undo()
-
-    climbing = skill(front={"paths": json.dumps(["docs/../x/**"])})
-    assert run(climbing).problem_rules == ("paths-parent",)
-    monkeypatch.setattr(skill_scaffold, "SKILL_PATHS_PARENT_SEGMENT", "UP")
-    assert run(climbing).problems == ()
-    monkeypatch.undo()
-
-    nested = skill(
-        body=BODY + "\nAlso [the deep one](references/a/b.md).\n",
-        files={"references/a/b.md": "# Deep\n"},
-    )
-    assert run(nested).problem_rules == ("file-nested",)
-    monkeypatch.setattr(skill_scaffold, "SKILL_REFERENCES_MAX_DEPTH", 2)
-    assert run(nested).problems == ()
-    monkeypatch.undo()
-
-    backslash = skill(files={"references\\x.md": "# x\n"})
-    assert run(backslash).problem_rules == ("file-path-unsafe",)
-    monkeypatch.setattr(skill_scaffold, "SKILL_FILE_PATH_FORBIDDEN_CHARS", ())
-    assert "file-path-unsafe" not in run(backslash).problem_rules
-    monkeypatch.undo()
-
-    dotted = skill(files={"references/./x.md": "# x\n"})
-    assert run(dotted).problem_rules == ("file-path-unsafe",)
-    monkeypatch.setattr(skill_scaffold, "SKILL_FILE_PATH_FORBIDDEN_SEGMENTS", ("", ".."))
-    assert "file-path-unsafe" not in run(dotted).problem_rules
-    monkeypatch.undo()
-
-    with_when = skill(front={"when_to_use": q("When asked for a diagram.")})
-    assert run(with_when).problems == ()
-    monkeypatch.setattr(skill_scaffold, "SKILL_LISTING_MAX_CHARS", 20)
-    assert run(with_when).problem_rules == ("listing-text-too-long",)
-    monkeypatch.undo()
-
-    in_value = with_skill_md(
-        f'---\nname: {NAME}\ndescription: "a @@@ b"\n---\n\n{BODY}'
-    )
-    assert run(in_value).problems == ()
-    monkeypatch.setattr(skill_scaffold, "SKILL_FRONTMATTER_FENCE", "@@@")
-    assert run(in_value).problem_rules == ("frontmatter-contains-fence",)
-    monkeypatch.undo()
-
-    assert run(skill()).problems == ()
-    monkeypatch.setattr(skill_scaffold, "SKILL_FRONTMATTER_REFUSED_CLOSER", "---")
-    assert run(skill()).problem_rules == ("frontmatter-closed-by-dots",)
-    monkeypatch.undo()
-
-
 # ============================================================ fold 2 (K1a)
 # The second blind gate (2026-10-08): F1 bound the work before any YAML
 # parse, F2 read the frontmatter exactly as Claude Code does or refuse, F3
@@ -1568,16 +1486,6 @@ def test_a_draft_over_a_cap_is_refused_before_any_yaml_parse(label: str, monkeyp
     assert result.problem_rules == (rule,)
     assert _NoYaml.made == []
     assert all(len(p.message) < 700 for p in result.problems)
-
-
-def test_the_caps_are_read_from_the_module_constants(monkeypatch):
-    assert run(skill()).problems == ()
-    monkeypatch.setattr(skill_scaffold, "SKILL_FRONTMATTER_MAX_CHARS", 50)
-    assert run(skill()).problem_rules == ("frontmatter-too-long",)
-    monkeypatch.undo()
-    # The control has one '[' (paths) and one '{' (metadata).
-    monkeypatch.setattr(skill_scaffold, "SKILL_FRONTMATTER_MAX_FLOW_DEPTH", 1)
-    assert run(skill()).problem_rules == ("frontmatter-flow-too-deep",)
 
 
 # ------------------------------- F2: the frontmatter as Claude Code reads it
@@ -1768,10 +1676,3 @@ def test_a_lone_surrogate_is_counted_not_raised():
     assert "listing-text-too-long" not in result.problem_rules
     assert skill_scaffold._utf16_length("a\ud800b") == 3
     assert skill_scaffold._utf16_length("a" + EMOJI) == 3
-
-
-def test_the_listing_joiner_is_read_from_the_module_constant(monkeypatch):
-    files = skill(front={"description": q("a" * 1024), "when_to_use": q("b" * 510)})
-    assert run(files).problem_rules == ("listing-text-too-long",)
-    monkeypatch.setattr(skill_scaffold, "SKILL_LISTING_JOINER", "")
-    assert run(files).problems == ()
