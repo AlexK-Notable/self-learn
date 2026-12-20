@@ -50,9 +50,7 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   pytest-xdist (no `-n`), and Playwright resolves its browsers through
   `XDG_CACHE_HOME`, so a run that points that variable at a scratch directory must
   also set `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` or every browser test
-  fails loudly. One known pre-existing
-  failure, `test_service_unit.py::test_both_units_document_manual_registration_via_symlink`,
-  does not block; any new failure does.
+  fails loudly. CI runs the whole UI suite on Linux, so any failure blocks.
 - Type check per package: `uv run --no-sync --project <pkg> pyright src`. The error
   count must not grow; compare before and after on the same machine.
 - `self-learn --selftest`, `self-learn doctor invocation`, and `self-learn doctor
