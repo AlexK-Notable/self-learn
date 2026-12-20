@@ -58,6 +58,7 @@ from test_worker import (  # noqa: F401 -- fixtures resolved by name
     shim_writes,
 )
 from test_repair import _defect_script, _t4_missing_target, _t4_target_fixed
+from test_invocation_sdk import short_sdk_teardown  # noqa: F401 -- pytest fixture
 from test_invocation_sdk import FAKE_CLI, sdk_absent, sdk_cli_path  # noqa: F401
 
 
@@ -895,6 +896,7 @@ def test_rp4_sdk_repair_round_end_to_end(env, sdk_cli_path, monkeypatch, tmp_pat
 # ===================================================================== #
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_to1_batch_timeout_bounds_both_backends(backend, env, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_INVOKE_TIMEOUT_SECS", "1.5")
     monkeypatch.setenv("SELF_LEARN_REPAIR", "0")
@@ -916,6 +918,7 @@ def test_to1_batch_timeout_bounds_both_backends(backend, env, monkeypatch):
     assert matching, logged
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_to2_repair_timeout_bounds_both_backends(backend, tmp_path, monkeypatch):
     """U-cleanup-B COLLAPSE + RE-BASELINE (§8.4b): drop the `build_argv`
     construction -- `_invoke_claude` no longer takes an argv parameter
@@ -956,6 +959,7 @@ def test_to3_timeouts_independent_t1(request, monkeypatch, env):
     assert [s.timeout for s in fake.specs] == [37.0, 53.0]
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_to3_timeouts_independent_transport(backend, env, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_INVOKE_TIMEOUT_SECS", "1.2")
     monkeypatch.setenv("SELF_LEARN_REPAIR_TIMEOUT_SECS", "90")
@@ -982,6 +986,7 @@ def test_to3_timeouts_independent_transport(backend, env, monkeypatch):
 # ===================================================================== #
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_fl1_failure_legs_never_raise(tmp_path, backend):
     # `FL-c`/`FR2`: this criterion is declared `(T2 + T3)` in Sec.4, so it
     # is parametrized over the `backend` fixture rather than looping over
@@ -1073,6 +1078,7 @@ def _drive_fl2_lines(tmp_path: Path, marker_templates) -> dict[str, list[str]]:
     return results
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_fl2_byte_identity_and_provenance(tmp_path, backend):
     # `FL-c`/`FR2`: declared `(T2 + T3)`. U-cleanup-A COLLAPSE (§8.4b):
     # the `cli` param leg and the cross-backend byte-identity comparison
@@ -1105,6 +1111,7 @@ def test_fl2_byte_identity_and_provenance(tmp_path, backend):
     assert re.match(r"^MARKER-EXITED run: claude exited 1: ", exit_line), exit_line
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_fl3_run_survives_every_failure(tmp_path, backend):
     # `FL-c`/`FR2`: declared `(T2 + T3)`, parametrized over `backend`.
     for kind in invocation.FAILURE_KINDS:

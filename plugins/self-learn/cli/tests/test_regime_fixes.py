@@ -35,6 +35,7 @@ from self_learn.analyst import doctrine_path
 from self_learn.compilers import BEGIN_MARKER, compile_managed_file
 from self_learn.ledger_ops import create_record, write_proposal
 from self_learn.records import Record
+from test_invocation_sdk import short_sdk_teardown  # noqa: F401 -- pytest fixture
 from support import commit_all, force_past_deferred, git, make_behavior, make_env, proposal_dict
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
@@ -221,6 +222,7 @@ def _install_doctrine(env):
     assert doctrine_path().is_file()
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_analyst_timeout_captures_to_pending(env, tmp_path, monkeypatch, capsys):
     """A wedged `claude -p` must not hang teach --route forever: the
     timeout fires, the record lands in pending, exit 4."""
@@ -228,7 +230,7 @@ def test_analyst_timeout_captures_to_pending(env, tmp_path, monkeypatch, capsys)
     shims = tmp_path / "shims"
     shims.mkdir()
     shim = shims / "claude"
-    shim.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+    shim.write_text("#!/usr/bin/env bash\nexec sleep 30\n", encoding="utf-8")
     shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
     # U-cleanup-A: point the sdk transport straight at this test's own

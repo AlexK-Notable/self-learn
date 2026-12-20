@@ -97,6 +97,16 @@ def sdk_absent(monkeypatch):
     yield
 
 
+@pytest.fixture
+def short_sdk_teardown(monkeypatch):
+    """Keep session deadlines real. Once a fake CLI hangs, give interrupt
+    and disconnect shorter grace periods before the usual explicit kill.
+    The kill ladder tests themselves run with the production defaults.
+    """
+    monkeypatch.setattr(lifecycle_mod, "INTERRUPT_GRACE_SECS", 0.1)
+    monkeypatch.setattr(lifecycle_mod, "KILL_SECS", 0.2)
+
+
 @pytest.fixture()
 def sdk_cli_path(monkeypatch):
     """`HG2`/`FK-a` -- every session in this file is driven against the
@@ -1468,6 +1478,7 @@ def test_kl6_logs_the_byte_exact_line_once(tmp_path, sdk_cli_path, monkeypatch):
     assert len(matching) == 1, logs
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_kl7_pid_sidecar_present_during_and_absent_after(tmp_path, sdk_cli_path, monkeypatch):
     home = tmp_path / "kl7-home"
     home.mkdir()
@@ -1789,6 +1800,7 @@ def test_fake_per_call_error_ro4(tmp_path, sdk_cli_path, monkeypatch):
 # ===================================================================== #
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_ou1_every_row_of_the_map_1_table(tmp_path, sdk_cli_path, monkeypatch):
     home = tmp_path / "ou1-home"
     home.mkdir()
@@ -1866,6 +1878,7 @@ def test_ou1_every_row_of_the_map_1_table(tmp_path, sdk_cli_path, monkeypatch):
             _run(_spec("worker", home=home, prompt="ok_write"))
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_ou2_rc_synthetic_one_and_none_by_failure_kind(tmp_path, sdk_cli_path):
     home = tmp_path / "ou2-home"
     home.mkdir()
@@ -2066,6 +2079,7 @@ def test_ev2_tool_events_and_both_denial_sources(tmp_path, sdk_cli_path, monkeyp
     assert o_clean.session_id == "fake-session-1"
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_ev3_jsonl_written_at_the_right_path_with_meta_and_survives_a_timeout(tmp_path, sdk_cli_path, monkeypatch):
     home = tmp_path / "ev3-home"
     home.mkdir()
