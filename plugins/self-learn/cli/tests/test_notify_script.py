@@ -17,7 +17,6 @@ import os
 import shutil
 import stat
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -59,99 +58,66 @@ def _shim_dir_with_notify_send(tmp_path: Path, script_body: str) -> Path:
     return shims
 
 
-@pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
-def test_blocking_daemon_is_bounded_and_takes_the_no_action_branch(tmp_path):
-    """Bug A's core claim: a notify-send that never returns (the
-    daemon-down/bus-degraded shape the incident's 39.3h chain lived in —
-    `--expire-time` never starts a timer because the client blocks before
-    ANY notification is posted) no longer hangs the wrapper forever. The
-    fake sleeps on the first (`-A ... --wait`) invocation — where
-    `timeout --kill-after=5 40` must kill it — and exits immediately on
-    the plain fallback invocation, so the whole run's wall clock is
-    dominated by ONE 40s+5s bound, not two: comfortably under 50s wall
-    clock, several orders of magnitude short of "still running 39.3h
-    later"."""
+def _check_blocked_leg(tmp_path: Path, *, blocked: str) -> None:
+    """Keep the script intact and shorten the wait only at the timeout executable.
+
+    Record the real exit status of timeout(1). A missing invocation, a client
+    that exits early or a fallback skipped after a timeout must fail too.
+    """
     copy = _make_copy(tmp_path)
     log = tmp_path / "ui-open.log"
     _make_fake_ui_open(copy.parent, log)
     shims = _shim_dir_with_notify_send(
         tmp_path,
-        "#!/usr/bin/env bash\n"
-        # Only the action-capable (-A) invocation hangs — the plain
-        # fallback exits immediately, isolating THIS test's assertion to
-        # the ONE bound under test rather than summing two.
-        'for a in "$@"; do [[ "$a" == "-A" ]] && exec sleep 999999; done\n'
-        "exit 0\n",
+        """#!/usr/bin/env bash
+leg=fallback
+for arg in "$@"; do [[ "$arg" == -A ]] && leg=primary; done
+echo "$leg" >> "$TRACE"
+if [[ "$leg" == "$BLOCKED" ]]; then exec sleep 3; fi
+[[ "$leg" == fallback ]]
+""",
     )
-
-    start = time.monotonic()
+    real_timeout = shutil.which("timeout")
+    assert real_timeout
+    timer = shims / "timeout"
+    timer.write_text(
+        """#!/usr/bin/env bash
+[[ "$1" == --kill-after=5 && "$2" == 40 && "$3" == notify-send ]] || exit 125
+"$REAL_TIMEOUT" "$1" 0.3 "${@:3}"
+rc=$?
+echo "$rc" >> "$TRACE"
+exit "$rc"
+""",
+        encoding="utf-8",
+    )
+    timer.chmod(0o755)
+    trace = tmp_path / "trace"
     result = subprocess.run(
         [str(copy), "--line", "hello", "--ids", "lrn-aaaaaaaa"],
-        env={**os.environ, "PATH": f"{shims}:{os.environ['PATH']}"},
+        env={**os.environ, "PATH": f"{shims}:{os.environ['PATH']}",
+             "REAL_TIMEOUT": real_timeout, "TRACE": str(trace), "BLOCKED": blocked},
         capture_output=True,
         text=True,
-        timeout=90,  # the pytest-level safety net; the script's OWN
-        # bound (asserted below) must fire well before this.
-    )
-    elapsed = time.monotonic() - start
-
-    assert elapsed < 55.0, (
-        f"self-learn-notify did not return within its own bound "
-        f"(took {elapsed:.1f}s) — a finite notify-send --expire-time is "
-        f"NOT a sufficient bound (falsified by the incident); the "
-        f"external timeout(1) wrapper must be what returns here"
+        timeout=8,
     )
     assert result.returncode == 0, (result.stdout, result.stderr)
-    # the no-action branch: never execs self-learn-ui-open
+    assert trace.read_text().splitlines() == [
+        "primary", "124" if blocked == "primary" else "1",
+        "fallback", "124" if blocked == "fallback" else "0",
+    ]
     assert not log.exists(), "must not have taken the 'open' action branch"
+
+
+@pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
+def test_blocking_daemon_is_bounded_and_takes_the_no_action_branch(tmp_path):
+    """A daemon can hang before the popup expiry timer even starts."""
+    _check_blocked_leg(tmp_path, blocked="primary")
 
 
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
 def test_blocking_fallback_leg_is_independently_bounded(tmp_path):
-    """FOLD 3 (gate NOTE 1, code gate 2026-08-09) — the FALLBACK
-    notify-send's own `timeout` wrap had ZERO mutation coverage: dropping
-    it survived the gate's mutation instrument, because the sibling test
-    above only ever hangs the FIRST (-A) invocation and lets the
-    fallback return instantly, so a bug that un-bounded the fallback
-    specifically would never show up as a slow test.
-
-    Inverted here: the first invocation fails FAST (simulating "no
-    action-capable daemon" — the real trigger for taking the fallback
-    branch at all), and the FALLBACK (plain, no -A) invocation is what
-    hangs. Bounded return here can ONLY be explained by the fallback
-    line's OWN `timeout ... notify-send` wrap, not the primary one."""
-    copy = _make_copy(tmp_path)
-    log = tmp_path / "ui-open.log"
-    _make_fake_ui_open(copy.parent, log)
-    shims = _shim_dir_with_notify_send(
-        tmp_path,
-        "#!/usr/bin/env bash\n"
-        # The action-capable (-A) invocation fails FAST — this is what
-        # actually drives the script into the fallback branch. The
-        # PLAIN (fallback) invocation hangs, isolating this test's
-        # assertion to the fallback's own bound.
-        'for a in "$@"; do [[ "$a" == "-A" ]] && exit 1; done\n'
-        "exec sleep 999999\n",
-    )
-
-    start = time.monotonic()
-    result = subprocess.run(
-        [str(copy), "--line", "hello", "--ids", "lrn-eeeeeeee"],
-        env={**os.environ, "PATH": f"{shims}:{os.environ['PATH']}"},
-        capture_output=True,
-        text=True,
-        timeout=90,  # pytest-level safety net only
-    )
-    elapsed = time.monotonic() - start
-
-    assert elapsed < 55.0, (
-        f"the FALLBACK notify-send leg did not return within its own "
-        f"bound (took {elapsed:.1f}s) — its `timeout ... notify-send` "
-        f"wrap must be what returns here, independent of the primary "
-        f"invocation's own bound"
-    )
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert not log.exists(), "must not have taken the 'open' action branch"
+    """A fast failure of the action-capable call leaves the plain call to hang."""
+    _check_blocked_leg(tmp_path, blocked="fallback")
 
 
 @pytest.mark.skipif(not REAL_SCRIPT.is_file(), reason="script not found")
