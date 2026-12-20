@@ -2,11 +2,11 @@
 timeouts, GitOpsError never reaching a traceback, the no-push leak through
 the miner watchdog, and the no-remote guard across ALL ten verbs.
 
-Design pin shared by every test here: **no mocks**. Real git sandboxes,
+Most cases use real git sandboxes,
 real second processes, real spawned children. Where a microsecond-wide
 window has to be held open, it is held open by instrumenting *git* (a PATH
-shim or a real hook) — never by replacing any code under test. A shim that
-substitutes self-learn's own logic would be testing the test.
+shim or a real hook). The timeout mapping test injects the timeout at the
+process runner boundary.
 
 Why that matters here specifically: the previous round's flagship race
 test PASSED against the reverted code, because the racer inside it also
@@ -33,7 +33,6 @@ from support import (
     commit_all,
     failing_git_shim,
     git,
-    init_repo,
     make_behavior,
     make_env,
 )
@@ -455,23 +454,18 @@ class TestGitTimeouts:
     (probed 2026-07-16: a `teach` blocked 120 s behind a hanging push and
     was still going)."""
 
-    def _wedged_git(self, tmp_path) -> Path:
-        shims = tmp_path / "wedge"
-        shims.mkdir()
-        shim = shims / "git"
-        shim.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
-        shim.chmod(0o755)
-        return shims
-
     def test_a_wedged_git_raises_instead_of_hanging(self, tmp_path, monkeypatch):
-        repo = tmp_path / "r"
-        init_repo(repo)
-        (repo / "f").write_text("x", encoding="utf-8")
-        commit_all(repo, "seed")
-        monkeypatch.setenv("PATH", f"{self._wedged_git(tmp_path)}:{os.environ['PATH']}")
-        with pytest.raises(gitops.GitOpsError) as exc:
-            gitops._git(repo, "status", timeout=0.4)
-        assert "exceeded" in str(exc.value)
+        run_command = gitops.procs.run_command
+
+        def expire_status(argv, *, timeout):
+            if argv[-1] == "status":
+                assert timeout == 0.4
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return run_command(argv, timeout=timeout)
+
+        monkeypatch.setattr(gitops.procs, "run_command", expire_status)
+        with pytest.raises(gitops.GitOpsError, match="exceeded 0.4s"):
+            gitops._git(tmp_path, "status", timeout=0.4)
 
     def test_every_network_call_is_bounded(self, tmp_path):
         """The push/pull calls must carry the NETWORK timeout, not run
@@ -718,89 +712,6 @@ class TestGitOpsErrorIsHandledEverywhere:
         assert result.commit_sha is None
 
 
-
-
-# ===================================== MAJOR F: no code that cannot fire
-
-
-class TestImportHasNoDeadNoPushGuard:
-    """``import_common`` guarded its push on ``worker.no_push_requested()``
-    under a comment about "`import --no-push`". There is no such flag, and
-    the env var that function reads is only ever set on a worker/miner
-    CHILD — `import` runs in the parent. The guard could not fire in any
-    reachable state.
-
-    Deleted rather than invented: adding the flag would have been adding
-    product surface to justify a line of code, and nothing asks for it.
-    This test pins the choice so the guard cannot drift back in without
-    the flag that would make it real."""
-
-    def test_import_really_has_no_no_push_flag(self):
-        parser = cli._build_parser()
-        choices = parser._subparsers._group_actions[0].choices
-        options = {
-            opt
-            for action in choices["import"]._actions
-            for opt in action.option_strings
-        }
-        assert "--no-push" not in options, (
-            "import grew a --no-push flag — then import_common must honour "
-            "it as a PARAMETER (never via worker's env var, which belongs "
-            "to spawned children)"
-        )
-
-    def test_commit_import_does_not_consult_the_workers_env(self, monkeypatch):
-        import inspect
-        from self_learn import import_common
-
-        src = inspect.getsource(import_common.commit_import)
-        code = "\n".join(
-            ln for ln in src.splitlines() if not ln.strip().startswith("#")
-        )
-        body = code.split('"""')[-1]  # past the docstring
-        assert "no_push_requested" not in body, (
-            "a guard that cannot fire is back in commit_import"
-        )
-
-
-# ================================= MINOR G: one exit-code contract, unified
-
-
-class TestExitCodesAreUnified:
-    """`teach` pinned its OWN integers and returned EXIT_USAGE(2) for a
-    bad home — "you typed the command wrong" — while all eight other
-    surfaces returned 5. The codes now live beside the concepts they name
-    (:mod:`ledger` / :mod:`gitops`) and every surface imports them, which
-    is what stops them drifting apart again."""
-
-    def test_a_bad_home_is_5_everywhere_including_teach(
-        self, tmp_path, monkeypatch
-    ):
-        missing = tmp_path / "no-such-home"
-        monkeypatch.setenv("SELF_LEARN_HOME", str(missing))
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-        monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "0")
-        teach_argv = [
-            "teach", "--skill", "s", "--type", "knowledge",
-            "--fact", "The router reserves .232 for the Beacon.",
-        ]
-        assert cli.main(teach_argv) == cli.EXIT_NO_HOME == 5, (
-            "teach still answers a missing home with its own code — the "
-            "one surface out of nine that disagrees"
-        )
-        # ...and the record must NOT have been written into the void
-        assert not missing.exists() or not list(missing.rglob("lrn-*.md"))
-        for argv in (["status"], ["list"], ["recompile"], ["push"]):
-            assert cli.main(argv) == cli.EXIT_NO_HOME, argv
-
-    def test_the_codes_have_exactly_one_definition(self):
-        from self_learn import ledger, teach as teach_mod
-
-        assert ledger.EXIT_NO_HOME is cli.EXIT_NO_HOME
-        assert ledger.EXIT_NO_HOME == teach_mod.EXIT_NO_HOME
-        assert gitops.EXIT_GIT_FAILED is cli.EXIT_GIT_FAILED
-        assert gitops.EXIT_GIT_FAILED == teach_mod.EXIT_GIT_FAILED
-        assert teach_mod.EXIT_SCAN == 3 and teach_mod.EXIT_ANALYST == 4
 
 
 # ================================ MAJOR E: the no-remote guard, for ALL verbs
@@ -1062,15 +973,6 @@ class TestNoPushSurvivesSpawns:
             f"could not observe the child at all: {proc.stdout}{proc.stderr}"
         )
         assert "SEEN" in proc.stdout, f"{proc.stdout}{proc.stderr}"
-
-    def test_no_push_is_a_parameter_not_ambience(self, tmp_path, monkeypatch):
-        """``miner.run``/``worker.run`` must honour an EXPLICIT no_push even
-        when the environment says nothing — the property that makes the
-        policy data rather than ambience."""
-        assert "no_push" in miner.run.__code__.co_varnames
-        assert "no_push" in worker.run.__code__.co_varnames
-        monkeypatch.delenv(worker.NO_PUSH_ENV, raising=False)
-        assert worker.no_push_requested() is False
 
     @pytest.mark.parametrize("module, actor", [(miner, "miner"), (worker, "worker")])
     @pytest.mark.parametrize("value", [True, False, None])

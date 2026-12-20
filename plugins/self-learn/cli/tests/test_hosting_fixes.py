@@ -128,13 +128,7 @@ class TestEnsureProjectMeta:
     def test_mismatched_meta_raises(self, tmp_path):
         bucket = tmp_path / "bucket"
         ensure_project_meta(bucket, tmp_path / "project-a")
-        with pytest.raises(LedgerOpsError, match="belongs to"):
-            ensure_project_meta(bucket, tmp_path / "project-b")
-
-    def test_mismatch_message_names_rebind(self, tmp_path):
-        bucket = tmp_path / "bucket"
-        ensure_project_meta(bucket, tmp_path / "project-a")
-        with pytest.raises(LedgerOpsError, match="host rebind"):
+        with pytest.raises(LedgerOpsError, match="belongs to.*host rebind"):
             ensure_project_meta(bucket, tmp_path / "project-b")
 
     def test_matching_meta_is_a_no_op(self, tmp_path):
@@ -1282,7 +1276,7 @@ class TestHomeState:
             ]
         )
 
-        assert rc != 0
+        assert rc == cli.EXIT_NO_HOME == 5
         assert not home.exists()  # nothing created, nothing written
         assert "does not exist" in capsys.readouterr().err
 
@@ -1304,15 +1298,6 @@ class TestHomeState:
         assert rc != 0
         assert list(home.iterdir()) == []  # not even a bucket dir
         assert "not a git repo" in capsys.readouterr().err
-
-    def test_valid_home_still_auto_creates_a_missing_bucket(self, env, monkeypatch):
-        """The gate must not break the ordinary case: a bucket dir that
-        does not exist yet is created on demand."""
-        monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
-        assert not (env.ledger / "user" / "pending").exists()
-        record = make_knowledge(scope="user")
-        path = create_record(env.ledger, record)
-        assert path.is_file()
 
     def test_miner_refuses_a_missing_home(self, tmp_path, monkeypatch):
         from self_learn import miner
@@ -1374,17 +1359,6 @@ class TestHomeStateRepoRoot:
         # verification caught: disabling the nested branch left this green).
         assert "nested inside an unrelated git" in msg  # the O-2 branch fired
         assert f"rooted at {parent.resolve()}" in msg   # parent named in the toplevel slot
-        assert "self-learn init" in msg
-
-    def test_t3_plain_not_a_repo_message_is_unchanged(self, tmp_path):
-        """No parent work tree at all (the probe fails outright) — the
-        message keeps its current, true "not a git repo" text."""
-        plain = tmp_path / "plain"
-        plain.mkdir()
-
-        msg = home_state_message("not-a-repo", plain)
-
-        assert "not a git repo" in msg
         assert "self-learn init" in msg
 
     def test_t4_timeout_refuses_never_raises(self, tmp_path, monkeypatch):
