@@ -70,7 +70,7 @@ Environment=SELF_LEARN_HOME=%h/.self-learn
 # helper via shutil.which() (the %h/.local/bin deploy surface since the
 # 2026-10 reorg), and this unit's prior no-PATH-at-all state let the old
 # flat %h/bin through by the same accident as everything else.
-Environment=PATH=%h/bin/agents:%h/bin/backup:%h/bin/desktop:%h/bin/gpu:%h/bin/input:%h/bin/media:%h/bin/printing:%h/bin/system:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/bin/agents:%h/bin/backup:%h/bin/desktop:%h/bin/gpu:%h/bin/input:%h/bin/media:%h/bin/printing:%h/bin/system:%h/bin/znote:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/self-learn-ui serve
 Restart=on-failure
 RestartSec=5

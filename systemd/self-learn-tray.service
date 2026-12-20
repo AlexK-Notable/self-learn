@@ -35,7 +35,7 @@ Environment=SELF_LEARN_HOME=%h/.self-learn
 # U-uvpath (2026-08-29), the same PATH floor as the other units: the tray
 # runs `self-learn` and `self-learn-ui-open` (both linked into
 # %h/.local/bin by install.sh) and `timeout`/`systemd-run` from /usr/bin.
-Environment=PATH=%h/bin/agents:%h/bin/backup:%h/bin/desktop:%h/bin/gpu:%h/bin/input:%h/bin/media:%h/bin/printing:%h/bin/system:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/bin/agents:%h/bin/backup:%h/bin/desktop:%h/bin/gpu:%h/bin/input:%h/bin/media:%h/bin/printing:%h/bin/system:%h/bin/znote:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/self-learn-tray
 # Always: an absent icon must mean "not running" for as short a time as
 # possible, never "nothing to see" (answer 8). The tray exits 1 when it

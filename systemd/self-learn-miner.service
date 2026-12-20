@@ -69,7 +69,7 @@ Environment=SELF_LEARN_HOME=%h/.self-learn
 # unit's own wrapper now implements for uv. No wrapper-style treatment
 # is owed to `claude` anywhere in this codebase; sized as zero
 # additional work, not scoped out as a bigger unit.
-Environment=PATH=%h/bin/agents:%h/bin/backup:%h/bin/desktop:%h/bin/gpu:%h/bin/input:%h/bin/media:%h/bin/printing:%h/bin/system:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/bin/agents:%h/bin/backup:%h/bin/desktop:%h/bin/gpu:%h/bin/input:%h/bin/media:%h/bin/printing:%h/bin/system:%h/bin/znote:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/self-learn mine run --trigger timer
 # The run spawns a contained `claude -p` reader; give it headroom.
 TimeoutStartSec=30m
