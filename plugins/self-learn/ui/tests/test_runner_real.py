@@ -417,6 +417,28 @@ def _direct_children(pid: int) -> list[int]:
     return [int(x) for x in text.split()]
 
 
+def _proc_state(pid: int) -> str | None:
+    """The one-letter state in ``/proc/<pid>/stat`` (``Z`` for a zombie),
+    or None when the process no longer exists."""
+    try:
+        stat_line = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return stat_line.rsplit(")", 1)[1].split()[0]
+
+
+def _dies_within(pid: int, seconds: float) -> bool:
+    """True once ``pid`` is gone or a zombie (dead, not yet reaped by
+    whichever process adopted it), polled up to ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if _proc_state(pid) in (None, "Z", "X"):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+
+
 class TestCommunicateBoundedAgainstRealTermIgnoringChild:
     """`test_runner.py`'s `_ScriptedProcess` proves the escalation logic
     in isolation; this proves it against the real signal semantics a
@@ -493,18 +515,17 @@ class TestProcessGroupKillsGrandchildren:
             assert proc.returncode is not None  # direct child reaped
             with pytest.raises(ProcessLookupError):
                 os.kill(proc.pid, 0)
-            # We can reap only the direct child. Allow the orphan's new
-            # parent to reap it too, still requiring the PID to disappear
-            # long before the 60s sleep could finish on its own.
-            deadline = time.monotonic() + 2
-            while True:
-                try:
-                    os.kill(grandchild_pid, 0)
-                except ProcessLookupError:
-                    grandchild_pid = None
-                    break
-                assert time.monotonic() < deadline, "grandchild survived process group termination"
-                await asyncio.sleep(0.02)
+            # THE regression this fold closes: the grandchild must be
+            # dead too, not just the direct child. Its parent is gone, so
+            # it is reaped by whichever ancestor adopts it, on that
+            # ancestor's schedule: on a CI runner it stays a zombie a
+            # while (CI run 50588165040), and a zombie answers kill(0).
+            # Dead means gone or a zombie; still running after the bound
+            # is the regression.
+            assert _dies_within(grandchild_pid, 5.0), (
+                f"grandchild {grandchild_pid} survived the group kill: "
+                f"state {_proc_state(grandchild_pid)!r}"
+            )
         finally:
             if proc.returncode is None:  # pragma: no cover - safety net only
                 try:

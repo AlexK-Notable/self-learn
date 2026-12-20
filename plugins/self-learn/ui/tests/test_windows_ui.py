@@ -1107,7 +1107,8 @@ def test_windows_server_token_cookie_and_a_page(live_server):
         flags = ("httponly" in cookie, "samesite=strict" in cookie, cookie.startswith("slu_token="))
         assert (redirected, flags) == (True, (True, True, True))
         page = client.get("/")
-        rendered = (page.status_code == 200 and "<title>self-learn" in page.text
+        # Every page is titled "<page> · self-learn" (Today, since 5c8b8911).
+        rendered = (page.status_code == 200 and "self-learn</title>" in page.text
                     and bool(page.headers.get("content-security-policy")))
         assert rendered, f"the page did not render (status {page.status_code})"
 
@@ -1265,7 +1266,7 @@ def test_windows_page_in_headless_chromium(live_server):
             response = page.goto(clean)
             assert response is not None and response.status == 200
             assert page.url == clean
-            assert page.title().startswith("self-learn")
+            assert page.title().endswith("self-learn")  # "Today · self-learn"
             assert page.locator("body").inner_text().strip()
         finally:
             browser.close()
