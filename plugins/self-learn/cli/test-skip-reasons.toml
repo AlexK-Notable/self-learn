@@ -1,0 +1,54 @@
+# The skip reasons a run guarded by _test_selection_guard.py accepts.
+#
+# CI runs the Windows contract tests, and the UI suite on Linux, with
+# `-p _test_selection_guard --selection-guard`. A test there that skips for
+# any reason not listed here, for the platform it runs on, fails the run: a
+# test that silently stops running on Windows is a hole in coverage. Only
+# platform reasons belong here, the ones a test gives when it covers the
+# other operating system. A reason that depends on the machine (a missing
+# tool, browser or privilege, a switch left unset) does not: CI is meant to
+# have everything, so such a skip is a fault in the job, or the step passes
+# it for that one run with `--selection-guard-accept`.
+#
+# Reasons are compared exactly. The file each comes from is in the comment.
+
+[windows]
+reasons = [
+  "Bash differential runs on POSIX",                                  # cli/tests/test_hook_entry.py
+  "historical POSIX storage contract",                                # cli/tests/test_platform_names.py
+  "Linux attention contract",                                         # cli/tests/test_windows_attention.py
+  "Linux cancel contract",                                            # cli/tests/test_windows_cancel_probes.py
+  "Linux capture contract",                                           # cli/tests/test_windows_capture.py
+  "Linux composition: compared with master's bytes on Linux",         # cli/tests/test_windows_prompts.py
+  "Linux desktop contract",                                           # ui/tests/test_windows_desktop.py
+  "Linux differential: compares against the generated Bash script",  # cli/tests/test_hook_rules.py
+  "Linux differential: runs the generated Bash script",               # cli/tests/test_windows_hook_activation.py
+  "Linux entry point",                                                # cli/tests/test_windows_install.py
+  "Linux filesystem contract",                                        # cli/tests/test_platform_fsops.py
+  "Linux gaps contract",                                              # cli/tests/test_windows_gaps.py
+  "Linux notification contract",                                      # cli/tests/test_windows_notify.py
+  "Linux only: reads the Linux test modules the fixtures come from",  # cli/tests/test_hook_rules.py
+  "Linux parent-death watchdog",                                      # cli/tests/test_hook_entry.py
+  "Linux path contract",                                              # cli/tests/test_windows_paths.py
+  "Linux process contract",                                           # cli/tests/test_platform_procs*.py
+  "Linux refusal",                                                    # cli/tests/test_windows_desktop_e2e.py
+  "Linux SDK lifecycle contract",                                     # cli/tests/test_windows_sdk_lifecycle.py
+  "Linux skill script surface",                                       # cli/tests/test_windows_skill_scripts.py
+  "Linux supervisor contract",                                        # cli/tests/test_platform_supervisor.py
+  "Linux transcript discovery",                                       # cli/tests/test_windows_transcripts.py
+  "POSIX canon contract",                                             # cli/tests/test_windows_canon.py
+  "POSIX filename",                                                   # cli/tests/test_windows_git_history.py
+  "POSIX lock semantics or product integration",                      # cli/tests/test_platform_locks.py
+  "POSIX owner and link contract",                                    # cli/tests/test_windows_ownership.py
+  "POSIX skill installation calls",                                   # cli/tests/test_platform_links.py
+  "POSIX UI contract",                                                # ui/tests/test_windows_ui.py
+  "a symlink needs a privilege on Windows",                           # cli/tests/test_windows_hook_activation.py (skipif os.name == "nt")
+]
+
+[linux]
+reasons = [
+  "requires native Windows home expansion",                           # {cli,ui}/tests/test_home_floor.py
+  "Windows desktop contract",                                         # ui/tests/test_windows_desktop.py
+  "Windows desktop end to end",                                       # ui/tests/test_windows_tray_e2e.py
+  "Windows UI contract",                                              # ui/tests/test_windows_ui.py
+]
