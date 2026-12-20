@@ -378,11 +378,11 @@ jobs:
             uv run --no-sync --project plugins/self-learn/ui python -m playwright install --with-deps --only-shell chromium
 
       # The whole UI suite, guarded, with the wheel-building packaging tests
-      # switched on.
+      # switched on, on four workers (the runner has four CPUs).
       - name: Run UI test suite
         working-directory: plugins/self-learn/ui
         env:
           SELF_LEARN_PACKAGING_TESTS: "1"
         run: |
-          uv run --no-sync python -m pytest tests -p _test_selection_guard --selection-guard \
+          uv run --no-sync python -m pytest tests -p _test_selection_guard --selection-guard -n 4 \
             -o xfail_strict=true -p no:cacheprovider -q -rfEs
