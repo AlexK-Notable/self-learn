@@ -493,10 +493,18 @@ class TestProcessGroupKillsGrandchildren:
             assert proc.returncode is not None  # direct child reaped
             with pytest.raises(ProcessLookupError):
                 os.kill(proc.pid, 0)
-            # THE regression this fold closes: the grandchild must be
-            # gone too, not just the direct child.
-            with pytest.raises(ProcessLookupError):
-                os.kill(grandchild_pid, 0)
+            # We can reap only the direct child. Allow the orphan's new
+            # parent to reap it too, still requiring the PID to disappear
+            # long before the 60s sleep could finish on its own.
+            deadline = time.monotonic() + 2
+            while True:
+                try:
+                    os.kill(grandchild_pid, 0)
+                except ProcessLookupError:
+                    grandchild_pid = None
+                    break
+                assert time.monotonic() < deadline, "grandchild survived process group termination"
+                await asyncio.sleep(0.02)
         finally:
             if proc.returncode is None:  # pragma: no cover - safety net only
                 try:

@@ -207,12 +207,6 @@ class ServerHandle:
         self._slot.clear()
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _seed_ledger(tmp_path: Path) -> Path:
     """Two buckets (skill:s, skill:t) with one pending record each; the
     skill:s record additionally carries an ``## Episode brief`` section so
@@ -254,7 +248,9 @@ def _start_server(ledger: Path, thread_name: str) -> Iterator[ServerHandle]:
     by that home, so the child never touches the real ledger (the same
     isolation every in-process route test relies on). Mutating
     os.environ session-wide would leak into the rest of the suite."""
-    port = _free_port()
+    # Hand the bound socket to uvicorn so no other worker can claim the port.
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     env = EnvConfig(
         self_learn_home=ledger,
         ui_port=port,
@@ -279,7 +275,7 @@ def _start_server(ledger: Path, thread_name: str) -> Iterator[ServerHandle]:
 
     def _run() -> None:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(uv_server.serve())
+        loop.run_until_complete(uv_server.serve(sockets=[listener]))
 
     thread = threading.Thread(target=_run, name=thread_name, daemon=True)
     thread.start()
@@ -651,37 +647,43 @@ def _hold_post(page: "Page", suffix: str) -> dict:
     return held
 
 
-def _wait_for_held(held: dict, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while "route" not in held:
-        if time.monotonic() > deadline:
-            raise AssertionError("the expected POST was never intercepted")
-        time.sleep(0.02)
+def _open_with_paused_clock(page: "Page", server: ServerHandle) -> None:
+    """Control the 500ms swap and keypress timers independently of worker load."""
+    page.clock.install(time=1_700_000_000)
+    _open(page, server, f"/record/{REC_BRIEF}")
+    page.clock.pause_at(1_700_000_060)
+    # A click is synchronous. Its intercepted POST can reach Python after
+    # the next settle event, too late to detect a premature release.
+    page.evaluate("""() => {
+        window.__routeClicks = 0;
+        document.querySelector('[data-key-action="route"]').addEventListener(
+            "click", () => window.__routeClicks++);
+    }""")
+
+
+def _abandon_swap(page: "Page", server: ServerHandle) -> tuple[list[str], dict]:
+    _open_with_paused_clock(page, server)
+    warnings: list[str] = []
+    page.on("console", lambda msg: warnings.append(msg.text) if msg.type == "warning" else None)
+    held = _hold_post(page, "/action/arm")
+    page.evaluate("""() => document.dispatchEvent(
+        new CustomEvent('htmx:afterSwap', {detail: {xhr: {}}})
+    )""")
+    return warnings, held
 
 
 def _poll_held_actively(page: "Page", held: dict, timeout: float = 5.0) -> float:
-    """Same wait as `_wait_for_held`, but for tests that need the ELAPSED
-    TIME to mean something (U-jsdom disposition, 14 §6a, code gate r1
-    N1/N2/N3): a pure `time.sleep()` poll loop with no `page.evaluate()`
-    calls in it, like `_wait_for_held` above, measurably lags CDP event
-    delivery on this host when the page is otherwise idle -- a request a
-    JS-side `setTimeout` instrumentation proved fires at t=500ms±1ms was
-    only OBSERVED by a bare-sleep poll loop after ~2-2.5s, while a loop
-    that also fires a trivial no-op `evaluate()` each iteration (keeping
-    the CDP channel active) observed the SAME request at t=0.538s --
-    matching the true firing time. This can only make an OBSERVED time
-    later than the true one, never earlier, so a LOWER bound on elapsed
-    time (a click could not have fired before some interval) stays valid
-    with either poll style; only an UPPER bound (fired fast) needs this
-    one. Returns the elapsed time in seconds so a caller can assert on
-    it directly."""
+    """Pump Playwright callbacks until the POST is intercepted.
+
+    A Python sleep can leave the route callback queued for the entire
+    timeout when the request arrives after the last keyboard or click call.
+    """
     t0 = time.monotonic()
     deadline = t0 + timeout
     while "route" not in held:
         if time.monotonic() > deadline:
             raise AssertionError("the expected POST was never intercepted")
-        page.evaluate("() => true")
-        time.sleep(0.02)
+        page.wait_for_timeout(20)
     return time.monotonic() - t0
 
 
@@ -1369,7 +1371,7 @@ class TestClickActionSettleGating:
         test_f14_for_a_request_sharing_the_pending_target_but_not_the_xhr_releases_nothing
         below (M2, code gate r3) for the SAME-target sharper case this
         target-only key could not yet catch."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             """() => {
                 window.__unrelatedTarget = document.createElement('div');
@@ -1386,7 +1388,8 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        time.sleep(0.3)
+        page.clock.run_for(300)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "an UNRELATED F14 failure released a click waiting on a different target"
         )
@@ -1394,6 +1397,7 @@ class TestClickActionSettleGating:
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
         _poll_held_actively(page, held, timeout=3.0)
+        assert page.evaluate("window.__routeClicks") == 1
 
     def test_bare_after_swap_with_no_settle_drops_via_fallback_timer(
         self, page: "Page", server: ServerHandle
@@ -1445,7 +1449,7 @@ class TestClickActionSettleGating:
         still defer — a plain boolean would have released after the
         first settle even while a second swap's own content was still
         unwired."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             """() => {
                 document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {}}));
@@ -1457,7 +1461,8 @@ class TestClickActionSettleGating:
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
-        time.sleep(0.3)
+        page.clock.run_for(300)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "fired after only ONE settle when TWO swaps were in flight"
         )
@@ -1465,6 +1470,7 @@ class TestClickActionSettleGating:
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
         _poll_held_actively(page, held, timeout=3.0)
+        assert page.evaluate("window.__routeClicks") == 1
 
     def test_deferred_click_reresolves_element_not_a_detached_node(
         self, page: "Page", server: ServerHandle
@@ -1542,7 +1548,7 @@ class TestClickActionSettleGating:
         and a FRESH keystroke afterward firing immediately (in ~ms,
         not 500), same guarantee the original N9 test made, just
         gated on the right signal now."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         # the orphan: a swap that will never settle and never fail,
         # carrying its own distinct identity.
         page.evaluate(
@@ -1553,14 +1559,15 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        time.sleep(0.7)  # let the orphan's own 500ms fallback expire
+        page.clock.run_for(700)  # let the orphan's own 500ms fallback expire
 
         # B-1: a fresh dispatch queued right after that silent
         # eviction must still defer -- not take the un-gated
         # immediate-fire path.
         held = _hold_post(page, "/action/arm")
         page.keyboard.press("e")
-        time.sleep(0.2)
+        page.clock.run_for(200)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "fired immediately after the orphan's own silent eviction -- "
             "an evicted token must still gate a fresh dispatch (B-1)"
@@ -1581,7 +1588,8 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        time.sleep(0.2)
+        page.clock.run_for(200)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "an UNRELATED request's real settle drained a click that was "
             "actually waiting on the orphan's still-unknown fate (B-2)"
@@ -1597,6 +1605,7 @@ class TestClickActionSettleGating:
             }"""
         )
         _poll_held_actively(page, held, timeout=2.0)
+        assert page.evaluate("window.__routeClicks") == 1
 
         # And the system is genuinely clean afterward, not merely
         # emptied for one release -- a FRESH keystroke fires
@@ -1616,11 +1625,7 @@ class TestClickActionSettleGating:
         # affected by "route"'s still-open request.
         held.clear()
         page.keyboard.press("x")
-        elapsed = _poll_held_actively(page, held, timeout=2.0)
-        assert elapsed < 0.3, (
-            f"a fresh keystroke after the orphan's own real resolution "
-            f"was late: {elapsed:.3f}s (not genuinely healed)"
-        )
+        _poll_held_actively(page, held, timeout=2.0)
 
     def test_deferred_click_no_ops_when_record_changes_before_fire(
         self, page: "Page", server: ServerHandle
@@ -1710,7 +1715,7 @@ class TestClickActionSettleGating:
         it: the failure removes nothing, and the pending swap's own
         later settle -- carrying its OWN xhr -- is what actually
         releases it."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             """() => {
                 window.__sharedTarget = document.createElement('div');
@@ -1731,7 +1736,8 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        time.sleep(0.3)
+        page.clock.run_for(300)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "a failing request sharing the TARGET (but not the xhr) with a "
             "pending swap released it -- the key is not discriminating requests"
@@ -1744,6 +1750,7 @@ class TestClickActionSettleGating:
             }"""
         )
         _poll_held_actively(page, held, timeout=3.0)
+        assert page.evaluate("window.__routeClicks") == 1
 
     def test_dispatch_fallback_drops_when_swap_has_not_really_settled(
         self, page: "Page", server: ServerHandle
@@ -1856,7 +1863,7 @@ class TestClickActionSettleGating:
         actually heals it, proven by a keypress firing immediately
         right after that -- not merely after enough time has gone
         by."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {}}))"
         )
@@ -1880,17 +1887,12 @@ class TestClickActionSettleGating:
         # give the dispatch's own 500ms fallback time to resolve one
         # way or the other, well before the stream (~3s) or its tail
         # tokens' own self-eviction (up to ~3.5s) could empty the bag.
-        time.sleep(1.0)
+        page.clock.run_for(1000)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "the dispatch fired into unwired content under a continuous, "
             "never-settling swap stream -- it must be DROPPED instead"
         )
-        # Same CDP console-delivery lag as above -- poke to flush it.
-        for _ in range(25):
-            if any("dropped" in w.lower() for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
         drop_warnings = [w for w in warnings if "dropped" in w.lower()]
         assert len(drop_warnings) == 1, f"expected exactly one drop warning, got: {warnings}"
 
@@ -1898,9 +1900,10 @@ class TestClickActionSettleGating:
         # token has self-evicted, pendingSwaps is empty but
         # abandonedSwaps is not -- a fresh keypress must NOT fire
         # merely because time has passed.
-        time.sleep(3.0)
+        page.clock.run_for(3000)
         page.keyboard.press("e")
-        time.sleep(0.2)
+        page.clock.run_for(200)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "fired after an unresolved stream's tokens merely timed out -- "
             "an abandoned swap must heal only via its OWN real resolution, "
@@ -1919,11 +1922,8 @@ class TestClickActionSettleGating:
                 }
             }"""
         )
-        elapsed = _poll_held_actively(page, held, timeout=2.0)
-        assert elapsed < 0.3, (
-            f"did not fire promptly once the stream's own requests were "
-            f"genuinely resolved: {elapsed:.3f}s"
-        )
+        _poll_held_actively(page, held, timeout=2.0)
+        assert page.evaluate("window.__routeClicks") == 1
 
     def test_submit_guard_blocks_a_native_post_when_htmx_has_not_wired_the_form(
         self, page: "Page", server: ServerHandle
@@ -2090,168 +2090,35 @@ class TestClickActionSettleGating:
     def test_an_unresolved_abandoned_key_eventually_stops_deafening_later_keypresses(
         self, page: "Page", server: ServerHandle
     ) -> None:
-        """Minor 1 (code gate r6): an abandoned key that NEVER gets a
-        real resolution used to gate every future dispatch FOREVER --
-        measured by the gate as `[False, False, False]` across three
-        separate keypresses, each dropping via its own fallback but
-        NONE ever dispatching immediately again -- contradicting r4's
-        own "the NEXT keypress dispatches normally" guarantee, and
-        reproducing a form of the exact proxy-lying mistake this unit
-        has chased for six rounds now (treating a stale
-        absence-of-evidence as permanent evidence), just pointed the
-        other way. Fixed by giving each abandoned entry its own
-        staleness ceiling (`ABANDONED_SWAP_CEILING_MS`, 10s): once a
-        key has outlived any plausible swap, it silently ages out,
-        letting FUTURE, not-yet-issued keypresses recover the ability
-        to dispatch immediately (reproduced here: three keypresses,
-        matching the gate's own three-drop measurement). This test's
-        own three keypresses each drop via their OWN independent 500ms
-        fallback -- they land and resolve strictly before the 10s
-        ceiling is ever reached here, so what happens to a dispatch
-        still queued WHEN the ceiling itself fires is not what this
-        test exercises -- see
-        test_abandoned_ceiling_never_drains_a_dispatch_that_is_still_queued
-        for that (code gate r7 redesigned the ceiling to proactively
-        drop a still-queued dispatch itself, not merely leave it to run
-        out its own fallback)."""
-        _open(page, server, f"/record/{REC_BRIEF}")
-        page.evaluate(
-            """() => {
-                window.__deafXhr = {};
-                document.dispatchEvent(new CustomEvent('htmx:afterSwap', {
-                    detail: { xhr: window.__deafXhr }
-                }));
-            }"""
-        )
-        time.sleep(0.7)  # the token self-evicts into abandonedSwaps
-
-        warnings: list[str] = []
-        page.on(
-            "console",
-            lambda msg: warnings.append(msg.text) if msg.type == "warning" else None,
-        )
-        held = _hold_post(page, "/action/arm")
-
-        # Three keypresses while abandoned, spaced past each one's own
-        # 500ms fallback -- each must still drop, never fire (the
-        # gate's own [False, False, False] measurement, reproduced).
+        """An unresolved swap drops three presses, then admits a fresh one."""
+        warnings, held = _abandon_swap(page, server)
+        page.clock.run_for(700)  # self-eviction at 500ms
         for _ in range(3):
             page.keyboard.press("e")
-            time.sleep(0.7)
-        assert "route" not in held, (
-            "a keypress fired while the abandoned key was still within "
-            "its staleness ceiling"
-        )
-        for _ in range(60):
-            if len([w for w in warnings if "dropped" in w.lower()]) >= 3:
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        drop_warnings = [w for w in warnings if "dropped" in w.lower()]
-        assert len(drop_warnings) == 3, f"expected 3 drop warnings, got: {warnings}"
+            page.clock.run_for(700)  # each press has its own 500ms fallback
+        drops = [w for w in warnings if "dropped" in w.lower()]
+        assert len(drops) == 3 and all("aged out" not in w for w in drops), warnings
+        assert "route" not in held
 
-        # Past the abandoned entry's own staleness ceiling (10s, and
-        # ~2.1s have already elapsed above) -- a FRESH keypress must now
-        # dispatch immediately, not defer -- the deafened keyboard
-        # recovers on its own, with no real resolution ever supplied.
-        time.sleep(8.5)
+        # Cross the default ceiling at 10.5s. With the browser clock still
+        # paused, a deferred press cannot pass by running a timer later.
+        page.clock.run_for(8000)
         page.keyboard.press("e")
-        elapsed = _poll_held_actively(page, held, timeout=2.0)
-        assert elapsed < 0.3, (
-            f"a keypress after the abandoned key's own ceiling was not "
-            f"immediate: {elapsed:.3f}s -- the deafened keyboard never "
-            f"recovered"
-        )
+        _poll_held_actively(page, held, timeout=2.0)
 
     def test_abandoned_ceiling_never_drains_a_dispatch_that_is_still_queued(
         self, page: "Page", server: ServerHandle
     ) -> None:
-        """Minor 1 (code gate r6), the sharper half: the previous test
-        proves the ceiling eventually lets a FUTURE keypress dispatch
-        again, but does not by itself prove the ceiling firing WHILE a
-        dispatch is still queued and waiting on it never releases that
-        dispatch early -- exactly the historical N17 mistake (a timeout
-        draining pendingDispatches instead of merely giving up), now at
-        this second layer instead of the token layer it was originally
-        found at.
-
-        code gate r7 (MAJOR-1, MINOR-4 positive control): through r6
-        this dispatch would drop via its OWN independent 500ms fallback,
-        untouched by the ceiling (which never drained anything). r7
-        changed that on purpose: the ceiling now actively finds and
-        drops any dispatch still waiting on the id it ages out, right
-        then, fail-closed -- so THIS test now expects the ceiling's OWN
-        "aged out" warning, landing BEFORE the dispatch's own 500ms
-        fallback would have (queued late enough -- ~10.2s -- that its
-        own fallback, ~10.7s, lands after the ~10.5s ceiling). Asserting
-        the SPECIFIC warning text, not merely "some drop happened," is
-        the positive control that the ceiling actually fired rather
-        than nothing happening at all (MINOR-4: under r6-era code with
-        no ceiling-triggered drop, this test's generic "dropped"
-        assertion alone could not tell "the ceiling fired and correctly
-        did nothing" apart from "no ceiling exists at all" -- both look
-        identical to a substring match on the OWN-fallback text)."""
-        _open(page, server, f"/record/{REC_BRIEF}")
-        page.evaluate(
-            """() => {
-                window.__deafXhr2 = {};
-                document.dispatchEvent(new CustomEvent('htmx:afterSwap', {
-                    detail: { xhr: window.__deafXhr2 }
-                }));
-            }"""
-        )
-        # Token self-evicts at ~0.5s after the dispatch above -> the
-        # abandoned entry's own ceiling fires at ~10.5s measured from
-        # NOW (t=0 here).
-        warnings: list[str] = []
-        page.on(
-            "console",
-            lambda msg: warnings.append(msg.text) if msg.type == "warning" else None,
-        )
-        held = _hold_post(page, "/action/arm")
-
-        # Queue a dispatch at ~10.2s -- comfortably past the token's
-        # own 500ms eviction, and late enough that its OWN 500ms
-        # fallback (~10.7s) lands AFTER the ~10.5s ceiling: the ceiling
-        # passes WHILE this dispatch is still queued and waiting, so it
-        # must be dropped BY THE CEILING, not by its own fallback.
-        time.sleep(10.2)
+        """A press queued at 10.2s must drop at 10.5s, before its 10.7s fallback."""
+        warnings, held = _abandon_swap(page, server)
+        page.clock.run_for(10200)
         page.keyboard.press("e")
-
-        # Wait comfortably past BOTH the ~10.5s ceiling and this
-        # dispatch's own ~10.7s fallback -- generously padded (this
-        # host runs multiple concurrent sibling agents; a busy event
-        # loop delays JS timers, never fires them early, so extra
-        # margin here cannot manufacture a false pass) -- then check
-        # the terminal state: fired (bug -- the ceiling drained the
-        # queue early) or dropped (correct -- and by WHICH mechanism).
-        for _ in range(250):
-            if any("dropped" in w.lower() for w in warnings) or "route" in held:
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        assert "route" not in held, (
-            "the queued dispatch fired -- either the ceiling drained "
-            "the queue early, or its own fallback fired instead of "
-            "dropping"
-        )
-        aged_out_warnings = [w for w in warnings if "aged out" in w.lower()]
-        fallback_warnings = [
-            w for w in warnings if "dropped" in w.lower() and "aged out" not in w.lower()
-        ]
-        assert len(aged_out_warnings) == 1, (
-            f"expected the ceiling to drop this dispatch with its OWN "
-            f"aged-out warning (code gate r7), not the fallback-bound "
-            f"text -- got: {warnings}"
-        )
-        assert len(fallback_warnings) == 0, (
-            f"the dispatch's own 500ms fallback also fired -- it should "
-            f"have already been cleared once the ceiling dropped it -- "
-            f"got: {warnings}"
-        )
-        assert "route" not in held, (
-            "fired instead of dropping once its own fallback finally ran"
-        )
+        page.clock.run_for(300)
+        assert len([w for w in warnings if "aged out" in w.lower()]) == 1, warnings
+        page.clock.run_for(300)  # the press's own fallback should have been cleared
+        drops = [w for w in warnings if "dropped" in w.lower()]
+        assert len(drops) == 1 and "aged out" in drops[0].lower(), warnings
+        assert "route" not in held
 
     def test_ceiling_age_out_is_not_reversed_by_a_later_unrelated_resolution(
         self, page: "Page", server: ServerHandle
@@ -2282,7 +2149,7 @@ class TestClickActionSettleGating:
         real htmx settle/afterSwap cycle completes in single-digit
         milliseconds, comfortably inside a 400ms window even under
         this host's concurrent-agent load."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate("window.SELF_LEARN_UI_CONFIG.ABANDONED_SWAP_CEILING_MS = 400")
         warnings: list[str] = []
         page.on(
@@ -2306,17 +2173,14 @@ class TestClickActionSettleGating:
         # Queue a dispatch while K1 is still outstanding (past its own
         # 500ms self-eviction, before its ceiling) -- its waitingIds
         # snapshot captures ONLY K1's id.
-        time.sleep(0.6)
+        page.clock.run_for(600)
         page.keyboard.press("e")
 
         # Wait past K1's ceiling -- the dispatch above must be dropped
         # HERE, fail-closed, by the ceiling itself, before anything
         # unrelated ever resolves.
-        for _ in range(150):
-            if any("aged out" in w.lower() for w in warnings) or "route" in held:
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
+        page.clock.run_for(300)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "the dispatch fired before any resolution arrived at all"
         )
@@ -2343,7 +2207,8 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        time.sleep(0.3)
+        page.clock.run_for(300)
+        assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "an unrelated request's genuine resolution fired a dispatch "
             "that was actually waiting on a DIFFERENT key which had "
@@ -3034,7 +2899,7 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         server.push_applying("route", REC_BRIEF, "error")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "failed"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         assert (
             page.locator("#self-learn-ui-applying-text").text_content()
             == f"route → {REC_BRIEF}"
@@ -3116,10 +2981,10 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         server.push_applying("route", "lrn-dead0001", "done")  # never started
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "graduating"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("graduating")
         server.push_bulk_progress(1, 3)
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-text").text_content() == "2 of 3"
+        expect(page.locator("#self-learn-ui-applying-text")).to_have_text("2 of 3")
 
     def test_9_bare_bulk_terminal_does_not_evict_applying_entry(
         self, page: "Page", server: ServerHandle
@@ -3153,10 +3018,10 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         server.push_bulk_progress(0, 3)
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "graduating"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("graduating")
         server.push_bulk_progress(3, 3)  # terminal
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "applying"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("applying")
         assert (
             page.locator("#self-learn-ui-applying-text").text_content()
             == f"route → {REC_BRIEF}"
@@ -3239,7 +3104,7 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         server.push_applying("worker", "kick", "error")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "failed"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         assert page.locator("#self-learn-ui-applying-text").text_content() == "worker → kick"
 
     def test_b2_terminal_snapshots_differ_error_vs_done(
@@ -3257,6 +3122,7 @@ class TestApplyingStripClientRendering:
         server.push_applying("worker", "kick", "start")
         expect(_applying_strip(page)).to_be_visible()
         server.push_applying("worker", "kick", "error")
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         error_snapshot = page.locator("body").aria_snapshot()
 
         context2 = browser.new_context()
@@ -3272,6 +3138,7 @@ class TestApplyingStripClientRendering:
             server.push_applying("worker", "kick", "start")
             expect(_applying_strip(page2)).to_be_visible()
             server.push_applying("worker", "kick", "done")
+            expect(_applying_strip(page2)).to_be_hidden()
             done_snapshot = page2.locator("body").aria_snapshot()
         finally:
             context2.close()
@@ -3337,10 +3204,11 @@ class TestApplyingStripClientRendering:
         server.push_applying("worker", "kick", "start")
         server.push_applying("worker", "kick", "error")
         expect(strip).to_be_visible()
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         _arm_reload_sentinel(page)
         server.push_refresh("front")
         _assert_deferred(page)
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "failed"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
 
     def test_c2_done_for_the_failed_key_releases_the_deferred_reload(
         self, page: "Page", server: ServerHandle
@@ -3350,6 +3218,7 @@ class TestApplyingStripClientRendering:
         server.push_applying("worker", "kick", "start")
         server.push_applying("worker", "kick", "error")
         expect(strip).to_be_visible()
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         _arm_reload_sentinel(page)
         server.push_refresh("front")
         _assert_deferred(page)
@@ -3366,7 +3235,7 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         server.push_applying("route", REC_BRIEF, "start")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "applying"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("applying")
         assert (
             page.locator("#self-learn-ui-applying-text").text_content()
             == f"route → {REC_BRIEF}"
@@ -3381,9 +3250,10 @@ class TestApplyingStripClientRendering:
         server.push_applying("worker", "kick", "error")
         server.push_applying("route", REC_BRIEF, "start")
         expect(strip).to_be_visible()
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("applying")
         server.push_applying("route", REC_BRIEF, "done")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "failed"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         assert page.locator("#self-learn-ui-applying-text").text_content() == "worker → kick"
 
     def test_d3_marker_outlives_the_render_it_is_not_attached_to(
@@ -3399,7 +3269,7 @@ class TestApplyingStripClientRendering:
         server.push_applying("worker", "kick", "error")
         server.push_applying("route", REC_BRIEF, "start")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "applying"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("applying")
         assert (
             page.locator("#self-learn-ui-applying-text").text_content()
             == f"route → {REC_BRIEF}"
@@ -3417,7 +3287,7 @@ class TestApplyingStripClientRendering:
         # (iii) the failure survived, unmasked by the live work's own done.
         server.push_applying("route", REC_BRIEF, "done")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "failed"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
 
     def test_e1_error_for_a_key_never_started_still_renders_failed(
         self, page: "Page", server: ServerHandle
@@ -3446,13 +3316,14 @@ class TestApplyingStripClientRendering:
         strip = _applying_strip(page)
         server.push_bulk_progress(0, 3)
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "graduating"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("graduating")
         server.push_applying("worker", "kick", "error")
+        expect(strip).to_have_attribute("data-verb-error", "true")
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "graduating"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("graduating")
         server.push_bulk_progress(3, 3)  # bulk terminal
         expect(strip).to_be_visible()
-        assert page.locator("#self-learn-ui-applying-badge").text_content() == "failed"
+        expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         assert page.locator("#self-learn-ui-applying-text").text_content() == "worker → kick"
 
 
@@ -3640,7 +3511,7 @@ class TestInFlightDisabling:
         held = _hold_post(f2_page, "/action/confirm")
         confirm = f2_page.locator('[data-key-action="confirm"]')
         confirm.click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         expect(confirm).to_be_visible()
         after = f2_page.locator("body").aria_snapshot()
         assert after != before
@@ -3657,7 +3528,7 @@ class TestInFlightDisabling:
         f2_page.wait_for_selector(f'#action-bar-{REC_F2_PLAIN}[data-armed="true"]')
         held = _hold_post(f2_page, "/action/confirm")
         f2_page.locator('[data-key-action="confirm"]').click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         assert f2_page.locator('[data-key-action="confirm"]').get_attribute(
             "disabled"
         ) is not None
@@ -3675,7 +3546,7 @@ class TestInFlightDisabling:
         held = _hold_post(f2_page, "/action/confirm")
         confirm = f2_page.locator('[data-key-action="confirm"]')
         confirm.click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         expect(confirm).to_have_css("opacity", "0.45")
         expect(confirm).to_have_css("cursor", "not-allowed")
         held["route"].fulfill(status=200, content_type="text/html", body="<div>ok</div>")
@@ -3689,7 +3560,7 @@ class TestInFlightDisabling:
         handle = f2_page.query_selector('[data-key-action="confirm"]')
         held = _hold_post(f2_page, "/action/confirm")
         f2_page.locator('[data-key-action="confirm"]').click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         held["route"].fulfill(
             status=200,
             content_type="text/html",
@@ -3776,7 +3647,7 @@ class TestInFlightDisabling:
         handle = f2_page.query_selector('[data-key-action="commit_drift_confirm"]')
         held = _hold_post(f2_page, "/action/commit-drift/confirm")
         f2_page.locator('[data-key-action="commit_drift_confirm"]').click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         # ROOT-CAUSED (2026-07-25): the earlier real "confirm" click above
         # (line ~1817) fails for real, and `action_confirm`'s failure
         # branch (routes.py ~1210) calls `_force_refresh(request,
@@ -3821,7 +3692,7 @@ class TestInFlightDisabling:
         handle = f2_page.query_selector('#proposal-bar [data-key-action="confirm"]')
         held = _hold_post(f2_page, "/proposal/confirm")
         f2_page.locator('#proposal-bar [data-key-action="confirm"]').click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         held["route"].fulfill(
             status=200,
             content_type="text/html",
@@ -3854,7 +3725,7 @@ class TestInFlightDisabling:
         f2_page.locator(".bulk-collapse-row input[name='covered_by']").fill("skill-md:s")
         held = _hold_post(f2_page, "/retire-bulk")
         button.click()
-        _wait_for_held(held)
+        _poll_held_actively(f2_page, held)
         assert button.get_attribute("disabled") is not None
         held["route"].fulfill(status=200, content_type="text/html", body="")
         expect(button).to_be_enabled()
@@ -3902,7 +3773,7 @@ class TestNeverPressedKeymapActions:
         _open(page, server, f"/record/{REC_PROP}")
         held = _hold_post(page, "/pane/start")
         page.keyboard.press("i")
-        _wait_for_held(held)
+        _poll_held_actively(page, held)
         assert held["route"].request.url.endswith(f"/record/{REC_PROP}/pane/start")
         held["route"].fulfill(status=200, content_type="text/html", body="<div>ok</div>")
 
@@ -3912,7 +3783,7 @@ class TestNeverPressedKeymapActions:
         _open(page, server, "/bucket/skill/t?queue=1")
         held = _hold_post(page, "/pane/start")
         page.keyboard.press("p")
-        _wait_for_held(held)
+        _poll_held_actively(page, held)
         assert held["route"].request.url.endswith("/bucket/skill/t/pane/start")
         held["route"].fulfill(status=200, content_type="text/html", body="<div>ok</div>")
 

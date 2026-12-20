@@ -107,19 +107,15 @@ class ServerHandle:
         return self._app.state.runner
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _start_server(ledger: Path, thread_name: str) -> Iterator[ServerHandle]:
     """The same uvicorn-in-thread bring-up `test_js_dom.py` uses (10 §0
     rules 7/8 — SELF_LEARN_HOME + XDG all under a pytest tmpdir, no
     network beyond 127.0.0.1, no global `os.environ` mutation: the route
     handlers shell `self-learn … --json` and `ledger._invoke_json` pins
     the sandbox home per call)."""
-    port = _free_port()
+    # Hand the bound socket to uvicorn so no other worker can claim the port.
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     env = EnvConfig(
         self_learn_home=ledger,
         ui_port=port,
@@ -138,7 +134,7 @@ def _start_server(ledger: Path, thread_name: str) -> Iterator[ServerHandle]:
 
     def _run() -> None:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(uv_server.serve())
+        loop.run_until_complete(uv_server.serve(sockets=[listener]))
 
     thread = threading.Thread(target=_run, name=thread_name, daemon=True)
     thread.start()

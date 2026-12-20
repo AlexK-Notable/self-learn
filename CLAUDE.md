@@ -42,15 +42,18 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   bisection. Read its own `suite rc=` line; an exit status read downstream of a
   pipe is the pipe's, not the runner's.
 - One file: `uv run --no-sync --project plugins/self-learn/cli pytest tests/<file>.py -p no:cacheprovider -q`.
-- UI suite: run FROM INSIDE the package — `cd plugins/self-learn/ui && uv run pytest -q`.
-  (`uv run --project plugins/self-learn/ui pytest` from the repo root collects the
-  CLI tree instead: `--project` sets the venv, not the collection root.) The browser
-  tests need Playwright's Chromium and fail loudly without it;
-  `SELF_LEARN_UI_NO_BROWSER=1` is the explicit opt-out. The UI venv carries no
-  pytest-xdist (no `-n`), and Playwright resolves its browsers through
-  `XDG_CACHE_HOME`, so a run that points that variable at a scratch directory must
-  also set `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` or every browser test
-  fails loudly. CI runs the whole UI suite on Linux, so any failure blocks.
+- UI suite: `plugins/self-learn/ui/scripts/suite` syncs the UI package and runs
+  pytest with eight workers. It accepts the CLI runner's `SUITE_WORKERS`,
+  `SUITE_SERIAL` and `SUITE_OUT` settings and prints the same `suite rc=` line.
+  For a single file after syncing, use
+  `cd plugins/self-learn/ui && uv run --no-sync pytest tests/<file>.py -q -p no:cacheprovider`.
+  Running pytest from the root with only `--project` can collect the CLI tree.
+  Browser tests require Playwright's Chromium. Install it once from the UI
+  package with `uv run --no-sync playwright install chromium-headless-shell`.
+  When redirecting `XDG_CACHE_HOME` to scratch, also set
+  `PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"` to keep that install
+  visible. `SELF_LEARN_UI_NO_BROWSER=1` is the explicit opt-out.
+  CI runs the whole UI suite on Linux, so any failure blocks.
 - Type check per package: `uv run --no-sync --project <pkg> pyright src`. The error
   count must not grow; compare before and after on the same machine.
 - `self-learn --selftest`, `self-learn doctor invocation`, and `self-learn doctor

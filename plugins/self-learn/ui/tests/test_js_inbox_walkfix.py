@@ -342,7 +342,7 @@ def test_a_request_that_does_not_redraw_the_bar_never_marks_it_busy(page, server
     held = []
     page.route("**/run", lambda route: held.append(route))
     page.click("[data-run-now]")
-    _wait_for(lambda: bool(held))
+    _wait_for(lambda: bool(held), page=page)
     try:
         assert page.locator("#ws-answer [data-send-reply]").count() == 1  # control
         assert page.locator("#ws-answer [aria-disabled]").count() == 0
