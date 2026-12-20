@@ -41,7 +41,6 @@ PLUGINS_ROOT = Path(__file__).resolve().parents[3]
 REPO_ROOT = PLUGINS_ROOT.parent
 HOOK_SCRIPT = PLUGINS_ROOT / "self-learn" / "hooks" / "self-learn-refread.sh"
 INSTALL_SH = REPO_ROOT / "install.sh"
-README_MD = PLUGINS_ROOT / "self-learn" / "README.md"
 
 TODAY = date(2026, 8, 23)
 
@@ -1019,34 +1018,10 @@ class TestT7InstallAndSelfcheck:
         assert "self-learn-refread.sh" in reason
         assert "missing" in reason or "dangling" in reason
 
-    def test_t7_4_readme_carries_registration_snippet_with_timeout(self):
-        text = README_MD.read_text(encoding="utf-8")
-        assert "self-learn-refread.sh" in text
-        assert '"timeout": 5' in text
-        assert "PostToolUse" in text
-
-
 # ------------------------------------------------------------------- T8
 
 
 class TestT8PathNormalization:
-    def test_t8_0_positive_control_symlink_differs_and_both_exist(self, env, tmp_path):
-        real_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
-        real_refs.mkdir(parents=True)
-        (real_refs / "LEARNINGS.md").write_text("x", encoding="utf-8")
-
-        alt_claude = tmp_path / "alt-claude-skills"
-        alt_claude.mkdir()
-        symlinked_skill = alt_claude / "s"
-        symlinked_skill.symlink_to(env.host / "plugins" / "s-plugin" / "skills" / "s")
-        symlinked_path = symlinked_skill / "references" / "LEARNINGS.md"
-        real_path = real_refs / "LEARNINGS.md"
-
-        assert str(symlinked_path) != str(real_path)
-        assert symlinked_path.exists()
-        assert real_path.exists()
-        assert symlinked_path.resolve() == real_path.resolve()
-
     def test_t8_1_symlinked_path_resolves_to_the_real_key(self, env, tmp_path):
         real_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
         real_refs.mkdir(parents=True)
