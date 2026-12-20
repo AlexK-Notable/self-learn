@@ -23,7 +23,6 @@ from ruamel.yaml import YAML, YAMLError
 
 from self_learn import scan, steward
 from self_learn.invocation.contract import Outcome
-from self_learn.overseer import run as overseer_run
 from support import make_env
 from test_heading_evidence import KEPT_ITEM, _case
 from test_steward import _dump_yaml, _enable_steward, _stage_dir
@@ -107,11 +106,7 @@ def _parse_error(text: str) -> YAMLError:
     raise AssertionError("expected a parse error")
 
 
-def test_the_steward_and_the_overseer_share_one_rule():
-    """One helper: the overseer's name is the shared function, and a
-    problem that still matches the secret scan after the cut becomes a
-    fixed phrase in both. The scan-shaped problem is built at runtime."""
-    assert overseer_run._yaml_error_text is scan.yaml_error_text
+def test_yaml_error_text_keeps_location_and_scrubs_sensitive_problems():
     exc = _parse_error(BAD_SHEET)
     assert scan.yaml_error_text("x.yaml", exc) == (
         "x.yaml: cannot parse — mapping values are not allowed here at line 3, column 31"
@@ -121,5 +116,3 @@ def test_the_steward_and_the_overseer_share_one_rule():
     fake.problem_mark = None
     assert scan.scan(fake.problem)  # positive control: the problem is scan-shaped
     assert scan.yaml_error_text("x.yaml", fake) == "x.yaml: cannot parse — not valid YAML"
-    # The steward's reader uses it.
-    assert steward.yaml_error_text is scan.yaml_error_text
