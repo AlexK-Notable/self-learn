@@ -330,6 +330,22 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # script-review seam caller) was dropped as VACUOUS by this landing's own refusal; it is anchor-side now.
     "test_invocation.py": Behaviour(
         nodes=72, dump_sha="669c652c7530f912015530f5be23d92b42c0f3a85379303b7f6a98f79c73b48a",
+        edited={
+            "func:test_lg1_twelve_byte_identical_log_lines":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_lg3b_miner_no_g_format":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_lg7_analyst_invocation_never_grows_worker_or_miner_log":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_fk2_each_fakestep_matches_sdkbackend_for_the_same_failure":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_wr1_invoke_claude_signature_and_never_raises":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_wr5_analyst_error_carries_cause_for_not_found_and_timeout":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_wr6_analyst_failure_mappings_are_byte_exact_and_rendered_through_log_templates":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+        },
     ),
     # 2026-08-30, ANCHOR ee62df0: RS8's `edited` exemption was dropped as
     # VACUOUS by this landing's refusal -- U-xdist landed, so the widened
@@ -357,6 +373,30 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # were dropped as VACUOUS by this landing's own refusal; those edits are anchor-side now.
     "test_invocation_sdk.py": Behaviour(
         nodes=139, dump_sha="885c9e888ac8ab0a22b547352469a381bdb9e43c0ed3fc067024e5f8ea312954",
+        missing={
+            "func:test_kl4a_pid_check_reddens_when_the_explicit_kill_is_disabled":
+                "2026-12-19 03-decisions.md S-256: a saved mutation run; it disables the kill in a copy and cannot fail when the product regresses. KL4 guards the kill.",
+            "func:test_op13_argv_read_set_is_closed":
+                "2026-12-19 03-decisions.md S-256: a source-text check that a removed argv relay stayed removed; the options_kwargs tests check the behaviour.",
+            "func:test_templates_byte_pinned_ro6":
+                "2026-12-19 03-decisions.md S-256: byte-pinned log wording nothing parses; the one template read end to end stays covered where it is read.",
+            "func:test_hg1_no_bare_claude_list_literal_outside_the_worker_invoke_claude_pattern":
+                "2026-12-19 03-decisions.md S-256: a lint over this test file itself; no product change can make it fail.",
+            "importfrom:self_learn.invocation.contract:Containment,DEGRADED_WORKER_CONTAINMENT,LOG_TEMPLATES,LogTemplates,Outcome,SessionSpec,containment_for":
+                "2026-12-19 03-decisions.md S-256: LogTemplates was imported only by the deleted RO6 test; the shorter import takes its place.",
+            "importfrom:self_learn.sdksession:teardown":
+                "2026-12-19 03-decisions.md S-256: imported only by the deleted KL4a mutation run.",
+        },
+        edited={
+            "func:test_kl7_pid_sidecar_present_during_and_absent_after":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_ou1_every_row_of_the_map_1_table":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_ou2_rc_synthetic_one_and_none_by_failure_kind":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+            "func:test_ev3_jsonl_written_at_the_right_path_with_meta_and_survives_a_timeout":
+                "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
+        },
     ),
     # 2026-11-01, attention round lane `surfaces` (design r2 §3.9, answer 1;
     # 03-decisions.md S-127): the worker's popups P1 and P2 were
@@ -386,6 +426,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # by this landing's own refusal; that edit is anchor-side now.
     "test_attrib.py": Behaviour(
         nodes=61, dump_sha="f36a93b6ba751affadfdc575d1ba8aeff03e3edb4ea2bb7e4560fd7d74a8cf02",
+        edited={
+            "func:test_in7_every_install_happens_under_the_lock":
+                "2026-12-19 03-decisions.md S-256: the source-count tail is dropped; the behaviour check that installs happen under the lock stays.",
+        },
     ),
     # 2026-10-24, ANCHOR 7cb185a (stmt-role): this row's 1 `edited` doors (the retirement's deleted and edited tests)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
@@ -409,6 +453,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
     "test_u_fake.py": Behaviour(
         nodes=26, dump_sha="3002f84a40b779129e22acbd441b019678e64abd95276aaf950a124f96bc81fb",
+        missing={
+            "func:test_sh2_fixture_retains_the_three_guarded_literals":
+                "2026-12-19 03-decisions.md S-256: it asserts where a test fixture computes two scratch paths; no product change can make it fail.",
+        },
         # 2026-08-30, ANCHOR a768696: the fourteen DS1-era `missing`
         # doors that lived here were dropped as VACUOUS by this
         # landing's own refusal -- u-armor's retirement is now at or
