@@ -488,7 +488,8 @@ def test_a_skill_rewritten_inside_the_window_is_marked_as_still_settling(tmp_pat
     _write_skill_lesson(home, "alpha", "lrn-aaaaaaf1")   # text written 3 days ago
     _write_skill_lesson(home, "gamma", "lrn-aaaaaaf2")   # text written 45 days ago
     _write_skill_lesson(home, "delta", "lrn-aaaaaaf3")   # not self-learn's: no write on record
-    _owned(home, {"alpha": days_ago(3), "gamma": days_ago(45)})
+    alpha_written = days_ago(3)  # read the clock once: a second call can land in the next second
+    _owned(home, {"alpha": alpha_written, "gamma": days_ago(45)})
     _tracked(home, [
         {"ts": days_ago(40), "kind": "skill-load", "skill": "beta", "session": SESSION_B,
          "loaded_at": days_ago(40)},
@@ -498,7 +499,7 @@ def test_a_skill_rewritten_inside_the_window_is_marked_as_still_settling(tmp_pat
     by = {entry["skill"]: entry for entry in row["value"]}
 
     assert set(by) == {"alpha", "gamma", "delta"}  # positive control: all three are listed
-    assert by["alpha"]["text_last_written"] == days_ago(3)
+    assert by["alpha"]["text_last_written"] == alpha_written
     assert by["alpha"]["days_since_text_written"] == 3
     assert by["alpha"]["settling"] is True          # a full window has not passed since the write
     assert by["gamma"]["days_since_text_written"] == 45
