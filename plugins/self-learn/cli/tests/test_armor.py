@@ -1074,9 +1074,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_node_total,
     ),
     "BEH5.export_counts": Measured(
-        value=(4, 5, 6, 10, 0, 4, 2, 0),
+        value=(4, 6, 6, 10, 0, 4, 2, 0),
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
+            "in a rehearsal of the landing at master c12f215: (4, 5, 6, 10, 0, 4, 2, 0) -> (4, 6, 6, 10, 0, 4, 2, 0); test_invocation_sdk.py gains one exported name, the shorter-teardown helper the sped-up tests import. "
+            "Previous entry: "
             "2026-08-28 §4.5/`B5`, transcribed at ANCHOR 6815503: per-file "
             "exported-name counts, anchor_set | head_set, derived with "
             "ast.ImportFrom (never a line regex). Scope CORRECTED 2026-08-29 "
@@ -1088,9 +1091,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_export_counts,
     ),
     "BEH5.export_total": Measured(
-        value=31,
+        value=32,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
+            "in a rehearsal of the landing at master c12f215: 31 -> 32; the sum of BEH5.export_counts, one more with it. "
+            "Previous entry: "
             "2026-08-28 §4.5/`B5`, transcribed at ANCHOR 6815503: the sum of "
             "BEH5.export_counts. Scope CORRECTED 2026-08-29 with it (gate r1 "
             "Minor 1) -- measured 31 -> 32 on the same head-only edit."
@@ -1098,9 +1104,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_export_total,
     ),
     "EXM3.census_missing": Measured(
-        value=0,
+        value=7,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
+            "in a rehearsal of the landing at master c12f215: 0 -> 7; the seven `missing` doors on test_invocation_sdk.py and test_u_fake.py (five tests that could not fail on a product regression, and two imports only they used). "
+            "Previous entry: "
             "2026-11-01, transcribed at ANCHOR 208289b from this module's own "
             "STALE refusal (um-basis): 9 -> 0; the attention round's test edits and deletions "
             "are anchor-side now. Previous entry: "
@@ -1132,9 +1141,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_census_missing,
     ),
     "EXM3.census_edited": Measured(
-        value=0,
+        value=12,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
+            "in a rehearsal of the landing at master c12f215: 0 -> 12; the twelve `edited` doors on test_invocation.py, test_invocation_sdk.py and test_attrib.py (eleven tests on a shorter real teardown, one with its source-count tail dropped). "
+            "Previous entry: "
             "2026-11-28, transcribed at ANCHOR 845af53 from this module's own "
             "STALE refusal (S-168 Windows backends landing): 2 -> 0; the KL4 and KL8 edits "
             "are anchor-side now. Previous entry: "
@@ -1219,9 +1231,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_census_edited,
     ),
     "BEH1.control_missing": Measured(
-        value=109,
+        value=111,
         scope=_SCOPE_HEAD,
         reason=(
+            "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
+            "in a rehearsal of the landing at master c12f215: 109 -> 111; the deleted tests are absent at HEAD and present at the retired control anchor c3b48e7, where two of them existed. "
+            "Previous entry: "
             "2026-11-01 attention round, lane surfaces (design r2 §3.9; S-127): 100 -> 109, "
             "the nine deleted test_worker.py popup tests are absent at HEAD and present at the "
             "retired control anchor c3b48e7. Previous entry: "
@@ -1240,9 +1255,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_control_missing,
     ),
     "BEH3.control_edited": Measured(
-        value=170,
+        value=173,
         scope=_SCOPE_HEAD,
         reason=(
+            "2026-12-19 03-decisions.md S-256, transcribed from this module's own STALE refusal "
+            "in a rehearsal of the landing at master c12f215: 170 -> 173; three of the edited tests did not already differ from the retired control c3b48e7. "
+            "Previous entry: "
             "2026-11-28 U-sdk §3.7 K-2b/K-5: stays 170; both KL4 and KL8 already differ "
             "from the retired control c3b48e7. Previous entry: "
             "2026-11-25 U-attrib §3.4 AD8/HY4 (S-166): 169 -> 170; HY4 now checks the staged "
