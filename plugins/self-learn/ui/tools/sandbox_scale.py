@@ -359,6 +359,8 @@ def seed_weekly(ledger: Path, now: datetime, lesson_id: str, clear: bool) -> tup
         json_file(ledger / "cases" / "runs" / f"{run}.json", {
             "version": 1, "actor": "overseer", "run_id": run, "status": "complete",
             "model": "sandbox-seed", "week": day, "date": day, "started": at.isoformat(),
+            # The local Sunday can already be Monday UTC in the question journal.
+            "published_at": stamp(at),
             "progress_at": at.isoformat(), "population_count": 18 + i,
             "findings": [{"kind": "examined", "lesson": lesson_id}],
             "decisions": {"staged": 0, "dropped": 0}, "questions": {"questions": current},

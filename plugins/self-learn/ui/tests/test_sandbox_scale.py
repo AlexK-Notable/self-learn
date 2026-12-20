@@ -19,6 +19,7 @@ from self_learn_ui.env import EnvConfig
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sandbox_ui as sandbox
+from sandbox_scale import seed_weekly
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX sandbox shims")
 
@@ -94,6 +95,18 @@ def test_analysed_approves_directly_into_dirty_target_refusal(isolated):
         )
         assert result.status_code == 200 and 'data-verb-error="true"' in result.text
         assert "commit-drift/arm" in result.text
+
+
+def test_sunday_evening_report_still_offers_its_question(isolated):
+    state, _, home = isolated
+    sandbox.prepare_world_env(state, ["owner-scale"])
+    # The report is dated Sunday locally, but the question timestamp is Monday UTC.
+    sunday = datetime.fromisoformat("2025-01-05T21:00:00-08:00")
+    items, dates = seed_weekly(home, sunday, "lrn-12345678", clear=False)
+    report = public(home, "weekly-report", date=dates[0], detail=True)
+    question = next(q for q in report["questions"] if q["subject_id"] == "q-original-recording")
+    assert question["state"] == "open", question["unavailable_reason"]
+    assert question["item_id"] == items["q-original-recording"]["id"]
 
 
 @pytest.fixture(params=["owner-scale", "owner-clear"])
