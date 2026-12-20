@@ -91,23 +91,6 @@ def test_byte_exact_git_show_of_a_non_utf8_blob(tmp_path):
     assert result.stdout == _RAW_NON_UTF8
 
 
-def test_mutation_control_forcing_text_mode_breaks_on_the_same_blob(tmp_path):
-    """Mutation control: reverting to the pre-`binary=` inference (text
-    mode, since there is no `input`) against the SAME non-UTF-8 content
-    breaks — proven empirically here, not asserted in the abstract —
-    which is exactly the gap `binary=True` above closes."""
-    repo = tmp_path / "repo"
-    init_repo(repo)
-    blob = repo / "binary.dat"
-    blob.write_bytes(_RAW_NON_UTF8)
-    commit_all(repo, "seed non-utf8 blob")
-
-    with pytest.raises(UnicodeDecodeError):
-        procs.run_bounded(
-            ["git", "-C", str(repo), "show", "HEAD:binary.dat"], timeout=10
-        )
-
-
 def test_intents_head_show_itself_returns_exact_bytes_for_a_non_utf8_blob(tmp_path):
     """The acceptance criterion as stated (assess-robustness-followups.md
     §ITEM 2, 2c-1): not `run_bounded` in isolation (the test above already

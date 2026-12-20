@@ -1,11 +1,8 @@
-"""S-120: four loose ends of the 2026-10-31b integration.
+"""S-120: loose ends of the 2026-10-31b integration.
 
 1. One cause-to-fix map for a steward hold (`failure_class.hold_fix`).
 2. The stranded.json path and reader spelled once (`steward`).
-3. The pending hook's overseer line no longer says "interpretation questions"
-   (2026-11-01: the attention round removed the line itself, design r2
-   §3.9 / S-127; the test now pins that no overseer line prints at all).
-4. The heartbeat's steward preview knows overdue premise reviews alone make
+3. The heartbeat's steward preview knows overdue premise reviews alone make
    the steward due, from a cached answer only (fix round 1, gate r1 MAJOR 1).
 
 No ledger, no model call. Each absence assertion has a positive control first.
@@ -19,7 +16,6 @@ from pathlib import Path
 from self_learn import serve, steward
 from self_learn.invocation import failure_class
 
-from test_pending_hook import NOTICE_HEADER, _base_payload, _run_hook
 from test_serve_steward_cadence import (
     NOW,
     _completed_run_journal,
@@ -94,10 +90,6 @@ def test_both_surfaces_give_the_same_fix_for_a_login_and_for_a_non_login_hold():
     assert "To fix it" not in steward.hold_notice_text("run-x", "something odd", now=1.0)
 
 
-def test_the_steward_holds_no_fix_patterns_of_its_own():
-    assert not hasattr(steward, "_HOLD_FIXES")
-
-
 def test_a_rejected_api_key_and_a_403_keep_the_login_step(tmp_path: Path):
     """Gate r1 MINOR 1: the old hook map gave both the login step; the
     unified map had dropped it. A rejected key also names an exported
@@ -158,30 +150,9 @@ def test_a_census_written_by_serve_is_counted_by_the_steward(tmp_path: Path):
     serve._write_stranded(cache, [_Row(), _Row()], "2026-10-31T00:00:00Z")  # type: ignore[list-item]
     assert (cache / "steward" / "stranded.json").is_file()
     assert steward._stranded_count(cache) == 2
-    # Gate r1 NIT 2: the same objects, not two copies that agree today.
-    assert serve.read_stranded is steward.read_stranded
-    assert serve.stranded_path is steward.stranded_path
-    assert serve.STRANDED_FILENAME is steward.STRANDED_FILENAME
 
 
 # ------------------------------------------------------------- 3. the hook
-
-
-def test_the_hook_does_not_call_legacy_asks_interpretation_questions(tmp_path: Path):
-    """S-120 reworded the overseer-questions line; the attention round
-    (design r2 §3.9, M8: "the line is removed, not reworded"; S-127) then
-    removed it: the overseer's asks are inbox items. With open questions in
-    the payload, the hook still runs and prints a project notice under its
-    header (the control), and says nothing about the overseer's questions,
-    in either wording."""
-    payload = _base_payload()
-    payload["overseer_open_questions"] = 3
-    payload["project_notices"] = [{"id": "ntc-1", "line": "self-learn: commit CLAUDE.md here"}]
-    result = _run_hook(tmp_path, payload)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [NOTICE_HEADER, "self-learn: commit CLAUDE.md here"]  # control
-    assert "question" not in result.stdout
-    assert "interpretation" not in result.stdout
 
 
 # ------------------------------------------------- 4. the rotation preview

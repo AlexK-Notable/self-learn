@@ -185,10 +185,6 @@ def test_proposal_lint_field_well_formed_validates():
     )
 
 
-def test_proposal_lint_absent_stays_valid():
-    validate_proposal(proposal_dict())  # no `lint` key at all — baseline sane
-
-
 def test_proposal_lint_sharpening_is_optional():
     validate_proposal(
         proposal_dict(lint={"trigger_recognizable": "yes", "why_present": True})

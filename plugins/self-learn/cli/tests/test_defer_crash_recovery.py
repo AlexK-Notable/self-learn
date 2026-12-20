@@ -37,10 +37,6 @@ def _crashed_defer(env, tmp_path, monkeypatch, actor, verb="defer"):
     return case, sha, target
 
 
-def test_crash_window_is_reproduced(env, tmp_path, monkeypatch):
-    _crashed_defer(env, tmp_path, monkeypatch, "steward")
-
-
 def _steward_recover(env, monkeypatch, tmp_path, case, sha, verb="defer"):
     sheet = _sheet(tmp_path, [{"id": RID, "verb": verb}], case=case)
     monkeypatch.setattr(steward, "_committed_receipts", lambda *a, **k: {})

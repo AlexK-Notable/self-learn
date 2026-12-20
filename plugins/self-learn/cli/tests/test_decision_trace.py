@@ -163,14 +163,6 @@ def _gates_with_t3_yes(
 # =========================================================================
 
 
-def test_traceless_proposal_validates_unchanged():
-    """A1: a trace-less proposal validates, identically with record_text=
-    supplied and omitted — the mandated third positive control."""
-    data = proposal_dict()
-    validate_proposal(data)
-    validate_proposal(data, record_text="irrelevant — gates is absent")
-
-
 def test_traceless_proposal_stays_fresh_and_analyzed(tmp_path):
     """A2: a real record + trace-less proposal, written + stamped, stays
     fresh and analyzed — S1 exercised through the real call sites."""
@@ -214,7 +206,9 @@ def test_validate_proposal_signature_is_backward_compatible():
 
 def test_flags_and_recommendation_absent_are_valid():
     """A5: gates/flags/recommendation absent independently and together."""
-    validate_proposal(proposal_dict())  # all three absent
+    traceless = proposal_dict()
+    validate_proposal(traceless)  # all three absent
+    validate_proposal(traceless, record_text="irrelevant — gates is absent")
     validate_proposal(proposal_dict(flags=["evidence-gap"], recommendation="route"))
     validate_proposal(proposal_dict(gates=_base_gates(), recommendation="route"))
     validate_proposal(proposal_dict(gates=_base_gates(), flags=[]))

@@ -46,13 +46,8 @@ Design notes:
     scanner cannot cleanly decode still gets scanned instead of quietly
     vanishing from the count -- the same failure shape as a mis-scoped
     pathspec vanishing files from `git grep`'s count.
-  - A positive control (below) proves the scanner itself still works:
-    `docs/specs/self-learn/` is DELIBERATELY unscrubbed (spec R-1 --
-    historical record) and is known today to carry real hits. If that
-    control ever finds zero, the scanner is broken (wrong pattern, wrong
-    root, wrong pathspec) and the all-clear from the plugins/ test below
-    cannot be trusted -- the "reads as pass when it can't see its
-    target" trap.
+  - A positive control plants matching strings in a scratch file to check
+    the scanner independently of what is in the checkout.
 """
 from __future__ import annotations
 
@@ -155,30 +150,8 @@ def test_no_personal_literals_under_plugins():
     )
 
 
-def test_positive_control_docs_specs_scanner_is_not_vacuous():
-    """Proves `_scan`/`_PATTERN` above actually find matches when matches
-    exist, so the zero result in `test_no_personal_literals_under_plugins`
-    means "scrubbed", not "this scanner can't see anything" -- the
-    vacuous-pass trap ac28695 records, reproduced here as a permanent
-    control instead of a one-off `pwd` check.
-
-    `docs/specs/self-learn/` is deliberately OUT of scope for the scrub
-    (spec R-1: the spec corpus is a historical record and ships as-is,
-    including a session post-mortem that narrates the user by name and
-    69 real commit SHAs) -- it is expected, not a bug, that this finds
-    real hits. Measured 2026-08-28: 23 of 151 tracked files. Assert only
-    >= 1: the exact count will drift as the corpus grows, and this
-    control's job is proof of life for the scanner, not a census."""
-    root = _repo_root()
-    files = _tracked_files(root, "docs/specs/self-learn/")
-    assert len(files) > 50, (
-        f"only {len(files)} tracked files found under docs/specs/self-learn/ "
-        "-- the pathspec or root is wrong"
-    )
-    hits = _scan(files)
-    assert len(hits) >= 1, (
-        "positive control found ZERO hits under docs/specs/self-learn/, "
-        "which is known to carry real ones -- the scanner is broken "
-        "(pattern, root, or pathspec), so the zero result from "
-        "test_no_personal_literals_under_plugins cannot be trusted either"
-    )
+def test_positive_control_scanner_finds_planted_literals(tmp_path):
+    path = tmp_path / "sample.txt"
+    literals = [_owner_login.upper(), _lan_prefix + "42", _old_host_nickname]
+    path.write_text("ordinary text\n" + "\n".join(literals) + "\n", encoding="utf-8")
+    assert _scan([path]) == {path: list(enumerate(literals, start=2))}

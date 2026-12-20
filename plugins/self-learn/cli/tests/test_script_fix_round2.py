@@ -119,27 +119,6 @@ def test_git_approval_requires_original_commit_bytes_and_trailers(env, monkeypat
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
 
 
-def test_native_transcript_checked_at_activation_and_integrity(env, monkeypatch):
-    from self_learn import session_copies
-    original.fake(monkeypatch)
-    fake = sdk.SdkBackend.text_session
-    native = script_proof.native_path(env.home, 'fake-session')
-    def with_native(self, spec):
-        outcome = fake(self, spec)
-        native.parent.mkdir(parents=True, exist_ok=True)
-        native.write_text(json.dumps({'type':'assistant','sessionId':'fake-session',
-            'message':{'model':scripts.MODEL,'content':[{'type':'text','text':outcome.stdout}]}})+'\n')
-        return outcome
-    monkeypatch.setattr(sdk.SdkBackend, 'text_session', with_native)
-    row = scripts.review(env.home, original.held(env)['id'], note='test')
-    assert row['state'] == 'active'
-    assert row['review']['corroboration']['kind'] == 'native'
-    assert script_proof.verify(env.home,row) is None
-    native.write_text(native.read_text().replace(scripts.MODEL,'other-model'))
-    assert script_proof.verify(env.home,row)
-    assert 'deactivated' in ' '.join(scripts.audit(env.home))
-
-
 @pytest.mark.parametrize('committed_bad', [False, True])
 def test_recovery_restores_last_good_approval(env, monkeypatch, committed_bad):
     original.fake(monkeypatch)

@@ -3227,6 +3227,10 @@ def test_a_selected_parked_case_decided_by_its_successor_counts_as_examined(tmp_
     # Positive control: the first successor landed, the second was dropped.
     assert cases.show(home, first_parked, evidence_only=False) is not None
     assert "case-b.yaml: dropped with sheet-b.yaml" in refused, refused
+    assert "unknown key" in refused
+    assert str(tmp_path) not in refused
+    assert Record.from_path(find_record_path(home, first_rid)).status == "rejected"
+    assert Record.from_path(find_record_path(home, second_rid)).status == "pending"
     assert f"case {first_parked}: not examined" not in refused, refused
     assert f"- Cases examined: {decided}, {first_parked} (2 of " in report, report
     assert (

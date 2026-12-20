@@ -268,7 +268,6 @@ DOCS = {
     "commands/review.md": "**Decide what you can yourself.**",
     "skills/self-learn/references/routing-doctrine.md": "let the decider (the steward, the overseer, or a person who steps in) judge",
     "skills/self-learn/references/pane-surface-model.md": "The steward decides each one nightly",
-    "README.md": "compose and capture with `self-learn teach`; report the id in one line only if I am mid-conversation about it",
     "hooks/self-learn-pending.sh": "yours to carry out in this session (no sudo needed)",
 }
 

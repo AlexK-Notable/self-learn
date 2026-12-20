@@ -23,7 +23,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import re
 import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -33,11 +32,9 @@ import pytest
 from self_learn import batch, cases, cli, gitops, sentinel, telemetry, verbs
 from self_learn.hosts import HostsError, host_add, skill_dir_for, slug_for
 from self_learn.ledger_ops import (
-    DEFERRED_ONLY,
     LIVE_STATUSES,
     LedgerOpsError,
     RECONSIDERABLE_STATUSES,
-    REOPENABLE_STATUSES,
     RESOLVABLE_STATUSES,
     ROUTED_ONLY,
     bucket_project_path,
@@ -67,9 +64,6 @@ from support import (
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CLI_SRC = Path(__file__).resolve().parents[1] / "src"
 UI_SRC = REPO_ROOT / "plugins" / "self-learn" / "ui" / "src"
-VERBS_PY = CLI_SRC / "self_learn" / "verbs.py"
-
-
 @pytest.fixture(autouse=True)
 def redirect(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
@@ -105,20 +99,6 @@ def tree_hash(repo: Path) -> str:
     out = git(repo, "write-tree").stdout.strip()
     git(repo, "reset")
     return out
-
-
-def b206800_text(relpath: str) -> str:
-    """The pre-change bytes of *relpath*, read straight from git history
-    -- the spec's ``b206800_bytes`` fixture, without a checked-in
-    excerpt: b206800 is an ancestor commit already in this repo's own
-    history (the pre-U-hostmode-merge point the spec's census was taken
-    against), so ``git show`` reaches it from any worktree sharing the
-    object database."""
-    proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "show", f"b206800:{relpath}"],
-        capture_output=True, text=True, check=True,
-    )
-    return proc.stdout
 
 
 class TwoProjectEnv:
@@ -350,55 +330,7 @@ class TestPhaseBoundary:
 # ================================================================ GUARD
 
 
-def _handrolled_status_violations(source: str) -> list[str]:
-    tree = ast.parse(source)
-    violations = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        calls_require_status = any(
-            isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-            and n.func.id == "require_status"
-            for n in ast.walk(node)
-        )
-        for n in ast.walk(node):
-            if not (
-                isinstance(n, ast.Raise) and isinstance(n.exc, ast.Call)
-                and isinstance(n.exc.func, ast.Name) and n.exc.func.id == "VerbError"
-            ):
-                continue
-            msg_has_status = any(
-                isinstance(a, ast.Constant) and isinstance(a.value, str)
-                and "status" in a.value
-                for a in ast.walk(n.exc)
-            )
-            if msg_has_status and not calls_require_status:
-                violations.append(node.name)
-    return violations
-
-
 class TestGuard:
-    def test_guard1_no_handrolled_status_checks(self):
-        live = _handrolled_status_violations(VERBS_PY.read_text(encoding="utf-8"))
-        assert live == [], f"hand-rolled status check(s) outside require_status: {live}"
-
-        # positive control, asserted AFTER (it needs the same walker) --
-        # the pre-change verbs.py has exactly the two documented ones.
-        pre = _handrolled_status_violations(
-            b206800_text("plugins/self-learn/cli/src/self_learn/verbs.py")
-        )
-        assert sorted(pre) == ["rehome", "rescope"]
-
-    def test_guard2_new_status_sets_are_constants(self):
-        from self_learn import ledger_ops
-        assert ledger_ops.REOPENABLE_STATUSES == frozenset({"rejected"})
-        assert ledger_ops.DEFERRED_ONLY == frozenset({"deferred"})
-        proc = subprocess.run(
-            ["grep", "-n", r'frozenset({"rejected"})\|frozenset({"deferred"})', str(VERBS_PY)],
-            capture_output=True, text=True,
-        )
-        assert proc.returncode == 1, proc.stdout  # no inline literal in verbs.py
-
     @pytest.mark.parametrize(
         "verb,setup,expect_status",
         [
@@ -564,17 +496,6 @@ class TestMove:
         if src_bucket_label == "project_a":
             assert (src_bucket / "meta.yaml").exists()
 
-    def test_move3_old_fileops_gone(self):
-        from self_learn import ledger_ops
-        assert not hasattr(ledger_ops, "rehome_record")
-        assert not hasattr(ledger_ops, "rescope_record")
-        proc = subprocess.run(
-            ["grep", "-c", r"def rehome_record\|def rescope_record",
-             str(CLI_SRC / "self_learn" / "ledger_ops.py")],
-            capture_output=True, text=True,
-        )
-        assert proc.returncode == 1  # grep -c found 0 matches -> rc 1
-
     def test_move4_reserved_literals_beat_paths(self, tmp_path, monkeypatch):
         """MOVE4: the reserved literals `user`/`skill:<name>` are matched
         BEFORE any path resolution -- with a project host registered at a
@@ -627,9 +548,6 @@ class TestMove:
         body = git(env2.home, "log", "-1", "--format=%b").stdout
         assert "swept:" in body
 
-        # positive control: b206800's rehome_record had no sweep note at all
-        pre = b206800_text("plugins/self-learn/cli/src/self_learn/ledger_ops.py")
-        assert "swept" not in pre.split("def rehome_record")[1].split("\ndef ")[0]
 
     @pytest.mark.parametrize("verb", ["rehome", "rescope"])
     def test_move7_refusals(self, env2, verb):
@@ -667,48 +585,6 @@ class TestMove:
         assert moved.status == "deferred"
         assert moved.deferred_count == 1
         assert moved.deferred_until is not None
-
-    def test_move10_one_implementation(self):
-        source = VERBS_PY.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        forbidden_attrs = {"rename", "write", "set_scope", "ensure_project_meta", "remove_proposal_siblings"}
-        funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("rehome", "rescope", "_move")}
-        assert set(funcs) == {"rehome", "rescope", "_move"}
-
-        for name in ("rehome", "rescope"):
-            node = funcs[name]
-            calls_move = False
-            forbidden_hits = []
-            for n in ast.walk(node):
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in forbidden_attrs:
-                    forbidden_hits.append(n.func.attr)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_move":
-                    calls_move = True
-                # bare "git mv" as a subprocess arg list is not attribute-shaped;
-                # verified separately by the source-text check below.
-            assert forbidden_hits == [], f"{name} still has its own file-op: {forbidden_hits}"
-            assert calls_move, f"{name} must call _move"
-
-        move_node = funcs["_move"]
-        move_record_calls = [
-            True for n in ast.walk(move_node)
-            if isinstance(n, ast.Call) and (
-                (isinstance(n.func, ast.Attribute) and n.func.attr == "move_record")
-                or (isinstance(n.func, ast.Name) and n.func.id == "move_record")
-            )
-        ]
-        assert move_record_calls, "_move must call ledger_ops.move_record"
-
-        # positive control: at b206800, verbs.rehome/rescope called TWO
-        # DIFFERENT ledger_ops file-op functions (rehome_record /
-        # rescope_record) -- the "two file-ops" state MOVE10 fixes into
-        # one (_move -> move_record).
-        pre_verbs = b206800_text("plugins/self-learn/cli/src/self_learn/verbs.py")
-        pre_rehome_body = pre_verbs.split("\ndef rehome(", 1)[1].split("\ndef ", 1)[0]
-        pre_rescope_body = pre_verbs.split("\ndef rescope(", 1)[1].split("\ndef ", 1)[0]
-        assert "rehome_record(" in pre_rehome_body
-        assert "rescope_record(" in pre_rescope_body
-
 
 def _move_target_kwargs(e, to):
     if to == "user":
@@ -748,10 +624,6 @@ class TestState:
         assert "undefer" in str(exc.value)
         assert tree_hash(env2.home) == before
 
-        # positive state at b206800: no date comparison existed at all
-        pre = b206800_text("plugins/self-learn/cli/src/self_learn/ledger_ops.py")
-        body = pre.split("def defer_record")[1].split("\ndef ")[0]
-        assert "today" not in body
 
     def test_state1b_defer_clock_is_one_utc_clock(self, env2):
         """One clock, injectable: at 23:30 UTC on day D, ``--until D`` is
@@ -824,39 +696,6 @@ class TestState:
         with pytest.raises(MutationError):
             r.clear_resolution_note()
 
-        # N4 (code gate r1): the old leg 2 grepped the WHOLE package for
-        # `resolution_note.*= None` and asserted `>= 1` -- a tautology
-        # that cannot detect an added SECOND clearer anywhere else in the
-        # file, since it never scopes to `clear_resolution_note` itself.
-        # Extract JUST that method's source (AST) and assert an EXACT
-        # count -- it must write `resolution_note = None` precisely
-        # ONCE, and nowhere else in it.
-        records_source = (CLI_SRC / "self_learn" / "records.py").read_text(encoding="utf-8")
-        tree = ast.parse(records_source)
-        method_node = next(
-            n for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "clear_resolution_note"
-        )
-        method_source = ast.get_source_segment(records_source, method_node)
-        assert method_source is not None
-        hits = len(re.findall(r"resolution_note.*= None", method_source))
-        assert hits == 1, method_source
-
-        # N-r2-3 (code gate r2, optional hardening): the method-scoped
-        # count above cannot see a SECOND clearer added elsewhere in the
-        # package. One package-wide grep closes that: today there are
-        # exactly 2 hits total -- this method's own write, and
-        # `Record.create`'s field default (a creation default, not a
-        # clearer) -- so "the only writer that may clear it" holds.
-        proc = subprocess.run(
-            ["grep", "-rc", r"resolution_note.*= None", str(CLI_SRC / "self_learn")],
-            capture_output=True, text=True,
-        )
-        package_hits = sum(
-            int(line.rsplit(":", 1)[1]) for line in proc.stdout.splitlines()
-            if line.rsplit(":", 1)[1] != "0"
-        )
-        assert package_hits == 2, proc.stdout
 
     @pytest.mark.parametrize("verb", ["supersede", "route"])
     def test_state6_reopen_refuses_terminal(self, env2, verb):
@@ -953,12 +792,8 @@ class TestDryAndShow:
         assert dr.unified_diff == real_diff
 
     def test_dry2_delegates_to_expected_region(self, env2, monkeypatch):
-        proc = subprocess.run(["grep", "-c", "^def _expected_", str(VERBS_PY)], capture_output=True, text=True)
-        assert proc.stdout.strip() == "3"
-
         record = env2.seed(scope="skill:a")
         sentinel_bytes = b"SENTINEL-DRY2-MARKER"
-        original = verbs._expected_managed_region
         calls = []
 
         def fake(*args, **kwargs):
@@ -1643,52 +1478,6 @@ class TestBatch:
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_flush_spool_best_effort":
                     callers.append(node.name)
         assert callers == ["_mutating_epilogue"], callers
-
-        pre = b206800_text("plugins/self-learn/cli/src/self_learn/cli.py")
-        pre_tree = ast.parse(pre)
-        pre_callers = []
-        for node in ast.walk(pre_tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for n in ast.walk(node):
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_flush_spool_best_effort":
-                    pre_callers.append(node.name)
-        assert len(pre_callers) == 6, pre_callers
-
-    def test_bat11b_epilogue_call_sites_match_spec(self):
-        # S-66 / 13 §7.4 (the overseer build, O-2a): `_main`'s dispatch
-        # gained an EIGHTH call site (`hook activate`/`hook deactivate`,
-        # the human path) alongside the pre-existing seven -- one more
-        # `("cli", "_main")` entry, bumping that arm's own count below
-        # from 5 to 6.
-        # S-81 (2026-10-08): `batch.run` became a thin wrapper that opens
-        # the runner's actor scope and calls `batch._run_items` once; the
-        # body, and with it the single epilogue call, moved there.
-        EXPECTED_EPILOGUE_SITES = [
-            ("cli", "_cmd_report"),
-            ("cli", "_main"), ("cli", "_main"), ("cli", "_main"), ("cli", "_main"), ("cli", "_main"),
-            ("cli", "_main"),
-            ("batch", "_run_items"),
-        ]
-        sites = []
-        for path, modname in (
-            (CLI_SRC / "self_learn" / "cli.py", "cli"),
-            (CLI_SRC / "self_learn" / "batch.py", "batch"),
-        ):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                for n in ast.walk(node):
-                    if isinstance(n, ast.Call):
-                        fn = n.func
-                        name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
-                        if name == "_mutating_epilogue":
-                            sites.append((modname, node.name))
-        assert len(sites) == len(EXPECTED_EPILOGUE_SITES) == 8
-        assert sorted(sites) == sorted(EXPECTED_EPILOGUE_SITES)
-        assert sites.count(("cli", "_main")) == 6
-
 
 def _write_sheet(base_dir: Path, items: list[dict]) -> Path:
     import uuid

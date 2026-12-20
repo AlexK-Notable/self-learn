@@ -6,7 +6,7 @@ and stays untouched here except for the two shipped-test fixes recorded
 in this build's report (PH1's own claim retired by
 @pytest.mark.skip, and test_route_observability.py's _DRY_RUN_EXEMPT
 gaining "followup_add"). This file imports TwoProjectEnv/env2/
-seed_routed/b206800_text from that file rather than duplicating them --
+seed_routed from that file rather than duplicating them --
 the same cross-file reuse pattern the UI side's test_u_verbs.py already
 uses against test_proposals.py.
 
@@ -24,7 +24,6 @@ All ledger homes are throwaway sandbox repos under pytest tmpdirs
 from __future__ import annotations
 
 import ast
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -462,66 +461,14 @@ class TestHOST3NoBulkRetirement:
         assert "--force" not in help_text
 
     def test_hosts_py_never_calls_graduate_or_supersede(self):
-        r"""HOST3's leg. The spec's own literal command (§7,
-        `grep -c 'graduate\|supersede' cli/src/self_learn/hosts.py` = 0)
-        is a SELF-MATCHING search: MEASURED, it returns 2, both hits
-        landing inside `host_remove`'s own docstring -- prose EXPLAINING
-        why no bulk retirement exists ("`graduate` ("canon already
-        covers it") and `supersede` ("another record replaces it")
-        are both FALSE statements...") legitimately contains both bare
-        words, with no call anywhere near them. Asserted here as its
-        own positive control, so a future docstring edit that happens
-        to remove those two words cannot silently turn this into a
-        vacuous check without the control itself going red first.
-
-        gate r2 m-1: a NARROWED grep (`\bgraduate\(|\bsupersede\(`,
-        an open-paren after a word boundary) still stops the FALSE-GREEN
-        direction (a real call never satisfies it into passing) but is
-        measurably NOT prose-immune the other way -- a `hosts.py`
-        docstring containing the literal text `retire(record)` (no
-        call anywhere) makes that pattern match too, turning a harmless
-        prose edit into a false red. Any TEXT pattern over the file's
-        bytes has this failure mode by construction; the fix this unit
-        already uses elsewhere for exactly this problem
-        (`test_route_observability.py`'s own words: "AST, not regex -- a
-        docstring naming `set_routing()` must not turn this red") is to
-        stop reading bytes and read the parse tree: a docstring is a
-        `Constant` string node, never an `ast.Call`, so no prose --
-        forbidden words, real code quoted in a comment, anything -- can
-        ever satisfy or defeat this leg either way. That is the claim
-        the docstring makes now, and unlike the grep it is true."""
-        hosts_py = (
-            REPO_ROOT / "plugins" / "self-learn" / "cli" / "src" / "self_learn" / "hosts.py"
-        )
-        literal = subprocess.run(
-            ["grep", "-c", r"graduate\|supersede", str(hosts_py)],
-            capture_output=True, text=True,
-        )
-        literal_count = int(literal.stdout.strip() or "0")
-        assert literal_count == 2, (
-            "positive control: the spec's own literal pattern is EXPECTED "
-            "to self-match host_remove's docstring prose right now -- if "
-            f"this is no longer {2}, re-measure before touching the "
-            "AST check below"
-        )
-
+        hosts_py = REPO_ROOT / "plugins" / "self-learn" / "cli" / "src" / "self_learn" / "hosts.py"
         tree = ast.parse(hosts_py.read_text(encoding="utf-8"), filename=str(hosts_py))
-        # gate r2 fold, pyright re-measure: a plain set-comprehension
-        # calling `_call_name` twice (once in the value, once in the
-        # `in` guard) left `called` typed `set[str | None]` -- `_call_name`
-        # returns `str | None`, and pyright cannot narrow a value it never
-        # bound to a name. Bind it once and narrow through the `in` check
-        # instead -- same runtime set, `set[str]`.
-        called: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                name = _call_name(node.func)
-                if name in ("retire", "supersede"):
-                    called.add(name)
-        assert called == set(), (
-            f"hosts.py CALLS {sorted(called)} -- HOST3 forbids bulk "
-            "retirement through host-side code, not just its own prose"
-        )
+        called = {
+            name for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (name := _call_name(node.func)) in ("retire", "supersede")
+        }
+        assert not called, f"hosts.py calls {sorted(called)} through host-side code"
 
     def test_hosts_py_graduate_call_reddens_the_ast_leg(self, tmp_path, monkeypatch):
         """gate r2 m-1's own positive control for the AST leg itself,

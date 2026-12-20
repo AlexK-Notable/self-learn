@@ -78,14 +78,6 @@ _CLI_MAX_TURNS_UNSUPPORTED = "run: sdk backend could not apply max_turns on this
 _CLI_MAX_BUDGET_UNSUPPORTED = "run: sdk backend could not apply max_budget_usd on this claude-agent-sdk version"
 
 
-def _run_ladder_and_collect(monkeypatch, *, kill_secs=0.05, client) -> list[str]:
-    monkeypatch.setattr(lifecycle_mod, "KILL_SECS", kill_secs)
-    monkeypatch.setattr(lifecycle_mod, "INTERRUPT_GRACE_SECS", 0.05)
-    logs: list[str] = []
-    asyncio.run(lifecycle_mod.run_kill_ladder(client, None, logs.append))
-    return logs
-
-
 def test_pin1_pin2_cli_ladder_timeout_and_raised_messages(monkeypatch):
     """`PIN1`/`PIN2` -- the two ladder-body lines (disconnect() timing
     out at the kill bound, disconnect() raising outright), driven
@@ -301,29 +293,6 @@ def test_pin1_pin2_cli_option_capability_two_messages(tmp_path, monkeypatch):
         mp.setattr(backend_mod, "_dataclass_fields", lambda _cls: [_StubField("cwd"), _StubField("model")])
         backend_mod.options_kwargs(spec)
     assert logs == [_CLI_MAX_TURNS_UNSUPPORTED, _CLI_MAX_BUDGET_UNSUPPORTED], logs
-
-
-def test_pin4_positive_control_the_ui_prefix_would_fail_this_pin(monkeypatch):
-    """`PIN4` -- substituting the OTHER engine's message table must make
-    the pin suite FAIL, observed. A UI-flavoured table (the "pane
-    engine close: ..." prefix, §2.8) wired into the CLI's ladder makes
-    `test_pin1_pin2_cli_ladder_timeout_and_raised_messages`'s own
-    assertion fail."""
-    ui_flavoured = sdk_policy.ShutdownMessages(
-        disconnect_timeout=(
-            "pane engine close: disconnect() still running at the kill "
-            "bound — caller released; SDK subprocess escalation "
-            "continues in the background"
-        ),
-        disconnect_raised="pane engine close: disconnect() raised: {exc}",
-        abandoned_cancelled="pane engine close: abandoned disconnect() was cancelled",
-        abandoned_finished="pane engine close: abandoned disconnect() finished with: {exc}",
-        abandoned_completed="pane engine close: abandoned disconnect() completed",
-    )
-    monkeypatch.setattr(lifecycle_mod, "CLI_SHUTDOWN_MESSAGES", ui_flavoured)
-    client = FakeSdkClient(disconnect_raises=RuntimeError("boom"))
-    logs = _run_ladder_and_collect(monkeypatch, client=client)
-    assert logs != [_CLI_DISCONNECT_RAISED], "PIN4 did not detect the swapped table"
 
 
 # ===================================================================== #

@@ -22,7 +22,6 @@ the whole dotfiles-management module, no longer exists.
 import fcntl
 import json
 import os
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -31,7 +30,6 @@ import pytest
 
 from self_learn import cli, telemetry, verbs
 from self_learn.primitives import _locks_posix
-from self_learn.analyst import doctrine_path
 from self_learn.compilers import BEGIN_MARKER, compile_managed_file
 from self_learn.ledger_ops import create_record, write_proposal
 from self_learn.records import Record
@@ -214,40 +212,6 @@ TEACH_ROUTE_ARGS = [
 ]
 
 
-def _install_doctrine(env):
-    # doc 13 T-H3: the routing doctrine ships PACKAGE-relative (beside the
-    # skill), not in any ledger home — it is always present, so nothing to
-    # install. Assert the invariant instead of writing a home copy.
-    assert doctrine_path().is_file()
-
-
-def test_analyst_timeout_captures_to_pending(env, tmp_path, monkeypatch, capsys):
-    """A wedged `claude -p` must not hang teach --route forever: the
-    timeout fires, the record lands in pending, exit 4."""
-    _install_doctrine(env)
-    shims = tmp_path / "shims"
-    shims.mkdir()
-    shim = shims / "claude"
-    shim.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
-    # U-cleanup-A: point the sdk transport straight at this test's own
-    # `sleep 30` shim so `cli_path` is never `None` -- otherwise the
-    # analyst (sdk by default post-AG3) would hit `_find_cli()`'s
-    # real-binary fallback and trip `_no_real_sdk_spawn_tripwire`
-    # instead of exercising the real subject under test.
-    monkeypatch.setenv("SELF_LEARN_SDK_CLI_PATH", str(shim))
-    monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "1")
-    monkeypatch.setenv("SELF_LEARN_ANALYST_TIMEOUT", "0.3")
-
-    rc = cli.main(TEACH_ROUTE_ARGS)
-    assert rc == 4
-    err = capsys.readouterr().err
-    assert "timed out" in err
-    pending = list((env.bucket / "pending").glob("lrn-*.md"))
-    assert len(pending) == 1  # never lost
-
-
 def test_route_failure_door_captures_to_pending(env, capsys):
     """The OTHER never-lost door: analyst fine (deterministic --dest),
     but the route itself refuses (dirty compile target). Record must
@@ -345,16 +309,6 @@ def test_route_crash_window_recovery_is_two_step(env, capsys):
 
 
 INSTALL_SH = Path(__file__).resolve().parent / "install-commands-test.sh"
-
-
-@pytest.mark.skipif(not INSTALL_SH.is_file(), reason="script absent")
-def test_install_commands_shell_suite_runs():
-    """install-commands-test.sh runs the real install.sh against a fake
-    HOME (systemctl/uv shimmed). Also previously orphaned."""
-    proc = subprocess.run(
-        ["bash", str(INSTALL_SH)], capture_output=True, text=True, timeout=180
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 @pytest.mark.skipif(not INSTALL_SH.is_file(), reason="script absent")

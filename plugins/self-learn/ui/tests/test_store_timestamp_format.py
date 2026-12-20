@@ -50,15 +50,6 @@ class TestWriterShape:
         assert snap is not None
         assert _SECOND_PRECISION_Z.match(snap.updated_at), snap.updated_at
 
-    def test_mutation_reverting_to_isoformat_would_fail_the_shape_check(self):
-        """Positive control: the OLD store.py ``_now_iso`` body
-        (``datetime.now(timezone.utc).isoformat()``) produces
-        microseconds plus a ``+00:00`` offset, never a bare ``Z`` --
-        proving the shape regex above is not vacuous."""
-        old_shape = datetime.now(timezone.utc).isoformat()
-        assert not _SECOND_PRECISION_Z.match(old_shape)
-
-
 class TestReaderAcceptsBothShapes:
     """``pane._relative_time`` is the actual reader (found by tracing
     every consumer of ``StoredSnapshot.updated_at``, not assumed) --

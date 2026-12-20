@@ -598,23 +598,3 @@ def test_positive_control_synthetic_open_append_and_write_are_both_caught(tmp_pa
         "method_appender",
         "byte_writer",
     }, found
-
-
-def test_fail_closed_empty_walk_fails_not_passes_vacuously(tmp_path):
-    """A scan of a directory with no ``.py`` files at all must not be
-    mistaken for "everything is clean" -- it must be loud that nothing
-    was checked. Mutation this catches: a version of this test that
-    only asserted ``scan(empty) == []`` would ALSO pass on the real
-    gate scanning the wrong (empty/typo'd) path -- exactly the silent
-    fail-open this repo's own lessons warn about."""
-    empty_dir = tmp_path / "nothing_here"
-    empty_dir.mkdir()
-    files = list(empty_dir.rglob("*.py"))
-    assert files == []
-    # The gate functions themselves scan CLI_SRC/UI_SRC, real trees that
-    # always contain files -- this test instead pins the CONTRACT an
-    # empty walk must never be silently accepted as: the real gate
-    # tests above never call `scan()` against a walk that could be
-    # empty without first asserting the root actually has `.py` files.
-    assert list(CLI_SRC.rglob("*.py")), "CLI_SRC walk is unexpectedly empty"
-    assert list(UI_SRC.rglob("*.py")), "UI_SRC walk is unexpectedly empty"

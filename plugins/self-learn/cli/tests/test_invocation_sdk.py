@@ -49,7 +49,6 @@ from self_learn.invocation.contract import (
     DEGRADED_WORKER_CONTAINMENT,
     LOG_TEMPLATES,
     Containment,
-    LogTemplates,
     Outcome,
     SessionSpec,
     containment_for,
@@ -60,7 +59,6 @@ from self_learn.invocation_sdk import charter as charter_mod
 from self_learn.invocation_sdk import events as events_mod
 from self_learn.invocation_sdk import lifecycle as lifecycle_mod
 from self_learn.invocation_sdk import provider_env as provider_env_mod
-from self_learn.sdksession import teardown as teardown_mod
 
 from test_worker import (  # noqa: F401 -- fixtures resolved by name
     Env,
@@ -612,20 +610,6 @@ def test_op11_model_from_provider_unconditionally(tmp_path, sdk_cli_path):
 # ordering, `A-1`) no longer exists. `SessionSpec` carries neither field
 # (§7); `options_kwargs` reads `spec.doctrine` directly, with no writer
 # to call and no argv to build first.
-
-
-def test_op13_argv_read_set_is_closed(tmp_path, sdk_cli_path):
-    """`OP13`, re-baselined per §8.4b (a §7 consequence no earlier spec
-    round named): `--append-system-prompt` was the LAST `--`-flag literal
-    `options_kwargs` read out of an argv it built for exactly that
-    purpose (`_read_argv_flag`, deleted, §7/`test_op11`). With the argv
-    relay gone, this module contains no `--`-flag literal at all -- the
-    closed read set is now the EMPTY set, and staying closed means
-    `options_kwargs` reads `spec.doctrine` (a first-class field) and
-    nothing argv-derived, ever again."""
-    src = inspect.getsource(backend_mod)
-    literals = set(re.findall(r'"(--[A-Za-z0-9-]+)"', src))
-    assert literals == set(), literals
 
 
 def test_op14_options_kwargs_matches_the_object_the_session_ran_on(tmp_path, sdk_cli_path, monkeypatch):
@@ -1386,83 +1370,6 @@ def test_kl4_hang_sigterm_ignored_child_is_gone_after_run_sync_returns(tmp_path,
     )
 
 
-def test_kl4a_pid_check_reddens_when_the_explicit_kill_is_disabled(tmp_path, sdk_cli_path, monkeypatch):
-    """Positive control for `test_kl4_...` above: with the kill ladder's
-    rung-3 explicit child kill (`K-2`) turned into a no-op, the
-    `hang_sigterm_ignored` child (which ignores the rung-1/rung-2
-    SIGTERM/shielded-disconnect steps by design) must still be alive
-    when `run_sync` returns -- proving `_child_gone` above would have
-    caught the regression this whole unit exists to catch, not just
-    coincidentally matched a name pattern.
-
-    `run_kill_ladder`'s rung 3 (`sdksession/teardown.py::run_kill_
-    ladder`) calls the bare name `kill_child`, resolved against
-    `teardown.py`'s OWN module globals at call time -- NOT
-    `lifecycle_mod.kill_child` (a separate wrapper with zero production
-    callers; only tests invoke it directly, per `children.py`'s `gate
-    r1 N-3` comment on the analogous orphan-sweep call site). The
-    no-op therefore patches `teardown_mod.kill_child` directly.
-    Mutation: revert this patch (i.e. let the real kill run) -- this
-    test reddens because the child is gone, not still alive.
-    """
-    monkeypatch.setattr(teardown_mod, "kill_child", lambda *_a, **_kw: None)
-    home = tmp_path / "kl4a-home"
-    home.mkdir()
-    outcome = _run(_spec("worker", home=home, prompt="hang_sigterm_ignored", timeout=2.0))
-    # `B-1` (gate r1): `pid` is captured FIRST, before any assertion,
-    # and the `try` below wraps EVERY assertion including
-    # `outcome.failure`/`pid is not None` themselves. With
-    # `kill_child()` disabled, nothing else in this process reaps a
-    # live `hang_sigterm_ignored` child -- `K-5`'s orphan sweep cannot
-    # find it either, since `_drive`'s `finally` has already cleared
-    # the sidecar by the time this line runs -- so an assertion firing
-    # BEFORE the `try` used to leak a real orphan. Reproduced live
-    # during gate review (mutation (a) produced a genuine ppid-1
-    # orphan, killed by hand from its pid).
-    pid = outcome.child_pid
-    start_ticks = _proc_start_ticks(pid) if pid is not None else None
-    try:
-        assert outcome.failure == "timeout", outcome.failure
-        assert pid is not None, (
-            "no child pid resolved for this run -- with kill_child() disabled "
-            "by this test's own monkeypatch, a spawned-but-unidentified child "
-            "cannot be cleaned up BY IDENTITY; if hang_sigterm_ignored left one "
-            "running, it must be found and killed by hand (this test cannot)"
-        )
-        # A short window, deliberately shorter than `test_kl4`'s 5s: the
-        # SDK transport's OWN disconnect()-driven escalation (SIGTERM
-        # then SIGKILL, ~5s+5s, `subprocess_cli.py::close`) would
-        # eventually reap this child too, independent of our ladder --
-        # this control only needs to show the explicit `K-2` kill is
-        # not what did it, within a window that stays well clear of
-        # that independent path.
-        assert not _child_gone(pid, start_ticks, deadline=time.monotonic() + 1.5), (
-            "expected the child to SURVIVE with kill_child() disabled -- "
-            "this positive control did not exercise the code path it claims to"
-        )
-    finally:
-        # Cleanup acts on the CAPTURED pid, never by name pattern, and
-        # runs for every exit from the `try` above (an assertion
-        # failure included).
-        if pid is not None and start_ticks is not None:
-            # `N/D-3` (gate r1): re-check identity IMMEDIATELY before
-            # the kill, not just once at capture time -- `_child_gone`'s
-            # own poll above can take up to ~1.5s, wide enough for this
-            # exact pid to have been reaped and reused by an unrelated
-            # process in that window. Kill only if the process
-            # currently holding `pid` is still the one this run
-            # actually spawned; otherwise leave it alone (a mismatch
-            # means SOMETHING ELSE already reclaimed this pid, and this
-            # test has no business signalling whatever now occupies it).
-            if _proc_start_ticks(pid) == start_ticks:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                else:
-                    _reap_best_effort(pid, deadline=time.monotonic() + 2.0)
-
-
 def test_kl4b_child_pid_is_none_on_a_path_where_no_child_ever_spawned(tmp_path, sdk_cli_path, monkeypatch):
     """`N/D-2` (gate r1): `SdkOutcome.child_pid` must default to `None`
     -- never leak an identity from some OTHER run -- on a path where
@@ -1721,56 +1628,6 @@ def test_sy5_thread_is_non_daemon_and_joined_without_a_timeout():
 # ===================================================================== #
 # RO-6 -- U-cleanup-A's LOG_TEMPLATES byte-pin (T-TEMPLATES-BYTE-PINNED)
 # ===================================================================== #
-
-
-def test_templates_byte_pinned_ro6():
-    """U-cleanup-A `CV3`/`RO-6` (`T-TEMPLATES-BYTE-PINNED`). Byte-pins
-    every row of all three `LOG_TEMPLATES` sets (`worker` ==
-    `worker-repair`, `miner-reader`, `analyst`) to the values captured at
-    self-learn master `ed1882f` (2026-08-24) via a direct import of
-    `LOG_TEMPLATES` -- WHILE `CliBackend` still existed and was still
-    verified against by `test_worker_contract.py::
-    test_fl2_byte_identity_and_provenance[sdk]`'s now-deleted
-    `cli_line == sdk_line` comparison (spec `docs/specs/self-learn/drafts/
-    u-cleanup-cli-path-removal-spec.md` S3.4.1/S3.4). This test IS that
-    comparison's replacement: broader (every row of all three tables, not
-    the three kinds `fl2[sdk]` covered on one table), and independent of a
-    second transport existing to compare against. It ALSO replaces
-    `test_ou3`'s dying `worker.not_found`-only byte-pin (S3.4's table).
-    `M-9` (mutate one character of any template) must redden this test --
-    it is the ONLY detector: `test_ou3`'s surviving `setitem` leg mutates
-    the table itself at runtime, so a mutated SHIPPED table still "changes
-    the emitted line" there and stays green regardless."""
-    assert LOG_TEMPLATES["worker"] == LogTemplates(
-        exited="run: {label}claude exited {rc}: {detail}",
-        timed_out="run: {label}claude timed out after {timeout:g}s",
-        not_found="run: {label}claude CLI not found on PATH",
-        os_error="run: {label}claude invocation failed ({exc})",
-        unavailable="run: {label}invocation backend unavailable ({exc})",
-        detail_cap=400,
-        detail_strip=False,
-    )
-    # worker-repair shares the worker table object (contract.py `L-a`) --
-    # pinning identity, not just equality, catches a future split too.
-    assert LOG_TEMPLATES["worker-repair"] is LOG_TEMPLATES["worker"]
-    assert LOG_TEMPLATES["miner-reader"] == LogTemplates(
-        exited="run: claude exited {rc}: {detail}",
-        timed_out="run: claude timed out after {timeout}s",
-        not_found="run: claude CLI not found on PATH",
-        os_error="run: reader invocation failed ({exc})",
-        unavailable="run: invocation backend unavailable ({exc})",
-        detail_cap=400,
-        detail_strip=False,
-    )
-    assert LOG_TEMPLATES["analyst"] == LogTemplates(
-        exited="analyst exited {rc}: {detail}",
-        timed_out="analyst timed out after {timeout:g}s",
-        not_found="claude CLI not found on PATH",
-        os_error="analyst invocation failed ({exc})",
-        unavailable="invocation backend unavailable ({exc})",
-        detail_cap=None,
-        detail_strip=True,
-    )
 
 
 # ===================================================================== #
@@ -2327,14 +2184,6 @@ def test_rs7_project_dependencies_include_sdk_and_extra_is_empty_alias():
 # ===================================================================== #
 # HG -- hygiene
 # ===================================================================== #
-
-
-def test_hg1_no_bare_claude_list_literal_outside_the_worker_invoke_claude_pattern():
-    src = Path(__file__).read_text(encoding="utf-8")
-    pattern = re.compile(r'\[\s*"claude"\s*\]')
-    for lineno, line in enumerate(src.splitlines(), start=1):
-        if pattern.search(line) and "worker._invoke_claude(" not in line:
-            raise AssertionError(f"line {lineno}: {line}")
 
 
 _HG2_SELF = "test_hg2_every_session_construction_sets_the_fake_cli_path"

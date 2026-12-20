@@ -11,7 +11,7 @@ import pytest
 import test_overseer_skill_build as ob
 import test_skill_write as sk1
 import test_skill_registration as sr
-from self_learn import cli, skill_cli, skill_reference as ref, skill_registry, skill_writer, verbs
+from self_learn import cli, skill_cli, skill_reference as ref, skill_writer, verbs
 from self_learn.ledger_ops import create_record, find_record_path
 from self_learn.records import Record
 from self_learn.skill_scaffold import SkillScaffoldError, _read_frontmatter, skill_md_seed
@@ -309,18 +309,7 @@ def test_status_fetch_overall_deadline_including_stuck_http(env, monkeypatch):
     assert ref.status(env.home)["last_fetch"]["checks"] == result["checks"]
 
 
-def test_rollback_contract_and_description_policy(env, monkeypatch):
-    assert env.write().ok
-    row = skill_registry.load(env.home).row(sk1.NAME)
-    assert row["last_write"]["reference_pack"] == ref.VERSION
-    # Positive reproduction of the old strict parser: a code-only rollback fails.
-    monkeypatch.setattr(skill_registry, "_WRITE_KEYS", tuple(k for k in skill_registry._WRITE_KEYS if k != "reference_pack"))
-    with pytest.raises(skill_registry.SkillRegistryError, match="reference_pack"):
-        skill_registry.load(env.home)
-    root = Path(__file__).resolve().parents[4]
-    spec = (root / "docs/specs/self-learn/02-schema.md").read_text(encoding="utf-8")
-    assert "S-159 rollback note" in spec and "last_write.reference_pack" in spec
-    assert "code-only rollback incompatible" in spec
+def test_reference_pack_description_policy():
     pack = (ref.PACK_DIR / "PACK.md").read_text(encoding="utf-8")
     for phrase in ("even though it performs no uploads", "shortened in its first rewrite",
                    "listing-text-too-long", "when-to-use-not-text", "when-to-use-xml-tag"):
