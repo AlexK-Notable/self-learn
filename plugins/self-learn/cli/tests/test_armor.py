@@ -274,7 +274,12 @@ _NO_WORKER_POPUPS_REASON = (
 
 ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # --- FIXTURES: ground truth, whole-file byte-pinned (section 4.3) -
-    "support.py": Fixture(),  # 62 importers  (NEW under this unit -- FIX3)
+    "support.py": Fixture(  # 62 importers  (NEW under this unit -- FIX3)
+        repinned=(
+            "cfec64b79434daf69e06e0bc4411481704149aacb8a48865f260d2c591a180a0",
+            "2026-12-20 03-decisions.md S-256 (6): the git helper decodes git's text output as UTF-8 on every host instead of the locale's encoding.",
+        ),
+    ),
     # r1 gate fold note: support.py briefly carried a `repinned` entry
     # (U-verbs' force_past_deferred, landed at 9c7ebdd) while ANCHOR sat
     # at 99d310e; a second landing-chain round (U-land-spec, 8c7a220,
@@ -388,6 +393,8 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
                 "2026-12-19 03-decisions.md S-256: imported only by the deleted KL4a mutation run.",
         },
         edited={
+            "func:test_kl5_getpgid_guard_via_recorders_no_real_signal":
+                "2026-12-20 03-decisions.md S-256 (6): the recorders replace os.getpgid and os.killpg, which Windows lacks; the test gains the shared Unix-only mark and its body is unchanged.",
             "func:test_kl7_pid_sidecar_present_during_and_absent_after":
                 "2026-12-19 03-decisions.md S-256: the test reaches the same teardown branch through short_sdk_teardown, a shorter real wait; what it asserts is unchanged.",
             "func:test_ou1_every_row_of_the_map_1_table":
@@ -442,6 +449,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
     "test_route_cli.py": Behaviour(
         nodes=59, dump_sha="64de0b46f124f0d9d07466034c651626409282127b6a5d57e4ab7edfabf305b3",
+        edited={
+            "func:test_analyst_analyze_bad_home_refuses_pre_spawn":
+                "2026-12-20 03-decisions.md S-256 (6): only the parameter with a directory nobody can enter needs a POSIX search bit; that one parameter gains the shared Unix-only mark.",
+        },
     ),
     # 2026-09-20, ANCHOR 1a0220b (liveness landing): A12's `edited` door (U7's cases block in the
     # batch prompt) was dropped as VACUOUS by this landing's own refusal; U7
@@ -658,8 +669,8 @@ def _tree_sources(rev: str | None):
         if stream.read(1) != b"\n":
             raise AssertionError(f"truncated git cat-file response for {path}")
         try:
-            # Match the universal newlines and encoding of text=True.
-            yield path, io.TextIOWrapper(io.BytesIO(data)).read()
+            # Match universal newlines, decoding source as UTF-8 on every host.
+            yield path, io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
         except UnicodeDecodeError:
             continue
 
