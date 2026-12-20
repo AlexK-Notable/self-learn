@@ -6,18 +6,15 @@ run that must outlive the command that started it) and ``async_owned_child``
 with ``stop_owned``, ``terminate_owned`` and ``release_owned`` (the web UI's
 verb runner and ask runner start asyncio children and stop their whole tree).
 
-Linux tests prove each POSIX copy makes the call of the site it copies: the
-CLI sites are run for real against a spy, and the web UI's calls and stop
-sequences are taken from the UI's own source (its package is not installed in
-the CLI's environment) and run against the same fakes as the facade. Windows
+Linux tests check the CLI launch sites and POSIX owned-process interface
+against spies for subprocess calls, signal targets and bounded waits.
+Windows
 tests drive real processes: launchers in jobs that allow or forbid breakaway,
 consoles shared or not, and Python stand-ins that report what they received.
 """
 
 from __future__ import annotations
 
-import __future__
-import ast
 import asyncio
 import gc
 import inspect
@@ -45,10 +42,6 @@ linux = pytest.mark.skipif(sys.platform != "linux", reason="Linux process contra
 #: python.exe is a launcher whose PID differs from the Python it starts).
 _BASE = getattr(sys, "_base_executable", sys.executable)
 _PURELIB = sysconfig.get_paths()["purelib"]
-#: The web UI's spawn and stop code as it stood before it moved onto this
-#: interface (S-189): frozen excerpts, compared with the POSIX side.
-#: The UI's own tests check that its code now calls the interface.
-_UI_BEFORE = Path(__file__).resolve().parent / "fixtures" / "ui-before-owned-children"
 #: What a Python process exits with when a console control event ends it.
 _STATUS_CONTROL_C_EXIT = 0xC000013A
 _DETACHED_PROCESS = 0x00000008
@@ -188,35 +181,12 @@ def test_detached_copy_matches_overseer_notify(monkeypatch, tmp_path):
     assert (expected["cwd"], expected["env"], expected["start_new_session"]) == (None, None, True)
 
 
-def _ui_tree(name):
-    path = _UI_BEFORE / f"{name}.txt"
-    assert path.is_file(), path
-    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-
-
-def _ui_exec_calls(name):
-    return [node for node in ast.walk(_ui_tree(name)) if isinstance(node, ast.Call)
-            and ast.unparse(node.func) in ("create_subprocess_exec", "asyncio.create_subprocess_exec")]
-
-
 _UI_ENV = {"SELF_LEARN_HOME": "/scratch/home", "PATH": "/usr/bin"}
 
 
 @linux
-@pytest.mark.parametrize("site", ["runner.py:0", "ask_runner.py:0", "ask_runner.py:1", "ask_runner.py:2"])
-def test_async_copy_matches_each_ui_spawn(monkeypatch, site):
-    """The keyword arguments of each ``create_subprocess_exec`` call in the web
-    UI, evaluated from its source, bind to the same arguments as the call the
-    facade makes when handed the same stdin, stdout, stderr and env."""
-    name, index = site.split(":")
-    assert len(_ui_exec_calls("runner.py")) == 1 and len(_ui_exec_calls("ask_runner.py")) == 3
-    call = _ui_exec_calls(name)[int(index)]
-    names = {"asyncio_subprocess": asyncio.subprocess, "full_env": _UI_ENV,
-             "self": SimpleNamespace(_full_env=lambda: _UI_ENV)}
-    keywords = {kw.arg: eval(compile(ast.Expression(kw.value), name, "eval"), names) for kw in call.keywords}
-    assert set(keywords) <= {"env", "stdin", "stdout", "stderr", "start_new_session"}, keywords
-    assert keywords["start_new_session"] is True
-
+@pytest.mark.parametrize("stdin", [None, asyncio.subprocess.PIPE, asyncio.subprocess.DEVNULL])
+def test_async_owned_child_starts_a_new_session_with_the_requested_streams(monkeypatch, stdin):
     seen = []
 
     async def spy(*args, **kwargs):
@@ -224,18 +194,17 @@ def test_async_copy_matches_each_ui_spawn(monkeypatch, site):
         return "process"
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-    passed = {key: keywords[key] for key in ("stdin", "stdout", "stderr") if key in keywords}
-    assert asyncio.run(procs.async_owned_child("self-learn", "verb", env=keywords["env"], **passed)) == "process"
+    pipe = asyncio.subprocess.PIPE
+    streams = {} if stdin is None else {"stdin": stdin}
+    assert asyncio.run(
+        procs.async_owned_child("self-learn", "verb", env=_UI_ENV, stdout=pipe, stderr=pipe, **streams)
+    ) == "process"
     [(args, kwargs)] = seen
     assert args == ("self-learn", "verb")
-    signature = inspect.signature(asyncio.subprocess.create_subprocess_exec)
-
-    def bound(kw):
-        arguments = signature.bind("self-learn", **kw)
-        arguments.apply_defaults()
-        return arguments.arguments
-
-    assert bound(kwargs) == bound(keywords)
+    assert kwargs.get("stdin") == stdin
+    assert kwargs["stdout"] == kwargs["stderr"] == pipe
+    assert kwargs["env"] == _UI_ENV
+    assert kwargs["start_new_session"] is True
 
 
 class _FakeProc:
@@ -245,23 +214,6 @@ class _FakeProc:
 
     async def wait(self):  # never awaited: the recording wait_for decides
         return self.returncode
-
-
-def _ui_stop_sequence(kind):
-    """Compile the UI's own stop code from its source, in a namespace whose
-    ``os`` and ``wait_for`` are the scenario's recorders."""
-    if kind == "runner":
-        tree = _ui_tree("runner.py")
-        wanted = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  and n.name in ("_signal_group", "_terminate_then_kill")]
-    else:
-        tree = _ui_tree("ask_runner.py")
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RealAskRunner")
-        wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_signal_group"]
-        wanted += [n for n in cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_terminate"]
-    assert len(wanted) == 2, [n.name for n in wanted]
-    module = ast.Module(body=wanted, type_ignores=[])
-    return compile(module, kind, "exec", flags=__future__.annotations.compiler_flag, dont_inherit=True)
 
 
 #: Windows has no SIGKILL; the table is only used by Linux tests.
@@ -310,74 +262,65 @@ def _recorders(scenario, proc, log):
     return getpgid, signaller("killpg"), signaller("kill"), wait_for
 
 
+_GETPGID = ("getpgid", 4100)
+_TERM_GROUP = ("killpg", 4100, signal.SIGTERM)
+_KILL_GROUP = ("killpg", 4100, _SIGKILL)
+_WAIT = ("wait", 2.5)
+_ESCALATION = [_GETPGID, _TERM_GROUP, _WAIT, _GETPGID, _KILL_GROUP]
+_STOP_SEQUENCES = {
+    "exits-on-term": [_GETPGID, _TERM_GROUP, _WAIT],
+    "needs-kill": [*_ESCALATION, _WAIT],
+    "ignores-both": [*_ESCALATION, _WAIT],
+    "gone-at-term": [_GETPGID, _TERM_GROUP],
+    "gone-at-kill": _ESCALATION,
+    "already-exited": [],
+    "not-a-leader": [_GETPGID, ("kill", 4100, signal.SIGTERM), _WAIT],
+    "getpgid-lookup": [_GETPGID],
+}
+
+
 @linux
-@pytest.mark.parametrize("site", ["runner", "ask"])
+@pytest.mark.parametrize("wait_after_lost_kill", [False, True])
 @pytest.mark.parametrize("scenario", sorted(_SCENARIOS))
-def test_stop_sequence_equals_the_ui(monkeypatch, site, scenario):
-    """Signals, their targets and the waits between them, in order, for the
-    UI's code and for ``terminate_owned`` (``wait_after_lost_kill=True`` for
-    the ask runner, whose SIGKILL result is ignored)."""
-    exited = _SCENARIOS[scenario][3]
+def test_terminate_owned_sends_signals_and_bounds_waits(monkeypatch, wait_after_lost_kill, scenario):
+    proc = _FakeProc(returncode=0 if _SCENARIOS[scenario][3] else None)
+    log, asked = [], []
+    getpgid, killpg, kill, wait_for = _recorders(scenario, proc, log)
+    monkeypatch.setattr(os, "getpgid", getpgid)
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(asyncio, "wait_for", wait_for)
+    asyncio.run(procs.terminate_owned(
+        proc, kill_grace=2.5, wait_after_lost_kill=wait_after_lost_kill, soft_request=asked.append,
+    ))
 
-    def run_ui():
-        proc, log = _FakeProc(returncode=0 if exited else None), []
-        getpgid, killpg, kill, wait_for = _recorders(scenario, proc, log)
-        names = {"os": SimpleNamespace(getpgid=getpgid, killpg=killpg, kill=kill), "signal": signal,
-                 "wait_for": wait_for, "asyncio": SimpleNamespace(wait_for=wait_for),
-                 "TimeoutError": TimeoutError, "ProcessLookupError": ProcessLookupError}
-        exec(_ui_stop_sequence(site), names)
-        if site == "runner":
-            asyncio.run(names["_terminate_then_kill"](proc, kill_grace=2.5))
-        else:
-            asyncio.run(names["_terminate"](SimpleNamespace(_kill_grace=2.5), proc))
-        return log
-
-    def run_facade():
-        proc, log = _FakeProc(returncode=0 if exited else None), []
-        getpgid, killpg, kill, wait_for = _recorders(scenario, proc, log)
-        with monkeypatch.context() as patch:
-            patch.setattr(os, "getpgid", getpgid)
-            patch.setattr(os, "killpg", killpg)
-            patch.setattr(os, "kill", kill)
-            patch.setattr(asyncio, "wait_for", wait_for)
-            asyncio.run(procs.terminate_owned(proc, kill_grace=2.5, wait_after_lost_kill=site == "ask",
-                                              soft_request=asked.append))
-        return log
-
-    asked = []
-    expected = run_ui()
-    assert run_facade() == expected
+    expected = _STOP_SEQUENCES[scenario]
+    if scenario == "gone-at-kill" and wait_after_lost_kill:
+        expected = [*expected, _WAIT]
+    assert log == expected
     assert asked == [], "POSIX ignores soft_request: SIGTERM is its soft stop"
-    if scenario == "needs-kill":  # the control: the recorders saw a full escalation
-        assert expected == [("getpgid", 4100), ("killpg", 4100, signal.SIGTERM), ("wait", 2.5),
-                            ("getpgid", 4100), ("killpg", 4100, signal.SIGKILL), ("wait", 2.5)]
 
 
 @linux
 @pytest.mark.parametrize("hard", [False, True])
 @pytest.mark.parametrize("answer", ["leader", "other", "lookup"])
-def test_stop_owned_sends_what_the_ui_signal_group_sends(monkeypatch, hard, answer):
-    """One stop, compared with both UI copies of ``_signal_group`` (the
-    runner's takes the process, the ask runner's its PID)."""
-    sig = signal.SIGKILL if hard else signal.SIGTERM
+def test_stop_owned_signals_the_group_only_when_the_child_leads_it(monkeypatch, hard, answer):
+    sig = _SIGKILL if hard else signal.SIGTERM
     scenario = {"leader": "ignores-both", "other": "not-a-leader", "lookup": "getpgid-lookup"}[answer]
-    results, asked = [], []
-    for site in ("runner", "ask", "facade"):
-        proc, log = _FakeProc(), []
-        getpgid, killpg, kill, _ = _recorders(scenario, proc, log)
-        if site == "facade":
-            with monkeypatch.context() as patch:
-                patch.setattr(os, "getpgid", getpgid)
-                patch.setattr(os, "killpg", killpg)
-                patch.setattr(os, "kill", kill)
-                returned = procs.stop_owned(proc, hard=hard, soft_request=asked.append)
-        else:
-            names = {"os": SimpleNamespace(getpgid=getpgid, killpg=killpg, kill=kill), "signal": signal}
-            exec(_ui_stop_sequence(site), names)
-            returned = names["_signal_group"](proc if site == "runner" else proc.pid, sig)
-        results.append((returned, log))
-    assert results[0] == results[1] == results[2]
-    assert results[2][0] is (answer != "lookup")
+    proc = _FakeProc()
+    log, asked = [], []
+    getpgid, killpg, kill, _ = _recorders(scenario, proc, log)
+    monkeypatch.setattr(os, "getpgid", getpgid)
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(os, "kill", kill)
+
+    sent = procs.stop_owned(proc, hard=hard, soft_request=asked.append)
+    assert sent is (answer != "lookup")
+    assert log == {
+        "leader": [_GETPGID, ("killpg", 4100, sig)],
+        "other": [_GETPGID, ("kill", 4100, sig)],
+        "lookup": [_GETPGID],
+    }[answer]
     assert asked == [], "POSIX ignores soft_request"
 
 
