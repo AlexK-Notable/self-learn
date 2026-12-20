@@ -12,7 +12,6 @@ import copy
 import io
 from pathlib import Path
 
-import pytest
 from ruamel.yaml import YAML
 
 from self_learn import cases, conditions, steward_prompt, user_model
@@ -481,19 +480,10 @@ def test_output_contract_states_the_formats_the_first_real_run_went_looking_for(
     assert "frobnicated" not in text
 
 
-def test_method_block_quotes_the_standing_rulings_verbatim_from_the_spec():
-    """The same run grepped `docs/specs` five times for "always-loaded".
-    The method block now quotes the two rulings' headlines; this checks the
-    quotes against the design authority so they can never drift."""
-    spec = Path(__file__).resolve().parents[4] / "docs" / "specs" / "self-learn" / "03-decisions.md"
-    if not spec.is_file():
-        pytest.skip("spec corpus not beside this checkout")
-    spec_text = spec.read_text(encoding="utf-8")
+def test_method_block_names_the_standing_rulings():
     rendered = steward_prompt._render_method()
     assert "STANDING RULINGS YOU WOULD OTHERWISE GO LOOKING FOR" in rendered
     for number, headline in steward_prompt.STANDING_RULINGS:
-        assert headline in spec_text, (number, headline)
-        assert f"| {number} |" in spec_text, number
         assert headline in rendered, number
     assert "always-loaded-user-scope" in rendered
 

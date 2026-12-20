@@ -13,7 +13,7 @@ from test_mining_engine import (  # fixtures and the established fake model seam
 
 def write(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+    path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
     return path
 
 
@@ -103,12 +103,12 @@ def test_unavailable_new_sighting_is_marked_and_later_converges(home, root):
     origin = 'transcript:late#L2'
     assert miner._rejected_counter_bump('lrn-1', origin) == 1
     path = miner.miner_dir()/'rejected-sightings.json'
-    assert json.loads(path.read_text())['lrn-1'] == ['newline-v1:' + origin]
+    assert json.loads(path.read_text(encoding='utf-8'))['lrn-1'] == ['newline-v1:' + origin]
     write(root/PROJECT/'late.jsonl', [
         {'uuid': 'first', 'type': 'user', 'message': {'content': 'a\u2028b'}},
         {'uuid': 'same', 'type': 'user', 'message': {'content': 'moment'}}])
     assert miner._rejected_counter_bump('lrn-1', origin) == 1
-    assert json.loads(path.read_text())['lrn-1'] == ['uuid:same']
+    assert json.loads(path.read_text(encoding='utf-8'))['lrn-1'] == ['uuid:same']
 
 
 def test_sighting_uuid_collapses_a_fork_copy(home, root):
@@ -117,16 +117,16 @@ def test_sighting_uuid_collapses_a_fork_copy(home, root):
     write(root/PROJECT/'fork.jsonl', rows)
     assert miner._rejected_counter_bump('lrn-1', 'transcript:parent#L1') == 1
     assert miner._rejected_counter_bump('lrn-1', 'transcript:fork#L1') == 1
-    assert json.loads((miner.miner_dir()/'rejected-sightings.json').read_text())['lrn-1'] == ['uuid:shared']
+    assert json.loads((miner.miner_dir()/'rejected-sightings.json').read_text(encoding='utf-8'))['lrn-1'] == ['uuid:shared']
 
 
 def test_unavailable_raw_sighting_keeps_exact_origin_dedupe(home, root):
     path = miner.miner_dir()/'rejected-sightings.json'
     origin = 'transcript:missing#L3'
-    path.write_text(json.dumps({'lrn-1': [origin]}))
-    assert json.loads(path.read_text())['lrn-1'] == [origin]
+    path.write_text(json.dumps({'lrn-1': [origin]}), encoding='utf-8')
+    assert json.loads(path.read_text(encoding='utf-8'))['lrn-1'] == [origin]
     assert miner._rejected_counter_bump('lrn-1', origin) == 1
-    assert json.loads(path.read_text())['lrn-1'] == [origin]
+    assert json.loads(path.read_text(encoding='utf-8'))['lrn-1'] == [origin]
 
 
 @pytest.mark.parametrize('uuid', [None, 'sub'])
@@ -138,13 +138,13 @@ def test_subagent_old_key_suppresses_a_new_lf_moment(home, root, uuid):
     write(root/PROJECT/'sess/subagents/agent-x.jsonl', rows)
     origin = 'transcript:sess/subagents/agent-x.jsonl#L3'
     path = miner.miner_dir()/'rejected-sightings.json'
-    path.write_text(json.dumps({'lrn-1': [origin]}))
+    path.write_text(json.dumps({'lrn-1': [origin]}), encoding='utf-8')
     old = miner._follow_origin(origin, legacy=True)
     assert old is not None
     assert old.line == 2 and old.subagent_file == 'subagents/agent-x.jsonl'
     assert miner._rejected_counter_bump('lrn-1', origin) == 2
     if not uuid:
-        assert json.loads(path.read_text())['lrn-1'] == [
+        assert json.loads(path.read_text(encoding='utf-8'))['lrn-1'] == [
             'newline-v1:transcript:sess/subagents/agent-x.jsonl#L2', 'newline-v1:' + origin]
 
 

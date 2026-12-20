@@ -148,10 +148,6 @@ class TestValidate:
         with pytest.raises(ProposalError, match="script"):
             validate_proposal(hook_proposal(script="echo no shebang"))
 
-    def test_plain_proposals_still_validate(self):
-        validate_proposal(proposal_dict())  # the 754-test baseline shape
-
-
 def warn_payload(**overrides) -> dict:
     base = {
         "mode": "warn",

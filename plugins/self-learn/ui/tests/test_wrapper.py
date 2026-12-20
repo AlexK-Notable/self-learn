@@ -230,6 +230,11 @@ _NAMESPACE_SKIP_REASON = (
 )
 
 
+#: What the masked `/usr/bin` holds: the programs the wrapper (and a
+#: planted stub) execute from there, and nothing else.
+_MASKED_USR_BIN = "env bash dirname readlink"
+
+
 def _run_wrapper_uv_masked(
     *,
     tmp_path: Path,
@@ -249,15 +254,16 @@ def _run_wrapper_uv_masked(
 
     Technique: `/usr/local/bin` is replaced outright with an empty
     tmpfs (nothing there is needed by the wrapper). `/usr/bin` is
-    replaced with a CLONE -- a fresh directory of symlinks pointing at
-    a separately bind-mounted MIRROR of the real `/usr/bin` (so every
-    other binary, `env` included -- the wrapper's own shebang target --
-    keeps working exactly as before) -- EXCLUDING `uv` (or replacing it
-    with a stub, when `plant_stub_uv_at` asks for one). The mirror
-    indirection is load-bearing: a symlink placed directly at
-    `/usr/bin/<name> -> /usr/bin/<name>` would, once the clone is
-    mounted OVER `/usr/bin`, resolve to ITSELF (ELOOP) -- the mirror
-    lives at a separate, stable path the swap never touches.
+    replaced with a tmpfs holding COPIES of the only programs this run
+    executes from it -- `env` (the wrapper's and the stub's shebang),
+    `bash`, `dirname` and `readlink` (the hermetic PATH's targets) --
+    and no `uv` (or a stub, when `plant_stub_uv_at` asks for one).
+    Copies, not links: the earlier clone of symlinks into a bind mount
+    of the real `/usr/bin` resolved on Arch but not on GitHub's Ubuntu
+    runner, where every link dangled once the clone covered `/usr/bin`
+    (`exec: env: not found`, CI run 50588165040). A copy in a tmpfs
+    this namespace mounts itself depends on no path outside it. If the
+    wrapper ever needs another program, the run fails naming it.
 
     A brand-new mount namespace this test creates is never visible
     outside it and never propagates back to the real host (confirmed
@@ -268,19 +274,9 @@ def _run_wrapper_uv_masked(
 
     Gate r4 Nit 1 (elevated -- this codebase already paid for
     `U-cachelit`'s lesson about exactly this class of leak): the
-    mirror and clone directories used to be created via `mktemp -d`
-    INSIDE the namespace's own bash script, landing on the REAL,
-    shared `/tmp` -- a mount namespace tears down the MOUNTS it
-    creates when its last process exits, but the mirror/clone
-    directories themselves are ordinary filesystem objects on the real
-    `/tmp`, never namespace-scoped, so they silently outlived every
-    run (measured: 2 directories per invocation, one holding the
-    ~5,962-entry symlink clone of `/usr/bin`, never cleaned). Both are
-    now created by THIS function, under the caller's own `tmp_path` --
-    a location the pytest harness already owns and manages -- and
-    removed in a `finally` covering every exit path (normal return,
-    a non-zero wrapper exit, a subprocess timeout, or any other
-    exception), not merely relied upon to eventually age out.
+    staging directory is created by THIS function, under the caller's
+    own `tmp_path`, never on the shared `/tmp` from inside the
+    namespace, and removed on every exit path.
 
     `plant_stub_uv_at` (`"usr-local-bin"` or `"usr-bin"`) writes a
     distinguishable, non-network stub `uv` at that location BEFORE the
@@ -291,60 +287,40 @@ def _run_wrapper_uv_masked(
     if plant_stub_uv_at not in (None, "usr-local-bin", "usr-bin"):
         raise ValueError(f"unknown plant_stub_uv_at: {plant_stub_uv_at!r}")
 
-    # Gate r4 Nit 1: genuine context managers, not a manual mkdtemp +
-    # try/finally -- `tempfile.TemporaryDirectory` guarantees cleanup on
-    # every exit path via its own `__exit__`, INCLUDING the case a bare
-    # try/finally around two separate `mkdtemp()` calls gets wrong: if
-    # the SECOND `TemporaryDirectory.__enter__` ever raised, the first's
-    # `__exit__` still fires (Python's `with A, B:` is nested `with A:
-    # with B:`, verified directly). `ignore_cleanup_errors=True` matches
-    # this file's own risk posture elsewhere (never let a CLEANUP
-    # failure mask the actual test result).
-    with (
-        tempfile.TemporaryDirectory(
-            prefix="ns-mirror-bin-", dir=str(tmp_path), ignore_cleanup_errors=True
-        ) as mirror_bin_str,
-        tempfile.TemporaryDirectory(
-            prefix="ns-clone-bin-", dir=str(tmp_path), ignore_cleanup_errors=True
-        ) as clone_bin_str,
-    ):
-        mirror_bin = Path(mirror_bin_str)
-        clone_bin = Path(clone_bin_str)
-
-        plant_local = ""
-        plant_bin = ""
-        if plant_stub_uv_at == "usr-local-bin":
-            plant_local = (
-                "printf '#!/usr/bin/env bash\necho "
-                "\"NAMESPACE_PLANTED_UV: $*\"\n' > /usr/local/bin/uv\n"
-                "chmod 0755 /usr/local/bin/uv\n"
-            )
-        elif plant_stub_uv_at == "usr-bin":
-            plant_bin = (
-                "printf '#!/usr/bin/env bash\necho "
-                "\"NAMESPACE_PLANTED_UV: $*\"\n' > \"$CLONE_BIN/uv\"\n"
-                "chmod 0755 \"$CLONE_BIN/uv\"\n"
-            )
-
-        wrapper_argv = " ".join(
-            shlex.quote(a) for a in [str(WRAPPER), *args]
+    plant_local = ""
+    plant_bin = ""
+    if plant_stub_uv_at == "usr-local-bin":
+        plant_local = (
+            "printf '#!/usr/bin/env bash\\necho "
+            "\"NAMESPACE_PLANTED_UV: $*\"\\n' > /usr/local/bin/uv\n"
+            "chmod 0755 /usr/local/bin/uv\n"
         )
+    elif plant_stub_uv_at == "usr-bin":
+        plant_bin = (
+            "printf '#!/usr/bin/env bash\\necho "
+            "\"NAMESPACE_PLANTED_UV: $*\"\\n' > \"$STAGING/uv\"\n"
+            "chmod 0755 \"$STAGING/uv\"\n"
+        )
+
+    wrapper_argv = " ".join(shlex.quote(a) for a in [str(WRAPPER), *args])
+    # `ignore_cleanup_errors=True`: never let a CLEANUP failure mask the
+    # actual test result.
+    with tempfile.TemporaryDirectory(
+        prefix="ns-usr-bin-", dir=str(tmp_path), ignore_cleanup_errors=True
+    ) as staging:
         script = f"""
 set -euo pipefail
-shopt -s nullglob
 mount --make-rprivate / 2>/dev/null || true
 [ -d /usr/local/bin ] || mkdir -p /usr/local/bin
 mount -t tmpfs tmpfs /usr/local/bin
-{plant_local}MIRROR_BIN={shlex.quote(str(mirror_bin))}
-CLONE_BIN={shlex.quote(str(clone_bin))}
-mount --bind /usr/bin "$MIRROR_BIN"
-for e in "$MIRROR_BIN"/*; do
-  name="$(basename "$e")"
-  if [ "$name" = "uv" ]; then continue; fi
-  ln -s "$e" "$CLONE_BIN/$name"
+{plant_local}STAGING={shlex.quote(staging)}
+mount -t tmpfs tmpfs "$STAGING"
+for name in {_MASKED_USR_BIN}; do cp -L "/usr/bin/$name" "$STAGING/$name"; done
+{plant_bin}mount --bind "$STAGING" /usr/bin
+for name in {_MASKED_USR_BIN}; do
+  [ -x "/usr/bin/$name" ] || {{ echo "masked /usr/bin has no runnable $name" >&2; exit 97; }}
 done
-{plant_bin}mount --bind "$CLONE_BIN" /usr/bin
-exec env -i HOME={shlex.quote(str(home))} PATH={shlex.quote(str(path_dir))} {wrapper_argv}
+exec /usr/bin/env -i HOME={shlex.quote(str(home))} PATH={shlex.quote(str(path_dir))} {wrapper_argv}
 """
         return subprocess.run(
             ["unshare", "--user", "--map-root-user", "--mount", "--", "bash", "-c", script],

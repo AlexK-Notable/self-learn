@@ -46,6 +46,7 @@ from test_repair import (  # noqa: F401 -- fixtures resolved by name
     _t4_target_fixed,
 )
 
+from test_invocation_sdk import short_sdk_teardown  # noqa: F401 -- pytest fixture
 from test_invocation_sdk import (  # noqa: F401 -- fixture resolved by name
     sdk_absent,
 )
@@ -786,6 +787,7 @@ def _run_sdk(
     return method(spec)
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_lg1_twelve_byte_identical_log_lines(monkeypatch):
     """U-cleanup-A RO-6/CV3 host, rebased onto `SdkBackend`
     (§10.1 disposition: "LG* rows... re-base onto the SDK backend in A").
@@ -860,6 +862,7 @@ def test_lg2_repair_label_appears_only_in_repair_lines(monkeypatch):
     assert logs_repair and all("repair " in line for line in logs_repair)
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_lg3b_miner_no_g_format(monkeypatch):
     logs = []
     outcome = _run_sdk(
@@ -924,6 +927,7 @@ def test_lg6_clean_invocation_logs_nothing(monkeypatch):
     assert logs == []
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_lg7_analyst_invocation_never_grows_worker_or_miner_log(analyst_env, tmp_path, monkeypatch):
     """U-cleanup-A MAJOR-1 fold (code gate r1, 8uvjHmdKaUd6PI3tSyB-F):
     rebased onto the sdk transport -- the property (analyst logging never
@@ -1105,6 +1109,7 @@ def test_fk1_fakebackend_records_specs_prompts_and_doctrines():
     assert backend.doctrines == ["DOCTRINE-1", None]
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_fk2_each_fakestep_matches_sdkbackend_for_the_same_failure(monkeypatch):
     """U-cleanup-A §10.1: "fk2 compares FakeBackend against the CLI
     transport per failure kind -> re-base onto FakeBackend vs SdkBackend."
@@ -1183,6 +1188,7 @@ def test_fk4_writes_step_creates_files(tmp_path):
 # ===================================================================== #
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_wr1_invoke_claude_signature_and_never_raises(tmp_path, monkeypatch):
     """U-cleanup-A MAJOR-1 fold (code gate r1, 8uvjHmdKaUd6PI3tSyB-F): the
     signature clause is unchanged -- `worker._invoke_claude` is real,
@@ -1229,6 +1235,7 @@ def test_wr1_invoke_claude_signature_and_never_raises(tmp_path, monkeypatch):
     assert worker._invoke_claude("p", 5.0, tmp_path, label="") is None  # exit
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_wr5_analyst_error_carries_cause_for_not_found_and_timeout(analyst_env, tmp_path, monkeypatch):
     """U-cleanup-A MAJOR-1 fold (code gate r1, 8uvjHmdKaUd6PI3tSyB-F):
     rebased onto sdk -- these were the ONLY live `__cause__` assertions
@@ -1259,6 +1266,7 @@ def test_wr5_analyst_error_carries_cause_for_not_found_and_timeout(analyst_env, 
     assert exc_info2.value.__cause__ is None
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_wr6_analyst_failure_mappings_are_byte_exact_and_rendered_through_log_templates(
     analyst_env, tmp_path, monkeypatch
 ):

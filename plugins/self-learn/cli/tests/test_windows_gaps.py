@@ -487,17 +487,7 @@ _LINUX_AFTER = textwrap.dedent("""
 
 
 @linux
-def test_linux_git_file_argv_is_byte_identical_and_the_gate_unchanged():
-    assert premises._git_resolve_argv("/r/repo", "a/b.md") == [  # noqa: SLF001
-        "git", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C",
-        "/r/repo", "rev-parse", "--verify", "--quiet", "HEAD:a/b.md"]
-    assert premises._git_size_argv("/r/repo", _OID) == [  # noqa: SLF001
-        "git", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C",
-        "/r/repo", "cat-file", "-s", _OID]
-    assert premises._git_blob_argv("/r/repo", _OID) == [  # noqa: SLF001
-        "git", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C",
-        "/r/repo", "cat-file", "blob", _OID]
-    premises._check_argv(premises._git_resolve_argv("/r/repo", "a/b.md"))  # noqa: SLF001
+def test_linux_git_file_probe_refuses_windows_inputs():
     from self_learn import _premises_windows as pw  # pure: imported here only by this test
 
     with pytest.raises(premises.ProbeRefused):

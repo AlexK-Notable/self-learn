@@ -458,7 +458,7 @@ def test_a_filing_that_hangs_is_stopped_with_what_it_started(home, monkeypatch, 
 
     started, mark = tmp_path / "grandchild-started", tmp_path / "grandchild-finished"
     late = tmp_path / "late.py"
-    late.write_text("import sys, time\nopen(sys.argv[1], 'w').close()\ntime.sleep(4)\n"
+    late.write_text("import sys, time\nopen(sys.argv[1], 'w').close()\ntime.sleep(1.5)\n"
                     "open(sys.argv[2], 'w').close()\n")
     hang = tmp_path / "hang.py"
     hang.write_text(
@@ -468,10 +468,10 @@ def test_a_filing_that_hangs_is_stopped_with_what_it_started(home, monkeypatch, 
     )
     monkeypatch.setattr(reads, "_flush_argv",
                         lambda: [sys.executable, str(hang), str(late), str(started), str(mark)])
-    monkeypatch.setattr(reads, "_USAGE_FILING_TIMEOUT_SECS", 2.0)
-    assert _REAL_RUN_FLUSH(home) == "stopped after 2s"
+    monkeypatch.setattr(reads, "_USAGE_FILING_TIMEOUT_SECS", 1.0)
+    assert _REAL_RUN_FLUSH(home) == "stopped after 1s"
     assert started.exists()  # control: the grandchild was running when the flush was stopped
-    time.sleep(4.5)
+    time.sleep(2.0)
     assert not mark.exists()
 
 

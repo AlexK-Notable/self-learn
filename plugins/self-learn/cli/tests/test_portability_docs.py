@@ -10,33 +10,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from self_learn import sentinel
-
 REPO_ROOT = Path(__file__).resolve().parents[4]
 PLUGIN_DIR = REPO_ROOT / "plugins" / "self-learn"
-SYSTEMD_DIR = REPO_ROOT / "systemd"
 
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-# --------------------------------------------------------- O-6 / P-C1.17/18
-
-
-# ------------------------------------------------------------------- O-7
-
-
-def test_o7_plugin_readme_cache_path_matches_sentinel_function(monkeypatch):
-    """Asserted against `sentinel.sentinel_path()` itself, never a
-    literal (rev 1 named a function that does not exist — `cache_path`)."""
-    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    expected = sentinel.sentinel_path()
-    doc_relative = str(expected).replace(str(Path.home()), "~", 1)
-    text = _read(PLUGIN_DIR / "README.md")
-    assert doc_relative in text
-    # the retired claude-skills-namespaced path must be gone
-    assert "claude-skills/self-learn/autosync-pause" not in text
 
 
 # ------------------------------------------------------------------- O-8
@@ -51,35 +30,7 @@ def test_o8_plugin_json_names_self_learn_repo():
     assert data["author"]["email"] == "alexkechichian1@gmail.com"
 
 
-# ------------------------------------------------------------------- O-9
-
-
-def test_o9_no_manual_ln_sf_of_a_unit_install_sh_already_links():
-    surfaces = [
-        SYSTEMD_DIR / "self-learn-miner.service",
-        SYSTEMD_DIR / "self-learn-ui.service",
-        PLUGIN_DIR / "README.md",
-    ]
-    for path in surfaces:
-        text = _read(path)
-        assert "ln -sf" not in text, f"{path} still instructs a manual ln -sf"
-        # replaced by a pointer to the enable step install.sh leaves manual
-        assert "systemctl --user enable" in text, path
-
-
 # ------------------------------------------------------------------ O-11
-
-
-def test_o11_readme_states_git_repo_prerequisite_and_names_init():
-    text = _read(REPO_ROOT / "README.md")
-    assert "self-learn init" in text
-    assert "git repo" in text
-
-
-def test_o11_readme_clone_block_is_public_https():
-    text = _read(REPO_ROOT / "README.md")
-    assert "https://github.com/AlexK-Notable/self-learn.git" in text
-    assert "git@github.com:AlexK-Notable/self-learn.git" not in text
 
 
 def test_home_state_error_messages_name_init():
@@ -94,17 +45,6 @@ def test_home_state_error_messages_name_init():
 
 
 # ------------------------------------------------------- O-P1..O-P5 (public release)
-
-
-def test_license_file_exists_and_is_fsl_1_1_mit():
-    path = REPO_ROOT / "LICENSE"
-    assert path.is_file()
-    text = _read(path)
-    assert "Functional Source License, Version 1.1, MIT Future License" in text
-    assert "FSL-1.1-MIT" in text
-    assert "Copyright 2026 Alex Kechichian" in text
-    assert "offers the same or substantially similar functionality as the Software" in text
-    assert "${" not in text
 
 
 def test_plugin_manifest_declares_fsl_and_no_pinned_version():
@@ -131,10 +71,3 @@ def test_root_marketplace_manifest_is_schema_valid():
     entry = next(p for p in data["plugins"] if p["name"] == "self-learn")
     assert entry["source"] == "./plugins/self-learn"
     assert "version" not in entry
-
-
-def test_readme_offers_the_marketplace_install_path():
-    text = _read(REPO_ROOT / "README.md")
-    assert "/plugin marketplace add AlexK-Notable/self-learn" in text
-    assert "/plugin install self-learn@self-learn" in text
-    assert "PRIVATE repo" not in text

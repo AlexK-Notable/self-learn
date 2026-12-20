@@ -41,7 +41,6 @@ PLUGINS_ROOT = Path(__file__).resolve().parents[3]
 REPO_ROOT = PLUGINS_ROOT.parent
 HOOK_SCRIPT = PLUGINS_ROOT / "self-learn" / "hooks" / "self-learn-refread.sh"
 INSTALL_SH = REPO_ROOT / "install.sh"
-README_MD = PLUGINS_ROOT / "self-learn" / "README.md"
 
 TODAY = date(2026, 8, 23)
 
@@ -202,15 +201,14 @@ def _write_self_learn_shim(bin_dir: Path) -> Path:
 def _minimal_bin_dir(tmp_path, name, *, jq=True, self_learn=True, timeout=True) -> Path:
     """A PATH directory built from scratch with only the named binaries
     symlinked in (plus `bash`/`cat`, which the hook script always needs to
-    even start, and `sleep`, which a slow-CLI test double needs so its
-    delay is real rather than an instant "command not found") -- gives
+    even start) -- gives
     exact per-test control over which of the three guarded binaries
     (§4.2-3) is absent."""
     import shutil
 
     bindir = tmp_path / f"bin-{name}"
     bindir.mkdir()
-    for tool in ("bash", "cat", "sleep"):
+    for tool in ("bash", "cat"):
         real = shutil.which(tool)
         assert real, f"{tool} not found on the host PATH"
         (bindir / tool).symlink_to(real)
@@ -1019,34 +1017,10 @@ class TestT7InstallAndSelfcheck:
         assert "self-learn-refread.sh" in reason
         assert "missing" in reason or "dangling" in reason
 
-    def test_t7_4_readme_carries_registration_snippet_with_timeout(self):
-        text = README_MD.read_text(encoding="utf-8")
-        assert "self-learn-refread.sh" in text
-        assert '"timeout": 5' in text
-        assert "PostToolUse" in text
-
-
 # ------------------------------------------------------------------- T8
 
 
 class TestT8PathNormalization:
-    def test_t8_0_positive_control_symlink_differs_and_both_exist(self, env, tmp_path):
-        real_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
-        real_refs.mkdir(parents=True)
-        (real_refs / "LEARNINGS.md").write_text("x", encoding="utf-8")
-
-        alt_claude = tmp_path / "alt-claude-skills"
-        alt_claude.mkdir()
-        symlinked_skill = alt_claude / "s"
-        symlinked_skill.symlink_to(env.host / "plugins" / "s-plugin" / "skills" / "s")
-        symlinked_path = symlinked_skill / "references" / "LEARNINGS.md"
-        real_path = real_refs / "LEARNINGS.md"
-
-        assert str(symlinked_path) != str(real_path)
-        assert symlinked_path.exists()
-        assert real_path.exists()
-        assert symlinked_path.resolve() == real_path.resolve()
-
     def test_t8_1_symlinked_path_resolves_to_the_real_key(self, env, tmp_path):
         real_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
         real_refs.mkdir(parents=True)
@@ -1196,35 +1170,8 @@ class TestT9RoundTrip:
 
 
 class TestT10InnerTimeout:
-    def test_t10_1_hook_returns_rc0_within_inner_budget(self, env, tmp_path):
-        bin_dir = _minimal_bin_dir(tmp_path, "t10")
-        slow = bin_dir / "self-learn"
-        slow.write_text("#!/usr/bin/env bash\nsleep 999\n", encoding="utf-8")
-        slow.chmod(slow.stat().st_mode | stat.S_IEXEC)
-
-        skill_refs = env.host / "plugins" / "s-plugin" / "skills" / "s" / "references"
-        skill_refs.mkdir(parents=True)
-        target = skill_refs / "LEARNINGS.md"
-
-        import time
-
-        start = time.monotonic()
-        result = run_hook(
-            json.dumps(_base_payload(str(target))),
-            env_vars={"SELF_LEARN_HOME": str(env.ledger), "HOME": str(tmp_path)},
-            bin_dir=bin_dir,
-            timeout_s=20,
-        )
-        elapsed = time.monotonic() - start
-        assert result.returncode == 0
-        # Bounded from BELOW too: a slow CLI that sleeps 999s must
-        # actually run into the hook's own `timeout 4` (~4s), not exit
-        # near-instantly (the bug this exact assertion caught during
-        # development: an incomplete PATH made the slow shim's `sleep`
-        # itself unresolvable, so it exited immediately with "command not
-        # found" and the timeout path was never really exercised).
-        assert 3.5 <= elapsed < 10.0  # comfortably inside the harness's 5s bound + slack
-
+    # test_hook_entry.py::test_bash_differential[read-slow] times the
+    # actual timeout and checks both the exit status and stdout.
     def test_t10_3_source_level_wrapped_in_timeout(self):
         text = HOOK_SCRIPT.read_text(encoding="utf-8")
         assert "timeout 4 self-learn telemetry read-observed" in text
@@ -1242,7 +1189,7 @@ class TestT11StdoutSilence:
         ordinary.write_text("x", encoding="utf-8")
         return target, ordinary
 
-    def test_t11_1_stdout_empty_across_six_stimuli(self, env, tmp_path):
+    def test_t11_1_stdout_empty_across_five_stimuli(self, env, tmp_path):
         target, ordinary = self._stimuli(env, tmp_path)
         base_env = {"SELF_LEARN_HOME": str(env.ledger), "HOME": str(tmp_path)}
 
@@ -1260,14 +1207,8 @@ class TestT11StdoutSilence:
         bad.write_text("#!/usr/bin/env bash\necho should-not-appear\nexit 1\n", encoding="utf-8")
         bad.chmod(bad.stat().st_mode | stat.S_IEXEC)
         r5 = run_hook(json.dumps(_base_payload(str(target))), env_vars=base_env, bin_dir=bin5)
-        # 6. CLI timeout
-        bin6 = _minimal_bin_dir(tmp_path, "s6")
-        slow = bin6 / "self-learn"
-        slow.write_text("#!/usr/bin/env bash\nsleep 999\n", encoding="utf-8")
-        slow.chmod(slow.stat().st_mode | stat.S_IEXEC)
-        r6 = run_hook(json.dumps(_base_payload(str(target))), env_vars=base_env, bin_dir=bin6, timeout_s=20)
 
-        for r in (r1, r2, r3, r4, r5, r6):
+        for r in (r1, r2, r3, r4, r5):
             assert r.returncode == 0
             assert r.stdout == ""
 

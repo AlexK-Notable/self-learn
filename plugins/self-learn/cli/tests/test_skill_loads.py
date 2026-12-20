@@ -269,13 +269,26 @@ def test_a_failed_sweep_logs_its_type_and_never_its_text(tmp_path, monkeypatch):
 
 
 def test_the_miner_run_calls_the_sweep(tmp_path, monkeypatch):
-    """The nightly mine is where the sweep runs: `_run_locked` calls it
-    before it walks the transcripts."""
-    import inspect
+    home = make_home(tmp_path)
+    calls = []
 
-    source = inspect.getsource(miner._run_locked)  # noqa: SLF001
-    assert "skill_loads.nightly(" in source
-    assert source.index("skill_loads.nightly(") < source.index("slices = walk(since)")
+    class ReachedWalk(Exception):
+        pass
+
+    def nightly(ledger, *, log, no_push):
+        calls.append(("sweep", ledger, no_push))
+
+    def walk(since):
+        calls.append(("walk", since))
+        raise ReachedWalk
+
+    monkeypatch.setattr(miner, "initialized", lambda: True)
+    monkeypatch.setattr(skill_loads, "nightly", nightly)
+    monkeypatch.setattr(miner, "walk", walk)
+
+    with pytest.raises(ReachedWalk):
+        miner._run_locked(home, None, 0.0, "test-run", {}, no_push=True)
+    assert calls == [("sweep", home, True), ("walk", None)]
 
 
 # ----------------------------------------------------------------- the report
@@ -422,14 +435,13 @@ def test_a_replaced_lines_fires_count_for_its_successor():
     assert joined["rows"][0]["skills"] == [{"skill": "sweeps", "sessions": 1}]
 
 
-def test_the_overseer_prompt_names_both_rows():
-    text = health.SKILL_LOAD_FACTS_DOCTRINE
-    assert "skill-not-loaded" in text and "fired-lines-skill-loads" in text
-    import inspect
-
+def test_the_overseer_prompt_names_both_rows(tmp_path):
     from self_learn.overseer import run as overseer_run
 
-    assert "health.SKILL_LOAD_FACTS_DOCTRINE" in inspect.getsource(overseer_run._phase_b_prompt)  # noqa: SLF001
+    prompt = overseer_run._phase_b_prompt(tmp_path, (), ())
+    assert health.SKILL_LOAD_FACTS_DOCTRINE in prompt
+    assert "skill-not-loaded" in prompt
+    assert "fired-lines-skill-loads" in prompt
 
 
 # ----------------------------------------------------------------- the steward

@@ -5,6 +5,8 @@
 #   SUITE_OUT=/some/dir plugins/self-learn/cli/scripts/suite      # keep the log there
 #   SUITE_WORKERS=8 plugins/self-learn/cli/scripts/suite          # override -n (default: auto)
 #   SUITE_SERIAL=1 plugins/self-learn/cli/scripts/suite           # single-process serial run (bisection)
+#   SUITE_SHARD=1/2 plugins/self-learn/cli/scripts/suite          # share 1 of 2 of the test files (CI runs
+#                                                                 # each share on its own runner)
 #
 # What it encodes (each line is a past false-red or a lost cycle):
 #   - strips SELF_LEARN_ANALYST_MODEL / SELF_LEARN_ANALYST_TIMEOUT from the env
@@ -52,10 +54,26 @@ else
   NFLAG="-n ${SUITE_WORKERS:-auto}"
 fi
 
+TARGETS=("$PROJECT/tests")
+if [ -n "${SUITE_SHARD:-}" ]; then
+  # Share K of N: the test files, largest first, each to the share with the
+  # fewest bytes so far (file size stands in for run time; no list to keep).
+  shard=${SUITE_SHARD%/*} shards=${SUITE_SHARD#*/}
+  if ! [[ "$shard" =~ ^[1-9][0-9]*$ && "$shards" =~ ^[1-9][0-9]*$ ]] || [ "$shard" -gt "$shards" ]; then
+    echo "suite: SUITE_SHARD must be K/N with 1 <= K <= N, got '$SUITE_SHARD'"; exit 2
+  fi
+  mapfile -t TARGETS < <(
+    find "$PROJECT/tests" -maxdepth 1 -name 'test_*.py' -printf '%s %p\n' | sort -k1,1nr -k2,2 |
+      awk -v k="$shard" -v n="$shards" '{ i = 1; for (j = 2; j <= n; j++) if (load[j] < load[i]) i = j
+                                          load[i] += $1; if (i == k) print $2 }')
+  [ "${#TARGETS[@]}" -gt 0 ] || { echo "suite: shard $SUITE_SHARD has no test files"; exit 2; }
+  echo "suite: shard $SUITE_SHARD runs ${#TARGETS[@]} test files"
+fi
+
 start=$(date +%s)
 # shellcheck disable=SC2086 -- $NFLAG is either empty or exactly "-n <value>"
 env -u SELF_LEARN_ANALYST_MODEL -u SELF_LEARN_ANALYST_TIMEOUT \
-  uv run --no-sync --project "$PROJECT" pytest "$PROJECT/tests" \
+  uv run --no-sync --project "$PROJECT" pytest "${TARGETS[@]}" \
     -p no:cacheprovider -q $NFLAG \
   > "$OUT/suite.log" 2>&1
 rc=$?

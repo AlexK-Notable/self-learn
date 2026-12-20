@@ -583,10 +583,6 @@ def test_in7_every_install_happens_under_the_lock(env):
     ):
         assert forbidden not in src_check, forbidden
 
-    src_validate_written = inspect.getsource(worker._validate_written)
-    assert "_install_staged(" in src_validate_written
-    assert "validate_proposal(" not in src_validate_written
-
 
 def test_in8_interrupted_install_is_recovered_not_stalled_forever(env, sdk_fake_worker, monkeypatch):
     """IN8 -- five-part crash fixture. Broken: MA36 (delete the

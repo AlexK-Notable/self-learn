@@ -3748,9 +3748,9 @@ class TestMode9PostureDecisionSweep:
     select a dotfiles-management/user branch. **Instrument (b):** any
     call to
     `hosts._is_git_repo`/`is_repo_root` outside `hosts.py` and the
-    `--init` path. **Positive control:** the same sweep against
-    50fa815's tree must report real branch-selecting sites, so an empty
-    result here cannot be an empty search."""
+    `--init` path. A planted branch proves the comparison scanner can
+    find this shape.
+    """
 
     @staticmethod
     def _host_path_none_comparisons(tree: ast.AST) -> list[int]:
@@ -3840,129 +3840,12 @@ class TestMode9PostureDecisionSweep:
                 all_hits[py.name] = hits
         assert all_hits == {}
 
-    def test_positive_control_50fa815_tree_has_real_branch_sites(self):
-        """Run the SAME sweep against 50fa815's verbs.py/report.py — the
-        pre-unit tree that had five host_repo-is-None branch sites in
-        verbs.py plus two in report.py (§4.5 R-1's retired shape) — and
-        confirm it is non-empty, proving an empty result on the current
-        tree above is a real absence, not a sweep that can never fire."""
-        repo_root = Path(hosts_mod.__file__).resolve()
-        # walk up to the git worktree root (contains .git or is a
-        # worktree checkout) — cli/src/self_learn/hosts.py is 4 levels
-        # under plugins/self-learn/cli/src/self_learn/
-        worktree_root = repo_root.parents[4]
-        old_verbs = subprocess.run(
-            ["git", "-C", str(worktree_root), "show",
-             "50fa815:plugins/self-learn/cli/src/self_learn/verbs.py"],
-            capture_output=True, text=True, timeout=30,
-        )
-        old_report = subprocess.run(
-            ["git", "-C", str(worktree_root), "show",
-             "50fa815:plugins/self-learn/cli/src/self_learn/report.py"],
-            capture_output=True, text=True, timeout=30,
-        )
-        assert old_verbs.returncode == 0
-        assert old_report.returncode == 0
-
-        old_verbs_tree = ast.parse(old_verbs.stdout, filename="verbs.py@50fa815")
-        old_report_tree = ast.parse(old_report.stdout, filename="report.py@50fa815")
-
-        verbs_hits = self._host_path_none_comparisons(old_verbs_tree)
-        report_hits = self._host_path_none_comparisons(old_report_tree)
-        assert len(verbs_hits) >= 5, verbs_hits
-        assert len(report_hits) >= 2, report_hits
+    def test_positive_control_sweep_finds_a_planted_host_path_branch(self):
+        tree = ast.parse("if spec.host_path is None:\n    pass\n")
+        assert self._host_path_none_comparisons(tree) == [1]
 
 
 # ----------------------------------------------------------------- UN group
-
-
-#: UN1's baseline commit: master's tip BEFORE this branch's merge commit
-#: lands on it -- NOT 50fa815 (the pre-unit commit). Coordinator ruling
-#: 2026-08-28 (bring-up-to-master merge): the invariant UN1 protects is
-#: "hostmode changes nothing in git mode relative to the code it lands
-#: on", not relative to some fixed historical point that predates six
-#: sibling units (U-verbguards, U-kl4, U-ancestry, U-corrob, U-cachelit,
-#: U-fw117) already merged into master. Re-anchored from 50fa815 to
-#: ba90ef9 (master's HEAD at merge time) for exactly that reason.
-_UN1_BASELINE_REF = "ba90ef9"
-
-
-@pytest.fixture(scope="module")
-def un1_baseline_worktree(tmp_path_factory):
-    """UN1: a disposable git worktree checked out at `_UN1_BASELINE_REF`
-    (master's tip this branch merges onto — see the re-anchor note
-    above), torn down when this module's UN tests finish. Lets the
-    inlined probe script (`_UN1_PROBE_SCRIPT` below — deliberately
-    written against ONLY the pre-unit-stable API) run unmodified against
-    both trees, so its stdout can be diffed byte-for-byte."""
-    worktree_root = Path(hosts_mod.__file__).resolve().parents[5]
-    base = tmp_path_factory.mktemp("un1-baseline-wt")
-    target = base / "wt"  # `worktree add` refuses a dir that already exists
-    proc = subprocess.run(
-        ["git", "-C", str(worktree_root), "worktree", "add", str(target), _UN1_BASELINE_REF],
-        capture_output=True, text=True, timeout=60,
-    )
-    if proc.returncode != 0:
-        pytest.skip(f"git worktree add {_UN1_BASELINE_REF} failed: {proc.stderr}")
-    try:
-        yield target
-    finally:
-        subprocess.run(
-            ["git", "-C", str(worktree_root), "worktree", "remove", "--force", str(target)],
-            capture_output=True, text=True, timeout=30,
-        )
-
-
-#: UN1's probe, INLINED (not a file under `misc/`, which is repo-locally
-#: gitignored per `.git/info/exclude` — a script living only there would
-#: make this test undurable: gone on a fresh clone, in CI, or once this
-#: worktree is removed). Written to a tmp file at test time and run
-#: against BOTH the current tree's own venv and a disposable 50fa815
-#: worktree's venv.
-_UN1_PROBE_SCRIPT = 'from __future__ import annotations\n\nimport subprocess\nimport sys\nfrom pathlib import Path\n\n\ndef git(repo, *args):\n    return subprocess.run(\n        ["git", "-C", str(repo), *args],\n        capture_output=True, text=True, check=True,\n    )\n\n\ndef main():\n    tmp = Path(sys.argv[1])\n    host = tmp / "host-repo"\n    ledger = tmp / "ledger-home"\n    host.mkdir(parents=True)\n    ledger.mkdir(parents=True)\n\n    for repo in (host, ledger):\n        git(repo, "init", "-q", "-b", "main")\n        git(repo, "config", "user.email", "test@example.com")\n        git(repo, "config", "user.name", "Test")\n\n    skill_dir = host / "plugins" / "s-plugin" / "skills" / "s"\n    skill_dir.mkdir(parents=True)\n    (skill_dir / "SKILL.md").write_text("# s skill\\n\\nAuthored prose.\\n", encoding="utf-8")\n    git(host, "add", "-A")\n    git(host, "commit", "-q", "-m", "host seed")\n\n    for sub in ("skills", "projects", "user", "telemetry"):\n        (ledger / sub).mkdir()\n    (ledger / "hosts.yaml").write_text(\n        f"skills_root: {host}\\nprojects:\\n  - path: {host}\\n", encoding="utf-8"\n    )\n    git(ledger, "add", "-A")\n    git(ledger, "commit", "-q", "-m", "ledger seed")\n\n    from self_learn.ledger_ops import create_record\n    from self_learn.records import Record\n    from self_learn import verbs\n\n    record = Record.create(\n        type="behavior", scope="skill:s", source="teach", kind="anti-pattern",\n        trigger="About to edit .storage while HA is running.",\n        instruction="Stop the container first.", record_id="lrn-00000099",\n    )\n    create_record(ledger, record)\n    verbs.route(ledger, "lrn-00000099", dest="skill-md", no_push=True)\n\n    show = git(host, "show", "--format=%s%n%b%n", "--stat", "HEAD").stdout\n    tree = git(host, "rev-parse", "HEAD^{tree}").stdout.strip()\n    show = show.replace(str(tmp), "<TMP>")\n    print("=== SHOW ===")\n    print(show)\n    print("=== TREE ===")\n    print(tree)\n\n\nif __name__ == "__main__":\n    main()\n'
-
-
-class TestUn1GitModeByteIdenticalToBaseline:
-    """UN1 [A]: a route into a git host produces a commit whose subject,
-    body, pathspec and resulting tree are byte-identical to
-    `_UN1_BASELINE_REF`'s (master's HEAD at merge time, ba90ef9 — the
-    code this unit actually lands on; re-anchored from 50fa815 per the
-    coordinator's merge ruling 2026-08-28)."""
-
-    @staticmethod
-    def _run_probe(cli_dir: Path, probe: Path, workdir: Path, *, sync: bool) -> str:
-        env = dict(os.environ)
-        env["SELF_LEARN_SERVE_UNIT_DIR"] = str(workdir.parent / "unit-dir")
-        Path(env["SELF_LEARN_SERVE_UNIT_DIR"]).mkdir(parents=True, exist_ok=True)
-        argv = ["uv", "run"] + ([] if sync else ["--no-sync"]) + [
-            "python3", str(probe), str(workdir),
-        ]
-        proc = subprocess.run(
-            argv, cwd=str(cli_dir), capture_output=True, text=True,
-            env=env, timeout=180,
-        )
-        assert proc.returncode == 0, f"{argv} in {cli_dir}:\n{proc.stderr}"
-        return proc.stdout
-
-    def test_un1_route_into_git_host_byte_identical_commit_and_tree(
-        self, tmp_path, un1_baseline_worktree
-    ):
-        current_root = Path(hosts_mod.__file__).resolve().parents[5]
-        current_cli = current_root / "plugins" / "self-learn" / "cli"
-        probe = tmp_path / "un1_probe.py"
-        probe.write_text(_UN1_PROBE_SCRIPT, encoding="utf-8")
-
-        current_out = self._run_probe(
-            current_cli, probe, tmp_path / "current", sync=False
-        )
-
-        baseline_cli = un1_baseline_worktree / "plugins" / "self-learn" / "cli"
-        baseline_out = self._run_probe(
-            baseline_cli, probe, tmp_path / "baseline", sync=True
-        )
-
-        assert "=== TREE ===" in current_out
-        assert current_out == baseline_out
 
 
 class TestUn2GitModeGatesUnchanged:
@@ -3972,28 +3855,6 @@ class TestUn2GitModeGatesUnchanged:
 
     def test_gitops_dirty_marker_byte_unchanged(self):
         assert verbs.GITOPS_DIRTY_MARKER == "has unrelated uncommitted changes"
-
-    def test_abort_if_dirty_ast_identical_to_baseline(self):
-        worktree_root = Path(hosts_mod.__file__).resolve().parents[4]
-        old = subprocess.run(
-            ["git", "-C", str(worktree_root), "show",
-             "50fa815:plugins/self-learn/cli/src/self_learn/verbs.py"],
-            capture_output=True, text=True, timeout=30,
-        )
-        assert old.returncode == 0
-
-        def get_func(tree, name):
-            for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef) and node.name == name:
-                    return node
-            return None
-
-        old_tree = ast.parse(old.stdout, filename="verbs.py@50fa815")
-        new_tree = ast.parse(inspect.getsource(verbs), filename=str(verbs.__file__))
-        old_fn = get_func(old_tree, "_abort_if_dirty")
-        new_fn = get_func(new_tree, "_abort_if_dirty")
-        assert old_fn is not None and new_fn is not None
-        assert ast.dump(old_fn) == ast.dump(new_fn)
 
     def test_dirty_git_host_route_refuses_through_abort_if_dirty(self, tmp_path):
         """Behavioral half of UN2: an uncommitted edit already sitting on

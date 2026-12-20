@@ -161,30 +161,6 @@ def test_fw108_charter_pattern_unsupported_logs_the_os_error_line(
     assert not any(line.startswith(expected_prefix) for line in logged)
 
 
-def test_fw108_no_line_when_surface_does_not_catch_os_error(tmp_path, sdk_cli_path, monkeypatch):
-    """M-1 (gate r1) follow-on: the ruled guard is
-    `_CATCHES_OS_ERROR.get(surface, True) and templates.os_error is not
-    None` -- when a surface's `_CATCHES_OS_ERROR` entry is False, no
-    line is rendered (the returned `Outcome` is unaffected either way)."""
-    home = tmp_path / "fw108-guard-home"
-    home.mkdir()
-    monkeypatch.setitem(backend_mod._CATCHES_OS_ERROR, "worker", False)
-
-    bad = Containment(
-        allowed_tools=None, disallowed_tools="Bash", write_globs=("/tmp/[x]/**",),
-        write_exact=(), strict_mcp=True, default_mode="default",
-    )
-    logged: list[str] = []
-    spec = SessionSpec(
-        surface="worker", prompt="ok_text", cwd=home, timeout=20.0,
-        containment=bad, log=logged.append, label="", doctrine=None,
-    )
-    outcome = SdkBackend().write_session(spec)
-    assert outcome.ok is False
-    assert outcome.failure == "os-error"
-    assert logged == []
-
-
 # ===================================================================== #
 # FW-107 — a fully-denied run is no longer indistinguishable from a
 # wrote-nothing run

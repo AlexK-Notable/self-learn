@@ -78,14 +78,6 @@ _CLI_MAX_TURNS_UNSUPPORTED = "run: sdk backend could not apply max_turns on this
 _CLI_MAX_BUDGET_UNSUPPORTED = "run: sdk backend could not apply max_budget_usd on this claude-agent-sdk version"
 
 
-def _run_ladder_and_collect(monkeypatch, *, kill_secs=0.05, client) -> list[str]:
-    monkeypatch.setattr(lifecycle_mod, "KILL_SECS", kill_secs)
-    monkeypatch.setattr(lifecycle_mod, "INTERRUPT_GRACE_SECS", 0.05)
-    logs: list[str] = []
-    asyncio.run(lifecycle_mod.run_kill_ladder(client, None, logs.append))
-    return logs
-
-
 def test_pin1_pin2_cli_ladder_timeout_and_raised_messages(monkeypatch):
     """`PIN1`/`PIN2` -- the two ladder-body lines (disconnect() timing
     out at the kill bound, disconnect() raising outright), driven
@@ -303,29 +295,6 @@ def test_pin1_pin2_cli_option_capability_two_messages(tmp_path, monkeypatch):
     assert logs == [_CLI_MAX_TURNS_UNSUPPORTED, _CLI_MAX_BUDGET_UNSUPPORTED], logs
 
 
-def test_pin4_positive_control_the_ui_prefix_would_fail_this_pin(monkeypatch):
-    """`PIN4` -- substituting the OTHER engine's message table must make
-    the pin suite FAIL, observed. A UI-flavoured table (the "pane
-    engine close: ..." prefix, §2.8) wired into the CLI's ladder makes
-    `test_pin1_pin2_cli_ladder_timeout_and_raised_messages`'s own
-    assertion fail."""
-    ui_flavoured = sdk_policy.ShutdownMessages(
-        disconnect_timeout=(
-            "pane engine close: disconnect() still running at the kill "
-            "bound — caller released; SDK subprocess escalation "
-            "continues in the background"
-        ),
-        disconnect_raised="pane engine close: disconnect() raised: {exc}",
-        abandoned_cancelled="pane engine close: abandoned disconnect() was cancelled",
-        abandoned_finished="pane engine close: abandoned disconnect() finished with: {exc}",
-        abandoned_completed="pane engine close: abandoned disconnect() completed",
-    )
-    monkeypatch.setattr(lifecycle_mod, "CLI_SHUTDOWN_MESSAGES", ui_flavoured)
-    client = FakeSdkClient(disconnect_raises=RuntimeError("boom"))
-    logs = _run_ladder_and_collect(monkeypatch, client=client)
-    assert logs != [_CLI_DISCONNECT_RAISED], "PIN4 did not detect the swapped table"
-
-
 # ===================================================================== #
 # LIB -- the library
 # ===================================================================== #
@@ -395,7 +364,12 @@ def test_lib3_full_session_driveable_with_claude_agent_sdk_absent(tmp_path):
     connect/query/drive/teardown cycle against `FakeSdkClient`. Proves
     the library is SDK-free in fact (import-time AND at every call it
     makes), not only in its static import list (`LIB1`)."""
-    src_root = str(_CLI_SRC_ROOT)
+    # The directory that CONTAINS the `self_learn` package. `_CLI_SRC_ROOT`
+    # is the package dir itself; putting that on sys.path shadows stdlib
+    # modules with same-named package modules (asyncio's `import select`
+    # then loads `self_learn/select.py` and fails on its relative import,
+    # wherever `select` is not a builtin module).
+    src_root = str(_CLI_SRC_ROOT.parent)
     script = f"""
 import sys
 sys.path.insert(0, {src_root!r})

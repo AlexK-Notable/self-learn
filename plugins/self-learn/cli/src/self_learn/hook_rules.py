@@ -1251,6 +1251,9 @@ _V_A2RE = re.compile(r"(cat[ \t]+>>?[ \t]*|tee([ \t]+-a)?[ \t]+)" + _V_FILEW
 _V_HOOKDIR = re.compile(r"(^|/)(\.git|\.husky|hooks|profile\.d|\.config/(fish|bash|zsh))/", re.S)
 _V_STARTUP = re.compile(r"^\.[A-Za-z0-9_.-]*(rc|profile|env|login|logout)\Z", re.S)
 _V_GLOBCH = re.compile(r"[*?$\[]")
+#: hook_compiler.COMMAND_VIEW_MAX_HIDDEN_FILES (the awk program's ``A2MAX``):
+#: one more file heredoc than this in a command and the view is the raw text.
+_V_A2MAX = 64
 
 
 def _cut_heredoc_operator(t: str) -> str:
@@ -1285,6 +1288,7 @@ class _View:
         self.LE = 0
         self.LS = 0
         self.A2AT = 0
+        self.A2N = 0
         self.INW = 0
         self.WS = 0
         self.WPL = 0
@@ -1454,6 +1458,9 @@ class _View:
             self.lineinfo()
         if self.I != self.A2AT:
             return 0
+        if self.A2N >= _V_A2MAX:  # awk: A2MAX
+            self.bail()
+            return 0
         t = self.sub(self.I, self.LE - self.I)
         d = t.rpartition("<<")[2]  # awk: sub(/.*<</, "", d)
         d = re.sub(r"[ \t'\"\\]", "", d)
@@ -1488,6 +1495,7 @@ class _View:
             return 0
         self.OUT.append(self.sub(self.I, self.LE - self.I) + "\n" + line)
         self.I = k
+        self.A2N += 1
         return 1
 
     def lex(self) -> None:

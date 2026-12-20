@@ -51,12 +51,6 @@ pytestmark = pytest.mark.js
 TOKEN = "u-health-js-token"
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture(scope="module")
 def health_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     sb = make_env(tmp_path_factory.mktemp("ut-health"))
@@ -65,7 +59,9 @@ def health_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     mp.setattr(ledger, "status", lambda home: CliRead(data=STATUS))
     mp.setattr(ledger, "health_detail", lambda home: DETAIL)
     mp.setattr(ledger, "nightly_week", nightly)
-    port = _free_port()
+    # Hand the bound socket to uvicorn so no other worker can claim the port.
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     env = EnvConfig(
         self_learn_home=sb.ledger, ui_port=port, ui_browser=None, pane_model="test-model",
         pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk",
@@ -76,7 +72,7 @@ def health_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
     def _run() -> None:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(server.serve())
+        loop.run_until_complete(server.serve(sockets=[listener]))
 
     thread = threading.Thread(target=_run, name="ut-health-uvicorn", daemon=True)
     thread.start()
@@ -179,6 +175,10 @@ class TestRuleFilterInABrowser:
         page.route("**/report?q=*", lambda route: held.append(route))  # hold the request in flight
         page.locator("#health-rule-filter").fill("pkill")
         page.locator(".health-filter button[type=submit]").click()
+        # The form updates before Playwright necessarily receives the request.
+        deadline = time.monotonic() + 5
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
         searching = page.locator(".health-filter .health-searching")
         expect(searching).to_be_visible()
         expect(page.locator(".health-filter button[type=submit]")).to_be_disabled()

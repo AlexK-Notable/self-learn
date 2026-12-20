@@ -205,26 +205,39 @@ def test_evaluate_a_slow_rule_load_is_bounded(tmp_path, monkeypatch):
     """Fix round 2, minor 3: reading and loading the rule run inside the
     4 s total; a load that does not finish gets the registered policy."""
     import io
+    import threading
 
     from self_learn import hook_entry
 
     deny = _rule_file(tmp_path, DENY)
     real = hook_rules.load_rule
+    workers = []
+    release = threading.Event()
 
     def slow(raw):
-        time.sleep(6.0)
+        workers.append(threading.current_thread())
+        release.wait(2)
         return real(raw)
 
     data = _payload("Bash", "command", "ls")
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
     assert hook_entry._evaluate(["--rule", str(deny), "--mode", "deny", "--record", RID]) == 0  # control
+    assert hook_entry._TOTAL_S == 4.0
+    monkeypatch.setattr(hook_entry, "_TOTAL_S", 0.3)
     monkeypatch.setattr(hook_rules, "load_rule", slow)
-    for mode, expected in (("deny", 2), ("warn", 0)):
-        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
-        start = time.monotonic()
-        rc = hook_entry._evaluate(["--rule", str(deny), "--mode", mode, "--record", RID])
-        took = time.monotonic() - start
-        assert rc == expected and took < 4.6, (mode, rc, took)
+    try:
+        for mode, expected in (("deny", 2), ("warn", 0)):
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+            start = time.monotonic()
+            rc = hook_entry._evaluate(["--rule", str(deny), "--mode", mode, "--record", RID])
+            took = time.monotonic() - start
+            assert rc == expected and took < 1.5, (mode, rc, took)
+        assert len(workers) == 2 and all(worker.is_alive() for worker in workers)
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=2)
+            assert not worker.is_alive()
 
 
 def _run_with_broken(stream: str, argv: list[str], data: bytes) -> tuple[int, bytes]:

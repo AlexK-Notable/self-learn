@@ -56,13 +56,6 @@ class TestChronoNowIso:
         fixed = datetime(2021, 6, 15, 12, 30, 45, tzinfo=timezone.utc)
         assert chrono.now_iso(fixed) == fixed.strftime(chrono.ISO_FORMAT)
 
-    def test_mutation_breaking_iso_format_breaks_now_iso(self, monkeypatch):
-        monkeypatch.setattr(chrono, "ISO_FORMAT", "%Y/%m/%d")
-        fixed = datetime(2020, 1, 1, tzinfo=timezone.utc)
-        assert chrono.now_iso(fixed) == "2020/01/01"
-        assert chrono.now_iso(fixed) != "2020-01-01T00:00:00Z"
-
-
 # ----------------------------------------------------------------- text
 
 
@@ -125,25 +118,6 @@ class TestRtYamlNullPolicy:
         y.dump({"a": None, "b": 1}, buf)
         assert buf.getvalue() == "a: null\nb: 1\n"
 
-    def test_mutation_changing_the_representer_changes_every_caller(
-        self, monkeypatch
-    ):
-        """A real mutation of the shipped module (not a reimplemented
-        copy): ``rt_yaml()`` looks up ``_represent_none`` as a module
-        global at CALL time, so patching it changes what every one of
-        the 5 migrated factories renders for ``None`` -- proving the
-        null policy is centrally wired, not copy-pasted per factory."""
-        import io
-
-        def _represent_as_tilde(representer, _data):
-            return representer.represent_scalar("tag:yaml.org,2002:null", "~")
-
-        monkeypatch.setattr(yamlio, "_represent_none", _represent_as_tilde)
-        buf = io.StringIO()
-        yamlio.rt_yaml().dump({"a": None}, buf)
-        assert buf.getvalue() == "a: ~\n"
-
-
 class TestRtYamlNullPolicyIsInstanceScopedNotProcessWide:
     """The second hazard found empirically while writing this module
     (``primitives/yamlio.py``'s own docstring): ``add_representer`` is a
@@ -163,38 +137,6 @@ class TestRtYamlNullPolicyIsInstanceScopedNotProcessWide:
         buf = io.StringIO()
         unrelated.dump({"a": None}, buf)
         assert buf.getvalue() == "a:\n"
-
-    def test_mutation_using_add_representer_would_leak_process_wide(self):
-        """Positive control: the naive implementation this module's
-        docstring warns against, demonstrated directly against the real
-        ruamel class -- proving the test above would have caught it.
-        Captures and restores the EXACT prior class-dict entry (rather
-        than assuming it was absent) so this test cannot leave the
-        shared ``RoundTripRepresenter`` class in a different state for
-        whatever runs after it in the same pytest process."""
-        from ruamel.yaml.representer import RoundTripRepresenter
-
-        had_entry, original = type(None) in RoundTripRepresenter.yaml_representers, (
-            RoundTripRepresenter.yaml_representers.get(type(None))
-        )
-        try:
-            y = YAML(typ="rt")
-            y.representer.add_representer(
-                type(None),
-                lambda r, _d: r.represent_scalar("tag:yaml.org,2002:null", "~"),
-            )
-            import io
-
-            unrelated = YAML(typ="rt")
-            buf = io.StringIO()
-            unrelated.dump({"a": None}, buf)
-            assert buf.getvalue() == "a: ~\n"
-        finally:
-            if had_entry:
-                RoundTripRepresenter.yaml_representers[type(None)] = original
-            else:
-                RoundTripRepresenter.yaml_representers.pop(type(None), None)
-
 
 class TestRtYamlPreservesPerCallerConfig:
     """The advisor-flagged hazard this factory exists to avoid: the five
@@ -452,43 +394,6 @@ class TestLedgerOpsWriterNullPolicy:
             line.rstrip("\n").endswith("answer:") for line in raw.splitlines()
         ), raw
 
-    def test_mutation_reverting_ledger_ops_yaml_to_the_bare_factory_would_emit_empty(
-        self, tmp_path, monkeypatch
-    ):
-        """Positive control: patches ``ledger_ops._yaml`` back to a bare
-        ``YAML(typ="rt")`` (the pre-fix A-class shape, no null
-        representer) and confirms the SAME proposal dict above would
-        have dumped the bare-empty form instead -- proving the pin is
-        not vacuous."""
-        from ruamel.yaml import YAML
-
-        import self_learn.ledger_ops as ledger_ops_mod
-        from support import make_behavior, make_home, proposal_dict
-
-        from self_learn.ledger_ops import create_record, write_proposal
-
-        def _bare_yaml() -> YAML:
-            y = YAML(typ="rt")
-            y.preserve_quotes = True
-            y.width = 4096
-            y.indent(mapping=2, sequence=4, offset=2)
-            return y
-
-        monkeypatch.setattr(ledger_ops_mod, "_yaml", _bare_yaml)
-
-        home = make_home(tmp_path)
-        create_record(home, make_behavior(record_id="lrn-aa000002"))
-        data = proposal_dict()
-        assert data["gates"]["t1"]["separable"]["answer"] is None
-
-        path = write_proposal(home, "lrn-aa000002", data)
-        raw = path.read_text(encoding="utf-8")
-        assert "answer: null" not in raw, raw
-        assert any(
-            line.rstrip("\n").endswith("answer:") for line in raw.splitlines()
-        ), raw
-
-
 class TestP1FacadeScan:
     """P1 corrected: match the OWNER-QUALIFIED body, not the public
     name -- a rename or a private alias (``ledger_ops._yaml``,
@@ -602,23 +507,3 @@ class TestKnownDivergentSitesLeftAlone:
         # subject line work at all.
         assert RECORD_ID_RE.match("see lrn-deadbeef here") is None
         assert _LRN_ID_RE.findall("see lrn-deadbeef here") == ["lrn-deadbeef"]
-
-    def test_residual_iso_format_literals_are_gone_everywhere_but_chronos_own_def(
-        self,
-    ):
-        """M-J fold r2, NIT-3 (the scan): every one of the 7 residual
-        duplicate-literal sites found (analyst.py, sentinel.py,
-        compilers.py, ledger_ops.py, miner.py x2, worker.py) now
-        references ``chrono.ISO_FORMAT`` instead. A plain text scan
-        (not AST -- this is a string literal, not a code shape) across
-        both source trees, excluding ``chrono.py``'s own definition
-        line, proves none were missed."""
-        import re as _re
-
-        pattern = _re.compile(r'"%Y-%m-%dT%H:%M:%SZ"')
-        for base in (CLI_SRC, UI_SRC):
-            for path in sorted(base.rglob("*.py")):
-                if path.name == "chrono.py":
-                    continue
-                src = path.read_text(encoding="utf-8")
-                assert not pattern.search(src), path

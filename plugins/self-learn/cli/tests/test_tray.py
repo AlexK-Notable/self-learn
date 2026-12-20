@@ -1188,60 +1188,86 @@ def test_10b_a_failed_force_restart_keeps_the_request_waiting(env):
     assert last["force-restart-host"]["enabled"] and not last["restart-host"]["enabled"]
 
 
-def _write_result_later(env, delay, status="restarted"):
-    def write():
-        time.sleep(delay)
-        (env.cache / "never-written.json").write_text(json.dumps(
-            {"id": "fixture", "status": status, "error": None, "at": time.time()}))
-    thread = threading.Thread(target=write)
-    thread.start()
-    return thread
+# Drive the real commands on the fixture PATH. Hold the GLib watch callback
+# so a result can land on either side of the force completion without racing
+# the machine running the test. Test 7e covers the timer itself.
+_FORCE_DRIVER = r'''
+import json, os, runpy, sys, time
+from pathlib import Path
+
+m = runpy.run_path(sys.argv[1])
+scenario = sys.argv[2]
+glib = m["GLib"]
+ctx = glib.MainContext.default()
+checks, notices, first, force, menus = [], [], [], [], []
+glib.timeout_add_seconds = lambda seconds, callback: checks.append(callback)
+tray = m["Tray"](notify=lambda title, body: notices.append(title))
+tray.on_change = lambda: menus.append(tray.menu())
+if scenario == "expired":
+    tray.watch_secs = 0
+
+def dispatch_until(done):
+    deadline = time.monotonic() + 5
+    while not done:
+        assert time.monotonic() < deadline, (notices, menus)
+        if not ctx.iteration(False):
+            time.sleep(.005)
+
+def write_result():
+    receipt = json.loads(Path(os.environ["FAKE_RECEIPT"]).read_text())
+    Path(receipt["result_path"]).write_text(json.dumps(
+        {"id": receipt["id"], "status": "restarted", "error": None, "at": time.time()}))
+
+tray.click("restart-host", first.append)
+dispatch_until(checks)
+check, = checks
+assert check() is True
+before = tray.menu()
+tray.click("force-restart-host", force.append)
+if scenario == "during":
+    # The subprocess completion cannot run until the next GLib iteration.
+    write_result()
+    assert check() is True and not first, (first, notices)
+dispatch_until(force)
+if scenario == "after":
+    write_result()
+assert check() is False
+print(json.dumps(dict(first=first, force=force, notices=notices, menus=menus, before=before)))
+'''
+
+
+def _force_result(env, scenario):
+    run = subprocess.run(
+        [SYSTEM_PYTHON, "-I", "-c", _FORCE_DRIVER, str(env.tray), scenario],
+        env=env.env(FAKE_RECEIPT=str(_waiting_receipt(env))),
+        capture_output=True, text=True, timeout=15,
+    )
+    assert run.returncode == 0, (run.stdout, run.stderr)
+    assert env.side("systemctl")[-1] == "--user restart self-learn-host.service"
+    out = json.loads(run.stdout)
+    assert out["force"] == [0], out
+    assert out["notices"].count("self-learn: the background service restarted") == 1, out
+    return out
 
 
 def test_10c_a_result_landing_during_the_force_restart_is_not_announced_twice(env):
-    """Review S-143 finding 1: the original request finishes while the force
-    restart still runs. The watch holds off until the force outcome: one
-    "restarted" notice, and the restart item never frees before the force ends.
-    Mutation: drop the `forcing` hold -> two notices, early release -> red."""
-    receipt = _waiting_receipt(env)
-    writer = _write_result_later(env, 2.0)
-    try:
-        out = env.pure("click", "--item", "restart-host", "--then", "force-restart-host", "--then-after", "1.0",
-                       "--wait-secs", "1", "--linger", "2.5", FAKE_RECEIPT=str(receipt), FAKE_SYSTEMCTL_SLEEP="3")
-    finally:
-        writer.join()
-    assert out["rc"] == 0 and out["then_rc"] == 0, out
-    assert [n[0] for n in out["notices"]].count("self-learn: the background service restarted") == 1, out["notices"]
-    for menu in out["menus"]:
-        keys = {m["key"]: m for m in menu}
-        if "force-restart-host" in keys and not keys["force-restart-host"]["enabled"]:
-            assert not keys["restart-host"]["enabled"], "the restart item was freed while the force ran"
+    """S-143: dropping the forcing hold would release the restart item early."""
+    out = _force_result(env, "during")
+    assert out["first"] == [0]
+    held = [{m["key"]: m for m in menu} for menu in out["menus"]
+            if any(m["key"] == "force-restart-host" and not m["enabled"] for m in menu)]
+    assert held and all(not items["restart-host"]["enabled"] for items in held)
 
 
 def test_10d_a_result_after_a_successful_force_is_ignored(env):
-    """After a force restart succeeds, the old watch ends: a result the fresh
-    process writes later is not announced again. Mutation: drop the `over`
-    check in the watch -> a second notice -> red."""
-    receipt = _waiting_receipt(env)
-    writer = _write_result_later(env, 3.0)
-    try:
-        out = env.pure("click", "--item", "restart-host", "--then", "force-restart-host", "--then-after", "1.0",
-                       "--wait-secs", "1", "--linger", "4", FAKE_RECEIPT=str(receipt))
-    finally:
-        writer.join()
-    assert out["then_rc"] == 0
-    assert [n[0] for n in out["notices"]].count("self-learn: the background service restarted") == 1, out["notices"]
+    """Dropping the over check would announce the late result again."""
+    out = _force_result(env, "after")
+    assert out["first"] == [0]
 
 
 def test_10e_the_force_item_stays_after_the_three_hour_mark(env):
-    """Review S-143 finding 2: at the watch's deadline the restart item is free
-    again but the request still waits, so the force item stays and works.
-    Mutation: end the wait at the deadline -> the force item is gone -> red."""
-    receipt = _waiting_receipt(env)
-    out = env.pure("click", "--item", "restart-host", "--then", "force-restart-host", "--then-after", "3.5",
-                   "--wait-secs", "1", "--watch-secs", "1", "--linger", "4", FAKE_RECEIPT=str(receipt))
-    assert out["rc"] == 1 and any(n[0] == "self-learn: restart still waiting" for n in out["notices"])
-    keys = {m["key"]: m for m in out["then_menu"]}
+    """Ending the wait at the deadline would remove the force item."""
+    out = _force_result(env, "expired")
+    assert out["first"] == [1] and "self-learn: restart still waiting" in out["notices"]
+    keys = {m["key"]: m for m in out["before"]}
     assert keys["force-restart-host"]["enabled"] and keys["restart-host"]["enabled"]
-    assert out["then_rc"] == 0
-    assert env.side("systemctl")[-1] == "--user restart self-learn-host.service"

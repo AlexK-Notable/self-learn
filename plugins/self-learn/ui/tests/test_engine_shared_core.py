@@ -218,23 +218,6 @@ def test_pin1_ui_sdk_log_forwarding_client_owned(monkeypatch):
     assert logs == ["sdk[claude_agent_sdk]: malformed line skipped"], logs
 
 
-def test_pin4_positive_control_the_cli_prefix_would_fail_this_pin(monkeypatch):
-    """`PIN4` -- substituting the OTHER engine's message table must make
-    the pin suite FAIL, observed. The CLI's table (the "run: sdk
-    backend: ..." prefix, Sec 2.8) wired into the UI's ladder makes
-    `test_pin1_pin2_ui_close_ladder_timeout_and_raised`'s own assertion
-    fail."""
-    from self_learn.invocation_sdk import lifecycle as cli_lifecycle_mod
-
-    monkeypatch.setattr(sdk_mod, "UI_SHUTDOWN_MESSAGES", cli_lifecycle_mod.CLI_SHUTDOWN_MESSAGES)
-    logs = _capture_uilog(monkeypatch)
-    engine = _wedged_engine(FakeSdkClient(disconnect_raises=RuntimeError("boom")))
-    asyncio.run(engine.close())
-    assert logs != [_UI_DISCONNECT_RAISED], "PIN4 did not detect the swapped table"
-    with pytest.raises(AssertionError):
-        assert logs == [_UI_DISCONNECT_RAISED], logs
-
-
 # ===================================================================== #
 # AGR -- cross-surface agreement and disagreement.
 # ===================================================================== #

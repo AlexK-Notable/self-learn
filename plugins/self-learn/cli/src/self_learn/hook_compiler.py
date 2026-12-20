@@ -63,6 +63,7 @@ __all__ = [
     "WARN_OUTPUT_CAP",
     "COMMAND_VIEW_AWK",
     "COMMAND_VIEW_MAX_BYTES",
+    "COMMAND_VIEW_MAX_HIDDEN_FILES",
     "hook_event",
     "hook_field",
     "hook_message",
@@ -221,6 +222,11 @@ WARN_OUTPUT_CAP = 7500
 #: before S-133 -- the view below is linear, but a hook runs on every call.
 COMMAND_VIEW_MAX_BYTES = 262144
 
+#: How many A2 heredocs (a file written through a quoted heredoc) the
+#: command view hides in one command before it gives the raw command back.
+#: The awk program carries the same number as ``A2MAX``.
+COMMAND_VIEW_MAX_HIDDEN_FILES = 64
+
 #: S-133: the command view a WARNING hook on Bash matches instead of the
 #: raw command, so a commit message or a file written through a heredoc
 #: that only mentions a pattern no longer fires the warning. POSIX awk, run
@@ -248,6 +254,12 @@ COMMAND_VIEW_MAX_BYTES = 262144
 #:   glob (``*``, ``?``, ``[``) and no ``$``; and FILE is not one that runs
 #:   without being named (a git hook, a ``hooks/`` or ``profile.d/``
 #:   directory, a shell startup file such as ``.bashrc`` or ``.profile``).
+#:   At most :data:`COMMAND_VIEW_MAX_HIDDEN_FILES` such heredocs are hidden
+#:   in one command; one more ends the scan (the RAW command, below). Each
+#:   one costs a search of the whole command for its file's name, so
+#:   without the bound a command of thousands of them, each to a different
+#:   file, took time quadratic in its size (about 2 s at the size cap
+#:   under gawk on a desktop, 5 to 9 s on a CI runner).
 #:
 #: To find those shapes the scan tokenizes a small, exact subset of the
 #: shell: words, single quotes, double quotes holding no ``$(``, ``${`` or
@@ -364,6 +376,7 @@ function lineinfo(    k, line) {
 function a2(    t, d, base, j, k, line, rest) {
     if (I > LE) lineinfo()
     if (I != A2AT) return 0
+    if (A2N >= A2MAX) { bail(); return 0 }
     t = substr(S, I, LE - I)
     d = t; sub(/.*<</, "", d); gsub(/[ \t\047"\\]/, "", d)
     sub(A2CMD, "", t); sub(/[ \t]+<<.*$/, "", t); gsub(/[\047"]/, "", t)
@@ -383,7 +396,7 @@ function a2(    t, d, base, j, k, line, rest) {
     if (t ~ /(^|\/)(\.git|\.husky|hooks|profile\.d|\.config\/(fish|bash|zsh))\//) return 0
     if (base ~ /^\.[A-Za-z0-9_.-]*(rc|profile|env|login|logout)$/ || base ~ /\.fish$/) return 0
     OUT = OUT substr(S, I, LE - I) "\n" line
-    I = k
+    I = k; A2N++
     return 1
 }
 function lex(    c, d, k) {
@@ -467,6 +480,7 @@ function lex(    c, d, k) {
 }
 BEGIN {
     RS = "\001"
+    A2MAX = 64
     FILEW = "([^ \t\n\047\"\\\\$`<>|;&()#]+|\047[^\047\n]*\047|\"[^\"$`\\\\\n]*\")"
     DELIMQ = "(\047[A-Za-z0-9_]+\047|\"[A-Za-z0-9_]+\"|\\\\[A-Za-z0-9_]+)"
     A2CMD = "^(cat[ \t]+>>?[ \t]*|tee([ \t]+-a)?[ \t]+)"
@@ -476,7 +490,7 @@ BEGIN {
 { BUF = (NR == 1) ? $0 : BUF RS $0 }
 END {
     S = BUF; N = length(S); I = 1; OUT = ""; BAIL = 0; LE = 0
-    INW = 0; WN = 0; CMD = 0; OK = 0; NEXTMSG = 0; HIDSEG = 0
+    INW = 0; WN = 0; CMD = 0; OK = 0; NEXTMSG = 0; HIDSEG = 0; A2N = 0
     if (S ~ REDEF) BAIL = 1
     else lex()
     endword()
@@ -1090,7 +1104,10 @@ trap 'exit 0' ERR
 command -v jq &>/dev/null || exit 0
 
 INPUT=$(cat) || exit 0
-[[ -n "${{INPUT//[[:space:]]/}}" ]] || exit 0
+# All whitespace is no input. A regex match stops at the first other
+# character; the substitution this replaces rewrote the whole input, and
+# took seconds on a command of 256 KB with a space every few characters.
+[[ "$INPUT" =~ [^[:space:]] ]] || exit 0
 TOOL=$(jq -r '.tool_name // empty' <<<"$INPUT" 2>/dev/null) || exit 0
 
 case "$TOOL" in

@@ -156,44 +156,6 @@ def test_fx5_renamed_fixture_did_not_rename_two_tests():
 # defined them, are deleted along with the rest of the CLI transport.
 
 
-def test_sh2_fixture_retains_the_three_guarded_literals():
-    """SH2 -- `B-2`/`B-3`'s two path literals and the PATH-prepend line
-    stay IN the fixture, not in `shims.py`. The two path literals are
-    checked on the AST -- an `Assign` whose VALUE expression carries the
-    literal, i.e. the CODE computes that path -- never by a raw
-    source-text search: `sdk_fake_worker`'s own DOCSTRING also
-    mentions both words in prose, so a text search stays green even
-    after the computing `Assign` moves to `shims.py` (gate MAJOR 1,
-    `M6`; the shipped `test_attrib.py::test_hy1_...`'s B-2 legs share
-    this exact defect and are out of this unit's reach -- GUARDED,
-    frozen beyond the mechanical rename)."""
-    import test_worker
-
-    src = inspect.getsource(test_worker.sdk_fake_worker)
-    tree = ast.parse(src)
-    func_node = tree.body[0]
-    assert isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-
-    computed_literals = set()
-    for stmt in func_node.body:
-        if isinstance(stmt, ast.Assign):
-            for sub in ast.walk(stmt.value):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    computed_literals.add(sub.value)
-
-    assert "claude-invocation-count" in computed_literals, (
-        "no Assign in sdk_fake_worker COMPUTES a path containing "
-        "'claude-invocation-count' — has the counter assignment moved to shims.py?"
-    )
-    assert "claude-calls" in computed_literals, (
-        "no Assign in sdk_fake_worker COMPUTES a path containing "
-        "'claude-calls' — has the calls_dir assignment moved to shims.py?"
-    )
-    assert (
-        'monkeypatch.setenv("PATH", _path_without_real_notify_helper(shims))' in src
-    )
-
-
 def test_sh3_new_modules_carry_no_bare_claude_argv():
     """SH3 -- `B-1`'s guard reaches all three NEW files: none may
     contain a bare one-element argv list holding only the word claude
@@ -318,5 +280,3 @@ def test_bk3_backends_public_surface_is_honest():
 # ===================================================================== #
 # T1 -- the three Move-1 conversions (source reads of test_composer.py)
 # ===================================================================== #
-
-

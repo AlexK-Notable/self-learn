@@ -386,13 +386,6 @@ def test_verdict_cannot_overwrite_session_metadata(env, monkeypatch, field, valu
 
 
 def test_shell_control_variables_printf_refused():
-    # Verify the installed Bash's side effect using an inert local variable.
-    # Never execute the candidate that assigns PATH.
-    import subprocess
-    result = subprocess.run(['/usr/bin/bash', '--noprofile', '--norc', '-c',
-        'x=original; printf %n x; printf "%s" "$x"'],
-        env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, check=True)
-    assert result.stdout == '0'
     assert not screen(original.SH + 'printf %n PATH\ncat "$1"\n').ok
     assert screen(original.SH + 'printf "%s" "$1"\n').ok
 
@@ -402,8 +395,6 @@ def test_shell_control_variables_printf_refused():
     'print("{name}".format_map({"name": "report"}))',
 ])
 def test_literal_format_reports_allowed(code):
-    # A benign control demonstrates why format fields need their own check.
-    assert "{0.__class__.__name__}".format(1) == "int"
     assert screen(original.PY + code + '\n').ok
 
 

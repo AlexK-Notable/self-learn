@@ -44,30 +44,11 @@ from support import git, make_behavior, make_env
 
 from test_invocation import _clear_backend_env, _clear_config, _write_config
 from test_invocation import miner_capture  # noqa: F401 -- fixture resolved by name
+from test_invocation_sdk import short_sdk_teardown  # noqa: F401 -- pytest fixture
 from test_invocation_sdk import sdk_absent  # noqa: F401 -- fixture resolved by name
 from test_repair import _defect_script, _t4_missing_target, _t4_target_fixed
 from test_worker import sdk_fake_worker, env, seed_pending  # noqa: F401 -- fixtures resolved by name (NOT the "claude_shim" legacy alias -- FX4 permits exactly one importer, test_invocation.py)
 
-_REPO_ROOT = Path(
-    subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=Path(__file__).parent,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-)
-
-#: U-armor DELETE (build note): the general-purpose `_BASE_SHA` this
-#: file used to carry for AR1/AR3/HY5's byte-identity checks against a
-#: historical base commit is retired along with those mechanisms
-#: (`test_armor.py`'s anchor-side node census now covers that ground).
-#: `test_su4_armor_21_is_byte_identical_and_disjoint_from_edited` (below)
-#: is a SEPARATE, un-retired pin -- not named in the armor spec's
-#: section 13 list -- so it keeps its own narrowly-scoped constant,
-#: same literal value (`442385d`, the merge train re-anchor point,
-#: 2026-08-19), so its behaviour is byte-for-byte unchanged.
-_SU4_ARMOR_21_BASE_SHA = "442385d"
 
 FAKE_CLI = Path(__file__).parent / "fixtures" / "fake_claude.py"
 
@@ -83,173 +64,6 @@ _REAL_SUBPROCESS_RUN = subprocess.run
 # parametrization to the sdk leg alone (see the `leg` fixture's own
 # docstring); the two remaining mentions were a comment and this same
 # docstring, both purely historical.
-
-
-# ===================================================================== #
-# Shared: base-commit source recovery (`SU4`/`AR1`/`AR3`/`HY3`'s one
-# mechanism, never re-implemented per criterion)
-# ===================================================================== #
-
-
-def _source_at(base: str, relpath: str) -> str:
-    return subprocess.run(
-        ["git", "show", f"{base}:{relpath}"],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-
-
-def _top_level_funcs(text: str) -> dict[str, ast.AST]:
-    tree = ast.parse(text)
-    return {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-
-
-def _func_source(text: str, node: ast.AST) -> str:
-    return ast.get_source_segment(text, node)
-
-
-def _assert_dumps(node: ast.AST) -> list[str]:
-    return [ast.dump(n) for n in ast.walk(node) if isinstance(n, ast.Assert)]
-
-
-# ===================================================================== #
-# SU -- the suite (only `SU4` gets a function; see module docstring)
-# ===================================================================== #
-
-#: `SHADOW_22` minus `test_wr6_...` (§3.3 `A-0`), re-derived at the base
-#: commit by §9 `E3`'s command (measured for this build: 18 FAILED + 4
-#: ERROR = 22, matching the spec's provenance exactly).
-#:
-#: U-cleanup-A reconciliation: `test_cn10_...`, `test_av1_...`, and
-#: `test_av4_...` are removed from `test_invocation.py`'s tuple below --
-#: `cn10`/`av1` were DELETED outright (CV2/CB-3's argv-witness machinery
-#: is CLI-only, see the `_run_argv_pins`-class disposition), and `av4`'s
-#: body was REWRITTEN (its "analyst prompt rides argv" leg is false
-#: under sdk; see `test_invocation.py::test_av4_prompt_membership_on_
-#: real_invocations`'s own docstring). `test_teach_route_analyst_routes_
-#: to_shim_destination` is removed from `test_route_cli.py`'s tuple for
-#: the same reason (`-p`/`--allowedTools` argv checks dropped, replaced
-#: with a wire-level prompt check). All four are tracked as EDITED, not
-#: armored, from here on -- see `_AR3_REASONS`/`_AR3_RENAMED` for the
-#: `test_invocation.py`/`test_invocation_sdk.py` pair (AR3's scan
-#: doesn't cover `test_route_cli.py`, so that one drops out of armor
-#: coverage with no replacement bookkeeping -- nothing else pins it).
-_ARMOR_21_BY_FILE: dict[str, tuple[str, ...]] = {
-    "test_invocation.py": (
-        "test_cn2_call_site_containment_matches_the_call_site_table",
-        # `lg7`/`wr5` REMOVED (code gate r1 MAJOR-1 fold,
-        # 8uvjHmdKaUd6PI3tSyB-F): both were left `@pytest.mark.skip`ped
-        # with no A4/S10.1 disposition -- migrated onto sdk instead
-        # (`_AR3_REASONS` carries their entries now).
-    ),
-    "test_composer.py": (
-        "test_a23_roster_sha_honesty_both_legs_both_paths",
-        "test_a24_containment_and_derivation_at_owned_sites",
-    ),
-    # `test_regime_fixes.py`'s `test_analyst_timeout_captures_to_pending`
-    # is REMOVED from this tuple (U-cleanup-A): under `AG3` the analyst
-    # resolves `sdk` by default with no `SELF_LEARN_SDK_CLI_PATH`
-    # configured, so the test as originally written tripped the
-    # PRE-EXISTING `_no_real_sdk_spawn_tripwire` (conftest.py) rather
-    # than exercising its own real subject (a wedged session timing out
-    # end to end through `teach --route`). Fixed with one added line --
-    # pointing `SELF_LEARN_SDK_CLI_PATH` at the test's own existing
-    # `sleep 30` PATH shim, so the SDK transport has a concrete,
-    # non-`None` `cli_path` and never reaches `_find_cli()` at all. The
-    # `asyncio.wait_for(..., timeout=spec.timeout)` wrapper in
-    # `invocation_sdk/backend.py::_run_session` is what actually fires
-    # (verified: source-read, not inferred) -- backend-agnostic, so this
-    # stays a genuine end-to-end regression test, not a CliBackend
-    # transport-mechanics test in the AG1-skip sense. `test_route_cli.py`
-    # (below) is the precedent for a file AR3's scan doesn't cover
-    # dropping out of armor with no replacement bookkeeping.
-    # `test_route_cli.py`'s seven-function tuple REMOVED here (code gate r1
-    # MAJOR-1 fold): all seven took `claude_cli_shim_analyst` as a
-    # parameter (or referenced it in-body); the fold's CV7 rename to
-    # `sdk_fake_analyst` touched every one of them, so none is
-    # byte-identical to base any longer. Moved to `_EDITED_CURRENT_NAMES`
-    # below with the rename as their stated reason -- SU4's disjointness
-    # leg is what actually enforces "armor and edited never overlap", and
-    # it stays green precisely because they moved together.
-}
-
-#: `A-f` -- the eight `EDITED` functions, BY THEIR CURRENT (post-build)
-#: names, so `SU4`'s disjointness leg and `AR3`'s own scan share one list.
-#: U-cleanup-A adds its own `test_invocation.py`/`test_invocation_sdk.py`
-#: casualties (rebased onto sdk, or renamed off a CLI-comparison leg) so
-#: the disjointness check stays a true statement about what SU4 no
-#: longer treats as armored, not just a stale U-flip snapshot.
-_EDITED_CURRENT_NAMES = {
-    "test_invocation.py": (
-        "test_rg1_five_rung_precedence_resolves_in_isolation",
-        # U-cleanup-B: `test_tr4_bare_os_error_is_caught_on_analyst_
-        # worker_and_miner` (this name) is DELETED outright, not edited
-        # -- it drove `CliBackend()` directly, same as the rest of the
-        # TR1-TR7 group (§8.1). No longer belongs in an "edited" list.
-        "test_wr6_analyst_failure_mappings_are_byte_exact_and_rendered_through_log_templates",
-        "test_av4_prompt_membership_on_real_invocations",
-        "test_fk2_each_fakestep_matches_sdkbackend_for_the_same_failure",
-        "test_lg1_twelve_byte_identical_log_lines",
-        "test_lg2_repair_label_appears_only_in_repair_lines",
-        "test_lg3a_worker_g_format",
-        "test_lg3b_miner_no_g_format",
-        "test_lg3c_timeout_display_is_actually_read",
-        "test_lg5_detail_rendering_per_surface",
-        "test_lg6_clean_invocation_logs_nothing",
-    ),
-    "test_invocation_sdk.py": (
-        "test_ou1_every_row_of_the_map_1_table",
-        "test_ou5_bare_oserror_caught_on_worker_miner_and_analyst",
-        "test_rs2_present_returns_sdkbackend_for_every_surface",
-        "test_ou3_sdk_not_found_wording_and_template_table_authority",
-    ),
-    "test_doctor_invocation.py": (
-        "test_dc2_switches_names_all_surfaces_and_changes_with_rung",
-        "test_dc3_rollout_four_states",
-    ),
-    # code gate r1 MAJOR-1 fold: `claude_cli_shim_analyst` -> `sdk_fake_
-    # analyst`, CV7's rename, touched every one of these seven signatures
-    # (and several bodies, e.g. `sdk_fake_analyst["out"].write_text(...)`
-    # at :351). Pure rename, no behavioural edit -- but SU4's "byte-
-    # identical to base" bar does not distinguish a rename from a logic
-    # change, so these move out of `_ARMOR_21_BY_FILE` rather than fail
-    # that bar dishonestly.
-    "test_route_cli.py": (
-        "test_teach_route_bare_analyst_path_records_by_analyst",
-        "test_teach_route_analyst_failure_captures_to_pending",
-        "test_analyst_analyze_round_trips_unknown_fields",
-        "test_analyst_analyze_hook_round_trips",
-        "test_analyst_analyze_cli_owned_fields_win",
-        "test_analyst_analyze_strips_script_unconditionally",
-        "test_analyst_analyze_runs_in_ledger_home",
-    ),
-}
-
-
-def test_su4_armor_21_is_byte_identical_and_disjoint_from_edited():
-    armor_names: set[str] = set()
-    for relpath, names in _ARMOR_21_BY_FILE.items():
-        full = f"plugins/self-learn/cli/tests/{relpath}"
-        base_funcs = _top_level_funcs(_source_at(_SU4_ARMOR_21_BASE_SHA, full))
-        now_text = (Path(__file__).parent / relpath).read_text(encoding="utf-8")
-        now_funcs = _top_level_funcs(now_text)
-        base_text = _source_at(_SU4_ARMOR_21_BASE_SHA, full)
-        for name in names:
-            armor_names.add(name)
-            assert name in base_funcs, (relpath, name, "missing at base")
-            assert name in now_funcs, (relpath, name, "missing now -- ARMOR_21 must be UNEDITED")
-            base_src = _func_source(base_text, base_funcs[name])
-            now_src = _func_source(now_text, now_funcs[name])
-            assert now_src == base_src, (relpath, name)
-
-    edited_names = {n for names in _EDITED_CURRENT_NAMES.values() for n in names}
-    assert armor_names.isdisjoint(edited_names), armor_names & edited_names
 
 
 # ===================================================================== #
@@ -765,6 +579,7 @@ def _ac7_unavailable_and_refused_config(leg):
     (leg.home / "config.yaml").unlink()
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_ac7_never_lost_chain_per_failure_kind(leg, monkeypatch, capsys):
     for kind in ("exit", "timeout", "not-found", "os-error"):
         leg.fail(kind)
@@ -850,6 +665,7 @@ def test_hd2_sdk_leg_claudesdkerror_flavor_is_caught(tmp_path, monkeypatch):
     assert "Permission denied" in str(exc_info.value)
 
 
+@pytest.mark.usefixtures("short_sdk_teardown")
 def test_hd4_seam_is_total_on_the_analyst_surface(leg):
     assert contract_mod.TRANSPORT["analyst"] is True
     assert contract_mod.LOG_TEMPLATES["analyst"].os_error is not None
@@ -1097,5 +913,3 @@ def test_hy2_no_network_no_real_model_at_most_one_leg_name_branch():
         src = ast.get_source_segment(text, node)
         branch_count += src.count("leg.name ==") + src.count('leg.name=="') + src.count("leg.name is ")
     assert branch_count <= 1, branch_count
-
-

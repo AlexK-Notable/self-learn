@@ -1834,6 +1834,9 @@ def _view_inputs() -> list[str]:
 
     out = [command for command, _ in view_tests.CORPUS.values()]
     out += list(view_tests.AT_CAP.values())
+    # at and one past the bound on hidden file heredocs (the awk program's A2MAX)
+    bound = hook_compiler.COMMAND_VIEW_MAX_HIDDEN_FILES
+    out += [view_tests._file_heredocs(bound), view_tests._file_heredocs(bound + 1)]
     atoms = ["'", '"', "\\", "$'", "$(", "$((", "((", ")", "`", "<<", "<<-", "<<<", "EOF",
              "\n", "\t", " ", "#", ";", "&", "|", "&>", ">>", "bash -c ", "git commit -m ",
              "gh pr create -t ", "gh issue comment --body ", "cat > f ", "cat >> 'a b' ",
@@ -1851,7 +1854,10 @@ def _view_inputs() -> list[str]:
 def test_command_view_matches_the_awk_program():
     awks = _awks()
     assert awks, "no awk found"
-    inputs = _view_inputs()
+    # The Python port is independent of which awk reads the command.
+    # Compute it once per input, including the large size-cap cases.
+    views = {command: hook_rules.command_view(command).encode("utf-8", "surrogateescape")
+             for command in _view_inputs()}
 
     def one(args):
         awk, command = args
@@ -1860,13 +1866,13 @@ def test_command_view_matches_the_awk_program():
                               env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"},
                               timeout=120)
         want = proc.stdout.rstrip(b"\n")
-        got = hook_rules.command_view(command).encode("utf-8", "surrogateescape")
+        got = views[command]
         if proc.returncode != 0 or want != got:
             return f"{' '.join(awk)}: {command[:120]!r}: awk {want[:200]!r} port {got[:200]!r}"
         return None
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        bad = [r for r in pool.map(one, [(a, c) for a in awks for c in inputs]) if r]
+        bad = [r for r in pool.map(one, [(a, c) for a in awks for c in views]) if r]
     assert bad == []
 
 
@@ -1884,6 +1890,19 @@ def test_command_view_is_linear_at_the_size_cap():
         start = time.monotonic()
         assert hook_rules.command_view(command) == command.replace("\nx\n", "\n")
         assert time.monotonic() - start < 1.0, name_len
+
+
+def test_command_view_hides_a_bounded_number_of_file_heredocs():
+    """The awk program's ``A2MAX``: the port stops at the same count (the
+    comparison with awk itself runs both inputs, in ``_view_inputs``)."""
+    bound = hook_compiler.COMMAND_VIEW_MAX_HIDDEN_FILES
+    assert hook_rules._V_A2MAX == bound
+
+    def heredocs(count):
+        return "".join(f"cat > f{i:03d}.md <<'E'\nbody\nE\n" for i in range(count))
+
+    assert "body" not in hook_rules.command_view(heredocs(bound))  # control: all hidden
+    assert hook_rules.command_view(heredocs(bound + 1)) == heredocs(bound + 1).rstrip("\n")
 
 
 def test_command_view_examples():

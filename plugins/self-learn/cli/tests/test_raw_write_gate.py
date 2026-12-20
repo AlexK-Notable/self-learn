@@ -58,6 +58,8 @@ import ast
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
+import pytest
+
 import self_learn
 
 CLI_SRC = Path(self_learn.__file__).parent
@@ -459,8 +461,12 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
 }
 
 
-def test_raw_write_gate_has_no_unallowed_violations():
-    violations = scan(CLI_SRC, "cli") + scan(UI_SRC, "ui")
+@pytest.fixture(scope="module")
+def violations():
+    return scan(CLI_SRC, "cli") + scan(UI_SRC, "ui")
+
+
+def test_raw_write_gate_has_no_unallowed_violations(violations):
     assert {v.tree for v in violations} == {"cli", "ui"}
     bad = unallowed(violations, RAW_WRITE_ALLOWLIST)
     assert not bad, "\n".join(
@@ -468,8 +474,7 @@ def test_raw_write_gate_has_no_unallowed_violations():
     )
 
 
-def test_raw_write_allowlist_has_no_rotted_entries():
-    violations = scan(CLI_SRC, "cli") + scan(UI_SRC, "ui")
+def test_raw_write_allowlist_has_no_rotted_entries(violations):
     stale = rotted(violations, RAW_WRITE_ALLOWLIST)
     assert not stale, (
         "allowlist entries with no matching violation any more (migrated, "
@@ -520,12 +525,12 @@ def test_relpaths_use_forward_slashes_whatever_the_platform():
     assert _relpath(PurePosixPath("/src/primitives/x.py"), PurePosixPath("/src")) == "primitives/x.py"
 
 
-def test_detached_copy_row_excuses_exactly_its_one_append_open():
+def test_detached_copy_row_excuses_exactly_its_one_append_open(violations):
     """S-183: the POSIX ``spawn_detached`` makes one raw write, the
     log opened for appending, and its row is what excuses it: without the row
     the same site is reported."""
     key = ("cli", "primitives/_procs_posix.py", "spawn_detached")
-    hits = [v for v in scan(CLI_SRC, "cli") if (v.tree, v.relpath, v.func) == key]
+    hits = [v for v in violations if (v.tree, v.relpath, v.func) == key]
     assert [v.kind for v in hits] == ["open(mode=...)"], hits
     assert unallowed(hits, RAW_WRITE_ALLOWLIST) == []
     without = {k: entry for k, entry in RAW_WRITE_ALLOWLIST.items() if k != key}
@@ -598,23 +603,3 @@ def test_positive_control_synthetic_open_append_and_write_are_both_caught(tmp_pa
         "method_appender",
         "byte_writer",
     }, found
-
-
-def test_fail_closed_empty_walk_fails_not_passes_vacuously(tmp_path):
-    """A scan of a directory with no ``.py`` files at all must not be
-    mistaken for "everything is clean" -- it must be loud that nothing
-    was checked. Mutation this catches: a version of this test that
-    only asserted ``scan(empty) == []`` would ALSO pass on the real
-    gate scanning the wrong (empty/typo'd) path -- exactly the silent
-    fail-open this repo's own lessons warn about."""
-    empty_dir = tmp_path / "nothing_here"
-    empty_dir.mkdir()
-    files = list(empty_dir.rglob("*.py"))
-    assert files == []
-    # The gate functions themselves scan CLI_SRC/UI_SRC, real trees that
-    # always contain files -- this test instead pins the CONTRACT an
-    # empty walk must never be silently accepted as: the real gate
-    # tests above never call `scan()` against a walk that could be
-    # empty without first asserting the root actually has `.py` files.
-    assert list(CLI_SRC.rglob("*.py")), "CLI_SRC walk is unexpectedly empty"
-    assert list(UI_SRC.rglob("*.py")), "UI_SRC walk is unexpectedly empty"

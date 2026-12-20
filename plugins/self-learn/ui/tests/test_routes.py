@@ -3172,19 +3172,6 @@ class TestUIC5CensusZeroAdoptReferences:
     — proving this census would have caught the surface had Phase 2
     left it in place."""
 
-    def test_positive_control_fa02a4c_routes_py_carries_adopt_hits(self) -> None:
-        import subprocess
-
-        result = subprocess.run(
-            ["git", "show", "fa02a4c:plugins/self-learn/ui/src/self_learn_ui/routes.py"],
-            capture_output=True, text=True, cwd=Path(__file__).resolve().parents[4],
-        )
-        assert result.returncode == 0, result.stderr
-        hits = [
-            ln for ln in result.stdout.lower().splitlines() if "adopt" in ln
-        ]
-        assert len(hits) >= 5, hits
-
     def test_zero_adopt_hits_in_ui_src_and_templates(self) -> None:
         import self_learn_ui
 

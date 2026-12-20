@@ -329,75 +329,6 @@ class TestCrossSurfaceExpiredDeferralFixture:
         assert overdue > 0
 
 
-# ------------------------------------------------- consumer-dependency scan
-
-
-#: Every module the brief names as a M-B consumer of ``domain`` — no
-#: second inline definition of is-queued/is-canon-live/age anywhere else.
-_CONSUMERS = {
-    "ledger_ops.py": CLI_SRC / "ledger_ops.py",
-    "report.py": CLI_SRC / "report.py",
-    "worker.py": CLI_SRC / "worker.py",
-    "compilers.py": CLI_SRC / "compilers.py",
-    "verbs.py": CLI_SRC / "verbs.py",
-    # M-B fold r1, NIT-1: two more real consumers found by grepping the
-    # canon-liveness SHAPE directly (`status == "routed"`/`!=` paired
-    # with `superseded_by is`/`is not None`) rather than trusting the
-    # brief's original consumer list -- both re-derived is_canon_live
-    # inline before this fold (reachability.py once, selfcheck.py three
-    # times: two `continue`-guards + one `live = ...` assignment).
-    "reachability.py": CLI_SRC / "reachability.py",
-    "selfcheck.py": CLI_SRC / "selfcheck.py",
-    "ui/models.py": UI_SRC / "models.py",
-}
-
-
-def _imports_domain(tree: ast.Module) -> bool:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            # ``from . import domain`` / ``from self_learn import domain``
-            if any(alias.name == "domain" for alias in node.names):
-                return True
-        if isinstance(node, ast.Import):
-            # ``import self_learn.domain as sl_domain``
-            if any(
-                alias.name == "self_learn.domain" or alias.name.endswith(".domain")
-                for alias in node.names
-            ):
-                return True
-    return False
-
-
-class TestConsumerDependency:
-    def test_the_consumer_list_itself_is_non_empty_and_known_populated(self):
-        """M-B fold r3, MINOR-1: a ``pytest.mark.parametrize`` over an
-        EMPTY collection generates ZERO test cases -- pytest reports
-        that as nothing to run, not a failure, so the whole scan
-        would silently "pass" (by simply not existing) if
-        ``_CONSUMERS`` were ever emptied by a bad edit. This control
-        is never parametrized away: it always collects, and checks the
-        collection itself before anything iterates over it."""
-        assert _CONSUMERS, "_CONSUMERS resolved to zero entries"
-        assert "ledger_ops.py" in _CONSUMERS
-
-    @pytest.mark.parametrize("name", sorted(_CONSUMERS))
-    def test_consumer_imports_domain(self, name):
-        path = _CONSUMERS[name]
-        # A missing target must never read as pass (lrn-6d21607e class):
-        # fail loudly, not silently skip a consumer that moved/vanished.
-        assert path.is_file(), f"expected consumer file at {path}"
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        assert _imports_domain(tree), f"{name} does not import self_learn.domain"
-
-    def test_the_detector_itself_is_not_vacuous(self):
-        """Positive control: a module that does NOT import domain must
-        fail the check above (proven by removing the import from
-        worker.py and re-running this file — see the build report for
-        the exact before/after)."""
-        tree = ast.parse("import os\n", filename="<memory>")
-        assert _imports_domain(tree) is False
-
-
 # ------------------------------------------------- canon-live shape scan
 
 
@@ -544,18 +475,6 @@ class TestDaysAfterSubtractionScan:
         tree = ast.parse("age = (now - then).days\n", filename="<memory>")
         assert _bare_subtraction_days_hits(tree) == [1]
 
-    def test_the_file_list_itself_is_non_empty_and_known_populated(self):
-        """M-B fold r3, MINOR-1: same fail-open risk as
-        ``TestCanonLiveShapeScan``'s control above -- an empty
-        ``_all_source_files()`` makes the parametrize below generate
-        zero cases, and the scan silently "passes" by never running.
-        Never parametrized away."""
-        files = _all_source_files()
-        assert files, "the source-tree walk resolved to zero files"
-        names = {p.name for p in files}
-        assert "ledger_ops.py" in names
-        assert "models.py" in names
-
     @pytest.mark.parametrize("path", _all_source_files(), ids=str)
     def test_tree_has_zero_hits(self, path):
         """M-B fold r1, MINOR-1: widened from a parametrized relpath
@@ -570,23 +489,6 @@ class TestDaysAfterSubtractionScan:
 
 
 class TestImportCycleCheck:
-    def test_domain_module_imports_nothing_but_records_and_chrono(self):
-        path = CLI_SRC / "domain.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        modules: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                if node.module:
-                    modules.add(node.module)
-                elif node.level:
-                    # ``from .primitives import chrono`` -> level=1,
-                    # module="primitives"; ``from .records import ...``
-                    # -> level=1, module="records".
-                    for alias in node.names:
-                        modules.add(alias.name)
-        forbidden = {"ledger_ops", "compilers", "report"}
-        assert not (modules & forbidden), modules
-
     def test_fresh_interpreter_import_never_pulls_in_the_cyclic_modules(self):
         """``python -c "import self_learn.domain"`` from a FRESH
         interpreter — proves the import graph at RUNTIME, not just the

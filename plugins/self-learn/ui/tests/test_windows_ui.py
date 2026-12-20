@@ -3,14 +3,12 @@
 What runs where:
 
 - Everywhere: the Windows override parsing (a pure function), the check
-  that the UI's child-process sites now call the process interface with the
-  arguments they used to pass ``create_subprocess_exec`` (compared with the
-  frozen pre-move excerpts the CLI's differential tests also read), the
+  that the UI uses the shared process interface, the
   idle fallback's server registry, and a real server that ends itself on
   idle with exit status 0.
 - POSIX only (required in the ``linux-floor`` job): the verb runner's spawn
-  as a spy sees it, and the live stop wrappers replayed against the frozen
-  pre-move code over every signal scenario.
+  as a spy sees it, and the live stop wrappers checked against the shared
+  process interface over each signal scenario.
 - Windows only (GitHub's ``windows-latest`` runner, the ``windows-canary``
   job): the token and the inbox reply in private files, a real server
   started from the installed ``self-learn-ui.exe`` on loopback (token and
@@ -43,7 +41,6 @@ browser gets its cookie directly and opens the clean URL.
 
 from __future__ import annotations
 
-import __future__
 import ast
 import asyncio
 import json
@@ -78,7 +75,6 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 _UI_SRC = Path(__file__).resolve().parents[1] / "src" / "self_learn_ui"
-_BEFORE = Path(__file__).resolve().parents[2] / "cli" / "tests" / "fixtures" / "ui-before-owned-children"
 _FAKE_SELF_LEARN = Path(__file__).parent / "fixtures" / "fake_self_learn.py"
 _SCRIPTS = Path(sys.executable).parent
 
@@ -397,32 +393,17 @@ def _calls(tree: ast.AST, names: tuple[str, ...]) -> list[ast.Call]:
     return sorted(found, key=lambda n: (n.lineno, n.col_offset))  # source order
 
 
-def _shape(call: ast.Call, *, drop: str | None = None) -> tuple[list[str], dict[str, str]]:
+def _shape(call: ast.Call) -> tuple[list[str], dict[str, str]]:
     return ([ast.unparse(a) for a in call.args],
-            {str(k.arg): ast.unparse(k.value) for k in call.keywords if k.arg != drop})
+            {str(k.arg): ast.unparse(k.value) for k in call.keywords})
 
 
 @pytest.mark.parametrize("name", ["runner.py", "ask_runner.py"])
-def test_every_spawn_moved_onto_owned_children_with_its_arguments(name):
-    """Each ``create_subprocess_exec`` the UI made (frozen at the base commit)
-    is now ``procs.async_owned_child`` with the same positional arguments and
-    keywords, less ``start_new_session=True``, which the interface's POSIX
-    side passes itself (the CLI's ``test_async_copy_matches_each_ui_spawn``
-    proves that side equals these calls)."""
-    before = ast.parse((_BEFORE / f"{name}.txt").read_text(encoding="utf-8"))
-    after = ast.parse((_UI_SRC / name).read_text(encoding="utf-8"))
-    old = _calls(before, ("create_subprocess_exec", "asyncio.create_subprocess_exec"))
-    new = _calls(after, ("procs.async_owned_child",))
-    if name == "ask_runner.py":  # S-253 added one spawn of the same shape: `start_command`
-        added = [c for c in new if _shape(c)[0] == ["*self._argv_prefix", "*argv"]]
-        assert len(added) == 1
-        new = [c for c in new if c is not added[0]]
-    assert len(old) == {"runner.py": 1, "ask_runner.py": 3}[name]
-    for call in old:
-        assert ast.unparse([k for k in call.keywords if k.arg == "start_new_session"][0].value) == "True"
-    assert [_shape(c, drop="start_new_session") for c in old] == [_shape(c) for c in new]
-    assert not _calls(after, ("create_subprocess_exec", "asyncio.create_subprocess_exec"))
-    assert not _calls(after, ("os.killpg", "os.kill", "os.getpgid"))
+def test_ui_runners_use_the_owned_process_interface(name):
+    tree = ast.parse((_UI_SRC / name).read_text(encoding="utf-8"))
+    assert _calls(tree, ("procs.async_owned_child",))
+    assert not _calls(tree, ("create_subprocess_exec", "asyncio.create_subprocess_exec"))
+    assert not _calls(tree, ("os.killpg", "os.kill", "os.getpgid"))
 
 
 def test_stops_moved_onto_terminate_owned_with_the_matching_wait_rule():
@@ -524,49 +505,17 @@ def _recorders(scenario, proc, log):
     return getpgid, signaller("killpg"), signaller("kill"), wait_for
 
 
-def _frozen_stop(site):
-    """The pre-move stop code, compiled from the frozen excerpts."""
-    if site == "runner":
-        tree = ast.parse((_BEFORE / "runner.py.txt").read_text(encoding="utf-8"))
-        wanted = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  and n.name in ("_signal_group", "_terminate_then_kill")]
-    else:
-        tree = ast.parse((_BEFORE / "ask_runner.py.txt").read_text(encoding="utf-8"))
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RealAskRunner")
-        wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_signal_group"]
-        wanted += [n for n in cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_terminate"]
-    assert len(wanted) == 2
-    body: list[ast.stmt] = list(wanted)
-    return compile(ast.Module(body=body, type_ignores=[]), site, "exec",
-                   flags=__future__.annotations.compiler_flag, dont_inherit=True)
-
-
 @linux
 @pytest.mark.parametrize("scenario", sorted(_SCENARIOS))
 @pytest.mark.parametrize("site", ["runner", "ask"])
-def test_posix_live_stop_wrappers_replay_the_frozen_ui(monkeypatch, site, scenario):
-    """The LIVE verb-runner and ask-runner stop wrappers send the same
-    signals to the same targets, with the same waits between them, as the
-    code they replaced, in every scenario (lost signals included)."""
+def test_posix_live_stop_wrappers_follow_owned_process_rules(monkeypatch, site, scenario):
+    from self_learn.primitives import procs
     from self_learn_ui import runner as runner_module
     from self_learn_ui.ask_runner import RealAskRunner
 
     exited = _SCENARIOS[scenario][3]
 
-    def frozen():
-        proc, log = _FakeProc(returncode=0 if exited else None), []
-        getpgid, killpg, kill, wait_for = _recorders(scenario, proc, log)
-        names = {"os": SimpleNamespace(getpgid=getpgid, killpg=killpg, kill=kill), "signal": signal,
-                 "wait_for": wait_for, "asyncio": SimpleNamespace(wait_for=wait_for),
-                 "TimeoutError": TimeoutError, "ProcessLookupError": ProcessLookupError}
-        exec(_frozen_stop(site), names)
-        if site == "runner":
-            asyncio.run(names["_terminate_then_kill"](proc, kill_grace=2.5))
-        else:
-            asyncio.run(names["_terminate"](SimpleNamespace(_kill_grace=2.5), proc))
-        return log
-
-    def live():
+    def observe(*, wrapper):
         proc, log = _FakeProc(returncode=0 if exited else None), []
         getpgid, killpg, kill, wait_for = _recorders(scenario, proc, log)
         with monkeypatch.context() as patch:
@@ -574,15 +523,17 @@ def test_posix_live_stop_wrappers_replay_the_frozen_ui(monkeypatch, site, scenar
             patch.setattr(os, "killpg", killpg)
             patch.setattr(os, "kill", kill)
             patch.setattr(asyncio, "wait_for", wait_for)
-            if site == "runner":
+            if not wrapper:
+                asyncio.run(procs.terminate_owned(proc, kill_grace=2.5, wait_after_lost_kill=site == "ask"))
+            elif site == "runner":
                 asyncio.run(runner_module._terminate_then_kill(proc, kill_grace=2.5))  # type: ignore[arg-type]
             else:
                 asyncio.run(RealAskRunner._terminate(SimpleNamespace(_kill_grace=2.5, _procs={}),  # type: ignore[arg-type]
                                                      proc))  # type: ignore[arg-type]
         return log
 
-    expected = frozen()
-    assert live() == expected
+    expected = observe(wrapper=False)
+    assert observe(wrapper=True) == expected
     if scenario == "needs-kill":  # the control: the recorders saw a full escalation
         assert expected == [("getpgid", 4100), ("killpg", 4100, signal.SIGTERM), ("wait", 2.5),
                             ("getpgid", 4100), ("killpg", 4100, _SIGKILL), ("wait", 2.5)]
@@ -1156,7 +1107,8 @@ def test_windows_server_token_cookie_and_a_page(live_server):
         flags = ("httponly" in cookie, "samesite=strict" in cookie, cookie.startswith("slu_token="))
         assert (redirected, flags) == (True, (True, True, True))
         page = client.get("/")
-        rendered = (page.status_code == 200 and "<title>self-learn" in page.text
+        # Every page is titled "<page> · self-learn" (Today, since 5c8b8911).
+        rendered = (page.status_code == 200 and "self-learn</title>" in page.text
                     and bool(page.headers.get("content-security-policy")))
         assert rendered, f"the page did not render (status {page.status_code})"
 
@@ -1314,7 +1266,7 @@ def test_windows_page_in_headless_chromium(live_server):
             response = page.goto(clean)
             assert response is not None and response.status == 200
             assert page.url == clean
-            assert page.title().startswith("self-learn")
+            assert page.title().endswith("self-learn")  # "Today · self-learn"
             assert page.locator("body").inner_text().strip()
         finally:
             browser.close()

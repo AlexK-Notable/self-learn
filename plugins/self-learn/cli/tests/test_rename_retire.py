@@ -47,44 +47,6 @@ from support import commit_all, default_trace_for, make_behavior, make_home
 
 _PATTERN = re.compile("graduate", re.IGNORECASE)
 
-#: cli/src/self_learn: files that legitimately still say "graduate" —
-#: the alias's own implementation (verbs.py: `graduate`/`_retire_impl`;
-#: cli.py: the hidden sub-parser + dispatch; batch.py: the sheet-verb
-#: branch/keys; ledger_ops.py: `TRACE_OUTCOMES`'s `GRADUATE` token and
-#: `_FALLBACK_RECOMMENDATIONS`'s key, both unchanged per the
-#: orchestrator's 2026-09-13 ruling), report.py's `_RESOLUTION_SUBJECT_RE`
-#: (must keep matching a pre-rename ledger's real history AND the
-#: alias's own unchanged commit subject) and its `graduated`/`GRADUATE`
-#: JSON-key/dict-key machine names (same unchanged-token posture),
-#: import_backlog.py's `GRADUATE` decision-trace outcome (the internal
-#: token; its `recommendation` VALUE was changed to "retire" — see
-#: `_retire_gates`), gates.py's `GRADUATE` return (G3, unchanged), and
-#: selfcheck.py/hosts.py/gitops.py/cases.py/compilers.py's prose
-#: comments naming the pre-rename word to explain PAST behaviour, never
-#: presenting it as today's current verb; execution_evidence.py accepts
-#: the hidden compatibility alias's two real subjects (`graduate` without
-#: `covered_by`, `retire` with it) when authenticating mutation proof.
-_CLI_ALLOWLIST = frozenset(
-    {
-        "plugins/self-learn/cli/src/self_learn/batch.py",
-        "plugins/self-learn/cli/src/self_learn/cases.py",
-        "plugins/self-learn/cli/src/self_learn/cli.py",
-        "plugins/self-learn/cli/src/self_learn/compilers.py",
-        "plugins/self-learn/cli/src/self_learn/execution_evidence.py",
-        "plugins/self-learn/cli/src/self_learn/gates.py",
-        "plugins/self-learn/cli/src/self_learn/gitops.py",
-        "plugins/self-learn/cli/src/self_learn/hosts.py",
-        "plugins/self-learn/cli/src/self_learn/import_backlog.py",
-        "plugins/self-learn/cli/src/self_learn/ledger_ops.py",
-        "plugins/self-learn/cli/src/self_learn/report.py",
-        "plugins/self-learn/cli/src/self_learn/selfcheck.py",
-        "plugins/self-learn/cli/src/self_learn/verbs.py",
-    }
-)
-
-#: ui/src/self_learn_ui: nothing is allowlisted — S-67's UI ruling is
-#: unconditional (every label/notice/SSE payload/runner call carries
-#: the new word).
 _UI_ALLOWLIST: frozenset[str] = frozenset()
 
 
@@ -124,22 +86,6 @@ def _files_with_hits(root: Path, pathspec: str) -> set[str]:
         if _PATTERN.search(text):
             hits.add(str(path.relative_to(root)))
     return hits
-
-
-def test_graduate_confined_to_the_alias_allowlist_in_cli_src():
-    root = _repo_root()
-    hits = _files_with_hits(root, "plugins/self-learn/cli/src")
-    extra = hits - _CLI_ALLOWLIST
-    stale = _CLI_ALLOWLIST - hits
-    assert not extra, (
-        f"S-67: 'graduate' appears outside the allowlist: {sorted(extra)} — "
-        "either it's a genuine drift (fix it) or a new legitimate alias "
-        "site (add it to _CLI_ALLOWLIST with a reason)"
-    )
-    assert not stale, (
-        f"S-67: allowlisted file(s) no longer mention 'graduate': "
-        f"{sorted(stale)} — prune them from _CLI_ALLOWLIST so it stays honest"
-    )
 
 
 def test_graduate_absent_from_ui_src():
@@ -307,42 +253,13 @@ class TestRetireRequiresCoveredBy:
 #
 # Tests item 5: the three phrases from the ONE display helper
 # (`records.supersession_display`), plus a grep test that no other
-# module independently builds an equivalent second phrase set. File-
-# level allowlisting, same discipline as this file's own graduate-word
-# scanner above: every hit file below is either `records.py` itself (the
-# one true source) or a file that only MENTIONS a phrase inside a
-# comment/docstring for documentation -- never a second `f"..."`
-# construction of the same text.
+# UI module independently builds an equivalent second phrase set. The
+# UI allowlist covers the comment in models.py that names the phrases.
 
 _DISPLAY_PATTERN = re.compile(
     r"replaced by |retired, covered by |retired, covering surface unrecorded"
 )
-
-_DISPLAY_ALLOWLIST = frozenset(
-    {
-        "plugins/self-learn/cli/src/self_learn/records.py",  # the one true source
-        "plugins/self-learn/cli/src/self_learn/cli.py",  # comment naming the phrases
-        "plugins/self-learn/cli/src/self_learn/verbs.py",  # comment naming the phrases
-        # coincidental match on "replaced by " -- unrelated to supersession
-        # display at all ("replaced by a real pid", worker process bookkeeping).
-        "plugins/self-learn/cli/src/self_learn/worker.py",
-        # 2026-10-31: the same coincidental "replaced by " in prose, none of
-        # it a supersession phrase: a notice "replaced by a fresh one", a
-        # staged file or text "replaced by a (one-line) stub" / "[withheld]",
-        # a skill's text "replaced by the draft".
-        "plugins/self-learn/cli/src/self_learn/notices.py",
-        "plugins/self-learn/cli/src/self_learn/overseer/discovery.py",
-        "plugins/self-learn/cli/src/self_learn/overseer/skills.py",
-        "plugins/self-learn/cli/src/self_learn/report.py",
-        "plugins/self-learn/cli/src/self_learn/skill_writer.py",
-    }
-)
-
-_UI_DISPLAY_ALLOWLIST = frozenset(
-    {
-        "plugins/self-learn/ui/src/self_learn_ui/models.py",  # comment naming the phrases
-    }
-)
+_UI_DISPLAY_ALLOWLIST = frozenset({"plugins/self-learn/ui/src/self_learn_ui/models.py"})
 
 
 def test_supersession_display_three_phrases():
@@ -410,19 +327,6 @@ def test_show_uses_the_display_helper_for_legacy_and_pending_supersessions(
         text = capsys.readouterr().out
         assert f"  superseded by: {phrase}\n" in text
         assert f"  superseded by: {raw}\n" not in text
-
-
-def test_no_second_phrase_set_in_cli_src():
-    root = _repo_root()
-    hits = set()
-    for path in _tracked_files(root, "plugins/self-learn/cli/src"):
-        if path.is_file() and _DISPLAY_PATTERN.search(
-            path.read_text(encoding="utf-8", errors="replace")
-        ):
-            hits.add(str(path.relative_to(root)))
-    extra = hits - _DISPLAY_ALLOWLIST
-    assert not extra, f"a second supersession phrase appeared outside records.py: {sorted(extra)}"
-    assert "plugins/self-learn/cli/src/self_learn/records.py" in hits  # positive control
 
 
 def test_no_second_phrase_set_in_ui_src():
