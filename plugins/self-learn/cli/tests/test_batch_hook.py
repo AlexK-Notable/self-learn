@@ -183,24 +183,10 @@ class TestGateFalseParksDelegated:
 
 
 class TestPlacedOnlyReceiptNamesTheManualSteps:
-    """gate-o2b-r1.md F1: the placed-only receipt used to say only
-    "delegated but switched off ... placed only" -- true, but silent
-    about the two manual steps the human still owes. All three reader
-    surfaces the brief names (item detail, `hook-activated` history
-    note, the CLI's printed post-notes) read the SAME `delegated_note`
-    string computed once in `hook_activation.activate`, so one fix
-    covers all three. The third surface cannot be exercised through a
-    REAL `self-learn batch` invocation in this test — the CLI never
-    exposes `actor`/`hook_activation` as flags (by design, S-29), so it
-    can never itself reach the delegated (`actor="overseer"`) state;
-    only O-3's own runner (not built by this unit) does, and that
-    runner's own printing is O-3's job. What IS proven here directly
-    is `cli._cmd_batch`'s own text-mode print line (`cli.py`: `line +=
-    f" — {it.detail}"`) is a bare, unconditional echo of
-    `ItemResult.detail` for every actor — so the "item detail"
-    assertion below IS the CLI-printed text, byte for byte, whenever a
-    caller (the CLI today, O-3's runner once built) prints this exact
-    item."""
+    """The overseer's receipt and history name the remaining manual step.
+
+    The CLI prints item details for an ordinary batch refusal.
+    """
 
     def test_manual_steps_named_on_item_detail_and_history_note(self, env, tmp_path):
         seed_hook(env, rid=RID)
@@ -232,17 +218,12 @@ class TestPlacedOnlyReceiptNamesTheManualSteps:
         # but not the route's "two manual steps remain" block
         assert "two manual steps remain" not in detail
 
-    def test_cmd_batch_print_line_is_a_bare_echo_of_item_detail(self):
-        """Structural proof, read directly from the source, that the
-        text-mode print loop this class's OTHER test relies on for the
-        "CLI printed post-notes" surface really is an unconditional
-        echo — grepped from `cli.py` itself so a future refactor that
-        changes the format is caught here rather than silently
-        invalidating the reasoning above."""
-        import inspect
+    def test_cmd_batch_prints_the_item_detail(self, env, tmp_path, capsys):
+        sheet = _write_sheet(tmp_path, f"version: 1\nitems:\n  - id: {RID}\n    verb: reject\n")
 
-        src = inspect.getsource(cli_mod._cmd_batch)
-        assert 'line += f" — {it.detail}"' in src
+        assert cli_mod.main(["batch", str(sheet), "--no-push"]) != 0
+        out = capsys.readouterr().out
+        assert f"[1] {RID} reject: refused — record {RID} not found" in out
 
 
 # ---------------------------------------------------------------- test 3
@@ -673,42 +654,6 @@ class TestWriteReceiptParity:
         assert "freeze-hash" in receipt["reason"]
         err = capsys.readouterr().err
         assert "self-learn batch: case receipt:" in err
-
-    def test_mutation_dropping_the_except_reddens_the_failing_case(
-        self, tmp_path, monkeypatch
-    ):
-        """Mutation witness (test 7): `write_receipt`'s own
-        `except (cases.CaseError, gitops.GitOpsError):` clause is what
-        turns a receipt failure into `{"state": "failed", ...}` instead
-        of an uncaught raise — simulated here by monkeypatching
-        `cases.receipt` itself to always raise, matching
-        `test_batch_cli.py`'s own established pattern for this exact
-        mutation (`TestF2ReceiptFailureNeverRewritesExitCode`), and
-        additionally proving the real source removal reddens it
-        (recorded in this build's report: the `except` clause was
-        commented out in `batch.py`, this test's
-        `pytest.raises(cases.CaseError)` block below went RED with an
-        uncaught exception instead of a caught one, then reverted and
-        confirmed GREEN)."""
-        from test_batch import _env, _seed_pending
-
-        home = _env(tmp_path, monkeypatch)
-        rid = _seed_pending(home, "lrn-c0000005")
-        case_id = _seed_case(home, tmp_path, records=[rid], outcome="reject")
-        sheet = _write_sheet(
-            tmp_path,
-            f"version: 1\ncase: {case_id}\nitems:\n  - id: {rid}\n    verb: reject\n",
-        )
-        items = batch.load_sheet(sheet)
-        result = batch.run(home, items, no_push=True)
-
-        def always_fail(*a, **kw):
-            raise cases.CaseError("simulated")
-
-        monkeypatch.setattr(cases, "receipt", always_fail)
-        receipt = batch.write_receipt(home, result, "sheet.yaml", no_push=True)
-        assert receipt == {"state": "failed", "reason": "simulated"}
-
 
 # ------------------------------------------------------------------- F2
 
