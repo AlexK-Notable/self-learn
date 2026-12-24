@@ -96,7 +96,7 @@ other carried settings, stay unchanged; conflicts with the reference are notes.
 
 Draft helpers for programmatic, repeatable local work: parse, count, compare,
 check, format, convert, collect facts or report. Keep the skill's manual procedure
-complete. Bash or standard-library Python only, with an extensionless name.
+complete. Bash only (Python helpers are refused for now), with an extensionless name.
 No network (even local machines), credential reads, deletion, moving, truncation,
 overwriting existing files, updates/downloads/installers, background processes or
 unbounded loops. Print results or exclusively create new files beneath a caller path.

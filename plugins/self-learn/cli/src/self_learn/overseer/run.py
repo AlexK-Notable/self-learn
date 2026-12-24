@@ -930,10 +930,14 @@ findings; preserve registered user settings where the pack conflicts. Never fetc
 Draft a helper only for repeated programmatic local work an agent would otherwise repeat.
 Keep the entire manual procedure in SKILL.md. Read script-reviews.yaml for prior refusals
 and rejected versions; change the code or usage before asking for another review.
-A helper is bash or standard-library Python, named without an extension, under
+A helper is a Bash script (Python helpers are refused for now), named without an extension, under
 skills/<name>/scripts/<name>, with one paragraph in scripts/<name>.usage.md.
 The runner extracts it into a non-executable holding area. Never put script usage or
 self-learn:scripts markers in the prose draft; only activation adds that block.
+A safety screen refuses what it cannot read: write `set -o noclobber` right after the shebang,
+then plain commands, pipes, if/else and name=$(command); no loops, functions or backslash
+escapes outside quotes. Write `sort -- "$1"`, not `sort "$1"` (the same for uniq and sed), and
+`find "$1/"`, so an argument can never be read as an option. awk may count and total.
 No network (including local networks), credential reads, deletion, moving, truncation,
 overwriting, updates, installers, background work or unbounded loops. Output is stdout
 or exclusively created new files beneath a caller argument. Only a fresh, proven

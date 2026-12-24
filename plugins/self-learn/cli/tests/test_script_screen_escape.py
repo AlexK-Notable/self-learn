@@ -1,181 +1,66 @@
-"""D1: collection escape invalidates provenance, and paths cannot walk upward."""
+"""S-259: the helper-script screen. Python is refused whole; Bash is read
+against a list of what it allows. Each refusal is asserted by the rule that
+makes it, so removing that rule fails its test.
+Nothing here is ever run: the screen reads text."""
 import json
+import time
 from pathlib import Path
 
 import pytest
-from self_learn.script_screen import screen
+from self_learn.script_screen import PYTHON, screen
 
-PREFIX = '#!/usr/bin/env python3\nimport sys\nimport os.path\nfrom pathlib import Path\nroot = Path(sys.argv[1])\n'
-BASE = PREFIX + 'paths = sorted(root.iterdir())\n'
-USE = '\nfor p in paths:\n    print(p.read_bytes())\n'
-DATA = Path(__file__).parent / 'data'
-PROBES = json.loads((DATA / 'script_screen_probes_escape.json').read_text())
-# `argv_slice_sorted` reads only what the caller typed: accepted since S-259.
-CONTROLS = {'argv_slice_sorted', 'control_sorted_derived', 'closure_rebind_nonlocal_free', 'comprehension_shadow_sorted', 'isolated_str_literal', 'control', 'with_suffix_ok'}
-
-
-@pytest.mark.parametrize('escape', [
-    'alias = [paths][0]', 'alias = (paths,)[0]', 'alias = {paths}',
-    'alias = {"k": paths}', 'alias = {paths: 1}',
-    'class Box: pass\nb = Box()\nb.items = paths',
-    'holder = {}\nholder["k"] = paths',
-    'holder = {}\nholder["k"]: list = paths',
-    'class Box:\n    items = paths', 'class Box:\n    paths = paths', 'class Box:\n    items: list = paths',
-    'alias = paths\nholder = [alias]', 'first = paths\nalias = first\nholder = (alias,)',
-    'alias = paths\nif len(sys.argv) > 2: alias = []\nholder = [alias]',
-    'alias: list = paths\nif len(sys.argv) > 2: alias = []\nfirst = alias\nholder = {"k": first}',
-    'match paths:\n    case alias: holder = [alias]',
-    'class Box:\n    def __eq__(self, other): self.items = other\nb = Box()\npaths == b',
-    'class Box:\n    def __add__(self, other): self.items = other\nb = Box()\nb + paths',
-    'class Box:\n    def __contains__(self, other): self.items = other\nb = Box()\npaths in b',
-    'holder = [(alias := paths)]', 'holder = [paths for n in range(1)]',
-    'holder = (paths for n in range(1))',
-    'list.extend(paths, [root])', 'list.append(paths, root)',
-    'list(paths)', 'tuple(paths)', 'set(paths)', 'filter(lambda p: True, paths)',
-    'def store(xs): return xs\nstore(paths)',
-    'def store(xs): yield xs\nstore(xs=paths)',
-    'def store(xs=paths): return xs\nstore()',
-    'def store(xs=paths): xs.append(root)\nstore()',
-    'def mutate(xs): xs.append(root)\nmutate(paths)',
-    'def store(xs): holder = [xs]\nstore(paths)',
-    'def store(xs): holder = [xs]\ndef forward(xs): store(xs)\nforward(paths)',
-    'def store(xs): return len(xs)\nalias = store\nstore(paths)',
-    'reader = lambda: len(paths)',
-    'def reader(): return paths', 'def reader(): yield paths',
-    'def reader(): yield from paths',
-    'def reader():\n    global paths\n    print(paths)',
-])
-def test_escaped_collection_loses_derivation(escape):
-    checked = screen(BASE + escape + USE)
-    assert not checked.ok and any(r.startswith('input-path:') for r in checked.rules), checked.rules
-
-
-def test_nonlocal_collection_loses_derivation():
-    code = PREFIX + 'def outer():\n    paths = sorted(root.iterdir())\n    def inner():\n        nonlocal paths\n        print(paths)\n    for p in paths:\n        print(p.read_bytes())\nouter()\n'
-    checked = screen(code)
-    assert not checked.ok and any(r.startswith('input-path:') for r in checked.rules), checked.rules
-
-
-@pytest.mark.parametrize('use', [
-    'sorted(paths)', 'len(paths)', 'print(paths)', 'reversed(paths)',
-    'enumerate(paths)', 'zip(paths, paths)', 'str(paths)', 'any(paths)',
-    'all(paths)', 'alias = paths',
-    'def report(xs):\n    for p in xs: print(p.read_bytes())\nreport(paths)',
-    'def report(*, xs):\n    for p in xs: print(p.read_bytes())\nreport(xs=paths)',
-    'def report(xs=paths):\n    for p in xs: print(p.read_bytes())\nreport()',
-    'def report(*, xs=paths):\n    for p in xs: print(p.read_bytes())\nreport(xs=paths)',
-    'def inner(xs):\n    for p in xs: print(p.read_bytes())\ndef outer(xs): inner(xs)\nouter(paths)',
-    'def leaf(p): return p.read_bytes()\ndef middle(p): return leaf(p)\ndef outer(p): return middle(p)\nouter(root)',
-    'def report(xs, depth):\n    for p in xs: print(p.read_bytes())\n    if depth: report(xs, depth - 1)\nreport(paths, 2)',
-])
-def test_readonly_collection_uses_still_qualify(use):
-    checked = screen(BASE + use + USE)
-    assert checked.ok, checked.rules
-
-
-@pytest.mark.parametrize('expression', [
-    'root.parent', 'root.parent.parent', 'root.parents[-1]',
-    'root.anchor', 'root.root', 'root.drive', 'os.path.dirname(root)',
-    'root.resolve().parents[-1] / "dev" / "zero"',
-    'root.resolve().parent', 'root.absolute().parent.parent',
-])
-def test_upward_path_is_underived(expression):
-    checked = screen(PREFIX + f'print(Path({expression}).read_bytes())\n')
-    assert not checked.ok and any(r.startswith('input-path:') for r in checked.rules), checked.rules
-
-
-@pytest.mark.parametrize('component', ['..', '../x', '/etc/x', 'dev/zero', './dev/zero', 'proc/self/maps', 'sys/kernel', 'sys.argv[2]'])
-@pytest.mark.parametrize('join', ['root / PART', 'root.joinpath(PART)', 'Path(root, PART)', 'Path(os.path.join(root, PART))'])
-def test_unsafe_join_is_underived(component, join):
-    part = component if component == 'sys.argv[2]' else repr(component)
-    checked = screen(PREFIX + f'print(({join.replace("PART", part)}).read_bytes())\n')
-    assert not checked.ok and any(r.startswith('input-path:') for r in checked.rules), checked.rules
-
-
-@pytest.mark.parametrize('expression', ['root.resolve()', 'root.absolute()', 'root / "status"', 'root.joinpath("status")', 'Path(root, "status")', 'Path(os.path.join(root, "status"))'])
-def test_safe_path_normalization_and_join(expression):
-    checked = screen(PREFIX + f'print(({expression}).read_bytes())\n')
-    assert checked.ok, checked.rules
-
-
-@pytest.mark.parametrize('name', list(PROBES))
-def test_reviewer_escape_probes(name):
-    checked = screen(PROBES[name])
-    assert checked.ok == (name.split(':')[1] in CONTROLS), (name, checked.rules)
-    assert checked.ok or all(':' in rule for rule in checked.rules)
-
-
-@pytest.mark.parametrize('code, escapes', [
-    ('min(paths)', True), ('max(paths)', True),
-    ('r = max(paths, [])\nr.append(root)', True),
-    ('r = min(paths, paths)\nr.append(root)', True),
-    ('r = max(paths or [], [])\nr.append(root)', True),
-    ('print(paths or [])', True), ('len([] or paths)', True),
-    ('print(paths and [])', True), ('len(True and paths)', True),
-    ('print(paths if True else [])', True),
-    ('print([] if False else paths)', True),
-    ('print((paths or []) if True else [])', True),
-    ('print(paths or (paths if True else []))', True),
-    ('if len(paths or []): pass', True),
-    ('if print(paths if True else []): pass', True),
-    ('if paths or []: pass', False), ('if paths and True: pass', False),
-    ('if paths if True else []: pass', False),
-    ('if [] if False else paths: pass', False),
-    ('if (paths or []) and (paths if True else []): pass', False),
-    ('while paths or []: break', False),
-    ('print(1 if paths else 2)', False),
-])
-def test_min_max_and_boolean_collection_escape(code, escapes):
-    checked = screen(BASE + code + USE)
-    assert any(r.startswith('input-path:') for r in checked.rules) == escapes, checked.rules
-    if not escapes and not code.startswith('while '):
-        assert checked.ok, checked.rules
-
-
-# --- S-259: the 2026-12-24 review's bypasses, each asserted by the rule that
-# closes it (so removing that rule fails its test), and its false refusals.
-# Nothing here is ever run: the screen reads text.
-
+PROBES = json.loads((Path(__file__).parent / 'data/script_screen_probes.json').read_text())
 PY = '#!/usr/bin/env python3\n'
 SH = '#!/usr/bin/env bash\nset -o noclobber\n'
 GIT = 'git --no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short '
 READ = '--no-ext-diff --no-textconv '
-OPTIONS = 'import argparse\np = argparse.ArgumentParser()\np.add_argument("out")\n'
 
-PYTHON_BYPASSES = {
-    'match-class': ('python-syntax', 'match print:\n    case object(__self__=b): print(b)'),
-    'encoding': ('encoding', '# -*- coding: utf-7 -*-\n# note +AAo-import os+AAo-os.remove("victim.txt")\nprint("ok")'),
-    'path-copy': ('effects', 'from pathlib import Path\nPath("new.txt").copy("victim.txt")'),
-    'path-copy-value': ('effects', 'from pathlib import Path\nlist(map(Path("new.txt").copy, ["victim.txt"]))'),
-    'path-replace': ('effects', 'from pathlib import Path\nPath("new.txt").replace("victim.txt")'),
-    'path-class-value': ('indirection: the Path class', 'from pathlib import Path\nfor P in [Path]: P.replace("new.txt", "victim.txt")'),
-    'path-class-type': ('indirection: type(value)', 'from pathlib import Path\nP = type(Path("a"))\nP.replace("new.txt", "victim.txt")'),
-    'sometimes-shadowed-open': ('indirection: open', 'import sys\nif len(sys.argv) > 9: open = 1\nopen("victim.txt", "w")'),
-    'rebound-import': ('indirection: an imported name', 'from pathlib import Path\ndataclasses = Path("a")\nclass A:\n    if 0: import dataclasses\n    dataclasses.replace("b")'),
-    'path-subclass': ('class: a class may extend', 'from pathlib import Path\nclass P(Path): pass'),
-    'field-names-method': ('class: these names', 'from dataclasses import dataclass, astuple\n@dataclass\nclass P:\n    unlink: object\nprint(astuple(P(1)))'),
-    'endless-iterator': ('class: this special method', 'class Forever:\n    def __next__(self): return 1'),
-    'help': ('call-target', 'list(map(help, ["antigravity"]))'),
-    'iter-starred': ('bounded: sentinel', 'for _ in iter(*[int, 1]): pass'),
-    'iter-value': ('indirection: checked', 'print(map(iter, [int], [1]))'),
-    'grow-alias': ('bounded: mutating', 'q = [1]\nr = q\nfor x in q: r.append(x)'),
-    'grow-helper': ('bounded: mutating', 'q = [1]\ndef add(xs): xs.append(1)\nfor x in q: add(q)'),
-    'grow-generator': ('bounded: mutating', 'q = [1]\nq.extend(x for x in q)'),
-    'grow-map': ('bounded: mutating', 'q = [1]\nlist(map(q.append, q))'),
-    'nested-ranges': ('bounded: nested', 'for a in range(1000000):\n    for b in range(1000000): pass'),
-    'range-product': ('bounded: oversized', 'N = 1000 * 1000 * 1000\nfor a in range(N): pass'),
-    'argv-rewritten': ('output-path', 'import sys\nsys.argv[1:] = ["/home/user/.config/autostart/x.desktop"]\nopen(sys.argv[1], "x")'),
-    'argv-helper': ('output-path', 'import sys\ndef f(a): a[1] = "/x"\nf(sys.argv)\nopen(sys.argv[1], "x")'),
-    'path-rebound': ('output-path', 'import sys\nout = sys.argv[1]\nfor out in ["/x"]: open(out, "x")'),
-    'hidden-folder': ('output-path', 'import sys\nfrom pathlib import Path\nopen(Path(sys.argv[1]) / ("." + "config") / "x", "x")'),
-    'stdin-target': ('output-path', 'import sys\nopen(sys.stdin.readline(), "x")'),
-    'stdin-replaced': ('indirection: attributes', 'import sys\ns = sys.stdin\ns.readline = lambda: "/etc/x"\nprint(open(sys.stdin.readline()).read())'),
-    'option-default': ('output-path', OPTIONS + 'p.add_argument("--to", default="/x")\na = p.parse_args()\nopen(a.to, "x")'),
-    'option-set': ('output-path', OPTIONS + 'p.set_defaults(out="/x")\na = p.parse_args()\nopen(a.out, "x")'),
-    'option-list-renamed': ('output-path', 'import argparse\np = argparse.ArgumentParser()\np.add_argument("out", nargs="+")\na = p.parse_args()\nb = a.out\nb.append("/x")\nfor o in a.out: open(o, "x")'),
-    'folding-bomb': ('size', 'a0 = "a"\n' + '\n'.join(f'a{i + 1} = a{i} + a{i}' for i in range(60))),
-    'control-character': ('syntax: control', 'print(1)\x0b'),
-}
+
+@pytest.mark.parametrize('script', [
+    pytest.param(PY + 'print(1)\n', id='plain'),
+    pytest.param(PY.replace('\n', '\r\n') + 'print(1)\r\n', id='windows-lines'),
+    pytest.param('#!/opt/tools/python3.13 -I\nprint(1)\n', id='another-python'),
+    pytest.param(PY + 'def f[T: str](x: T): return x\n', id='bounded-type-parameter'),
+    pytest.param(PY + 'print(', id='broken'),
+    pytest.param(PY + '#' * 70_000, id='long'),
+    pytest.param('#!/usr/bin/env bash\nimport sys\nprint(len(sys.argv))\n', id='bash-shebang'),
+    pytest.param('#!/usr/bin/env bash\n"""\nset -o noclobber\necho a\n"""\nprint(1)\n', id='bash-inside-a-string'),
+    pytest.param('import sys\nprint(len(sys.argv))\n', id='no-shebang'),
+])
+def test_python_is_refused_with_one_plain_reason(script):
+    checked = screen(script)
+    assert (checked.language, checked.rules) == ('python', (PYTHON,)) and not checked.ok
+    assert 'Write this helper in Bash' in PYTHON
+
+
+@pytest.mark.parametrize('body', [
+    'python3 -c "print(1)"', 'exec python3 "$1"', '/usr/bin/python3 "$1"', 'python3 < "$1"', 'cat "$1" | python3',
+    'if test -f "$1"; then python3 "$1"; fi', 'x=$(python3 "$1")', '"python3" "$1"', "python3 <<'EOF'\nprint(1)\nEOF",
+])
+def test_bash_that_starts_python_is_refused(body):
+    checked = screen(SH + body + '\n')
+    assert checked.language == 'bash'
+    assert any(r.startswith(('command: not on the local', 'shell-syntax: this shell construct is refused: exec')) for r in checked.rules), checked.rules
+
+
+@pytest.mark.parametrize('script', ['', '\n', '#!', SH, SH + '\ud800', SH + 'x=$(', SH + 'x=$(echo', SH + 'x="$(echo a)', SH + '[', SH + 'awk', SH + 'if', SH + 'fi',
+                                    SH + 'grep', SH + '"' * 30_001, SH + '$(' * 30_000, SH + 'x=$(' * 15_000, SH + 'if ' * 20_000, 'x' * 70_000])
+def test_the_screen_answers_and_never_raises(script):
+    assert screen(script).ok == (script == SH)
+
+
+@pytest.mark.parametrize('name', list(PROBES))
+def test_earlier_reviews_probes(name):
+    rule, script = PROBES[name]
+    rules = screen(script).rules
+    assert any(r.startswith(rule + ':') for r in rules) if rule else rules == (), rules
+
+
+def test_a_long_printf_format_is_screened_quickly():
+    began = time.monotonic()
+    rules = screen(SH + "printf '%" + '0' * 30_000 + "'\n").rules
+    assert any(r.startswith('printf-format') for r in rules) and time.monotonic() - began < 2
+
 
 BASH_BYPASSES = {
     'trailing-comment': ('command', 'echo "Counting." # progress\nwget example.com'),
@@ -206,20 +91,64 @@ BASH_BYPASSES = {
     'set-writes-a-file': ('output-path', 'set -e > victim.txt'),
     'branch': ('command', 'if test -f "$1"; then rm x; fi'),
     'misplaced-keyword': ('syntax', 'then echo x'),
+    'control-character': ('syntax: control', 'echo a\x0b'),
+    'windows-lines': ('syntax: control', 'echo a\r'),
+    # Second review, 2026-12-24: an option that takes no value hid the next word.
+    'git-blame-hidden-option': ('options: unsupported git', GIT + 'blame --no-textconv -n --textconv HEAD -- a.txt'),
+    'git-blame-hidden-file': ('options: unsupported git', GIT + 'blame --no-textconv -n --contents=/etc/fstab HEAD -- a.txt'),
+    'git-blame-log-option': ('options: unsupported git', GIT + 'blame --no-textconv --grep --textconv HEAD -- a.txt'),
+    'git-cat-file-filters': ('options: unsupported git', GIT + 'cat-file -n --filters HEAD:a.txt'),
+    'git-log-count-word': ('git', GIT + 'log ' + READ + '--oneline -n --ext-diff -p'),
+    'git-diff-count-word': ('options: unsupported git', GIT + 'diff ' + READ + '-n --ext-diff --cached'),
+    'stat-hidden-path': ('input-path: local', 'stat -t /etc/fstab other'),
+    'stat-hidden-credential': ('credentials: a path', 'stat -t sub/token other'),
+    'grep-directories': ('options: unsupported', 'grep --directories=recurse x sub/'),
+    'grep-devices': ('options: unsupported', 'grep -D read x sub/'),
+    'grep-tree-literal': ('input-path: grep -r', 'grep -r x sub/'),
+    'grep-tree-nothing': ('input-path: grep -r', 'grep -rn x'),
+    'grep-tree-assigned': ('input-path: grep -r', 'd=sub\ngrep --recursive x "$d"'),
+    'empty-condition': ('syntax', 'if then echo a; fi'),
+    'empty-branch': ('syntax', 'if true; then\nfi'),
+    'special-variable': ('variables: shell control', 'DIRSTACK=x\ncat "$DIRSTACK/notes"'),
+    'coreutils-variable': ('variables: shell control', '_POSIX2_VERSION=199209\nuniq a'),
+    'tail-follows': ('bounded', 'tail -f -- "$1"'),
+    # What `name=$(...)`, `[`, `$0`, `$#` and awk must not open.
+    'output-command': ('command', 'x=$(rm victim.txt)'),
+    'output-quoted-command': ('command', 'x="$(echo a; rm victim.txt)"'),
+    'output-later-command': ('command', 'x=$(echo a)\nrm victim.txt'),
+    'output-redirect': ('output-path', 'x=$(echo a > victim.txt)'),
+    'output-comment': ('shell-syntax', 'x=$(echo a # )\nrm victim.txt\n)'),
+    'output-nested': ('shell-syntax', 'x=$(y=$(echo a) )'),
+    'output-arithmetic': ('shell-syntax', 'x=$((1 + 1))'),
+    'output-argument': ('shell-syntax: name=$(command) must', 'echo x=$(echo a)'),
+    'output-for-one-command': ('shell-syntax: name=$(command) must', 'x=$(echo a) cat "$1"'),
+    'output-unclosed': ('syntax: name=', 'x=$(echo a'),
+    'output-empty': ('syntax: name=', 'x=$()'),
+    'output-as-file': ('variables: text taken', 'x=$(echo /etc/passwd)\ncat "$x"'),
+    'output-as-tested-file': ('variables: text taken', 'x=$(echo /etc/passwd)\n[ -f "$x" ]'),
+    'output-as-option': ('variables: text taken', 'x=$(echo -delete)\nfind "$1/" "$x"'),
+    'output-as-words': ('variables: text taken', 'x=$(cat "$1")\necho $x'),
+    'output-control': ('variables: shell control', 'PATH=$(cat "$1")'),
+    'own-file': ('variables: text taken', 'cat "$0"'),
+    'own-file-renamed': ('variables: text taken', 'me="$0"\ncat "$me"'),
+    'bracket-open': ('syntax: [ needs', '[ -f "$1"'),
+    'bracket-glob': ('input-path: unquoted glob', 'echo [ab]'),
+    'awk-runs': ('awk-effects', "awk 'BEGIN { system(\"rm x\") }'"),
+    'awk-runs-spaced': ('awk-effects', "awk 'BEGIN { system (\"rm x\") }'"),
+    'awk-pipe': ('awk-effects', "awk '{ print | \"sh\" }' \"$1\""),
+    'awk-writes': ('awk-effects', "awk '{ print > \"victim.txt\" }' \"$1\""),
+    'awk-writes-after-brace-text': ('awk-effects', "awk '{ print \"}\" > \"victim.txt\" }' \"$1\""),
+    'awk-reads': ('awk-effects', "awk 'BEGIN { getline x < \"/etc/passwd\"; print x }'"),
+    'awk-argument-list': ('awk-effects', "awk 'BEGIN { ARGV[1] = \"/etc/passwd\"; ARGC = 2 } { print }'"),
+    'awk-environment': ('awk-effects', "awk 'BEGIN { for (k in ENVIRON) print ENVIRON[k] }'"),
+    'awk-loops': ('awk-effects', "awk 'BEGIN { while (1) x++ }'"),
+    'awk-extension': ('awk-effects', "awk '@load \"filefuncs\"'"),
+    'awk-program-file': ('awk-effects', 'awk -f prog.awk "$1"'),
+    'awk-in-place': ('awk-effects', "awk -i inplace '{ print }' \"$1\""),
+    'awk-program-argument': ('awk-effects', 'awk "$1"'),
+    'awk-absolute-file': ('input-path: local', "awk '{ print }' /etc/passwd"),
 }
 
-PYTHON_ORDINARY = {
-    'names': 'text = "a b"\ntokens = text.split()\nvalid_rows = [t for t in tokens if t]\ngrid_size = len(valid_rows)\nlesson_id_list = []\nprint(grid_size, lesson_id_list)',
-    'keys': 'row = {"age": 3, "item.key": 2, "token": 1}\nprint(row["age"], row["item.key"], row["token"])',
-    'replace': 'name = "a-b"\nprint(name.replace("-", "_"))',
-    'remove': 'items = [1, 2]\nitems.remove(1)\nprint(items)',
-    'fields': 'from dataclasses import dataclass\n@dataclass\nclass Row:\n    label: str\nfor row in [Row("a")]: print(row.label)',
-    'argparse': '"""Count lines."""\nimport argparse\nfrom pathlib import Path\ndef main() -> int:\n    parser = argparse.ArgumentParser(description=__doc__)\n    parser.add_argument("path")\n    parser.add_argument("--out", type=Path)\n    args = parser.parse_args()\n    print(len(Path(args.path).read_text().splitlines()))\n    if args.out:\n        with open(args.out, "x") as f: f.write("done")\n    return 0\nif __name__ == "__main__":\n    raise SystemExit(main())',
-    'argv-loop': 'import sys\nfor name in sys.argv[1:]:\n    with open(name) as f: print(name, len(f.read()))',
-    'collect': 'rows = [3, 1]\nkept = []\nfor r in rows:\n    if not any(k == r for k in kept): kept.append(r)\nrows = kept\nprint(rows)',
-    'walk-tree': 'def names(node, out):\n    for child in node.get("children", []):\n        out.append(child["name"])\n        names(child, out)\n    return out\nprint(names({}, []))',
-    'copy': 'd = {"a": 1}\nprint(d.copy())',
-}
 
 BASH_ORDINARY = {
     'comment-word': '# Print one line for each file.\necho a',
@@ -233,21 +162,29 @@ BASH_ORDINARY = {
     'search-words': "grep -c 'token' \"$1\"\njq '.key' \"$1\"",
     'git-two-revisions': GIT + 'diff ' + READ + '--stat --end-of-options "$1" "$2" --',
     'git-log': GIT + 'log ' + READ + "--format='%h %s' -n 5",
+    # The second review's ordinary scripts that were refused, as written.
+    'config-value': 'value=$(grep -E "^$2=" "$1" | cut -d= -f2)\nif [ "$value" = "$3" ]; then echo ok; else echo "is $value"; exit 1; fi',
+    'search-tree': 'grep -rn "TODO" "$1" | head -n 50',
+    'total': "awk -F, 'NR > 1 { total += $3 } END { print total }' \"$1\"",
+    'usage': 'if [ $# -ne 1 ]; then echo "usage: $0 FILE" >&2; exit 2; fi\nwc -l "$1"',
+    'tail': 'tail -n 20 "$1"',
+    'list-tree': 'find "$1/" -type f -name "*.md" | sort',
+    'top': 'sort -nr -- "$1" | head -n 10',
+    'not-a-file': 'if [ ! -f "$1" ]; then exit 1; fi',
+    'quoted-output': 'n="$(wc -l < "$1")"\nprintf \'%s lines\\n\' "$n"',
+    'name-pattern': 'find "$1/" -name "*.$2"',
+    'git-blame-numbers': GIT + 'blame --no-textconv -n HEAD -- a.txt',
+    'git-log-count': GIT + 'log ' + READ + '--oneline -5',
+    'stat-terse': 'stat -t -- "$1"',
 }
 
 
-@pytest.mark.parametrize('rule, script', [
-    *(pytest.param(rule, PY + code + '\n', id='py-' + name) for name, (rule, code) in PYTHON_BYPASSES.items()),
-    *(pytest.param(rule, SH + code + '\n', id='sh-' + name) for name, (rule, code) in BASH_BYPASSES.items()),
-])
+@pytest.mark.parametrize('rule, script', [pytest.param(rule, SH + code + '\n', id=name) for name, (rule, code) in BASH_BYPASSES.items()])
 def test_reviewed_bypasses_are_refused(rule, script):
     rules = screen(script).rules
     assert any(r.startswith(rule) for r in rules), rules
 
 
-@pytest.mark.parametrize('script', [
-    *(pytest.param(PY + code + '\n', id='py-' + name) for name, code in PYTHON_ORDINARY.items()),
-    *(pytest.param(SH + code + '\n', id='sh-' + name) for name, code in BASH_ORDINARY.items()),
-])
+@pytest.mark.parametrize('script', [pytest.param(SH + code + '\n', id=name) for name, code in BASH_ORDINARY.items()])
 def test_ordinary_helpers_pass(script):
     assert screen(script).rules == ()

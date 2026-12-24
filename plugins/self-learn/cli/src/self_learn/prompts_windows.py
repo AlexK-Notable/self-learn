@@ -404,11 +404,11 @@ def premise_tool_description(text: str) -> str:
 
 # ----------------------------------------------------------- the overseer
 
-_HELPER_LINE = "A helper is bash or standard-library Python, named without an extension, under\n"
+_HELPER_LINE = "A helper is a Bash script (Python helpers are refused for now), named without an extension, under\n"
 _HELPER_WINDOWS = (
-    "A helper is standard-library Python (this machine runs Windows, where a bash helper\n"
-    "runs only if Git for Windows' bash.exe is installed; Python runs on every machine the\n"
-    "skills root reaches), named without an extension, under\n"
+    "A helper is a Bash script (Python helpers are refused for now; this machine runs Windows,\n"
+    "where a helper runs only if Git for Windows' bash.exe is installed), named without an\n"
+    "extension, under\n"
 )
 
 _FORMATS_GUARD_NOTE = """
@@ -425,8 +425,8 @@ warn on a quoted mention Bash hides, never less.
 
 
 def overseer_phase_b(prompt: str) -> str:
-    """The overseer's phase-B prompt for native Windows: helpers are
-    Python."""
+    """The overseer's phase-B prompt for native Windows: what a helper
+    needs to run here."""
     if _HELPER_LINE in prompt:
         return prompt.replace(_HELPER_LINE, _HELPER_WINDOWS)
     return prompt.rstrip("\n") + "\n" + _HELPER_WINDOWS.replace("\n", " ").strip() + ".\n"

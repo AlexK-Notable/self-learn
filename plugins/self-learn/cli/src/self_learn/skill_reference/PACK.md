@@ -133,8 +133,8 @@ Here a helper may parse, count, compare, check, format, convert or report local
 facts. It prints or exclusively creates new files under a caller-supplied path.
 No network at all, including local machines; no credential reads, deleting,
 moving, truncating or overwriting existing files; no background/detached/long
-running processes, updates, downloads or installers. A Python API is subject to
-the same effect rules as a shell command. Bash or standard-library Python only.
+running processes, updates, downloads or installers. Bash only: Python
+helpers are refused until self-learn can run them in a way that enforces these limits.
 
 Keep the complete manual procedure in SKILL.md. Draft source and a paragraph of
 usage are held outside the skill root and are never executable. Every new version

@@ -219,6 +219,11 @@ def review(home: Path | str, ident: str, *, note: str, run: str | None = None) -
             raise ValueError("one review per version, ever")
         check = screen(text)
         if not check.ok:
+            if row["screen"] != check.record():
+                # The stored screen is from older rules. Kept as "ok", it would
+                # bring this draft back for review, and refuse it, every week.
+                row["screen"] = check.record()
+                _save(home, records, f"script screen refused {ident}")
             raise ValueError("screen refused: " + "; ".join(check.rules))
         configured_model = _setting(home, "models.script_review")
         if not script_proof.is_fable_model(configured_model):
@@ -422,7 +427,7 @@ def _deactivate_locked(home: Path, records: list[dict], row: dict, note: str) ->
         if "screen refused: " in note:
             # The stored screen says "ok"; the next writer reads this one.
             with contextlib.suppress(OSError, ValueError):
-                row["screen"] = screen(_held(home, row).read_text(encoding="utf-8")).record()
+                row["screen"] = screen(_held(home, row).read_bytes().decode("utf-8")).record()
         if md.exists():
             _write_block(md, records, row["skill"], recovering=True)
         touched = [p for p in ((target, md) if owned else (md,)) if p.exists() or skill_writer._head_text(root, p) is not None]
@@ -542,7 +547,10 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                 elif row["state"] == "approved" and row is [r for r in group if r["name"] == row["name"]][-1]:
                     from . import script_proof
                     error = script_proof.verify(home, row, notices=evidence_notices)
-                    if error:
+                    if error and enforce and "screen refused: " in error:
+                        # Approved under older rules, never installed: withdraw the approval.
+                        notices.append(_deactivate_locked(home, records, row, error))
+                    elif error:
                         notices.append(f"script {name}/{row['name']}: {error}")
                     elif enforce:
                         try:
@@ -823,8 +831,8 @@ def interpreter(row: dict) -> dict:
         _windows_names(row["skill"], row["name"])
     except ValueError as exc:
         return {"language": language, "available": False, "detail": str(exc), "copy": contract}
-    if language == "python":
-        return {"language": language, "available": True, "program": sys.executable, "copy": contract}
+    if language == "python":  # an old row: the screen refuses these since S-259
+        return {"language": language, "available": False, "detail": "not runnable: Python helper scripts are not accepted yet", "copy": contract}
     if language == "bash":
         bash = _git_bash()
         if bash is None:
@@ -886,9 +894,8 @@ def run(home: Path | str, ref: str, argv: list[str], *, timeout: float = RUN_TIM
     file in a private folder (an access-control list for this user only) under
     the runtime root and run from there; the folder is removed afterwards. The
     child keeps the caller's working folder, so relative operands resolve as
-    they do on Linux. The screen refuses every way a script could locate files
-    beside itself and every import outside a standard-library allow-list, so a
-    script's own location carries no meaning. Returns the finished child.
+    they do on Linux. The screen refuses every way a script could open files
+    beside itself, so a script's own location carries no meaning. Returns the finished child.
     """
     from .primitives import procs
     if os.name != "nt":
@@ -901,21 +908,15 @@ def run(home: Path | str, ref: str, argv: list[str], *, timeout: float = RUN_TIM
     _windows_names(skill, name)
     with intents.ledger_write(home):
         program, data = _authorize(home, skill, name)
-    files = {name: data}
-    if program["language"] == "bash":
-        # Bash parses a native command line by its own rules (a quote after a
-        # backslash opens a quoted run). The words travel NUL-separated in a
-        # file instead, and a fixed bootstrap hands them to the script.
-        files[name + ".args"] = b"".join(word.encode("utf-8") + b"\0" for word in argv)
-        files[name + ".boot"] = BASH_BOOTSTRAP
+    # Bash parses a native command line by its own rules (a quote after a
+    # backslash opens a quoted run). The words travel NUL-separated in a
+    # file instead, and a fixed bootstrap hands them to the script.
+    files = {name: data, name + ".args": b"".join(word.encode("utf-8") + b"\0" for word in argv),
+             name + ".boot": BASH_BOOTSTRAP}
     with _private_snapshot(home, files) as folder:
         copy = folder / name
-        if program["language"] == "python":
-            # -I: no PYTHON* variables, no user site, no script folder on sys.path.
-            command = [program["program"], "-I", str(copy), *argv]
-        else:
-            command = [program["program"], "--noprofile", "--norc", (folder / (name + ".boot")).as_posix(),
-                       copy.as_posix(), (folder / (name + ".args")).as_posix()]
+        command = [program["program"], "--noprofile", "--norc", (folder / (name + ".boot")).as_posix(),
+                   copy.as_posix(), (folder / (name + ".args")).as_posix()]
         env = {k: v for k, v in os.environ.items() if k.upper() not in SCRUBBED_ENV}
         limit = None if stdin is not None else RUN_OUTPUT_LIMIT
         try:
