@@ -2172,6 +2172,15 @@ depends on that session's agent carrying a notice out, and an imperative
 step waiting on them. The self-learn skill has a matching section, "Project
 notices at session start". The header is the hook's, not part of `line`.)*
 
+*(Amended 2026-12-24, S-258.)* Only attended sessions see the header, notice
+lines, and remaining count. The hook recognizes Claude Code's print-mode
+`CLAUDE_CODE_ENTRYPOINT=sdk-cli`. It otherwise reads the nearest Claude Code
+or Codex client's arguments from `/proc` using Bash builtins, suppressing
+notices for `claude -p`, `claude --print`, and `codex exec`. If process
+information is unavailable, the hook shows the notices. Degraded checks, home
+and lock problems, STOPPED intents, and unreadable records still print in
+either mode.
+
 **How a notice ends.** Whichever comes first: (1) `self-learn notice done <id>`
 (a person's or an agent's word; cache only); (2) its condition clears, and a
 cleared condition does not come back; (3) for a notice WITHOUT a condition, 14 days

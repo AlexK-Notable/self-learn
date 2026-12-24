@@ -11,13 +11,22 @@ import subprocess
 from pathlib import Path
 
 import _test_platform as requires
+import pytest
 
 
 HOOK = Path(__file__).resolve().parents[2] / "hooks" / "self-learn-pending.sh"
 _MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
 
 
-def _run_hook(tmp_path: Path, payload: dict[str, object] | None, *, rc: int = 0) -> subprocess.CompletedProcess[str]:
+def _run_hook(
+    tmp_path: Path,
+    payload: dict[str, object] | None,
+    *,
+    rc: int = 0,
+    entrypoint: str = "cli",
+    ancestor: tuple[str, ...] = (),
+    proc_read_fails: bool = False,
+) -> subprocess.CompletedProcess[str]:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     for name in ("bash", "env", "jq", "timeout", "cat"):
@@ -38,9 +47,25 @@ def _run_hook(tmp_path: Path, payload: dict[str, object] | None, *, rc: int = 0)
         "SELF_LEARN_HOME": str(tmp_path / "ledger"),
         "XDG_CACHE_HOME": str(tmp_path / "cache"),
         "SELF_LEARN_CLAUDE_DIR": str(tmp_path / "claude"),
+        "CLAUDE_CODE_ENTRYPOINT": entrypoint,
     }
+    if proc_read_fails:
+        startup = tmp_path / "bash-env"
+        startup.write_text("mapfile() { return 1; }\n", encoding="utf-8")
+        env["BASH_ENV"] = str(startup)
+    command = [str(HOOK)]
+    executable = None
+    if ancestor:
+        # Give Bash the client's argv[0]. Keep an intervening shell so the
+        # hook has to walk past its direct parent to find the client.
+        client, *args = ancestor
+        command = [
+            client, "-c", """bash -c '"$1"; exit "$?"' wrapper "$1"; exit "$?" """, "launcher",
+            str(HOOK), *args,
+        ]
+        executable = str(bindir / "bash")
     return subprocess.run(
-        [str(HOOK)], env=env, text=True, capture_output=True, timeout=10
+        command, executable=executable, env=env, text=True, capture_output=True, timeout=10
     )
 
 
@@ -128,22 +153,47 @@ def test_hook_is_silent_on_a_healthy_ledger_whatever_the_queue(tmp_path: Path) -
 
 
 @requires.posix_shell
-def test_notices_print_under_one_header_with_the_more_line(tmp_path: Path) -> None:
-    """M9: one header before the notices, never one per notice, and the
-    count of the rest after them."""
+@pytest.mark.parametrize(
+    ("entrypoint", "ancestor", "proc_read_fails", "show_notices"),
+    [
+        ("cli", ("claude",), False, True),
+        ("sdk-cli", (), False, False),
+        ("", ("codex", "exec"), False, False),
+        ("", ("claude", "-p"), False, False),
+        ("", ("claude", "--print"), False, False),
+        ("", ("codex", "exec"), True, True),
+    ],
+    ids=["attended", "claude-entrypoint", "codex-exec", "claude-p", "claude-print", "proc-unreadable"],
+)
+def test_notices_print_only_for_attended_sessions(
+    tmp_path: Path,
+    entrypoint: str,
+    ancestor: tuple[str, ...],
+    proc_read_fails: bool,
+    show_notices: bool,
+) -> None:
+    if ancestor and not proc_read_fails and not Path("/proc/self/cmdline").is_file():
+        pytest.skip("requires /proc process identity")
     payload = _base_payload()
     payload.update(
         project_notices=[{"line": "self-learn: first"}, {"line": "self-learn: second"}],
         project_notices_more=2,
+        total_unreadable=1,
     )
-    result = _run_hook(tmp_path, payload)
+    result = _run_hook(
+        tmp_path, payload, entrypoint=entrypoint, ancestor=ancestor, proc_read_fails=proc_read_fails
+    )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (
+    assert result.stderr == ""
+    warning, remaining = result.stdout.split("\n", 1)
+    assert "1 unreadable record(s)" in warning
+    expected = (
         f"{NOTICE_HEADER}\n"
         "self-learn: first\n"
         "self-learn: second\n"
         "self-learn: 2 more notice(s) for this project — self-learn notice list\n"
     )
+    assert remaining == (expected if show_notices else "")
 
 
 def test_hook_is_executable() -> None:
