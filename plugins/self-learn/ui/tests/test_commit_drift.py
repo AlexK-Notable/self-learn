@@ -393,7 +393,7 @@ class TestCommitAndRetry:
         """§3 acceptance item 4 — a cleared bucket omits the "next
         pending record" link rather than linking the front page under
         that label. Mutation guard (§3.1): building `next_url` with
-        `next_record_url` instead of the raw next-pending id must fail
+        `_hop_url` instead of the raw next-pending id must fail
         this — that helper always returns SOME string (a bucket-clear
         front-page URL when nothing remains), which would render here
         under the misleading "Next pending record" label."""

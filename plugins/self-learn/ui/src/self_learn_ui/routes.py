@@ -357,33 +357,6 @@ def _hop_url(next_id: str | None) -> str:
     return f"/record/{next_id}"
 
 
-def next_record_url(home: Path, scope: str, bucket_name: str, resolved_id: str) -> str:
-    """The next pending record in the SAME ``(scope, bucket_name)`` bucket
-    as *resolved_id* (any destination group, oldest first in the CLI's own
-    list order), excluding *resolved_id* itself, as :func:`_hop_url`
-    words it; from ONE read (`ledger.lesson` with ``next_in``).
-
-    The pick is the host service's (`self_learn.record_page.
-    next_in_bucket`), the ONE computation behind the queue-walk's hop
-    target, the evidence leg's "next pending record" link and the Y-19
-    item 1 prefetch, so the prefetch warms exactly the record the walk
-    would land on next. A bucket is identified by ``(scope, name)``, never
-    by name alone (a skill and the user bucket can both be called
-    ``user``): the pick places each same-named candidate and stops at the
-    first that lives in THIS bucket. A lesson that no longer lives in
-    ``(scope, bucket_name)`` has no next hop here.
-
-    :class:`ledger.ReadFailed` when the read could not be made: the
-    caller says so rather than send the person to "bucket clear"."""
-    entry = ledger.lesson(home, resolved_id, next_in=True)
-    if entry is None or (entry.location.scope, entry.location.bucket_name) != (scope, bucket_name):
-        return _hop_url(None)
-    if entry.queue_error is not None:
-        # The lesson list could not be read: not "bucket clear" (gate 7 N-2).
-        return f"/record/{resolved_id}"
-    return _hop_url(entry.next_id)
-
-
 # --------------------------------------------------- Y-19 item 1: prefetch
 
 
@@ -588,68 +561,6 @@ def _usage_ctx(report_data: object) -> dict[str, Any] | None:
         "filed_at": filing.get("filed_at") if isinstance(filing.get("filed_at"), str) else None,
         "waiting": waiting,
     }
-
-
-def front(request: Request, notice: str | None = None) -> HTMLResponse:
-    _note_reload(request)
-    generation = _jobs_line_cache(request)["generation"]
-    home = _home(request)
-    reads = _gather(
-        request,
-        list=lambda: _list_read(request),
-        status=lambda: _status_read(request),
-        report=lambda: _report_read(request),
-        mine=lambda: _mine_read(request),
-        # The autosync-pause sentinel, gathered by the host service beside
-        # the others (remembered as `status` is: `_host_state_read`).
-        host=lambda: _host_state_read(request),
-    )
-    list_read, status_read = reads["list"], reads["status"]
-    report_read, mine_read = reads["report"], reads["mine"]
-    host = reads["host"]
-    model = models.build_front_model(
-        list_read,
-        status_read,
-        report_read,
-        mine_read,
-        sentinel_mtime=host.sentinel_mtime,
-        sentinel_known=host.ok,
-    )
-    # Humane lane 1 (proposal §3): the Home page's own model, built beside
-    # the front model from the SAME four reads -- no extra CLI call.
-    home_model = models.build_home_model(
-        model, list_read, status_read, report_read, mine_read,
-        proposals=_home_proposals(request, list_read),
-    )
-    cache = _jobs_line_cache(request)
-    if cache["generation"] == generation:
-        cache["line"] = (time.monotonic(), home_model.jobs_line)
-    report_data = report_read.data if report_read.ok and isinstance(report_read.data, dict) else {}
-    usage = _usage_ctx(report_data)
-    # The "Inbox (N)" link fills itself in after load (GET /inbox/count,
-    # inbox_routes.py), so the front page never waits on `attention --json`.
-    # So does the "Needs your answer" tile (GET /home/needs-you, below).
-    return _render(
-        request,
-        "index.html",
-        {
-            "model": model,
-            "home": home_model,
-            "notice": notice,
-            # Lane 0's per-day counts, for lane 2's two Home charts
-            # (`partials/home_charts.html`); None when the report failed.
-            "series": report_data.get("series"),
-            # S-206: how current the usage counts are (`partials/usage_as_of.html`).
-            "usage": usage,
-            # The shared header's jobs line, already known here, so the
-            # front page does not fetch it a second time.
-            "jobs_line": home_model.jobs_line,
-            # Two small word helpers the Home template calls (kept out of
-            # the shared filter table in app.py).
-            "placed_text": models.placed_text,
-            "days_ago_words": models.days_ago_words,
-        },
-    )
 
 
 def _home_proposals(request: Request, list_read: ledger.CliRead) -> dict[str, dict | None]:
@@ -879,24 +790,6 @@ def _host_state_read(request: Request) -> ledger.HostState:
 
 def _hashable(value: Any) -> Hashable:
     return tuple(value) if isinstance(value, list) else value
-
-
-async def home_needs_you(request: Request) -> HTMLResponse:
-    """The Home page's "Needs your answer" tile, filled in after load from
-    the inbox reader's own `counts.needs_you` (the front page never waits
-    on `attention --json`). `None` (rendered "?") when it could not be read."""
-    from .inbox_routes import _doc, inbox_link  # share the header count
-
-    read = await _doc(request)
-    data = read.data if isinstance(read.data, dict) else None
-    count: int | None = None
-    if data is not None and not read.error and not data.get("error"):
-        count = int((data.get("counts") or {}).get("needs_you") or 0)
-    # The same read also fills the header's "Inbox (N)" link, out of band,
-    # so Home reads the inbox once (gate r1 NIT-1).
-    return _render(
-        request, "partials/home_answer_tile.html", {"count": count, "inbox": inbox_link(read)}
-    )
 
 
 # -------------------------------------------------------------------- Bucket
@@ -1383,7 +1276,7 @@ def detail_page(
     )
 
     # Y-19 item 1: warm the queue-walk's likely next hop — the exact
-    # record next_record_url would land on if the human resolves THIS
+    # record the queue walk would land on if the human resolves THIS
     # one right now. Scheduled as a background task (FastAPI attaches it
     # below) so it never delays this page's own paint; explicitly
     # attached to the response rather than relied on to auto-attach,
@@ -1731,15 +1624,6 @@ def _deferred_titles(request: Request, report: Any) -> dict[str, str]:
     return titles
 
 
-def _report_url(q: str, show_all: bool) -> str:
-    params = []
-    if show_all:
-        params.append("all=1")
-    if q:
-        params.append(f"q={quote(q)}")
-    return "/report" + ("?" + "&".join(params) if params else "")
-
-
 def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
     """The Health page's body context: `report --json` and `status --json`
     (read at the same time, through the shared cache) arranged by
@@ -1775,40 +1659,6 @@ def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
         "status_error": status_read.error,
         "usage": _usage_ctx(report_read.data),
     }
-
-
-def report_page(request: Request) -> HTMLResponse:
-    """The Health page (humane lane 2, 09 §2.7): `report --json` and
-    `status --json`'s counted facts, arranged in a person's words by
-    :func:`health.build_health` -- tiles, three charts, a table of the
-    rules in use by their own text. `?q=` filters that table on the
-    server through the page's htmx form, `?all=1` lifts its row limit.
-
-    A full page load answers at once with a shell that fetches its own body
-    (`GET /report/body`, below) after it has appeared; a request from the
-    page's htmx form, or a history restore, gets the whole page with its
-    body, from the reads the page already made."""
-    _note_reload(request)
-    is_htmx = request.headers.get("HX-Request") == "true"
-    restoring = request.headers.get("HX-History-Restore-Request") == "true"
-    if not is_htmx:
-        query = request.url.query
-        return _render(request, "report.html", {"lazy": True, "lazy_query": f"?{query}" if query else ""})
-    response = _render(request, "report.html", _health_ctx(request, ttl=_REPORT_CACHE_TTL))
-    if not restoring:
-        q = request.query_params.get("q", "").strip()
-        show_all = request.query_params.get("all", "") not in ("", "0")
-        # the address bar shows the clean form: no empty `?q=` after a cleared box
-        response.headers["HX-Push-Url"] = _report_url(q, show_all)
-    return response
-
-
-def report_body(request: Request) -> HTMLResponse:
-    """The Health page's body, fetched by the shell after it appeared. A
-    failed read comes back as the body's own error strip (nothing else
-    about the page is affected); the shell's script shows its own error and
-    a retry for a request that fails outright."""
-    return _render(request, "partials/health_body.html", _health_ctx(request, ttl=None))
 
 
 # ---------------------------------------------------------------- settings

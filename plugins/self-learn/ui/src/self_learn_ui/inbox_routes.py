@@ -43,7 +43,7 @@ from fastapi.responses import HTMLResponse, Response
 import self_learn.primitives.chrono as chrono
 import self_learn.primitives.fsops as fsops
 
-from . import ledger, report_view, summary_routes, uilog
+from . import ledger, summary_routes, uilog
 from .ask_runner import AskRunner, build_ask_runner
 from .keymap import ARMED_HOW, INBOX_HELP_INTRO, inbox_keymap_as_dicts, inbox_keymap_json
 from .runner import RunResult
@@ -1426,39 +1426,6 @@ async def inbox_conversation(request: Request, item_id: str) -> Response:
     item = _find(data.list, item_id) or {"id": item_id, "options": []}
     return _render(request, "partials/workspace_conversation.html",
                    {"item": _view_item(item), **_conversation_ctx(request, item, data.rows)})
-
-
-@router.get("/overseer-report", response_class=HTMLResponse)
-@router.get("/overseer-report/{date}", response_class=HTMLResponse)
-async def overseer_report(request: Request, date: str | None = None) -> HTMLResponse:
-    # ONE read (the host service's `weekly-report`): the report's text and
-    # the dates of the others, off the event loop. Remembered while the
-    # ledger is unchanged (the reports are committed to it); a read that
-    # could not be made, or a report file that could not be read, is never
-    # kept (only a text, or "there is no such report", is).
-    from self_learn.inbox_page import NO_REPORT
-
-    from .routes import _read
-
-    home = _home(request)
-    found = await asyncio.to_thread(
-        _read, request, ("weekly-report", date), lambda: ledger.weekly_report(home, date),
-        keep=lambda r: r.read and (r.text is not None or r.error in NO_REPORT))
-    text = found.text
-    # The run's facts beside the report (`report_view.build` still reads
-    # them from the ledger in this process; docs/ui-data-flow.md lists it),
-    # off the event loop too.
-    view = await asyncio.to_thread(report_view.build, text, home) if text is not None else None
-    if not found.read:
-        status = 503  # could not be read: never "no such report"
-    else:
-        status = 200 if text is not None or date is None else 404
-    return _render(request, "overseer_report.html", {
-        "report_text": text, "report_error": found.error, "date": date, "view": view,
-        # Humane UI lane 5: the "In short" box (read only).
-        "in_short": summary_routes.box_for_report(request, text, date),
-        "dates": list(found.dates),
-    }, status_code=status)
 
 
 # ------------------------------------------------------------------ mutations
