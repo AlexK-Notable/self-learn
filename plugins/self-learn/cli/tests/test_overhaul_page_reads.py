@@ -205,7 +205,8 @@ def test_history_seeks_beyond_packet_and_verifies_the_case(tmp_path, monkeypatch
 def test_a_whole_nights_decisions_come_in_one_read_with_full_reasons(tmp_path, monkeypatch):
     home, ids = _run_world(tmp_path, monkeypatch, ("route",) * 6 + ("reject",) * 5,
                            lessons=tuple(f"lrn-0000bb{i:02}" for i in range(11)),
-                           because="The shelf record matches.\nThe signed receipt confirms it.")
+                           because="The shelf record matches the placement this lesson names, word for word.\n"
+                                   "The signed receipt confirms it.")
     first = answer(home, "nightly-run", run_id="run-cccccccccccc")
     assert len(first["rows"]) == 8 and first["next"] == 8
     assert "because" not in first["rows"][0]  # a second read of every case, so only when asked for
@@ -213,7 +214,8 @@ def test_a_whole_nights_decisions_come_in_one_read_with_full_reasons(tmp_path, m
     whole = answer(home, "nightly-run", run_id="run-cccccccccccc", limit=200, reasons=True)
     assert {r["case_id"] for r in whole["rows"]} == set(ids) and whole["next"] is None
     row = whole["rows"][0]
-    assert row["reason_excerpt"] == "The shelf record matches."
+    # the excerpt is the opening sentence, long enough to stand alone; the whole reason is asked for
+    assert row["reason_excerpt"] == "The shelf record matches the placement this lesson names, word for word."
     reason = answer(home, "case-reason", case_id=row["case_id"])
     assert "signed receipt confirms it" in row["because"]
     assert all(row[key] == reason[key] for key in ("because", "question", "confidence"))
