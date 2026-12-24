@@ -86,6 +86,8 @@ passes the same compile+commit path this sentence's own paragraph names.
 
 ## Revision log
 
+- **2026-12-24 — S-258. SessionStart project notices require an attended session.** Claude Code print mode and `codex exec` suppress the project notice header, lines, and remaining count. The hook shows notices when process information is unavailable and continues to report ledger problems in either mode. See 08 §7.1 and 13 §7.5.
+
 - **2026-12-24 — S-257. Shipped model choices use Claude Code family names.** The worker, miner, route analyst and pane default to `sonnet`, the pane fallback to `haiku`, and the steward, overseer and script reviewer to `fable`. Full IDs in user configuration pass through as supplied. Script activation requires a fresh review from a Fable model and records the exact model ID observed. The optional `sdk.model_cli_floors` table starts empty. Proposals record the configured name, usually the family alias, and the run’s tool-events record contains the exact model that answered. The doctor accepts Claude family names on Anthropic, requires explicit Bedrock model IDs for surfaces that run on Bedrock, and skips the Bedrock checks for the subscription-only ask agent. See 02 §S-160 and 17 §3a.
 
 - **2026-12-19 — Windows CLI suite diagnostics (tests and CI only).** The full CLI suite marks tests that require Unix facilities and collects portable tests even when their helpers also serve Unix lock tests. A manual CI run with `windows_full_suite` enabled records the full Windows run in JUnit XML and a log. The selected Windows contracts still decide whether CI passes.

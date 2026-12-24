@@ -9,8 +9,8 @@
 #     that failed);
 #   - a STOPPED transaction intent, with the command that clears it;
 #   - unreadable records;
-#   - this project's notices (S-106), under one header that says they are
-#     this session's to carry out.
+#   - in attended sessions, this project's notices (S-106, S-258) under one
+#     header that says they are this session's to carry out.
 # Dropped: the overseer-questions line, the pending, backlog, worker and
 # miner lines, and the steward's stale and held lines. It prints nothing
 # about approved inbox work: that runs only in the session the approve click
@@ -40,6 +40,41 @@ set -euo pipefail
 _degraded() {
   echo "⚠️  self-learn: pending-count check skipped — $1"
   exit 0
+}
+
+_attended_session() {
+  # Claude print-mode hooks receive sdk-cli (verified in snyk/agent-scan's
+  # docs/agent-surfaces.md). Neither hook's documented SessionStart JSON
+  # distinguishes attendance. /proc argv showed codex exec in a live worker;
+  # claude --help identifies -p and --print as noninteractive.
+  [[ ${CLAUDE_CODE_ENTRYPOINT:-} != sdk-cli ]] || return 1
+
+  local pid=$PPID depth key parent host arg
+  local -a argv
+  for ((depth = 0; depth < 64 && pid > 1; depth++)); do
+    mapfile -d '' -t argv 2>/dev/null <"/proc/$pid/cmdline" || return 0
+    host=${argv[0]:-}
+    [[ -n $host ]] || return 0
+    host=${host##*/}
+    case $host in
+      codex|claude)
+        for arg in "${argv[@]:1}"; do
+          [[ $arg != -- ]] || break
+          case $host:$arg in
+            codex:exec|claude:-p|claude:--print) return 1 ;;
+          esac
+        done
+        return 0
+        ;;
+    esac
+    parent=
+    while read -r key parent _; do
+      [[ $key == PPid: ]] && break
+    done 2>/dev/null <"/proc/$pid/status" || return 0
+    [[ $key == PPid: && $parent =~ ^[0-9]+$ ]] || return 0
+    pid=$parent
+  done
+  return 0
 }
 
 command -v self-learn >/dev/null 2>&1 || _degraded "self-learn is not on PATH"
@@ -127,7 +162,7 @@ fi
 # M9 (attention round): one header first, saying whose these are -- this
 # session's agent carries each out and closes it; none waits on the user.
 notice_lines="$(jq -r '(.project_notices // [])[] | .line // empty' <<<"$out" 2>/dev/null)" || notice_lines=""
-if [ -n "$notice_lines" ]; then
+if [ -n "$notice_lines" ] && _attended_session; then
   echo "self-learn notices for this project — yours to carry out in this session (no sudo needed): do it, then \`self-learn notice done <id>\`"
   printf '%s\n' "$notice_lines"
   notices_more="$(jq -r '.project_notices_more // 0' <<<"$out" 2>/dev/null)" || notices_more=0
