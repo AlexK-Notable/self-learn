@@ -1433,6 +1433,14 @@ class HomeModel:
 _WEEKLY_LATE_AFTER_DAYS = 8
 
 
+def weekly_overdue(status_read: CliRead, now: datetime) -> bool:
+    """Whether the weekly check's last finished run is too old. One that
+    never ran is not overdue: the page says "Has not run yet"."""
+    status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
+    last = _parse_dt(status.get("overseer_last_run"))
+    return last is not None and now - last > timedelta(days=_WEEKLY_LATE_AFTER_DAYS)
+
+
 def _miner_days_since(last_run: str | None, now: datetime) -> int | None:
     dt = _parse_dt(last_run)
     if dt is None:
@@ -1558,8 +1566,6 @@ def build_jobs(
     overseer_next = status.get("overseer_next")
     # `overseer_next` is always the coming Sunday (or now), so it never says
     # that a week was missed; the last finished run does.
-    odays = _miner_days_since(overseer_last, now)
-    last_dt = _parse_dt(overseer_last)
     olate = False
     odetail = f"Next run {day_words(overseer_next)}." if day_words(overseer_next) else ""
     if not overseer_last:
@@ -1570,9 +1576,9 @@ def build_jobs(
         olate = True
         odetail = f"On hold: {overseer_next.removeprefix('held:').strip().rstrip('.')}."
         problems.append("The weekly check is on hold")
-    elif last_dt is not None and now - last_dt > timedelta(days=_WEEKLY_LATE_AFTER_DAYS):
+    elif weekly_overdue(status_read, now):
         olate = True
-        odetail = f"Overdue: no finished run for {odays} days."
+        odetail = f"Overdue: no finished run for {_miner_days_since(overseer_last, now)} days."
         problems.append("The weekly check is overdue")
     overseer = JobRow("overseer", "Weekly check", overseer_last, odetail, olate,
                       link_href="/overseer-report", link_text="Read the report")

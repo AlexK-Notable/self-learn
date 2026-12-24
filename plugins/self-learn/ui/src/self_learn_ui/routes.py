@@ -24,6 +24,7 @@ import re
 import time
 from collections.abc import Hashable
 from dataclasses import dataclass, replace as dataclass_replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote
@@ -638,11 +639,12 @@ def header_jobs(request: Request) -> HTMLResponse:
             status=(lambda: seeded[1]) if seeded is not None and now - seeded[0] < _JOBS_LINE_TTL_SECS
             else (lambda: _status_fast_read(request)),
             mine=lambda: _mine_read(request),
-            host=lambda: _host_state_read(request),
         )
-        line = models.build_jobs_line(
-            reads["status"], reads["mine"], weekly_off="overseer" in reads["host"].switched_off
-        )
+        # A third read only when it matters: an old last run is no problem
+        # when the weekly check is switched off.
+        weekly_off = (models.weekly_overdue(reads["status"], datetime.now(timezone.utc))
+                      and "overseer" in _host_state_read(request).switched_off)
+        line = models.build_jobs_line(reads["status"], reads["mine"], weekly_off=weekly_off)
         if _jobs_line_cache(request)["generation"] == generation:
             cache["line"] = (now, line)
     return _render(request, "partials/jobs_line.html", {"jobs_line": line})
