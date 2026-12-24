@@ -11,10 +11,19 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+from typing import TypeGuard
 
 from .primitives import names
 
-MODEL = "claude-fable-5-2"
+MODEL = "fable"
+
+
+def is_fable_model(model: object, *, observed: bool = False) -> TypeGuard[str]:
+    """Configuration can use the alias. Evidence needs a concrete model ID."""
+    return isinstance(model, str) and (
+        (not observed and model == MODEL)
+        or (model.startswith("claude-fable-") and len(model) > len("claude-fable-"))
+    )
 
 
 def verdict(text: str) -> dict:
@@ -34,13 +43,19 @@ def verdict(text: str) -> dict:
     return data
 
 
-def inspect(messages: list[dict] | tuple[dict, ...], *, session: str, version: str) -> dict:
+def inspect(messages: list[dict] | tuple[dict, ...], *, session: str, version: str,
+            expected_model: str | None = None) -> dict:
     init = [m for m in messages if m.get("type") == "init"]
     assistants = [m for m in messages if m.get("type") == "assistant"]
     if not session or not init or not assistants:
         raise ValueError("review transcript lacks init/assistant/session evidence")
-    if any(m.get("model") != MODEL for m in (*init, *assistants)):
+    model = assistants[-1].get("model")
+    if not is_fable_model(model, observed=True):
         raise ValueError("review transcript model is missing or not Fable")
+    if (expected_model is not None and model != expected_model) or any(
+        m.get("model") != model for m in (*init, *assistants)
+    ):
+        raise ValueError("review transcript model observations are inconsistent")
     if any(m.get("session") != session for m in init):
         raise ValueError("review transcript session mismatch")
     if any(m.get("tool_use") is not False for m in assistants):
@@ -60,10 +75,11 @@ def verify(home: Path, row: dict, *, notices: list[str] | None = None) -> str | 
     from .skill_scripts import _held, _safe, version
     try:
         review = row.get("review") or {}
-        if review.get("verdict") != "approve" or review.get("model") != MODEL or review.get("version") != row["version"]:
+        model = review.get("model")
+        if review.get("verdict") != "approve" or not is_fable_model(model, observed=True) or review.get("version") != row["version"]:
             raise ValueError("approval stamp is missing or inconsistent")
         proof = review.get("proof") or {}
-        if not proof.get("init") or not proof.get("assistant") or any(m != MODEL for values in proof.values() for m in values):
+        if not proof.get("init") or not proof.get("assistant") or any(m != model for values in proof.values() for m in values):
             raise ValueError("approval model observations are missing or inconsistent")
         source = _held(home, row)
         _safe(home, source)
@@ -82,7 +98,8 @@ def verify(home: Path, row: dict, *, notices: list[str] | None = None) -> str | 
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != review.get("transcript_sha256"):
             raise ValueError("approval transcript hash mismatch")
-        result = inspect([json.loads(line) for line in data.splitlines()], session=review["session"], version=row["version"])
+        result = inspect([json.loads(line) for line in data.splitlines()], session=review["session"],
+                         version=row["version"], expected_model=model)
         if result["verdict"] != "approve" or result["reasons"] != review["reasons"]:
             raise ValueError("approval transcript verdict mismatch")
         # The review commit is mandatory, even when native evidence exists.
@@ -94,7 +111,7 @@ def verify(home: Path, row: dict, *, notices: list[str] | None = None) -> str | 
                 if str(path) != evidence.get("path"):
                     # The review cwd/config moved: read neither transcript path.
                     raise FileNotFoundError("native transcript location changed")
-                digest = native_digest(path, review["session"], row["version"], result)
+                digest = native_digest(path, review["session"], row["version"], result, model=model)
             except OSError:
                 if notices is not None:
                     notices.append("review transcript no longer present; verified from the ledger review commit")
@@ -108,10 +125,12 @@ def verify(home: Path, row: dict, *, notices: list[str] | None = None) -> str | 
     return None
 
 
-def native_digest(path: Path, session: str, version: str, expected: dict) -> str:
+def native_digest(path: Path, session: str, version: str, expected: dict, *, model: str) -> str:
     """Hash actual CLI assistant lines, not self-learn's reconstructed messages."""
     lines = []
-    messages: list[dict] = [{"type": "init", "model": MODEL, "session": session}]
+    # Native JSONL contains assistant messages. Match them to the model
+    # already observed in the SDK's init and assistant messages.
+    messages: list[dict] = [{"type": "init", "model": model, "session": session}]
     for line in path.read_bytes().splitlines(keepends=True):
         entry = json.loads(line)
         if entry.get("type") != "assistant":
@@ -124,7 +143,7 @@ def native_digest(path: Path, session: str, version: str, expected: dict) -> str
             "text": "".join(b.get("text", "") for b in content if b.get("type") == "text"),
             "tool_use": any(b.get("type") == "tool_use" for b in content)})
         lines.append(line)
-    if inspect(messages, session=session, version=version) != expected:
+    if inspect(messages, session=session, version=version, expected_model=model) != expected:
         raise ValueError("native transcript verdict mismatch")
     return hashlib.sha256(b"".join(lines)).hexdigest()
 
@@ -143,7 +162,8 @@ def corroboration(home: Path, row: dict, result: dict) -> dict:
     path = native_path(home, session)
     try:
         expected = {key: result[key] for key in ("verdict", "reasons", "changes", "version")}
-        return {"kind": "native", "path": str(path), "sha256": native_digest(path, session, row["version"], expected)}
+        digest = native_digest(path, session, row["version"], expected, model=result["model"])
+        return {"kind": "native", "path": str(path), "sha256": digest}
     except OSError:
         return {"kind": "git"}
 

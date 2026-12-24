@@ -128,7 +128,7 @@ __all__ = [
 ]
 
 DEFAULT_COALESCE_SECS = 600
-DEFAULT_WORKER_MODEL = "claude-sonnet-5"
+DEFAULT_WORKER_MODEL = "sonnet"
 #: The default of the registry's `worker.batch_cap` (one number, kept
 #: there); :func:`batch_cap` returns the operative value.
 BATCH_CAP = cast(int, settings.by_name("worker.batch_cap").default)

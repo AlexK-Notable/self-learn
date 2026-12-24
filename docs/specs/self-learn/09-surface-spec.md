@@ -1763,7 +1763,7 @@ pattern; no client-side markdown dependency).
 - **Caps**: budget `SELF_LEARN_PANE_BUDGET_USD` (default 1.00) →
   `max_budget_usd`, turn cap `SELF_LEARN_PANE_MAX_TURNS` (default 15)
   → `max_turns`, model `SELF_LEARN_PANE_MODEL` (default
-  `claude-sonnet-5`) with `fallback_model=claude-haiku-4-5` — all
+  `sonnet`) with `fallback_model=haiku` — all
   three option fields **empirically confirmed present on 0.2.116**
   (§4.1 table; re-verify at build). Wrapper-side cap enforcement
   (count turns, kill + `result(error_*)`) exists ONLY as the

@@ -6,11 +6,11 @@
     "ask.doctrine": "b95161400309522d9d59aa1f9c233e123b562474f2a1cd771bd53807201a72a3",
     "ask.tools": "434ca8cc430fe9ed5154577e3621efc9cc97299014f3b439cc303f50a48fa6e7",
     "premise_tool.definition": "1263351039a8348de78ad5c12bb6d7d8f419de840b794999395358bf75ad03d2",
-    "overseer.phase_b_prompt": "1d5c014b1b92f0055d159868ca74f71c1c172c770819dc3b50ac5cc3d7c08eb6",
-    "overseer.phase_b_prompt_no_discovery": "b48d1e7ce223c4b897d0b515ea182311a6cf56f44657ed93f0091b002a5d8551",
-    "overseer.formats_readme_b": "d05c98e835cabfcd6116feee1e4a94dbf72cf01a04b65b5115f3ca60537a48ee",
+    "overseer.phase_b_prompt": "ce676c2d3b5781e7f8169d1a398f8fbaca91b342dd6d957b16afaa1008ecb7d3",
+    "overseer.phase_b_prompt_no_discovery": "75da49048bd6fe792ee60b8c12b44b992b4a9f4834fcaf0359a9b32cbc97d9c5",
+    "overseer.formats_readme_b": "3a16dc44caa66f9c6ece71ecc503219d5d2fd040750385b8c187a4731befdf5c",
     "steward.output_contract": "c70c8ef4c1394a762a8b267dcf5fdc0da44c6ef870bb648cfad414b55c8959c4",
     "steward.output_contract_owned": "6a5edeb0d6d0ed8743393d55953460d95701ee40b3df80c2b841ddcf384fe298"
   },
-  "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents"
+  "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents. S-257 refreshed the three overseer digests for the Fable-family review wording."
 }

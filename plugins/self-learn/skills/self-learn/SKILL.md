@@ -193,7 +193,7 @@ product README's "G-3 surface" section; design is
   the guard acts once `self-learn hook activate <id>` has placed,
   registered and verified it (an agent runs it, with `--note`).
 - Analyst (bare-terminal `teach --route`): `SELF_LEARN_ANALYST_MODEL`
-  (default `claude-sonnet-5`), `SELF_LEARN_ANALYST_TIMEOUT` (default 120 s).
+  (default `sonnet`), `SELF_LEARN_ANALYST_TIMEOUT` (default 120 s).
 - Exit codes — verbs: 0 ok · 1 refusal (dirty target, scan hit,
   replay/freshness abort on a hook route) · 3 push failed (commit
   kept — run `self-learn push`) · 4 rebase conflict · 64 usage/unknown

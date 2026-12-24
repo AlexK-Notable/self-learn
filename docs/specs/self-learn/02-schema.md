@@ -6224,7 +6224,8 @@ session, cost_usd and reasons. This reservation counts against the cap even afte
 an interrupted session. No version is reviewed twice except after index recovery
 supersedes an uncorroborated review; those attempts remain in `superseded_reviews`
 and still count against the applicable caps. `models.script_review`
-defaults to `claude-fable-5-2`; any other setting refuses the invocation. Default
+defaults to `fable`. It also accepts full IDs beginning with `claude-fable-`
+and passes them through unchanged. Other model families are refused. Default
 `scripts.reviews_per_day` is 5 (manual, UTC); `overseer.script_reviews_per_run` is 3,
 keyed by the durable run id, including resumes. Both accept zero to stop reviews.
 These two caps are tier C, config-only: no plain environment or process-override
@@ -6236,7 +6237,8 @@ TextOnlySpec, no tools/MCP, no resumed session, one response and a 180-second
 wall deadline. It receives source, usage, skill name/description, user's verbatim
 limits, effect policy and screen result. SDK outcomes and event logs retain
 init/assistant model observations, including missing values. Both sequences must
-be nonempty and every observation must equal the required id. Missing session id,
+be nonempty and all observations must name the same concrete `claude-fable-…`
+model ID. The approval records that ID. Missing session id,
 tool activity, invocation failure, invalid JSON, invalid verdict/reasons or reject
 without required changes yield `no review`. Valid rejection retains reasons and
 required changes. Approval records model, session, date, version, proof, reasons,

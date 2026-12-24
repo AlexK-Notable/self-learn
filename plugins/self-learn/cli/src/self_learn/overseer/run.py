@@ -937,7 +937,7 @@ self-learn:scripts markers in the prose draft; only activation adds that block.
 No network (including local networks), credential reads, deletion, moving, truncation,
 overwriting, updates, installers, background work or unbounded loops. Output is stdout
 or exclusively created new files beneath a caller argument. Only a fresh, proven
-claude-fable-5-2 approval activates; mechanical checks never approve. Existing active
+approval by a Fable model activates; mechanical checks never approve. Existing active
 scripts and their usage block belong to the runner and are preserved across rewrites.
 
 You may now read the steward rationale and full decided account in full/*.md.

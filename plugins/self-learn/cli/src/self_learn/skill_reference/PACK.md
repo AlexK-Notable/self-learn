@@ -139,6 +139,6 @@ the same effect rules as a shell command. Bash or standard-library Python only.
 Keep the complete manual procedure in SKILL.md. Draft source and a paragraph of
 usage are held outside the skill root and are never executable. Every new version
 must pass a refusal-only screen and a fresh tool-free Fable review. Approval is
-accepted only when init and every assistant message prove claude-fable-5-2.
+accepted only when init and every assistant message record a concrete Fable model ID.
 Only activation installs the script and its managed usage entry. An edit or missing
 file revokes activation; changed bytes are quarantined, never deleted.

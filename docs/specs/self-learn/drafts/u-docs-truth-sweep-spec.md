@@ -1,5 +1,8 @@
 # Spec — U-docs: the docs-truth sweep and the operator runbook
 
+> This draft records the defaults and probes from its own implementation round.
+> S-257 in ../README.md gives the current model defaults.
+
 Status: **r4 — CLEARED FOR BUILD.** r3 delta gate: **SOUND — 0 BLOCKER /
 0 MAJOR / 3 NOTE**, every r3 landing verified by execution; all three
 NOTEs were bounded text corrections, so the round closed under the

@@ -109,7 +109,7 @@ __all__ = [
 
 #: 09 §4.2's pinned default — not env-configurable (only the primary model
 #: has an env var; the fallback is a fixed pin).
-DEFAULT_FALLBACK_MODEL = "claude-haiku-4-5"
+DEFAULT_FALLBACK_MODEL = "haiku"
 
 #: Y-28 §1's build-trial gate outcome (module docstring above has the
 #: dated finding): both probes PASSED on 2026-07-19 against the resolved

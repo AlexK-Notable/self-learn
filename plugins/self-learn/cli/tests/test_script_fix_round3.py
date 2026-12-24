@@ -16,7 +16,7 @@ NOTICE = 'review transcript no longer present; verified from the ledger review c
 def _native(path, session, verdict):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({'type': 'assistant', 'sessionId': session,
-        'message': {'model': scripts.MODEL, 'content': [{'type': 'text', 'text': json.dumps(verdict)}]}}) + '\n')
+        'message': {'model': original.OBSERVED_FABLE, 'content': [{'type': 'text', 'text': json.dumps(verdict)}]}}) + '\n')
 
 
 def _approve(env, monkeypatch):
@@ -69,7 +69,7 @@ def test_native_only_forgery_requires_review_commit(env):
     verdict = {k: review[k] for k in ('verdict', 'reasons', 'changes', 'version')}
     _native(native, review['session'], verdict)
     review['corroboration'] = {'kind': 'native', 'path': str(native),
-        'sha256': script_proof.native_digest(native, review['session'], row['version'], verdict)}
+        'sha256': script_proof.native_digest(native, review['session'], row['version'], verdict, model=review['model'])}
     (env.home / scripts.INDEX).write_text(json.dumps({'version': 1, 'scripts': [row]}))
     assert 'matching self-learn review commit' in script_proof.verify(env.home, row)
     assert scripts.listed(env.home)[0]['state'] == 'unverified'

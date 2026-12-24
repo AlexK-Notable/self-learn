@@ -740,31 +740,13 @@ def _default_analyst_model() -> str:
     return analyst._model()
 
 
-#: U8 (17-invocation-runbook.md §1, S-18 as amended: "the steward and
-#: overseer are a fourth, standing tier -- Fable 5.1"). Unlike
-#: `_default_worker_model`/`_default_miner_model`/`_default_analyst_
-#: model` above, there is no `steward.py`/`overseer.py` runner module
-#: yet to delegate to -- those are built by a later unit, out of this
-#: one's scope -- so the literal lives here, directly, until one does.
-_DEFAULT_STEWARD_MODEL = "claude-fable-5-1"
-_DEFAULT_OVERSEER_MODEL = "claude-fable-5-1"
+#: The steward and overseer use the current Fable family by default (S-257).
+_DEFAULT_STEWARD_MODEL = "fable"
+_DEFAULT_OVERSEER_MODEL = "fable"
 
-#: U4 (S-68): the minimum Claude Code version each model needs, as
-#: comma-separated ``<model id>=<version>`` pairs -- the registry's `kind`
-#: vocabulary is `str`/`int`/`float`/`bool`, so a map is encoded as one
-#: string rather than given a sixth kind for a single entry. Seeded with
-#: exactly one pair, and editable in `config.yaml` (`sdk:` /
-#: `model_cli_floors:`) without a code change.
-#:
-#: **Where 2.1.251 comes from, and where it does NOT.** The ONLY source
-#: for this number is the API error string the steward's first real run
-#: received on 2026-09-14 -- `API Error: 400 Claude Code 2.1.226 does not
-#: support this model...` -- read together with the operative version
-#: that later worked. It is NOT from vendor documentation, there is no
-#: published table of per-model Claude Code minimums, and nothing
-#: re-verifies it: if the real floor is lower, this over-reports; if the
-#: vendor raises it, this under-reports until a human edits it.
-_DEFAULT_MODEL_CLI_FLOORS = "claude-fable-5-1=2.1.251"
+#: Optional minimum Claude Code versions for exact model IDs, encoded as
+#: comma-separated ``<model id>=<version>`` pairs. An empty table is the default.
+_DEFAULT_MODEL_CLI_FLOORS = ""
 
 
 def _default_steward_model() -> str:
@@ -1869,7 +1851,7 @@ REGISTRY: tuple[Setting, ...] = (
         config_section="sdk",
         config_key="model_cli_floors",
         kind="str",
-        default=_DEFAULT_MODEL_CLI_FLOORS,  # see that constant for the 2.1.251 source caveat
+        default=_DEFAULT_MODEL_CLI_FLOORS,
         description=(
             "minimum Claude Code version per model id, comma-separated <model>=<version> pairs"
         ),
@@ -2002,7 +1984,7 @@ REGISTRY: tuple[Setting, ...] = (
 REGISTRY += (
     Setting(name="models.script_review", env_var="SELF_LEARN_SCRIPT_REVIEW_MODEL",
         config_section="models", config_key="script_review", kind="str",
-        default="claude-fable-5-2", description="required model for script review"),
+        default="fable", description="Fable model for script review"),
     Setting(name="scripts.reviews_per_day", env_var=None, tier="C", override_channel=False,
         config_section="scripts", config_key="reviews_per_day", kind="int", default=5,
         validate=lambda v: v if cast(int, v) >= 0 else None,

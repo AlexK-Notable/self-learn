@@ -415,8 +415,8 @@ class Row:
     cause: str | None = None  # set iff the row is per-cause (Doc-b)
 
 
-#: `Id-1` -- the one FAIL guard.
-BEDROCK_ALIAS_RE = re.compile(r"^claude-")
+#: `Id-1` -- bare Claude model IDs and family aliases are invalid on Bedrock.
+BEDROCK_ALIAS_RE = re.compile(r"^(?:claude-|(?:haiku|sonnet|opus|fable)\Z)")
 
 #: `Id-1a` -- advisory hints (never FAIL). Confirmed against live docs at
 #: build time (`VB-5`): the five cross-region inference-profile prefixes
@@ -962,9 +962,8 @@ def _version_older(left: tuple[int, ...], right: tuple[int, ...]) -> bool:
 def _parse_model_cli_floors(raw: str) -> tuple[dict[str, str], list[str]]:
     """`sdk.model_cli_floors`'s string encoding -> `({model: floor},
     [malformed fragments])`. The registry's `kind` vocabulary has no map,
-    so the map rides one comma-separated `<model>=<version>` string
-    (`settings._DEFAULT_MODEL_CLI_FLOORS` carries the 2.1.251 source
-    caveat). A malformed fragment is REPORTED, never silently dropped:
+    so the map rides one comma-separated `<model>=<version>` string.
+    A malformed fragment is REPORTED, never silently dropped:
     a typo in a floor the operator meant to enforce must not read as
     "no floor"."""
     floors: dict[str, str] = {}
@@ -990,8 +989,7 @@ def _selected_model_floors(
     models actually have a registered floor for, plus any malformed
     fragments of the setting.
 
-    Surfaces whose model has no registered floor (`claude-sonnet-5` and
-    every Opus id today) contribute NOTHING -- they are not a WARN and
+    Surfaces whose model has no registered floor contribute nothing -- they are not a WARN and
     not a FAIL, because an unregistered model means "no floor is known",
     which is a different fact from "the floor is satisfied"."""
     raw, _source = _resolve_registry_str(home, "sdk.model_cli_floors")

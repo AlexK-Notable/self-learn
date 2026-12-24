@@ -37,10 +37,7 @@ _PROVIDER_ENV_VARS = (
     "SELF_LEARN_BACKEND_WORKER",
     "SELF_LEARN_BACKEND_MINER",
     "SELF_LEARN_BACKEND_ANALYST",
-    # U4 (S-68): the floor setting's own env rung, plus the two model
-    # selectors whose default (`claude-fable-5-1`) is the ONE model with
-    # a shipped floor — a host that exports either would silently change
-    # which surfaces this file's floor assertions are about.
+    # A host override could change which surfaces select a configured floor.
     "SELF_LEARN_SDK_MODEL_CLI_FLOORS",
     "SELF_LEARN_STEWARD_MODEL",
     "SELF_LEARN_OVERSEER_MODEL",
@@ -339,14 +336,21 @@ def _write_yaml(home: Path, text: str) -> None:
     (home / "config.yaml").write_text(text, encoding="utf-8")
 
 
+_FABLE_MODELS = "models:\n  steward: claude-fable-5-1\n  overseer: claude-fable-5-1\n"
+
+
+def _configure_fable_floor(home, floor="2.1.251"):
+    _write_yaml(home, _FABLE_MODELS + f"sdk:\n  model_cli_floors: claude-fable-5-1={floor}\n")
+
+
 def test_u4_floor_fail_names_surface_model_operative_version_and_the_fix(monkeypatch, _home):
-    """The 2026-09-14 state, reproduced: a pristine home selects
-    `claude-fable-5-1` for the steward and overseer surfaces, and the
-    operative binary is the SDK's bundled 2.1.226.
+    """Reproduce the 2026-09-14 state with an explicit floor and
+    `claude-fable-5-1` for the steward and overseer, using the SDK's bundled 2.1.226.
 
     MUTATION that turns this red: drop the floor comparison from
     `_sdk_row` (or compare `bundled` instead of `resolved`) — the row
     reads PASS, exactly as it did on the day the steward could not run."""
+    _configure_fable_floor(_home)
     _u4_operative(monkeypatch, "2.1.226")
     row = provider._sdk_row(_home, importer=_u4_importer)
 
@@ -363,6 +367,7 @@ def test_u4_operative_at_or_above_the_floor_is_not_a_fail(monkeypatch, _home):
     """The state on this machine once `sdk.cli_path` points at the system
     binary: floor satisfied, bundled still older — INFO, never FAIL and
     never WARN."""
+    _configure_fable_floor(_home)
     _u4_operative(monkeypatch, "2.1.278")
     row = provider._sdk_row(_home, importer=_u4_importer)
     assert row.verdict == "INFO", row.detail
@@ -381,12 +386,13 @@ def test_u4_version_comparison_is_numeric_per_component_not_lexicographic(monkey
     MUTATION that turns this red: compare the raw strings (`resolved <
     floor`) instead of the parsed tuples — the first leg below reads
     INFO instead of FAIL."""
+    _configure_fable_floor(_home)
     _u4_operative(monkeypatch, "2.1.30")
     older = provider._sdk_row(_home, importer=_u4_importer)
     assert older.verdict == "FAIL", older.detail
 
     # a bigger MINOR component wins over a bigger patch component
-    _write_yaml(_home, "sdk:\n  model_cli_floors: claude-fable-5-1=2.9.9\n")
+    _configure_fable_floor(_home, "2.9.9")
     _u4_operative(monkeypatch, "2.10.0")
     newer = provider._sdk_row(_home, importer=_u4_importer)
     assert newer.verdict == "INFO", newer.detail
@@ -448,6 +454,7 @@ def test_u4_unprobed_operative_with_a_floor_warns_and_never_passes(monkeypatch, 
     MUTATION that turns this red: keep the old unconditional SKIP for an
     unprobed operative version — this reads SKIP, which (unlike WARN)
     says nothing about the floor at all."""
+    _configure_fable_floor(_home)
     _u4_operative(monkeypatch, None, "resolved cli binary not found")
     row = provider._sdk_row(_home, importer=_u4_importer)
     assert row.verdict == "WARN", row.detail
@@ -455,11 +462,8 @@ def test_u4_unprobed_operative_with_a_floor_warns_and_never_passes(monkeypatch, 
     assert "2.1.251" in row.detail
     assert "resolved cli binary not found" in row.detail
 
-    # with no floor registered there is nothing to verify: still SKIP
-    _write_yaml(
-        _home,
-        "models:\n  steward: claude-sonnet-5\n  overseer: claude-sonnet-5\n",
-    )
+    # A default ledger has an empty floor table.
+    (_home / "config.yaml").unlink()
     no_floor = provider._sdk_row(_home, importer=_u4_importer)
     assert no_floor.verdict == "SKIP", no_floor.detail
 
@@ -470,6 +474,7 @@ def test_u4_unparseable_operative_version_warns_and_never_passes(monkeypatch, _h
 
     MUTATION that turns this red: fall through to the equality compare
     when `_parse_cli_version` returns `None` — this reads INFO."""
+    _configure_fable_floor(_home)
     _u4_operative(monkeypatch, "banana")
     row = provider._sdk_row(_home, importer=_u4_importer)
     assert row.verdict == "WARN", row.detail
@@ -485,21 +490,20 @@ def test_u4_the_floor_map_is_user_editable_in_config_yaml(monkeypatch, _home):
     MUTATION that turns this red: hardcode the floor map in
     `provider.py` instead of reading `sdk.model_cli_floors` — the
     config-set floor below is ignored and the row reads PASS."""
-    _write_yaml(_home, "sdk:\n  model_cli_floors: claude-sonnet-5=9.9.9\n")
+    monkeypatch.setenv("SELF_LEARN_SDK_MODEL_CLI_FLOORS", "sonnet=9.9.9")
+    _configure_fable_floor(_home, "9.9.9")
     _u4_operative(monkeypatch, "2.1.226")
     row = provider._sdk_row(_home, importer=_u4_importer)
     assert row.verdict == "FAIL", row.detail
-    assert "claude-sonnet-5" in row.detail
+    assert "claude-fable-5-1" in row.detail
     assert "9.9.9" in row.detail
-    # the shipped fable floor is REPLACED by the config value, not merged
-    assert "claude-fable-5-1" not in row.detail
+    assert "model sonnet" not in row.detail
 
     # the env rung answers when config.yaml has no `sdk:` section
     _write_yaml(_home, "provider:\n  name: anthropic\n")
-    monkeypatch.setenv("SELF_LEARN_SDK_MODEL_CLI_FLOORS", "claude-sonnet-5=9.9.9")
     env_row = provider._sdk_row(_home, importer=_u4_importer)
     assert env_row.verdict == "FAIL", env_row.detail
-    assert "claude-sonnet-5" in env_row.detail
+    assert "model sonnet" in env_row.detail
 
 
 def test_u4_a_malformed_floor_entry_warns_rather_than_reading_as_no_floor(monkeypatch, _home):
@@ -516,7 +520,7 @@ def test_u4_a_malformed_floor_entry_warns_rather_than_reading_as_no_floor(monkey
     assert "claude-fable-5-1 2.1.251" in row.detail
 
     # a floor whose VERSION is unreadable is the same class of problem
-    _write_yaml(_home, "sdk:\n  model_cli_floors: claude-fable-5-1=two.one\n")
+    _configure_fable_floor(_home, "two.one")
     bad_version = provider._sdk_row(_home, importer=_u4_importer)
     assert bad_version.verdict == "WARN", bad_version.detail
     assert "NOT be verified" in bad_version.detail
@@ -530,6 +534,7 @@ def test_u4_the_handoff_parser_still_reads_every_new_row_shape(monkeypatch, caps
 
     MUTATION that turns this red: move `sdk=`/`bundled-cli=`/
     `operative-cli=` after the em-dash separator in any branch below."""
+    _configure_fable_floor(_home)
     for version, expected_verdict in (
         ("2.1.226", "FAIL"),
         ("2.1.278", "INFO"),
@@ -953,7 +958,17 @@ def test_dc16_credentials_warn_not_fail_and_dc3_coupling(monkeypatch, _home, tmp
     _write_provider_yaml(
         _home,
         name="bedrock",
-        bedrock={"region": "us-east-1", "models": {"analyst": BEDROCK_ID, "miner": BEDROCK_ID_2, "worker": BEDROCK_ID, "steward": BEDROCK_ID, "overseer": BEDROCK_ID}},
+        bedrock={
+            "region": "us-east-1",
+            "models": {
+                "analyst": BEDROCK_ID,
+                "miner": BEDROCK_ID_2,
+                "worker": BEDROCK_ID,
+                "steward": BEDROCK_ID,
+                "overseer": BEDROCK_ID,
+                "ask": BEDROCK_ID,
+            },
+        },
     )
     # U-flip flipped worker/worker-repair's default to sdk too; pin them
     # back to cli so their unset model does not refuse -- this leg's

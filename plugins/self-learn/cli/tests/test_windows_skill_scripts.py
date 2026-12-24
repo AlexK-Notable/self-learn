@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 import test_skill_write as sk1
+from test_skill_scripts import OBSERVED_FABLE
 from self_learn import cli, skill_scripts as scripts, skill_writer
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.primitives import capabilities, links, procs
@@ -49,10 +50,10 @@ def fake_review(monkeypatch):
     def run(self, spec):
         content = json.dumps({"verdict": "approve", "reasons": ["inspected effects"], "changes": [],
                               "version": json.loads(spec.prompt)["version"]})
-        messages = ({"type": "init", "model": scripts.MODEL, "session": "fake-session"},
-                    {"type": "assistant", "model": scripts.MODEL, "text": content, "tool_use": False})
+        messages = ({"type": "init", "model": OBSERVED_FABLE, "session": "fake-session"},
+                    {"type": "assistant", "model": OBSERVED_FABLE, "text": content, "tool_use": False})
         return sdk.SdkOutcome(ok=True, rc=0, stdout=content, detail="", failure=None, session_id="fake-session",
-                              cost_usd=.12, init_models=(scripts.MODEL,), assistant_models=(scripts.MODEL,),
+                              cost_usd=.12, init_models=(OBSERVED_FABLE,), assistant_models=(OBSERVED_FABLE,),
                               review_messages=messages)
 
     monkeypatch.setattr(sdk.SdkBackend, "text_session", run)

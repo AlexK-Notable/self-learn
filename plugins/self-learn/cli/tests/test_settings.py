@@ -201,8 +201,8 @@ def test_registry_defaults_match_their_source_constants():
     # wrapper calls the module-level constant rather than a copy of it.
     assert by_name["models.steward"].default() == settings._DEFAULT_STEWARD_MODEL
     assert by_name["models.overseer"].default() == settings._DEFAULT_OVERSEER_MODEL
-    assert settings._DEFAULT_STEWARD_MODEL == "claude-fable-5-1"
-    assert settings._DEFAULT_OVERSEER_MODEL == "claude-fable-5-1"
+    assert settings._DEFAULT_STEWARD_MODEL == "fable"
+    assert settings._DEFAULT_OVERSEER_MODEL == "fable"
 
 
 def test_models_star_defaults_are_the_called_shipped_functions_never_copied():

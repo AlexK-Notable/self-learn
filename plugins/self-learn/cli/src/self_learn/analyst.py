@@ -12,7 +12,7 @@ re-verified against the live CLI when the analyst first runs for real):
 
     claude -p <prompt>
         --append-system-prompt <full text of routing-doctrine.md>
-        --model ${SELF_LEARN_ANALYST_MODEL:-claude-sonnet-5}
+        --model ${SELF_LEARN_ANALYST_MODEL:-sonnet}
         --allowedTools Read,Grep,Glob
 
 Properties pinned by that construction:
@@ -26,7 +26,7 @@ Properties pinned by that construction:
   ever (mirror of the T13 worker pin: with shell access any restriction is
   void). The analyst returns YAML on stdout; the record content rides in
   the prompt, so it needs no write path at all.
-- **Model**: ``SELF_LEARN_ANALYST_MODEL``, default ``claude-sonnet-5``
+- **Model**: ``SELF_LEARN_ANALYST_MODEL``, default ``sonnet``
   (routing is human-approved by invocation — cost beats brilliance).
 - **Timeout**: ``SELF_LEARN_ANALYST_TIMEOUT`` seconds, default 120.
 
@@ -85,7 +85,7 @@ DOCTRINE_BASENAME = "routing-doctrine.md"
 #: Read-only tool set — NO Bash/Edit/Write, ever (see module docstring).
 ANALYST_ALLOWED_TOOLS = "Read,Grep,Glob"
 
-DEFAULT_ANALYST_MODEL = "claude-sonnet-5"
+DEFAULT_ANALYST_MODEL = "sonnet"
 DEFAULT_ANALYST_TIMEOUT = 120  # seconds
 
 _FENCE_RE = re.compile(r"```(?:yaml|yml)?\s*\n(.*?)\n\s*```", re.DOTALL)

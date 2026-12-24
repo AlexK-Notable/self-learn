@@ -270,7 +270,7 @@ with its decider — is correspondingly unapplied and moot for now).*
 *Added 2026-09-13 (S-29 as amended; steward build, U9).*
 
 A new component, seated between the worker and the review surface: a
-bounded, nightly, autonomous decider — Fable 5.1 by
+bounded, nightly, autonomous decider — Fable by
 default (`17-invocation-runbook.md` §1) — that reads every queued record's
 brief and decides it, alone, with no daily human sign-off list.
 
@@ -307,7 +307,7 @@ declared stage file (`13-hosting-and-separation.md` §5). **Apply a route
 resolving into a plain-mode host's committed file until `FW-163` lands** —
 that route parks instead (seam ruling R-7, `misc/audit-2026-09-02/steward-design/seam-reconciliation-2026-09-12.md:40`).
 
-The overseer — weekly, also Fable 5.1 — examines a sample of the steward's
+The overseer — weekly, also Fable by default — examines a sample of the steward's
 cases, decides parked items in the user's stead (including approving and
 installing hooks), and consolidates the user model; its own serve job is
 `13-hosting-and-separation.md` §5, its hook-activation path §7.4, and its
