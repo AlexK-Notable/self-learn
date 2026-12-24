@@ -623,6 +623,16 @@ def _render_decision(decision: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def case_because(decision: str | None) -> str | None:
+    """The whole reason in a case's ``Decision`` section, every line and
+    paragraph of it: :func:`_render_decision` writes it between ``- because:``
+    and ``- confidence:``. ``None`` when the section has none."""
+    found = re.search(
+        r"^- because: (.*?)(?=^- confidence:|\Z)", decision or "", re.MULTILINE | re.DOTALL
+    )
+    return (found[1].strip() or None) if found else None
+
+
 def _rewrite_problem(block: object) -> str | None:
     """What is wrong with the SHAPE of a ``decision.rewrite`` block, or
     ``None`` (E1, D-AUTHOR §2.4). Shape only: a non-empty ``ideas`` list,

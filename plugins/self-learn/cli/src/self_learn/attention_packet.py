@@ -458,6 +458,8 @@ def _case_links(frontmatter: dict, sections: dict[str, str]) -> list[str]:
 
 def _case_entry(case_id: str, sections: dict[str, str], body: str, limits: _Limits,
                 where: str) -> dict:
+    from . import cases
+
     decision = sections.get("Decision")
     return {
         "kind": "case", "id": case_id,
@@ -469,7 +471,7 @@ def _case_entry(case_id: str, sections: dict[str, str], body: str, limits: _Limi
         # instead of printing the section's list as one paragraph.
         "verb": _line_value(decision, "verb"),
         "confidence": _line_value(decision, "confidence"),
-        "because": limits.clip(_line_value(decision, "because"), f"{where}.because", 1200),
+        "because": limits.clip(cases.case_because(decision), f"{where}.because", 1200),
         "excerpt": limits.clip(body, f"{where}.excerpt"),
     }
 
@@ -1311,7 +1313,7 @@ def run_case_rows(home: Path, manifest: dict) -> tuple[list[dict], dict, int]:
         records = [r for r in fm.get("records") or [] if isinstance(r, str)]
         outcome = fm.get("outcome")
         verb = outcome if isinstance(outcome, str) else _line_value(decision, "verb")
-        reason = _first_sentence(_plain_reason(_line_value(decision, "because")))
+        reason = _first_sentence(_plain_reason(cases.case_because(decision)))
         not_done = _not_done(recipe)
         group = REFUSED_GROUP if not_done else group_of.get(verb or "")
         if group:
