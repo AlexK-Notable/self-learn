@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 
 import pytest
 from ruamel.yaml import YAML
 
-from self_learn import batch, conditions, settings
+from self_learn import batch, conditions, placement_keeps, report, settings
 from self_learn.ledger_ops import create_record
 from self_learn.overseer import health
 from self_learn.overseer import run as overseer_run
-from support import make_behavior, make_home
+from support import commit_all, make_behavior, make_home
 
 
 def test_report_fact_functions_are_plain_projections() -> None:
@@ -49,6 +50,33 @@ def test_never_fired_always_loaded_has_silence_caution(fired, expected) -> None:
     row = health.never_fired_always_loaded(["lrn-a", "lrn-b"], fired)
     assert row["value"] == expected
     assert "Silence is not retirement evidence" in row["caution"]
+
+
+def test_failed_report_does_not_advance_health_facts(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    baseline = report.ledger_head(home)
+    started = "2026-09-01T12:00:00Z"
+    runs = home / "cases" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / "abcd1234.json").write_text(json.dumps({
+        "actor": "overseer", "version": 1, "run_id": "abcd1234", "status": "complete",
+        "started": started, "start_head": baseline,
+    }))
+    commit_all(home, "completed review")
+    (home / "config.yaml").write_text("overseer:\n  enabled: true\n")
+    commit_all(home, "enable overseer")
+    cursor = report.census_path(home)
+    cursor.parent.mkdir(exist_ok=True)
+    cursor.write_text(report.census_cursor_text(
+        head=report.ledger_head(home), run="def01234", at="2026-09-08T12:00:00Z",
+    ))
+    (cursor.parent / "latest-report.md").write_text("failed attempt")
+    commit_all(home, "failed review")
+    windows = []
+    monkeypatch.setattr(placement_keeps, "kept_since", lambda home, since: windows.append(since) or [])
+    rows = {row["kind"]: row for row in health.gather(home)}
+    assert "overseer.enabled" in rows["conditions-diff"]["capability_flags_changed"]
+    assert windows == [started]
 
 
 def test_conditions_diff_names_host_model_and_capability_changes() -> None:

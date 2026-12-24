@@ -328,8 +328,9 @@ hook never sees a typed `/<name>`, needs a `settings.json` entry on every
 machine, and cannot look back; the first sweep covers every transcript still on
 disk and records the earliest row time it saw as `observed_since`. Readers
 count sessions, not events, so a re-read after a lost cache or a load in both
-a session and its subagent counts once. `self-learn report` prints, per skill
-bucket holding placed lessons, the placed count, the sessions that loaded it in
+a session and its subagent counts once. `self-learn report` counts each current lesson under the skill it compiles into
+(`new-skill` from any bucket, or `skill-md` and `reference` in that skill's
+bucket). For each such skill it prints the placed count, the sessions that loaded it in
 30 days, how many ever, and the last load, or "not loaded since <start>"; before
 any sweep or load it says the loads are not observed and prints no counts
 (`report --json` key `skill_loads`; `state: not-observed` with every count

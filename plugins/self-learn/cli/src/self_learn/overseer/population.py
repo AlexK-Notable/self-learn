@@ -379,7 +379,7 @@ def _untouched_system_reading_nudges(home: Path) -> list[dict]:
         for row in cases_mod.list_cases(home, only_ok=True):
             for ref in row.get("dependency_refs") or []:
                 if isinstance(ref, str) and ref.startswith("um-"):
-                    cited.add(ref)
+                    cited.add(ref.split("@", 1)[0])
         return [
             {"kind": "system-reading-untouched", "id": e["id"]}
             for e in readings
@@ -761,7 +761,8 @@ def coverage_update(
     examined_rows = [row for row in cases if row.get("case") in selected_ids]
     examined_record_ids = {rid for row in examined_rows for rid in (row.get("records") or [])}
     examined_dependency_refs = {
-        ref for row in examined_rows for ref in (row.get("dependency_refs") or [])
+        ref.split("@", 1)[0] for row in examined_rows
+        for ref in (row.get("dependency_refs") or []) if isinstance(ref, str)
     }
     examined_buckets = {
         row.get("record_bucket") for row in examined_rows if row.get("record_bucket")

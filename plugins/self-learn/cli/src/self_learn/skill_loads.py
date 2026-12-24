@@ -466,26 +466,30 @@ def swept_sessions(cache_dir: Path) -> set[str]:
 
 
 def _placed_by_skill(home: Path) -> dict[str, int]:
-    """Placed (routed, current) lessons per skill bucket."""
+    """Count live routes by the skill whose files receive the lesson."""
     from . import domain  # deferred: same-family reuse
     from .ledger import discover_buckets
     from .records import Record, RecordError
 
     placed: dict[str, int] = {}
     for bucket in discover_buckets(home):
-        if bucket.scope != "skill":
-            continue
-        directory = bucket.path / "resolved"
-        count = 0
-        if directory.is_dir():
-            for path in sorted(directory.glob("lrn-*.md")):
-                try:
-                    record = Record.from_path(path)
-                except (RecordError, OSError, UnicodeDecodeError, ValueError):
-                    continue
-                if domain.is_canon_live(record):
-                    count += 1
-        placed[bucket.name] = count
+        for path in (bucket.path / "resolved").glob("lrn-*.md"):
+            try:
+                record = Record.from_path(path)
+            except (RecordError, OSError, UnicodeDecodeError, ValueError):
+                continue
+            if not domain.is_canon_live(record):
+                continue
+            routing = record.routing or {}
+            destination = routing.get("destination")
+            if destination == "new-skill":
+                name = routing.get("new_skill")
+            elif bucket.scope == "skill" and destination in ("skill-md", "reference"):
+                name = bucket.name
+            else:
+                continue
+            if isinstance(name, str) and name:
+                placed[name] = placed.get(name, 0) + 1
     return placed
 
 

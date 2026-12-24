@@ -633,14 +633,18 @@ def test_system_reading_nudge_taken_via_dependency_refs(tmp_path):
         because="three sessions in a row said so", source="system-reading",
         by="steward", statements=["stmt-0000aaaa"], ref="stmt-0000aaaa",
     )
+    assert pop._untouched_system_reading_nudges(home) == [
+        {"kind": "system-reading-untouched", "id": um_id},
+    ]
     _seed_record(home, "lrn-0000cccc", scope="project", project_path=env.host)
     case_id = _record(
         tmp_path, home, outcome="reject",
         overrides={"records": ["lrn-0000cccc"], "scope": "project:~/.config"},
-        dependencies={"user_model": [um_id]},
+        dependencies={"user_model": [f"{um_id}@r1"]},
     )
     row = _full_row(home, case_id)
-    assert um_id in row["dependency_refs"]  # positive control
+    assert f"{um_id}@r1" in row["dependency_refs"]
+    assert not pop._untouched_system_reading_nudges(home)
 
     offered = [{"kind": "system-reading-untouched", "id": um_id}]
     result = pop.coverage_update(None, {"cases": [{"id": case_id}]}, [row], offered)

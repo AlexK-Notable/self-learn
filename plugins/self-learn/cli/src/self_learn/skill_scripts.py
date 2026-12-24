@@ -528,7 +528,9 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                             continue
                 if row.get("activation_pending") and row.get("target_created", True):
                     reason = reason or "interrupted activation"
-                if broken and row.get("owns_target"):
+                # An inactive row keeps ownership to catch restored files.
+                # After rename or retire there is no usage block to repair.
+                if broken and row.get("owns_target") and (row.get("activation_pending") or md.is_file()):
                     reason = reason or "usage block changed or missing"
                 if reason:
                     if enforce:

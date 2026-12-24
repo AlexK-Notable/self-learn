@@ -412,6 +412,7 @@ def test_options_recommend_and_plan_are_validated(tmp_path):
             {"id": f"opt-{n}", "label": f"choice {n}", "effect": "other"} for n in range(5)
         ]),
         _system_ask("q-dup", [case_id], options=[OPTIONS[0], dict(OPTIONS[0])]),
+        _system_ask("q-list", [case_id], recommend={"option": ["opt-yes"], "reasoning": "r"}),
         _system_ask("q-bad-recommend", [case_id], recommend={"option": "opt-x", "reasoning": "r"}),
         _system_ask("q-no-plan", [case_id], plan=None),
         _user_ask("q-money-no-plan", [case_id], because="money", options=OPTIONS),
@@ -446,6 +447,7 @@ def test_options_recommend_and_plan_are_validated(tmp_path):
         "q-one-option": "options must be a list of 2 to 4 entries",
         "q-five-options": "options must be a list of 2 to 4 entries",
         "q-dup": "duplicate option id opt-yes",
+        "q-list": "recommend must be {option, reasoning} naming one of the ask's options",
         "q-bad-recommend": "recommend must be {option, reasoning} naming one of the ask's options",
         "q-no-plan": "a system-change ask needs a plan",
         "q-money-no-plan": "a money ask needs a plan",

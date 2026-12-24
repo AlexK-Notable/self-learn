@@ -296,6 +296,29 @@ def _fake_phases(monkeypatch, seen: dict):
     monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
 
 
+def test_a_second_run_cannot_clear_the_first_runs_workspace(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    seen = {}
+    _fake_phases(monkeypatch, seen)
+    invoke = overseer_run.invocation.write_session
+    nested = []
+
+    def overlap(spec):
+        if spec.label == "phase-a" and not nested:
+            marker = spec.cwd / "first-run"
+            marker.touch()
+            nested.append(True)
+            other = overseer_run.run(home, dry_run=True, no_push=True)
+            assert marker.exists()
+            assert other.code != 0 and "overseer run is in progress" in other.status_text
+        return invoke(spec)
+
+    monkeypatch.setattr(overseer_run.invocation, "write_session", overlap)
+    assert overseer_run.run(home, dry_run=True, no_push=True).status == "dry-run"
+    assert nested and len(seen["cwd"]) == 3
+    assert overseer_run.run(home, dry_run=True, no_push=True).status == "dry-run"
+
+
 def test_the_run_works_in_its_own_workspace_with_formats(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     seen: dict = {}

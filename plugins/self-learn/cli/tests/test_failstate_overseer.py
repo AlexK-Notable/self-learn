@@ -21,7 +21,7 @@ from self_learn.ledger_ops import create_record, find_record_path
 from self_learn.overseer import run as overseer_run
 from self_learn.records import Record
 from support import commit_all, make_behavior, make_home
-from test_overseer_run import _dump, _enabled
+from test_overseer_run import _dump, _enabled, _fake_caseless_phases
 
 
 @pytest.fixture(autouse=True)
@@ -227,6 +227,57 @@ def test_an_orphan_sheet_is_dropped_and_its_sibling_applies(tmp_path, monkeypatc
     report = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
     assert "sheet-a.yaml: dropped — no case-a.yaml beside it" in report
     assert result.status in {"applied", "partial"}
+
+
+def test_malformed_sheet_is_a_reported_counted_refusal(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    _enabled(monkeypatch)
+
+    def invoke(spec):
+        if spec.label == "phase-a":
+            _phase_a(spec.cwd)
+        else:
+            _phase_b_common(spec.cwd)
+            _dump(spec.cwd / "sheet.yaml", {"version": 1, "items": True})
+        return _ok()
+
+    monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
+    result = overseer_run.run(home, no_push=True)
+    assert result.status == "refused"
+    assert overseer_run.week_attempts(home, _week()) == 1
+    (note,) = overseer_run._committed_failure_notes(home, _week())
+    for path in (home / note, home / "overseer" / "latest-report.md"):
+        assert "not iterable" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("orphan", [None, "case", "sheet"])
+def test_named_decisions_never_hide_the_plain_pair(tmp_path, monkeypatch, orphan):
+    home = make_home(tmp_path)
+    _enabled(monkeypatch)
+    rid = "lrn-0a000001"
+    parked = _seed_parked(home, tmp_path, rid, "pa")
+    other = "lrn-0b000002"
+    create_record(home, make_behavior(record_id=other))
+    commit_all(home, "catalogue seed")
+    _fake_caseless_phases(monkeypatch, other, case_kind="maintenance")
+    plain = overseer_run.invocation.write_session
+
+    def invoke(spec):
+        if spec.label == "phase-b":
+            if orphan != "sheet":
+                _dump(spec.cwd / "case-a.yaml", _successor(rid, parked))
+            if orphan != "case":
+                _dump(spec.cwd / "sheet-a.yaml", {"version": 1, "items": [{"id": rid, "verb": "reject"}]})
+        return plain(spec)
+
+    monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
+    result = overseer_run.run(home, no_push=True)
+    assert result.applied == (1 if orphan else 2)
+    assert (_status(home, rid) == "pending") == bool(orphan)
+    if orphan:
+        report = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
+        assert f"{orphan}-a.yaml: dropped" in report
+        assert result.decisions_dropped == 1
 
 
 def test_a_stage_holding_only_an_orphan_sheet_is_a_counted_refusal(tmp_path, monkeypatch):

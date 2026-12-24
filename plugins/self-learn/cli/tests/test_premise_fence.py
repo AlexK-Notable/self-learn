@@ -138,6 +138,12 @@ class TestTheOtherWaysIn:
         premise_sweep.run(
             e.ledger, cache, now=T0, env=no_command_env(tmp_path), claude_dir=tmp_path / "no-claude",
         )
+        checked = {row.premise_id: row for row in premise_sweep.check(
+            e.ledger, cache_dir=cache, now=T0, env=no_command_env(tmp_path),
+            claude_dir=tmp_path / "no-claude",
+        )}
+        assert checked["p2"].current_shown == "dir"
+        assert checked["p1"].verdict == "unavailable" and "may not read" in checked["p1"].reason
         history = premise_sweep.read_history(cache)
         assert history[("lrn-0000d001", "p2")][-1]["shown"] == "dir"  # control: probes ran
         fenced_row = history[("lrn-0000d001", "p1")][-1]

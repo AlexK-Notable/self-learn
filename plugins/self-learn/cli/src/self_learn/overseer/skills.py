@@ -1247,10 +1247,9 @@ def apply_write(home: Path | str, case_id: str, step: SkillStep, *, case_name: s
         return StepOutcome("applied", _done_line(step, case_id), warning="; ".join(warnings) or None)
     if result.authored_sha256 is not None and (result.ledger_sha or result.host_sha):
         # The files and the row landed; only the link could not be made.
-        return StepOutcome(
-            "applied", _done_line(step, case_id),
-            warning=short_hashes(f"{step.name}: " + "; ".join(result.problems)),
-        )
+        warnings = [short_hashes(f"{step.name}: " + "; ".join(result.problems))]
+        warnings.extend(hold_scripts(home, step))
+        return StepOutcome("applied", _done_line(step, case_id), warning="; ".join(warnings))
     if result.kind == skill_writer.KIND_GIT:
         # Fix round 2 (gate r2 NIT): git trouble says nothing about the
         # skill and often clears, as for a sheet line of that kind (Q19).

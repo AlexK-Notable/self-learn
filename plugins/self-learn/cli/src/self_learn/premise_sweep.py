@@ -1556,6 +1556,14 @@ def _claude_dir(claude_dir: Path | None) -> Path:
     return claude_runtime_dir()
 
 
+def _probe_env(home: Path, env: premises.ProbeEnv | None, at: str) -> premises.ProbeEnv:
+    base = env if env is not None else premises.ProbeEnv()
+    return dataclasses.replace(
+        base, ledger_home=base.ledger_home or home, now=lambda: at,
+        denied_roots=tuple(dict.fromkeys((*base.denied_roots, *fenced_roots(home)))),
+    )
+
+
 @attribution.as_job("sweep")
 def run(
     home: Path | str,
@@ -1600,13 +1608,7 @@ def run(
         result.status = "idle"
     if unparseable:
         result.errors.append(f"{unparseable} record file(s) did not parse and were skipped")
-    base_env = env if env is not None else premises.ProbeEnv()
-    probe_env = dataclasses.replace(
-        base_env,
-        ledger_home=(env.ledger_home if env is not None and env.ledger_home else home),
-        now=lambda: sweep_at,
-        denied_roots=tuple(dict.fromkeys((*base_env.denied_roots, *fenced_roots(home)))),
-    )
+    probe_env = _probe_env(home, env, sweep_at)
 
     rows: list[dict] = []
     for _bucket, record in placed:
@@ -1762,6 +1764,7 @@ def check(
     premise, judged against the baseline on the record. Writes nothing at
     all. A row's ``confirmed`` says whether the cache's last observation plus
     this one would count as a stable move (what the next sweep will do).
+    For @canon, show the last sweep's observation and confirmation as recorded.
     With *record_id*, only that lesson's rows (and a row saying so when it has
     no premises); the placement checks still read the whole ledger, because
     one managed block holds several lessons."""
@@ -1772,11 +1775,7 @@ def check(
     placed, _unparseable = routed_lessons(home)
     if record_id is not None and not any(rec.id == record_id for _b, rec in placed):
         raise LookupError(f"{record_id} is not a live routed lesson in this ledger")
-    probe_env = dataclasses.replace(
-        env if env is not None else premises.ProbeEnv(),
-        ledger_home=(env.ledger_home if env is not None and env.ledger_home else home),
-        now=lambda: at,
-    )
+    probe_env = _probe_env(home, env, at)
     history = read_history(cache_dir)
     out: list[CheckRow] = []
     wanted = [(b, r) for b, r in placed if record_id is None or r.id == record_id]
@@ -1808,11 +1807,18 @@ def check(
                 )
             )
     if placed:
-        for row in _placement_rows(home, placed, _claude_dir(claude_dir), at):
+        placements = _placement_rows(home, placed, _claude_dir(claude_dir), at)
+        # Measuring @canon advances the watcher's cache. Show the recorded
+        # observation with its original date, without inventing another sweep.
+        for _, record in wanted:
+            canon = history.get((record.id, CANON))
+            if canon:
+                placements.append(canon[-1])
+        for row in placements:
             if record_id is not None and row["record"] != record_id:
                 continue
             prior = history.get((row["record"], row["premise"]), [])
-            judged = judge_placement([*prior, row])
+            judged = judge_placement(prior if row["premise"] == CANON else [*prior, row])
             verdict = judged.verdict if judged.verdict != "no-history" else premises.VERDICT_UNAVAILABLE
             out.append(
                 CheckRow(

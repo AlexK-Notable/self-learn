@@ -45,7 +45,7 @@ from .. import report as report_mod
 from .. import report_impacts, report_titles
 from ..ledger import discover_buckets, resolve_home
 from ..ledger_ops import DEFAULT_DEFER_DAYS
-from ..primitives import chrono, fsops, names, procs
+from ..primitives import chrono, fsops, locks, names, procs
 from ..records import Record, build_covered_by
 from . import discovery as discovery_mod, formats, health, notify, population as population_mod, skills as skills_mod
 from . import conversation
@@ -2188,6 +2188,7 @@ def _r2_ask_windows(
     if recommend is not None:
         if (
             not isinstance(recommend, dict) or set(recommend) - {"option", "reasoning"}
+            or not isinstance(recommend.get("option"), str)
             or not options or recommend.get("option") not in {o["id"] for o in options}
         ):
             return None, "recommend must be {option, reasoning} naming one of the ask's options"
@@ -2243,6 +2244,7 @@ def _r2_ask(
     if recommend is not None:
         if (
             not isinstance(recommend, dict) or set(recommend) - {"option", "reasoning"}
+            or not isinstance(recommend.get("option"), str)
             or not options or recommend.get("option") not in {o["id"] for o in options}
         ):
             return None, "recommend must be {option, reasoning} naming one of the ask's options"
@@ -4332,11 +4334,13 @@ def _phase_b_output_present(stage: Path) -> bool:
 
 
 def _sheet_pairs(stage: Path, drops: list[str] | None = None) -> list[tuple[Path | None, Path]]:
-    """The staged case/sheet pairs. A `sheet-<name>.yaml` with no
-    `case-<name>.yaml` beside it is dropped and named in *drops* (2026-09-27,
-    fail-state audit finding 5): before, it raised after phase A, outside
-    every handler, so the attempt crashed uncounted and repeated."""
-    paired = []
+    """Keep both named and plain pairs. Only sheet.yaml may stand alone."""
+    paired: list[tuple[Path | None, Path]] = []
+    if drops is not None:
+        for case in [*sorted(stage.glob("case-*.yaml")), stage / "case.yaml"]:
+            sheet = stage / case.name.replace("case", "sheet", 1)
+            if case.is_file() and not sheet.is_file():
+                drops.append(f"{case.name}: dropped — no {sheet.name} beside it")
     for sheet in sorted(stage.glob("sheet-*.yaml")):
         case_file = stage / sheet.name.replace("sheet-", "case-", 1)
         if not case_file.is_file():
@@ -4347,18 +4351,11 @@ def _sheet_pairs(stage: Path, drops: list[str] | None = None) -> list[tuple[Path
                 )
             continue
         paired.append((case_file, sheet))
-    if paired or drops:
-        return paired
     sheet = stage / "sheet.yaml"
-    if not sheet.is_file():
-        return []
-    # A9: `sheet-<name>.yaml` pairs with `case-<name>.yaml`, so the caseless
-    # form pairs with `case.yaml` — the pairing this function never looked
-    # for.  Without it a non-empty `sheet.yaml` could only ever be refused,
-    # which made O-7.3's "or whose case is not a `kind: maintenance` case"
-    # half unenforceable rather than merely unenforced.
-    case = stage / "case.yaml"
-    return [(case if case.is_file() else None, sheet)]
+    if sheet.is_file():
+        case = stage / "case.yaml"
+        paired.append((case if case.is_file() else None, sheet))
+    return paired
 
 
 def _drop_secret_pairs(
@@ -4696,7 +4693,7 @@ def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
             continue
         if manifest.get("version") == 1 and manifest.get("actor") == "overseer":
             if manifest.get("status") in _TERMINAL_RUN_STATUSES:
-                fields = ("run_id", "status", "week", "started", "trigger", "attempt_count")
+                fields = ("run_id", "status", "week", "started", "start_head", "trigger", "attempt_count")
                 manifest = {k: manifest.get(k) for k in fields}
             found.append(manifest)
     if cacheable:
@@ -7869,6 +7866,21 @@ def run(
     closes a week, and -- the user's choice, "No, Sunday still runs" --
     does not count as the week's review when it completes."""
     home = Path(home) if home is not None else resolve_home()
+    # A and S reset shared workspaces before the ledger lock. A preview
+    # must take this same lock, outside both folders and before any audit.
+    path = worker.cache_dir(home) / "overseer.run.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locks.open_lock(path, purpose="private") as fh:
+        try:
+            lease = locks.acquire(fh.fileno(), path=path, wait=0)
+        except BlockingIOError:
+            return RunResult("stopped", EXIT_STOPPED, uuid.uuid4().hex[:8],
+                             hold_reason="an overseer run is in progress")
+        with lease:
+            return _run_exclusive(home, dry_run=dry_run, no_push=no_push, manual=manual)
+
+
+def _run_exclusive(home: Path, *, dry_run: bool, no_push: bool | None, manual: bool) -> RunResult:
     if not dry_run:
         from .. import skill_scripts
         for notice in skill_scripts.audit(home):
@@ -8554,7 +8566,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     kind="schema-repair", detail=detail,
                     manual=manual,
                 )
-            text = _report_text(hand_steps=_staged_census_if_any(stage), date=started[:10], run_id=run_id, model=str(model), selected=selected, population_count=len(week_rows), excluded=excluded, model_calls=model_calls, guard=guard, reason=refusal_reason, questions=close_questions)
+            text = _report_text(hand_steps=_staged_census_if_any(stage), date=started[:10], run_id=run_id, model=str(model), selected=selected, population_count=len(week_rows), excluded=excluded, model_calls=model_calls, guard=guard, reason=refusal_reason, refused=pair_drops, questions=close_questions)
             report_path = _write_report_only(stage, text)
             if not dry_run and intent is not None:
                 report_path = _commit_failed_attempt(
@@ -9103,36 +9115,19 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             else:
                 dispositions = None
             request_decisions = skill_work_requests.read_decisions(stage, work_requests, case_drops)
-        except (OverseerError, batch.BatchError) as exc:
-            detail = _failure_detail(exc)
-            closed_text, close_questions = (None, [])
-            if not dry_run:
-                closed_text, close_questions = _close_out_if_exhausted(
-                    home, week=week, attempts=attempt, cap=cap,
-                    kind="schema-repair", detail=detail,
-                    manual=manual,
-                )
-            text = _report_text(hand_steps=_staged_census_if_any(stage), date=started[:10], run_id=run_id, model=str(model), selected=selected, population_count=len(week_rows), excluded=excluded, model_calls=model_calls, guard=guard, reason=str(exc), questions=close_questions)
-            report_path = _write_report_only(stage, text)
-            if not dry_run and intent is not None:
-                report_path = _commit_failed_attempt(
-                    home, intent, coverage_path=coverage_path,
-                    census=_staged_census_if_any(stage),
-                    coverage_before=coverage_before, report_text=text,
-                    date=started[:10], run_id=run_id, week=week, started=started,
-                    attempt=attempt, cap=cap, kind="schema-repair",
-                    detail=detail, closed_text=closed_text,
-                    journal_text=journal_text, trigger=trigger,
-                )
-                if closed_text is not None:
-                    _queue_week_closed(
-                        deferred_notice, home, week, attempt, "schema-repair", [run_id]
-                    )
-            _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "refused", "reason": str(exc)[:300]})
-            return RunResult("refused", EXIT_REFUSED, run_id, model_calls, selected, excluded, report=str(report_path))
+        except Exception as exc:  # noqa: BLE001 -- count even unexpected staged-output failures
+            return _refuse_in_span(
+                home, dry_run=dry_run, manual=manual, deferred_notice=deferred_notice,
+                intent=intent, coverage_path=coverage_path, coverage_before=coverage_before,
+                stage=stage, week=week, attempt=attempt, cap=cap, run_id=run_id,
+                started=started, model=str(model), selected=selected,
+                population_count=len(week_rows), excluded=excluded,
+                model_calls=model_calls, guard=guard, trigger=trigger,
+                kind="schema-repair", reason=_failure_detail(exc) or type(exc).__name__,
+            )
 
         if dry_run:
-            text = _report_text(hand_steps=_staged_census_if_any(stage), date=started[:10], run_id=run_id, model=str(model), selected=selected, population_count=len(week_rows), excluded=excluded, model_calls=model_calls, guard=guard, parked_decided=preview_apply, preview_sheets=len(pairs), preview_refused=preview_refused, refused=list(case_drops))
+            text = _report_text(hand_steps=_staged_census_if_any(stage), date=started[:10], run_id=run_id, model=str(model), selected=selected, population_count=len(week_rows), excluded=excluded, model_calls=model_calls, guard=guard, parked_decided=preview_apply, preview_sheets=len(pairs), preview_refused=preview_refused, refused=[*pair_drops, *case_drops])
             report_path = _write_report_only(stage, text)
             _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "dry-run", "model_calls": model_calls})
             return RunResult("dry-run", EXIT_OK, run_id, model_calls, selected, excluded, report=str(report_path))
