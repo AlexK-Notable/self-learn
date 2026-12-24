@@ -341,13 +341,23 @@ class RealAskRunner(AskRunner):
         self._procs[item_id] = proc
         if os.name == "nt":
             return await self._feed_windows(turn, proc, message)
-        assert proc.stdin is not None
-        proc.stdin.write(message.encode("utf-8"))
         try:
-            await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        proc.stdin.close()
+            assert proc.stdin is not None
+            proc.stdin.write(message.encode("utf-8"))
+            try:
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            proc.stdin.close()
+        except BaseException:
+            # Cancelled, or the write failed: the child stops and the turn
+            # ends, so no child runs without a driver.
+            try:
+                await self._terminate(proc)
+            finally:
+                self._procs.pop(item_id, None)
+                self._end(turn, None)
+            raise
         self._tasks[item_id] = asyncio.ensure_future(self._drive(turn, proc))
         return None
 

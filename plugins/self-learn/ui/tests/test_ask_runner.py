@@ -267,6 +267,33 @@ def test_an_error_while_reading_ends_the_turn_and_stops_the_child(
     assert "the pipe broke" in events[0]["message"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows feeds the question elsewhere")
+@pytest.mark.parametrize("leaving", [asyncio.CancelledError(), OSError("no space")])
+def test_a_question_that_could_not_be_written_ends_the_turn(tmp_path, fake_cli, monkeypatch, leaving):
+    events: list[dict] = []
+
+    async def drain(self):
+        raise leaving
+
+    async def go():
+        runner = _runner(tmp_path, fake_cli, events, ask_timeout=30, env={"FAKE_MODE": "hang"})
+        real, stopped = runner._terminate, []
+
+        async def terminate(proc):
+            await real(proc)
+            stopped.append(proc.returncode)
+
+        monkeypatch.setattr(runner, "_terminate", terminate)
+        monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
+        with pytest.raises(type(leaving)):
+            await runner.start(ITEM, "why?")
+        assert not runner.busy and runner.refusal(ITEM) is None
+        assert len(stopped) == 1 and stopped[0] is not None
+
+    asyncio.run(go())
+    assert [e["ev"] for e in events] == ["end"]
+
+
 def test_check_login_runs_its_verb_and_reports_the_fix(tmp_path, fake_cli):
     async def go(code: str) -> LoginCheck:
         runner = _runner(tmp_path, fake_cli, [], env={"FAKE_LOGIN": code})

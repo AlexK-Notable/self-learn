@@ -1373,12 +1373,12 @@ class TestRehomeProposalRoutes:
         resp = c.post(
             "/proposal/confirm",
             data={"record_id": rec.id, "kind": "detail", "nonce": armed.nonce},
-            headers=HX,
+            headers={**HX, "HX-Current-URL": f"http://127.0.0.1:7357/record/{rec.id}?queue=1"},
         )
         assert resp.headers["HX-Redirect"] == {
-            "one-left": f"/record/{left.id}",
+            "one-left": f"/record/{left.id}?queue=1",
             "none-left": "/?notice=bucket-clear",
-            "list-unread": f"/bucket/project/{slug_for(sb.host)}",
+            "list-unread": f"/bucket/project/{slug_for(sb.host)}?queue=1",
         }[case]
 
     def test_human_action_bar_has_no_rehome_path(self, tmp_path: Path) -> None:

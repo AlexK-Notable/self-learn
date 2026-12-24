@@ -181,6 +181,9 @@ class PaneTranscriptStore:
         self._panes_dir_source = panes_dir
         self._resolved_dir: Path | None = None
         self._dir_ready = False
+        #: Session keys whose conversation is not saved: the previous one
+        #: could not be moved out of the way (see :meth:`start_new`).
+        self._unsaved: set[str] = set()
         #: Optimistic until the first real filesystem touch proves
         #: otherwise (mirrors the lazy-resolution posture above — there
         #: is no meaningful "enabled" answer before anything was tried).
@@ -224,14 +227,18 @@ class PaneTranscriptStore:
     def start_new(self, session_key: str, *, record_id_or_bucket: str, bucket_dir: str) -> None:
         """Begin a fresh transcript for *session_key* — Y-28 §6
         start-fresh: any existing file is archived first (never silently
-        destroyed), then a new header line is written."""
+        destroyed), then a new header line is written. One that cannot be
+        moved keeps its place, untouched: the new conversation then lives
+        in memory only, so Resume can only continue the old one, whole."""
         if not self._ensure_dir():
             return
         try:
             if not self._archive_existing(session_key):
-                # The old transcript is still in the way: the new
-                # conversation goes on at its end rather than erase it.
+                self._unsaved.add(session_key)
+                uilog.log(f"pane transcript store: the new conversation on {session_key!r} is not "
+                          "saved: the previous one could not be moved out of its way")
                 return
+            self._unsaved.discard(session_key)
             path = self._path(session_key)
             with path.open("w", encoding="utf-8") as f:
                 f.write(
@@ -271,9 +278,11 @@ class PaneTranscriptStore:
         defensive ``start_new`` fallback if it somehow does not (a
         resume attempted against a store with no meta yet should still
         produce a valid, if empty-history, transcript rather than
-        silently writing nothing)."""
+        silently writing nothing). What is resumed is the saved
+        conversation, so its lines are saved again."""
         if not self._ensure_dir():
             return
+        self._unsaved.discard(session_key)
         if not self._path(session_key).is_file():
             self.start_new(session_key, record_id_or_bucket=session_key, bucket_dir="")
 
@@ -331,7 +340,7 @@ class PaneTranscriptStore:
         sdk_session_id: str | None = None,
         terminal_status: Any = _UNSET,
     ) -> None:
-        if not self._ensure_dir():
+        if session_key in self._unsaved or not self._ensure_dir():
             return
         path = self._path(session_key)
         if not path.is_file():

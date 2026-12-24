@@ -336,6 +336,27 @@ class TestHomeRoute:
         text = _client(sb).get(path).text
         assert "All jobs ran on time" in text and "overdue" not in text
 
+    def test_every_page_says_the_weekly_check_is_on_hold(self, tmp_path, monkeypatch):
+        """UI-B5: `status --fast` has no `overseer_next`, so the header of a
+        page other than Home asks the full status for the hold."""
+        sb = make_env(tmp_path)
+        monkeypatch.setattr(ledger_mod, "mine_status", lambda home, **kw: CliRead(data={
+            "last_run": NOW.isoformat(), "stale": False, "runs": [_run()]}))
+        fast = {"overseer_last_run": datetime.now(timezone.utc).isoformat(), "buckets": []}
+        monkeypatch.setattr(ledger_mod, "status_fast", lambda home, **kw: CliRead(data=fast))
+        full = {**fast, "overseer_next": "held: GitOpsError: boom"}
+        monkeypatch.setattr(ledger_mod, "status", lambda home, **kw: CliRead(data=full))
+        host = {"next": [{"job": "overseer", "at": "2026-11-08T04:15:00", "why": None}]}
+        real = ledger_mod._read
+        monkeypatch.setattr(ledger_mod, "_read", lambda home, read, *a, **kw: (
+            CliRead(data=host) if read == "host-state" else real(home, read, *a, **kw)))
+        for path in ("/header/jobs", "/"):
+            assert "The weekly check is on hold" in _client(sb).get(path).text
+        host["next"] = [{"job": "overseer", "at": None, "why": "switched off", "held": False}]
+        for path in ("/header/jobs", "/"):
+            text = _client(sb).get(path).text
+            assert "All jobs ran on time" in text and "on hold" not in text
+
     def test_a_rule_row_shows_its_words_and_folds_its_four_choices(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path)
         monkeypatch.setattr(ledger_mod, "report", lambda home, **kw: CliRead(data=_holding_report()))

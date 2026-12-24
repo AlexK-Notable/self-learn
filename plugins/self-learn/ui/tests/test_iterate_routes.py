@@ -22,6 +22,7 @@ from self_learn_ui import pane
 from self_learn_ui.app import create_app
 from self_learn_ui.engine.base import BlockStart, FakeEngine, FileChanged, Result, TextDelta
 from self_learn_ui.env import load_env
+from self_learn_ui.proposals import VerbProposal
 from self_learn_ui.runner import FakeRunner, RunResult
 
 from support import enter_client, join_pane_turn, make_behavior, make_env, seed_record
@@ -699,6 +700,18 @@ class _OrderTrackingRunner(FakeRunner):
         return await super().run(argv)
 
 
+class _SlowToStopEngine(FakeEngine):
+    """Its close() ends only when the test opens the gate."""
+
+    def __init__(self) -> None:
+        super().__init__(turns=[[Result("success", 0.0, None)]])
+        self.gate = asyncio.Event()
+
+    async def close(self) -> None:
+        await self.gate.wait()
+        await super().close()
+
+
 class TestResolveUnderIterationInterruptsFirst:
     def test_action_confirm_interrupts_the_live_session_before_running_the_verb(
         self, tmp_path: Path
@@ -727,25 +740,70 @@ class TestResolveUnderIterationInterruptsFirst:
         reject_call_index = [c for c in runner.calls].index(["reject", rec.id, "--json"])
         assert runner.interrupt_calls_at_dispatch[reject_call_index] == 1
 
-    def test_a_pane_that_never_stops_does_not_block_the_verb_for_good(
+    @pytest.mark.parametrize("click", ["action", "commit-drift", "proposal"])
+    def test_no_verb_runs_while_the_agent_is_still_stopping(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, click: str
+    ) -> None:
+        """UI-S6: the click is refused in bounded time, and so is a retry,
+        until the shutdown has really ended."""
+        monkeypatch.setattr("self_learn_ui.routes._INTERRUPT_LIMIT_SECS", 0.05)
+        sb, rec = _seed(tmp_path)
+        engine = _SlowToStopEngine()
+        c, runner, manager = make_client_with_pane(sb, engines={rec.id: engine})
+        c.post(f"/record/{rec.id}/pane/start", headers=HX)
+        join_pane_turn(c, manager)
+        runner.calls.clear()
+        verb = "route" if click == "commit-drift" else "reject"
+
+        def press():
+            if click == "proposal":
+                manager.proposal_slot.occupy(VerbProposal(
+                    verb="reject", record_id=rec.id, bucket_scope="skill", bucket_name="s",
+                    session_key=rec.id, title="T"))
+                nonce = manager.proposal_slot.arm(rec.id).nonce
+                return c.post("/proposal/confirm", headers=HX, data={
+                    "record_id": rec.id, "kind": "detail", "nonce": nonce})
+            if click == "commit-drift":
+                return c.post(f"/record/{rec.id}/action/commit-drift/confirm", headers=HX,
+                              data={"kind": "detail", "dest": "skill-md"})
+            return c.post(f"/record/{rec.id}/action/confirm", headers=HX,
+                          data={"verb": "reject", "kind": "detail"})
+
+        try:
+            for _ in range(2):  # the retry finds no live session any more
+                r = press()
+                assert r.status_code == 200 and "still stopping" in r.text
+                assert manager.active_record_id is None and engine.close_calls == 0
+                assert not [argv for argv in runner.calls if argv[0] == verb]
+        finally:
+            c.portal.call(engine.gate.set)
+        r = press()
+        assert "still stopping" not in r.text and engine.close_calls == 1
+        assert [argv[:2] for argv in runner.calls if argv[0] == verb] == [[verb, rec.id]]
+
+    def test_a_bulk_retire_stops_at_a_lesson_whose_agent_is_still_stopping(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        sb, rec = _seed(tmp_path)
-        c, runner, manager = make_client_with_pane(sb, engines={})
-
-        async def never(record_id: str) -> bool:
-            await asyncio.Event().wait()
-            return True
-
-        monkeypatch.setattr(manager, "interrupt_active_session", never)
         monkeypatch.setattr("self_learn_ui.routes._INTERRUPT_LIMIT_SECS", 0.05)
-        r = c.post(
-            f"/record/{rec.id}/action/confirm",
-            data={"verb": "reject", "kind": "detail"},
-            headers=HX,
-        )
-        assert r.status_code == 200
-        assert ["reject", rec.id, "--json"] in runner.calls
+        sb = make_env(tmp_path, skills=("s",))
+        ids = []
+        for _ in range(3):
+            rec = make_behavior(scope="skill:s")
+            seed_record(sb.ledger, rec)
+            ids.append(rec.id)
+        engine = _SlowToStopEngine()
+        c, runner, manager = make_client_with_pane(sb, engines={ids[1]: engine})
+        c.post(f"/record/{ids[1]}/pane/start", headers=HX)
+        join_pane_turn(c, manager)
+        runner.calls.clear()
+        try:
+            r = c.post("/bucket/skill/s/retire-bulk", headers=HX,
+                       data={"ids": ",".join(ids), "covered_by": "skill-md:s"})
+        finally:
+            c.portal.call(engine.gate.set)
+        assert f"bulk retire stopped at {ids[1]}" in r.text and "still stopping" in r.text
+        assert runner.calls == [
+            ["retire", ids[0], "--covered-by", "skill-md:s", "--no-push"], ["push"]]
 
     def test_bulk_graduate_interrupts_each_id_under_iteration_first(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path, skills=("s",))

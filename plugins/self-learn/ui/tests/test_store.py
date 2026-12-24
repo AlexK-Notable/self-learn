@@ -135,11 +135,15 @@ def test_start_new_archives_prior_transcript(tmp_path: Path) -> None:
 def test_a_failed_archive_never_erases_the_previous_transcript(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, beside: bool
 ) -> None:
-    """UI-B11: moved beside it when `archive/` refuses it; left as it is,
-    and continued, when it cannot be moved at all."""
+    """UI-B11: moved beside it when `archive/` refuses it. When it cannot
+    be moved at all it is left as it is, and the new conversation is not
+    saved: the two never share a file, so Resume continues the old one."""
     s = _store(tmp_path)
     s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
     s.append_block("lrn-a", kind="text", html="first life")
+    s.append_result("lrn-a", status="success", cost_usd=None, turns=1, error=None,
+                    cap_hit=False, session_id="sess-1")
+    before = s.read_snapshot("lrn-a")
     real = store_mod.fsops.replace_staged
 
     def refuse(src, dest, **kw):
@@ -150,12 +154,29 @@ def test_a_failed_archive_never_erases_the_previous_transcript(
     monkeypatch.setattr(store_mod.fsops, "replace_staged", refuse)
     s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
     s.append_block("lrn-a", kind="text", html="second life")
+    s.append_result("lrn-a", status="success", cost_usd=None, turns=1, error=None,
+                    cap_hit=False, session_id="sess-2")
     kept = "".join(f.read_text(encoding="utf-8") for f in (tmp_path / "panes").glob("lrn-a*.jsonl"))
-    assert "first life" in kept and "second life" in kept
+    assert "first life" in kept
     snap = s.read_snapshot("lrn-a")
-    assert snap is not None
-    assert [b.html for b in snap.blocks] == (
-        ["second life"] if beside else ["first life", "second life"])
+    assert snap is not None and before is not None
+    if beside:
+        assert [b.html for b in snap.blocks] == ["second life"]
+        assert snap.sdk_session_id == "sess-2"
+        return
+    assert snap == before and "second life" not in kept
+    # Resuming the old conversation saves again, into its own file.
+    s.continue_existing("lrn-a")
+    s.append_block("lrn-a", kind="text", html="resumed")
+    snap = s.read_snapshot("lrn-a")
+    assert snap is not None and [b.html for b in snap.blocks] == ["first life", "resumed"]
+    # So does a later fresh start whose predecessor could be moved.
+    s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
+    monkeypatch.setattr(store_mod.fsops, "replace_staged", real)
+    s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
+    s.append_block("lrn-a", kind="text", html="third life")
+    snap = s.read_snapshot("lrn-a")
+    assert snap is not None and [b.html for b in snap.blocks] == ["third life"]
 
 
 def test_continue_existing_never_archives(tmp_path: Path) -> None:

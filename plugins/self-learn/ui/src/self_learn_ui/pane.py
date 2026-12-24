@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -799,6 +799,10 @@ class PaneManager:
         # their own absence-tolerantly via `proposal_slot` property.
         self._proposal_slot = proposal_slot if proposal_slot is not None else ProposalSlot()
         self._live: _Live | None = None
+        #: Shutdowns under way, per session key. A session leaves `_live`
+        #: before its agent has stopped; until the shutdown ends the agent
+        #: can still write, and :meth:`interrupt_active_session` waits here.
+        self._stopping: dict[str, set[asyncio.Task[None]]] = {}
         # 09 §4.3: "a scan hit badges the item 'scan-blocked' until a
         # re-validate exits 0" — this outlives the pane session itself
         # (surviving `q` close / a later plain Detail reload), so it is
@@ -1119,9 +1123,7 @@ class PaneManager:
             # these awaits (F5); a same-key ENDED claimant landing in
             # this window is cleared too, never armed against its own
             # record (review NIT-1).
-            await self._dispose_drain(old)
-            if old.engine is not None:
-                await old.engine.close()
+            await self._stop(old, self._end_engine(old))
 
         live = _Live(record_id=record_id)
         self._live = live  # synchronous with the guard above (F5)
@@ -1208,14 +1210,8 @@ class PaneManager:
         if self._live is None or self._live.record_id != record_id:
             return False
         live, self._live = self._live, None
-        await self._dispose_drain(live)
-        self._flush_trailing_inflight(live)
-        if live.engine is not None:
-            await live.engine.close()
         # Y-13 clear-set: the proposing session ended (`q`).
-        self._proposal_slot.clear_for_session(record_id)
-        if self._store is not None:
-            self._store.prune()
+        await self._stop(live, self._end_session(live, interrupt=False))
         return True
 
     async def interrupt_active_session(self, record_id: str) -> bool:
@@ -1227,11 +1223,19 @@ class PaneManager:
         unblocks is about to ``git mv``/``git rm`` the exact files this
         session held write permission on (P3-7's resurrection vector), so
         leaving it "awaiting-input" against files about to disappear
-        would be worse than closing it."""
-        if self._live is None or self._live.record_id != record_id:
-            return False
-        await self._teardown_live()
-        return True
+        would be worse than closing it.
+
+        Returns only once no agent can write to this record any more: a
+        shutdown begun earlier (an interrupt whose caller stopped waiting,
+        a `q`) is waited for too. A caller may give up waiting; the
+        shutdown goes on without it."""
+        live = self._live is not None and self._live.record_id == record_id
+        if live:
+            await self._teardown_live()
+        stopping = tuple(self._stopping.get(record_id, ()))
+        if stopping:
+            await asyncio.wait(stopping)
+        return live or bool(stopping)
 
     def has_interruptible_session(self) -> bool:
         """Y-14 idle-predicate leg (09 §3): an agent mid-turn
@@ -1267,6 +1271,33 @@ class PaneManager:
         if self._live is None:
             return
         live, self._live = self._live, None
+        await self._stop(live, self._end_session(live, interrupt=True))
+
+    async def _stop(self, live: _Live, ending: Coroutine[Any, Any, None]) -> None:
+        """Run *ending*, the shutdown of *live*, to its end in a task of its
+        own, and wait for it. A caller that is cancelled meanwhile never
+        cuts the shutdown short, and until it ends the record counts as one
+        whose agent may still write (``_stopping``). Nothing is awaited
+        between the caller clearing ``_live`` and that count."""
+        key = live.record_id
+        task = asyncio.create_task(ending)
+        self._stopping.setdefault(key, set()).add(task)
+
+        def ended(done: asyncio.Task[None]) -> None:
+            tasks = self._stopping[key]
+            tasks.discard(done)
+            if not tasks:
+                del self._stopping[key]
+
+        task.add_done_callback(ended)
+        await asyncio.shield(task)
+
+    async def _end_engine(self, live: _Live) -> None:
+        await self._dispose_drain(live)
+        if live.engine is not None:
+            await live.engine.close()
+
+    async def _end_session(self, live: _Live, *, interrupt: bool) -> None:
         # Y-15/F3: the drain task dies BEFORE the engine teardown and
         # before any successor can claim the slot.
         await self._dispose_drain(live)
@@ -1276,8 +1307,11 @@ class PaneManager:
         # actually streamed. Never the durability mechanism — a nicety.
         self._flush_trailing_inflight(live)
         if live.engine is not None:
-            await live.engine.interrupt()
-            await live.engine.close()
+            try:
+                if interrupt:
+                    await live.engine.interrupt()
+            finally:
+                await live.engine.close()
         # Y-13 clear-set: teardown ends the proposing session (interrupt
         # via verb dispatch, or a forced start on another item).
         self._proposal_slot.clear_for_session(live.record_id)

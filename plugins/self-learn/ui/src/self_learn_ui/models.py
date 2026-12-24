@@ -1265,12 +1265,13 @@ def build_front_model(
 # estimated. Lengths of lists the CLI returned are the only sums taken.
 
 
-def day_words(value: Any) -> str:
-    """The local calendar day of an instant. :func:`_local_dt` reads a value
-    with no offset as local; ``calendar_words`` would read it as UTC."""
+def day_words(value: Any, *, now: datetime | None = None) -> str:
+    """The local calendar day of an instant, with its year when that is not
+    *now*'s (default: the clock's). :func:`_local_dt` reads a value with no
+    offset as local; ``calendar_words`` would read it as UTC."""
     from .rendering import calendar_words
     local = _local_dt(value)
-    return calendar_words(local.isoformat()) if local else ""
+    return calendar_words(local.isoformat(), now=now and now.astimezone()) if local else ""
 
 
 def _local_dt(value: Any) -> datetime | None:
@@ -1441,6 +1442,24 @@ def weekly_overdue(status_read: CliRead, now: datetime) -> bool:
     return last is not None and now - last > timedelta(days=_WEEKLY_LATE_AFTER_DAYS)
 
 
+def _on_hold(overseer_next: Any) -> bool:
+    return isinstance(overseer_next, str) and overseer_next.startswith("held:")
+
+
+def weekly_late(status_read: CliRead, now: datetime) -> bool:
+    """Whether *status_read* says the weekly check is late, on hold or
+    overdue, before the host is asked whether it is switched off."""
+    status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
+    return _on_hold(status.get("overseer_next")) or weekly_overdue(status_read, now)
+
+
+def weekly_next_left_out(status_read: CliRead) -> bool:
+    """Whether *status_read* speaks of the weekly check but not of its next
+    run, as ``status --fast`` does: it cannot then say it is on hold."""
+    status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
+    return "overseer_last_run" in status and "overseer_next" not in status
+
+
 def _miner_days_since(last_run: str | None, now: datetime) -> int | None:
     dt = _parse_dt(last_run)
     if dt is None:
@@ -1567,12 +1586,13 @@ def build_jobs(
     # `overseer_next` is always the coming Sunday (or now), so it never says
     # that a week was missed; the last finished run does.
     olate = False
-    odetail = f"Next run {day_words(overseer_next)}." if day_words(overseer_next) else ""
+    next_day = day_words(overseer_next, now=now)
+    odetail = f"Next run {next_day}." if next_day else ""
     if not overseer_last:
         odetail = ("Has not run yet. " + odetail).strip()
     if weekly_off:
         odetail = "Switched off."
-    elif isinstance(overseer_next, str) and overseer_next.startswith("held:"):
+    elif _on_hold(overseer_next):
         olate = True
         odetail = f"On hold: {overseer_next.removeprefix('held:').strip().rstrip('.')}."
         problems.append("The weekly check is on hold")

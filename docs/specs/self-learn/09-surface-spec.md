@@ -1459,7 +1459,11 @@ permission surface of §4.3).
   ≤2.5 s under the tuned constants), then runs the verb — never concurrently (the pane agent holds
   live write permission on the exact files the verb is about to
   `git mv`/`git rm`; an unserialized agent write could resurrect a
-  resolved record as a duplicate pending file). Sentinel
+  resolved record as a duplicate pending file). A session that has not
+  stopped within 30 seconds **refuses the verb** instead: nothing runs,
+  the page says the lesson's agent is still stopping and to try again
+  in a moment, and the lesson stays refused until the shutdown, which
+  goes on by itself, has ended; a bulk loop stops at that item. Sentinel
   hold/heartbeat/release is entirely inside the verb (08 §1); the
   server holds nothing, so a service up for weeks holds the autosync
   pause for zero seconds beyond each verb's own window (07 §4
