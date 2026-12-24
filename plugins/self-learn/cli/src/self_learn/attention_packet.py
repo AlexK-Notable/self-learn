@@ -1205,9 +1205,6 @@ def plain_reason(text: str | None) -> str | None:
     return " ".join(out.split())
 
 
-_plain_reason = plain_reason
-
-
 def _first_sentence(text: str | None) -> str | None:
     """The opening of *text*: its first sentence, and the next ones while
     that is still shorter than :data:`MIN_REASON_CHARS` (a first sentence
@@ -1252,11 +1249,6 @@ def _not_done(entry: object) -> str | None:
             if isinstance(count, int) and count > 0:
                 return why
     return None
-
-
-def _carried_out(entry: object) -> bool:
-    """Whether the run record says a case's apply happened."""
-    return _not_done(entry) is None
 
 
 def _fit_run(rows: list[dict]) -> dict[str, int]:
@@ -1313,7 +1305,7 @@ def run_case_rows(home: Path, manifest: dict) -> tuple[list[dict], dict, int]:
         records = [r for r in fm.get("records") or [] if isinstance(r, str)]
         outcome = fm.get("outcome")
         verb = outcome if isinstance(outcome, str) else _line_value(decision, "verb")
-        reason = _first_sentence(_plain_reason(cases.case_because(decision)))
+        reason = _first_sentence(plain_reason(cases.case_because(decision)))
         not_done = _not_done(recipe)
         group = REFUSED_GROUP if not_done else group_of.get(verb or "")
         if group:

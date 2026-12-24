@@ -883,7 +883,7 @@ def test_the_model_may_never_park_a_lesson_as_ledger_refused(tmp_path):
                {"version": 1, "case": "$CASE_ID", "items": [{"id": rid, "verb": "reject"}]})
 
     with pytest.raises(ValueError, match="'ledger-refused' is written by the runner"):
-        steward._validate_declared_stage(stage)
+        steward._check_stage(stage, {rid}, tmp_path / "quarantine")
     assert "ledger-refused" in steward.steward_prompt.RUNNER_ONLY_PARKED_REASONS
     assert "ledger-refused" in cases.PARKED_REASONS
 

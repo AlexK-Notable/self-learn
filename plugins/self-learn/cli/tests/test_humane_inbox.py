@@ -250,7 +250,7 @@ def test_a_large_run_keeps_the_packet_within_its_cap(tmp_path, monkeypatch):
 
 def test_a_reason_reads_without_ids_or_line_references():
     """Gate r1 NIT 8. Mutation: return the text unchanged -> red."""
-    plain = attention_packet._plain_reason(  # noqa: SLF001
+    plain = attention_packet.plain_reason(
         "What the user said (L17432, typed): yes; at L20505 they agreed; "
         "since case-1f29abaf the reading um-c4e5@r1 held, as stmt-46ca2ac9 says.")
     assert plain == ("What the user said: yes; they agreed; since an earlier case the reading held, "

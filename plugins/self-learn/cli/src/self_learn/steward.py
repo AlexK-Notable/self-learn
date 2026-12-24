@@ -2683,7 +2683,7 @@ def _pair_problem(
     """What is wrong with ONE case/sheet pair, judged on its own, or `None`
     (2026-09-27, audit finding 3): the case's parked-reason rules, the
     sheet's own schema, and one sheet item for every lesson the case
-    covers. The messages are the ones the whole-stage check always gave.
+    covers.
 
     U3b (2026-09-28): a decided case that routes a lesson to an
     always-loaded line must evidence all three tests of the combined test
@@ -3465,28 +3465,6 @@ def _steward_move_problem(
     return None
 
 
-def _validate_declared_stage(stage: Path) -> None:
-    """The whole-stage check in its STRICT form: every file declared and
-    readable, every case/sheet pair valid. The brief's own examples are
-    held to it; the runner itself applies :func:`_check_stage`, which
-    judges each pair on its own (2026-09-27)."""
-    for path in sorted(p for p in stage.rglob("*") if p.is_file()):
-        rel = path.relative_to(stage).as_posix()
-        if not _declared_stage_file(rel):
-            raise ValueError(f"undeclared stage file: {rel}")
-        _read_yaml(path)
-    case_files = sorted((stage / "cases").glob("*.yaml")) if (stage / "cases").is_dir() else []
-    sheet_files = sorted((stage / "sheets").glob("*.yaml")) if (stage / "sheets").is_dir() else []
-    if not case_files:
-        raise ValueError("cases/*.yaml: at least one decision case is required")
-    if {p.stem for p in case_files} != {p.stem for p in sheet_files}:
-        raise ValueError("cases/*.yaml and sheets/*.yaml must have matching stems")
-    for case_path in case_files:
-        problem = _pair_problem(stage, case_path)
-        if problem is not None:
-            raise ValueError(problem)
-
-
 @dataclass
 class _StageCheck:
     """What :func:`_check_stage` found (2026-09-27, audit finding 3)."""
@@ -3813,40 +3791,17 @@ def _attempt_usage(outcome: object) -> dict:
 
 
 def _repair_spec(spec: invocation.SessionSpec, error: str) -> invocation.SessionSpec:
-    return invocation.SessionSpec(
-        surface=spec.surface,
+    """The same session again, with what failed added to its prompt. Every
+    other setting is copied, so the repair round runs as its first call did."""
+    return dataclass_replace(
+        spec,
         prompt=(
             spec.prompt
             + "\n\n=== repair ===\nA check of the stage files you wrote failed. "
             + "Repair them in place and do nothing else. What failed:\n"
             + error
         ),
-        cwd=spec.cwd,
-        timeout=spec.timeout,
-        containment=spec.containment,
-        log=spec.log,
         label=f"{spec.label}-repair",
-        # Carried, not re-derived: a field-by-field rebuild that dropped
-        # this would send the repair round -- the SECOND call of the
-        # same packet -- back to the SDK's bundled binary (U4b).
-        ledger_home=spec.ledger_home,
-        # Carried for the same reason: dropped, the repair round would
-        # fall back to the per-surface limit instead of the batch's own.
-        max_turns=spec.max_turns,
-        # Carried: the repair round runs with auto-memory off too.
-        extra_env=spec.extra_env,
-        # Carried (2026-09-26): the repair round is a NEW session. Without
-        # the file it would run with no method, no output contract and no
-        # conditions; with it, it reads them from the cache as well.
-        append_system_prompt_file=spec.append_system_prompt_file,
-        exclude_dynamic_sections=spec.exclude_dynamic_sections,
-        # Carried (2026-09-28): the repair turn's transcript copy sits
-        # beside its decision call's.
-        transcript_group=spec.transcript_group,
-        # Carried (2026-10-31): the repair round is a NEW session on the
-        # same containment, which names the probe tool; dropped, the seam
-        # would refuse it for allowing a tool it does not serve.
-        mcp_toolset=spec.mcp_toolset,
     )
 
 
@@ -4615,22 +4570,6 @@ def _incorporate_revisions(stage: Path) -> None:
         _dump_yaml(sheet_path, raw)
 
 
-def _validate_and_prepare_stage(stage: Path, selected_ids: set[str] | None = None) -> None:
-    _incorporate_revisions(stage)
-    _validate_declared_stage(stage)
-    if selected_ids is not None:
-        covered: list[str] = []
-        for case_path in sorted((stage / "cases").glob("*.yaml")):
-            data = _read_yaml(case_path)
-            if isinstance(data, dict):
-                covered.extend(str(rid) for rid in (data.get("records") or []))
-        if sorted(covered) != sorted(selected_ids):
-            raise ValueError(
-                "decision cases must cover every selected record exactly once: "
-                f"selected={sorted(selected_ids)}, covered={sorted(covered)}"
-            )
-
-
 def _new_case_id() -> str:
     return "case-" + uuid.uuid4().hex[:8]
 
@@ -4786,7 +4725,7 @@ def _prepared_recipe(
             # `parked`, nothing is dispatched, and the lesson stays
             # pending for the overseer. The sheet is the model's
             # tentative answer, on record and not acted on. The reason
-            # was checked by `_validate_declared_stage`. When the runner's
+            # was checked by `_check_stage`. When the runner's
             # own check fires too (a plain host's committed file), its
             # reason wins, except for a `skill-proposal`, which keeps its own
             # (the block above). (Until U3b a hook route was one of the
@@ -7197,13 +7136,6 @@ def _hold_from_journal(resolved_cache_dir: Path) -> str | None:
     return None
 
 
-def hold_fix(cause: str) -> str | None:
-    """The next step for an environment-hold *cause*, or `None` when the
-    cause is not one the classifier knows. One map for every surface:
-    `failure_class.hold_fix` (also behind :func:`hold_notice_text`)."""
-    return failure_class.hold_fix(cause)
-
-
 #: S-115: where the last census of stranded queued lessons is kept,
 #: under ``<cache>/steward/`` (`NOT_REPO_TRUTH`): the session-start status
 #: reads its count without walking the ledger. `serve` writes it
@@ -7283,7 +7215,7 @@ def nudge_fields(
     hold = _hold_from_journal(resolved_cache_dir)
     if hold is not None:
         out["steward_hold"] = hold
-        fix = hold_fix(hold)
+        fix = failure_class.hold_fix(hold)
         if fix is not None:
             out["steward_hold_fix"] = fix
     stranded = _stranded_count(resolved_cache_dir)

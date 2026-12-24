@@ -230,9 +230,6 @@ def test_the_stage_check_judges_each_pair_on_its_own(tmp_path):
     assert check.uncovered == [bad, spare]
     assert check.quarantined == ["notes.md"]
     assert not (stage / "notes.md").exists() and (quarantine / "notes.md").is_file()
-    # The strict whole-stage form still refuses the same stage outright.
-    with pytest.raises(ValueError):
-        steward._validate_and_prepare_stage(stage, {good, bad, spare})
 
 
 # ------------------------------------------------------------ unit 8
