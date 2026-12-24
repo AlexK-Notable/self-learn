@@ -229,7 +229,30 @@ def test_an_orphan_sheet_is_dropped_and_its_sibling_applies(tmp_path, monkeypatc
     assert result.status in {"applied", "partial"}
 
 
-def test_malformed_sheet_is_a_reported_counted_refusal(tmp_path, monkeypatch):
+def test_non_list_items_drop_only_the_malformed_pair(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    _enabled(monkeypatch)
+    rid_a, parked_a, rid_b, parked_b = _two_parked(home, tmp_path)
+
+    def invoke(spec):
+        if spec.label == "phase-a":
+            _phase_a(spec.cwd)
+        else:
+            _stage_two_successors(
+                spec.cwd, rid_a, _successor(rid_a, parked_a), rid_b, _successor(rid_b, parked_b),
+            )
+            _dump(spec.cwd / "sheet-a.yaml", {"version": 1, "items": True})
+        return _ok()
+
+    monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
+    result = overseer_run.run(home, no_push=True)
+    assert _status(home, rid_b) != "pending" and _status(home, rid_a) == "pending"
+    assert result.decisions_dropped == 1
+    report = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
+    assert "case-a.yaml: dropped with sheet-a.yaml" in report and "items must be a list" in report
+
+
+def test_unexpected_sheet_error_is_a_reported_counted_refusal(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     _enabled(monkeypatch)
 
@@ -238,16 +261,20 @@ def test_malformed_sheet_is_a_reported_counted_refusal(tmp_path, monkeypatch):
             _phase_a(spec.cwd)
         else:
             _phase_b_common(spec.cwd)
-            _dump(spec.cwd / "sheet.yaml", {"version": 1, "items": True})
+            _dump(spec.cwd / "sheet.yaml", {"version": 1, "items": []})
         return _ok()
 
+    def broken(path, home):
+        raise TypeError("unexpected sheet error")
+
     monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
+    monkeypatch.setattr(overseer_run, "_load_sheet_allow_empty", broken)
     result = overseer_run.run(home, no_push=True)
     assert result.status == "refused"
     assert overseer_run.week_attempts(home, _week()) == 1
     (note,) = overseer_run._committed_failure_notes(home, _week())
     for path in (home / note, home / "overseer" / "latest-report.md"):
-        assert "not iterable" in path.read_text(encoding="utf-8")
+        assert "unexpected sheet error" in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("orphan", [None, "case", "sheet"])

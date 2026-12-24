@@ -543,8 +543,8 @@ def section(
     cache_dir: Path | None = None,
     window_days: int = WINDOW_DAYS,
 ) -> dict:
-    """The ``skill_loads`` block of ``report --json``: per skill bucket that
-    holds placed lessons, how many sessions loaded the skill in the last
+    """The ``skill_loads`` block of ``report --json``: for each skill that
+    lessons compile into, how many sessions loaded the skill in the last
     *window_days* (or over the days observed, when fewer), how many ever,
     and when it was last loaded. ``state`` is ``not-observed`` when no
     sweep has run here and no load is on file: every load count is then
@@ -645,7 +645,7 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
     if block.get("flush_state") not in (None, "ok"):
         lines.append(f"  flush_state: {block.get('flush_state')} -- the counts below are a LOWER BOUND")
     if not rows:
-        lines.append("  no skill bucket holds a placed lesson")
+        lines.append("  no lessons are placed in skills")
     for row in rows:
         owner = {"self-learn": ", self-learn's", "registered": ", registered"}.get(str(row.get("owner")), "")
         if row.get("sessions_window") is None:

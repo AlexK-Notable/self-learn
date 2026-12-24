@@ -4313,7 +4313,10 @@ def _pair_problem_text(exc: BaseException, stage: Path) -> str:
 def _load_sheet_allow_empty(path: Path, home: Path) -> batch.Sheet | None:
     """The overseer contract permits ``items: []`` to mean no decisions."""
     data = _yaml_mapping(path)
-    if data.get("items") == []:
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise OverseerError(f"{path.name}: items must be a list")
+    if not items:
         unknown = set(data) - {"version", "items", "case"}
         if unknown or data.get("version") != 1 or data.get("case") is not None:
             raise OverseerError(
@@ -4321,7 +4324,7 @@ def _load_sheet_allow_empty(path: Path, home: Path) -> batch.Sheet | None:
             )
         return None
     # Older sheets may still include the boolean notification hint.
-    for index, item in enumerate(data.get("items") or [], start=1):
+    for index, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             continue
         value = item.pop("close_call", False)

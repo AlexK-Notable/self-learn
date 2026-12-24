@@ -319,10 +319,8 @@ naming the covering surface (`claude-md:<path>`, `skill-md:<name>`,
 rewritten successor record displays as `replaced`. Apply the same
 authority and judgement boundary as any other decision (§5) — a values
 question the overseer must settle is parked for it exactly as any other
-would be. Retiring or replacing an always-loaded lesson has no special
-parked-then-asked step for a human; the higher-risk notification cue
-(the overseer's report, not your decision) is the extra treatment it
-gets.
+would be. Retiring or replacing an always-loaded lesson requires no
+separate human approval.
 
 ## 10. Recurrence
 
@@ -453,9 +451,8 @@ have one (never presented as a decision), and the missing fact or the
 value at stake that stopped you from deciding alone. Name the reason you
 parked it as one of six: `hook`, `always-loaded-user-scope`,
 `broad-removal`, `authority-unclear`, `scope-conflict`, `skill-proposal`
-(§11) — this is what the
-overseer's intake and its notification cues sort on, so pick the one that
-actually stopped you, never a catch-all. The runner also parks a case as
+(§11). Pick the reason that actually stopped you so the overseer knows
+why the case needs its attention. The runner also parks a case as
 `scope-conflict` on its own when it would move a lesson you have already
 moved once, or one a person or the overseer moved last; a case you parked
 keeps your reason. A parked case still has a sheet,
