@@ -412,6 +412,7 @@ def compose_bucket_message(
     clusters: list[dict],
     *,
     host_registered: bool = True,
+    list_unread: bool = False,
     row_cap: int = BUCKET_CONTEXT_ROW_CAP,
 ) -> str:
     """The bucket session's first user message (09 §11 Y-13 decision 5):
@@ -423,7 +424,8 @@ def compose_bucket_message(
     surface-model prose carries that instruction)."""
     lines = [
         f"=== BUCKET {name} (scope: {scope}) ===",
-        f"pending records: {len(items)}"
+        ("the lesson list could not be read, so how many records are pending is unknown"
+         if list_unread else f"pending records: {len(items)}")
         + ("" if host_registered else " · host NOT registered (no canon writes possible yet)"),
     ]
     for item in items[:row_cap]:
@@ -446,7 +448,7 @@ def compose_bucket_message(
     for cluster in clusters:
         lines.append(
             f"- cluster {cluster.get('cluster_id')}: "
-            f"{len(cluster.get('members', []) or [])} similar records, "
+            f"{len(cluster.get('records', []) or [])} similar records, "
             f"suggested survivor {cluster.get('suggested_survivor')}"
         )
     return "\n".join(lines)
@@ -467,13 +469,15 @@ def build_bucket_pane_context(
     ``propose_verb`` handler."""
     # One read (the host service's `bucket` read with its queue: the
     # clusters and the `list --json --include-deferred` rows with this
-    # bucket's name, as this message has always listed them).
+    # bucket's name). A same-named bucket in another scope is not this one:
+    # only the queue's members are listed, as the page itself does.
     found = ledger.bucket_page(home, scope, name, queue=True)
     if found is None:
         raise LookupError(f"pane: bucket {scope}/{name} not found under {home}")
     bucket = found.bucket
     list_read = found.queue.rows if found.queue is not None else ledger.CliRead(data=None, error="")
-    items = list(list_read.data or []) if list_read.ok else []
+    members = set(found.queue.members) if found.queue is not None else set()
+    items = [item for item in (list_read.data or []) if item.get("id") in members]
     clusters = list(bucket.clusters)
     host_registered = bool(items[0].get("host_registered", True)) if items else True
 
@@ -497,7 +501,8 @@ def build_bucket_pane_context(
         self_learn_home=home,
         system_prompt=read_doctrine_fn(),
         first_message=compose_bucket_message(
-            scope, name, items, clusters, host_registered=host_registered
+            scope, name, items, clusters, host_registered=host_registered,
+            list_unread=not list_read.ok,
         ),
         session_kind="bucket",
         propose_handler=handler,
