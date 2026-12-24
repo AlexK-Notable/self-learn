@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from self_learn import ask, attention, attention_answers as answers, attention_packet, cases, cli
-from self_learn import settings, workspace
+from self_learn import gitops, settings, workspace
 from support import commit_all
 from test_attention_answers import (  # noqa: F401 -- the autouse fixtures apply here too
     _calls,
@@ -85,6 +85,7 @@ def test_decided_text_skips_a_committed_hand_edit_and_shows_what_was_decided(tmp
     ("kind: ", "kind: a: "),  # a header that is not YAML
     ("---\ncase: ", "case: "),  # no header at all
     ("## Evidence\n", "## Evidence\n\udcff\n"),  # a byte that is not UTF-8
+    ("said later\n", "said later\n## My note"),  # a last heading with no line end
 ])
 @pytest.mark.parametrize("committed", [False, True])
 def test_a_damaged_case_file_is_restored_and_never_kept(tmp_path, monkeypatch, old, new, committed):
@@ -111,17 +112,57 @@ def test_a_damaged_case_file_is_restored_and_never_kept(tmp_path, monkeypatch, o
     assert cases.tampered_parked(ledger) == []
 
 
-def test_restoring_a_damaged_case_keeps_its_later_sections(tmp_path, monkeypatch):
-    """SA-B5: sections 5 and 6 are kept as they are now while they can
-    still be found."""
+_APPLICATION = "## Application\n(none)\n"
+
+
+@pytest.mark.parametrize("old, new, kept_application", [
+    ("## Evidence\n", "", True),
+    ("## Evidence\n", "\udcff", True),
+    ("## Application\n", "", False),  # its own lines cannot be told apart
+    ("## Application\n", "## Application\n## Application\n", False),
+    ("- added at the end\n", "- added at the end\n## My note", True),
+])
+def test_restoring_a_damaged_case_keeps_each_section_it_can_find(
+        tmp_path, monkeypatch, old, new, kept_application):
+    """SA-B5: sections 5 and 6 are each kept as they are now while the file
+    says which lines they are, whatever happened to the other."""
     ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
     path = next((ledger / "cases").glob(f"*/{case_id}.md"))
-    text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace("## Evidence\n", "") + "- added at the end\n", encoding="utf-8")
+    whole = path.read_text(encoding="utf-8") + "- added at the end\n"
+    assert _APPLICATION in whole  # control
+    with_line = whole.replace(_APPLICATION, _APPLICATION + "- a receipt line\n")
+    path.write_bytes(with_line.replace(old, new, 1).encode("utf-8", "surrogateescape"))
 
     cases.refreeze(ledger, case_id, keep=False)
 
-    assert path.read_text(encoding="utf-8") == text + "- added at the end\n"
+    assert path.read_text(encoding="utf-8") == (with_line if kept_application else whole)
+    cases.show(ledger, case_id)  # the normal reader accepts it
+
+
+def test_a_damaged_header_that_was_committed_is_skipped_on_windows_too(tmp_path, monkeypatch):
+    """Git's text reader on Windows replaces a bad byte, so the damaged
+    commit looked readable and said the case was parked for nobody."""
+    real = gitops._git  # noqa: SLF001
+
+    def windows_git(repo, *args, binary=False, **kwargs):
+        done = real(repo, *args, binary=True, **kwargs)
+        if not binary:
+            done.stdout = done.stdout.decode("utf-8", "replace")
+            done.stderr = done.stderr.decode("utf-8", "replace")
+        return done
+
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    held = list(cases.held_lessons(ledger))
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_bytes()
+    path.write_bytes(whole.replace(b"parked_for: overseer", b"parked_for: over\xffseer"))
+    assert path.read_bytes() != whole and held  # controls
+    commit_all(ledger, "a bad byte, committed")
+    monkeypatch.setattr(gitops, "_git", windows_git)
+
+    assert list(cases.held_lessons(ledger)) == held
+    cases.refreeze(ledger, case_id, keep=False)
+    assert path.read_bytes() == whole
 
 
 def test_decided_text_is_secret_scanned_and_capped(tmp_path, monkeypatch):

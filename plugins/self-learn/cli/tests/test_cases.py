@@ -9,6 +9,7 @@ rule, (d) `receipt` not-attempted tail, (e) index rebuild == incremental,
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import sys
 from pathlib import Path
@@ -1149,6 +1150,48 @@ def test_a_parked_case_with_a_damaged_header_keeps_its_hold(tmp_path):
     stray.write_text("---\ncase: [unclosed\n---\nbody\n", encoding="utf-8")
     assert [(r["case"], r["unreadable"]) for r in cases.tampered_parked(home)
             if r["case"] != parked] == [("case-00000009", True)]
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("answer", ["raises", "fails"])
+def test_a_hold_outlives_a_git_that_does_not_answer(tmp_path, monkeypatch, known, answer):
+    """SA-B4: a failed look into history was cached as "holds nothing", and
+    stayed so after git worked again."""
+    home = make_home(tmp_path)
+    lesson = STAGE_BASE["records"][0]
+    parked = _record(
+        tmp_path, home, kind="parked", outcome="parked",
+        overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"},
+    )
+    assert list(cases.held_lessons(home)) == [lesson]  # control
+    path = next((home / "cases").glob(f"*/{parked}.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace("kind: ", "kind: a: ", 1), encoding="utf-8")
+    if not known:
+        cases._index_path(worker.cache_dir(home)).unlink()
+    real = gitops._git
+
+    def no_history(repo, *args, **kwargs):
+        if args[0] != "log":
+            return real(repo, *args, **kwargs)
+        if answer == "raises":
+            raise gitops.GitOpsError("git log exceeded its time")
+        return subprocess.CompletedProcess(args, 128, "", "fatal: simulated")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitops, "_git", no_history)
+        for _read in range(2):
+            assert [r["case"] for r in cases.tampered_parked(home)] == [parked]
+            if known:
+                assert list(cases.held_lessons(home)) == [lesson]
+            else:  # nobody may decide while nobody can tell
+                with pytest.raises(gitops.GitOpsError, match="not known"):
+                    cases.held_lessons(home)
+                with pytest.raises(gitops.GitOpsError, match="not known"):
+                    cases.holds_from_rows(cases.list_cases(home))
+
+    assert list(cases.held_lessons(home)) == [lesson]
+    (row,) = cases.tampered_parked(home)
+    assert (row["unreadable"], row["unsettled"]) == (False, False)
 
 
 # --------------------------------------------------------------- Astra 5

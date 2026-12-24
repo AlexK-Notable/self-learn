@@ -1942,8 +1942,12 @@ is not valid YAML, or a section heading taken out or added. Such a case is
 judged by the header of its newest commit that has a readable one, so it
 keeps its hold and its inbox item. `--keep` refuses it in a sentence that
 says to put the header and headings back first; `--restore` works, and
-takes each damaged part (the header, sections 5 and 6) from the same commit
-as sections 1-4. A case file with no readable header in the worktree or in
+takes each damaged part (the header, section 5, section 6) from the same
+commit as sections 1-4. A section the file still marks plainly is kept, and
+nothing is written unless the result passes the freeze check. While git
+cannot say what an unreadable header was, the lessons last known to be held
+stay held; when none are known, every question about holds is refused until
+the next read. A case file with no readable header in the worktree or in
 any commit holds no lesson anyone can name; it is listed with the
 hand-edited parked cases all the same.
 
@@ -2887,7 +2891,8 @@ provisional, presented_count, dependency_refs[], last_observation_at`. The
 overseer samples from it and never rereads the catalogue. A row also says
 whether the file passes its freeze check (`frozen_ok`) and whether no
 readable header exists for it, in the file or in any commit
-(`unreadable`).
+(`unreadable`). A row whose history git could not read is `unsettled`, and
+is built again on the next read.
 
 ### 3a.3 User-statement store
 
