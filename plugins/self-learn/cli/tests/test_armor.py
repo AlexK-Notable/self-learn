@@ -274,12 +274,9 @@ _NO_WORKER_POPUPS_REASON = (
 
 ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # --- FIXTURES: ground truth, whole-file byte-pinned (section 4.3) -
-    "support.py": Fixture(  # 62 importers  (NEW under this unit -- FIX3)
-        repinned=(
-            "cfec64b79434daf69e06e0bc4411481704149aacb8a48865f260d2c591a180a0",
-            "2026-12-20 03-decisions.md S-256 (6): the git helper decodes git's text output as UTF-8 on every host instead of the locale's encoding.",
-        ),
-    ),
+    # 2026-12-24, ANCHOR a6d7849 (S-257 model family names landing): support.py's `repinned` entry (the UTF-8 git helper) was
+    # dropped as VACUOUS by this landing's own refusal; S-256 (6) is anchor-side now.
+    "support.py": Fixture(),  # 62 importers  (NEW under this unit -- FIX3)
     # r1 gate fold note: support.py briefly carried a `repinned` entry
     # (U-verbs' force_past_deferred, landed at 9c7ebdd) while ANCHOR sat
     # at 99d310e; a second landing-chain round (U-land-spec, 8c7a220,
@@ -363,12 +360,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # 2026-11-28, ANCHOR 845af53 (S-168 Windows backends landing): the two `edited` doors of the
     # Ubuntu 26.04 test repair (KL4 reaps its exited child; KL8 runs a native sleeper named claude)
     # were dropped as VACUOUS by this landing's own refusal; those edits are anchor-side now.
+    # 2026-12-24, ANCHOR a6d7849 (S-257 model family names landing): this row's 1 `edited` door (the Unix-only mark on test_kl5) was
+    # dropped as VACUOUS by this landing's own refusal; S-256 (6) is anchor-side now.
     "test_invocation_sdk.py": Behaviour(
         nodes=135, dump_sha="2b5dc02ee23408b0000ac3b183846256ab651dbdd39cf38c3666ab074c3eb4da",
-        edited={
-            "func:test_kl5_getpgid_guard_via_recorders_no_real_signal":
-                "2026-12-20 03-decisions.md S-256 (6): the recorders replace os.getpgid and os.killpg, which Windows lacks; the test gains the shared Unix-only mark and its body is unchanged.",
-        },
     ),
     # 2026-11-01, attention round lane `surfaces` (design r2 §3.9, answer 1;
     # 03-decisions.md S-127): the worker's popups P1 and P2 were
@@ -408,12 +403,10 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # (175 -> 176) are bumped below with dated reasons.
     # 2026-10-31, ANCHOR 5596021 (2026-10-31 batch landing): this row's 1 `edited` doors (the 2026-10-30 fix wave's test edits)
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
+    # 2026-12-24, ANCHOR a6d7849 (S-257 model family names landing): this row's 1 `edited` door (the Unix-only mark on test_analyst_analyze_bad_home) was
+    # dropped as VACUOUS by this landing's own refusal; S-256 (6) is anchor-side now.
     "test_route_cli.py": Behaviour(
         nodes=59, dump_sha="64de0b46f124f0d9d07466034c651626409282127b6a5d57e4ab7edfabf305b3",
-        edited={
-            "func:test_analyst_analyze_bad_home_refuses_pre_spawn":
-                "2026-12-20 03-decisions.md S-256 (6): only the parameter with a directory nobody can enter needs a POSIX search bit; that one parameter gains the shared Unix-only mark.",
-        },
     ),
     # 2026-09-20, ANCHOR 1a0220b (liveness landing): A12's `edited` door (U7's cases block in the
     # batch prompt) was dropped as VACUOUS by this landing's own refusal; U7
@@ -929,9 +922,12 @@ class Measured:
 
 MEASURED: dict[str, Measured] = {
     "BEH7.node_counts": Measured(
-        value=(73, 135, 75, 84, 61, 59, 63, 25),
+        value=(73, 136, 75, 84, 61, 60, 63, 25),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
+            "STALE refusal (S-257 model family names landing): (73, 135, 75, 84, 61, 59, 63, 25) -> (73, 136, 75, 84, 61, 60, 63, 25); the two Unix-only marks of S-256 (6) are anchor-side now. "
+            "Previous entry: "
             "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
             "STALE refusal (S-256 Windows marks landing): (72, 139, 75, 84, 61, 59, 63, 26) -> (73, 135, 75, 84, 61, 59, 63, 25); the testing and CI pass's test edits and deletions are anchor-side now. "
             "Previous entry: "
@@ -965,9 +961,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_node_counts,
     ),
     "BEH7.dump_prefixes": Measured(
-        value=('397e5a2e9ea2', '2b5dc02ee234', 'feb9e42b0a25', '1a6ef0d78003', '6ca62b8dbce8', '64de0b46f124', '95bbfe93d6c0', 'a76f8ddb46e0'),
+        value=('397e5a2e9ea2', '8ba657d5367a', 'feb9e42b0a25', '1a6ef0d78003', '6ca62b8dbce8', '4488128d6f0c', '95bbfe93d6c0', 'a76f8ddb46e0'),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
+            "STALE refusal (S-257 model family names landing): second prefix 2b5dc02ee234 -> 8ba657d5367a and sixth 64de0b46f124 -> 4488128d6f0c; the two Unix-only marks of S-256 (6) are anchor-side now. "
+            "Previous entry: "
             "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
             "STALE refusal (S-256 Windows marks landing): (669c652c7530, 885c9e888ac8, feb9e42b0a25, 1a6ef0d78003, f36a93b6ba75, 64de0b46f124, 95bbfe93d6c0, 3002f84a40b7) -> (397e5a2e9ea2, 2b5dc02ee234, feb9e42b0a25, 1a6ef0d78003, 6ca62b8dbce8, 64de0b46f124, 95bbfe93d6c0, a76f8ddb46e0); the testing and CI pass's test edits and deletions are anchor-side now. "
             "Previous entry: "
@@ -1018,9 +1017,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_dump_prefixes,
     ),
     "BEH7.node_total": Measured(
-        value=575,
+        value=577,
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
+            "STALE refusal (S-257 model family names landing): 575 -> 577; the two Unix-only marks of S-256 (6) are anchor-side now. "
+            "Previous entry: "
             "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
             "STALE refusal (S-256 Windows marks landing): 579 -> 575; the testing and CI pass's test edits and deletions are anchor-side now. "
             "Previous entry: "
@@ -1121,9 +1123,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_census_missing,
     ),
     "EXM3.census_edited": Measured(
-        value=2,
+        value=0,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
+            "STALE refusal (S-257 model family names landing): 2 -> 0; both remaining `edited` doors were dropped as vacuous, the two Unix-only marks of S-256 (6) are anchor-side now. "
+            "Previous entry: "
             "2026-12-20, transcribed at ANCHOR 28824fb from this module's own "
             "STALE refusal (S-256 Windows marks landing): 12 -> 2; S-256's twelve `edited` doors are anchor-side now; two remain, the Windows marks on test_kl5 (test_invocation_sdk.py) and on test_analyst_analyze_bad_home (test_route_cli.py), S-256 (6). "
             "Previous entry: "
