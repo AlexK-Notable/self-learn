@@ -2101,7 +2101,9 @@ enables a hook, same as it never
 enables a systemd unit. `hook deactivate <record-id>` reverses the symlink
 and the `settings.json` merge from the recorded backup and is
 unattended-callable under the same §7.2a.5 contract as every other
-ledger-write verb.
+ledger-write verb. When `settings.json` does not parse it refuses and
+changes nothing, on every platform: the registration could not be removed,
+and it would be left calling a script that is gone.
 
 **What this section does not do.** It does not widen the hook *destination
 grammar* itself (advisory PreToolUse, PostToolUse, bounded-command hooks) —

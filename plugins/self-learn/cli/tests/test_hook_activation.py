@@ -271,6 +271,22 @@ class TestUnparseableSettings:
         assert not link_path(env, name).exists()
 
 
+    def test_unparseable_settings_refuses_deactivation_before_any_change(self, env):
+        # UI-B4: the registration could not be removed, so removing the
+        # symlink would leave Claude Code calling a missing script.
+        name, _rel = route_hook(env, RID)
+        hook_activation.activate(env.home, RID, claude_dir=env.claude, register=True)
+        settings = env.claude / "settings.json"
+        settings.write_text(settings.read_text(encoding="utf-8") + ",", encoding="utf-8")
+        before = sha(settings)
+
+        with pytest.raises(hook_activation.HookActivationError, match="nothing was changed"):
+            hook_activation.deactivate(env.home, RID, claude_dir=env.claude)
+
+        assert sha(settings) == before
+        assert link_path(env, name).is_symlink()
+
+
 # ---------------------------------------------------------------- test 4
 
 

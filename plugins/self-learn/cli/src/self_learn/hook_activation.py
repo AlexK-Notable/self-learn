@@ -1081,7 +1081,10 @@ def deactivate(
     this function. A command found registered under a DIFFERENT
     matcher than this record's own is a refusal naming the matcher
     found — fold r2, item D's removal-side half — never silently
-    reported as "already absent"."""
+    reported as "already absent". A ``settings.json`` that does not
+    parse is a refusal too, before anything is changed: the entry could
+    not be removed, so removing the symlink would leave exactly that
+    dangling command."""
     home = Path(home)
     claude_dir = _absolute_claude_dir(claude_dir)
     path, record = require_status(
@@ -1135,34 +1138,38 @@ def deactivate(
     assert isinstance(matcher, str)
 
     start_bytes, data, problem = _read_settings(settings_path)
+    if problem is not None:
+        raise HookActivationError(
+            f"{problem} — cannot tell whether settings.json still runs {command}; "
+            "nothing was changed (fix settings.json, then deactivate again)"
+        )
     settings_changed = False
     new_settings_bytes: bytes | None = None
-    if problem is None:
-        other_events = _other_events_for(data, event, command)
-        if other_events:
+    other_events = _other_events_for(data, event, command)
+    if other_events:
+        raise HookActivationError(
+            f"{command} is registered under {', '.join(other_events)}, "
+            f"expected {event} — refusing to remove a registration this "
+            "call does not own (fix settings.json by hand)"
+        )
+    found_matchers = _registered_matcher_for(data, event, command)
+    if isinstance(found_matchers, list):
+        # Fold r3, S4: collect-all — refuse when ANY entry names a
+        # matcher other than this record's own, even when the own
+        # matcher ALSO appears elsewhere in the same array (D-a's
+        # ownership boundary must not depend on array order).
+        foreign = [m for m in found_matchers if m != matcher]
+        if foreign:
+            desc = repr(foreign[0]) if isinstance(foreign[0], str) else "no matcher"
             raise HookActivationError(
-                f"{command} is registered under {', '.join(other_events)}, "
-                f"expected {event} — refusing to remove a registration this "
-                "call does not own (fix settings.json by hand)"
+                f"{command} is also registered under matcher {desc}, "
+                f"expected {matcher!r} — refusing to remove a "
+                "registration this call does not own (deactivate the "
+                "record that owns it, or fix settings.json by hand)"
             )
-        found_matchers = _registered_matcher_for(data, event, command)
-        if isinstance(found_matchers, list):
-            # Fold r3, S4: collect-all — refuse when ANY entry names a
-            # matcher other than this record's own, even when the own
-            # matcher ALSO appears elsewhere in the same array (D-a's
-            # ownership boundary must not depend on array order).
-            foreign = [m for m in found_matchers if m != matcher]
-            if foreign:
-                desc = repr(foreign[0]) if isinstance(foreign[0], str) else "no matcher"
-                raise HookActivationError(
-                    f"{command} is also registered under matcher {desc}, "
-                    f"expected {matcher!r} — refusing to remove a "
-                    "registration this call does not own (deactivate the "
-                    "record that owns it, or fix settings.json by hand)"
-                )
-            merged, settings_changed = _remove_command(data, event, matcher, command)
-            if settings_changed:
-                new_settings_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+        merged, settings_changed = _remove_command(data, event, matcher, command)
+        if settings_changed:
+            new_settings_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
 
     # -------------------------------------------------- Phase 2: writes
     # (settings replace THEN symlink removal -- see this function's own
@@ -1182,11 +1189,6 @@ def deactivate(
                 )
             )
             backup_note = f"removed the {matcher!r} registration for {command}; symlink {link}"
-        elif problem is not None:
-            steps.append(
-                StepReceipt("unregistered", f"{problem} — settings.json left untouched")
-            )
-            backup_note = f"{problem} — settings.json left untouched"
         else:
             steps.append(StepReceipt("unregistered", f"{command} already absent (idempotent)"))
             backup_note = "no settings.json change (already absent)"
