@@ -37,7 +37,7 @@ from starlette.responses import StreamingResponse
 from self_learn.hosts import HOST_MODES
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
-from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view
+from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view, uilog
 from .keymap import keymap_as_dicts, keymap_json
 from .prefetch import DetailPrefetchCache
 from .sse import envelope_applying, envelope_banner, envelope_bulk_progress, event_stream
@@ -527,6 +527,33 @@ def _pane_manager(request: Request) -> "pane.PaneManager | None":
     invariant: "adjudication never depends on any optional subsystem")
     keeps working even before that line lands."""
     return getattr(request.app.state, "pane_manager", None)
+
+
+#: How long a click waits for a pane session to stop before its verb runs
+#: anyway: a wedged pane must not block it for good. The engine's own
+#: interrupt gives up after seconds.
+_INTERRUPT_LIMIT_SECS = 30.0
+#: Teardowns under way, held here so one that outlives its click still finishes.
+_INTERRUPTS: set[asyncio.Task] = set()
+
+
+async def _interrupt_pane(request: Request, record_id: str) -> None:
+    """Interrupt-first (09 §3 P1-4): stop the pane session on *record_id*,
+    when there is one, before a verb runs on it. Past the limit the verb
+    goes ahead and the teardown finishes on its own (cancelling it would
+    leave the engine's child running)."""
+    manager = _pane_manager(request)
+    if manager is None:
+        return
+    task = asyncio.ensure_future(manager.interrupt_active_session(record_id))
+    _INTERRUPTS.add(task)
+    task.add_done_callback(_INTERRUPTS.discard)
+    done, _pending = await asyncio.wait({task}, timeout=_INTERRUPT_LIMIT_SECS)
+    if done:
+        task.result()
+    else:
+        uilog.log(f"pane: the session on {record_id} did not stop within "
+                  f"{_INTERRUPT_LIMIT_SECS:.0f}s; the action goes ahead")
 
 
 def _render(request: Request, name: str, ctx: dict[str, Any], status_code: int = 200) -> HTMLResponse:
@@ -2439,9 +2466,7 @@ async def action_confirm(
     # interrupts FIRST, at verb dispatch — never concurrently with a
     # live pane session's writes to the very files this verb is about
     # to git mv/rm.
-    manager = _pane_manager(request)
-    if manager is not None:
-        await manager.interrupt_active_session(record_id)
+    await _interrupt_pane(request, record_id)
 
     await _publish_applying(request, verb, record_id, "start")
     result = await runner_seam.run(argv)
@@ -2886,9 +2911,7 @@ async def commit_drift_confirm(
         return _read_failed_bar(request, kind, record_id, target, (
             f"The changes were committed, but the approval was not retried: the ledger could "
             f"not be read just now ({record_id}). Reload the page and approve again."))
-    manager = _pane_manager(request)
-    if manager is not None:
-        await manager.interrupt_active_session(record_id)
+    await _interrupt_pane(request, record_id)
     # §2.1: the retry argv must carry `--json`, exactly like
     # action_confirm's own `as_json=verb in _EVIDENCE_VERBS` (:1286) —
     # without it `RunResult.evidence` is `None` and the surface degrades
@@ -3503,9 +3526,7 @@ async def proposal_confirm(
     # under active iteration interrupts that session before the verb runs.
     # Bucket sessions never match a record id here — they hold zero write
     # allowance, so they survive the confirm by construction (09 §4.5).
-    manager = _pane_manager(request)
-    if manager is not None:
-        await manager.interrupt_active_session(record_id)
+    await _interrupt_pane(request, record_id)
 
     await _publish_applying(request, prop.verb, record_id, "start")
     result = await runner.run(argv)
@@ -3767,7 +3788,6 @@ async def retire_bulk(
     runner = request.app.state.runner
     id_list = [i for i in ids.split(",") if i]
     hub = getattr(request.app.state, "app_hub", None)
-    manager = _pane_manager(request)
 
     failed_id: str | None = None
     done = 0
@@ -3775,8 +3795,7 @@ async def retire_bulk(
     for record_id in id_list:
         # Same interrupt-first rule as action_confirm — "by keypress OR
         # by a bulk loop reaching it" (09 §3).
-        if manager is not None:
-            await manager.interrupt_active_session(record_id)
+        await _interrupt_pane(request, record_id)
         # §5.6/F5 fix: publish BEFORE the item runs, so item 1 is
         # narrated rather than silent — this frame IS the open; no
         # separate pre-loop frame (it would be byte-identical to item

@@ -11,9 +11,11 @@ httpx against the ASGI app, in-process, exactly T-A's established pattern
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
 
 from self_learn_ui import pane
@@ -724,6 +726,26 @@ class TestResolveUnderIterationInterruptsFirst:
         # Resolution-evidence unit: `reject` carries `--json` now.
         reject_call_index = [c for c in runner.calls].index(["reject", rec.id, "--json"])
         assert runner.interrupt_calls_at_dispatch[reject_call_index] == 1
+
+    def test_a_pane_that_never_stops_does_not_block_the_verb_for_good(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sb, rec = _seed(tmp_path)
+        c, runner, manager = make_client_with_pane(sb, engines={})
+
+        async def never(record_id: str) -> bool:
+            await asyncio.Event().wait()
+            return True
+
+        monkeypatch.setattr(manager, "interrupt_active_session", never)
+        monkeypatch.setattr("self_learn_ui.routes._INTERRUPT_LIMIT_SECS", 0.05)
+        r = c.post(
+            f"/record/{rec.id}/action/confirm",
+            data={"verb": "reject", "kind": "detail"},
+            headers=HX,
+        )
+        assert r.status_code == 200
+        assert ["reject", rec.id, "--json"] in runner.calls
 
     def test_bulk_graduate_interrupts_each_id_under_iteration_first(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path, skills=("s",))
