@@ -5917,7 +5917,7 @@ its `args` (`skill write` from its recorded `--from` folder, refused, 3,
 when that folder is gone; `skill veto` too); `decided.withdrawn` → `overseer.conversation.reopen`. Every
 other kind has none (3). Person-only inverses run under
 `grants.authorize` from an agent's shell. Each undo or redo seals a
-workspace row `kind: undo|redo`; `redo_offered` reads the last one.
+workspace row `kind: undo|redo`; the item's `undo.redo` reads the last one.
 
 **The steward re-decides** (§3.4.5). `_ASK_ANSWER_OBSERVATION_RE` and
 `_ASK_OVERTURN_OBSERVATION_RE` accept the observers `overseer|human|agent`

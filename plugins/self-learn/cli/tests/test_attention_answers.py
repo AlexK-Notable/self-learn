@@ -609,13 +609,11 @@ def test_undo_runs_each_kinds_inverse(tmp_path, monkeypatch):
     subject = hook["subject"]
     assert hook["undo"]["redo"] is False  # control: nothing undone yet
     answers.undo(home, hook["id"])
-    assert answers.redo_offered(home, hook["id"])
-    # Integration: `attention --json` says so too (§4.1 `undo.redo`, which
+    # Integration: `attention --json` offers the redo (§4.1 `undo.redo`, which
     # the reader hard-coded false). Mutation: drop the flag -> red.
     assert _item(home, subject)["undo"]["redo"] is True
     answers.undo(home, hook["id"], redo=True)
     assert calls == [("off", "lrn-0000aaaa"), ("on", "lrn-0000aaaa")]
-    assert not answers.redo_offered(home, hook["id"])
     assert _item(home, subject)["undo"]["redo"] is False
 
     digest = _item(home, "run-aaaaaaaaaaaa", "decided.steward-run")
@@ -1411,7 +1409,7 @@ def test_undo_of_a_hook_item_whose_lesson_is_gone_is_refused_in_words(tmp_path, 
         answers.undo(home, hook["id"])
 
     assert refused.value.exit_code == 3 and "lrn-0000dead" in str(refused.value)
-    assert not answers.redo_offered(home, hook["id"])
+    assert _item(home, hook["subject"])["undo"]["redo"] is False
 
 
 def _report_question(home, subject):

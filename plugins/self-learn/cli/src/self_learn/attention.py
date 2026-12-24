@@ -1150,22 +1150,14 @@ def _src_holds(home: Path, ctx: "_Ctx") -> list[dict]:
 
 
 def _billing_reason() -> str | None:
-    """The ask lane's ``ask.billing_route`` over this process's environment,
-    when that module is present: why "Check now" would bill money."""
-    import importlib
+    """``ask.billing_route`` over this process's environment: why "Check
+    now" would bill money."""
+    try:
+        from . import ask  # lazy: ask imports this module
 
-    try:
-        module = importlib.import_module("self_learn.ask")
-    except ImportError:
-        return None
-    route = getattr(module, "billing_route", None)
-    if not callable(route):
-        return None
-    try:
-        result = route(dict(os.environ))
+        return ask.billing_route(dict(os.environ))
     except Exception:  # noqa: BLE001 -- a disabled-reason is a courtesy
         return None
-    return result if isinstance(result, str) else None
 
 
 def _systemctl_active(unit: str) -> bool | None:
@@ -2064,9 +2056,8 @@ UNDONE_NOW_DEFAULT = "Nothing now: you undid it."
 def _conversation(home: Path, item_id_: str) -> tuple[dict, bool]:
     """The item's conversation summary (§4.1 `conversation`) and whether a
     redo is what its undo offers next: its transcript's last undo/redo row
-    is an undo (§4.1 `undo.redo`; the same rule as
-    `attention_answers.redo_offered`, read from the rows already loaded).
-    Before the integration of 2026-10-31c `undo.redo` was always false."""
+    is an undo (§4.1 `undo.redo`). Before the integration of 2026-10-31c
+    `undo.redo` was always false."""
     from . import workspace
 
     try:

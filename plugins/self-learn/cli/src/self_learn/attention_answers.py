@@ -67,7 +67,6 @@ __all__ = [
     "outcomes_path",
     "preview",
     "recorded_as_words",
-    "redo_offered",
     "resolve_terminal",
     "run",
     "stop",
@@ -635,13 +634,6 @@ def _paste_run(text: str, agent_texts: list[str]) -> tuple[str, str] | None:
                     end += 1
                 return original, reply[start:end]
     return None
-
-
-def _paste_match(text: str, agent_texts: list[str]) -> str | None:
-    """The agent row whose text shares a whitespace-normalised run of
-    :data:`PASTE_MATCH_CHARS` characters with *text*, or ``None``."""
-    hit = _paste_run(text, agent_texts)
-    return hit[0] if hit is not None else None
 
 
 def recorded_as_words(origin: str, *, with_choice: bool, words_from: bool = False) -> str:
@@ -1476,30 +1468,11 @@ def _approve_while_stopped(home: Path, item: dict, option: str) -> AnswerResult:
 
 
 def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str | None:
-    """Whether a session started with *env* would bill money (C8), through
-    the ask lane's ``ask.billing_route`` when that module is present, else
-    the same rules here (§3.3): a provider other than anthropic, a set
-    ``ANTHROPIC_API_KEY``/``ANTHROPIC_AUTH_TOKEN``, or Bedrock/Vertex
-    switched on. ``None`` means the person's subscription."""
-    import importlib
+    """Whether a session started with *env* would bill money (C8):
+    ``ask.billing_route``. ``None`` means the person's subscription."""
+    from . import ask  # lazy: the answer verbs need none of the ask lane
 
-    try:
-        route = getattr(importlib.import_module("self_learn.ask"), "billing_route", None)
-    except ImportError:
-        route = None
-    if callable(route):
-        reason = route(env)
-        if isinstance(reason, str):
-            return reason
-    if provider != "anthropic":
-        return f"the model provider is {provider}, which bills an account, not your subscription"
-    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
-        if str(env.get(key) or "").strip():
-            return f"{key} is set, and Claude Code bills that key before it uses your login"
-    for key in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
-        if str(env.get(key) or "").strip().lower() not in ("", "0", "false", "no", "off"):
-            return f"{key} is set, so Claude Code would bill that cloud account"
-    return None
+    return ask.billing_route(env, provider=provider)
 
 
 def _provider(home: Path) -> str:
@@ -2142,17 +2115,6 @@ def _finish_claim(home: Path, item_id: str, *, session: str, note: str | None, f
 
 
 # ------------------------------------------------------------------ undo
-
-
-def redo_offered(home: Path | str, item_id: str) -> bool:
-    """Whether the item's last undo/redo row is an undo (so redo is what the
-    page offers next)."""
-    try:
-        rows = workspace.rows(home, item_id)
-    except Exception:  # noqa: BLE001
-        return False
-    acts = [r.get("kind") for r in rows if r.get("kind") in ("undo", "redo")]
-    return bool(acts) and acts[-1] == "undo"
 
 
 def _authorized(home: Path, surface: str, note: str | None) -> attribution.Authority | None:
