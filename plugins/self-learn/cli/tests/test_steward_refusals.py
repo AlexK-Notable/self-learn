@@ -1027,6 +1027,41 @@ def test_a_re_driven_case_does_not_count_its_own_earlier_return_as_a_second(
     assert _all_parked_for(home, a) == []
 
 
+def test_a_line_applied_before_a_re_drive_is_recorded_once(tmp_path, monkeypatch):
+    """SA-B8: A's line applies and B's target is busy, so the case is
+    re-driven. The re-drive lists A's line as applied again, and the run
+    record got a second effect row for it, which the inbox announced as a
+    second change."""
+    env = make_env(tmp_path)
+    home = env.ledger
+    a = _seed(home, "lrn-b0000029")
+    b = _seed(home, "lrn-b000002a")
+    _enable_steward(home)
+    _notifications(monkeypatch)
+    monkeypatch.setattr(
+        steward.invocation, "write_session",
+        _writer(lambda ids: [(
+            "both", [a, b], [{"id": a, "verb": "reject"}, {"id": b, "verb": "reject"}],
+            "reject", "reject",
+        )]),
+    )
+    _dispatch_with(monkeypatch, lambda item, count: _refused(
+        item, "target-busy", "simulated: uncommitted edits"
+    ) if item.id == b and count == 1 else None)
+
+    def recorded(run_id):
+        return [row["lesson"] for row in _head_manifest(home, run_id)["attention_effects"]]
+
+    first = steward.run(home)
+    assert recorded(first.run_id) == [a]  # control: the first attempt recorded A
+
+    second = steward.run(home, select_new=False)
+
+    assert second.run_id == first.run_id
+    assert _dispositions(home, first.run_id)[b]["state"] == "applied"
+    assert recorded(first.run_id) == [a, b]
+
+
 def test_a_park_now_whose_row_write_failed_reuses_its_successor_case(
     tmp_path, monkeypatch
 ):

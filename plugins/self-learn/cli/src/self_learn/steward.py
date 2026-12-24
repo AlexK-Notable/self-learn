@@ -7112,7 +7112,7 @@ def _apply_packet(
                 current["cases"][case_id].pop("unrecorded_refusal", None),
                 current["cases"][case_id].pop("error", None),
                 current["packets"][packet_index - 1]["dispositions"].update(rows),
-                current.setdefault("attention_effects", []).extend(effect_rows),
+                effects.add_new_rows(current.setdefault("attention_effects", []), effect_rows),
             ))
         except gitops.GitOpsError as exc:
             _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "dirty-refused",

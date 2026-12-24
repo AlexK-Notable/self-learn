@@ -186,6 +186,13 @@ def test_a_hook_switched_on_by_a_replace_is_announced(env, claude_dir):
     (row,) = effects.rows_for_sheet(env.home, sheet, result.items, hook_activation=True)
     assert (row["lesson"], row["verb"], row["hook_activated"]) == (new_id, "replace", True)
     assert notify.classify([row], broad_removal_threshold=99) == "hook-activated"
+    # SA-B8: a resumed line has lost its receipt detail; the row still names
+    # the new lesson, so the attempt's rows are recognised as recorded
+    item.detail = None
+    recorded = [row]
+    effects.add_new_rows(
+        recorded, effects.rows_for_sheet(env.home, sheet, result.items, hook_activation=True))
+    assert recorded == [row]
     # control: the same row with activation off is no activation
     (quiet,) = effects.rows_for_sheet(env.home, sheet, result.items, hook_activation=False)
     assert quiet["hook_activated"] is False
