@@ -16,7 +16,7 @@ import json
 import time
 
 from self_learn import miner, serve
-from self_learn.mining import engine
+from self_learn.mining import contract, engine
 from test_mining_engine import (  # noqa: F401 -- fixtures
     FakeOutcome, backend, home, host, lesson, output, root, run, session_rows, write_session,
 )
@@ -76,6 +76,7 @@ def test_unsaved_checked_answers_have_their_own_reason_and_bounded_retry(home, r
         assert row["sessions_failed"] == 0 and row["sessions_saved"] == 0
         assert "save" in row["reason"] and "every model call failed" not in row["reason"]
         assert row["save_failures"] == result.engine["counts"]["save_failures"] == 1
+        contract.load_run(miner.miner_dir() / "runs" / result.run_id)
         assert str(path) not in miner._load_cursors()
         assert marker.exists() == (attempt == 2)
 

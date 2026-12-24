@@ -3800,13 +3800,15 @@ def _run_session_engine(
 
     # ---- the run record (after the landing: it says what landed)
     failures = Counter(r.error for r in results.values() if r.error)
+    # run.json has a closed counts schema and already records each save.
+    # Only the returned summary and the journal need the aggregate.
+    save_failures = 0 if preview else len(ok) - len(saved)
     counts = {
         "quote_redacted": sum(r.quote_redacted for r in results.values()),
         "cut_to_limit": sum(r.cut_to_limit for r in results.values()),
         "prose_before_json": sum(r.prose_before_json for r in results.values()),
         "checker_errors": failures.get("checker-error", 0),
         "call_failures": failures.get("call", 0),
-        "save_failures": 0 if preview else len(ok) - len(saved),
         "bad_output": sum(1 for r in results.values() if r.status == "bad-output"),
         "deferred": deferred,
         "flag_modes": dict(Counter(p.flag_mode for _s, p, _h in to_call if p.flag_mode)),
@@ -3831,7 +3833,8 @@ def _run_session_engine(
         summary.update(
             called=run["totals"]["called"], not_run=run["totals"]["not_run"], cost_usd=run["totals"]["cost_usd"],
             lessons=run["totals"]["lessons"], sightings=run["totals"]["sightings"],
-            rule_checks=run["totals"]["rule_checks"], drops=dict(run["totals"]["drops"]), counts=counts,
+            rule_checks=run["totals"]["rule_checks"], drops=dict(run["totals"]["drops"]),
+            counts={**counts, "save_failures": save_failures},
             status=run_status, spine_tokens=sorted(p.spine.tokens_est for _s, p, _h in to_call if p.spine),
             run_folder=f"runs/{run_id}",
         )
@@ -3873,7 +3876,7 @@ def _run_session_engine(
               "sessions_scanned": len(results),
               "sessions_called": len(results),
               "sessions_failed": sum(1 for r in results.values() if r.status != "ok"),
-              "save_failures": counts["save_failures"],
+              "save_failures": save_failures,
               "sessions_saved": len(saved),
               "not_run": run["totals"]["not_run"] if run else 0,
               "excluded": len(processed),
