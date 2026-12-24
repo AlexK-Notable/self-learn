@@ -2978,24 +2978,9 @@ def _run_job(
             "run_id": run_id,
             "trigger": trigger,
             "rubric_version": _rubric()[1],
-            # M-S (S-58 code-gate fold r1, minor-1): the STAMP records
-            # the model that would actually run the "miner-reader"
-            # surface -- `provider.model_for`'s full registry-backed
-            # answer (`models.miner` / `provider.bedrock.models.miner`
-            # under this run's OWN `home`), not `miner_model()`'s bare
-            # env-or-default rung, which is invisible to a `models.
-            # miner: X` config.yaml value entirely. `miner_model()`
-            # itself is UNCHANGED (it stays a registry default rung --
-            # `_default_miner_model` in settings.py calls it -- calling
-            # `model_for` FROM it would recurse). Measured: `model_for`
-            # never raises (no `model_for`/`resolve_setting` call site
-            # in its graph raises; refusal is a separate mechanism in
-            # `session_env`/`resolve()` this pure-heuristic `run()`
-            # never touches), so this stamp adds no new raise where
-            # today there is only a write.
-            "model": provider.model_for("miner-reader", home=home),
+            # Stamp the session model resolved against this run's ledger.
+            "model": provider.model_for(engine_mod.SURFACE, home=home),
         }
-        base["model"] = provider.model_for(engine_mod.SURFACE, home=home)
 
         # BLOCKER 11 (audit 2026-07-16): the nightly miner resolves the
         # home too — and a unit resolving a DIFFERENT home than the shell
@@ -3511,7 +3496,7 @@ def _run_session_engine(
                     landed = _drain_waiting(home, answers, result, cap, run_id, sent=sent)
                     report.landed_earlier, report.landed_this_run = landed.landed_earlier, landed.landed_this_run
                     report.terminal = landed.terminal
-                    _commit_landing(home, result, run_id, no_push=no_push, folds_alone=True,
+                    _commit_landing(home, result, run_id, no_push=no_push,
                                     also=landed.commit_also)
                     # the marks come after a commit that succeeded
                     _finish_drain(home, answers, report, committed=not result.landing_uncommitted)
@@ -3988,7 +3973,7 @@ def _run_preview(
 
 
 def _commit_landing(
-    home: Path, result: MineResult, run_id: str, *, no_push: bool, folds_alone: bool = False,
+    home: Path, result: MineResult, run_id: str, *, no_push: bool,
     also: Sequence[Path] = (),
 ) -> None:
     """The landing commit. **The caller holds the lock** — everything here
@@ -4010,21 +3995,16 @@ def _commit_landing(
     that they were simply lost — the cursors advance regardless, so
     nothing ever re-mined them.
 
-    ``folds_alone`` (the session engine, R2): a run that only folded
-    sightings into pending records commits those too. The digest engine
-    keeps its old rule (no landing, no commit; the next run's reconcile
-    commits a fold) unchanged.
-
     ``also`` (the session engine, fix round 7): tracked telemetry files a
     replay found its event in; those still uncommitted are committed here
     too, so the item's mark finds them clean (a failed telemetry commit
     is otherwise committed only by a later flush that appends to them)."""
     extra = [p for p in also if gitops.paths_dirty(home, p)]
-    if not extra and (not result.touched or not (result.landed or (folds_alone and result.folded))):
+    if not extra and (not result.touched or not (result.landed or result.folded)):
         return
     touched = [*result.touched, *extra]
     subject = f"self-learn: mine {len(result.landed)} candidate(s) ({run_id})"
-    if folds_alone and result.folded:
+    if result.folded:
         subject = f"self-learn: mine {len(result.landed)} candidate(s), {len(result.folded)} fold(s) ({run_id})"
     try:
         gitops.stage(home, touched)
