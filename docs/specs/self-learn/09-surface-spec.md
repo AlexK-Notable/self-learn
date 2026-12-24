@@ -167,11 +167,15 @@ now called **Home**, and every page shares one header:*
   or, when a job is late or failed, that job named in words ("The
   overnight read has not run for 3 days", "Drafting suggestions is
   behind", "The last overnight read failed", "The weekly check is
-  overdue", "The nightly review is on hold", "The nightly review is
-  behind", "Job status could not be read"), amber with a "!" mark,
+  overdue", "The weekly check is on hold", "The nightly review is on
+  hold", "The nightly review is behind", "Job status could not be
+  read"), amber with a "!" mark,
   never colour alone (Y-10). Late means the CLI's own verdict: the
   miner's `stale`, the worker's own escalation threshold, a failed last
-  run, a weekly check a full day past its own `overseer_next`, or the
+  run, a weekly check whose `overseer_last_run` is more than eight days
+  old (`overseer_next` always names a coming run, so it never shows a
+  missed one) or whose `overseer_next` is `held: <cause>`, never one that
+  `host-state` reports switched off, or the
   steward's own `steward_hold` / `steward_stale` (which `status --json`
   carries, from the same `steward.nudge_fields` as `status --fast`); a
   failed run is also marked on that job's own row. When nothing is late

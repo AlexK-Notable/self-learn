@@ -617,6 +617,9 @@ class HostState:
     ok: bool
     sentinel_mtime: float | None = None
     next_job: str | None = None
+    #: The jobs (``mine``, ``steward``, ``overseer``) the host says are
+    #: switched off; empty when its heartbeat is not fresh.
+    switched_off: frozenset[str] = frozenset()
 
 
 def host_state(home: Path) -> HostState:
@@ -637,6 +640,10 @@ def host_state(home: Path) -> HostState:
         ok=True,
         sentinel_mtime=float(mtime) if isinstance(mtime, (int, float)) and not isinstance(mtime, bool) else None,
         next_job=_text_or_none(data.get("next_job")),
+        switched_off=frozenset(
+            str(row.get("job")) for row in data.get("next") or []
+            if isinstance(row, dict) and row.get("at") is None and row.get("why") == "switched off"
+        ) if isinstance(data.get("next"), list) else frozenset(),
     )
 
 

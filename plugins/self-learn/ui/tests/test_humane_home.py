@@ -10,6 +10,7 @@ absence assertion has a positive control proving its region rendered.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -236,13 +237,61 @@ class TestJobs:
         assert line.late is False and line.waiting is True
         assert line.text == "The overnight read has not run yet"
 
-    def test_the_weekly_check_is_late_only_a_day_after_its_time(self):
+    def test_the_weekly_check_is_late_when_a_sunday_passed_without_a_run(self):
+        """UI-B5: the CLI always sends a coming `overseer_next`, so only the
+        last finished run can say that a week was missed."""
         mine = {"last_run": "2026-11-01T10:00:00Z", "stale": False, "runs": [_run()]}
-        due_soon = (NOW - timedelta(hours=20)).isoformat()
-        overdue = (NOW - timedelta(days=2)).isoformat()
-        assert self._jobs(mine=mine, status={"overseer_next": due_soon})[1].late is False
-        _jobs, line = self._jobs(mine=mine, status={"overseer_next": overdue})
+        coming = "2026-11-08T04:15:00"
+
+        def weekly(last, **kw):
+            jobs, line = build_jobs(
+                CliRead(data={"overseer_last_run": last, "overseer_next": coming}),
+                CliRead(data=mine), worker_stale=False, total_unanalyzed=0, now=NOW, **kw)
+            return jobs[3], line
+
+        row, line = weekly((NOW - timedelta(days=7, hours=2)).isoformat())
+        assert row.late is False and line.text == "All jobs ran on time"
+        assert row.detail == "Next run Sun 8 Nov."
+        row, line = weekly((NOW - timedelta(days=30)).isoformat())
+        assert row.late is True and row.detail == "Overdue: no finished run for 30 days."
         assert line.late is True and line.text == "The weekly check is overdue"
+        # Switched off is not late, and no next run is promised.
+        row, line = weekly((NOW - timedelta(days=30)).isoformat(), weekly_off=True)
+        assert row.late is False and row.detail == "Switched off."
+        assert line.text == "All jobs ran on time"
+
+    def test_a_weekly_check_whose_next_run_is_unknown_is_a_problem(self):
+        mine = {"last_run": "2026-11-01T10:00:00Z", "stale": False, "runs": [_run()]}
+        jobs, line = self._jobs(mine=mine, status={
+            "overseer_last_run": (NOW - timedelta(days=1)).isoformat(),
+            "overseer_next": "held: GitOpsError: boom"})
+        assert jobs[3].late is True and jobs[3].detail == "On hold: GitOpsError: boom."
+        assert line.text == "The weekly check is on hold"
+
+    def test_a_run_that_read_nothing_does_not_show_an_earlier_runs_counts(self):
+        """The row says "Last ran <day>" from the newest run, so its numbers
+        are that run's too."""
+        mine = {"last_run": "2026-11-01T10:00:00Z", "stale": False, "runs": [
+            _run(ts="2026-10-31T10:00:00Z", sessions_scanned=3),
+            {"ts": "2026-11-01T10:00:00Z", "status": "idle", "sessions_scanned": 0}]}
+        assert self._jobs(mine=mine)[0][0].detail == "Nothing new to read."
+        mine["runs"][1] = {"ts": "2026-11-01T10:00:00Z", "status": "held-gate"}
+        assert self._jobs(mine=mine)[0][0].detail == (
+            "Held: too many lessons are waiting for a decision.")
+
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires a selectable process timezone")
+    def test_the_weekly_checks_next_run_is_its_own_local_day(self, monkeypatch):
+        """`overseer_next` is local time with no offset; read as UTC, a run
+        on Sunday at 04:15 showed as Saturday west of Greenwich."""
+        try:
+            with monkeypatch.context() as local:
+                local.setenv("TZ", "America/New_York")
+                time.tzset()
+                jobs, _line = self._jobs(status={"overseer_last_run": NOW.isoformat(),
+                                                 "overseer_next": "2026-11-08T04:15:00"})
+                assert jobs[3].detail == "Next run Sun 8 Nov."
+        finally:
+            time.tzset()
 
 
 # ------------------------------------------------------------------ routes
@@ -268,6 +317,25 @@ def _holding_report():
 
 
 class TestHomeRoute:
+    @pytest.mark.parametrize("path", ["/", "/header/jobs"])
+    def test_the_weekly_check_is_late_unless_the_host_says_it_is_off(
+        self, tmp_path, monkeypatch, path
+    ):
+        sb = make_env(tmp_path)
+        monkeypatch.setattr(ledger_mod, "mine_status", lambda home, **kw: CliRead(data={
+            "last_run": NOW.isoformat(), "stale": False, "runs": [_run()]}))
+        old = CliRead(data={"overseer_last_run": "2020-01-05T10:00:00Z", "buckets": []})
+        monkeypatch.setattr(ledger_mod, "status", lambda home, **kw: old)
+        monkeypatch.setattr(ledger_mod, "status_fast", lambda home, **kw: old)
+        host = {"next": [{"job": "overseer", "at": "2026-11-08T04:15:00", "why": None}]}
+        real = ledger_mod._read
+        monkeypatch.setattr(ledger_mod, "_read", lambda home, read, *a, **kw: (
+            CliRead(data=host) if read == "host-state" else real(home, read, *a, **kw)))
+        assert "The weekly check is overdue" in _client(sb).get(path).text
+        host["next"] = [{"job": "overseer", "at": None, "why": "switched off", "held": False}]
+        text = _client(sb).get(path).text
+        assert "All jobs ran on time" in text and "overdue" not in text
+
     def test_a_rule_row_shows_its_words_and_folds_its_four_choices(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path)
         monkeypatch.setattr(ledger_mod, "report", lambda home, **kw: CliRead(data=_holding_report()))

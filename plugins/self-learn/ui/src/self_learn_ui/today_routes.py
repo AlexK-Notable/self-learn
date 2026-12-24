@@ -61,6 +61,7 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
     )
     home = models.build_home_model(
         model, listed, status, report, mine, now=now, proposals=routes._home_proposals(request, listed),
+        weekly_off="overseer" in host.switched_off,
     )
     if routes._jobs_line_cache(request) is cache:
         cache["line"] = (time.monotonic(), home.jobs_line)
