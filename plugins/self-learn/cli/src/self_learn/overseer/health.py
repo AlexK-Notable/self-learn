@@ -73,7 +73,7 @@ def user_instruction_changes(home: Path) -> dict[str, Any]:
     }
 
 
-def user_always_loaded_budget(home: Path) -> dict[str, Any]:
+def user_always_loaded_budget(home: Path, since: str | None = None) -> dict[str, Any]:
     """S-147: the word budget of the user's always-loaded lesson lines and
     how the file stands against it (`always_budget.summary`). The nightly
     steward moves the lines ranked past it; the overseer is told the numbers
@@ -98,23 +98,21 @@ def user_always_loaded_budget(home: Path) -> dict[str, Any]:
         ),
         "value": value,
     }
-    row["kept_over_budget"] = kept_over_budget(home)
+    row["kept_over_budget"] = kept_over_budget(home, since)
     return row
 
 
-def kept_over_budget(home: Path) -> list[dict[str, str]] | str:
+def kept_over_budget(home: Path, since: str | None = None) -> list[dict[str, str]] | str:
     """S-242: the `@budget` keeps the steward made since the overseer's
-    last census (`report.read_census_cursor`'s ``at``; the last seven days
-    without one), newest keep per lesson, so each kept line is handed to the
+    last completed run (the last seven days without one), newest keep
+    per lesson, so each kept line is handed to the
     overseer once instead of coming back to the steward every night or
     month. ``"unavailable (...)"`` when the run records cannot be read."""
     from .. import placement_keeps
 
     try:
-        cursor = report.read_census_cursor(home)
-        since = (cursor or {}).get("at") or (
-            datetime.now(timezone.utc) - timedelta(days=7)
-        ).isoformat(timespec="seconds")
+        if since is None:
+            _, since = _last_completed_inputs(home)
         found = placement_keeps.kept_since(home, since)
     except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
         return f"unavailable ({type(exc).__name__})"
@@ -379,13 +377,27 @@ def _current_yaml(path: Path) -> Any:
         return {}
 
 
-def _last_overseer_commit(home: Path) -> str | None:
+def _last_completed_inputs(home: Path) -> tuple[str | None, str]:
+    """Only a completed review consumes these facts. A failed report can
+    publish the hand-step census, so neither that cursor nor latest-report
+    identifies the inputs the overseer last reviewed."""
+    from . import run
+
     try:
-        proc = gitops._git(home, "log", "-1", "--format=%H", "--", "overseer/latest-report.md")
+        manifests = run._committed_overseer_manifests(home)
     except gitops.GitOpsError:
-        return None
-    value = proc.stdout.strip() if proc.returncode == 0 else ""
-    return value or None
+        manifests = []
+    completed = max(
+        (row for row in manifests if row.get("status") == "complete"
+         and isinstance(row.get("started"), str)),
+        key=lambda row: run._iso_epoch(row["started"]) or 0, default=None,
+    )
+    if completed is None:
+        return None, (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
+    head = completed.get("start_head")
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        head = None
+    return head, completed["started"]
 
 
 def _historical_yaml(home: Path, commit: str | None, name: str) -> Any:
@@ -779,7 +791,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
     # A lesson replaced inside the window keeps its fires.
     fired = credit_replacement_chains(resolved, fired)
     current = _current_condition_items(resolved)
-    baseline = _last_overseer_commit(resolved)
+    baseline, last_review = _last_completed_inputs(resolved)
     condition_row = conditions_diff(
         previous_hosts=_historical_yaml(resolved, baseline, "hosts.yaml"),
         current_hosts=_current_yaml(resolved / "hosts.yaml"),
@@ -799,7 +811,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
         never_fired_always_loaded(_always_loaded_ids(resolved), fired),
         # S-248: skills no session loads, and the skills loaded where lines fire.
         *skill_load_rows(resolved, gathered),
-        user_always_loaded_budget(resolved),
+        user_always_loaded_budget(resolved, last_review),
         user_instruction_changes(resolved),
         condition_row,
         # S-105: the premise check's facts (design D11) and the week's

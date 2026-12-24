@@ -284,6 +284,24 @@ def test_a_writing_on_a_folder_and_its_pair_deploy_the_skill_and_move_the_lesson
     assert not (env.home / skills.LEDGER_DIR).exists()  # nothing drafted
 
 
+def test_a_link_failure_keeps_the_written_skills_helper_drafts(env, monkeypatch):
+    from self_learn import skill_scripts
+
+    def broken_link(root, name):
+        raise OSError("link unavailable")
+
+    monkeypatch.setattr(skill_writer, "link_skill", broken_link)
+    step = skills.SkillStep(action="write", name=NAME, files=sk1.draft(), scripts=[
+        {"name": "count", "text": "#!/usr/bin/env python3\nprint(1)\n", "usage": "Count once."},
+        {"name": "invalid", "text": "bad", "usage": ""},
+    ])
+    outcome = skills.apply_write(env.home, "case-0000abcd", step, case_name="case-a.yaml")
+    assert outcome.state == "applied" and "link unavailable" in outcome.warning
+    assert "invalid: dropped draft" in outcome.warning
+    (row,) = skill_scripts.rows(env.home)
+    assert (row["name"], row["state"]) == ("count", "drafted")
+
+
 def test_a_the_write_comes_before_the_case_and_the_sheet(env, monkeypatch):
     """§2 step 4: the runner applies `skill write` first."""
     _set_writing(env, '"on"')
@@ -682,7 +700,7 @@ def test_e_a_retirement_whose_sheet_did_not_apply_whole_leaves_the_skill_live(en
 
     monkeypatch.setattr(skill_writer, "retire", never)
     refusals: list[str] = []
-    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals, [])
+    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals)
     assert recipe["skill"]["state"] == "refused"
     assert refusals and "not retired" in refusals[0]
     # a sheet that STOPPED leaves the step for the resume, unrefused
@@ -691,7 +709,7 @@ def test_e_a_retirement_whose_sheet_did_not_apply_whole_leaves_the_skill_live(en
         items=[batch.ItemResult(n=1, id=RID, verb="supersede", rc=6, state="stopped")],
         process_code=6,
     )
-    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe2, stopped, [], [])
+    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe2, stopped, [])
     assert "state" not in recipe2["skill"]
 
 
@@ -973,7 +991,7 @@ def test_e_a_retirement_whose_line_met_a_retried_refusal_waits_for_the_resume(en
 
     monkeypatch.setattr(skill_writer, "retire", never)
     refusals: list[str] = []
-    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals, [])
+    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals)
     assert "state" not in recipe["skill"]
     assert refusals == []
 
@@ -1219,20 +1237,20 @@ def test_a_skill_write_met_with_git_trouble_waits_for_the_resume(env, monkeypatc
     recipe = {"case_name": "case-build.yaml", "skill": step.to_json()}
 
     with pytest.raises(overseer_run._SkillRefused) as first:
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert first.value.kind == "git"
     assert recipe["skill"]["state"] == "retry"
     assert "resume writes the skill again" in first.value.line
     with pytest.raises(overseer_run._SkillRefused):  # the next attempt writes again
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert len(calls) == 2
 
     # control: target-busy is final, and never written again
     with pytest.raises(overseer_run._SkillRefused) as busy:
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert busy.value.kind is None and recipe["skill"]["state"] == "refused"
     with pytest.raises(overseer_run._SkillRefused):
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert len(calls) == 3
 
 

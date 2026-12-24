@@ -1484,7 +1484,8 @@ not recorded.
 always-loaded lines fire.** Two more rows in `catalogue_health`, built by code from the
 report's `skill_loads` block and the tracked `skill-load` and `fire` events (11 §4.3),
 never a model. **`skill-not-loaded`**: `value` is `[{skill, placed, owner, last_loaded}]`,
-each skill bucket holding placed lessons that no observed session loaded in `window_days`
+one entry per skill file with lessons compiled from any bucket and no observed
+loads in `window_days`
 (30, or the days observed when observation began later; `observation_start` says when).
 `owner` is `self-learn` (a live `owned-skills.yaml` row), `registered`, or null. Before any
 observation the row is `state: not-observed` and lists nothing. *(Added 2026-12-08, S-252.)*
@@ -2653,7 +2654,7 @@ PDT: "fix the rest of 3".)*
   parsing, the case writer or validation); when any was dropped, the
   report's "Decided in the user's stead" gets `- decisions: <kept> of
   <staged> reached the ledger; <dropped> dropped (named under Refused /
-  could not do)`, and `overseer run`'s text line, its notification and
+  could not do)`, and `overseer run`'s text line and
   its `--json` `status_text` read e.g. `applied (0 of 3; 3 dropped)`. The
   machine `status` value (`applied`) and its exit code are unchanged; the
   JSON also carries `decisions_staged` and `decisions_dropped`. The
@@ -4788,9 +4789,10 @@ whole file's hash; never `host.<path>.head`, which moves on every commit.
   last three per probe and per placement premise (`NOT_REPO_TRUTH`). Losing
   the cache delays a trigger by a day; the baseline is on the record.
 - **`self-learn premises check [--id lrn-…] [--json]`** is a read verb: it
-  runs the probes and the placement checks now and prints, per premise, the
-  claim, the baseline, the current value and the verdict (`holds`, `moved`,
-  `unavailable`, `no-probe`). It writes nothing, not even the cache, so it
+  runs the probes and placement checks now and prints each claim, baseline,
+  current value and verdict (`holds`, `moved`, `unavailable`, `no-probe`), except
+  that `@canon` shows the last sweep's recorded observation and its date.
+  It writes nothing, not even the cache, so it
   is safe on the live ledger under the standing override prefix, and it
   works with `premises.enabled` false.
 - `doctor` and `--selftest` gain one row: probes `unavailable` on three

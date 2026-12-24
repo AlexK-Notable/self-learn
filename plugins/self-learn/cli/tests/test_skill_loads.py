@@ -294,6 +294,29 @@ def test_the_miner_run_calls_the_sweep(tmp_path, monkeypatch):
 # ----------------------------------------------------------------- the report
 
 
+def test_skill_loads_count_the_compiled_destination_across_buckets(tmp_path):
+    home = make_home(tmp_path)
+    for n, (folder, scope, destination) in enumerate([
+        ("user", "user", "new-skill"), ("projects/example", "project", "new-skill"),
+        ("skills/s", "skill:s", "new-skill"), ("skills/s", "skill:s", "reference"),
+        ("skills/s", "skill:s", "hook"),
+    ]):
+        record = Record.create(
+            type="behavior", scope=scope, source="teach", kind="anti-pattern",
+            trigger="Before writing.", instruction="Check first.", record_id=f"lrn-aaaaaaa{n}",
+        )
+        routing = {"routed_at": days_ago(40), "destination": destination, "by": "human"}
+        if destination == "new-skill":
+            routing["new_skill"] = "alpha"
+        record.set_routing(routing)
+        record.set_status("routed")
+        resolved = home / folder / "resolved"
+        resolved.mkdir(parents=True, exist_ok=True)
+        record.write(resolved / f"{record.id}.md")
+
+    assert skill_loads._placed_by_skill(home) == {"alpha": 3, "s": 1}
+
+
 def test_report_says_not_observed_before_any_sweep(tmp_path):
     home = make_home(tmp_path)
     _write_skill_lesson(home, "alpha", "lrn-aaaaaaa1")

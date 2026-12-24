@@ -776,7 +776,7 @@ def test_the_runner_keeps_a_good_register_and_drops_one_the_text_does_not_name(t
     path = tmp_path / "questions.yaml"
     _dump(path, {"questions": [good, hidden]})
 
-    index, dropped = overseer_run._questions(path, {}, {case_id})
+    index, dropped = overseer_run._questions(path, {case_id})
 
     assert [row["id"] for row in index["questions"]] == ["q-register-app"]  # control: one kept
     assert index["questions"][0]["register"] == {"kind": "project", "path": "/srv/app", "mode": "git"}
@@ -792,7 +792,7 @@ def test_an_ask_with_no_register_is_unchanged(tmp_path):
     }
     path = tmp_path / "questions.yaml"
     _dump(path, {"questions": [plain]})
-    index, dropped = overseer_run._questions(path, {}, {case_id})
+    index, dropped = overseer_run._questions(path, {case_id})
     assert dropped == [] and "register" not in index["questions"][0]
 
 

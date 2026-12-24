@@ -459,6 +459,22 @@ def test_activation_failure_and_recovery(env, monkeypatch):
     assert scripts.get(env.home, row["id"])["state"] == "active"
 
 
+@pytest.mark.parametrize("action", ["retire", "rename"])
+def test_audit_leaves_an_inactive_script_alone_after_its_skill_moves(env, monkeypatch, action):
+    fake(monkeypatch)
+    row = scripts.review(env.home, held(env)["id"], note="test")
+    assert row["state"] == "active"
+    scripts.deactivate(env.home, row["id"], note="safe")
+    if action == "rename":
+        result = skill_writer.rename(env.home, sk1.NAME, "new-name", case=None, by="human", no_push=True)
+    else:
+        result = skill_writer.retire(env.home, sk1.NAME, case=None, by="human", no_push=True)
+    assert result.ok and not env.skill_md().exists()
+    head = git(env.home, "rev-parse", "HEAD").stdout
+    assert scripts.audit(env.home) == []
+    assert git(env.home, "rev-parse", "HEAD").stdout == head
+
+
 def test_external_files_and_lifecycle_boundaries(env, monkeypatch):
     from support import commit_all
     fake(monkeypatch)

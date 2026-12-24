@@ -24,11 +24,6 @@ on this machine. Each is data first, then a renderer over the data:
    instead of searching ~150 lessons. Computed from the lesson index (the
    cache's ``index/lessons.sqlite``) with no model call. One markdown text.
 
-:func:`build_catalogue` runs the first two and returns what a later unit
-stages (``catalogue/<surface key>.md`` and ``skills-index.yaml``). The
-neighbourhoods are a separate pair of calls (the unit that stages them calls
-both), so ``build_catalogue`` and its tests are unchanged.
-
 Read-only, by construction: this module opens files for reading only, runs no
 ``git`` command, flushes no telemetry spool, and creates no directory and no
 cache file. It calls no model. The neighbourhoods open the index file with
@@ -308,14 +303,6 @@ class SkillsOnMachine:
     not_loaded: tuple[dict[str, str], ...] = ()
     #: Things that could not be read, one sentence each.
     problems: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Catalogue:
-    surfaces: dict[str, str]  # surface key -> markdown, staged as <key>.md
-    skills_index: dict[str, Any]  # dumped as skills-index.yaml
-    unlisted: tuple[str, ...] = ()
-    unreadable: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1002,27 +989,6 @@ def render_skills_index(machine: SkillsOnMachine) -> dict[str, Any]:
         "not_loaded": [dict(item) for item in machine.not_loaded],
         "problems": list(machine.problems),
     }
-
-
-# ============================================================== the whole ===
-
-
-def build_catalogue(
-    home: Path | str,
-    *,
-    claude_dir: Path | str | None = None,
-    now: datetime | None = None,
-) -> Catalogue:
-    """Both views, rendered. Writes nothing; the caller stages the result."""
-    claude = _claude_dir(claude_dir)
-    placed = placed_lessons(home, claude_dir=claude, now=now)
-    machine = skills_on_machine(home, claude_dir=claude, placed=placed)
-    return Catalogue(
-        surfaces=render_surfaces(placed),
-        skills_index=render_skills_index(machine),
-        unlisted=placed.unlisted,
-        unreadable=placed.unreadable,
-    )
 
 
 # ================================================== lesson neighbourhoods ===
