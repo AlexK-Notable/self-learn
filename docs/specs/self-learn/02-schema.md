@@ -5157,7 +5157,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   sees them, which is what its jobs run with. A lesson's page reads
   (`locate`, `record`, `lessons`, `buckets`, `bucket`) and an inbox
   item's page reads (`inbox-item`, `packet`, `weekly-report`,
-  `host-state`) are below.
+  `host-state`) are below, and then the remaining pages' reads.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
   for ledger-only items and for transcript quotes within the budgets below.
@@ -5446,6 +5446,93 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   Hermes database opened read-only. Inbox collection can check
   `systemctl --user is-active`, and case history can run `git log` and
   `git show` for a hand-edited case.
+- **The remaining pages' reads.** Every date is a local calendar day, and
+  a value nobody recorded is null, never zero.
+  - `library` (`scope` and `name` together, default the user's own place;
+    `view`, `kind`, `cursor`, `limit` 1 to 50, `overview`, `all`):
+    `{as_of, places, place_count, totals, kind_totals, selection, matching,
+    next_cursor, restarted, rows}`. A lesson is in exactly one state:
+    `active`, `pending`, `postponed`, `retired`, `replaced` or `rejected`;
+    `seen` (active, with a sighting nobody has settled) is counted beside
+    `active` and is part of it. A place's `counts` and the `totals` count
+    the states, the place's `kinds` and `kind_totals` every readable lesson
+    by its kind (its type when it has none), whatever its state. `view` is
+    a state, `seen`, or `place` (default): the active lessons of the chosen
+    place. Every other view takes all places. `overview` gives the user's
+    place and the three fullest others, and no rows.
+    With `all`, every matching row comes in one answer: without a place,
+    of every place, with one, of that place whatever the view; without a
+    `view`, in every state. It takes no `cursor`, `limit` or `overview`.
+    Its rows leave out the lesson's text and quotes and `reason_ref`, and
+    carry `{id, scope, name, status, category, kind, type, source,
+    created_at, destination, variant, placement_class, rules_topic,
+    first_routed_at, routed_at, sightings, seen_open, first_seen,
+    last_seen, confirmed, origin, supersedes, superseded_by,
+    display_title, title_revision, title_origin}`: `sightings` as the
+    lesson counts them, `seen_open` the unsettled later sightings of an
+    active lesson with the first and last of their times, `confirmed` its
+    confirmed repeats, `origin` the `{session, at}` of its first evidence,
+    `first_routed_at` the first placement of a lesson since moved.
+  - `host-add-info` (`scope`, `name`): what registering a project's
+    folder as a host needs.
+  - `decisions` (`from`, `to`, at most 366 dates; `day`, `kind`, `cursor`,
+    `limit` 1 to 50; `outcomes`): the decided inbox items and weekly
+    reports of the range, with `days` and `by_kind` counting them over the
+    whole range. `outcomes` adds `by_outcome`, which reads every case file:
+    the cases opened in the range by outcome group (`use`, `no`, `later`,
+    `kept`; `unknown` for a verb in none), whoever decided them.
+  - `nightly-run` (`run_id`; `case_id` or `cursor`; `limit` 1 to 200,
+    default 8; `reasons`): one completed steward run's cases, `total` and
+    `outcomes` over the whole run. A row's `reason_excerpt` is the opening
+    of the reason. `reasons` reads each case of the page again and adds
+    `because`, the whole reason, with `question` and `confidence`: what
+    `case-reason` says, null for a case that does not read or fails its
+    freeze check.
+  - `case-reason` (`case_id`): that one case's `{id, outcome, question,
+    verb, confidence, because, excerpt}`, or `{id, error}`.
+  - `weekly-archive` (`before`, `limit` 1 to 12): the past weekly reports.
+  - `summary-state` (`kind`, `ref`, `packet`): the state of one written
+    summary.
+  - `nightly-week` (`end`, default today): seven dates ending at `end`,
+    each `{date, state, runs, unfinished, total, outcomes}` counted from
+    the steward runs completed on it, with `case_days`, `metrics` (hours
+    from capture to first decision; the share of the placements of the 90
+    days up to `end` replaced or retired since, each judged by its first
+    removal after the placement counted), `earliest` and `unreadable_runs`.
+    `state` is `recorded`; `unavailable` (a run record of that day has no
+    cases, or some record could not be read and nothing is known of the
+    day); `unfinished` (no run completed that day and `unfinished` runs
+    started on it and never completed, the running one included); or
+    `no-run`.
+  - `health-detail` (`details`): `metrics`, `budgets`, `jobs`, `checks`
+    and `warnings`. A job's row is its latest journal row; the steward's
+    `notes` name the decisions the ledger refused, from the latest summary
+    of each run, since a run writes its push row after its summary.
+    A row of `checks` is one check of the latest premise sweep:
+    `{lesson_id, label, expected, observed, state}`; `expected` is the
+    claim checked, null when the lesson no longer carries the probe that
+    was run. `details` adds `{lesson_title, scope, bucket, place, kind,
+    observed_at, reason, recent}`: `kind` is `probe`, `ledger` or
+    `placement`, `reason` why the check could not run or what a placement
+    check found, and `recent` that check's last observations, `{at, state,
+    observed}`, newest first, at most the three the sweep keeps.
+  - `user-model`: the model of the user (§3a.14). `user-discussion` (`id`):
+    one conversation about it (§3a.15).
+
+  Two of the older reads carry more than their pages show. `report` has
+  `flow`, `{total, cells: [{source, outcome, placement_class, n}]}`: every
+  readable lesson in exactly one cell, `outcome` its state as `library`
+  names it and `placement_class` null unless it is active, so the cells
+  sum to `total`; and its `deferred` and `suspects_dismissed` rows carry
+  `scope`, `bucket` and the title fields. The conditions feed (§3a.5) carries
+  the deferred row without them. A `config` row carries `configured` (what `config.yaml`
+  holds for the key, as written, null for nothing), `active` (false when
+  the provider in use leaves the setting out), `env_var` and `hint` (the
+  values it takes, in words). Its `value` is what is obeyed: an
+  `overseer.skill_writing` the overseer reads as off is `off`, with the
+  reason in `note` and, when `config.yaml` cannot be read, the `source`
+  `unreadable (config.yaml)`. The settings page shows both, so neither
+  names a command (09 §2.7).
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI

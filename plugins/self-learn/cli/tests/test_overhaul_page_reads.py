@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from self_learn import attention, attention_packet, cases, cli, health_page, inbox_page, premise_sweep
-from self_learn import reads, reads_wire, serve
+from self_learn import lesson_titles, reads, reads_wire, report_answers, serve
 from self_learn.primitives import fsops
 from support import make_behavior, make_env
 from test_humane_inbox import _run_world
@@ -28,6 +27,12 @@ def answer(home, read, **args):
     reply = reads.answer_without_upkeep(home, dict(v=1, home=str(home), read=read, args=args))
     assert reply["ok"], reply
     return reply["data"]
+
+
+def refused(home, read, **args):
+    reply = reads.answer_without_upkeep(home, dict(v=1, home=str(home), read=read, args=args))
+    assert reply["kind"] == reads_wire.KIND_BAD_REQUEST, reply
+    return reply["error"]
 
 
 def seed(home, index, scope="user", status="routed", replaced=None):
@@ -95,6 +100,50 @@ def test_library_pages_one_walk_per_request_and_scoped_counts(home, monkeypatch)
     assert reset["restarted"] and reset["rows"][0]["id"] == "lrn-00000064"
 
 
+def test_library_all_returns_every_lesson_in_one_answer(home, monkeypatch):
+    active = [seed(home, i) for i in range(60)]
+    project = seed(home, 90, "project")
+    pending = seed(home, 91, status="pending")
+    retired = seed(home, 92, status="superseded", replaced="canon")
+    from self_learn import library_page
+    monkeypatch.setattr(library_page, "read_events", lambda _: [
+        {"record": active[0], "kind": "recurrence-suspect", "nonce": nonce, "ts": ts}
+        for nonce, ts in (("one", "2026-10-05"), ("two", "2026-10-03"))])
+    whole = answer(home, "library", all=True)
+    rows = {r["id"]: r for r in whole["rows"]}
+    assert set(rows) == {*active, project, pending, retired} and whole["matching"] == 63
+    assert whole["next_cursor"] is None
+    row = rows[active[0]]
+    assert (row["category"], row["placement_class"], row["type"], row["source"]) == (
+        "active", "always", "behavior", "teach")
+    assert row["routed_at"] == row["first_routed_at"] == "2026-10-02T03:00:00Z"
+    assert (row["seen_open"], row["first_seen"], row["last_seen"]) == (2, "2026-10-03", "2026-10-05")
+    assert rows[retired]["superseded_by"] == "canon" and rows[pending]["placement_class"] is None
+    assert "original_excerpt" not in row and row["display_title"] == "Before opening sample 0."
+    # One place, all states; then one state of it.
+    assert len(answer(home, "library", all=True, scope="user", name="user")["rows"]) == 62
+    assert [r["id"] for r in answer(home, "library", all=True, scope="user", name="user", view="pending")["rows"]] == [pending]
+    assert [r["id"] for r in answer(home, "library", all=True, scope="project", name="s", view="place")["rows"]] == [project]
+    for extra in ({"limit": 5}, {"overview": True}, {"cursor": "a" * 24 + ":50"}):
+        assert "all takes no cursor, limit or overview" in refused(home, "library", all=True, **extra)
+    assert "unknown library view" in refused(home, "library", all=True, view="nowhere")
+    # The kinds are counted over every readable lesson, on a paged call too.
+    paged = answer(home, "library")
+    assert paged["kind_totals"] == whole["kind_totals"] == {"anti-pattern": 63}
+    assert {(p["scope"], p["name"]): p["kinds"] for p in paged["places"]}["project", "s"] == {"anti-pattern": 1}
+
+
+def test_library_all_dates_a_moved_lesson_by_its_first_placement(home):
+    from self_learn.records import Record
+    path = home / "user/resolved" / (seed(home, 1) + ".md")
+    record = Record.from_path(path)
+    record._fm["history"] = [{"event": "routing", "at": "2026-10-02T03:00:00Z", "by": "steward",
+                              "routing": {"destination": "hook", "routed_at": "2026-09-01T03:00:00Z"}}]
+    record.write(path)
+    row = answer(home, "library", all=True)["rows"][0]
+    assert (row["first_routed_at"], row["routed_at"]) == ("2026-09-01T03:00:00Z", "2026-10-02T03:00:00Z")
+
+
 def test_host_add_info_checks_only_the_registered_bucket_target(home, tmp_path):
     target = tmp_path / "host-repo"
     bucket = home / "projects" / "s"
@@ -153,6 +202,28 @@ def test_history_seeks_beyond_packet_and_verifies_the_case(tmp_path, monkeypatch
     assert answer(home, "nightly-week", end=str(date.fromisoformat(first["day"]) - timedelta(days=7)))["rows"][-1]["runs"] == 0
 
 
+def test_a_whole_nights_decisions_come_in_one_read_with_full_reasons(tmp_path, monkeypatch):
+    home, ids = _run_world(tmp_path, monkeypatch, ("route",) * 6 + ("reject",) * 5,
+                           lessons=tuple(f"lrn-0000bb{i:02}" for i in range(11)),
+                           because="The shelf record matches.\nThe signed receipt confirms it.")
+    first = answer(home, "nightly-run", run_id="run-cccccccccccc")
+    assert len(first["rows"]) == 8 and first["next"] == 8
+    assert "because" not in first["rows"][0]  # a second read of every case, so only when asked for
+    assert "between 1 and 200" in refused(home, "nightly-run", run_id="run-cccccccccccc", limit=201)
+    whole = answer(home, "nightly-run", run_id="run-cccccccccccc", limit=200, reasons=True)
+    assert {r["case_id"] for r in whole["rows"]} == set(ids) and whole["next"] is None
+    row = whole["rows"][0]
+    assert row["reason_excerpt"] == "The shelf record matches."
+    reason = answer(home, "case-reason", case_id=row["case_id"])
+    assert "signed receipt confirms it" in row["because"]
+    assert all(row[key] == reason[key] for key in ("because", "question", "confidence"))
+    found = answer(home, "decisions", outcomes=True)
+    assert found["by_outcome"] == {"use": 6, "no": 5} and found["by_kind"] == {"decided.steward-run": 1}
+    from self_learn import series
+    monkeypatch.setattr(series, "_cases", lambda *a: pytest.fail("an ordinary page read every case file"))
+    assert answer(home, "decisions")["by_kind"] == found["by_kind"]
+
+
 def test_decisions_counts_deduplicate_digest_and_keep_effects(home, monkeypatch):
     day = str(date.today())
     run = "aabbccdd"
@@ -203,9 +274,9 @@ def test_weekly_archive_and_detail_sources(home, monkeypatch):
     assert answer(home, "summary-state", kind="overseer-report", ref=day) == doc["summary"]
     assert answer(home, "summary-state", kind="inbox-item", ref="att-000000000000")["availability"] == "unavailable"
     projected = {"questions": [{"subject_id": "q-sample", "receipt": {"revision": 2}}], "impacts": []}
-    monkeypatch.setitem(sys.modules, "self_learn.report_answers", SimpleNamespace(
-        project_questions=lambda where, day_arg, rows, items: projected["questions"]
-        if where == home and day_arg == day and rows[0]["subject_id"] == "q-sample" else []))
+    monkeypatch.setattr(report_answers, "project_questions",
+                        lambda where, day_arg, rows, items: projected["questions"]
+                        if where == home and day_arg == day and rows[0]["subject_id"] == "q-sample" else [])
     assert answer(home, "weekly-report", detail=True)["questions"] == projected["questions"]
 
 
@@ -231,6 +302,44 @@ def test_jobs_and_checks_are_observations(home, monkeypatch):
     assert {"kind": "checks", "count": 1, "target": "#checks"} in got["warnings"]
     premise_sweep.observations_path(cache).unlink()
     assert answer(home, "health-detail")["checks"]["pass"] is None
+
+
+def test_each_check_says_what_it_expected_and_of_which_lesson(home):
+    from self_learn.records import Record
+    cache = attention.cache_dir(home)
+    path = home / "user/resolved" / (seed(home, 1) + ".md")
+    record = Record.from_path(path)
+    record.set_premises([{"id": "p1", "claim": "the sample unit stays installed", "source": "case-0000000a",
+                          "probe": {"kind": "package", "name": "sample"}, "holds_if": "changed",
+                          "on_change": "re-decide", "decided_at": "2026-10-02"}])
+    record.write(path)
+    sig = premise_sweep._premise_sig(record.premises[0])
+    old, stamp = "2026-10-01T10:30:00Z", "2026-10-02T10:30:00Z"
+    premise_sweep._store_state(cache, dict(last_finished_at=stamp, probes=2, placement=1))
+    def row(premise, **extra):
+        return {"sweep": stamp, "record": record.id, "premise": premise, "kind": "probe", "state": "ok",
+                "claim": "holds", "shown": "1.2", "observed_at": stamp, "psha": sig, **extra}
+    history = {"p1": [row("p1", sweep=old, observed_at=old, claim="contradicted", shown="1.1"), row("p1")],
+               "p2": [row("p2", psha="a probe the lesson no longer has")],
+               "@reach": [row("@reach", kind="placement", psha="", failing=True, shown="600 words, rank 9",
+                              detail="met 2 times in 1 session")]}
+    premise_sweep._store_history(cache, {(record.id, k): v for k, v in history.items()})
+    plain = {c["label"]: c for c in answer(home, "health-detail")["checks"]["rows"]}
+    assert plain["p1"] == {"lesson_id": record.id, "label": "p1", "expected": "the sample unit stays installed",
+                           "observed": "1.2", "state": "pass"}
+    checks = {c["label"]: c for c in answer(home, "health-detail", details=True)["checks"]["rows"]}
+    assert all({**checks[label], **row} == checks[label] for label, row in plain.items())
+    one = checks["p1"]
+    assert one["expected"] == "the sample unit stays installed" and one["observed"] == "1.2"
+    assert (one["lesson_title"], one["scope"], one["bucket"], one["kind"]) == (
+        "Before opening sample 1.", "user", "user", "probe")
+    assert one["place"] and one["observed_at"] == stamp
+    assert one["recent"] == [{"at": stamp, "state": "pass", "observed": "1.2"},
+                             {"at": old, "state": "fail", "observed": "1.1"}]
+    assert checks["@reach"]["expected"] == "a session loads the file this lesson was placed in"
+    assert (checks["@reach"]["state"], checks["@reach"]["observed"], checks["@reach"]["reason"]) == (
+        "fail", "600 words, rank 9", "met 2 times in 1 session")
+    assert checks["p2"]["expected"] is None
 
 
 @pytest.mark.parametrize("read,args", [
@@ -287,7 +396,7 @@ def test_placement_and_rechecks_use_the_actual_lesson_id(tmp_path, monkeypatch):
     (folder / "1234abcd.json").write_text(json.dumps({"actor": "overseer", "date": day, "status": "complete",
                                                        "findings": [{"case": cid, "kind": "examined"}]}))
     title = dict(display_title="A checked title", title_origin="owner", title_revision=2)
-    monkeypatch.setitem(sys.modules, "self_learn.lesson_titles", SimpleNamespace(resolve_title=lambda r: title))
+    monkeypatch.setattr(lesson_titles, "resolve_title", lambda r: title)
     read = answer(home, "record", record_id=lesson)
     assert read["record"]["display_title"] == title["display_title"]
     assert "signed receipt confirms it" in read["links"]["placement"]["reason_excerpt"]
@@ -321,7 +430,7 @@ def test_report_question_inbox_and_dated_report_use_one_receipt(home, monkeypatc
     def project(h, d, rows, *, items):
         assert h == home and d == day and items == [item]
         return [{**rows[0], "receipt": {"revision": 3}, "item_id": item["id"]}]
-    monkeypatch.setitem(sys.modules, "self_learn.report_answers", SimpleNamespace(project_questions=project))
+    monkeypatch.setattr(report_answers, "project_questions", project)
     inbox = answer(home, "inbox-item", item_id=item["id"], list=True, report_question=True)
     week = answer(home, "weekly-report", date=day, detail=True)
     assert inbox["report_question"] == week["questions"][0]
@@ -341,6 +450,26 @@ def test_existing_runner_observations_keep_timestamp_and_outcome_separate(home):
     job = answer(home, "health-detail")["jobs"][0]
     assert job["state"] == "held" and job["observed_at"] == "2026-10-01T05:00:00Z"
     assert job["started_at"] is None and job["finished_at"] is None
+
+
+def test_health_lists_refused_decisions_written_before_the_push_row(home):
+    """A steward run appends its push row after its summary, and one night
+    can drive two runs; the held decisions come from each run's summary."""
+    def row(minute, run, status, **extra):
+        return {"ts": f"2026-10-01T05:{minute:02}:00Z", "run_id": run, "status": status, **extra}
+    held = row(1, "run-aaaaaaaaaaaa", "partial", coverage={}, ledger_held=["lrn-aa000001: held"])
+    rows = [held, row(2, "run-bbbbbbbbbbbb", "applied", coverage={}), row(3, "run-bbbbbbbbbbbb", "push", ok=True)]
+    journal = attention.cache_dir(home) / "steward" / "journal.jsonl"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    job = answer(home, "health-detail")["jobs"][0]
+    assert job["result"] == "push" and job["notes"] == ["lrn-aa000001: held"]
+    # The run that held it finished later: nothing is held any more.
+    rows += [row(4, "run-aaaaaaaaaaaa", "applied", coverage={}), row(5, "run-aaaaaaaaaaaa", "push", ok=True)]
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    job = answer(home, "health-detail")["jobs"][0]
+    assert (job["job"], job["result"], job["observed_at"]) == ("steward", "push", "2026-10-01T05:05:00Z")
+    assert "notes" not in job
 
 
 def test_older_route_effect_requires_one_matching_frozen_case(tmp_path, monkeypatch):
@@ -448,6 +577,35 @@ def test_window_metrics_count_only_dated_pairs_and_bound_the_cohort(home, monkey
     after = health_page.nightly_week(home, date(2026, 10, 8))["metrics"]["replacement"]
     assert (before["percent"], before["known"]) == (0, 2)
     assert (after["replaced"], after["eligible"], after["percent"]) == (1, 2, 50)
+
+
+def test_a_lesson_removed_before_its_current_placement_keeps_a_known_outcome(home, monkeypatch):
+    from support import commit_all
+    rid = seed(home, 2)
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-10-01T18:00:00Z")
+    commit_all(home, f"self-learn: retire {rid}")
+    # Reopened, placed again on 2 October, then replaced on 7 October.
+    seed(home, 2, replaced="lrn-00000001")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-10-07T18:00:00Z")
+    commit_all(home, f"self-learn: supersede {rid} with lrn-00000001")
+    before = health_page.nightly_week(home, date(2026, 10, 5))["metrics"]["replacement"]
+    after = health_page.nightly_week(home, date(2026, 10, 8))["metrics"]["replacement"]
+    assert (before["replaced"], before["percent"]) == (0, 0)
+    assert (after["replaced"], after["percent"]) == (1, 100)
+
+
+def test_a_nightly_review_that_never_completed_is_unfinished_not_absent(home):
+    folder = home / "cases/runs"
+    folder.mkdir(parents=True)
+    (folder / "run-aaaaaaaaaaaa.json").write_text(json.dumps({
+        "actor": "steward", "run_id": "run-aaaaaaaaaaaa", "status": "running", "cases": {},
+        "started_at": "2026-10-04T12:00:00Z", "completed_at": None}))
+    nights = {r["date"]: r for r in answer(home, "nightly-week", end="2026-10-05")["rows"]}
+    assert (nights["2026-10-04"]["state"], nights["2026-10-04"]["unfinished"]) == ("unfinished", 1)
+    assert nights["2026-10-04"]["runs"] == 0 and nights["2026-10-04"]["total"] is None
+    assert (nights["2026-10-05"]["state"], nights["2026-10-05"]["unfinished"]) == ("no-run", 0)
+    # A later week offers the way back to it.
+    assert answer(home, "nightly-week", end="2026-11-05")["earliest"] == "2026-10-04"
 
 
 def test_inbox_run_selects_its_own_edition_or_reports_it_missing(home):

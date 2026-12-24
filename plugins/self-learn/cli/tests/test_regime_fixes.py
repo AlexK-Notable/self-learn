@@ -121,6 +121,8 @@ def test_report_counts_each_terminal_status(env, capsys):
     assert len(facts["deferred"]) == 1
     # the 2026-01-01 deferral is past due — overdue must be positive
     assert facts["deferred"][0]["overdue_days"] > 0
+    assert (facts["deferred"][0]["scope"], facts["deferred"][0]["bucket"]) == ("skill", "s")
+    assert facts["deferred"][0]["display_title"] == "About to edit .storage while HA is running."
 
 
 # --------------------------------------------------------- spool locking

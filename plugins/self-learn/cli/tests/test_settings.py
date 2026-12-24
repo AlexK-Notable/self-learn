@@ -573,6 +573,34 @@ def test_note_field_names_the_fold_when_provider_name_config_value_is_off_whitel
     assert row_folded["note"] == "'off-whitelist-value' folded to 'anthropic'"
 
 
+@pytest.mark.parametrize("text, source, says", [
+    ("overseer:\n  skill_writing: false\n", "config:overseer.skill_writing", "config.yaml holds false, "),
+    ("overseer: [\n", "unreadable (config.yaml)", "config.yaml could not be read"),
+])
+def test_setting_row_shows_the_skill_writing_value_the_overseer_obeys(tmp_path, text, source, says):
+    home = tmp_path / "home"
+    home.mkdir()
+    setting = settings.by_name("overseer.skill_writing")
+    assert settings.setting_row(home, setting)["value"] == "on"  # control: no file, the default
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+    row = settings.setting_row(home, setting)
+    assert (row["value"], row["source"], row["warn"]) == ("off", source, None)
+    assert row["note"].startswith(says) and row["note"].endswith("changes as a draft.")
+    # The settings page shows the note and spells out no command (09 §2.7).
+    assert "self-learn" not in row["note"] and "`" not in row["note"]
+
+
+def test_setting_row_says_what_was_written_when_something_else_governs(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _write_config(home, "provider", "name", "bedrock")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_PROVIDER_NAME", "anthropic")
+    row = settings.setting_row(home, settings.by_name("provider.name"))
+    assert (row["value"], row["configured"], row["active"]) == ("anthropic", "bedrock", True)
+    assert row["env_var"] == settings.by_name("provider.name").env_var and "bedrock" in str(row["hint"])
+    gated = next(s for s in settings.REGISTRY if s.enabled_when is not None and not s.enabled_when("anthropic"))
+    assert settings.setting_row(home, gated)["active"] is False
+
+
 def test_preflight_detail_carries_note_in_both_info_and_warn_branches(tmp_path, monkeypatch):
     """r6-m1(b) (dispatch requirement 4): BOTH of `preflight`'s two
     branches -- the ordinary INFO row AND the WARN/override row -- must

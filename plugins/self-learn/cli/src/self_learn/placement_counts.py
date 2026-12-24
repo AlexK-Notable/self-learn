@@ -12,6 +12,8 @@ from what the ledger already records -- no new store:
   the lesson's current one and each one a later re-route displaced into its
   ``history`` (``event: routing``), so a lesson placed and then moved counts
   in both places;
+- the flow (:func:`flow`): every lesson once, by where it came from and
+  what became of it;
 - left the always-loaded file in the window, one count per lesson:
   a re-route away (a displaced ``always`` routing block whose displacement
   falls in the window, the lesson now placed elsewhere), and a removal the
@@ -35,13 +37,10 @@ from typing import Iterable
 from .always_loaded import PLACEMENT_CLASSES, placement_class
 from .records import Record, is_retirement
 
-__all__ = ["WINDOW_DAYS", "LEFT_REASONS", "live_split", "window_counts"]
+__all__ = ["WINDOW_DAYS", "flow", "live_split", "window_counts"]
 
 #: The window of the "last 30 days" line.
 WINDOW_DAYS = 30
-
-#: How a lesson left the always-loaded file.
-LEFT_REASONS = ("moved", "retired", "rejected")
 
 _REMOVAL_VERBS = frozenset({"retire", "grad" + "uate", "supersede", "reject", "replace"})
 
@@ -72,6 +71,22 @@ def live_split(live: Iterable[Record]) -> dict[str, int]:
         if klass is not None:
             out[klass] += 1
     return out
+
+
+def flow(records: Iterable[Record]) -> dict:
+    """``{"total", "cells": [{"source", "outcome", "placement_class", "n"}]}``:
+    each lesson counted in exactly one cell, so the cells sum to the total.
+    ``outcome`` is the library's state (:func:`library_page.category`);
+    ``placement_class`` is null unless the lesson is in use (``active``)."""
+    from .library_page import category  # deferred: it imports this module
+
+    cells: Counter = Counter()
+    for record in records:
+        outcome = category(record)
+        cells[record.source, outcome, _class_of(record, record.routing) if outcome == "active" else None] += 1
+    return {"total": cells.total(), "cells": [
+        dict(source=source, outcome=outcome, placement_class=klass, n=n)
+        for (source, outcome, klass), n in sorted(cells.items(), key=lambda c: (-c[1], str(c[0])))]}
 
 
 def _manifest_rows(home: Path) -> Iterable[dict]:

@@ -135,7 +135,6 @@ _MODEL_SETTINGS = (
 )
 
 _STEWARD_RUN_KEYS = ("last_run_at", "last_run_outcome", "cases_since_overseer")
-_OVERSEER_RUN_KEYS = ("last_run_at", "last_examined_at")
 
 
 #: Row fields of `report.gather` that carry lesson BODY text, per report
@@ -145,10 +144,12 @@ _OVERSEER_RUN_KEYS = ("last_run_at", "last_examined_at")
 #: line of the lesson's Trigger/Fact section (`ledger_ops.record_title`)
 #: -- for the UI's pages; the feed drops it and keeps the row's ids,
 #: places and counts. A missing generated title can expose the same text
-#: through the UI’s display_title fallback.
+#: through the UI’s display_title fallback. A `deferred` row's place and
+#: title fields are for the pages only: the feed keeps the row it always had.
 _BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "routed_live": ("title", "display_title"),
     "recurrence_suspects": ("title", "display_title"),
+    "deferred": ("scope", "display_title", "title_revision", "title_origin"),
 }
 
 

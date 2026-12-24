@@ -584,7 +584,7 @@ def hand_step_groups(steps: list[dict]) -> list[dict]:
     return groups
 
 
-def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
+def ledger_metrics(home: Path | str, *, today: date | None = None, records: list[Record] | None = None) -> dict:
     """The 04 §Success-metrics counters (T19) — counted, never modeled;
     computed from the ledger + git on demand, no state files:
 
@@ -601,6 +601,9 @@ def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
     - ``routed_and_corrected``: routed lessons later CORRECTIVELY
       superseded — excludes ``superseded_by: canon`` graduations, which
       are successes (04; blind adjudication 2026-07-12).
+
+    *records* are the ledger's readable lessons when the caller has already
+    walked them.
     """
     home = Path(home)
     # M-B: ONE clock for membership+age (domain.is_queued/record_age_days)
@@ -613,7 +616,7 @@ def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
     triage_days: list[int] = []
     pending_ages: list[int] = []
     corrected = 0
-    for record in _walk_records(home):
+    for record in _walk_records(home) if records is None else records:
         if domain.is_queued(record, now):
             pending_ages.append(domain.record_age_days(record, now))
             continue
@@ -2272,6 +2275,9 @@ def gather(
                         suspects_dismissed.append(
                             {
                                 "id": record.id,
+                                "scope": bucket.scope,
+                                "bucket": bucket.name,
+                                **resolve_title(record),
                                 "ref": entry.get("ref"),
                                 "ts": entry.get("ts"),
                                 "dismissed_at": entry.get("dismissed_at"),
@@ -2341,7 +2347,9 @@ def gather(
                     deferred.append(
                         {
                             "id": record.id,
+                            "scope": bucket.scope,
                             "bucket": bucket.name,
+                            **resolve_title(record),
                             "until": str(record.deferred_until),
                             # positive = past due; filled below
                             "overdue_days": None,
@@ -2389,6 +2397,8 @@ def gather(
         # these split it by where a lesson loads, and count the last 30 days.
         "placements": placement_counts.live_split(live_records),
         "placements_recent": placement_counts.window_counts(home, all_records, today),
+        # Every lesson once, from its source to what became of it.
+        "flow": placement_counts.flow(all_records),
         "routed_live": sorted(
             routed_live, key=lambda r: -(r["routed_days_ago"] or 0)
         ),

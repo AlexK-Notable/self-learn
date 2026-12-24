@@ -12,32 +12,48 @@ this user can open (:mod:`reads_wire`).
 Each read here is the value its command prints as JSON, made by the same
 function, so the two cannot answer differently:
 
-=========== ====================================================
-read        the command
-=========== ====================================================
-attention   ``self-learn attention --json``
-list        ``self-learn list --json`` and its flags
-status      ``self-learn status --json`` (``fast``: ``--fast``)
-report      ``self-learn report --json --no-flush``
-mine-status ``self-learn mine status --json``
-config      ``self-learn config get --json``
-locate      ``self-learn read locate`` (where one lesson lives)
-record      ``self-learn read record`` (one lesson's whole page)
-lessons     ``self-learn read lessons`` (many lessons at once)
-buckets     ``self-learn read buckets`` (every bucket)
-bucket      ``self-learn read bucket`` (one bucket and its clusters)
-packet      ``self-learn attention packet <id> --json``, unless the
-            item exceeds the transcript budget or names files (``look_at``)
-inbox-item  ``self-learn read inbox-item`` (one inbox item's page)
-weekly-     ``self-learn read weekly-report`` (the overseer's
-report      weekly report and the dates of the others)
-host-state  ``self-learn read host-state`` (the autosync-pause
-            sentinel and the heartbeat's next job)
-=========== ====================================================
+=============== ====================================================
+read            what it answers
+=============== ====================================================
+attention       ``self-learn attention --json``
+list            ``self-learn list --json`` and its flags
+status          ``self-learn status --json`` (``fast``: ``--fast``)
+report          ``self-learn report --json --no-flush``
+mine-status     ``self-learn mine status --json``
+config          ``self-learn config get --json``
+packet          ``self-learn attention packet <id> --json``, unless
+                the item exceeds the transcript budget or names
+                files (``look_at``)
+locate          where one lesson lives
+record          one lesson's whole page
+lessons         many lessons at once, by id
+buckets         every bucket
+bucket          one bucket and its clusters
+inbox-item      one inbox item's page
+weekly-report   the overseer's weekly report and the dates of the
+                others
+host-state      the autosync-pause sentinel and the heartbeat's
+                next job
+library         the places, their totals, and a page of lesson rows
+                or (``all``) every row
+host-add-info   what registering a place's folder as a host needs
+decisions       what was decided over a range of dates, with
+                (``outcomes``) counts by outcome
+nightly-run     one nightly review's decisions, with (``reasons``)
+                the whole reason of each
+case-reason     why one case was decided as it was
+weekly-archive  past weekly reports, newest first
+summary-state   whether a written summary exists and is current
+health-detail   jobs, word limits and the premise checks, with
+                (``details``) each check's lesson and history
+nightly-week    seven nights of steward runs
+user-model      what self-learn believes about the person
+user-discussion one conversation about that model
+=============== ====================================================
 
-``self-learn read NAME --args JSON`` prints any read above, made by
-:func:`answer_without_upkeep`; ``locate`` to ``bucket`` and the last three
-have no other command.
+The first seven answer what the command shown prints. The rest have no
+other command: ``self-learn read NAME --args JSON`` prints any read above,
+made by :func:`answer_without_upkeep`.
 
 Reads leave the ledger unchanged. Fast status briefly tries the commit
 lock. Reads can update the lesson-header cache, and SQLite can create WAL
@@ -501,14 +517,19 @@ def _cursor(args: dict) -> str | None:
 
 def _read_library(home: Path, args: dict) -> dict:
     from . import library_page
-    _only(args, "scope", "name", "view", "kind", "cursor", "limit", "overview")
+    _only(args, "scope", "name", "view", "kind", "cursor", "limit", "overview", "all")
     scope, name = _text(args, "scope"), _text(args, "name")
-    view = _text(args, "view") or "place"
+    whole = _flag(args, "all")
+    if whole and (_flag(args, "overview") or "cursor" in args or "limit" in args):
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "all takes no cursor, limit or overview")
+    view = _text(args, "view") or (None if whole else "place")
     if (scope is None) != (name is None) or (scope and scope not in ("project", "user", "skill")):
         raise ReadRefused(wire.KIND_BAD_REQUEST, "choose a place by scope and name together")
-    if view not in library_page.VIEWS:
+    if view not in library_page.VIEWS and not (whole and view is None):
         raise ReadRefused(wire.KIND_BAD_REQUEST, "unknown library view")
     _gate(home)
+    if whole:
+        return library_page.library(home, scope=scope, name=name, view=view, kind=_text(args, "kind"), whole=True)
     return library_page.library(home, scope=scope or "user", name=name or "user", view=view,
                                 kind=_text(args, "kind"), cursor=_cursor(args),
                                 limit=_number(args, "limit", 50, 1, 50), overview=_flag(args, "overview"))
@@ -525,7 +546,7 @@ def _read_host_add_info(home: Path, args: dict) -> dict:
 
 def _read_decisions(home: Path, args: dict) -> dict:
     from . import decision_page
-    _only(args, "from", "to", "day", "kind", "cursor", "limit")
+    _only(args, "from", "to", "day", "kind", "cursor", "limit", "outcomes")
     end = _day(args, "to") or date.today()
     start = _day(args, "from") or end - timedelta(days=20)
     if not 0 <= calendar_days(start, end) < 366:
@@ -536,18 +557,19 @@ def _read_decisions(home: Path, args: dict) -> dict:
     _gate(home)
     _own_ledger(home)
     return decision_page.decisions(home, start=str(start), end=str(end), day=day, kind=_text(args, "kind"),
-                                   cursor=_cursor(args), limit=_number(args, "limit", 50, 1, 50))
+                                   cursor=_cursor(args), limit=_number(args, "limit", 50, 1, 50),
+                                   outcomes=_flag(args, "outcomes"))
 
 
 def _read_nightly_run(home: Path, args: dict) -> dict:
     from . import cases, decision_page
-    _only(args, "run_id", "case_id", "cursor", "limit")
+    _only(args, "run_id", "case_id", "cursor", "limit", "reasons")
     run = _id(args, "run_id", r"(?:run-)?[0-9a-f]{6,32}")
     case = _id(args, "case_id", cases.CASE_ID_RE.pattern) if "case_id" in args else None
     if case and "cursor" in args:
         raise ReadRefused(wire.KIND_BAD_REQUEST, "choose case_id or cursor")
     return decision_page.nightly_run(home, run, case_id=case, offset=_number(args, "cursor", 0, 0, 2**31),
-                                     limit=_number(args, "limit", 8, 1, 8))
+                                     limit=_number(args, "limit", 8, 1, 200), reasons=_flag(args, "reasons"))
 
 
 def _read_case_reason(home: Path, args: dict) -> dict:
@@ -593,10 +615,10 @@ def _read_summary_state(home: Path, args: dict) -> dict:
 
 def _read_health_detail(home: Path, args: dict) -> dict:
     from . import health_page
-    _only(args)
+    _only(args, "details")
     _gate(home)
     _own_ledger(home)
-    return health_page.health_detail(home)
+    return health_page.health_detail(home, details=_flag(args, "details"))
 
 
 def _read_nightly_week(home: Path, args: dict) -> dict:
@@ -1124,15 +1146,13 @@ def _load_readers() -> None:
         # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
         decision_page, health_page, library_page, page_slice, premise_sweep, summarise, weekly_facts,
-        ledger, ledger_ops, places, provenance, record_cache, record_page, records, refs, report,
+        ledger, ledger_ops, lesson_titles, places, provenance, record_cache, record_page, records, refs, report,
+        report_answers,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
     from .portrait import discuss  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401
-
-    record_page.optional_producer("lesson_titles")
-    record_page.optional_producer("report_answers")
 
     # Bind the lazy platform backends before a landing can change them.
     fsops._backend()  # noqa: SLF001

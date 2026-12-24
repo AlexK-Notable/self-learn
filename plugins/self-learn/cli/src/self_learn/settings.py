@@ -119,6 +119,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import os
 import re
 import shlex
@@ -2603,6 +2604,23 @@ def skill_writing_misread(home: Path | str) -> str | None:
     )
 
 
+def _skill_writing_off(home: Path | str) -> tuple[str, str] | None:
+    """The source and the note of the settings row while
+    :func:`skill_writing_misread` holds, else ``None``. The page shows both
+    and names no command (09 §2.7), so they are not that function's WARN."""
+    if skill_writing_misread(home) is None:
+        return None
+    from .record_page import plain as plain_value
+
+    outcome = "so the weekly job takes it as off and keeps every skill it builds or changes as a draft."
+    found = config.settings_leaf(home, "overseer", "skill_writing")
+    if found is None:
+        broken = skill_writing_config_unreadable(home)
+        return "unreadable (config.yaml)", f"config.yaml {broken}, {outcome}"
+    written = json.dumps(plain_value(found[1]), ensure_ascii=False)
+    return "config:overseer.skill_writing", f"config.yaml holds {written}, which is not on or off, {outcome}"
+
+
 def host_extra_roots(home: Path | str) -> tuple[list[Path], list[str]]:
     """The roots ``hosts.extra_roots`` lists that count, and one sentence per
     listed root that does not. A root counts when it is an absolute path to an
@@ -2795,10 +2813,22 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
     it"), and this is the one place that text is computed for JSON
     consumers, so the CLI table (`preflight`) and the page can never
     drift apart."""
+    from .record_page import plain as plain_value
     from .settings_plain import plain_for  # deferred: it imports this module
 
-    value, source = resolve_setting(home, setting)
+    # A value the overseer reads as `off` while the resolver falls
+    # through to the default `on` is shown as what is obeyed, with the reason
+    # in `note` (`warn` stays the active-override sentence alone, which the
+    # settings page introduces as one).
+    off = _skill_writing_off(home) if setting.name == "overseer.skill_writing" else None
+    if off is not None:
+        value, (source, note) = "off", off
+    else:
+        value, source = resolve_setting(home, setting)
+        note = _fold_note(home, setting, source)
     plain = plain_for(setting.name)
+    written = (config.settings_leaf(home, setting.config_section, setting.config_key)
+               if setting.config_section is not None and setting.config_key is not None else None)
     return {
         "name": setting.name,
         "value": value,
@@ -2816,8 +2846,15 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         "warn": _override_warn_text(setting) if source.startswith("override:") else None,
         # M-S (S-58, r5-m1(c)): the fold detail, named `note` outright
         # (not hedged as "e.g.") -- `None` unless the answering rung's
-        # raw value was actually folded by `validate`.
-        "note": _fold_note(home, setting, source),
+        # raw value was actually folded by `validate`, or read as off (above).
+        "note": note,
+        # What config.yaml holds for this key, as written: null when it holds
+        # none. An environment variable, an override or an inactive setting
+        # can leave it without effect.
+        "configured": plain_value(written[1]) if written is not None else None,
+        "active": not source.startswith("inactive"),
+        "env_var": setting.env_var,
+        "hint": setting.accepts_hint or setting.validate_hint,
     }
 
 
