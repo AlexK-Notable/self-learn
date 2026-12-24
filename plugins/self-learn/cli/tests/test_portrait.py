@@ -7,6 +7,7 @@ goes down with one bad row."""
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -191,6 +192,28 @@ def test_an_unreadable_transcript_is_retried_past_the_bookmark(home, monkeypatch
     assert (moments.load(home).through, moments.load(home).turns) == ("2026-01-04T10:00:00.000Z", 4)
 
 
+def test_a_deleted_transcript_leaves_the_retry_list(home, monkeypatch):
+    write(home, S1, typed("Sew the spine.", "2026-01-01T10:00:00.000Z", "early"))
+    original = Path.open
+
+    def open_path(path, mode="r", *args, **kwargs):
+        if path.name == f"{S1}.jsonl" and mode == "rb" and path.exists():
+            raise PermissionError("blocked for this run")
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+    assert reader.read(home)["chunks"] == 0
+    retry_path = call.cache_dir(home) / "unreadable.json"
+    assert json.loads(retry_path.read_text()) == {f"p/{S1}.jsonl": ""}
+
+    (home.parent / "projects" / "p" / f"{S1}.jsonl").unlink()
+    write(home, S2, typed("Try a new needle.", "2026-01-04T10:00:00.000Z", "new"))
+    model(monkeypatch, {"moments": []})
+    assert reader.read(home)["turns"] == 1
+    assert json.loads(retry_path.read_text()) == {}
+    assert "turn_ids" not in moments.jsonl(moments.path(home))[-1]
+
+
 def test_no_login_is_never_held_against_the_text(home, monkeypatch):
     write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
 
@@ -334,6 +357,40 @@ def test_guesses_are_made_only_on_what_was_not_learned(home, monkeypatch):
 
 
 # ------------------------------------------------------------------- the page
+
+
+def test_the_page_uses_local_days_for_evidence_skips_and_forecasts(home, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("requires a selectable process timezone")
+    sunday = "2026-01-12T04:30:00Z"
+    monday = "2026-01-13T04:30:00Z"
+    ids = seed(home, 3, at=sunday)
+    opposite = seed(home, 1, start=4, at=monday)
+    draft = proposal(ids)
+    draft["changes"][0]["against"] = opposite
+    model(monkeypatch, draft)
+    distil.distil(home)
+    moments.append(home, moments.path(home), [
+        {"op": "read", "from": sunday, "through": monday, "turns": 2, "sessions": [S1], "passed_over": True},
+    ], subject="seed skipped reading")
+    moments.append(home, foresight.path(home), [{"at": sunday, "verdict": "same"}], subject="seed guess")
+
+    try:
+        with monkeypatch.context() as local:
+            local.setenv("TZ", "PST8PDT")
+            time.tzset()
+            shown = page.data(home)
+    finally:
+        time.tzset()
+
+    (belief,) = shown["principles"]
+    assert "last on 11 January" in belief["strength"]
+    evidence = belief["evidence"]
+    assert (evidence["first"], evidence["last"]) == ("2026-01-11", "2026-01-11")
+    assert evidence["held_on"] == ["2026-01-11"] * 3
+    assert evidence["opposite_on"] == ["2026-01-12"]
+    assert shown["reading"]["skipped"] == {"turns": 2, "conversations": 1, "from": "2026-01-11", "to": "2026-01-12"}
+    assert shown["foresight"]["by_week"] == [{"week": "2026-01-05", "same": 1, "partly": 0, "different": 0}]
 
 
 def test_the_page_counts_evidence_beyond_its_display_limits(home, monkeypatch):

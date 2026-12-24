@@ -136,12 +136,13 @@ def read(home: Path, *, limit: int | None = None, say: Any = lambda _line: None)
     known = moments.load(home, retry_after=min(pending.values(), default=None))
     until = (datetime.now(timezone.utc) - SETTLE).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     still_unreadable = pending.copy()
-    found_turns = words.turns(home, after=known.through, until=until, retry=still_unreadable)
+    reopened: dict[str, str] = {}
+    found_turns = words.turns(home, after=known.through, until=until, retry=still_unreadable, reopened=reopened)
     waiting = words.chunks((t for t in found_turns if t.uuid not in known.read_ids), CHUNK_CHARS)
-    retrying = pending | still_unreadable
+    retrying = still_unreadable | reopened
     if retrying != pending:
         retry_path.parent.mkdir(parents=True, exist_ok=True)
-        # Save newly discovered gaps before the ledger bookmark can move past them.
+        # Save the updated retry list before the ledger bookmark can move past a new gap.
         fsops.private_write(retry_path, json.dumps(retrying))
     todo = waiting[:limit] if limit else waiting
     done = {"chunks": 0, "left": len(waiting), "turns": 0, "skipped": 0, "moments": 0, "refused": 0, "problem": None}

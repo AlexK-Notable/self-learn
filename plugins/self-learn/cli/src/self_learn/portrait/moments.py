@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -85,8 +85,10 @@ def load(home: Path, *, retry_after: str | None = None) -> Store:
         elif row.get("op") == "moment" and row.get("id"):
             found[row["id"]] = row
     ordered = dict(sorted(found.items(), key=lambda kv: str(kv[1].get("at"))))
+    first = local_day(skipped_from) if not missing_start else None
+    last = local_day(skipped_to)
     skipped = Skipped(skipped_turns, len(skipped_sessions),
-                      skipped_from[:10] if skipped_from and not missing_start else None, skipped_to[:10] or None)
+                      first.isoformat() if first else None, last.isoformat() if last else None)
     return Store(ordered, through, turns, len(sessions), skipped, read_ids)
 
 
@@ -113,13 +115,20 @@ def session_of(moment: dict) -> str:
     return str(moment.get("ref") or "").removeprefix("transcript:").partition("#")[0]
 
 
+def local_day(at: str | None) -> date | None:
+    """The calendar day in the same local time zone as the moment list."""
+    if not at:
+        return None
+    try:
+        return datetime.fromisoformat(str(at)).astimezone().date()
+    except ValueError:
+        return None
+
+
 def day_words(at: str | None) -> str:
     """``2026-12-03T...`` as ``3 December``."""
-    try:
-        day = datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone()
-    except ValueError:
-        return str(at or "")[:10]
-    return f"{day.day} {day.strftime('%B')}"
+    day = local_day(at)
+    return f"{day.day} {day.strftime('%B')}" if day else str(at or "")[:10]
 
 
 _COUNT = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")

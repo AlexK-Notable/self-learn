@@ -87,8 +87,8 @@ def data(home: Path | str) -> dict[str, Any]:
         rows = sorted((known[m] for m in e.get("moments") or [] if m in known),
                       key=lambda m: str(m["at"]), reverse=True)
         against = [known[m] for m in e.get("against") or [] if m in known]
-        held_on = [str(m["at"])[:10] for m in reversed(rows)]
-        opposite_on = sorted(str(m["at"])[:10] for m in against)
+        held_on = [day.isoformat() for m in reversed(rows) if (day := moments.local_day(m.get("at"))) is not None]
+        opposite_on = sorted(day.isoformat() for m in against if (day := moments.local_day(m.get("at"))) is not None)
         since = holds.get(e["id"])
         mine = e.get("source") == "own-words"
         lapsed = e["status"] == "LAPSED"

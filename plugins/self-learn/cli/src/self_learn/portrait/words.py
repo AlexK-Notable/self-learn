@@ -151,21 +151,25 @@ def _session_turns(path: Path, sent: provenance.SentIndex, after: str, until: st
                        ask.redact(before[-BEFORE_CHARS:]))
 
 
-def turns(home: Path, *, after: str, until: str, retry: dict[str, str] | None = None) -> list[Turn]:
+def turns(home: Path, *, after: str, until: str, retry: dict[str, str] | None = None,
+          reopened: dict[str, str] | None = None) -> list[Turn]:
     """Every turn typed after *after* and up to *until* (ISO UTC), oldest
     first. A resumed or forked session repeats earlier rows with their old
     id and time, so each id is taken once. *retry* carries the earlier
-    bookmarks of unreadable paths and is updated with this scan's outcomes."""
+    bookmarks of unreadable paths and is updated with this scan's outcomes.
+    Bookmarks for reopened files move to *reopened* until their backlog is handled."""
     root = miner.transcripts_root(home)
     if not root.is_dir():
         return []
     skipped, scheduled = miner.skip_sessions(home), miner.mined_scheduled_jobs(home)
     pending = retry if retry is not None else {}
+    unlisted = set(pending)
     oldest = provenance._epoch(after) or 0.0  # noqa: SLF001
     sent = refs.sent_index([root])
     found: dict[str, Turn] = {}
     for path in sorted(miner._session_paths(root)):  # noqa: SLF001
         key = path.relative_to(root).as_posix()
+        unlisted.discard(key)
         if path.stem in skipped:
             pending.pop(key, None)
             continue
@@ -173,12 +177,19 @@ def turns(home: Path, *, after: str, until: str, retry: dict[str, str] | None = 
             if key not in pending and path.stat().st_mtime < oldest:
                 continue
             scanned = list(_session_turns(path, sent, pending.get(key, after), until, scheduled))
+        except FileNotFoundError:
+            pending.pop(key, None)
+            continue
         except OSError:
             pending.setdefault(key, after)
             continue
-        pending.pop(key, None)
+        bookmark = pending.pop(key, None)
+        if bookmark is not None and reopened is not None:
+            reopened[key] = bookmark
         for turn in scanned:
             found.setdefault(turn.uuid, turn)
+    for key in unlisted:
+        pending.pop(key)
     return sorted(found.values(), key=lambda t: (t.at, t.uuid))
 
 
