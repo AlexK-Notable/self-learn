@@ -19,6 +19,7 @@ attention   ``self-learn attention --json``
 list        ``self-learn list --json`` and its flags
 status      ``self-learn status --json`` (``fast``: ``--fast``)
 report      ``self-learn report --json --no-flush``
+rule-use    ``self-learn read rule-use`` (one row per live rule)
 mine-status ``self-learn mine status --json``
 config      ``self-learn config get --json``
 locate      ``self-learn read locate`` (where one lesson lives)
@@ -91,6 +92,7 @@ from typing import Any, Callable
 from .primitives.chrono import calendar_days
 
 from . import reads_wire as wire
+from . import rule_use
 
 #: Requests answered at once. More wait their turn for a moment and are
 #: then told to ask the command.
@@ -642,6 +644,7 @@ READS: dict[str, Callable[[Path, dict], Any]] = {
     "list": _read_list,
     "status": _read_status,
     "report": _read_report,
+    "rule-use": rule_use.read,
     "mine-status": _read_mine_status,
     "config": _read_config,
     "locate": _read_locate,

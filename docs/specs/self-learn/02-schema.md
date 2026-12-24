@@ -5162,6 +5162,23 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   job or a model call is ever offered. An inbox item's packet is offered
   for ledger-only items and for transcript quotes within the budgets below.
   Named files and larger transcript reads go to a command the UI can stop.
+- **`rule-use`** (2026-12-24). Optional integer `days` (1–36500, default
+  30). Returns `as_of`, `window_days`, earliest inventory `observed_since`,
+  `observed_sessions`, `unobserved_sessions` (dated sessions only) and
+  `rows` for every live rule with its place, routing
+  and compiled word count (null for scripts). In the trailing UTC window
+  `reached` counts distinct observed sessions overall and per way (11 §4.3).
+  `set_off` counts sessions with on-demand rules loads, skill opens or hook
+  messages. Only hooks have warning and block totals. A silent hook leaves
+  no trace. Unobservable figures have `observable: false` and null counts.
+  `judged` is a sample of the nightly reader's opinions from filed `fire`
+  events, including predecessor checks, with no proof of presence or
+  compliance. `came_back` counts reports by report time, accepted and
+  dismissed entries plus still-open `recurrence-suspect` nonces, once each.
+  Only judgements follow replacements. `still_holding.last_at` gives the
+  latest manual mark regardless of window (only its date survives).
+  `reach_by_configuration` gives the current static verdict and reason
+  separately, null outside the check's domain.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`

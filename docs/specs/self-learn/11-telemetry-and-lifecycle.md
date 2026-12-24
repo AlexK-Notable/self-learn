@@ -346,6 +346,34 @@ yet; the state is then saved as usual. Before, one such row or entry raised out
 of the sweep, the state was never saved, and the same failure repeated every
 night.
 
+**Rule delivery (2026-12-24).** The same nightly pass records local
+evidence in `<cache>/skill-loads/rule-evidence.sqlite3`. This is a rebuildable
+cache, with no new tracked telemetry kind. The first pass covers the retained
+transcripts even on a machine that already swept skills. It reads from the
+earlier of the two offsets and only processes new complete lines for each.
+The evidence offsets and observations commit together. A retry cannot count
+a warning twice. A shorter file replaces its own contribution. Removing a
+transcript does not erase a recorded observation, but losing the cache limits
+the next backfill to the files that remain.
+
+One row per session and lesson id holds dated deliveries, including repeats
+so a window can cut through a resumed session. Subagents count under their
+parent. The stored evidence contains ids, hashed file keys, times, counts
+and ways of delivery, never transcript text. Count the lesson marker at the
+end of its own line in `instructions.files` (except AutoMem), `nested_memory`
+or the actual text of a skill load as `start`, `on_demand` or `skill`.
+Count a self-learn warning in `hook_additional_context` as `warned`, and a
+self-learn PreToolUse hook error in a failed tool result as `blocked`.
+Reaching a session says nothing about whether the agent paid attention.
+
+These rows are internal to Claude Code. A missing or unreadable inventory
+or a malformed row makes that session's presence unknown. An understood
+inventory with no lessons gives an empty set. The run log counts files with
+inventories, malformed rows, changed sessions not observed and lesson/session
+rows written. Other sessions and the skill event stream still proceed.
+Only observed sessions contribute to window counts. A window with none gives
+null counts, even on a machine that previously observed sessions.
+
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
 writes `moment` when the cited entry has a UUID. All four miner event paths

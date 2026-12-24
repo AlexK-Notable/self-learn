@@ -44,6 +44,9 @@ reader takes the earlier of that and the oldest ``skill-load`` event, so a
 skill with no load is said to be "not loaded since <date>", never "never
 loaded", and nothing is claimed about a time nobody was watching.
 
+The same pass collects individual lesson deliveries and hook messages
+for :mod:`rule_evidence`, with its own cursor for backfill and retries.
+
 The cache file (``<cache>/skill-loads/state.json``) is not ledger truth:
 losing it costs one full re-read and a later ``observed_since``.
 """
@@ -52,13 +55,14 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import telemetry
+from . import rule_evidence, telemetry
 from .primitives import chrono, fsops
 
 __all__ = [
@@ -87,7 +91,6 @@ CACHE_SUBDIR = "skill-loads"
 STATE_FILENAME = "state.json"
 
 _MARKER = "Base directory for this skill:"
-_MARKER_BYTES = _MARKER.encode("utf-8")
 #: A skill name or a session key as it may appear in an event: ids only
 #: (11 §4.4), never a path or free text.
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
@@ -181,6 +184,11 @@ class SweepResult:
     self-learn's own, files that could not be read, and the coverage."""
 
     files_read: int = 0
+    evidence_unavailable: bool = False
+    evidence_rows: int = 0
+    inventories: int = 0
+    unobserved: int = 0
+    bad_rows: int = 0
     events: int = 0
     skipped_self: int = 0
     unreadable: int = 0
@@ -246,33 +254,30 @@ def _first_timestamp(path: Path) -> str | None:
     return None
 
 
-def _scan(path: Path, offset: int) -> tuple[list[tuple[str, str, str | None]], int]:
+def _scan(path: Path, offset: int, scan: rule_evidence.Scan) -> tuple[list[tuple[str, str, str | None]], int]:
     """The loads in *path* after byte *offset*, in complete lines only, and
     the offset after the last complete line. A torn last line is left for
     the next sweep."""
     loads: list[tuple[str, str, str | None]] = []
     with path.open("rb") as fh:
-        fh.seek(offset)
-        position = offset
+        position = min(offset, scan.offset)
+        fh.seek(position)
         for raw in fh:
             if not raw.endswith(b"\n"):
                 break
             position += len(raw)
-            if _MARKER_BYTES not in raw:
-                continue
-            # S-248 fix round (blind review MINOR-3): a row that does not
-            # parse or read back as a load -- malformed JSON, or nested deep
-            # enough to raise RecursionError, which the miner guards against
-            # too -- is skipped, and the offset still moves past it, so the
-            # same row never stops every later sweep.
             try:
                 row = json.loads(raw)
                 found = load_of(row)
-                loaded_at = _row_time(row) if found is not None else None
-            except Exception:  # noqa: BLE001 -- skip the row, never the sweep
-                continue
-            if found is not None:
-                loads.append((found[0], found[1], loaded_at))
+                stamp = _row_time(row)
+                if found is not None and position > offset:
+                    loads.append((found[0], found[1], stamp))
+                if position > scan.offset:
+                    scan.observe(row, stamp, skill=found is not None)
+            except Exception:  # noqa: BLE001 -- malformed or too deep, never retry a bad row
+                if position > scan.offset:
+                    scan.bad_rows += 1
+    scan.position = position
     return loads, position
 
 
@@ -308,7 +313,7 @@ def sweep(
     per skill per file (module docstring). *root* defaults to the miner's
     transcripts directory, *skip* to ``miner.skip_sessions``. A file whose
     events could not all be spooled keeps its old offset, so the next sweep
-    reads it again. Writes only the spool and the cache file."""
+    reads it again. Writes only the spool and the local caches."""
     from . import miner  # deferred: miner imports this module
 
     home = Path(home)
@@ -329,6 +334,14 @@ def sweep(
         result.observed_since = state.get("observed_since")
         return result
 
+    try:
+        offsets = rule_evidence.offsets(cache)
+    except (OSError, sqlite3.Error):
+        # Keep the skill stream running even if its sibling cache is unavailable.
+        result.evidence_unavailable = True
+        offsets = {}
+    scans: dict[str, rule_evidence.Scan] = {}
+    excluded = set(skipped)
     found = _transcript_files(root)
     present = {str(path) for path, _session, _sub in found}
     earliest: str | None = None
@@ -350,22 +363,33 @@ def sweep(
             stamp = _first_timestamp(path)
             if stamp is not None and (earliest is None or stamp < earliest):
                 earliest = stamp
-        if size == offset:
+        source = rule_evidence.source_key(path)
+        previous = offsets.get(source, 0)
+        if entry.get("self") and size == offset and source not in offsets:
+            continue
+        if result.evidence_unavailable:
+            previous = offset
+        if size == offset == previous and (source in offsets or result.evidence_unavailable):
             continue
         if "self" not in entry or entry.get("self") is None:
             owner = root / path.relative_to(root).parts[0] / f"{session}.jsonl" if subagent else path
             known = _entry(files.get(str(owner))).get("self") if subagent else None
             entry["self"] = known if known is not None else _is_self_session(owner)
         if entry.get("self"):
+            excluded.add(session)
             result.skipped_self += 1
             entry["offset"] = size
             files[key] = entry
             continue
         try:
-            loads, position = _scan(path, offset)
+            scan = rule_evidence.Scan(session, previous if previous <= size else 0)
+            loads, position = _scan(path, offset, scan)
         except OSError:
             result.unreadable += 1
             continue
+        scans[source] = scan
+        result.bad_rows += scan.bad_rows
+        result.inventories += int(scan.first_load is not None)
         result.files_read += 1
         emitted = set(entry.get("skills") or [])
         ok = True
@@ -388,6 +412,11 @@ def sweep(
         if ok:
             entry["offset"] = position
         files[key] = entry
+    if not result.evidence_unavailable:
+        try:
+            result.evidence_rows, result.unobserved = rule_evidence.save(cache, scans, excluded)
+        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+            result.evidence_unavailable = True
     # A file that is gone cannot be read again; its entry goes too.
     files = {key: entry for key, entry in files.items() if key in present}
     if first:
@@ -415,6 +444,9 @@ def nightly(home: Path | str, *, log: Callable[[str], None], no_push: bool = Fal
         return None
     log(
         f"skill loads: {result.events} new load(s) from {result.files_read} transcript file(s)"
+        + f", {result.evidence_rows} lesson/session row(s), {result.inventories} file(s) with instructions"
+        + f", {result.bad_rows} malformed row(s), {result.unobserved} session(s) not observed"
+        + (", rule evidence cache unavailable" if result.evidence_unavailable else "")
         + (f", {result.skipped_self} self-learn session file(s) skipped" if result.skipped_self else "")
         + (f", {result.unreadable} unreadable" if result.unreadable else "")
         + (f", {result.spool_failures} not spooled (read again next run)" if result.spool_failures else "")
