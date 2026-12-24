@@ -318,7 +318,7 @@ def test_o4_disabled_overseer_never_creates_a_job_record(monkeypatch, tmp_path):
 def test_o4_describe_next_names_the_fourth_job(monkeypatch, tmp_path):
     monkeypatch.setattr(serve, "_today_mine_target", lambda cache, now, home=None: now + 60)
     monkeypatch.setattr(serve, "_overseer_target_for", lambda now: now + 120)
-    text = serve._describe_next(tmp_path / "home", tmp_path, 100.0)
+    text = serve._describe_next(_overseer_schedule_home(tmp_path), tmp_path, 100.0)
     assert f"overseer at {datetime.fromtimestamp(220).isoformat(timespec='seconds')}" in text
 
 

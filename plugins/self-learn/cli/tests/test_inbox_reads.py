@@ -660,6 +660,7 @@ def test_host_state_returns_the_schedule_behind_the_sentence(tmp_path, monkeypat
     from self_learn import serve
 
     home = make_home(tmp_path)
+    (home / "config.yaml").write_text("steward:\n  enabled: true\noverseer:\n  enabled: true\n")
     cache = attention.cache_dir(home)
     now = time.time()
     monkeypatch.setattr(serve, "_due_or_hold", lambda *args: False)
@@ -685,6 +686,41 @@ def test_host_state_returns_the_schedule_behind_the_sentence(tmp_path, monkeypat
     ]
     with serve._RunningHeartbeat(cache, pid=42, job="worker", tick_secs=60):
         assert reads.answer(home, _request(home, "host-state"))["data"] == data
+
+
+def test_host_state_keeps_the_schedule_during_the_second_job(tmp_path):
+    from self_learn import serve
+
+    home = make_home(tmp_path)
+    cache = attention.cache_dir(home)
+    cache.mkdir(parents=True, exist_ok=True)
+    text, rows = serve._next_schedule(home, cache, time.time())
+    assert len(rows) == 3 and rows[0]["at"]
+    serve.write_heartbeat(cache, pid=42, next_job=text, next_runs=rows)
+    serve.run_one_job(cache, serve.Job("mine", "miner-reader", lambda: None), home=home)
+    with serve._RunningHeartbeat(cache, pid=42, job="worker", tick_secs=60):
+        data = reads.answer(home, _request(home, "host-state"))["data"]
+        assert data["next_job"] == "mine"
+        assert data["next"] == rows
+
+
+def test_host_state_gives_switched_off_jobs_no_time(tmp_path, monkeypatch):
+    from self_learn import serve
+
+    home = make_home(tmp_path)
+    (home / "config.yaml").write_text(
+        "miner:\n  enabled: false\nsteward:\n  enabled: false\noverseer:\n  enabled: false\n"
+    )
+    monkeypatch.setattr(serve, "_due_or_hold", lambda *args: False)
+    cache = attention.cache_dir(home)
+    cache.mkdir(parents=True, exist_ok=True)
+    serve._run_tick(home, cache, now=time.time(), pid=42, tick_secs=60)
+    data = reads.answer(home, _request(home, "host-state"))["data"]
+    assert data["next"] == [
+        {"job": job, "at": None, "why": "switched off", "held": False}
+        for job in ("mine", "steward", "overseer")
+    ]
+    assert data["next_job"] == "mine switched off; steward switched off; overseer switched off"
 
 
 def test_a_stale_heartbeat_names_no_next_run(tmp_path, monkeypatch):

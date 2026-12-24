@@ -5351,6 +5351,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     `held` is true for an active due-check hold or a failed preview.
     `why` gives the failure or hold cause, otherwise the scheduling
     explanation when present, or null.
+    A switched-off job keeps its row with `at: null` and `why: "switched off"`.
 
   **Transcript evidence within a packet budget** *(S-211)*.
   The service builds ledger evidence and quotes it can resolve within its

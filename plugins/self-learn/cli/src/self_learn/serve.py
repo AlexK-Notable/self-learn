@@ -269,7 +269,7 @@ class _RunningHeartbeat:
         self._since = time.time()
         previous = read_heartbeat(cache_dir) or {}
         self._next_job = previous.get("next_job")
-        self._next_runs = previous.get("next")
+        self.next_runs = previous.get("next")
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._loop, name=f"serve-heartbeat-{job}", daemon=True
@@ -278,7 +278,7 @@ class _RunningHeartbeat:
     def _beat(self) -> None:
         try:
             write_heartbeat(
-                self._cache_dir, pid=self._pid, next_job=self._next_job, next_runs=self._next_runs,
+                self._cache_dir, pid=self._pid, next_job=self._next_job, next_runs=self.next_runs,
                 tick_secs=self._tick_secs, running=self._job, running_since=self._since,
             )
         except OSError:
@@ -1002,6 +1002,12 @@ def _next_schedule(home: Path, cache_dir: Path, now: float) -> tuple[str, list[d
         why = None
         cause = holds.get(job)
         try:
+            enabled = (miner.miner_enabled(home) if job == "mine" else
+                       settings.resolve_setting(home, settings.by_name(f"{job}.enabled"))[0])
+            if not enabled:
+                parts.append(f"{job} switched off")
+                rows.append({"job": job, "at": None, "why": "switched off", "held": cause is not None})
+                continue
             if job == "mine":
                 target = _today_mine_target(cache_dir, now, home)
                 if now >= target:
@@ -1761,7 +1767,7 @@ def run_one_job(
     started = time.time()
     beat_pid = pid if pid is not None else os.getpid()
     actor = _JOB_ACTORS.get(job.name)
-    with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs), (
+    with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs) as heartbeat, (
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
     ):
         # L6: counted while it runs, so the re-exec on new code can never
@@ -1789,6 +1795,7 @@ def run_one_job(
         cache_dir,
         pid=pid if pid is not None else os.getpid(),
         next_job=job.name,
+        next_runs=heartbeat.next_runs,
         tick_secs=tick_secs,
     )
     return record
