@@ -1619,10 +1619,16 @@ def _index_row(path: Path, home: Path) -> dict:
     }
 
 
-def _current_row(row: dict) -> bool:
-    """Whether a cached row carries every field :func:`_index_row` writes
-    now; a row cached by older code is built again."""
-    return "scope_kind" in row and "unsettled" in row
+def _current_row(row: object) -> bool:
+    """Whether a cached row has the shape :func:`_index_row` writes now. One
+    cached by older code, or damaged, says nothing and is built again."""
+    return (
+        isinstance(row, dict) and isinstance(row.get("case"), str)
+        and isinstance(row.get("records"), list)
+        and row.keys() >= {
+            "parked_for", "superseded_by", "frozen_ok", "unreadable", "unsettled", "scope_kind",
+        }
+    )
 
 
 def _serialize_index(rows: list[dict], stamps: dict, head: str | None, dirty_records: list[str]) -> str:
@@ -1700,7 +1706,7 @@ def _refresh_index(cache: Path, home: Path, old: dict, changed: str | None = Non
     if not stamps:
         return _write_index(cache, [], {}, None, [])
     previous = old.get("files") or {}
-    by_id = {r.get("case"): r for r in old.get("cases") or []}
+    by_id = {r["case"]: r for r in old.get("cases") or [] if _current_row(r)}
     try:
         head = gitops._git(home, "rev-parse", "--verify", "HEAD")
         sha = head.stdout.strip() if head.returncode == 0 else None
@@ -1737,13 +1743,13 @@ def _refresh_index(cache: Path, home: Path, old: dict, changed: str | None = Non
         case_id = Path(rel).stem
         row = by_id.get(case_id)
         if (case_id == changed or stamp != previous.get(rel) or row is None
-                or not _current_row(row) or changed_records.intersection(row.get("records") or [])):
+                or changed_records.intersection(row.get("records") or [])):
             known, row = row, _index_row(home / rel, home)
             if row["unsettled"]:
                 # Not an answer: without its stamp the next read asks again.
                 # What the last read knew of the case stands until then.
                 del settled[rel]
-                if known is not None and _current_row(known) and not known["unreadable"]:
+                if known is not None and not known["unreadable"]:
                     row = {**known, "frozen_ok": False, "unsettled": True}
         rows.append(row)
     return _write_index(cache, rows, settled, sha, dirty_records)
@@ -2483,44 +2489,82 @@ def _committed_header(home: Path, path: Path) -> dict:
     return {}
 
 
-def _kept_section(text: str, heading: str, follows: str | None, decided: str) -> str:
-    """The content of section *heading* for a restored case: the file's own
-    when *text* says which lines those are, else *decided*, the decided
-    commit's. The file says so when the heading is there once and the
-    section ends where it should, at the heading *follows* or at the end of
-    the file. One that ends early, at a heading that does not belong there,
-    still counts while it begins with all of *decided*: these sections are
-    only ever added to."""
-    found = list(re.finditer(rf"^## {re.escape(heading)}\n", text, re.MULTILINE))
-    if len(found) != 1:
-        return decided
-    start = found[0].end()
-    end = _HEADING_LINE_RE.search(text, start)
-    own = text[start:end.start()] if end else text[start:]
-    whole = text.startswith(f"## {follows}\n", end.start()) if end and follows else not end and not follows
-    if not whole and not (end and own.startswith(decided.rstrip())):
-        return decided
-    try:
-        own.encode("utf-8")
-    except UnicodeEncodeError:
-        return decided  # it holds bytes that are not UTF-8
-    return own
-
-
-def _later_sections(text: str, decided_body: str) -> str:
-    """Sections 5 and 6 of a restored case, as :func:`_split_frozen`
-    returns them: each the one *text* (the file as it is now) holds, or
-    *decided_body*'s when it is missing there or cannot be told apart
-    (:func:`_kept_section`)."""
-    matches = _locate_headings(decided_body)
+def _later_sections(body: str) -> tuple[str, str]:
+    """The text under the headings of sections 5 and 6, byte for byte."""
+    matches = _locate_headings(body)
     application, later = matches[4][1], matches[5][1]
-    return (
-        "\n\n## Application\n"
-        + _kept_section(text, "Application", "Later observations",
-                        decided_body[application.end():later.start()])
-        + "## Later observations\n"
-        + _kept_section(text, "Later observations", None, decided_body[later.end():])
+    return body[application.end():later.start()], body[later.end():]
+
+
+def _adds_to(own: str, committed: str) -> bool:
+    """Whether section text *own* holds the whole of *committed*, line for
+    line and first: sections 5 and 6 are only ever added to. ``(none)`` is
+    the writer's placeholder for an empty section, not a line of it."""
+    kept = [] if committed.strip() in ("", "(none)") else committed.rstrip("\n").split("\n")
+    return bool(own.strip()) and own.split("\n")[:len(kept)] == kept
+
+
+def _marked_section(text: str, heading: str, follows: str | None) -> str | None:
+    """The text of section *heading* in a damaged case file, or ``None``
+    unless the file marks it beyond doubt: its heading is there once, and
+    the next heading is *follows*, there once too -- or, for the last
+    section (*follows* ``None``), there is no next heading."""
+    def starts(name: str) -> list[int]:
+        return [m.end() for m in re.finditer(rf"^## {re.escape(name)}\n", text, re.MULTILINE)]
+
+    start = starts(heading)
+    if len(start) != 1:
+        return None
+    end = _HEADING_LINE_RE.search(text, start[0])
+    if follows is None:
+        return text[start[0]:] if end is None else None
+    closing = starts(follows)
+    if end is None or len(closing) != 1 or closing[0] != end.start() + len(f"## {follows}\n"):
+        return None
+    return text[start[0]:end.start()]
+
+
+def _restored_case(text: str, fm: dict | None, committed: str) -> str | None:
+    """A damaged case file put back: *text* is the file as it is now (bytes
+    that are not UTF-8 read with ``surrogateescape``), *fm*
+    its header when that still reads, *committed* its newest intact commit.
+
+    One rule: sections 5 and 6 come from *committed*, unless the file marks
+    the section beyond doubt (:func:`_marked_section`) and it holds
+    everything committed there (:func:`_adds_to`). The result is then read
+    back and held to the same rule as a whole; one that fails is dropped
+    for *committed* itself, and ``None`` says that fails too."""
+    committed_fm, committed_body = _split_frontmatter(committed)
+    frozen, _rest = _split_frozen(committed_body)
+    application, later = _later_sections(committed_body)
+
+    def choose(heading: str, follows: str | None, section: str) -> str:
+        own = _marked_section(text, heading, follows)
+        if own is None or not _adds_to(own, section):
+            return section
+        # `surrogateescape` marks each byte that is not UTF-8
+        return section if re.search("[\udc80-\udcff]", own) else own
+
+    def holds(candidate: str) -> bool:
+        try:
+            new_fm, body = _split_frontmatter(candidate)
+            new_frozen, _new_rest = _split_frozen(body)
+            new_application, new_later = _later_sections(body)
+        except CaseError:
+            return False
+        return (
+            new_frozen == frozen and _hash_frozen(new_frozen) == new_fm.get("decided_sha256")
+            and (new_application == application or _adds_to(new_application, application))
+            and (new_later == later or _adds_to(new_later, later))
+        )
+
+    header = {**(fm or committed_fm), "decided_sha256": _hash_frozen(frozen)}
+    rebuilt = (
+        _render_frontmatter(header) + frozen
+        + "\n\n## Application\n" + choose("Application", "Later observations", application)
+        + "## Later observations\n" + choose("Later observations", None, later)
     )
+    return next((candidate for candidate in (rebuilt, committed) if holds(candidate)), None)
 
 
 def _decided_version(home: Path, path: Path) -> tuple[str, str, str, str] | None:
@@ -2589,17 +2633,18 @@ def refreeze(home: Path | str, case_id: str, *, keep: bool, note: str | None = N
     ``keep`` ("I edited it on purpose") writes the hash of the edited frozen
     part into ``decided_sha256``, so the edit becomes the case's account.
     ``restore`` ("I didn't") puts back the frozen part from the newest commit
-    whose own frozen part matched its own ``decided_sha256`` -- the
-    application and later observations of the file as it is now are kept --
-    and keeps that commit's hash. Both run under ``ledger_write`` and commit
+    whose own frozen part matched its own ``decided_sha256`` and keeps that
+    commit's hash. Lines added since to the application or the later
+    observations are kept while the file marks the section beyond doubt and
+    holds everything committed there; else that commit's section is put back
+    (:func:`_restored_case`). Both run under ``ledger_write`` and commit
     once. Returns the new ``decided_sha256``.
 
     A file whose header or section headings no longer read cannot be kept
     (:class:`RefreezeError`: an edit self-learn cannot read cannot become
-    the case's account). It can be restored: each part that is damaged,
-    the header, section 5 or section 6, comes from that same commit too.
-    Nothing is written unless the result reads as a case that passes its
-    freeze check. A file that cannot be opened is neither kept nor
+    the case's account). It can be restored; a header that no longer reads
+    comes from that same commit. Nothing is written unless the result reads
+    as a case that passes its freeze check and lost no committed line. A file that cannot be opened is neither kept nor
     restored: nobody can tell what a restore would overwrite."""
     home = Path(home)
     hold = sentinel.hold()
@@ -2640,8 +2685,8 @@ def refreeze(home: Path | str, case_id: str, *, keep: bool, note: str | None = N
                         "section headings back first, or restore the decided version; nothing "
                         "was changed", 3,
                     ) from damage
-                new_body = body
                 fm["decided_sha256"] = _hash_frozen(frozen_text)
+                rendered = _render_frontmatter(fm) + body
                 action = "keep"
             else:
                 decided = _decided_version(home, path)
@@ -2650,35 +2695,31 @@ def refreeze(home: Path | str, case_id: str, *, keep: bool, note: str | None = N
                         f"case refreeze: no commit of {case_id} holds a frozen part that "
                         "matches its own hash; nothing was changed", 3,
                     )
-                sha, _when, restored, restored_hash = decided
-                decided_fm, decided_body = _split_frontmatter(_text_at(home, sha, rel) or "")
-                fm = decided_fm if fm is None else fm
-                new_body = restored + _later_sections(
-                    _decode_case(raw, "surrogateescape"), decided_body
+                restored = _restored_case(
+                    _decode_case(raw, "surrogateescape"), fm, _text_at(home, decided[0], rel) or ""
                 )
-                fm["decided_sha256"] = restored_hash
+                if restored is None:
+                    raise RefreezeError(
+                        f"case refreeze: {case_id} could not be put back together from commit "
+                        f"{decided[0][:12]}; nothing was changed", 3,
+                    )
+                rendered = restored
                 action = "restore"
             message = f"self-learn: case refreeze {case_id} ({action})"
-            rendered = _render_frontmatter(fm) + new_body
-            written_fm, written_body = _split_frontmatter(rendered)
-            if _hash_frozen(_split_frozen(written_body)[0]) != written_fm.get("decided_sha256"):
-                raise RefreezeError(
-                    f"case refreeze: the {action} of {case_id} would not pass the freeze check; "
-                    "nothing was changed", 3,
-                )
+            decided_hash = str(_split_frontmatter(rendered)[0]["decided_sha256"])
             if _text_at(home, "HEAD", rel) == rendered:
                 # The edit was never committed and the restore puts back
                 # exactly what HEAD holds: the file is repaired, and there
                 # is nothing to commit.
                 fsops.atomic_write(path, rendered, fsync=True)
                 _update_index(home, case_id)
-                return str(fm["decided_sha256"])
+                return decided_hash
             intent = intents.begin(home, "case-refreeze", [path], message)
             fsops.atomic_write(path, rendered, fsync=True)
             intents.complete(intent)
             gitops.stage_and_commit(home, [path], message, note)
             intents.finish(intent)
             _update_index(home, case_id)
-            return str(fm["decided_sha256"])
+            return decided_hash
     finally:
         hold.release()

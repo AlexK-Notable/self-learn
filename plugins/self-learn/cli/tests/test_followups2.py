@@ -115,28 +115,74 @@ def test_a_damaged_case_file_is_restored_and_never_kept(tmp_path, monkeypatch, o
 _APPLICATION = "## Application\n(none)\n"
 
 
-@pytest.mark.parametrize("old, new, kept_application", [
-    ("## Evidence\n", "", True),
-    ("## Evidence\n", "\udcff", True),
-    ("## Application\n", "", False),  # its own lines cannot be told apart
-    ("## Application\n", "## Application\n## Application\n", False),
-    ("- added at the end\n", "- added at the end\n## My note", True),
+_LATER = "## Later observations\n"
+
+
+@pytest.mark.parametrize("old, new, kept_application, kept_later", [
+    ("## Evidence\n", "", True, True),
+    ("## Evidence\n", "\udcff", True, True),
+    ("## Application\n", "", False, True),  # its own lines cannot be told apart
+    ("## Application\n", "## Application\n## Application\n", False, True),
+    ("- added at the end\n", "- added at the end\n## My note", True, False),
+    (_LATER, "", False, False),
+    (_LATER, _LATER + _LATER, False, False),
+    ("- a receipt line\n", "- a receipt line \udcff\n", False, True),
 ])
 def test_restoring_a_damaged_case_keeps_each_section_it_can_find(
-        tmp_path, monkeypatch, old, new, kept_application):
+        tmp_path, monkeypatch, old, new, kept_application, kept_later):
     """SA-B5: sections 5 and 6 are each kept as they are now while the file
-    says which lines they are, whatever happened to the other."""
+    marks them beyond doubt, whatever happened to the other."""
     ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
     path = next((ledger / "cases").glob(f"*/{case_id}.md"))
-    whole = path.read_text(encoding="utf-8") + "- added at the end\n"
+    whole = path.read_text(encoding="utf-8")
     assert _APPLICATION in whole  # control
-    with_line = whole.replace(_APPLICATION, _APPLICATION + "- a receipt line\n")
-    path.write_bytes(with_line.replace(old, new, 1).encode("utf-8", "surrogateescape"))
+
+    def with_lines(application: bool, later: bool) -> str:
+        text = whole.replace(_APPLICATION, _APPLICATION + "- a receipt line\n") if application else whole
+        return text + "- added at the end\n" if later else text
+
+    path.write_bytes(with_lines(True, True).replace(old, new, 1).encode("utf-8", "surrogateescape"))
 
     cases.refreeze(ledger, case_id, keep=False)
 
-    assert path.read_text(encoding="utf-8") == (with_line if kept_application else whole)
+    assert path.read_text(encoding="utf-8") == with_lines(kept_application, kept_later)
     cases.show(ledger, case_id)  # the normal reader accepts it
+
+
+_RECEIPT = "- 2026-12-24T00:00:00Z sheet=s.yaml#0badcafe item=1 lrn-0000aaaa park → parked (exit 0)\n"
+
+
+@pytest.mark.parametrize("old, new", [
+    (_RECEIPT, _LATER + _RECEIPT),  # the round 2 blocker
+    (_RECEIPT, "## My note\n" + _RECEIPT),
+    (_RECEIPT, ""),
+    (_RECEIPT, _RECEIPT.replace("(exit 0)", "(exit 0) or not")),
+    ("## Application\n" + _RECEIPT, _RECEIPT + "## Application\n"),
+    ("## Evidence\n", "## Evidence\n" + _LATER),
+    ("said later\n", "said lat\n"),
+    ("said later\n", "\n## Application\n"),
+])
+@pytest.mark.parametrize("committed", [False, True])
+def test_restoring_never_loses_a_committed_receipt_or_observation(
+        tmp_path, monkeypatch, old, new, committed):
+    """Review round 2: an extra observations heading above a committed
+    receipt made Application look empty, and restore committed that."""
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    cases.observe(ledger, case_id, "statement", text="said later", by="human")
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_text(encoding="utf-8").replace(_APPLICATION, "## Application\n" + _RECEIPT)
+    path.write_text(whole, encoding="utf-8")
+    commit_all(ledger, "the receipt")
+    # the frozen part is edited too, so every row is a case to restore
+    damaged = whole.replace(old, new, 1).replace(_EDIT_FROM, _EDIT_TO)
+    assert old in whole and _EDIT_TO in damaged  # controls
+    path.write_text(damaged, encoding="utf-8")
+    if committed:
+        commit_all(ledger, "a hand edit, committed")
+
+    cases.refreeze(ledger, case_id, keep=False)
+
+    assert path.read_text(encoding="utf-8") == whole
 
 
 def test_a_damaged_header_that_was_committed_is_skipped_on_windows_too(tmp_path, monkeypatch):

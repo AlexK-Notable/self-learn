@@ -1194,6 +1194,33 @@ def test_a_hold_outlives_a_git_that_does_not_answer(tmp_path, monkeypatch, known
     assert (row["unreadable"], row["unsettled"]) == (False, False)
 
 
+def test_a_malformed_index_row_is_discarded_and_known_to_nobody(tmp_path, monkeypatch):
+    """Review round 2: `null` in the index stopped even an explicit rebuild,
+    and a row without its fields must not say what a damaged case holds."""
+    home = make_home(tmp_path)
+    parked = _record(
+        tmp_path, home, kind="parked", outcome="parked",
+        overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"},
+    )
+    cache = worker.cache_dir(home)
+    index = cases._index_path(cache)
+    for bad in (None, 7, {"case": parked, "records": []}):
+        index.write_text(json.dumps({"cases": [bad]}), encoding="utf-8")
+        cases.rebuild_index(cache, home)
+        assert list(cases.held_lessons(home)) == STAGE_BASE["records"]
+
+    path = next((home / "cases").glob(f"*/{parked}.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace("kind: ", "kind: a: ", 1), encoding="utf-8")
+    index.write_text(json.dumps({"cases": [{"case": parked, "records": []}]}), encoding="utf-8")
+    monkeypatch.setattr(cases, "_frozen_history", _no_git)
+    with pytest.raises(gitops.GitOpsError, match="not known"):
+        cases.held_lessons(home)
+
+
+def _no_git(home, path):
+    raise gitops.GitOpsError("git log exceeded its time")
+
+
 # --------------------------------------------------------------- Astra 5
 
 
