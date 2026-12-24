@@ -966,7 +966,6 @@ def test_dc16_credentials_warn_not_fail_and_dc3_coupling(monkeypatch, _home, tmp
                 "worker": BEDROCK_ID,
                 "steward": BEDROCK_ID,
                 "overseer": BEDROCK_ID,
-                "ask": BEDROCK_ID,
             },
         },
     )
@@ -1008,6 +1007,9 @@ def test_dc16_credentials_warn_not_fail_and_dc3_coupling(monkeypatch, _home, tmp
     assert "IMDS" in cred_row.detail
     assert "container" not in cred_row.detail
     assert not any(r.verdict == "FAIL" for r in rows)
+    assert [(r.name, r.verdict) for r in rows if r.surface == "ask"] == [
+        ("models", "SKIP"), ("env", "SKIP"),
+    ]
 
     # with a mechanism seeded
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "not-a-real-key-DO-NOT-USE")

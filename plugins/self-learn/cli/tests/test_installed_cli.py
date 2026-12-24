@@ -301,8 +301,12 @@ def test_nothing_installed_passes_nothing_and_a_floor_still_fails(
     kwargs = backend_mod.options_kwargs(_spec(home, home))
     assert kwargs["cli_path"] is None
 
-    # The steward's and the overseer's default model is `claude-fable-5-1`,
-    # whose registered floor is 2.1.251; the bundled copy reports 2.1.226.
+    # Register a floor for the selected steward model; the bundled copy
+    # reports a version below it.
+    _write_config(home, {
+        "models": {"steward": "claude-fable-5-1"},
+        "sdk": {"model_cli_floors": "claude-fable-5-1=2.1.251"},
+    })
     _stub_version(monkeypatch, "2.1.226")
     row = provider._sdk_row(home, importer=_importer)
     assert row.verdict == "FAIL", row.detail

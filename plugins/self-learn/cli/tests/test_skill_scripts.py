@@ -161,6 +161,20 @@ def test_review_proof(env, monkeypatch, scenario, expected):
     assert len(calls) == 1
 
 
+def test_consistent_opus_response_cannot_approve(env, monkeypatch):
+    model = "claude-opus-5-6"
+    monkeypatch.setenv("SELF_LEARN_SCRIPT_REVIEW_MODEL", "fable")
+    calls = fake(monkeypatch, init=(model,), assistants=(model,))
+    row = scripts.review(env.home, held(env)["id"], note="review now")
+
+    assert len(calls) == 1
+    assert row["state"] == "drafted"
+    review = scripts.get(env.home, row["id"])["review"]
+    assert review["proof"] == {"init": [model], "assistant": [model]}
+    assert review["verdict"] == "no review"
+    assert review["model"] is None
+
+
 def test_activation_and_writer(env, monkeypatch):
     fake(monkeypatch)
     row = held(env)

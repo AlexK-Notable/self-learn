@@ -415,7 +415,7 @@ class Row:
     cause: str | None = None  # set iff the row is per-cause (Doc-b)
 
 
-#: `Id-1` -- bare Claude model IDs and family aliases are invalid on Bedrock.
+#: `Id-1` -- self-learn requires an explicit Bedrock model ID for Bedrock sessions.
 BEDROCK_ALIAS_RE = re.compile(r"^(?:claude-|(?:haiku|sonnet|opus|fable)\Z)")
 
 #: `Id-1a` -- advisory hints (never FAIL). Confirmed against live docs at
@@ -1494,10 +1494,10 @@ def preflight(home: Path | str) -> list[Row]:
     # rollout
     rows.extend(_rollout_rows(resolutions, home))
 
-    # consistency (per-cause, sdk surfaces only)
+    # The ask agent refuses to run on Bedrock before opening a session.
     for surface in SURFACES:
         res = resolutions[surface]
-        if res.provider != "bedrock":
+        if res.provider != "bedrock" or surface == "ask":
             continue
         model = model_for(surface, home=home)
         for cause_name, message in _causes_for(res.region, model, surface):
@@ -1638,6 +1638,11 @@ def _models_rows(resolutions: dict[str, ProviderResolution], home: Path | str) -
     rows: list[Row] = []
     for surface in SURFACES:
         res = resolutions[surface]
+        if res.provider == "bedrock" and surface == "ask":
+            rows.append(Row(name="models", verdict="SKIP",
+                            detail="ask: subscription only — Bedrock model does not apply",
+                            surface=surface))
+            continue
         model = model_for(surface, home=home)
         source = _model_source(surface, home)
         if res.provider != "bedrock":
@@ -1694,6 +1699,11 @@ def _env_rows(
     details: dict[str, str] = {}
     for surface in SURFACES:
         res = resolutions[surface]
+        if res.provider == "bedrock" and surface == "ask":
+            detail = "ask: subscription only — Bedrock environment does not apply"
+            rows.append(Row(name="env", verdict="SKIP", detail=detail, surface=surface))
+            details[surface] = detail
+            continue
         try:
             env = session_env(res, home=home)
         except ProviderRefused as exc:
