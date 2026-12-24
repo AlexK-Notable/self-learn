@@ -1134,15 +1134,13 @@ def _load_readers() -> None:
         # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
         decision_page, health_page, library_page, page_slice, premise_sweep, summarise, weekly_facts,
-        ledger, ledger_ops, places, provenance, record_cache, record_page, records, refs, report,
+        ledger, ledger_ops, lesson_titles, places, provenance, record_cache, record_page, records, refs, report,
+        report_answers,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
     from .overseer import conversation  # noqa: F401
     from .portrait import discuss  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401
-
-    record_page.optional_producer("lesson_titles")
-    record_page.optional_producer("report_answers")
 
     # Bind the lazy platform backends before a landing can change them.
     fsops._backend()  # noqa: SLF001

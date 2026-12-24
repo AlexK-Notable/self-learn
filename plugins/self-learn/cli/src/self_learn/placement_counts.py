@@ -37,13 +37,10 @@ from typing import Iterable
 from .always_loaded import PLACEMENT_CLASSES, placement_class
 from .records import Record, is_retirement
 
-__all__ = ["WINDOW_DAYS", "LEFT_REASONS", "flow", "live_split", "window_counts"]
+__all__ = ["WINDOW_DAYS", "flow", "live_split", "window_counts"]
 
 #: The window of the "last 30 days" line.
 WINDOW_DAYS = 30
-
-#: How a lesson left the always-loaded file.
-LEFT_REASONS = ("moved", "retired", "rejected")
 
 _REMOVAL_VERBS = frozenset({"retire", "grad" + "uate", "supersede", "reject", "replace"})
 

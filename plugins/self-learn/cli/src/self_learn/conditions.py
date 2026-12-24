@@ -135,7 +135,6 @@ _MODEL_SETTINGS = (
 )
 
 _STEWARD_RUN_KEYS = ("last_run_at", "last_run_outcome", "cases_since_overseer")
-_OVERSEER_RUN_KEYS = ("last_run_at", "last_examined_at")
 
 
 #: Row fields of `report.gather` that carry lesson BODY text, per report

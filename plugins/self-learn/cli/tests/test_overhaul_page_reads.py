@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from self_learn import attention, attention_packet, cases, cli, health_page, inbox_page, premise_sweep
-from self_learn import reads, reads_wire, serve
+from self_learn import lesson_titles, reads, reads_wire, report_answers, serve
 from self_learn.primitives import fsops
 from support import make_behavior, make_env
 from test_humane_inbox import _run_world
@@ -261,9 +260,9 @@ def test_weekly_archive_and_detail_sources(home, monkeypatch):
     assert answer(home, "summary-state", kind="overseer-report", ref=day) == doc["summary"]
     assert answer(home, "summary-state", kind="inbox-item", ref="att-000000000000")["availability"] == "unavailable"
     projected = {"questions": [{"subject_id": "q-sample", "receipt": {"revision": 2}}], "impacts": []}
-    monkeypatch.setitem(sys.modules, "self_learn.report_answers", SimpleNamespace(
-        project_questions=lambda where, day_arg, rows, items: projected["questions"]
-        if where == home and day_arg == day and rows[0]["subject_id"] == "q-sample" else []))
+    monkeypatch.setattr(report_answers, "project_questions",
+                        lambda where, day_arg, rows, items: projected["questions"]
+                        if where == home and day_arg == day and rows[0]["subject_id"] == "q-sample" else [])
     assert answer(home, "weekly-report", detail=True)["questions"] == projected["questions"]
 
 
@@ -378,7 +377,7 @@ def test_placement_and_rechecks_use_the_actual_lesson_id(tmp_path, monkeypatch):
     (folder / "1234abcd.json").write_text(json.dumps({"actor": "overseer", "date": day, "status": "complete",
                                                        "findings": [{"case": cid, "kind": "examined"}]}))
     title = dict(display_title="A checked title", title_origin="owner", title_revision=2)
-    monkeypatch.setitem(sys.modules, "self_learn.lesson_titles", SimpleNamespace(resolve_title=lambda r: title))
+    monkeypatch.setattr(lesson_titles, "resolve_title", lambda r: title)
     read = answer(home, "record", record_id=lesson)
     assert read["record"]["display_title"] == title["display_title"]
     assert "signed receipt confirms it" in read["links"]["placement"]["reason_excerpt"]
@@ -412,7 +411,7 @@ def test_report_question_inbox_and_dated_report_use_one_receipt(home, monkeypatc
     def project(h, d, rows, *, items):
         assert h == home and d == day and items == [item]
         return [{**rows[0], "receipt": {"revision": 3}, "item_id": item["id"]}]
-    monkeypatch.setitem(sys.modules, "self_learn.report_answers", SimpleNamespace(project_questions=project))
+    monkeypatch.setattr(report_answers, "project_questions", project)
     inbox = answer(home, "inbox-item", item_id=item["id"], list=True, report_question=True)
     week = answer(home, "weekly-report", date=day, detail=True)
     assert inbox["report_question"] == week["questions"][0]
