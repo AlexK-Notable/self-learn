@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,20 @@ def path(home: Path) -> Path:
 
 def rows(home: Path) -> list[dict]:
     return [r for r in moments.jsonl(path(home)) if r.get("verdict") in VERDICTS]
+
+
+def by_week(guesses: list[dict]) -> list[dict]:
+    """Verdicts by the Monday of the week the decision happened."""
+    weeks: dict[str, dict[str, int]] = {}
+    for guess in guesses:
+        try:
+            day = date.fromisoformat(str(guess.get("at"))[:10])
+        except ValueError:
+            continue
+        week = (day - timedelta(days=day.weekday())).isoformat()
+        counts = weeks.setdefault(week, dict.fromkeys(VERDICTS, 0))
+        counts[guess["verdict"]] += 1
+    return [{"week": week, **counts} for week, counts in sorted(weeks.items())]
 
 
 def _numbered(items: Any, key: str) -> dict[int, dict]:

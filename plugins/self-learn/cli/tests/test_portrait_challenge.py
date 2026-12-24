@@ -77,6 +77,10 @@ def test_a_won_case_changes_it_and_they_can_put_it_back_for_good(confirmed, monk
 
     page.restore(home, shown["id"])
     assert titles(home) == ["Would rather fix the cause"] and page.data(home)["argued"] == []
+    assert page.data(home)["argued_past"] == [{
+        "id": shown["id"], "at": shown["at"], "was": shown["was"], "upheld": True,
+        "answered": "put back", "why": "Six times since, you patched.",
+    }]
     assert view.portrait(home)["order"] == [entry]
     containers, known = user_model.show(home)["containers"], moments.load(home).moments
     settled = challenge.settled(containers, {}, set(), [])[entry]
@@ -89,6 +93,8 @@ def test_a_lost_case_leaves_it_and_needs_more_to_come_back(confirmed, monkeypatc
     model(monkeypatch, night(entry, case(entry, ids)), {"verdict": "stays", "why": "One busy month."})
     distil.distil(home)
     assert titles(home) == ["Would rather fix the cause"] and page.data(home)["argued"] == []
+    (past,) = page.data(home)["argued_past"]
+    assert past["upheld"] is False and past["answered"] is None and past["why"] == "One busy month."
     known, containers = moments.load(home).moments, user_model.show(home)["containers"]
     assert "One busy month." in challenge.brief(home, containers, known)
     assert any("argued before" in w for w in challenge.faults(home, night(entry, case(entry, ids)), containers, known))

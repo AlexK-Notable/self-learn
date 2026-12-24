@@ -19,7 +19,8 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ ID_RE = re.compile(r"^disc-[0-9a-f]{8}$")
 KINDS = ("entry", "portrait", "unsure", "guess", "all")
 TIMEOUT = 300.0
 DISTILLER_CHARS = 40_000
+DRAFT_HOLD = timedelta(days=14)
 MARK = "===DRAFT==="
 
 DOCTRINE = """\
@@ -748,7 +750,7 @@ def data(home: Path, disc: str) -> dict[str, Any]:
 
 
 def recent(home: Path, n: int = 12) -> list[dict]:
-    """The latest conversations, for the page's list."""
+    """Every open draft and the latest *n* other conversations, newest first."""
     out = []
     for path in folder(home).glob("disc-*.jsonl"):
         rows = moments.jsonl(path)
@@ -756,39 +758,70 @@ def recent(home: Path, n: int = 12) -> list[dict]:
             continue
         out.append({"id": path.stem, "about": rows[0]["about"], "at": rows[-1]["at"],
                     "state": "draft" if _live(rows) else "applied" if _in_force(rows) else "talk"})
-    return sorted(out, key=lambda r: r["at"], reverse=True)[:n]
+    ordered = sorted(out, key=lambda r: r["at"], reverse=True)
+    other = [r["id"] for r in ordered if r["state"] != "draft"]
+    recent_other = set(other[:n])
+    return [r for r in ordered if r["state"] == "draft" or r["id"] in recent_other]
 
 
 def _files(home: Path) -> list[list[dict]]:
     return [rows for p in folder(home).glob("disc-*.jsonl") if (rows := moments.jsonl(p))]
 
 
+def _hold_until(live: dict) -> datetime | None:
+    written = chrono.to_dt(live.get("at"))
+    return written + DRAFT_HOLD if written is not None else None
+
+
+def _holding(home: Path) -> Iterator[dict]:
+    now = datetime.fromisoformat(chrono.now_iso())
+    for rows in _files(home):
+        if (live := _live(rows)) and (until := _hold_until(live)) is not None and now <= until:
+            yield live
+
+
+def held_entries(home: Path) -> dict[str, str]:
+    """The oldest active draft timestamp for each entry it would change."""
+    held: dict[str, str] = {}
+    for live in _holding(home):
+        for entry in _replaced(live["draft"]):
+            held[entry] = min(held.get(entry, live["at"]), live["at"])
+    return held
+
+
 def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
-    """The entries, paragraphs and questions an unapplied draft would change. Whether
-    it goes in is the person's to choose, so no job touches them meanwhile."""
-    drafts = [live["draft"] for rows in _files(home) if (live := _live(rows))]
+    """The entries, paragraphs and questions held by drafts still in their hold period."""
+    drafts = [live["draft"] for live in _holding(home)]
     return ({i for d in drafts for i in _replaced(d)},
             [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
             {s["text"] for d in drafts for s in d.get("settled") or []})
 
 
-def _talks(home: Path) -> list[list[dict]]:
-    """Every conversation in which they said something and that holds no
-    unapplied draft, latest first."""
-    return sorted((r for r in _files(home) if _live(r) is None and any(x.get("who") == "you" for x in r)),
-                  key=lambda r: r[-1]["at"], reverse=True)
+def _talks(home: Path) -> list[tuple[list[dict], datetime | None]]:
+    """Readable conversations with the end of any expired hold, latest first."""
+    now = datetime.fromisoformat(chrono.now_iso())
+    readable: list[tuple[list[dict], datetime | None]] = []
+    for rows in _files(home):
+        live = _live(rows)
+        until = _hold_until(live) if live else None
+        if (until is None or now > until) and any(r.get("who") == "you" for r in rows):
+            readable.append((rows, until))
+    return sorted(readable, key=lambda talk: talk[0][-1]["at"], reverse=True)
 
 
 def talked_since(home: Path, at: str) -> bool:
-    return any(r["at"] >= at for rows in _talks(home) for r in rows if r.get("who") == "you")
+    heard = chrono.to_dt(at)
+    return any((until is not None and (heard is None or until >= heard))
+               or any(r["at"] >= at for r in rows if r.get("who") == "you")
+               for rows, until in _talks(home))
 
 
 def for_distiller(home: Path) -> str:
     """What they said in these conversations, newest last, for the nightly
-    rethinking, which runs after every new one. One with an unapplied draft
-    waits: its change is theirs to make. The oldest conversations make way when there are too many."""
+    rethinking, which runs after every new one. A draft defers its conversation
+    during the hold period. The oldest conversations make way when there are too many."""
     parts: list[str] = []
-    for rows in _talks(home):
+    for rows, _until in _talks(home):
         state = "they applied a change" if _in_force(rows) else "nothing is applied; thinking aloud"
         part = f"About {json.dumps(rows[0]['about']['text'], ensure_ascii=False)} ({state}):\n" + "\n".join(
             f"  {json.dumps(r['text'][:2000], ensure_ascii=False)}" for r in _of(rows, "said") if r["who"] == "you")

@@ -5158,6 +5158,22 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   (`locate`, `record`, `lessons`, `buckets`, `bucket`) and an inbox
   item's page reads (`inbox-item`, `packet`, `weekly-report`,
   `host-state`) are below.
+  - `user-model` (§3a.14–16) serves the You page. `reading.turns` and
+    `reading.conversations` count successful reading only. `reading.skipped`
+    gives passed-over turns, distinct conversations, and the first and last
+    skipped dates (`from` can be null for an older bookmark that lacks a start).
+    An unreadable transcript keeps its earlier bookmark in the cache until
+    its waiting turns are handled. While a retry is pending, the committed
+    reading records turn ids to avoid replaying resumed or forked copies.
+    Beliefs keep their `strength` sentence and include `evidence` with counts
+    of supporting and opposing moments, distinct supporting conversations,
+    the first and last supporting dates, and a date per moment on each side.
+    `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
+    with `held` and `since`, the timestamp of its oldest active draft or null.
+    Foresight verdicts are counted by decision week (Monday dates, oldest
+    first), and each recent guess includes its reason and when it was made.
+    `argued_past` gives summaries of cases outside the current `argued` list,
+    newest first, including the verdict and the person's answer, if any.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
   for ledger-only items and for transcript quotes within the budgets below.
@@ -6091,9 +6107,12 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. While a conversation holds an unapplied draft, the change is the
-  person's to make: the distiller does not read it, and may not touch the
-  entries, paragraphs and questions the draft would change.
+  new one. For 14 days after the open draft was written, the distiller leaves
+  its proposed entry, paragraph and question changes to the person and
+  defers reading the conversation. After that, those holds end and the
+  conversation becomes eligible for the next nightly reading. The draft
+  remains open and can still be applied if it fits. The You page's read
+  always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. Once a line it made has been changed again, there
   is nothing to undo.

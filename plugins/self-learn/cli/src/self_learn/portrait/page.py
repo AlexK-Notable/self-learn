@@ -77,6 +77,7 @@ def data(home: Path | str) -> dict[str, Any]:
     from . import discuss  # it builds on this module
 
     entries = {e["id"]: e for c in containers.values() for e in c}
+    holds = discuss.held_entries(home)
 
     def names(ids: list[str] | None) -> list[dict]:
         return [{"id": i, "title": entries[i]["title"]} for i in ids or []
@@ -85,6 +86,10 @@ def data(home: Path | str) -> dict[str, Any]:
     def belief(e: dict) -> dict:
         rows = sorted((known[m] for m in e.get("moments") or [] if m in known),
                       key=lambda m: str(m["at"]), reverse=True)
+        against = [known[m] for m in e.get("against") or [] if m in known]
+        held_on = [str(m["at"])[:10] for m in reversed(rows)]
+        opposite_on = sorted(str(m["at"])[:10] for m in against)
+        since = holds.get(e["id"])
         mine = e.get("source") == "own-words"
         lapsed = e["status"] == "LAPSED"
         into = str(e.get("changed_condition") or "").removeprefix("consolidated-into:")
@@ -96,9 +101,14 @@ def data(home: Path | str) -> dict[str, Any]:
             "id": e["id"], "r": e["r"], "title": e["title"], "because": e.get("because"),
             "limits": e.get("limits"), "yields_to": names(e.get("yields_to")), "about": e.get("about") or "person",
             "strength": moments.strength(e, known),
+            "evidence": {"held": len(rows), "opposite": len(against),
+                         "conversations": len({moments.session_of(m) for m in rows}),
+                         "first": held_on[0] if held_on else None, "last": held_on[-1] if held_on else None,
+                         "held_on": held_on, "opposite_on": opposite_on},
+            "draft_hold": {"held": since is not None, "since": since},
             "standing": "yours" if mine else "confirmed" if e.get("confirmed_at") else "unreviewed",
             "moments": [_moment(m) for m in rows[:SHOWN]], "more_moments": max(0, len(rows) - SHOWN),
-            "against": [_moment(known[m]) for m in e.get("against") or [] if m in known],
+            "against": [_moment(m) for m in against],
             "used": {"count": len(uses), "recent": uses[:5]},
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
@@ -111,22 +121,30 @@ def data(home: Path | str) -> dict[str, Any]:
     gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
                   key=lambda e: str(e.get("lapsed_at")), reverse=True)
     guesses = foresight.rows(home)
+    cases = challenge.rows(home)
+    waiting = challenge.waiting(home, containers, doc, cases=cases)
+    current_cases = {r["id"] for r in waiting}
     state = _state(home)
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",
         "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at")} if doc.get("portrait") else None,
         "reading": {"through": store.through or None, "turns": store.turns, "moments": len(known),
-                    "conversations": store.sessions, "problem": state.get("problem")},
+                    "conversations": store.sessions, "problem": state.get("problem"),
+                    "skipped": {"turns": store.skipped.turns, "conversations": store.skipped.sessions,
+                                "from": store.skipped.first, "to": store.skipped.last}},
         "principles": [belief(e) for e in view.in_order(containers["F"], doc.get("order") or [])],
         "groups": groups,
         "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
         "dropped": [belief(e) for e in gone[:30]],
+        "dropped_total": len(gone),
         "unsure": [{"text": u.get("text"), "beliefs": names(u.get("beliefs")),
                     "moments": [_moment(known[m]) for m in u.get("moments") or [] if m in known]}
                    for u in doc.get("unsure") or [] if isinstance(u, dict)],
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
-            "recent": [{k: r.get(k) for k in ("moment", "at", "situation", "guessed", "did", "verdict", "why")}
+            "by_week": foresight.by_week(guesses),
+            "recent": [{k: r.get(k) for k in
+                        ("moment", "at", "situation", "guessed", "did", "verdict", "why", "because", "guessed_at")}
                        for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
         } if guesses else None,
         "discussions": discuss.recent(home),
@@ -134,7 +152,9 @@ def data(home: Path | str) -> dict[str, Any]:
                    | {"now": r["now"]["title"] if isinstance(r["now"], dict) else r["now"],
                       "limits": r["now"].get("limits") if isinstance(r["now"], dict) else None,
                       "moments": [_moment(known[m]) for m in r["moments"] if m in known]}
-                   for r in challenge.waiting(home, containers, doc)],
+                   for r in waiting],
+        "argued_past": [{k: r.get(k) for k in ("id", "at", "was", "upheld", "answered", "why")}
+                        for r in reversed(cases) if r["id"] not in current_cases],
         "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
     }
 

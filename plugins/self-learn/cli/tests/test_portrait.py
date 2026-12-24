@@ -7,6 +7,7 @@ goes down with one bad row."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -153,8 +154,41 @@ def test_a_failed_reading_keeps_its_place_and_a_hopeless_one_is_passed(home, mon
     for _ in range(reader.TRIES - 1):
         assert reader.read(home)["problem"]
         assert moments.load(home).through == ""
-    assert reader.read(home)["problem"] is None
-    assert moments.load(home).through and not moments.load(home).moments
+    done = reader.read(home)
+    assert done["problem"] is None
+    assert (done["turns"], done["skipped"]) == (0, 1)
+    reading = page.data(home)["reading"]
+    assert reading["through"] and reading["moments"] == 0
+    assert (reading["turns"], reading["conversations"]) == (0, 0)
+    assert reading["skipped"] == {"turns": 1, "conversations": 1, "from": "2026-01-01", "to": "2026-01-01"}
+
+
+def test_an_unreadable_transcript_is_retried_past_the_bookmark(home, monkeypatch):
+    shared = typed("Keep the linen.", "2026-01-02T10:00:00.000Z", "shared")
+    write(home, S1, typed("Sew the spine.", "2026-01-01T10:00:00.000Z", "early"), shared,
+          typed("Save the thread.", "2026-01-03T10:00:00.000Z", "late"))
+    write(home, S2, shared, typed("Try a new needle.", "2026-01-04T10:00:00.000Z", "new"))
+    original = Path.open
+    blocked = True
+
+    def open_path(path, mode="r", *args, **kwargs):
+        if blocked and path.name == f"{S1}.jsonl" and mode == "rb":
+            raise PermissionError("blocked for this run")
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+    prompts = model(monkeypatch, *[{"moments": []}] * 3)
+    assert reader.read(home)["turns"] == 2
+    assert moments.load(home).through == "2026-01-04T10:00:00.000Z"
+
+    blocked = False
+    monkeypatch.setattr(reader, "CHUNK_CHARS", 1)
+    assert reader.read(home, limit=1)["turns"] == 1
+    assert "Sew the spine." in prompts[1] and "Keep the linen." not in prompts[1]
+    assert reader.read(home, limit=1)["turns"] == 1
+    assert "Save the thread." in prompts[2] and "Keep the linen." not in prompts[2]
+    assert reader.read(home)["chunks"] == 0
+    assert (moments.load(home).through, moments.load(home).turns) == ("2026-01-04T10:00:00.000Z", 4)
 
 
 def test_no_login_is_never_held_against_the_text(home, monkeypatch):
@@ -281,17 +315,48 @@ def test_guesses_are_made_only_on_what_was_not_learned(home, monkeypatch):
     assert foresight.guess(home, limit=5) == 0
     model(monkeypatch, proposal(ids))
     distil.distil(home)
-    seed(home, 2, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
-    prompts = model(monkeypatch, {"guesses": [{"n": 1, "guess": "Sew"}, {"n": 2, "guess": "Glue"}]},
+    seed(home, 1, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
+    seed(home, 1, start=12, call={"before": "Glue or sew?", "did": "Chose to sew."})
+    prompts = model(monkeypatch, {"guesses": [{"n": 1, "guess": "Sew", "because": "It holds longer."},
+                                              {"n": 2, "guess": "Glue"}]},
                     {"verdicts": [{"n": 1, "verdict": "same", "why": "w"}, {"n": 2, "verdict": "different", "why": "w"}]})
     assert foresight.guess(home, limit=5) == 2
     assert "Glue or sew?" in prompts[0] and "Chose to sew." not in prompts[0] and "bind it properly 10" not in prompts[0]
     shown = page.data(home)["foresight"]
     assert (shown["total"], shown["same"], shown["different"]) == (2, 1, 1)
+    assert shown["by_week"] == [
+        {"week": "2026-01-05", "same": 1, "partly": 0, "different": 0},
+        {"week": "2026-01-12", "same": 0, "partly": 0, "different": 1},
+    ]
+    assert shown["recent"][1]["because"] == "It holds longer."
+    assert shown["recent"][1]["guessed_at"] == foresight.rows(home)[0]["guessed_at"]
     assert foresight.guess(home, limit=5) == 0
 
 
 # ------------------------------------------------------------------- the page
+
+
+def test_the_page_counts_evidence_beyond_its_display_limits(home, monkeypatch):
+    ids = seed(home, 9)
+    draft = proposal(ids[:7])
+    draft["changes"][0]["against"] = ids[7:]
+    model(monkeypatch, draft)
+    distil.distil(home)
+
+    def add_dropped(containers):
+        for i in range(31):
+            entry = user_model.fresh_entry(containers, "D", title=f"Earlier belief {i}", because="A test belief")
+            user_model.lapsed(entry, "Changed")
+
+    user_model.revise(home, add_dropped, by="human", message="seed dropped beliefs")
+    shown = page.data(home)
+    (belief,) = shown["principles"]
+    assert len(belief["moments"]) == 6 and belief["more_moments"] == 1
+    assert belief["evidence"] == {
+        "held": 7, "opposite": 2, "conversations": 2, "first": "2026-01-01", "last": "2026-01-07",
+        "held_on": [f"2026-01-{i:02d}" for i in range(1, 8)], "opposite_on": ["2026-01-08", "2026-01-09"],
+    }
+    assert len(shown["dropped"]) == 30 and shown["dropped_total"] == 31
 
 
 def test_their_answers_take_effect_at_once(home, monkeypatch):
