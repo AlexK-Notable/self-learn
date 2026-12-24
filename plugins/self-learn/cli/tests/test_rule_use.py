@@ -1,12 +1,15 @@
 """Session evidence and the rule-use read, on invented transcripts only."""
 
 import json
+import os
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 from self_learn import miner, reads, reads_wire, rule_evidence, skill_loads
 from self_learn.records import Record
 from support import days_ago, make_env, make_home
-from test_reachability import route_hook
+from test_reachability import make_claude_dir, route_hook, route_rules_user, write_rules_file
 from test_skill_loads import (
     SESSION_A, SESSION_B, SESSION_SELF, _first_turn, _row, _spooled, _tracked,
     _write, _write_always_loaded, _write_skill_lesson,
@@ -81,13 +84,18 @@ def test_sweep_backfills_once_and_keeps_unknown_sessions_apart(tmp_path, monkeyp
     _write(other, [{**start, "attachment": {"type": "instructions", "files": []}}])
     assert skill_loads.sweep(home).unobserved == 0
     assert rule_evidence.presence(home, SESSION_B) == set()
-    _write(other, [], torn="bad json\n")
+    _write(other, [_row("Base directory for this skill: /skills/another\n- Test. *(lrn-aaa10008)*",
+                        session=SESSION_B)], torn='{"torn":\n')
     assert skill_loads.sweep(home).bad_rows == 1
     assert rule_evidence.presence(home, SESSION_B) is None
 
-    # When the only readable session is excluded there is no basis for a zero.
+    assert rule_evidence.window(home, now=now).for_lesson("lrn-aaa10008").sessions == 1
+
+    # With no readable inventory a delivery still counts, but absence is unknown.
     skill_loads.sweep(home, skip={SESSION_A})
-    assert rule_evidence.window(home, now=now).for_lesson("lrn-aaa10001") is None
+    partial = rule_evidence.window(home, now=now)
+    assert partial.for_lesson("lrn-aaa10001") is None
+    assert partial.for_lesson("lrn-aaa10008").how == {"skill": 1}
 
 
 def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypatch):
@@ -122,6 +130,7 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
         {"kind": "fire", "record": old, "ts": days_ago(8)},
         {"kind": "recurrence-suspect", "record": live, "ts": first, "nonce": "accepted"},
         {"kind": "recurrence-suspect", "record": live, "ts": last, "nonce": "open"},
+        {"kind": "recurrence-suspect", "record": live, "ts": days_ago(45), "nonce": "older"},
     ])
     request = {"v": reads_wire.VERSION, "home": str(home), "read": "rule-use", "args": {"days": 7}}
     before = reads.answer_without_upkeep(home, request)
@@ -150,9 +159,151 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
     assert row["set_off"]["observable"] is False and row["set_off"]["sessions"] is None
     assert row["judged"] == {"checks": 3, "kept": 1, "broken": 1, "unsure": 1,
                              "sessions": 2, "first_at": first, "last_at": last}
-    assert row["came_back"] == {"reported": 3, "accepted": 1, "dismissed": 1, "open": 1, "last_at": last}
+    assert row["came_back"] == {"reported": 3, "accepted": 1, "dismissed": 1,
+                                "open": 2, "open_in_window": 1, "last_at": last}
     assert row["still_holding"] == {"last_at": last[:10]}
     assert rows[quiet]["reached"]["sessions"] == rows[quiet]["set_off"]["sessions"] == 0
     assert rows[quiet]["judged"]["checks"] == rows[quiet]["came_back"]["reported"] == 0
     bad = reads.answer_without_upkeep(home, {**request, "args": {"days": True}})
     assert bad["kind"] == reads_wire.KIND_BAD_REQUEST
+
+
+def test_unconditional_rules_file_has_no_trigger(tmp_path, monkeypatch):
+    env = make_env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    claude = make_claude_dir(tmp_path, monkeypatch)
+    record = route_rules_user(env, topic="always", record_id="lrn-cccc0001")
+    write_rules_file(claude / "rules" / "always.md")
+    root = tmp_path / "transcripts"
+    _write(root / "project" / f"{SESSION_A}.jsonl", [_first_turn("check"), {
+        "type": "attachment", "timestamp": days_ago(1), "attachment": {
+            "type": "instructions", "files": [{"content": f"- Test. *({record.id})*"}]}}])
+    skill_loads.sweep(env.ledger, root=root)
+    reply = reads.answer_without_upkeep(env.ledger, {
+        "v": reads_wire.VERSION, "home": str(env.ledger), "read": "rule-use", "args": {}})
+    row, = reply["data"]["rows"]
+    assert row["reach_by_configuration"]["reason"] == "loads-unconditionally"
+    assert row["reached"]["how"] == {"start": 1}
+    assert row["set_off"] == {"observable": False, "sessions": None, "warned": None,
+                              "blocked": None, "last_at": None}
+
+
+def test_guard_failure_does_not_count_as_a_block(tmp_path):
+    home = make_home(tmp_path)
+    root = tmp_path / "transcripts"
+    prefix = "PreToolUse:Bash hook error: [guard]: self-learn lrn-cccc0002: "
+    blocks = [{"type": "tool_result", "is_error": True, "content": prefix + message}
+              for message in ("stop", "jq required but not found — failing closed\n")]
+    _write(root / "project" / f"{SESSION_A}.jsonl", [_first_turn("check"),
+           {"type": "attachment", "timestamp": days_ago(1),
+            "attachment": {"type": "instructions", "files": []}},
+           {"type": "user", "timestamp": days_ago(1), "message": {"content": blocks}}])
+    sweep = skill_loads.sweep(home, root=root)
+    counts = rule_evidence.window(home).for_lesson("lrn-cccc0002")
+    assert counts.blocked == 1
+    assert sweep.guard_errors == 1
+
+
+def test_evidence_rebuilds_only_on_damage(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    root = tmp_path / "transcripts"
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPTS_DIR", str(root))
+    _write(root / "project" / f"{SESSION_A}.jsonl", [_first_turn("check"),
+           {"type": "attachment", "timestamp": days_ago(1),
+            "attachment": {"type": "instructions", "files": []}}])
+    skill_loads.sweep(home)
+    path = rule_evidence._path(skill_loads._default_cache(home))
+    assert rule_evidence.presence(home, SESSION_A) == set()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        busy = skill_loads.sweep(home)
+        assert busy.evidence_unavailable
+    assert rule_evidence.presence(home, SESSION_A) == set()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("DROP TABLE rules")
+    for corrupt in (False, True):
+        if corrupt:
+            path.write_bytes(b"not a database")
+        log = []
+        result = skill_loads.nightly(home, log=log.append, no_push=True)
+        assert result is not None and result.files_read == 1
+        assert "rebuilt" in log[0]
+        assert rule_evidence.presence(home, SESSION_A) == set()
+
+
+def test_look_back_resumes_newest_first_without_budgeting_appends(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    root = tmp_path / "transcripts"
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPTS_DIR", str(root))
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    request = {"v": reads_wire.VERSION, "home": str(home), "read": "rule-use", "args": {}}
+    older = root / "project" / f"{SESSION_A}.jsonl"
+    newer = root / "project" / f"{SESSION_B}.jsonl"
+    start = {"type": "attachment", "timestamp": days_ago(1),
+             "attachment": {"type": "instructions", "files": []}}
+    _write(older, [_first_turn("older"), start])
+    _write(newer, [_first_turn("newer", SESSION_B), start])
+    os.utime(older, (1, 1))
+    clock = 0
+    original = skill_loads._scan
+
+    def scan(*args, **kwargs):
+        nonlocal clock
+        result = original(*args, **kwargs)
+        clock += 301
+        return result
+
+    monkeypatch.setattr(skill_loads, "_monotonic", lambda: clock)
+    monkeypatch.setattr(skill_loads, "_scan", scan)
+    log = []
+    first = skill_loads.nightly(home, log=log.append, no_push=True)
+    assert first.files_read == 1 and "1 file(s) left" in log[0]
+    assert rule_evidence.presence(home, SESSION_B) == set()
+    assert rule_evidence.presence(home, SESSION_A) is None
+    assert reads.answer_without_upkeep(home, request)["data"]["look_back"] == {
+        "complete": False, "files_left": 1}
+
+    warn = {"type": "attachment", "timestamp": days_ago(1), "attachment": {
+        "type": "hook_additional_context", "content": ["self-learn lrn-cccc0003: check"]}}
+    _write(newer, [warn])
+    second = skill_loads.nightly(home, log=log.append, no_push=True)
+    assert second.files_read == 2 and "0 file(s) left" in log[-1]
+    assert rule_evidence.presence(home, SESSION_A) == set()
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0003").warned == 1
+    assert reads.answer_without_upkeep(home, request)["data"]["look_back"] == {
+        "complete": True, "files_left": 0}
+    assert skill_loads.sweep(home).files_read == 0
+
+
+def test_partial_file_resumes_without_repeating_warnings_or_delaying_appends(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    root = tmp_path / "transcripts"
+    main = root / "project" / f"{SESSION_A}.jsonl"
+    start = {"type": "attachment", "timestamp": days_ago(1),
+             "attachment": {"type": "instructions", "files": []}}
+    warn = {"type": "attachment", "timestamp": days_ago(1), "attachment": {
+        "type": "hook_additional_context", "content": ["self-learn lrn-cccc0004: check"]}}
+    _write(main, [_first_turn("check"), start, warn, warn])
+    clock = 0
+    original = rule_evidence.Scan.observe
+
+    def observe(scan, row, *args, **kwargs):
+        nonlocal clock
+        original(scan, row, *args, **kwargs)
+        if row == warn:
+            clock += 301
+
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_loads, "_monotonic", lambda: clock)
+        patch.setattr(rule_evidence.Scan, "observe", observe)
+        assert skill_loads.sweep(home, root=root).files_left == 1
+    assert rule_evidence.presence(home, SESSION_A) is None
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0004").warned == 1
+    _write(main, [warn])
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_loads, "LOOK_BACK_SECONDS", 0)
+        assert skill_loads.sweep(home, root=root).files_left == 1
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0004").warned == 2
+    assert skill_loads.sweep(home, root=root).files_left == 0
+    assert rule_evidence.presence(home, SESSION_A) == {"lrn-cccc0004"}
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0004").warned == 3

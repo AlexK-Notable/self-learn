@@ -21,9 +21,9 @@ nightly miner calls :func:`nightly` under its own lock, before it mines.
 A hook on the ``Skill`` tool was the alternative and was not taken: it
 never sees a skill the user types, it needs a ``settings.json`` entry on
 every machine, and it could not look back, while the transcripts on disk
-let the first sweep cover every session they still hold. Each transcript
-file is read once, from where the last sweep stopped (a byte offset kept in
-the cache), so a night reads only what was appended. Main session files
+let the initial look-back cover every session they still hold. Appends
+are read before the time-limited look-back, with separate byte offsets
+so that a resumed session need not wait for its earlier history. Main session files
 (``<project>/<session>.jsonl``) and subagent files
 (``<project>/<session>/subagents/**/agent-*.jsonl``, counted for their
 parent session) are both read. A session self-learn's own agents ran (its
@@ -60,6 +60,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic as _monotonic
 from typing import Any
 
 from . import rule_evidence, telemetry
@@ -86,6 +87,8 @@ EVENT_KIND = "skill-load"
 #: The lookback for "sessions that loaded it", the same 30 days as the
 #: always-loaded no-fire row (`overseer/health.py`).
 WINDOW_DAYS = 30
+LOOK_BACK_SECONDS = 300
+_BATCH_FILES = 32
 STATE_VERSION = 1
 CACHE_SUBDIR = "skill-loads"
 STATE_FILENAME = "state.json"
@@ -185,6 +188,9 @@ class SweepResult:
 
     files_read: int = 0
     evidence_unavailable: bool = False
+    rebuilt: bool = False
+    files_left: int | None = None
+    guard_errors: int = 0
     evidence_rows: int = 0
     inventories: int = 0
     unobserved: int = 0
@@ -254,15 +260,32 @@ def _first_timestamp(path: Path) -> str | None:
     return None
 
 
-def _scan(path: Path, offset: int, scan: rule_evidence.Scan) -> tuple[list[tuple[str, str, str | None]], int]:
-    """The loads in *path* after byte *offset*, in complete lines only, and
-    the offset after the last complete line. A torn last line is left for
-    the next sweep."""
+def _scan(
+    path: Path, offset: int, scan: rule_evidence.Scan, *, deadline: float | None = None,
+) -> list[tuple[str, str, str | None]]:
+    """Read either the new tail or the older range, never charging newly
+    appended bytes to the look-back. Leave a torn line for the next sweep."""
     loads: list[tuple[str, str, str | None]] = []
+    end = scan.history_end if deadline is not None else None
     with path.open("rb") as fh:
-        position = min(offset, scan.offset)
+        position = scan.offset if scan.history_end is not None else min(offset, scan.offset)
+        if end is None and scan.history_end == position and position:
+            # The initial snapshot may have ended mid-line. Give the whole
+            # completed line to the tail, moving the history boundary back.
+            while position:
+                begin = max(0, position - 8192)
+                fh.seek(begin)
+                newline = fh.read(position - begin).rfind(b"\n")
+                position = begin + newline + 1
+                if newline >= 0:
+                    break
+            scan.history_end = scan.offset = position
         fh.seek(position)
-        for raw in fh:
+        while end is None or position < end:
+            if deadline is not None and _monotonic() >= deadline:
+                scan.history_at = position
+                return loads
+            raw = fh.readline()
             if not raw.endswith(b"\n"):
                 break
             position += len(raw)
@@ -277,8 +300,12 @@ def _scan(path: Path, offset: int, scan: rule_evidence.Scan) -> tuple[list[tuple
             except Exception:  # noqa: BLE001 -- malformed or too deep, never retry a bad row
                 if position > scan.offset:
                     scan.bad_rows += 1
-    scan.position = position
-    return loads, position
+    if end is not None:
+        scan.history_end = None
+        scan.history_at = 0
+    if end is None or scan.position <= end:
+        scan.position = position
+    return loads
 
 
 def _entry(value: object) -> dict:
@@ -299,6 +326,48 @@ def _entry(value: object) -> dict:
         offset = 0
     entry["offset"] = max(offset, 0)
     return entry
+
+
+def _spool_loads(
+    entry: dict, loads: list[tuple[str, str, str | None]], session: str, subagent: bool,
+    names: set[str], result: SweepResult, scan: rule_evidence.Scan,
+) -> None:
+    emitted = set(entry.get("skills") or [])
+    for name, how, loaded_at in loads:
+        if name in emitted:
+            continue
+        try:
+            telemetry.spool_event(
+                EVENT_KIND, skill=name, session=session, loaded_at=loaded_at,
+                how=how, subagent=subagent,
+            )
+        except (telemetry.TelemetryError, OSError):
+            result.spool_failures += 1
+            if scan.history_end is not None:
+                entry["retry"] = True
+            break
+        emitted.add(name)
+        names.add(name)
+        result.events += 1
+    else:
+        if scan.history_end is None:
+            # A failed load in a tail or earlier batch needs one retry
+            # from the old skill offset after the history gap closes.
+            if not entry.pop("retry", False):
+                entry["offset"] = scan.position
+    entry["skills"] = sorted(emitted)
+
+
+def _checkpoint(
+    cache: Path, state: dict, scans: dict[str, rule_evidence.Scan],
+    excluded: set[str], result: SweepResult,
+) -> None:
+    if not result.evidence_unavailable:
+        try:
+            result.evidence_rows += rule_evidence.save(cache, scans, excluded)
+        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+            result.evidence_unavailable = True
+    _save_state(cache, state)
 
 
 def sweep(
@@ -334,97 +403,130 @@ def sweep(
         result.observed_since = state.get("observed_since")
         return result
 
-    try:
-        offsets = rule_evidence.offsets(cache)
-    except (OSError, sqlite3.Error):
-        # Keep the skill stream running even if its sibling cache is unavailable.
-        result.evidence_unavailable = True
-        offsets = {}
-    scans: dict[str, rule_evidence.Scan] = {}
-    excluded = set(skipped)
     found = _transcript_files(root)
-    present = {str(path) for path, _session, _sub in found}
-    earliest: str | None = None
-    names: set[str] = set()
-    for path, session, subagent in found:
-        if session in skipped or not _SESSION_RE.match(session):
-            continue
-        key = str(path)
-        entry = _entry(files.get(key))
-        try:
-            size = path.stat().st_size
-        except OSError:
-            result.unreadable += 1
-            continue
-        offset = int(entry.get("offset", 0))
-        if size < offset:  # rewritten or truncated: read it again
-            offset = 0
-        if first:
-            stamp = _first_timestamp(path)
-            if stamp is not None and (earliest is None or stamp < earliest):
-                earliest = stamp
-        source = rule_evidence.source_key(path)
-        previous = offsets.get(source, 0)
-        if entry.get("self") and size == offset and source not in offsets:
-            continue
-        if result.evidence_unavailable:
-            previous = offset
-        if size == offset == previous and (source in offsets or result.evidence_unavailable):
-            continue
-        if "self" not in entry or entry.get("self") is None:
-            owner = root / path.relative_to(root).parts[0] / f"{session}.jsonl" if subagent else path
-            known = _entry(files.get(str(owner))).get("self") if subagent else None
-            entry["self"] = known if known is not None else _is_self_session(owner)
-        if entry.get("self"):
-            excluded.add(session)
-            result.skipped_self += 1
-            entry["offset"] = size
-            files[key] = entry
-            continue
-        try:
-            scan = rule_evidence.Scan(session, previous if previous <= size else 0)
-            loads, position = _scan(path, offset, scan)
-        except OSError:
-            result.unreadable += 1
-            continue
-        scans[source] = scan
-        result.bad_rows += scan.bad_rows
-        result.inventories += int(scan.first_load is not None)
-        result.files_read += 1
-        emitted = set(entry.get("skills") or [])
-        ok = True
-        for name, how, loaded_at in loads:
-            if name in emitted:
-                continue
-            try:
-                telemetry.spool_event(
-                    EVENT_KIND, skill=name, session=session, loaded_at=loaded_at,
-                    how=how, subagent=subagent,
-                )
-            except (telemetry.TelemetryError, OSError):
-                result.spool_failures += 1
-                ok = False
-                break
-            emitted.add(name)
-            names.add(name)
-            result.events += 1
-        entry["skills"] = sorted(emitted)
-        if ok:
-            entry["offset"] = position
-        files[key] = entry
-    if not result.evidence_unavailable:
-        try:
-            result.evidence_rows, result.unobserved = rule_evidence.save(cache, scans, excluded)
-        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
-            result.evidence_unavailable = True
-    # A file that is gone cannot be read again; its entry goes too.
+    present = {str(path) for path, _, _ in found}
     files = {key: entry for key, entry in files.items() if key in present}
     if first:
         state = {"version": STATE_VERSION, "first_sweep_at": chrono.now_iso(now),
-                 "observed_since": earliest or chrono.now_iso(now)}
+                 "initial_look_back": True}
     state["files"] = files
     state["last_sweep_at"] = chrono.now_iso(now)
-    _save_state(cache, state)
+
+    candidates: dict[str, tuple[str, int, int]] = {}
+    paths: dict[str, tuple[Path, bool, int]] = {}
+    excluded = set(skipped)
+    for path, session, subagent in found:
+        if session in skipped or not _SESSION_RE.match(session):
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            result.unreadable += 1
+            continue
+        entry = _entry(files.get(str(path)))
+        if entry.get("self"):
+            excluded.add(session)
+            continue
+        offset = entry.get("offset", 0)
+        if offset > stat.st_size:
+            offset = 0
+        source = rule_evidence.source_key(path)
+        candidates[source] = session, stat.st_size, offset
+        paths[source] = path, subagent, stat.st_mtime_ns
+
+    try:
+        cursors, result.rebuilt = rule_evidence.prepare(cache, candidates)
+    except (OSError, sqlite3.Error):
+        # A busy store must not stop skill spooling or reset any evidence.
+        result.evidence_unavailable = True
+        cursors = {}
+    current: list[str] = []
+    history: list[str] = []
+    for source, (session, size, offset) in candidates.items():
+        if result.evidence_unavailable and state.get("initial_look_back") and not offset:
+            # With no cursor for either stream we cannot tell new bytes
+            # from pending history. Never replay that history unbounded.
+            cursors[source] = rule_evidence.Cursor(size, 0, size)
+        cursor = cursors.setdefault(source, rule_evidence.Cursor(offset if result.evidence_unavailable else 0))
+        if cursor.history_end is not None and size >= cursor.position:
+            history.append(source)
+            if size > cursor.position:
+                current.append(source)
+        elif size != offset or size != cursor.position:
+            current.append(source)
+    history.sort(key=lambda key: paths[key][2], reverse=True)
+
+    removals = excluded.copy()
+    names: set[str] = set()
+    touched: set[str] = set()
+    read: set[str] = set()
+    skills_only = result.evidence_unavailable
+    for work in (current, history):
+        deadline = _monotonic() + LOOK_BACK_SECONDS if work is history else None
+        for start in range(0, len(work), _BATCH_FILES):
+            if deadline is not None and (_monotonic() >= deadline or (result.evidence_unavailable and not skills_only)):
+                break
+            scans: dict[str, rule_evidence.Scan] = {}
+            for source in work[start:start + _BATCH_FILES]:
+                if deadline is not None and _monotonic() >= deadline:
+                    break
+                session, size, offset = candidates[source]
+                if session in excluded:
+                    continue
+                path, subagent, _ = paths[source]
+                entry = _entry(files.get(str(path)))
+                entry["offset"] = offset
+                if entry.get("self") is None:
+                    owner = root / path.relative_to(root).parts[0] / f"{session}.jsonl" if subagent else path
+                    known = _entry(files.get(str(owner))).get("self") if subagent else None
+                    entry["self"] = known if known is not None else _is_self_session(owner)
+                if entry["self"]:
+                    excluded.add(session)
+                    removals.add(session)
+                    result.skipped_self += 1
+                    entry["offset"] = size
+                    files[str(path)] = entry
+                    continue
+                cursor = cursors[source]
+                reset = size < cursor.position
+                if reset:
+                    cursor = rule_evidence.Cursor()
+                previous = cursor.history_at if deadline is not None else cursor.position
+                scan = rule_evidence.Scan(session, previous, cursor.position, cursor.history_at,
+                                          cursor.history_end, reset)
+                try:
+                    loads = _scan(path, entry["offset"], scan, deadline=deadline)
+                except OSError:
+                    result.unreadable += 1
+                    continue
+                files[str(path)] = entry
+                scans[source] = scan
+                cursors[source] = rule_evidence.Cursor(scan.position, scan.history_at, scan.history_end)
+                read.add(source)
+                touched.add(session)
+                result.bad_rows += scan.bad_rows
+                result.guard_errors += scan.guard_errors
+                result.inventories += int(scan.first_load is not None)
+                if state.get("initial_look_back") and previous == 0 and (stamp := _first_timestamp(path)):
+                    state["observed_since"] = min(state.get("observed_since") or stamp, stamp)
+                _spool_loads(entry, loads, session, subagent, names, result, scan)
+
+            _checkpoint(cache, state, scans, removals, result)
+            removals.clear()
+
+    if removals:
+        _checkpoint(cache, state, {}, removals, result)
+    result.files_read = len(read)
+    if not result.evidence_unavailable:
+        try:
+            result.files_left, result.unobserved = rule_evidence.coverage(cache, touched - excluded)
+        except (OSError, sqlite3.Error):
+            result.evidence_unavailable = True
+    if result.files_left == 0 and state.pop("initial_look_back", False):
+        state.setdefault("observed_since", chrono.now_iso(now))
+        _save_state(cache, state)
+    elif not read:
+        _save_state(cache, state)
     result.observed_since = state.get("observed_since")
     result.skills = sorted(names)
     return result
@@ -446,11 +548,15 @@ def nightly(home: Path | str, *, log: Callable[[str], None], no_push: bool = Fal
         f"skill loads: {result.events} new load(s) from {result.files_read} transcript file(s)"
         + f", {result.evidence_rows} lesson/session row(s), {result.inventories} file(s) with instructions"
         + f", {result.bad_rows} malformed row(s), {result.unobserved} session(s) not observed"
+        + f", {result.guard_errors} guard error(s)"
+        + (", rule evidence cache rebuilt" if result.rebuilt else "")
+        + (", look-back unknown" if result.files_left is None else
+           f", look-back {'complete' if result.files_left == 0 else 'incomplete'}, {result.files_left} file(s) left")
         + (", rule evidence cache unavailable" if result.evidence_unavailable else "")
         + (f", {result.skipped_self} self-learn session file(s) skipped" if result.skipped_self else "")
         + (f", {result.unreadable} unreadable" if result.unreadable else "")
         + (f", {result.spool_failures} not spooled (read again next run)" if result.spool_failures else "")
-        + (f"; first sweep, observed since {result.observed_since}" if result.first_sweep else "")
+        + (f"; first sweep, observed since {result.observed_since}" if result.first_sweep and result.observed_since else "")
     )
     if result.events:
         try:

@@ -42,9 +42,13 @@ class Scan:
     session: str
     offset: int
     position: int = 0
+    history_at: int = 0
+    history_end: int | None = None
+    reset: bool = False
     first_load: str | None = None
     last_at: str | None = None
     bad_rows: int = 0
+    guard_errors: int = 0
     hits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
 
     def _hit(self, lesson: str, how: str, stamp: str | None) -> None:
@@ -94,8 +98,12 @@ class Scan:
             if isinstance(content, list):
                 for block in content:
                     if block.get("type") == "tool_result" and block.get("is_error") is True:
-                        if match := _BLOCK.match(" ".join(_texts(block["content"]))):
-                            self._hit(match[1], "blocked", stamp)
+                        message = " ".join(_texts(block["content"])).rstrip()
+                        if match := _BLOCK.match(message):
+                            if message.endswith("failing closed"):
+                                self.guard_errors += 1
+                            else:
+                                self._hit(match[1], "blocked", stamp)
 
 
 def _path(cache: Path) -> Path:
@@ -110,20 +118,77 @@ def source_key(path: Path) -> str:
     return hashlib.sha256(bytes(path)).hexdigest()
 
 
-def offsets(cache: Path) -> dict[str, int]:
-    """Independent of skill spooling. Missing cache means backfill, even
-    when the skill sweep's state already points to the end of every file."""
-    if not _path(cache).is_file():
-        return {}
-    with closing(_reader(cache)) as db:
-        return dict(db.execute("SELECT source, position FROM files"))
+@dataclass
+class Cursor:
+    """The live tail and, while catching up, a separate older byte range."""
+
+    position: int = 0
+    history_at: int = 0
+    history_end: int | None = None
+
+
+def _discard_broken(cache: Path) -> None:
+    """Only the rebuildable rule cache, never the skill-event cursors."""
+    _path(cache).unlink(missing_ok=True)
+
+
+def _broken(path: Path) -> bool:
+    """Rebuild only on confirmed damage. Busy, permissions and I/O errors
+    must propagate to the sweep's unavailable-cache branch."""
+    try:
+        with closing(sqlite3.connect(path, timeout=1)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            return not {"rules", "files"} <= tables or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return True
+        raise
+
+
+def prepare(cache: Path, candidates: dict[str, tuple[str, int, int]]) -> tuple[dict[str, Cursor], bool]:
+    """Freeze the initial backlog before reading any history. The existing
+    skill cursor, when present, separates history from new appends. A file
+    discovered after initialization is new work, outside the time budget."""
+    path = _path(cache)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rebuilt = path.is_file() and _broken(path)
+    if rebuilt:
+        _discard_broken(cache)
+    fresh = not path.exists()
+    with closing(sqlite3.connect(path, timeout=1)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS files (
+            source TEXT PRIMARY KEY, session TEXT, position INTEGER,
+            first_load TEXT, last_at TEXT, bad_rows INTEGER,
+            history_at INTEGER DEFAULT 0, history_end INTEGER)""")
+        if "history_at" not in {row[1] for row in db.execute("PRAGMA table_info(files)")}:
+            db.execute("ALTER TABLE files ADD COLUMN history_at INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE files ADD COLUMN history_end INTEGER")
+        db.execute("CREATE INDEX IF NOT EXISTS by_session ON files(session)")
+        db.execute("""CREATE TABLE IF NOT EXISTS rules (
+            session TEXT, lesson TEXT, traces TEXT, PRIMARY KEY(session, lesson))""")
+        cursors = {key: Cursor(position, at, end) for key, position, at, end in db.execute(
+            "SELECT source, position, history_at, history_end FROM files")}
+        for key, cursor in cursors.items():
+            if cursor.history_end is not None and key not in candidates:
+                # A vanished file cannot complete its inventory.
+                db.execute("UPDATE files SET history_end=NULL, bad_rows=bad_rows+1 WHERE source=?", (key,))
+        for key, (session, size, skill_offset) in candidates.items():
+            if key in cursors or not (fresh or skill_offset):
+                continue
+            end = skill_offset or size
+            db.execute("""INSERT INTO files(source, session, position, bad_rows, history_end)
+                          VALUES (?, ?, ?, 0, ?)""", (key, session, end, end))
+            cursors[key] = Cursor(end, 0, end)
+    return cursors, rebuilt
 
 
 # A session with no recognized inventory, or any undecodable rows, cannot
 # establish absence. A subagent contributes to its parent's inventory.
 _COVERAGE = """
     SELECT session, min(first_load) AS first_load, max(last_at) AS last_at,
-           sum(bad_rows) AS bad_rows FROM files GROUP BY session
+           sum(bad_rows) + count(history_end) AS bad_rows FROM files GROUP BY session
 """
 _KNOWN = "first_load IS NOT NULL AND bad_rows = 0"
 
@@ -131,17 +196,19 @@ _KNOWN = "first_load IS NOT NULL AND bad_rows = 0"
 def _save_session(db: sqlite3.Connection, session: str, scans: dict[str, Scan]) -> int:
     """Merge the main file and every changed subagent before writing a
     lesson. A rescan replaces only the corresponding file's deliveries."""
-    reset = {source for source, scan in scans.items() if not scan.offset}
+    reset = {source for source, scan in scans.items() if scan.reset}
     updates: dict[str, dict[str, list[tuple[str, str]]]] = {}
     for source, scan in scans.items():
         if source in reset:
             db.execute("DELETE FROM files WHERE source=?", (source,))
-        db.execute("""INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)
+        db.execute("""INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source) DO UPDATE SET position=excluded.position,
-            first_load=coalesce(files.first_load, excluded.first_load),
+            history_at=excluded.history_at, history_end=excluded.history_end,
+            first_load=coalesce(min(files.first_load, excluded.first_load), files.first_load, excluded.first_load),
             last_at=max(coalesce(files.last_at,''), coalesce(excluded.last_at,'')),
             bad_rows=files.bad_rows + excluded.bad_rows""",
-            (source, session, scan.position, scan.first_load, scan.last_at, scan.bad_rows))
+            (source, session, scan.position, scan.first_load, scan.last_at, scan.bad_rows,
+             scan.history_at, scan.history_end))
         for lesson, hits in scan.hits.items():
             updates.setdefault(lesson, {})[source] = hits
 
@@ -166,28 +233,25 @@ def _save_session(db: sqlite3.Connection, session: str, scans: dict[str, Scan]) 
     return changed
 
 
-def save(cache: Path, scans: dict[str, Scan], excluded: set[str]) -> tuple[int, int]:
-    """Commit observations and their byte offsets together. Return distinct
-    lesson/session rows touched and sessions with unknown coverage this run."""
-    path = _path(cache)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def save(cache: Path, scans: dict[str, Scan], excluded: set[str]) -> int:
+    """Commit a batch of observations and both cursors together."""
     sessions: dict[str, dict[str, Scan]] = {}
     for source, scan in scans.items():
         if scan.session not in excluded:
             sessions.setdefault(scan.session, {})[source] = scan
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS files (
-            source TEXT PRIMARY KEY, session TEXT, position INTEGER,
-            first_load TEXT, last_at TEXT, bad_rows INTEGER)""")
-        db.execute("CREATE INDEX IF NOT EXISTS by_session ON files(session)")
-        db.execute("""CREATE TABLE IF NOT EXISTS rules (
-            session TEXT, lesson TEXT, traces TEXT, PRIMARY KEY(session, lesson))""")
+    with closing(sqlite3.connect(_path(cache), timeout=1)) as db, db:
         for session in excluded:
             db.execute("DELETE FROM files WHERE session=?", (session,))
             db.execute("DELETE FROM rules WHERE session=?", (session,))
-        changed = sum(_save_session(db, session, files) for session, files in sessions.items())
+        return sum(_save_session(db, session, files) for session, files in sessions.items())
+
+
+def coverage(cache: Path, sessions: set[str]) -> tuple[int, int]:
+    """Remaining historical files and changed sessions of unknown coverage."""
+    with closing(_reader(cache)) as db:
+        remaining = db.execute("SELECT count(history_end) FROM files").fetchone()[0]
         known = {row[0] for row in db.execute(f"SELECT session FROM ({_COVERAGE}) WHERE {_KNOWN}")}
-    return changed, len(sessions.keys() - known)
+    return remaining, len(sessions - known)
 
 
 def presence(home: Path | str, session: str) -> set[str] | None:
@@ -221,11 +285,19 @@ class Window:
     observed_sessions: int = 0
     unobserved_sessions: int = 0
     lessons: dict[str, Counts] = field(default_factory=dict)
+    files_left: int | None = None
+
+    @property
+    def look_back(self) -> dict:
+        return {"complete": self.files_left == 0, "files_left": self.files_left}
 
     def for_lesson(self, lesson: str) -> Counts | None:
         """Distinct sessions, last delivery, sessions per way, and hook
-        totals in this window. None if no session could be observed."""
-        return self.lessons.get(lesson, Counts()) if self.observed_sessions else None
+        totals in this window. Any delivery proves presence. Only a known
+        session supports zero for a missing lesson, otherwise return None."""
+        if lesson in self.lessons:
+            return self.lessons[lesson]
+        return Counts() if self.observed_sessions else None
 
 
 def window(home: Path | str, *, days: int = 30, now: datetime | None = None) -> Window:
@@ -237,6 +309,7 @@ def window(home: Path | str, *, days: int = 30, now: datetime | None = None) -> 
     try:
         with closing(_reader(names.home_cache(home))) as db:
             db.execute("BEGIN")
+            result.files_left = db.execute("SELECT count(history_end) FROM files").fetchone()[0]
             result.observed_since, result.observed_sessions, result.unobserved_sessions = db.execute(f"""
                 SELECT min(first_load) FILTER (WHERE {_KNOWN} AND first_load <= :end),
                        count(*) FILTER (WHERE {_KNOWN} AND last_at BETWEEN :start AND :end),
@@ -244,7 +317,7 @@ def window(home: Path | str, *, days: int = 30, now: datetime | None = None) -> 
                 FROM ({_COVERAGE})""", {"start": start, "end": end}).fetchone()
             for lesson, raw in db.execute(f"""
                 SELECT lesson, traces FROM ({_COVERAGE}) JOIN rules USING(session)
-                WHERE {_KNOWN} AND last_at BETWEEN ? AND ?""", (start, end)):
+                WHERE last_at >= ?""", (start,)):
                 hits = [(way, at) for source in json.loads(raw).values()
                         for way, at in source if start <= at <= end]
                 if not hits:

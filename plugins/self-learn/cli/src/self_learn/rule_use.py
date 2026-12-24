@@ -19,7 +19,7 @@ from .primitives import chrono
 from .records import Record, is_replacement
 
 
-def _reports(record: Record, reports: dict[str, str], since: datetime, now: datetime) -> dict:
+def _reports(record: Record, reports: dict[str, str | None], since: datetime, now: datetime) -> dict:
     """Count by original report time. Decisions copy that time and survive
     loss of the event. As in report.recurrence_suspects, only undecided
     recurrence-suspect nonces are open, never a bare model judgement."""
@@ -34,11 +34,13 @@ def _reports(record: Record, reports: dict[str, str], since: datetime, now: date
             if when and since <= when <= now:
                 totals[status] += 1
                 times.append(chrono.now_iso(when.astimezone(timezone.utc)))
-    times.extend(reports.values())
-    return {"reported": len(times), **totals, "open": len(reports), "last_at": max(times, default=None)}
+    open_in_window = [at for at in reports.values() if at is not None]
+    times.extend(open_in_window)
+    return {"reported": len(times), **totals, "open": len(reports),
+            "open_in_window": len(open_in_window), "last_at": max(times, default=None)}
 
 
-def _delivery(counts: rule_evidence.Counts | None, placement: str) -> dict:
+def _delivery(counts: rule_evidence.Counts | None, placement: str, reason: str | None) -> dict:
     reached = {"observable": False, "sessions": None, "how": None, "last_at": None}
     triggered = {"observable": False, "sessions": None, "warned": None, "blocked": None, "last_at": None}
     if counts is not None and placement != "reference":
@@ -48,7 +50,7 @@ def _delivery(counts: rule_evidence.Counts | None, placement: str) -> dict:
         if placement == "hook" and counts.hook_sessions:
             triggered.update(observable=True, sessions=counts.hook_sessions, warned=counts.warned,
                              blocked=counts.blocked, last_at=counts.last_hook_at)
-        elif placement in ("rules", "skill-md", "new-skill"):
+        elif placement in ("rules", "skill-md", "new-skill") and reason != "loads-unconditionally":
             way = "on_demand" if placement == "rules" else "skill"
             triggered.update(observable=True, sessions=counts.how[way], last_at=counts.last_by_way.get(way))
     return {"reached": reached, "set_off": triggered}
@@ -108,20 +110,19 @@ def read(home: Path, args: dict) -> dict:
                 "state": verdict.state, "reason": verdict.reason}
 
     judged = {rid: always_budget.Judgements() for rid in live}
-    reports: dict[str, dict[str, str]] = {rid: {} for rid in live}
+    reports: dict[str, dict[str, str | None]] = {rid: {} for rid in live}
     for event in telemetry.read_events(home):
         rid = event.get("record")
         if not isinstance(rid, str) or event["kind"] not in ("recurrence-suspect", "fire"):
             continue
         when = chrono.to_dt(event.get("ts"))
-        if when is None or not since <= when <= now:
-            continue
-        at = chrono.now_iso(when.astimezone(timezone.utc))
+        # Keep undecided reports of any age, but date only those in the window.
+        at = chrono.now_iso(when.astimezone(timezone.utc)) if when and since <= when <= now else None
         if event["kind"] == "recurrence-suspect":
             nonce = event.get("nonce")
             if rid in reports and isinstance(nonce, str):
                 reports[rid][nonce] = at
-        else:
+        elif at is not None:
             seen: set[str] = set()
             while rid in successors and rid not in seen:
                 seen.add(rid)
@@ -131,9 +132,11 @@ def read(home: Path, args: dict) -> dict:
 
     evidence = rule_evidence.window(home, days=days, now=now)
     for rid, row in rows.items():
-        row.update(_delivery(evidence.for_lesson(rid), row["placement"]))
+        reason = (row["reach_by_configuration"] or {}).get("reason")
+        row.update(_delivery(evidence.for_lesson(rid), row["placement"], reason))
         row["judged"] = judged[rid].summary()
         row["came_back"] = _reports(live[rid], reports[rid], since, now)
     return {"as_of": chrono.now_iso(now), "window_days": days,
-            "observed_since": evidence.observed_since, "observed_sessions": evidence.observed_sessions,
+            "look_back": evidence.look_back, "observed_since": evidence.observed_since,
+            "observed_sessions": evidence.observed_sessions,
             "unobserved_sessions": evidence.unobserved_sessions, "rows": list(rows.values())}
