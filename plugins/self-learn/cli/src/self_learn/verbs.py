@@ -6226,6 +6226,20 @@ def _supersede_completion_preflight(
     return old_id, old_record, old_path
 
 
+def _route_follow_up_texts(follow_up: dict | None) -> tuple[tuple[str, str | None], ...]:
+    if follow_up is None:
+        return ()
+    try:
+        _validate_follow_up(follow_up)
+    except RecordError as exc:
+        raise SheetLineError(str(exc)) from exc
+    return (
+        ("--follow-up", follow_up["action"]),
+        ("--unblocks-on", follow_up.get("unblocks_on")),
+        ("--follow-up-note", follow_up.get("note")),
+    )
+
+
 def route_dry_run(
     home: Path | str,
     record_id: str,
@@ -6235,6 +6249,7 @@ def route_dry_run(
     user_claude_md: Path | str | None = None,
     allow_empty_glob: bool = False,
     note: str | None = None,
+    follow_up: dict | None = None,
     hook_input: dict | None = None,
     rules_paths: list[str] | None = None,
     allow_unpathed: bool = False,
@@ -6278,9 +6293,7 @@ def route_dry_run(
     errors: list[BaseException] = []
 
     try:
-        # S-71 §6: the line's own `note:` is scanned exactly as `route`
-        # scans it (`batch.dry_run` passes it; the CLI preview has none).
-        _scan_or_refuse([path], note)
+        _scan_or_refuse([path], note, texts=_route_follow_up_texts(follow_up))
     except VerbError as exc:
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
@@ -7468,18 +7481,14 @@ def route(
         raise VerbError(
             f"by must be one of {sorted(ROUTING_BY_VALUES)}, got {by!r}"
         )
-    if follow_up is not None:
-        try:
-            _validate_follow_up(follow_up)
-        except RecordError as exc:
-            raise SheetLineError(str(exc)) from exc
+    follow_up_texts = _route_follow_up_texts(follow_up)
     # pending OR resolved (FW-51: no longer lies "not found" for a
     # resolved record whose status makes `route` illegal).
     path = find_record_path(home, record_id)
 
     # (a) scan the record file BEFORE trusting its contents — same order
     # as every other resolution verb: raw-bytes scan, THEN parse.
-    _scan_or_refuse([path], note)
+    _scan_or_refuse([path], note, texts=follow_up_texts)
     try:
         _, record = require_status(home, record_id, LIVE_STATUSES, verb="route")
     except LedgerOpsError as exc:
@@ -7681,11 +7690,7 @@ def route_direct(
         raise VerbError(
             f"by must be one of {sorted(ROUTING_BY_VALUES)}, got {by!r}"
         )
-    if follow_up is not None:
-        try:
-            _validate_follow_up(follow_up)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
+    follow_up_texts = _route_follow_up_texts(follow_up)
     # BLOCKER 11 (audit 2026-07-16): this path writes a record straight
     # into resolved/ — gate the home BEFORE anything lands on disk.
     try:
@@ -7720,6 +7725,7 @@ def route_direct(
             + format_refusal(findings),
             findings,
         )
+    _scan_or_refuse([], None, texts=follow_up_texts)
     if note:
         note_hits = secret_scan(note)
         if note_hits:
@@ -15178,7 +15184,7 @@ def followup_add(
     home = Path(home)
     _by_trailer(by)  # S-102: validates before any lock is taken
     path = find_record_path(home, record_id)  # pending OR resolved
-    _scan_or_refuse([path], note)
+    _scan_or_refuse([path], note, texts=(("--action", action), ("--unblocks-on", unblocks_on)))
     try:
         _, record = require_status(home, record_id, ROUTED_ONLY, verb="followup-add")
     except LedgerOpsError as exc:

@@ -18,6 +18,7 @@ way each asset's own writer would leave them uncommitted.
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -590,3 +591,23 @@ def test_cli_reconcile_names_the_host_phase_gap_only_after_a_roll_forward(home, 
         "a RESTORE never routed anything -- there is no host phase gap "
         "to name"
     )
+
+
+@pytest.mark.parametrize("xy, stages", [
+    ("DD", "1"), ("AU", "2"), ("UD", "12"), ("UA", "3"),
+    ("DU", "13"), ("AA", "23"), ("UU", "123"),
+])
+def test_reconcile_preserves_unmerged_index(home, xy, stages):
+    path = create_record(home, make_behavior(record_id="lrn-90000007"))
+    rel = path.relative_to(home).as_posix()
+    blob = git(home, "hash-object", "-w", rel).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(home), "update-index", "--index-info"], check=True, text=True,
+        input="".join(f"100644 {blob} {stage}\t{rel}\n" for stage in stages),
+    )
+    assert (xy, path) in gitops.porcelain_paths(home)
+    before = git(home, "ls-files", "-u").stdout
+    assert before
+    result = reconcile_mod.reconcile(home, no_push=True)
+    assert f"{xy} {path}" in result.blocked
+    assert git(home, "ls-files", "-u").stdout == before

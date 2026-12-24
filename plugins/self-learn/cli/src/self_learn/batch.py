@@ -3140,6 +3140,7 @@ def _dry_run_items(
                 dr = verbs.route_dry_run(
                     home, item.id, dest=item.fields.get("dest"),
                     note=item.fields.get("note"),
+                    follow_up=_sheet_follow_up(item.fields),
                     hook_input=item.fields.get("hook"),
                     rules_paths=item.fields.get("rules_paths"),
                     allow_empty_glob=bool(item.fields.get("allow_empty_glob", False)),
@@ -3168,6 +3169,7 @@ def _dry_run_items(
             dr = verbs.route_dry_run(
                 home, item.id, dest=item.fields.get("dest"),
                 note=item.fields.get("note"),
+                follow_up=_sheet_follow_up(item.fields),
                 hook_input=item.fields.get("hook"),
                 rules_paths=item.fields.get("rules_paths"),
                 allow_empty_glob=bool(item.fields.get("allow_empty_glob", False)),

@@ -1220,3 +1220,16 @@ class TestReconsiderCaseForRoutedOnlyGuard:
             batch._reconsider_case_for(home, rid, reconsider_case, "reject")
             is None
         )
+
+
+def test_preview_refuses_follow_up_secret(tmp_path, monkeypatch):
+    home = _env(tmp_path, monkeypatch)
+    rid = _seed_pending(home, "lrn-d0000004")
+    secret = "example -----BEGIN " + "PRIVATE KEY-----"
+    sheet = batch.parse_sheet(
+        f"version: 1\nitems:\n  - id: {rid}\n    verb: route\n    dest: skill-md\n"
+        f"    follow_up: check\n    follow_up_note: {secret}\n", source="sheet",
+    )
+    item = batch.dry_run(home, sheet).items[0]
+    assert item.state == "would-refuse"
+    assert "private-key" in item.detail and secret not in item.detail

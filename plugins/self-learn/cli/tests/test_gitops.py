@@ -291,3 +291,38 @@ class TestPushLedgerStop:
 
         assert result.intent_stopped and result.exit_code == 0
         assert intent_id in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("started_by_owner", [True, False])
+def test_push_leaves_existing_rebase_and_reports_failed_abort(
+    tmp_path, repo, remote, capsys, monkeypatch, started_by_owner
+):
+    other = clone(tmp_path, remote)
+    commit_change(other, "seed.md", "theirs\n", "remote conflicting")
+    git(other, "push", "-q")
+    commit_change(repo, "seed.md", "ours\n", "local conflicting")
+    if started_by_owner:
+        assert gitops._git(repo, "pull", "--rebase").returncode != 0
+        assert gitops._rebase_in_progress(repo)
+        (repo / "seed.md").write_text("partial resolution\n")
+
+    real = gitops._git
+    calls = []
+
+    def observe(root, *args, **kwargs):
+        calls.append(args[0])
+        if not started_by_owner and args == ("rebase", "--abort"):
+            return subprocess.CompletedProcess(args, 1, "", "abort denied")
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(gitops, "_git", observe)
+    result = gitops.push_with_retry(repo)
+    assert result.exit_code == gitops.EXIT_REBASE_CONFLICT
+    assert gitops._rebase_in_progress(repo)
+    err = capsys.readouterr().err
+    if started_by_owner:
+        assert "pull" not in calls and "rebase" not in calls
+        assert (repo / "seed.md").read_text() == "partial resolution\n"
+    else:
+        assert "abort denied" in result.detail and "abort failed" in err
+        assert "was aborted" not in err

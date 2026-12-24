@@ -201,9 +201,9 @@ _RECONCILABLE_HOME: tuple[tuple[str, str], ...] = (
     ("config.yaml", "config"),
 )
 
-#: Porcelain XY codes that mean "this path has a staged deletion or
-#: rename" — the half-committed-``git mv`` shape reconcile must not touch.
-_BLOCKING_CODES = ("R", "D")
+#: Renames, deletions and unmerged entries. Both-added (AA) is the
+#: only unmerged pair containing neither D nor U.
+_BLOCKING_CODES = ("R", "D", "U")
 
 
 @dataclass(frozen=True)
@@ -511,7 +511,7 @@ def find_orphans(home: Path) -> tuple[list[Path], list[str]]:
     for xy, path in _porcelain(home):
         if not _is_reconcilable(home, path):
             continue
-        if any(c in _BLOCKING_CODES for c in xy):
+        if xy == "AA" or any(c in _BLOCKING_CODES for c in xy):
             blocked.append(f"{xy} {path}")
             continue
         if path.exists():

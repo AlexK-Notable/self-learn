@@ -1284,6 +1284,10 @@ def push_with_retry(repo: Path, *, is_ledger: bool = False) -> PushResult:
     lock = intents.ledger_write(repo) if is_ledger else commit_lock(repo)
     try:
         with lock:
+            if _rebase_in_progress(repo):
+                detail = f"rebase already in progress in {repo}. Finish it before retrying."
+                print(f"self-learn: PUSH BLOCKED — {detail}", file=sys.stderr)
+                return PushResult(ok=False, rebase_conflict=True, detail=detail)
             pull = _git(
                 repo, "pull", "--rebase", "--autostash", "-q",
                 timeout=GIT_NETWORK_TIMEOUT,
@@ -1291,7 +1295,12 @@ def push_with_retry(repo: Path, *, is_ledger: bool = False) -> PushResult:
             if pull.returncode == 0:
                 pulled_ok, rebase_conflict, detail = True, False, ""
             elif _rebase_in_progress(repo):
-                _git(repo, "rebase", "--abort")
+                abort = _git(repo, "rebase", "--abort")
+                if abort.returncode or _rebase_in_progress(repo):
+                    reason = (abort.stderr or abort.stdout).strip() or "rebase still in progress"
+                    detail = f"rebase abort failed in {repo}: {reason}"
+                    print(f"self-learn: PUSH BLOCKED — {detail}", file=sys.stderr)
+                    return PushResult(ok=False, retried=True, rebase_conflict=True, detail=detail)
                 pulled_ok, rebase_conflict, detail = (
                     False, True, (pull.stderr or pull.stdout).strip(),
                 )
