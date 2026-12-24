@@ -5547,7 +5547,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   names it and `placement_class` null unless it is active, so the cells
   sum to `total`; and its `deferred` and `suspects_dismissed` rows carry
   `scope`, `bucket` and the title fields. The conditions feed (§3a.5) carries
-  the deferred row without them. A `config` row carries `configured` (what `config.yaml`
+  the deferred row with its lesson id, bucket name, due date and overdue
+  days, and without `scope` and the title fields. A `config` row carries `configured` (what `config.yaml`
   holds for the key, as written, null for nothing), `active` (false when
   the provider in use leaves the setting out), `env_var` and `hint` (the
   values it takes, in words). Its `value` is what is obeyed: an
