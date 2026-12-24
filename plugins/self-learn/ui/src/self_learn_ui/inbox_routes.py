@@ -43,7 +43,7 @@ from fastapi.responses import HTMLResponse, Response
 import self_learn.primitives.chrono as chrono
 import self_learn.primitives.fsops as fsops
 
-from . import ledger, report_view, summary_routes, uilog
+from . import ledger, summary_routes, uilog
 from .ask_runner import AskRunner, build_ask_runner
 from .keymap import ARMED_HOW, INBOX_HELP_INTRO, inbox_keymap_as_dicts, inbox_keymap_json
 from .runner import RunResult
@@ -265,8 +265,8 @@ def feedback_words(item: dict, wanted: str) -> str:
                 "moved there in the list. You can change this on the settings page.")
     if wanted == "decided":
         return ("Noted: items like this one no longer wait for you; self-learn decides them and "
-                "shows them under Decided for you, so this one has moved there in the list. You "
-                "can change this on the settings page.")
+                "shows them on the Decisions page, so this one has moved there. You can change "
+                "this on the settings page.")
     return ("Noted: items like this one no longer show in the inbox. You can change this on the "
             "settings page.")
 
@@ -515,7 +515,7 @@ def redo_next(item: dict, rows: list[dict]) -> bool:
     """Whether the decided item's next one-click act is redo (gate r1
     finding 4): the reader's ``undo.redo`` when it says so, else the
     item's transcript, whose last undo/redo row is the last act (the
-    CLI's own ``attention_answers.redo_offered`` reads the same rows)."""
+    CLI reads the same rows for its own ``undo.redo``)."""
     undo = item.get("undo") if isinstance(item.get("undo"), dict) else None
     if undo is None:
         return False
@@ -545,43 +545,23 @@ def _group(items: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
-# ------------------------------------------------------------------ the list in time groups
+# ------------------------------------------------------------------ the list's sections
 #
-# Humane UI lane 3 (proposal §4): under "Needs you" and "Being carried out",
-# the decided items stand in time groups -- Today, Earlier this week, Older --
-# and the nightly reviews already seen fold into one row per group. The
-# order inside a group is still :func:`inbox_order`'s (unseen flagged, then
-# unseen, then seen newest first), and the item that opens first is still
-# the first by :func:`inbox_order` over the whole inbox.
+# The list holds what waits for the person and what is being carried out;
+# decided items are on the Decisions page.
 
-#: The time groups of decided items, in page order: (key, heading).
-TIME_GROUPS = (("today", "Today"), ("week", "Earlier this week"), ("older", "Older"))
 #: Who did it, in the list's meta line (``source.by``).
 BY_WORDS = {"steward": "steward", "overseer": "overseer", "agent": "an agent",
             "code": "self-learn", "human": "you"}
-#: The fewest seen nightly reviews a group folds into one row.
-FOLD_MIN = 2
 
 
 def _now() -> datetime:
-    """The reference instant for the time groups (a seam for the tests)."""
+    """The reference instant for the rows' times (a seam for the tests)."""
     return datetime.now(timezone.utc)
 
 
 def _when(item: dict) -> datetime | None:
     return _parse(item.get("updated_at") or item.get("since"))
-
-
-def _time_group(item: dict, now: datetime) -> str:
-    when = _when(item)
-    if when is None:
-        return "older"
-    local_now, local = now.astimezone(), when.astimezone()
-    if local.date() == local_now.date():
-        return "today"
-    if chrono.age_days(when, now) < 7:
-        return "week"
-    return "older"
 
 
 def _when_words(item: dict, now: datetime) -> str:
@@ -597,75 +577,25 @@ def _when_words(item: dict, now: datetime) -> str:
     return calendar_words(local.isoformat(), now=now)
 
 
-def _day_span(items: list[dict]) -> str:
-    """Show both local dates, or one label if all entries fell on one day."""
-    from .rendering import calendar_words
-
-    days = sorted({w.astimezone().date() for w in (_when(i) for i in items) if w is not None})
-    if not days:
-        return ""
-    first, last = calendar_words(days[0].isoformat()), calendar_words(days[-1].isoformat())
-    return first if first == last else f"{first} – {last}"
-
-
 def _list_row(item: dict, now: datetime) -> dict:
     by = (item.get("source") or {}).get("by") if isinstance(item.get("source"), dict) else None
     return {**item, "by_words": BY_WORDS.get(str(by), str(by or "")),
             "when_words": _when_words(item, now)}
 
 
-def _fold_rows(items: list[dict], selected: str | None, now: datetime) -> list[dict]:
-    """The rows of one time group: each item, except that the nightly
-    reviews (``decided.steward-run``) not flagged for attention, when there
-    are at least :data:`FOLD_MIN` of them, become one fold row where the
-    first of them stood. Seen or not: on the live inbox of 1 November all 30
-    nightly reviews were unseen, so folding only the seen ones folded
-    nothing. The fold says how many are not seen yet, and each row inside
-    keeps its own mark. A fold holding the selected item is drawn open."""
-    folded = [i for i in items if i.get("kind") == "decided.steward-run" and not i.get("flagged")]
-    if len(folded) < FOLD_MIN:
-        return [{"item": _list_row(i, now)} for i in items]
-    folded_ids = {str(i.get("id")) for i in folded}
-    unseen = sum(1 for i in folded if not i.get("seen"))
-    count = len(folded)
-    rows: list[dict] = []
-    placed = False
-    for item in items:
-        if str(item.get("id")) in folded_ids:
-            if not placed:
-                placed = True
-                rows.append({"fold": {
-                    "label": f"Nightly reviews, {_day_span(folded)}",
-                    "meta": (f"{count} reviews, all seen" if not unseen
-                             else f"{count} reviews, {unseen} not seen yet"),
-                    "unseen": unseen,
-                    "items": [_list_row(i, now) for i in folded],
-                    "open": any(i.get("id") == selected for i in folded),
-                }})
-            continue
-        rows.append({"item": _list_row(item, now)})
-    return rows
-
-
-def list_sections(items: list[dict], selected: str | None, now: datetime | None = None) -> list[dict]:
+def list_sections(items: list[dict], now: datetime | None = None) -> list[dict]:
     """The list's sections in page order: ``needs-you`` (always, so an
-    empty one can say so), ``approved`` (when any), then the time groups
-    that hold an item. Each section has ``key``, ``title`` and ``rows``
-    (``{"item": …}`` or ``{"fold": …}``)."""
+    empty one can say so), then ``approved`` (when any). Each section has
+    ``key``, ``title`` and ``rows`` (``{"item": …}``)."""
     now = now or _now()
     ordered = sorted(items, key=inbox_order)
     needs = [i for i in ordered if i.get("class") == "needs-you"]
     approved = [i for i in ordered if i.get("class") == "approved"]
-    rest = [i for i in ordered if i.get("class") not in ("needs-you", "approved")]
     out: list[dict] = [{"key": "needs-you", "title": "Needs you",
                         "rows": [{"item": _list_row(i, now)} for i in needs]}]
     if approved:
         out.append({"key": "approved", "title": "Being carried out",
                     "rows": [{"item": _list_row(i, now)} for i in approved]})
-    for key, title in TIME_GROUPS:
-        group = [i for i in rest if _time_group(i, now) == key]
-        if group:
-            out.append({"key": key, "title": title, "rows": _fold_rows(group, selected, now)})
     return out
 
 
@@ -896,17 +826,7 @@ async def _item_data(request: Request, item_id: str, **parts: Any) -> ledger.Inb
     :func:`_doc` does."""
     generation = _count_cache(request)["generation"]
     home = _home(request)
-    # Older UI read clients have neither the optional keyword nor the result field.
-    if parts.pop("question", False) and hasattr(ledger.InboxItem, "report_question"):
-        parts["report_question"] = True
-    try:
-        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
-    except ledger.ReadFailed as exc:
-        if "report_question" not in parts or "unknown argument report_question" not in str(exc):
-            raise
-        del parts["report_question"]
-        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
-
+    data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
     if data.list is not None and _count_cache(request)["generation"] == generation:
         _seed_count(request, data.list)
     return data
@@ -957,6 +877,15 @@ def _unread_response(request: Request, item_id: str, reason: str) -> HTMLRespons
                    {"gone": item_id, "unread": reason, "unread_line": UNREAD_LINE}, status_code=503)
 
 
+def _missing_response(request: Request, read: ledger.CliRead, item_id: str) -> HTMLResponse:
+    """An item missing from *read*: "could not be read" when the inbox
+    itself could not be, else gone."""
+    unread = _unread(read)
+    if unread is not None:
+        return _unread_response(request, item_id, unread)
+    return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+
+
 def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, Any]:
     if read is None:
         read = ledger.CliRead(data=None, error="the inbox was not read")
@@ -968,7 +897,7 @@ def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, An
     return {
         "groups": groups,
         "inbox": inbox_link(read),
-        "sections": list_sections(queue, selected),
+        "sections": list_sections(queue),
         "selected_id": selected,
         "counts": data.get("counts") or {},
         "reader_error": reader_error,
@@ -997,7 +926,7 @@ def _ask_state(packet: dict | None) -> dict[str, Any]:
 
 def _question(data: ledger.InboxItem, item: dict | None) -> dict | None:
     """The dated question from the read, also accepted embedded in an attention item."""
-    row = getattr(data, "report_question", None) or (item or {}).get("report_question")
+    row = data.report_question or (item or {}).get("report_question")
     return row if isinstance(row, dict) else None
 
 
@@ -1012,11 +941,11 @@ async def _full_workspace(request: Request, item: dict, packet_read: ledger.Pack
     if (item.get("kind") == "decided.overseer-run" and isinstance(date, str)
             and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)):
         kind, ref = "overseer-report", date
-    state = getattr(data, "summary", None) or packet.get("summary")
-    reader = getattr(ledger, "summary_state", None)
-    if state is None and reader and not deferred:
+    state = data.summary or packet.get("summary")
+    if state is None and not deferred:
         try:
-            state = await asyncio.to_thread(reader, _home(request), kind, ref, packet=packet or None)
+            state = await asyncio.to_thread(
+                ledger.summary_state, _home(request), kind, ref, packet=packet or None)
         except ledger.ReadFailed as exc:
             state = {"error": str(exc)}
     if isinstance(state, dict):
@@ -1026,7 +955,7 @@ async def _full_workspace(request: Request, item: dict, packet_read: ledger.Pack
         ctx["in_short"] = summary_routes._box(request, kind, ref, state=state,
                                               scheduled=state.get("scheduled"), counted=state.get("counted"))
     else:
-        # Older readers serve the existing summary fragment and its start/stop controls.
+        # The packet is late, so the summary's state was not read: its fragment loads by itself.
         ctx["in_short"] = {"lazy": True, "url": f"/summary/{kind}/{ref}"}
     return ctx
 
@@ -1337,9 +1266,9 @@ async def _workspace_for(
     task = await _workspace_packet(request, item_id, late=budget is None)
     listed = _find(given, item_id)
     needs_binding = str((listed or {}).get("subject") or "").startswith(("q-", "um-"))
-    if given is None or (needs_binding and hasattr(ledger.InboxItem, "report_question")):
+    if given is None or needs_binding:
         # The dated question is joined to the current list in the same host read.
-        data = await _item_data(request, item_id, rows=True, answered=True, report=full, question=True)
+        data = await _item_data(request, item_id, rows=True, answered=True, report=full, report_question=True)
         read = data.list
     else:
         data = await _item_data(request, item_id, with_list=False, rows=True)
@@ -1417,39 +1346,6 @@ async def inbox_conversation(request: Request, item_id: str) -> Response:
     item = _find(data.list, item_id) or {"id": item_id, "options": []}
     return _render(request, "partials/workspace_conversation.html",
                    {"item": _view_item(item), **_conversation_ctx(request, item, data.rows)})
-
-
-@router.get("/overseer-report", response_class=HTMLResponse)
-@router.get("/overseer-report/{date}", response_class=HTMLResponse)
-async def overseer_report(request: Request, date: str | None = None) -> HTMLResponse:
-    # ONE read (the host service's `weekly-report`): the report's text and
-    # the dates of the others, off the event loop. Remembered while the
-    # ledger is unchanged (the reports are committed to it); a read that
-    # could not be made, or a report file that could not be read, is never
-    # kept (only a text, or "there is no such report", is).
-    from self_learn.inbox_page import NO_REPORT
-
-    from .routes import _read
-
-    home = _home(request)
-    found = await asyncio.to_thread(
-        _read, request, ("weekly-report", date), lambda: ledger.weekly_report(home, date),
-        keep=lambda r: r.read and (r.text is not None or r.error in NO_REPORT))
-    text = found.text
-    # The run's facts beside the report (`report_view.build` still reads
-    # them from the ledger in this process; docs/ui-data-flow.md lists it),
-    # off the event loop too.
-    view = await asyncio.to_thread(report_view.build, text, home) if text is not None else None
-    if not found.read:
-        status = 503  # could not be read: never "no such report"
-    else:
-        status = 200 if text is not None or date is None else 404
-    return _render(request, "overseer_report.html", {
-        "report_text": text, "report_error": found.error, "date": date, "view": view,
-        # Humane UI lane 5: the "In short" box (read only).
-        "in_short": summary_routes.box_for_report(request, text, date),
-        "dates": list(found.dates),
-    }, status_code=status)
 
 
 # ------------------------------------------------------------------ mutations
@@ -1771,7 +1667,7 @@ async def inbox_answer(
     # nothing is sent.
     try:
         data = await _item_data(request, item_id, rows=True, answered=True,
-                                question=True, report_date=report_id, reply=_reply_of(text, draft_id))
+                                report_question=True, report_date=report_id, reply=_reply_of(text, draft_id))
         item = _item_or_answered(data, item_id)
         if _unread(data.list):
             return read_problem(UNREAD_BAR)
@@ -1996,7 +1892,7 @@ async def inbox_answer(
     subject = item.get("subject") if item.get("class") == "approved" else None
     try:
         after: ledger.InboxItem | None = await _item_data(
-            request, item_id, rows=True, answered=True, question=True, report_date=report_id,
+            request, item_id, rows=True, answered=True, report_question=True, report_date=report_id,
             subject=subject if isinstance(subject, str) else None)
     except ledger.ReadFailed as exc:
         uilog.log(f"inbox: the read after an answer failed: {exc}")
@@ -2077,14 +1973,14 @@ async def inbox_change(request: Request, item_id: str, instance_id: str | None =
         if not _INSTANCE.fullmatch(instance_id):
             return HTMLResponse("Unknown answer form.", status_code=400)
         try:
-            current = await _item_data(request, item_id, answered=True, question=True, report_date=report_id)
+            current = await _item_data(request, item_id, answered=True, report_question=True, report_date=report_id)
             q = _question(current, _item_or_answered(current, item_id)) if not _unread(current.list) else None
         except ledger.ReadFailed:
             q = None
         return _question_fragment(request, q or {"item_id": item_id, "state": "unknown"},
                                   instance_id, result={"state": "changing"} if view == "change" else None)
     try:
-        data = await _item_data(request, item_id, rows=True, answered=True, question=True)
+        data = await _item_data(request, item_id, rows=True, answered=True, report_question=True)
         item = _item_or_answered(data, item_id)
         if item is None:
             return _gone_or_unread(request, data, item_id)
@@ -2211,7 +2107,7 @@ async def inbox_run(request: Request, item_id: str, login: str | None = Form(Non
     read = await _doc(request)
     item = _find(read, item_id)
     if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+        return _missing_response(request, read, item_id)
     argv = ["attention", "run", item_id] + (["--login"] if login == "1" else []) + ["--json"]
     result = await _run_verb(request, argv)
     data = _run_json(result)
@@ -2288,7 +2184,7 @@ async def inbox_fix(request: Request, item_id: str, option: str = Form(...)) -> 
     read = await _doc(request)
     item = _find(read, item_id)
     if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+        return _missing_response(request, read, item_id)
     offered = {o.get("id") for o in item.get("options") or [] if o.get("via") == "fix"}
     if option not in offered:
         return _render(request, "partials/workspace_run.html", {
@@ -2301,6 +2197,12 @@ async def inbox_fix(request: Request, item_id: str, option: str = Form(...)) -> 
         "message": ((result.stdout if result.ok else result.stderr) or "").strip()
         or _verb_message(result),
     })
+
+
+#: A login check that passed while the inbox could not be read: nothing is
+#: said about the item, or about what else waits.
+LOGIN_OK_UNREAD = ("The login works. The inbox could not be read just now, so this page cannot say "
+                   "whether this item is closed. Reload the page to see.")
 
 
 @router.post("/inbox/{item_id}/check-login", response_class=HTMLResponse)
@@ -2319,7 +2221,10 @@ async def inbox_check_login(request: Request, item_id: str) -> HTMLResponse:
         "ok": outcome.ok, "exit": outcome.exit_code, "message": outcome.message,
         "item_id": item_id, "next_jobs": next_jobs,
     }
-    if outcome.ok:
+    if outcome.ok and _unread(list_read) is not None:
+        # The check ran and passed; whether its item left the list is unknown.
+        ctx.update(ok=False, message=LOGIN_OK_UNREAD)
+    elif outcome.ok:
         # Walk fixes, item 4: the outcome goes to the top of the page in
         # plain words (out of band), the list is redrawn with it (so the
         # item leaving it is the click's own, explained result), and the

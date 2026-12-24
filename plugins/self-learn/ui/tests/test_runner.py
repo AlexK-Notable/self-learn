@@ -20,7 +20,6 @@ from self_learn_ui.runner import (
     DEFAULT_MINE_RUN_TIMEOUT_SECS,
     MINE_RUN_TIMEOUT_ENV,
     FakeRunner,
-    NotWiredRunner,
     RunResult,
     _verb_timeout_for,
     communicate_bounded,
@@ -124,13 +123,6 @@ class TestFakeRunner:
         assert (first.exit_code, first.stderr) == (1, "first failure")
         assert (second.exit_code, second.stderr) == (2, "second failure")
         assert (third.exit_code, third.stderr) == (0, "default")
-
-
-class TestNotWiredRunner:
-    async def test_raises_loudly(self) -> None:
-        runner = NotWiredRunner()
-        with pytest.raises(RuntimeError, match="no VerbRunner wired"):
-            await runner.run(["route", "lrn-aa000001"])
 
 
 class _ScriptedProcess:

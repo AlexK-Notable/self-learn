@@ -32,7 +32,7 @@ place this is decided.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import self_learn.domain as sl_domain
@@ -419,13 +419,12 @@ def correct_destination(
 
 def _proposal_rules_topic(proposal: dict | None) -> str | None:
     """The ONE site that derives a record's own analyst-proposed rules
-    topic from its (already-loaded) proposal dict — used by both
-    :func:`proposed_destination`'s passthrough leg and the bucket-row
-    cycle in :func:`build_bucket_model`, so the two can never drift
-    apart. ``None`` unless the proposal names ``destination: claude-md``,
-    ``variant: rules``, and a non-empty ``rules_topic`` — mirrors
-    :func:`~self_learn_ui.routes._rules_topic_of`'s ledger-sourced
-    gate exactly."""
+    topic from its (already-loaded) proposal dict — used by
+    :func:`proposed_destination`'s passthrough leg, the bucket-row cycle
+    in :func:`build_bucket_model` and every POST-rendered action bar
+    (``routes._known_of``), so they can never drift apart. ``None`` unless
+    the proposal names ``destination: claude-md``, ``variant: rules``, and
+    a non-empty ``rules_topic``."""
     proposal = proposal or {}
     if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
         return None
@@ -1020,6 +1019,16 @@ def _latest_ok_run(runs: list[dict]) -> dict | None:
     return None
 
 
+def _latest_finished_run(runs: list[dict]) -> dict | None:
+    """The newest run that counts as "the overnight read ran": the statuses
+    for which the miner moves its ``last_run`` time (a run that stopped or
+    failed leaves it alone)."""
+    for entry in reversed(runs):
+        if entry.get("status") in ("ok", "landed-uncommitted", "idle", "held-gate", "initialized"):
+            return entry
+    return None
+
+
 def _nearmiss_draft_line(snippet: Any) -> str | None:
     """09 §11 Y-24 — the promotable row's dimmed single-line draft:
     formats the CLI-supplied snippet's own fields (trigger/instruction
@@ -1256,9 +1265,13 @@ def build_front_model(
 # estimated. Lengths of lists the CLI returned are the only sums taken.
 
 
-def day_words(value: Any) -> str:
+def day_words(value: Any, *, now: datetime | None = None) -> str:
+    """The local calendar day of an instant, with its year when that is not
+    *now*'s (default: the clock's). :func:`_local_dt` reads a value with no
+    offset as local; ``calendar_words`` would read it as UTC."""
     from .rendering import calendar_words
-    return calendar_words(value) if _local_dt(value) else ""
+    local = _local_dt(value)
+    return calendar_words(local.isoformat(), now=now and now.astimezone()) if local else ""
 
 
 def _local_dt(value: Any) -> datetime | None:
@@ -1416,6 +1429,30 @@ class HomeModel:
     jobs_line: JobsLine
 
 
+#: The weekly check runs every Sunday, so a last finished run older than
+#: this means that a Sunday passed without one.
+_WEEKLY_LATE_AFTER_DAYS = 8
+
+
+def weekly_overdue(status_read: CliRead, now: datetime) -> bool:
+    """Whether the weekly check's last finished run is too old. One that
+    never ran is not overdue: the page says "Has not run yet"."""
+    status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
+    last = _parse_dt(status.get("overseer_last_run"))
+    return last is not None and now - last > timedelta(days=_WEEKLY_LATE_AFTER_DAYS)
+
+
+def _on_hold(overseer_next: Any) -> bool:
+    return isinstance(overseer_next, str) and overseer_next.startswith("held:")
+
+
+def weekly_late(status_read: CliRead, now: datetime) -> bool:
+    """Whether *status_read* says the weekly check is late, on hold or
+    overdue, before the host is asked whether it is switched off."""
+    status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
+    return _on_hold(status.get("overseer_next")) or weekly_overdue(status_read, now)
+
+
 def _miner_days_since(last_run: str | None, now: datetime) -> int | None:
     dt = _parse_dt(last_run)
     if dt is None:
@@ -1430,12 +1467,15 @@ def build_jobs(
     worker_stale: bool,
     total_unanalyzed: int,
     now: datetime,
+    weekly_off: bool = False,
 ) -> tuple[tuple[JobRow, ...], JobsLine]:
     """The four jobs a person thinks in (overnight read, drafting
     suggestions, nightly review, weekly check) and the header line that
     sums them up. Late means the CLI's own staleness verdict (miner
     ``stale``, the worker's own threshold) or a failed last run; the weekly
-    check is late only a full day after its own scheduled time."""
+    check is late when its last finished run is more than eight days old, or
+    when the CLI could not work out its next run (``held: <cause>``).
+    ``weekly_off`` says the host reports it switched off: never late then."""
     status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
     mine = mine_read.data if mine_read.ok and isinstance(mine_read.data, dict) else None
     problems: list[str] = []
@@ -1457,7 +1497,10 @@ def build_jobs(
             detail, late = "The last run failed.", True
             problems.append("The last overnight read failed")
         else:
-            latest_ok = _latest_ok_run(runs)
+            # The row says "Last ran <day>" beside this text, so the counts
+            # must be that run's own: a run that read nothing never shows
+            # the numbers of an earlier one.
+            latest_ok = _latest_finished_run(runs)
             parts = []
             if latest_ok is not None:
                 n = latest_ok.get("sessions_scanned")
@@ -1469,7 +1512,12 @@ def build_jobs(
                     parts.append(f"found {k} new lesson{'s' if k != 1 else ''}")
                 if isinstance(r, int) and r:
                     parts.append(f"saw {r} rule{'s' if r != 1 else ''} come up again")
-            detail = (", ".join(parts) + ".").capitalize() if parts else "Nothing new to read."
+            if latest_ok is not None and latest_ok.get("status") == "held-gate":
+                detail = "Held: too many lessons are waiting for a decision."
+            elif latest_ok is not None and latest_ok.get("status") in ("idle", "initialized"):
+                detail = "Nothing new to read."
+            else:
+                detail = (", ".join(parts) + ".").capitalize() if parts else "Nothing new to read."
             late = stale
             if stale:
                 days = _miner_days_since(last_read, now)
@@ -1528,13 +1576,22 @@ def build_jobs(
     # Weekly check (the overseer).
     overseer_last = status.get("overseer_last_run")
     overseer_next = status.get("overseer_next")
-    next_dt = _local_dt(overseer_next)
-    olate = bool(next_dt and (now - next_dt).total_seconds() > 86400)
-    odetail = f"Next run {day_words(overseer_next)}." if day_words(overseer_next) else ""
+    # `overseer_next` is always the coming Sunday (or now), so it never says
+    # that a week was missed; the last finished run does.
+    olate = False
+    next_day = day_words(overseer_next, now=now)
+    odetail = f"Next run {next_day}." if next_day else ""
     if not overseer_last:
         odetail = ("Has not run yet. " + odetail).strip()
-    if olate:
-        odetail = f"Overdue: it was due {day_words(overseer_next)}."
+    if weekly_off:
+        odetail = "Switched off."
+    elif _on_hold(overseer_next):
+        olate = True
+        odetail = f"On hold: {overseer_next.removeprefix('held:').strip().rstrip('.')}."
+        problems.append("The weekly check is on hold")
+    elif weekly_overdue(status_read, now):
+        olate = True
+        odetail = f"Overdue: no finished run for {_miner_days_since(overseer_last, now)} days."
         problems.append("The weekly check is overdue")
     overseer = JobRow("overseer", "Weekly check", overseer_last, odetail, olate,
                       link_href="/overseer-report", link_text="Read the report")
@@ -1558,6 +1615,7 @@ def build_jobs_line(
     list_read: CliRead | None = None,
     *,
     now: datetime | None = None,
+    weekly_off: bool = False,
 ) -> JobsLine:
     """The header's line on a page that has not built the Home model:
     the same verdict as :func:`build_jobs`, from the same reads."""
@@ -1569,7 +1627,8 @@ def build_jobs_line(
     )
     stale = _worker_stale(status.get("worker_last_run"), now, total_unanalyzed)
     _jobs, line = build_jobs(
-        status_read, mine_read, worker_stale=stale, total_unanalyzed=total_unanalyzed, now=now
+        status_read, mine_read, worker_stale=stale, total_unanalyzed=total_unanalyzed, now=now,
+        weekly_off=weekly_off,
     )
     return line
 
@@ -1583,6 +1642,7 @@ def build_home_model(
     *,
     proposals: dict[str, dict | None] | None = None,
     now: datetime | None = None,
+    weekly_off: bool = False,
 ) -> HomeModel:
     """Proposal §3: tiles, lessons to decide, the places table split into
     "something waiting" / "nothing waiting" / "folder gone", and the jobs.
@@ -1685,6 +1745,7 @@ def build_home_model(
         worker_stale=front.status.worker_stale,
         total_unanalyzed=total_unanalyzed,
         now=now,
+        weekly_off=weekly_off,
     )
 
     newest = max((r.created_at for r in lessons if r.created_at), default=None)

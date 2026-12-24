@@ -23,11 +23,12 @@ from starlette.testclient import TestClient
 from self_learn import verbs
 from self_learn.cli import EXIT_HELD
 from self_learn.records import Record
+from self_learn_ui import ledger
 from self_learn_ui.app import create_app
 from self_learn_ui.env import load_env
 from self_learn_ui.health import build_health
 from self_learn_ui.keymap import keymap_as_dicts, keymap_json
-from self_learn_ui.routes import build_argv, cycle_destination, next_record_url
+from self_learn_ui.routes import build_argv, cycle_destination
 from self_learn_ui.runner import FakeRunner, RunResult
 from self_learn_ui.sse import AppEventHub
 
@@ -265,9 +266,11 @@ class TestFeedbackRound1Chrome:
         sb = make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         c, _runner = make_client(sb)
-        # These table controls remain available with the legacy projection.
+        # The table shows when the library could not be read.
+        def unread(home, **kw):
+            raise ledger.ReadFailed("invented read failure")
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("self_learn_ui.ledger.library", lambda home, **kw: None)
+            patch.setattr(ledger, "library", unread)
             return c.get("/").text
 
     def test_every_bucket_column_is_sortable(self, tmp_path: Path) -> None:
@@ -2690,22 +2693,28 @@ class TestAdvanceAndBucketClear:
         assert 'href="/bucket/skill/s"' in r.text
 
 
-class TestNextRecordUrlPure:
-    def test_next_record_url_picks_remaining_record(self, tmp_path: Path) -> None:
+def _next_id(sb, rec) -> str | None:
+    entry = ledger.lesson(sb.ledger, rec.id, next_in=True)
+    assert entry is not None and entry.queue_error is None
+    return entry.next_id
+
+
+class TestNextInQueue:
+    """The rule for the next lesson to review, from the read that computes it."""
+
+    def test_the_next_lesson_is_the_remaining_one(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path)
         a = make_behavior(scope="skill:s")
         b = make_behavior(scope="skill:s")
         seed_record(sb.ledger, a)
         seed_record(sb.ledger, b)
-        url = next_record_url(sb.ledger, "skill", "s", a.id)
-        assert url == f"/record/{b.id}"
+        assert _next_id(sb, a) == b.id
 
-    def test_next_record_url_bucket_clear_when_nothing_remains(self, tmp_path: Path) -> None:
+    def test_no_next_lesson_when_nothing_remains(self, tmp_path: Path) -> None:
         sb = make_env(tmp_path)
         a = make_behavior(scope="skill:s")
         seed_record(sb.ledger, a)
-        url = next_record_url(sb.ledger, "skill", "s", a.id)
-        assert url == "/?notice=bucket-clear"
+        assert _next_id(sb, a) is None
 
 
 class TestNextHopIsScopedNotJustNamed:
@@ -2713,10 +2722,9 @@ class TestNextHopIsScopedNotJustNamed:
     a skill and the user bucket can both be called ``user``. Fourth
     instance of tonight's defect family, and the worst one: unlike the
     Bucket page's lists or the front page's count, this is the queue-
-    WALK's actual hop target — ``_next_pending_id`` is the ONE shared
-    computation behind both ``next_record_url`` (the auto-redirect after
-    a non-evidence verb) and the evidence leg's "next pending record"
-    link, plus the Y-19 prefetch trigger. It filtered on bucket NAME
+    WALK's actual hop target — ``record_page.next_in_bucket`` is the ONE
+    shared computation behind both the auto-redirect after a non-evidence
+    verb and the evidence leg's "next pending record" link, plus the Y-19 prefetch trigger. It filtered on bucket NAME
     alone, so a same-named bucket in another scope could hop the human
     mid-review into a DIFFERENT queue with no indication, and the
     prefetch would warm that same wrong record.
@@ -2756,8 +2764,7 @@ class TestNextHopIsScopedNotJustNamed:
         seed_record(sb.ledger, user_wrong)
         seed_record(sb.ledger, skill_newer)
 
-        url = next_record_url(sb.ledger, "skill", "user", skill_older.id)
-        assert url == f"/record/{skill_newer.id}", (
+        assert _next_id(sb, skill_older) == skill_newer.id, (
             "the queue-walk hopped into the user-scope bucket's record "
             "instead of staying in the skill bucket named 'user'"
         )
@@ -2784,8 +2791,7 @@ class TestNextHopIsScopedNotJustNamed:
         seed_record(sb.ledger, older)
         seed_record(sb.ledger, newer)
 
-        url = next_record_url(sb.ledger, "skill", "user", older.id)
-        assert url == f"/record/{newer.id}"
+        assert _next_id(sb, older) == newer.id
 
     def test_cross_scope_evidence_next_link_does_not_leak(self, tmp_path: Path) -> None:
         """End-to-end (not just the pure helper): the evidence leg's

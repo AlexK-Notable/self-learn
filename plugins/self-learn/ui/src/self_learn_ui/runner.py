@@ -16,14 +16,12 @@ both itself, exactly the way :mod:`self_learn_ui.ledger` resolves the CLI
 binary for read-only ``--json`` calls).
 
 U4 adds :class:`RealRunner` — the serialized async subprocess queue named
-in 10 §1's "Verb runner" row and built at task U4. It owns three things
+in 10 §1's "Verb runner" row and built at task U4. It owns two things
 09 §3 pins as view-layer-independent: (1) ONE verb subprocess at a time
-server-wide, so concurrent tabs never race the git index; (2) the
-interrupt-first dispatch check (P1-4) — a session under active pane
-iteration on the record a verb is about to touch gets interrupted BEFORE
-the verb spawns, never concurrently; (3) a forced ledger refresh after
-every verb, from the exit status alone — never by parsing stdout (07 §4
-contract 2, restated at 09 §3).
+server-wide, so concurrent tabs never race the git index; (2) a forced
+ledger refresh after every verb, from the exit status alone — never by
+parsing stdout (07 §4 contract 2, restated at 09 §3). Interrupting a pane
+session first (P1-4) is the routes' own step, before they call the runner.
 """
 
 from __future__ import annotations
@@ -39,10 +37,9 @@ from asyncio import (
     CancelledError,
     Lock,
     subprocess as asyncio_subprocess,
-    timeout as asyncio_timeout,
     wait_for,
 )
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from re import compile as re_compile
@@ -54,7 +51,6 @@ __all__ = [
     "DEFAULT_MINE_RUN_TIMEOUT_SECS",
     "FakeRunner",
     "MINE_RUN_TIMEOUT_ENV",
-    "NotWiredRunner",
     "RealRunner",
     "RunResult",
     "VerbRunner",
@@ -136,21 +132,6 @@ class VerbRunner(ABC):
         (task pin: verb failures are explicit states, never exceptions
         routes.py must catch ad hoc)."""
         raise NotImplementedError
-
-
-class NotWiredRunner(VerbRunner):
-    """The production default before U4 landed (kept for any caller that
-    deliberately wants "no runner wired" to fail loudly rather than
-    silently no-op — :func:`self_learn_ui.app.create_app` no longer
-    defaults to this; it defaults to :class:`RealRunner`, below): any
-    call is a programming error, surfaced loudly."""
-
-    async def run(self, argv: list[str]) -> RunResult:
-        raise RuntimeError(
-            "self-learn-ui: no VerbRunner wired — U4's serialized subprocess "
-            "queue is not built yet; inject a FakeRunner in tests or wait "
-            "for U4 in production"
-        )
 
 
 class FakeRunner(VerbRunner):
@@ -366,22 +347,6 @@ def release_after(proc: asyncio_subprocess.Process, leaving: BaseException | Non
         leaving.add_note(f"releasing the job of PID {proc.pid}: {cleanup!r}")
 
 
-#: The pane track's (U6) session-interrupt hook: given the record id a
-#: verb is about to touch, interrupt that record's active pane session if
-#: one exists — the hook's OWN job is the "if under active iteration"
-#: check (09 §3/P1-4); the runner always awaits it before spawning a verb
-#: for any id-bearing argv, unconditionally, so U6 never has to coordinate
-#: a second "is it active" callback with this module.
-InterruptHook = Callable[[str], Awaitable[object]]
-
-
-async def _default_interrupt_hook(record_id: str) -> None:
-    """Default no-op (task brief point 4: "the pane side supplies it
-    later; default no-op"). Every dispatch still calls this — it is the
-    hook's job to no-op when nothing is active, never the runner's."""
-    return None
-
-
 # ------------------------------------------------------- bounded communicate
 #
 # C05 (M-H): ``RealRunner.run`` used to hold its server-wide lock across a
@@ -417,12 +382,6 @@ MINE_RUN_TIMEOUT_ENV = "SELF_LEARN_INVOKE_TIMEOUT_SECS"
 #: Fallback when the env var above is unset/unparseable/non-positive —
 #: mirrors `worker.INVOKE_TIMEOUT_SECS`'s own default exactly (30 min).
 DEFAULT_MINE_RUN_TIMEOUT_SECS = 1800.0
-
-#: Ceiling on the injected interrupt hook (U6's pane-session interrupt,
-#: task brief point 4: "the injected interrupt hook is bounded") — a
-#: wedged pane engine must not hold the lock, and every OTHER tab's verb
-#: dispatch behind it, forever.
-DEFAULT_INTERRUPT_TIMEOUT_SECS = 30.0
 
 #: SIGTERM -> SIGKILL grace window when a subprocess must be forced to
 #: exit. Long enough for an ordinary child to clean up after SIGTERM;
@@ -569,9 +528,7 @@ class RealRunner(VerbRunner):
         refresh_callback: Callable[[str], None] | None = None,
         argv_prefix: list[str] | None = None,
         env: dict[str, str] | None = None,
-        interrupt_active_session: InterruptHook | None = None,
         verb_timeout: float = DEFAULT_VERB_TIMEOUT_SECS,
-        interrupt_timeout: float = DEFAULT_INTERRUPT_TIMEOUT_SECS,
         kill_grace: float = DEFAULT_KILL_GRACE_SECS,
     ) -> None:
         """``home`` is pinned onto ``SELF_LEARN_HOME`` for every spawned
@@ -585,7 +542,7 @@ class RealRunner(VerbRunner):
         override for tests); when omitted, resolution runs once at
         construction time against ``env`` (or real ``os.environ`` if
         ``env`` is also omitted — the production path). ``verb_timeout``/
-        ``interrupt_timeout``/``kill_grace`` are M-H's bounds (C05) —
+        ``kill_grace`` are M-H's bounds (C05) —
         tests shrink them; production keeps the generous defaults."""
         self._home = home
         self._refresh_callback = refresh_callback
@@ -596,27 +553,14 @@ class RealRunner(VerbRunner):
         )
         self._env = env
         self._lock = Lock()
-        self._interrupt_active_session: InterruptHook = (
-            interrupt_active_session or _default_interrupt_hook
-        )
         self._verb_timeout = verb_timeout
-        self._interrupt_timeout = interrupt_timeout
         self._kill_grace = kill_grace
 
     @property
     def busy(self) -> bool:
-        """True while a verb subprocess (or its interrupt-first hook)
-        holds the serialization lock — the Y-14 idle predicate's
+        """True while a verb subprocess holds the serialization lock — the Y-14 idle predicate's
         "runner between verbs" leg reads this (09 §3)."""
         return self._lock.locked()
-
-    def set_interrupt_hook(self, hook: InterruptHook | None) -> None:
-        """Plug in (or clear) the pane track's session-interrupt hook
-        post-construction — task brief point 4: "Expose the hook so the
-        concurrent U6 agent can plug its session manager in without
-        editing runner.py (a setter or constructor arg on the runner)".
-        ``None`` restores the default no-op."""
-        self._interrupt_active_session = hook or _default_interrupt_hook
 
     async def run(self, argv: list[str]) -> RunResult:
         record_id = extract_record_id(argv)
@@ -628,32 +572,6 @@ class RealRunner(VerbRunner):
         # some path) without adding any guarantee this doesn't already
         # have.
         async with self._lock:
-            if record_id is not None:
-                # Interrupt-first (P1-4): awaited BEFORE the verb spawns,
-                # never concurrently with it — the pane agent could
-                # otherwise still hold live write permission on the exact
-                # files the verb is about to git mv/git rm. BOUNDED
-                # (M-H): a wedged pane engine must not hold this lock —
-                # and every OTHER tab's verb dispatch behind it — forever;
-                # on timeout the verb still proceeds (best-effort
-                # courtesy, never a gate on whether the verb may run).
-                #
-                # `asyncio.timeout()` (not `wait_for`) + `.expired()`
-                # (fold n-1): a bare `except TimeoutError` around
-                # `wait_for(...)` cannot tell OUR bound firing from the
-                # hook's OWN code raising an unrelated `TimeoutError` —
-                # both look identical at that point, and a hook's genuine
-                # error must never be silently swallowed as if it were
-                # just our deadline. `Timeout.expired()` distinguishes
-                # them precisely (empirically verified: it is `True` only
-                # when THIS context's own deadline elapsed).
-                bound = asyncio_timeout(self._interrupt_timeout)
-                try:
-                    async with bound:
-                        await self._interrupt_active_session(record_id)
-                except TimeoutError:
-                    if not bound.expired():
-                        raise
             result = await self._spawn(argv)
         if self._refresh_callback is not None:
             scope = f"record:{record_id}" if record_id is not None else "front"

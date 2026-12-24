@@ -308,6 +308,8 @@ def test_feedback_says_what_changed_and_folds_the_ids(tmp_path, monkeypatch):
     assert "now wait for you under Needs you, so this one has moved there" in words
     assert "fb-329de851" not in words and ID_HOOK not in words
     assert "fb-329de851" in resp.text  # in the fold
+    decided = client.post(f"/inbox/{ID_HOOK}/feedback", data={"wanted": "decided"}, headers=HX).text
+    assert "shows them on the Decisions page" in decided and "in the list" not in decided
 
 
 def test_a_verbs_times_are_humanized_in_the_run_result(tmp_path, monkeypatch):

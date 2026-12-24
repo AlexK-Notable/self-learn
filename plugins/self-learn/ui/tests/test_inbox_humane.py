@@ -11,7 +11,7 @@ Each test names the mutation it was checked against.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from self_learn_ui import inbox_routes, report_view
 
@@ -30,17 +30,6 @@ from test_inbox import (  # noqa: F401 -- person is an autouse fixture
 )
 
 NOW = datetime(2026, 11, 1, 20, 0, tzinfo=timezone.utc)
-
-
-def _at(days: float = 0.0, hours: float = 0.0) -> str:
-    return (NOW - timedelta(days=days, hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _run(n: int, *, days: float, seen: bool = True, flagged: bool = False) -> dict:
-    it = _item(f"att-0000000003{n:02x}", "decided.steward-run", "decided", None,
-               f"Nightly review {n}", since=_at(days), flagged=flagged, seen=seen)
-    it["source"] = {"by": "steward", "run": f"run-{n}", "report": None}
-    return it
 
 
 def _fixed_now(monkeypatch) -> None:
@@ -84,35 +73,6 @@ def test_work_being_carried_out_has_its_own_counted_group(tmp_path, monkeypatch)
     assert 'id="inbox-approved-h">Being carried out (1)</h2>' in listing
     group = listing[listing.index('data-group="approved"'):].split("</ul>")[0]
     assert f'data-inbox-item="{ID_APPROVED}"' in group and "Approved, not started" in group
-
-
-def test_history_grouping_remains_available_to_decisions():
-    # Selection must still open the group containing a decided permalink.
-    a, b = _run(1, days=2), _run(2, days=3, seen=False)
-    sections = inbox_routes.list_sections([a, b], b["id"], NOW)
-    fold = sections[-1]["rows"][0]["fold"]
-    assert fold["open"] and {i["id"] for i in fold["items"]} == {a["id"], b["id"]}
-    assert fold["unseen"] == 1
-
-
-def test_the_fold_label_names_the_days():
-    """Gate r1 NIT 10: the exact span. Mutations: first and last day swapped
-    -> red; no month on a cross-month span -> red; a one-day span written
-    as a range -> red."""
-    def at(day: str) -> dict:
-        it = _run(1, days=0)
-        it["updated_at"] = it["since"] = f"{day}T19:00:00Z"
-        return it
-
-    from self_learn_ui.rendering import calendar_words
-
-    def local(day: str) -> str:
-        return calendar_words(day + "T19:00:00+00:00")
-
-    span = inbox_routes._day_span
-    assert span([at("2026-10-31"), at("2026-10-26")]) == f"{local('2026-10-26')} – {local('2026-10-31')}"
-    assert span([at("2026-10-03"), at("2026-09-28")]) == f"{local('2026-09-28')} – {local('2026-10-03')}"
-    assert span([at("2026-11-01"), at("2026-11-01")]) == local("2026-11-01")
 
 
 def test_the_unseen_mark_is_one_dot_with_its_word_for_a_screen_reader(tmp_path, monkeypatch):

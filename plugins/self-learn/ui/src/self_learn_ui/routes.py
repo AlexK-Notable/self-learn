@@ -24,6 +24,7 @@ import re
 import time
 from collections.abc import Hashable
 from dataclasses import dataclass, replace as dataclass_replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote
@@ -34,7 +35,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
-from self_learn.hosts import HOST_MODES, effective_default_mode, is_repo_root
+from self_learn.hosts import HOST_MODES
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
 from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view
@@ -357,33 +358,6 @@ def _hop_url(next_id: str | None) -> str:
     return f"/record/{next_id}"
 
 
-def next_record_url(home: Path, scope: str, bucket_name: str, resolved_id: str) -> str:
-    """The next pending record in the SAME ``(scope, bucket_name)`` bucket
-    as *resolved_id* (any destination group, oldest first in the CLI's own
-    list order), excluding *resolved_id* itself, as :func:`_hop_url`
-    words it; from ONE read (`ledger.lesson` with ``next_in``).
-
-    The pick is the host service's (`self_learn.record_page.
-    next_in_bucket`), the ONE computation behind the queue-walk's hop
-    target, the evidence leg's "next pending record" link and the Y-19
-    item 1 prefetch, so the prefetch warms exactly the record the walk
-    would land on next. A bucket is identified by ``(scope, name)``, never
-    by name alone (a skill and the user bucket can both be called
-    ``user``): the pick places each same-named candidate and stops at the
-    first that lives in THIS bucket. A lesson that no longer lives in
-    ``(scope, bucket_name)`` has no next hop here.
-
-    :class:`ledger.ReadFailed` when the read could not be made: the
-    caller says so rather than send the person to "bucket clear"."""
-    entry = ledger.lesson(home, resolved_id, next_in=True)
-    if entry is None or (entry.location.scope, entry.location.bucket_name) != (scope, bucket_name):
-        return _hop_url(None)
-    if entry.queue_error is not None:
-        # The lesson list could not be read: not "bucket clear" (gate 7 N-2).
-        return f"/record/{resolved_id}"
-    return _hop_url(entry.next_id)
-
-
 # --------------------------------------------------- Y-19 item 1: prefetch
 
 
@@ -590,68 +564,6 @@ def _usage_ctx(report_data: object) -> dict[str, Any] | None:
     }
 
 
-def front(request: Request, notice: str | None = None) -> HTMLResponse:
-    _note_reload(request)
-    generation = _jobs_line_cache(request)["generation"]
-    home = _home(request)
-    reads = _gather(
-        request,
-        list=lambda: _list_read(request),
-        status=lambda: _status_read(request),
-        report=lambda: _report_read(request),
-        mine=lambda: _mine_read(request),
-        # The autosync-pause sentinel, gathered by the host service beside
-        # the others (remembered as `status` is: `_host_state_read`).
-        host=lambda: _host_state_read(request),
-    )
-    list_read, status_read = reads["list"], reads["status"]
-    report_read, mine_read = reads["report"], reads["mine"]
-    host = reads["host"]
-    model = models.build_front_model(
-        list_read,
-        status_read,
-        report_read,
-        mine_read,
-        sentinel_mtime=host.sentinel_mtime,
-        sentinel_known=host.ok,
-    )
-    # Humane lane 1 (proposal §3): the Home page's own model, built beside
-    # the front model from the SAME four reads -- no extra CLI call.
-    home_model = models.build_home_model(
-        model, list_read, status_read, report_read, mine_read,
-        proposals=_home_proposals(request, list_read),
-    )
-    cache = _jobs_line_cache(request)
-    if cache["generation"] == generation:
-        cache["line"] = (time.monotonic(), home_model.jobs_line)
-    report_data = report_read.data if report_read.ok and isinstance(report_read.data, dict) else {}
-    usage = _usage_ctx(report_data)
-    # The "Inbox (N)" link fills itself in after load (GET /inbox/count,
-    # inbox_routes.py), so the front page never waits on `attention --json`.
-    # So does the "Needs your answer" tile (GET /home/needs-you, below).
-    return _render(
-        request,
-        "index.html",
-        {
-            "model": model,
-            "home": home_model,
-            "notice": notice,
-            # Lane 0's per-day counts, for lane 2's two Home charts
-            # (`partials/home_charts.html`); None when the report failed.
-            "series": report_data.get("series"),
-            # S-206: how current the usage counts are (`partials/usage_as_of.html`).
-            "usage": usage,
-            # The shared header's jobs line, already known here, so the
-            # front page does not fetch it a second time.
-            "jobs_line": home_model.jobs_line,
-            # Two small word helpers the Home template calls (kept out of
-            # the shared filter table in app.py).
-            "placed_text": models.placed_text,
-            "days_ago_words": models.days_ago_words,
-        },
-    )
-
-
 def _home_proposals(request: Request, list_read: ledger.CliRead) -> dict[str, dict | None]:
     """Gate r1 NIT-3: each waiting lesson's own proposal, read the way the
     bucket page reads it (`ledger.lessons` with the proposal), so Home words its
@@ -698,10 +610,17 @@ def header_jobs(request: Request) -> HTMLResponse:
         reads = _gather(
             request,
             status=(lambda: seeded[1]) if seeded is not None and now - seeded[0] < _JOBS_LINE_TTL_SECS
-            else (lambda: _status_fast_read(request)),
+            else (lambda: _status_read(request)),
             mine=lambda: _mine_read(request),
         )
-        line = models.build_jobs_line(reads["status"], reads["mine"])
+        # The full status, the one Home shows and shares: `status --fast`
+        # leaves the weekly check's next run out, and with it a hold.
+        status = reads["status"]
+        # The switched-off state is read only when it matters: a hold or an
+        # old last run is no problem then.
+        weekly_off = (models.weekly_late(status, datetime.now(timezone.utc))
+                      and "overseer" in _host_state_read(request).switched_off)
+        line = models.build_jobs_line(status, reads["mine"], weekly_off=weekly_off)
         if _jobs_line_cache(request)["generation"] == generation:
             cache["line"] = (now, line)
     return _render(request, "partials/jobs_line.html", {"jobs_line": line})
@@ -810,11 +729,6 @@ def _status_read(request: Request) -> ledger.CliRead:
     return _read(request, "status", lambda: ledger.status(home))
 
 
-def _status_fast_read(request: Request) -> ledger.CliRead:
-    home = _home(request)
-    return _read(request, "status-fast", lambda: ledger.status_fast(home))
-
-
 def _report_read(request: Request) -> ledger.CliRead:
     home = _home(request)
     return _read(request, "report", lambda: ledger.report(home))
@@ -878,31 +792,7 @@ def _hashable(value: Any) -> Hashable:
     return tuple(value) if isinstance(value, list) else value
 
 
-async def home_needs_you(request: Request) -> HTMLResponse:
-    """The Home page's "Needs your answer" tile, filled in after load from
-    the inbox reader's own `counts.needs_you` (the front page never waits
-    on `attention --json`). `None` (rendered "?") when it could not be read."""
-    from .inbox_routes import _doc, inbox_link  # share the header count
-
-    read = await _doc(request)
-    data = read.data if isinstance(read.data, dict) else None
-    count: int | None = None
-    if data is not None and not read.error and not data.get("error"):
-        count = int((data.get("counts") or {}).get("needs_you") or 0)
-    # The same read also fills the header's "Inbox (N)" link, out of band,
-    # so Home reads the inbox once (gate r1 NIT-1).
-    return _render(
-        request, "partials/home_answer_tile.html", {"count": count, "inbox": inbox_link(read)}
-    )
-
-
 # -------------------------------------------------------------------- Bucket
-
-
-def _find_bucket(home: Path, scope: str, name: str) -> ledger.Bucket | None:
-    """The ``(scope, name)`` bucket with its merge clusters, place and
-    project folder, from one read (`ledger.find_bucket`)."""
-    return ledger.find_bucket(home, scope, name)
 
 
 def _place(info: dict | None, name: str) -> dict[str, Any]:
@@ -1323,7 +1213,7 @@ def detail_page(
     # (`pending_dest is None`) on every ordinary render.
     pending_dest, pending_dest_note = _pending_dest_override(
         request, record_id, dest,
-        known={"scope": location.scope, "rules_topic": _rules_topic_of(bundle.proposal)},
+        known={"scope": location.scope, "rules_topic": models._proposal_rules_topic(bundle.proposal)},
     )
     if pending_dest is not None:
         model = dataclass_replace(
@@ -1380,7 +1270,7 @@ def detail_page(
     )
 
     # Y-19 item 1: warm the queue-walk's likely next hop — the exact
-    # record next_record_url would land on if the human resolves THIS
+    # record the queue walk would land on if the human resolves THIS
     # one right now. Scheduled as a background task (FastAPI attaches it
     # below) so it never delays this page's own paint; explicitly
     # attached to the response rather than relied on to auto-attach,
@@ -1728,15 +1618,6 @@ def _deferred_titles(request: Request, report: Any) -> dict[str, str]:
     return titles
 
 
-def _report_url(q: str, show_all: bool) -> str:
-    params = []
-    if show_all:
-        params.append("all=1")
-    if q:
-        params.append(f"q={quote(q)}")
-    return "/report" + ("?" + "&".join(params) if params else "")
-
-
 def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
     """The Health page's body context: `report --json` and `status --json`
     (read at the same time, through the shared cache) arranged by
@@ -1772,40 +1653,6 @@ def _health_ctx(request: Request, *, ttl: float | None) -> dict[str, Any]:
         "status_error": status_read.error,
         "usage": _usage_ctx(report_read.data),
     }
-
-
-def report_page(request: Request) -> HTMLResponse:
-    """The Health page (humane lane 2, 09 §2.7): `report --json` and
-    `status --json`'s counted facts, arranged in a person's words by
-    :func:`health.build_health` -- tiles, three charts, a table of the
-    rules in use by their own text. `?q=` filters that table on the
-    server through the page's htmx form, `?all=1` lifts its row limit.
-
-    A full page load answers at once with a shell that fetches its own body
-    (`GET /report/body`, below) after it has appeared; a request from the
-    page's htmx form, or a history restore, gets the whole page with its
-    body, from the reads the page already made."""
-    _note_reload(request)
-    is_htmx = request.headers.get("HX-Request") == "true"
-    restoring = request.headers.get("HX-History-Restore-Request") == "true"
-    if not is_htmx:
-        query = request.url.query
-        return _render(request, "report.html", {"lazy": True, "lazy_query": f"?{query}" if query else ""})
-    response = _render(request, "report.html", _health_ctx(request, ttl=_REPORT_CACHE_TTL))
-    if not restoring:
-        q = request.query_params.get("q", "").strip()
-        show_all = request.query_params.get("all", "") not in ("", "0")
-        # the address bar shows the clean form: no empty `?q=` after a cleared box
-        response.headers["HX-Push-Url"] = _report_url(q, show_all)
-    return response
-
-
-def report_body(request: Request) -> HTMLResponse:
-    """The Health page's body, fetched by the shell after it appeared. A
-    failed read comes back as the body's own error strip (nothing else
-    about the page is affected); the shell's script shows its own error and
-    a retry for a request that fails outright."""
-    return _render(request, "partials/health_body.html", _health_ctx(request, ttl=None))
 
 
 # ---------------------------------------------------------------- settings
@@ -1925,7 +1772,7 @@ async def settings_set(
 
 def cluster_expand(request: Request, scope: str, name: str, cluster_id: str) -> HTMLResponse:
     home = _home(request)
-    bucket = _find_bucket(home, scope, name)
+    bucket = ledger.find_bucket(home, scope, name)
     if bucket is None:
         return HTMLResponse("<p>bucket not found</p>", status_code=404)
     clusters = bucket.clusters
@@ -2235,23 +2082,6 @@ def _record_scope(request: Request, record_id: str) -> str:
     return location.scope if location is not None else "user"
 
 
-def _rules_topic_of(proposal: dict | None) -> str | None:
-    """U-demand-user §3.4: the record's own analyst-proposed rules topic,
-    iff its proposal names ``destination: claude-md`` and ``variant:
-    rules``; ``None`` on any miss, an unreadable/unparseable proposal, or
-    an unlocatable record. Threads the per-record `o`-cycle through every
-    POST-rendered unarmed action bar (§3.4's blocker fix) — without it
-    the cycle reverts to the scope-level set on every re-render,
-    stranding a human who cycled onto the pathed dest with the bar lying
-    about why. From the ledger, never a client field."""
-    if proposal is None:
-        return None
-    if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
-        return None
-    topic = proposal.get("rules_topic")
-    return topic if isinstance(topic, str) and topic else None
-
-
 def _known_of(entry: "ledger.LessonEntry | None") -> dict[str, Any]:
     """``{"scope": ..., "rules_topic": ...}``, the two keyword arguments
     every unarmed action bar takes, from a lesson read the caller already
@@ -2259,7 +2089,7 @@ def _known_of(entry: "ledger.LessonEntry | None") -> dict[str, Any]:
     (see :func:`_record_scope`)."""
     if entry is None:
         return {"scope": "user", "rules_topic": None}
-    return {"scope": entry.location.scope, "rules_topic": _rules_topic_of(entry.proposal)}
+    return {"scope": entry.location.scope, "rules_topic": models._proposal_rules_topic(entry.proposal)}
 
 
 def _scope_and_topic(request: Request, record_id: str) -> dict[str, Any]:
@@ -2281,7 +2111,7 @@ def _scope_corrected_dest(
 
     U-demand-user §3.3(d')/F3: after correction, a QUALIFIED value is
     kept only when its topic equals the record's OWN proposed topic
-    (:func:`_rules_topic_of`) — never by trusting the echo. A
+    (:func:`models._proposal_rules_topic`) — never by trusting the echo. A
     hand-crafted POST naming a topic the record never proposed falls
     back to the scope's cycle[0], exactly like any other scope-invalid
     suggestion, rather than reaching the route verb and creating a
@@ -3159,7 +2989,7 @@ async def _failed_verb_bar(
 # triple, because the record-scoped arm machine has nothing to hang a
 # path-parameter verb on. Build pins honored here:
 #   - the path is SERVER-derived from the bucket's meta.yaml
-#     (the host service's `bucket` read: `ledger.find_bucket`) — a client field never supplies it;
+#     (the host service's `host-add-info` read) — a client field never supplies it;
 #   - the only client-influenced value is which page confirm returns
 #     to, constrained to a record-id shape (else the bucket page),
 #     PLUS — on disclosure arms only — the Y-17 one-bit marker below;
@@ -3168,9 +2998,8 @@ async def _failed_verb_bar(
 #   - project buckets only — skill/user notices keep prose fallback.
 #
 # 09 §11 Y-17 (2026-07-18, U14): `needs_init` is derived SERVER-side at
-# arm AND re-derived at confirm via the CLI-owned `is_repo_root` helper
-# (imported — the canon_read_roots posture, never a second
-# implementation). Operationalization of record (builder's choice, the
+# arm AND re-derived at confirm by the CLI's own `is_repo_root` (inside
+# the `host-add-info` read, never a second implementation). Operationalization of record (builder's choice, the
 # marker-field variant): the arm-with-disclosure rendering carries a
 # server-rendered hidden field `init_disclosed=1` in its confirm form —
 # ONE client-supplied bit standing for "the ARM rendering displayed the
@@ -3216,14 +3045,6 @@ def build_host_add_argv(path: str, *, mode: str = "git", init: bool = False) -> 
     return argv
 
 
-def _needs_init(path: str) -> bool:
-    """Y-17: does registering *path* require the ``--init`` leg — i.e.
-    is the exact resolved path NOT already a git repo root? One
-    predicate, CLI-owned (:func:`self_learn.hosts.is_repo_root`),
-    imported for both the arm derivation and the confirm re-derivation."""
-    return not is_repo_root(path)
-
-
 def _host_add_ctx(
     *,
     scope: str,
@@ -3257,7 +3078,7 @@ def _host_add_ctx(
 
 def _host_add_target(request: Request, scope: str, name: str) -> dict | Response:
     """Resolve bucket + server-derived project path, or an error Response.
-    One `bucket` read without its clusters (blocking; the ``async``
+    One `host-add-info` read (blocking; the ``async``
     confirm runs this through :func:`asyncio.to_thread`); a read that
     could not be made raises :class:`ledger.ReadFailed`, which the app
     answers with "could not be read" and nothing is registered."""
@@ -3266,35 +3087,24 @@ def _host_add_target(request: Request, scope: str, name: str) -> dict | Response
         # path being underivable (a stray meta.yaml in a skill bucket
         # must not arm registration; review 2026-07-17 host-add, F5).
         return HTMLResponse("registration arms for project buckets only", status_code=400)
-    adapter = getattr(ledger, "host_add_info", None)
-    if adapter is not None:
-        info = adapter(_home(request), scope, name)
-        if not isinstance(info, dict) or info.get("error"):
-            raise ledger.ReadFailed("Registration details could not be read.")
-        if info.get("registered") is True:
-            message = "This project is already registered."
-            if request.headers.get("HX-Target") == "host-add-bar":
-                return _render(request, "partials/read_failed_bar.html", {
-                    "dom_id": "host-add-bar", "error": message,
-                    "return_url": f"/bucket/{quote(scope, safe='')}/{quote(name, safe='')}",
-                })
-            return HTMLResponse(message, status_code=409)
-        if not info.get("path"):
-            return HTMLResponse("no registration candidate for this bucket", status_code=400)
-        if (info.get("registered") is not False or not isinstance(info["path"], str)
-                or info.get("default_mode") not in HOST_MODES
-                or not isinstance(info.get("needs_init"), bool)):
-            raise ledger.ReadFailed("Registration details are incomplete.")
-        return info
-    # Compatibility with releases that predate the host-add-info read.
-    bucket = ledger.find_bucket(_home(request), scope, name, clusters=False)
-    if bucket is None:
-        return HTMLResponse("bucket not found", status_code=404)
-    path = bucket.project_path
-    if not path:
+    info = ledger.host_add_info(_home(request), scope, name)
+    if not isinstance(info, dict) or info.get("error"):
+        raise ledger.ReadFailed("Registration details could not be read.")
+    if info.get("registered") is True:
+        message = "This project is already registered."
+        if request.headers.get("HX-Target") == "host-add-bar":
+            return _render(request, "partials/read_failed_bar.html", {
+                "dom_id": "host-add-bar", "error": message,
+                "return_url": f"/bucket/{quote(scope, safe='')}/{quote(name, safe='')}",
+            })
+        return HTMLResponse(message, status_code=409)
+    if not info.get("path"):
         return HTMLResponse("no registration candidate for this bucket", status_code=400)
-    return {"path": path, "needs_init": _needs_init(path),
-            "default_mode": effective_default_mode(_home(request))}
+    if (info.get("registered") is not False or not isinstance(info["path"], str)
+            or info.get("default_mode") not in HOST_MODES
+            or not isinstance(info.get("needs_init"), bool)):
+        raise ledger.ReadFailed("Registration details are incomplete.")
+    return info
 
 
 @router.post("/bucket/{scope}/{name}/host-add/arm", response_class=HTMLResponse)
@@ -3598,7 +3408,10 @@ async def proposal_confirm(
     # could not be made runs nothing and keeps the proposal (MINOR-3):
     # the guard must not fail open.
     try:
-        before = await asyncio.to_thread(ledger.lesson, home, record_id, proposals=True)
+        # A move takes the lesson out of the queue under review, so the next
+        # lesson of THIS bucket has to be picked before it.
+        before = await asyncio.to_thread(
+            ledger.lesson, home, record_id, proposals=True, next_in=prop.verb == "rehome")
     except ledger.ReadFailed:
         return _proposal_not_checked(request, kind, record_id, "Not done")
     known = _known_of(before)
@@ -3733,6 +3546,12 @@ async def proposal_confirm(
 
     if kind == "bucket":
         url = bucket_url
+    elif prop.verb == "rehome":
+        # The review stays in the queue it was in: the read after the verb
+        # finds the lesson, and so a next one, in the project it moved to.
+        # An unread list is never "bucket clear": the bucket's page then.
+        url = (bucket_url if before is None or before.queue_error is not None
+               else _hop_url(before.next_id) + (_queue_suffix(request) if before.next_id else ""))
     else:
         # Non-evidence verbs keep the PRE-EXISTING auto-redirect
         # byte-for-byte — `_hop_url`'s own bucket-clear fallback.

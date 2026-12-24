@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -195,20 +196,25 @@ def test_unread_before_scoped_post_refuses_in_its_own_region(tmp_path, monkeypat
     assert "hx-post" not in body and runner.calls == []
 
 
-def test_nightly_summary_uses_host_state_and_keeps_the_legacy_fragment(tmp_path, monkeypatch):
+def test_nightly_summary_uses_host_state(tmp_path, monkeypatch):
     from test_inbox_humane import RUN_ID, RUN_ITEM, RUN_PACKET
 
     reads = Reads(_doc(RUN_ITEM), {RUN_ID: RUN_PACKET})
-    client, runner, *_ = make_client(tmp_path, monkeypatch, reads)
-    monkeypatch.delattr(ledger, "summary_state", raising=False)
-    legacy = client.get(f"/inbox/{RUN_ID}").text
-    assert 'data-in-short="lazy"' in legacy and f'hx-get="/summary/inbox-item/{RUN_ID}"' in legacy
+    client, runner, *_ = make_client(tmp_path, monkeypatch, reads, enter=True)
+    # A packet later than the page's budget: the summary loads by itself.
+    release, packet = threading.Event(), ledger.attention_packet
+    monkeypatch.setattr(ledger, "attention_packet",
+                        lambda *a, **kw: release.wait(5) and packet(*a, **kw))
+    late = client.get(f"/inbox/{RUN_ID}").text
+    release.set()
+    assert 'data-in-short="lazy"' in late and f'hx-get="/summary/inbox-item/{RUN_ID}"' in late
+    monkeypatch.setattr(ledger, "attention_packet", packet)
     calls = []
     def state(home, kind, ref, *, packet):
         calls.append((kind, ref, packet["run"]))
         return {"availability": "available", "counted": "Three samples checked.",
                 "summary": {"text": "One was kept.", "created_at": "2026-10-26T14:05:00Z"}}
-    monkeypatch.setattr(ledger, "summary_state", state, raising=False)
+    monkeypatch.setattr(ledger, "summary_state", state)
     body = client.get(f"/inbox/{RUN_ID}").text
     assert "Three samples checked." in body and "One was kept." in body
     assert calls == [("inbox-item", RUN_ID, RUN_PACKET["run"])] and runner.calls == []
@@ -254,21 +260,8 @@ def test_approval_keeps_guards_across_arming(tmp_path, monkeypatch):
     assert "--confirm" in runner.calls[0] and runner.calls[0][-2] == "example-submission-one"
 
 
-def test_older_listener_can_still_serve_inbox_without_question_projection(tmp_path, monkeypatch):
-    reads = Reads(_doc(OO7), {ID_OO7: OO7_PACKET})
-    client, runner, *_ = make_client(tmp_path, monkeypatch, reads)
-    original = ledger.inbox_item
-    calls = []
-    def old_listener(home, item_id, **parts):
-        calls.append(parts)
-        if parts.get("report_question"):
-            raise ledger.ReadFailed("unknown argument report_question")
-        return original(home, item_id, **parts)
-    monkeypatch.setattr(ledger.InboxItem, "report_question", None, raising=False)
-    monkeypatch.setattr(ledger, "inbox_item", old_listener)
-    body = client.get(f"/inbox/{ID_OO7}").text
-    assert 'id="ws-question"' in body and "data-confirm-choice" in body
-    assert [c.get("report_question") for c in calls] == [True, None]
+def test_an_answer_to_a_question_the_inbox_does_not_hold_is_refused(tmp_path, monkeypatch):
+    client, runner, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(OO7), {ID_OO7: OO7_PACKET}))
     refused = client.post(f"/inbox/{ID_OO7}/answer", data=payload(question(), option="opt-no"),
                           headers=HX).text
     assert "could not be verified" in refused and runner.calls == []

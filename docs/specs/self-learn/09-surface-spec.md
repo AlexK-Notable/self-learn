@@ -167,11 +167,15 @@ now called **Home**, and every page shares one header:*
   or, when a job is late or failed, that job named in words ("The
   overnight read has not run for 3 days", "Drafting suggestions is
   behind", "The last overnight read failed", "The weekly check is
-  overdue", "The nightly review is on hold", "The nightly review is
-  behind", "Job status could not be read"), amber with a "!" mark,
+  overdue", "The weekly check is on hold", "The nightly review is on
+  hold", "The nightly review is behind", "Job status could not be
+  read"), amber with a "!" mark,
   never colour alone (Y-10). Late means the CLI's own verdict: the
   miner's `stale`, the worker's own escalation threshold, a failed last
-  run, a weekly check a full day past its own `overseer_next`, or the
+  run, a weekly check whose `overseer_last_run` is more than eight days
+  old (`overseer_next` always names a coming run, so it never shows a
+  missed one) or whose `overseer_next` is `held: <cause>`, never one that
+  `host-state` reports switched off, or the
   steward's own `steward_hold` / `steward_stale` (which `status --json`
   carries, from the same `steward.nudge_fields` as `status --fast`); a
   failed run is also marked on that job's own row. When nothing is late
@@ -604,8 +608,11 @@ section records what the surface is.
   the first thing on screen; `j`/`k` show the list, and opening an item
   hides it again. With nothing at all,
   the page says "Nothing needs you, and nothing new." and links the
-  weekly report. Clicking an item swaps only the workspace and pushes
-  the item's URL. **Mark all seen** runs `attention seen
+  weekly report. *(Amended 2026-12-24: the list holds only **Needs you**
+  and **Being carried out**. The time groups and the nightly reviews'
+  fold above are gone; decided items are on the Decisions page,
+  `/decisions`, which the list links.)* Clicking an item swaps only the
+  workspace and pushes the item's URL. **Mark all seen** runs `attention seen
   --all-decided`. The front page (§2.1) gains an "Inbox (N)" link, N
   being needs-you plus new, `?` when the read failed; it fills in after
   the page loads (`GET /inbox/count`), so the front page never waits on
@@ -1377,7 +1384,9 @@ permission surface of §4.3).
   Host/token/POST pins this is **~50 lines of middleware + renderer
   configuration — in scope for v1, not optional hardening**.
 - **Header reads (2026-11-01 performance amendment):** the jobs line uses
-  `status --json --fast` plus `mine status --json`. Health and Bucket pass
+  the full `status --json` Home shows, which alone carries
+  `overseer_next`, plus `mine status --json`; when the status cannot be
+  read the line says so. Health and Bucket pass
   their already-read full status to that background header request. Home
   supplies its already-built jobs line. Jobs and inbox-count fragments use
   a 30-second cache, invalidated by the existing refresh hub generation;
@@ -1393,8 +1402,8 @@ permission surface of §4.3).
   *(Amended 2026-07-18 — U16/§11 Y-19 item 1, survey P2b: while a
   Detail page is open for record N, a background task warms record
   N+1's own Reads bundle — the exact record the queue-walk would land
-  on next (the SAME computation `next_record_url` already makes, one
-  shared function) — so the post-confirm `HX-Redirect` hop can skip
+  on next (the SAME computation the queue walk's redirect uses, one
+  shared function, `record_page.next_in_bucket`) — so the post-confirm `HX-Redirect` hop can skip
   this subprocess-read stall. Zero model cost: this is CLI reads +
   server render only, never a `claude -p` call. CRITICAL staleness
   rule, satisfied by construction, never by a timer: a warmed entry is
@@ -3111,9 +3120,14 @@ removed the last competing workstream — the build gate is open.*
   invent a key). Post-confirm surface behavior: Detail keeps working
   (record lookup is id-based, bucket-independent) and both source
   and destination bucket pages refresh off the standard file events;
-  after a confirmed rehome from a record pane, the existing
-  `next_record_url` redirect resolves in the record's NEW bucket —
-  intended, the human follows the lesson to its new home (fold F8).
+  after a confirmed rehome from a record pane, the review goes on in
+  the queue it was in: the next lesson of the bucket the record LEFT
+  (picked before the verb), the bucket-clear notice when none waits
+  there, or that bucket's page when the lesson list could not be read.
+  *(Amended 2026-12-24, UI-B7. Before, the redirect resolved in the
+  record's NEW bucket, so the human followed the lesson to its new home
+  (fold F8); that dropped them into another project's queue, or said the
+  bucket was clear while lessons still waited in theirs.)*
   Substrate: no `list --json` change — bucket membership is already
   the pinned `bucket` field; build lands as 10 §3 U15.
 - **Y-19 · Queue-walk trio — next-record prefetch, worker Force-run,
@@ -3132,7 +3146,7 @@ removed the last competing workstream — the build gate is open.*
   §3's Reads bullet (the mechanism) and §3's Refresh bullet (the
   staleness gate it rides). While Detail is open for record N, a
   background task warms record N+1's own read bundle — the exact
-  record `next_record_url` would land on — so the post-confirm
+  record the queue walk would land on — so the post-confirm
   `HX-Redirect` hop paints without the subprocess-read stall every
   other Detail load pays. Zero model cost (CLI reads + a server render,
   never a `claude -p` turn). **CRITICAL staleness rule**, satisfied

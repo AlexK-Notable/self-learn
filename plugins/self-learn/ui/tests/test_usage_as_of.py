@@ -32,11 +32,13 @@ class _Rig:
         self.started: list = []
         data = {} if filing is None else {"telemetry_filing": filing}
         monkeypatch.setattr(ledger_mod, "report", lambda home, **kw: CliRead(data=data))
-        monkeypatch.setattr(ledger_mod, "_run_cli",
-                            lambda args, **kw: self.started.append(list(args)) or (0, "{}", ""))
-        real_json = ledger_mod._invoke_json  # noqa: SLF001
-        monkeypatch.setattr(ledger_mod, "_invoke_json",
-                            lambda args, **kw: self.started.append(list(args)) or real_json(args, **kw))
+        real_cli = ledger_mod._run_cli  # noqa: SLF001
+
+        def run_cli(args, **kw):
+            self.started.append(list(args))
+            return (0, "{}", "") if args[0] == "attention" else real_cli(args, **kw)
+
+        monkeypatch.setattr(ledger_mod, "_run_cli", run_cli)
         app = create_app(env=load_env(sb.env), token=TOKEN, runner=self.runner, start_watcher=False)
         self.client = TestClient(app, base_url="http://127.0.0.1:7357")
         self.client.cookies.set("slu_token", TOKEN)
@@ -64,10 +66,10 @@ def test_the_report_is_read_without_filing_whoever_answers(monkeypatch, tmp_path
 
 def test_this_server_files_nothing_itself(tmp_path, monkeypatch):
     """Events wait: the pages say so, and start no `telemetry flush`
-    through either of this server's ways of starting a command
-    (`ledger._run_cli`, `ledger._invoke_json`) or as a verb (the
-    runner). Mutation: start one from a Home or Health route through
-    either way, or as a verb -> red. (A route that started a process by
+    through this server's one way of starting a command
+    (`ledger._run_cli`) or as a verb (the
+    runner). Mutation: start one from a Home or Health route
+    either way -> red. (A route that started a process by
     some third means would not be seen here; this server has none.)"""
     rig = _Rig(make_env(tmp_path), monkeypatch, _filing(3))
     line = rig.line()
