@@ -2568,7 +2568,9 @@ payloads refuse. Bash requires noclobber as its first effective line and checks
 all pipeline commands against the local read/report allow-list. It refuses command
 substitution, functions, loops, eval/exec/source, background work, append/clobber
 redirects, non-argument redirects, unsafe git subcommands/options, sed effects,
-find execution/deletion/output and command-specific output flags. Embedded awk
+find execution/deletion/output and command-specific output flags. *(Amended
+2026-12-24, S-259: what the screen reads and refuses is now stated under "S-259"
+below, which wins over this paragraph and the two fix rounds where they differ.)* Embedded awk
 programs are conservatively refused because this token scanner cannot prove their
 effects. Unsupported constructs can be rewritten as simple Python. Fable must
 inspect indirect effects and caller-input validation; passing this filter is never
@@ -2576,7 +2578,7 @@ approval. The policy forbids all networking, existing-data replacement/removal,
 credential reads, updates/installers and persistent/unbounded work, regardless of
 which language/API expresses them. See 02 §S-160 for stamps and recovery.
 
-Git read commands require `--no-pager --no-optional-locks -c core.fsmonitor=false
+*(Superseded 2026-12-24 by S-259 below.)* Git read commands require `--no-pager --no-optional-locks -c core.fsmonitor=false
 -c log.showSignature=false`. Diff/show/log additionally require `--no-ext-diff
 --no-textconv`, and blame requires `--no-textconv`. Filters, signature requests and
 external/output options refuse. This prevents ordinary read helpers from refreshing
@@ -2632,7 +2634,7 @@ constant-folded concatenations, f-strings and joins; credential names include
 rclone, Docker, npm, PostgreSQL, netrc, git, Kubernetes, GnuPG, AWS, password-store,
 age, GitHub, Claude and id_* keys. Exclusive outputs still require caller paths.
 Bash input operands cannot combine variables with other variables or literal
-suffixes; unquoted path globs, parent traversal, recursive grep and device paths
+suffixes (S-259: except a plain path beneath one, `"$1/notes.md"`); unquoted path globs, parent traversal, recursive grep and device paths
 other than /dev/null refuse. Redirects retain a single caller output directory
 plus one simple filename, under noclobber, for the report-writing control.
 Oversized constant ranges and iteration that grows the iterated collection refuse.
@@ -2642,3 +2644,71 @@ unverifiable reviews are superseded with their history preserved. An inactive
 name does not confer ownership of new bytes a person writes there. Only known
 managed bytes restored at that name are quarantined; foreign replacements are
 left in place and noticed once, outside the managed scripts block.
+
+#### S-259 (2026-12-24): the screen lists what it allows
+
+A review found scripts that break the owner's rule and pass the screen, most of
+them because the screen listed what is forbidden and a route was missing from the
+list. It now names what a script may contain and refuses the rest; a construct it
+does not read is a refusal, never a pass.
+
+**Both languages.** Only a line feed ends a line; other control characters refuse.
+A script too nested or tangled to follow within a fixed amount of work refuses, so
+a draft cannot make the screen itself run for hours or fill memory. Credential
+names are looked for in strings and paths, not in identifiers or comments. Names
+that are ordinary words elsewhere (`token`, `credentials`, `age`, `*.key`, `id_*`)
+count only in a path.
+
+**Python.** The bytes are parsed as Python itself parses them, and a source-encoding
+line other than UTF-8 refuses. A fixed set of syntax nodes is allowed; `match` class
+patterns, which read attributes no other rule sees, are not in it. Every builtin
+named, called or handed on, must be on the list; `open`, `iter`, `type` and `range`
+may only be called, and cannot be redefined; an imported name cannot be bound to
+anything else. The Path class may be called, but not kept as a value. `.copy()` takes
+no argument and `.replace()` takes two texts or named date fields, because on a path
+both overwrite a file. A class may extend only the script's own classes, exceptions,
+enums and named tuples, may define only listed special methods, and may not name a
+field after a method of a path, file or function; its other field names then count as
+allowed attributes. Attributes of modules, files, paths and classes cannot be stored
+to.
+
+A path is the caller's when it comes from `sys.argv` (an index above 0 or a slice from
+1 up) or from an `argparse` option, and nothing in the script can change either: any use of
+`sys.argv` beyond reading it, a set default, a default that is not itself the caller's,
+a file of arguments, or a stored attribute withdraws that. A new file is created only
+beneath such a path (not one read from stdin), and never through a folder or name
+starting with a dot that the script itself supplies.
+
+Loops: `while`, sentinel iterators, iterator classes and recursive generators refuse, and
+so does lengthening a list while it is read, under any name, in a container, through a
+helper, a generator or `map`. Constant ranges stop at 1,000,000 each and 10,000,000 nested.
+**The screen does not bound how long a script may run** (data-sized loops, deep recursion,
+a slow regular expression); on Linux nothing does except the tool that calls it.
+
+**Bash.** The screen has its own reader for: words, quotes, `$1`–`$9` and
+`$name`, comments, `;` `|` `&&` `||` (also at a line end), `if`/`elif`/`else`/`fi`, `!`, and
+redirects to a caller path, to `/dev/null` and between the two open streams. `set` may turn
+on errexit, nounset and pipefail after noclobber; `exit`, `true` and `false` are allowed.
+Everything else with a meaning to Bash refuses.
+
+- An assigned value may not start with `-`; one holding spaces or pattern characters must be
+  used in double quotes. The first assignment of a name stands on a line of its own (in a branch or a list it
+  might not run, and the name would show the caller's environment).
+- For a program with an option that deletes, overwrites, runs a program or never ends (`find`,
+  `sed`, `sort`, `uniq`, `tail`, `git`, `date`) a variable must be in double quotes and
+  stand where it cannot be an option: after `--`, for `find` as `"$1/"`, for a git revision
+  after `--end-of-options`. The refusal says which.
+- `date` takes only a `+format`.
+- Git requires `--no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false
+  -c log.showSignature=false -c diff.submodule=short` and one of: `log`/`show` with
+  `--no-ext-diff --no-textconv` and `--oneline` or a literal `--format`; `diff` with the
+  same two flags and `--cached` or two revisions before `--`; `blame --no-textconv
+  <revision> -- <file>`; `rev-parse`; `ls-files`; `cat-file`. `status`, and every comparison with
+  working files, can run a clean filter the repository configures; a named or default log
+  format can run the configured signature program; a submodule diff can run the
+  submodule's own external diff. Each was observed on git 2.98.
+
+A script approved earlier that a stricter screen refuses is taken out of use by the next
+integrity check (daily, or any recompile): the file is moved to quarantine, its usage lines
+leave SKILL.md, its row returns to `drafted` with the new screen result, and the next
+overseer report that sends scripts for review says so once, with the reason, under "Refused / could not do".

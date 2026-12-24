@@ -419,6 +419,10 @@ def _deactivate_locked(home: Path, records: list[dict], row: dict, note: str) ->
         owned = _managed_file(target, row, records)
         quarantine = (_quarantine(home, target, row, records) if owned else None) or row.get("quarantine")
         row.update(state="drafted", active_version=None, activation_pending=False, deactivated_at=chrono.now_iso(), deactivation_note=note, quarantine=quarantine)
+        if "screen refused: " in note:
+            # The stored screen says "ok"; the next writer reads this one.
+            with contextlib.suppress(OSError, ValueError):
+                row["screen"] = screen(_held(home, row).read_text(encoding="utf-8")).record()
         if md.exists():
             _write_block(md, records, row["skill"], recovering=True)
         touched = [p for p in ((target, md) if owned else (md,)) if p.exists() or skill_writer._head_text(root, p) is not None]
@@ -1119,7 +1123,11 @@ def review_pending(
     this run reports on; with no *since* it is always said), and then left
     alone until a changed version is drafted. Those lines go to *held* when
     given (the report's "Refused / could not do"), else among the outcomes.
-    A draft whose text now passes the screen (its rules changed) is sent."""
+    A draft whose text now passes the screen (its rules changed) is sent.
+
+    S-259: a script the integrity check withdrew since *since* is said here
+    too, with the reason. The check runs in the background, and its own
+    notices reach only the host log."""
     notes: list[str] = []
     refused = held if held is not None else notes
     try:
@@ -1127,6 +1135,13 @@ def review_pending(
     except Exception as exc:
         return [f"script reviews unavailable: index unreadable ({type(exc).__name__}); drafts left unchanged"]
     for row in pending:
+        reason = str(row.get("deactivation_note") or "")
+        if row["state"] == "drafted" and reason.startswith("unverified: ") and (since is None or str(row.get("deactivated_at") or "") >= since):
+            refused.append(
+                f"script {row['skill']}/{row['name']}: taken out of use: it no longer passes "
+                f"self-learn's checks ({reason.removeprefix('unverified: ').removeprefix('ValueError: ')}); "
+                "the skill's manual steps still apply, and a changed version is screened and reviewed afresh"
+            )
         if row["state"] != "drafted" or row["review"] is not None:
             continue
         label = f"script {row['skill']}/{row['name']}"

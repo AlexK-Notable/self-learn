@@ -73,8 +73,8 @@ def test_bash_refusals(code, rule):
     PY + 'import sys\nwith open(sys.argv[1], "x") as f:\n    f.write("report")\n',
     PY + 'import sys\nfrom pathlib import Path\nout = Path(sys.argv[1]) / "report.txt"\nwith out.open("x") as f:\n    f.write("new")\n',
     SH + 'wc -l "$1"\n', SH + 'cat "$1" | sort | uniq\n',
-    SH + 'printf report > "$1"\n', SH + 'git --no-pager --no-optional-locks -c core.fsmonitor=false -c log.showSignature=false log --no-ext-diff --no-textconv --oneline\n',
-    SH + "sed 's/a/b/g' \"$1\"\n",
+    SH + 'printf report > "$1"\n', SH + 'git --no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short log --no-ext-diff --no-textconv --oneline\n',
+    SH + "sed 's/a/b/g' -- \"$1\"\n",
 ])
 def test_allowed(code):
     assert screen(code).ok, screen(code).rules
@@ -285,6 +285,27 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     outcomes = scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z", held=[])
     assert len(calls) == 1 and any(line.startswith(f"script {sk1.NAME}/fetcher: active") for line in outcomes), outcomes
     assert scripts.get(env.home, good["id"])["state"] == "active"
+
+
+def test_an_active_script_the_screen_now_refuses_is_withdrawn_and_reported(env, monkeypatch):
+    """S-259: a stricter screen reaches scripts approved before it. The daily
+    check takes one out of use, and the weekly report says so once, with why."""
+    fake(monkeypatch)
+    row = scripts.review(env.home, held(env)["id"], note="test")
+    target = env.skill_dir() / "scripts/count"
+    assert row["state"] == "active" and target.exists()
+    assert scripts.review_pending(env.home, "r1") == []  # nothing to say while it is in use
+    from self_learn import script_screen
+    stricter = script_screen.Screen("python", ("bounded: a new rule",))
+    monkeypatch.setattr(script_screen, "screen", lambda _text: stricter)
+    monkeypatch.setattr(scripts, "screen", lambda _text: stricter)
+    assert any("bounded: a new rule" in notice for notice in scripts.audit(env.home))
+    after = scripts.get(env.home, row["id"])
+    assert after["state"] == "drafted" and after["screen"]["rules"] == ["bounded: a new rule"]
+    assert not target.exists() and "scripts/count" not in env.skill_md().read_text()
+    line, = scripts.review_pending(env.home, "r2", since=after["deactivated_at"])
+    assert line.startswith(f"script {sk1.NAME}/count: taken out of use") and "bounded: a new rule" in line and "ValueError" not in line
+    assert scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z") == []
 
 
 def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
@@ -524,10 +545,10 @@ def test_quarantine_cross_filesystem(env, monkeypatch):
 
 
 def test_allowed_git_commands_are_read_only(env):
-    prefix = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
+    prefix = "--no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short".split()
     index = env.root / ".git/index"
     before = (index.read_bytes(), index.stat().st_mtime_ns)
-    for args in [["log", "--no-ext-diff", "--no-textconv", "--oneline"], ["status", "--porcelain"]]:
+    for args in [["log", "--no-ext-diff", "--no-textconv", "--oneline"], ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--stat"], ["ls-files", "-s"]]:
         assert screen(SH + "git " + " ".join(prefix + args)).ok
         result = git(env.root, *prefix, *args)
         assert result.returncode == 0
