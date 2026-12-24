@@ -214,22 +214,11 @@ def _cache(home: Path) -> Path:
 
 
 def _ledger_stopped(home: Path) -> bool:
-    """Whether a ledger write stopped half-way (an intent marked STOPPED):
-    every ledger write is refused until it is cleared, so an answer is
-    refused before anything is written (exit 10) rather than half-kept."""
-    folder = home / ".intents"
-    try:
-        paths = sorted(folder.glob("*.json")) if folder.is_dir() else []
-    except OSError:
-        return False
-    for path in paths:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and isinstance(data.get("stopped"), dict):
-            return True
-    return False
+    """Whether a ledger write stopped half-way (an intent marked STOPPED, or
+    one that cannot be read): every ledger write is refused until it is
+    cleared, so an answer is refused before anything is written (exit 10)
+    rather than half-kept."""
+    return bool(intents.stopped_on_disk(home))
 
 
 def _held() -> AnswerError:

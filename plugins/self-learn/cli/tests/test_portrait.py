@@ -356,3 +356,20 @@ def test_the_night_learns_when_there_is_enough_or_they_answered(home, monkeypatc
     assert not job.worth_distilling(home, now) and job.worth_distilling(home, now + job.WEEK)
     seed(home, job.ENOUGH - 1, start=21)
     assert job.worth_distilling(home, now)
+
+
+def test_a_night_that_fails_says_so_on_the_page_and_to_the_host(home, monkeypatch):
+    """SA-B3: any error is the page's problem, not only a failed model call."""
+    seed(home)
+
+    def locked(*_a, **_k):
+        raise OSError("the ledger is locked")
+
+    monkeypatch.setattr(reader, "read", locked)
+    with pytest.raises(OSError):
+        job.run(home, now=1e9)
+    assert "the ledger is locked" in page.data(home)["reading"]["problem"]
+
+    monkeypatch.setattr(reader, "read", lambda *_a, **_k: {"problem": "The model did not answer."})
+    done = job.run(home, now=2e9)
+    assert (done["status"], done["reason"]) == ("failed", "The model did not answer.")

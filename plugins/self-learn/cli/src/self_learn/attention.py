@@ -213,7 +213,8 @@ KINDS: dict[str, KindRow] = {
         options=(_AGENT_OPTION,), plan=PLAN_BROKEN_STOPPED,
     ),
     "broken.job": KindRow(
-        "needs-you", "broken", subject="job:<steward|overseer|miner>@<episode start>",
+        "needs-you", "broken",
+        subject="job:<steward|overseer|miner|user-model>@<episode start>",
         ends="a completed run", options=(_AGENT_OPTION,), plan=PLAN_BROKEN_JOB,
     ),
     "conflict.case-tampered": KindRow(
@@ -680,7 +681,7 @@ def _ask_answer_floor(row: dict, index_floor: str | None) -> datetime | None:
 
 def _approval_track(
     home: Path, base: dict, plan: dict | None, choices: list[dict], outcomes: list[dict],
-    now: datetime, *, since: datetime | None = None,
+    now: datetime, *, since: datetime | None = None, failed_at: datetime | None = None,
 ) -> list[dict]:
     """The needs-you item *base* (an ask with a plan, or a code item with an
     agent option) after its choices and outcomes (§1.3, §3.4.7): the item
@@ -688,7 +689,9 @@ def _approval_track(
     it, or the done item, or nothing (declined). Events are matched by the
     item's subject and taken in time order; a failed outcome returns the item
     to open and the approval no longer stands. With *since* (an ask's
-    :func:`_ask_answer_floor`), only events at or after it count."""
+    :func:`_ask_answer_floor`), only events at or after it count. With
+    *failed_at* (a job's last failure), a ``done`` reported before it did
+    not cure the job: the item is open again and says what was reported."""
     subject = base["subject"]
     events: list[tuple[str, str, dict]] = []
     for choice in choices:
@@ -738,6 +741,11 @@ def _approval_track(
             elif row.get("result") == "failed" and state == "approved":
                 state, failed = "open", row
     answer = _answer_of(None, last_choice) if last_choice is not None else None
+    disproved: dict | None = None
+    if state == "done" and done is not None and failed_at is not None:
+        done_at = _dt(done.get("at"))
+        if done_at is None or done_at < failed_at:
+            state, disproved = "open", done
     if state == "answered":
         return []
     if state == "open" or state == "awaiting-sudo":
@@ -750,6 +758,13 @@ def _approval_track(
         if failed is not None:
             out["_failed"] = failed
             out["updated_at"] = failed.get("at") or out["updated_at"]
+        if disproved is not None:
+            day = _local_day(disproved.get("at"))
+            out["_why"] = (
+                f"An agent reported this done{f' on {day_words(day)}' if day else ''} "
+                f"(\u201c{_first_line(disproved.get('note'), 300)}\u201d), but the job failed again "
+                f"after that: {base.get('_why')}"
+            )
         return [out]
     title = base["title"]
     if state == "done":
@@ -1027,7 +1042,10 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
         status = row.get("status")
         if status == "held-environment":
             events.append((at, "steward", "held", str(row.get("cause") or "")))
-        elif status in ("applied", "partial", "refused", "stopped") and "decided" in row and not row.get("held"):
+        elif "decided" in row and not row.get("held") and _count(row, "calls") > _count(row, "failed_calls"):
+            # Only a model call that succeeded shows the login or the credit
+            # works again: a run that made none, or whose calls all failed,
+            # says nothing about it.
             events.append((at, "steward", "ok", ""))
     for row in _tail_jsonl(cache / "overseer.journal"):
         if row.get("dry_run"):
@@ -1053,6 +1071,32 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
         pass
     events.sort(key=lambda e: e[0])
     return events
+
+
+def _count(row: dict, key: str) -> int:
+    value = row.get(key)
+    return value if isinstance(value, int) else 0
+
+
+def _steward_closing(row: dict) -> tuple[bool, str | None]:
+    """What a steward run's closing journal row (the one with ``decided``,
+    whatever its value) says: ``(completed, why it failed)``. Completed is a
+    run that left nothing unfinished, as the steward's own ``last-run``
+    marker has it. Failed is a run that could not do its work at all. A run
+    can be neither: one that only waits on a decision the ledger refused,
+    one that left part of its lessons for the next night, or one held by a
+    login or by credit (its own item, ``hold.*``)."""
+    if row.get("stopped"):
+        return False, "a commit to the ledger failed, so the run stopped"
+    if row.get("close_out_error"):
+        return False, f"lessons it gave up on could not be parked: {row['close_out_error']}"
+    held = row.get("held")
+    calls, failed = _count(row, "calls"), _count(row, "failed_calls")
+    if calls and failed >= calls:
+        if held and _hold_key(str(held)):
+            return False, None
+        return False, f"every model call failed ({failed} of {calls})" + (f": {held}" if held else "")
+    return not held and not row.get("unfinished"), None
 
 
 def _hold_key(cause: str) -> str | None:
@@ -1142,8 +1186,11 @@ def _systemctl_active(unit: str) -> bool | None:
     return proc.stdout.strip() == "active"
 
 
+STOPPED_TITLE = "A ledger write stopped half-way and self-learn could not repair it"
+
+
 def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
-    from . import serve
+    from . import intents, serve
 
     out: list[dict] = []
     if os.name == "nt":
@@ -1174,38 +1221,54 @@ def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
                     + ("missing" if age is None else f"{int(age // 60)} minutes old"),
                     facts=[{"label": "heartbeat age (s)", "value": None if age is None else int(age)}],
                 ))
-    # broken.stopped: a STOPPED intent older than the bound. Read straight
-    # from `.intents/` (intents.classify_status runs git for the lock path).
-    intents_dir = home / ".intents"
-    try:
-        files = sorted(intents_dir.glob("*.json")) if intents_dir.is_dir() else []
-    except OSError:
-        files = []
-    for path in files:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        stopped = data.get("stopped") if isinstance(data, dict) else None
-        if not isinstance(stopped, dict):
-            continue
-        started = _dt(data.get("started"))
+    # broken.stopped: a STOPPED intent older than the bound.
+    for intent in intents.stopped_on_disk(home):
+        started = _dt(intent["started"])
         if started is not None and (ctx.now - started).total_seconds() < STOPPED_BROKEN_SECS:
             continue
-        intent_id = str(data.get("id") or path.stem)
+        intent_id = intent["id"]
         base = _new_item(
-            "broken.stopped", intent_id,
-            title="A ledger write stopped half-way and self-learn could not repair it",
-            since=data.get("started"), updated_at=stopped.get("at"),
+            "broken.stopped", intent_id, title=STOPPED_TITLE,
+            since=intent["started"], updated_at=intent["at"],
             meanwhile="Every ledger write waits until the intent is cleared; nothing is lost.",
-            why=_first_line(stopped.get("reason"), 400),
+            why=_first_line(intent["reason"], 400),
             plan=_plan_for(PLAN_BROKEN_STOPPED, intent_id),
             facts=[{"label": "intent", "value": intent_id},
-                   {"label": "operation", "value": data.get("op")},
-                   {"label": "commit", "value": data.get("commit_subject")}],
+                   {"label": "operation", "value": intent["op"]},
+                   {"label": "commit", "value": intent["commit_subject"]}],
         )
         out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now))
-    out.extend(_broken_jobs(home, ctx, {i["kind"] for i in ctx.holds}))
+    hold_kinds = {i["kind"] for i in ctx.holds}
+    out.extend(_broken_jobs(home, ctx, hold_kinds))
+    out.extend(_repaired(home, ctx, {i["subject"] for i in out}, jobs=not hold_kinds))
+    return out
+
+
+def _repaired(home: Path, ctx: "_Ctx", shown: set[str], *, jobs: bool) -> list[dict]:
+    """What an agent did about a ``broken.stopped`` or ``broken.job`` item
+    whose cause is gone, so no source names it any more: its "Done by an
+    agent" item, and the approved item while the session that repaired it
+    still holds its claim (``attention done`` needs it to record how it
+    ended). *shown* are the subjects that still have an item; without
+    *jobs* (a hold hides the jobs) only stopped writes are looked at."""
+    out: list[dict] = []
+    for choice in ctx.choices:
+        subject = choice.get("subject")
+        if not isinstance(subject, str) or subject in shown:
+            continue
+        is_job = subject.startswith("job:")
+        kind = "broken.job" if is_job else "broken.stopped"
+        if choice.get("item") != item_id(kind, subject) or (is_job and not jobs):
+            continue
+        shown.add(subject)
+        job = subject[len("job:"):].partition("@")[0]
+        plan = _plan_for(PLAN_BROKEN_JOB if is_job else PLAN_BROKEN_STOPPED, subject)
+        base = _new_item(kind, subject, title=_job_title(job) if is_job else STOPPED_TITLE,
+                         since=choice.get("at"), plan=plan)
+        out.extend(
+            item for item in _approval_track(home, base, plan, ctx.choices, ctx.outcomes, ctx.now)
+            if item["kind"] == "decided.approved-done" or (item["run"] or {}).get("claimed_by")
+        )
     return out
 
 
@@ -1223,55 +1286,115 @@ _JOB_FAILURES = frozenset({
 })
 
 
+#: The job names of the host's own journal, as the inbox names them.
+_HOST_JOURNAL_JOBS = {
+    "mine": "miner", "steward": "steward", "overseer": "overseer", "user-model": "user-model",
+}
+
+
+def _job_title(job: str) -> str:
+    return ("The nightly reading for the You page keeps failing" if job == "user-model"
+            else f"The {job} job keeps failing")
+
+
+@dataclass(frozen=True)
+class _JobRow:
+    """A journal row that says how a run of a job ended: ``failure`` is why
+    it failed, ``None`` when the run completed."""
+
+    at: str
+    failure: str | None
+    journal: Path
+
+
+def _job_rows(cache: Path) -> dict[str, list[_JobRow]]:
+    """Each job's completed and failed runs, oldest first, from the job's
+    own journal and the host's (where a crash of a job with no journal of
+    its own, and every night of the You page's reading, is recorded). A row
+    that says neither is left out."""
+    from . import serve
+
+    rows: dict[str, list[_JobRow]] = {job: [] for job in _HOST_JOURNAL_JOBS.values()}
+    for job, name, key in (
+        ("steward", "steward/journal.jsonl", "ts"), ("overseer", "overseer.journal", "at"),
+        ("miner", "miner/journal.jsonl", "ts"),
+    ):
+        path = cache / name
+        for row in _tail_jsonl(path):
+            if row.get("dry_run"):
+                continue
+            status = row.get("status")
+            done, failure = False, None
+            if job == "steward" and "decided" in row:
+                done, failure = _steward_closing(row)
+            elif job == "overseer" and "code" in row and "model_calls" in row:
+                done = True  # the row that ends a run, whatever its status
+            elif job == "miner" and (
+                status == "ok" or (status == "idle" and not row.get("deferred_files"))
+            ):
+                done = True
+            elif status in _JOB_FAILURES and status != "phase-s-failed":
+                # A failed phase S costs the overseer's run nothing but its
+                # skill candidates: the run goes on without them.
+                failure = str(row.get("reason") or row.get("error") or status)
+            if done or failure is not None:
+                rows[job].append(_JobRow(str(row.get(key) or ""), failure, path))
+    # The steward's own marker of its last completed run, for when that run's
+    # row is past the part of the journal read here.
+    try:
+        marked = (cache / "steward" / "steward.last-run").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        marked = ""
+    if _dt(marked) is not None:
+        rows["steward"].append(_JobRow(marked, None, cache / "steward" / "journal.jsonl"))
+    path = cache / serve.SERVE_JOURNAL_FILENAME
+    for row in _tail_jsonl(path):
+        job = _HOST_JOURNAL_JOBS.get(str(row.get("job")))
+        if job is None:
+            continue
+        at, status = str(row.get("at") or ""), row.get("status")
+        if status == "crashed":
+            rows[job].append(_JobRow(at, str(row.get("error") or status), path))
+        elif job == "user-model" and status == "job-finished" and row.get("ok"):
+            if row.get("result") != "failed":
+                rows[job].append(_JobRow(at, None, path))
+            elif _hold_key(reason := str(row.get("reason") or "failed")) is None:
+                rows[job].append(_JobRow(at, reason, path))
+    for found in rows.values():
+        found.sort(key=lambda r: r.at)
+    return rows
+
+
 def _broken_jobs(home: Path, ctx: "_Ctx", hold_kinds: set[str]) -> list[dict]:
     """``broken.job``: a job with no completed run for the bound and failures
     since its last one, and no hold cause (a hold is `credentials`/`money`
     instead)."""
     if hold_kinds:
         return []
-    journals = {
-        "steward": (ctx.cache / "steward" / "journal.jsonl", "ts"),
-        "overseer": (ctx.cache / "overseer.journal", "at"),
-        "miner": (ctx.cache / "miner" / "journal.jsonl", "ts"),
-    }
     out: list[dict] = []
-    for job, (path, key) in journals.items():
-        rows = [r for r in _tail_jsonl(path) if not r.get("dry_run")]
-        if not rows:
-            continue
-        last_done: str | None = None
-        for row in rows:
-            status = row.get("status")
-            done = (
-                (job == "steward" and "decided" in row and status != "held-environment")
-                or (job == "overseer" and status in ("complete", "closed"))
-                or (job == "miner" and status == "ok")
-            )
-            if done:
-                last_done = str(row.get(key) or "")
-        failures = [
-            r for r in rows if r.get("status") in _JOB_FAILURES
-            and str(r.get(key) or "") > (last_done or "")
-        ]
+    for job, rows in _job_rows(ctx.cache).items():
+        last_done = max((r.at for r in rows if r.failure is None), default=None)
+        failures = [r for r in rows if r.failure is not None and r.at > (last_done or "")]
         if not failures:
             continue
         last_dt = _dt(last_done)
         if last_dt is not None and (ctx.now - last_dt).total_seconds() < JOB_BROKEN_SECS:
             continue
-        first = str(failures[0].get(key) or "")
-        last = failures[-1]
-        reason = last.get("reason") or last.get("error") or last.get("status")
+        first, last = failures[0].at, failures[-1]
         subject = f"job:{job}@{first}"
         base = _new_item(
-            "broken.job", subject, title=f"The {job} job keeps failing",
-            since=first, updated_at=str(last.get(key) or first),
-            meanwhile="It retries on its schedule; lessons wait meanwhile, nothing is lost.",
-            why=_first_line(reason, 400), plan=_plan_for(PLAN_BROKEN_JOB, subject),
+            "broken.job", subject, title=_job_title(job),
+            since=first, updated_at=last.at or first,
+            meanwhile=("It tries again every night; until then the You page stays as it is, and "
+                       "nothing is lost." if job == "user-model" else
+                       "It retries on its schedule; lessons wait meanwhile, nothing is lost."),
+            why=_first_line(last.failure, 400), plan=_plan_for(PLAN_BROKEN_JOB, subject),
             facts=[{"label": "last completed run", "value": last_done},
                    {"label": "failures since", "value": len(failures)},
-                   {"label": "journal", "value": str(path)}],
+                   {"label": "journal", "value": str(last.journal)}],
         )
-        out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now))
+        out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now,
+                                   failed_at=_dt(last.at)))
     return out
 
 
@@ -1803,7 +1926,8 @@ def _src_ledger_paths(home: Path, ctx: "_Ctx") -> list[dict]:
     for row in rows:
         if row.get("status") == "dirty-refused" and isinstance(row.get("paths"), list):
             latest = row
-        elif "decided" in row and latest is not None and str(row.get("ts") or "") > str(latest.get("ts") or ""):
+        elif (latest is not None and "decided" in row and _steward_closing(row)[0]
+              and str(row.get("ts") or "") > str(latest.get("ts") or "")):
             latest = None
     if latest is None:
         return []

@@ -9,6 +9,7 @@ Every test here is a person's shell unless it sets an agent marker itself
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -403,7 +404,8 @@ def test_item_ids_are_stable_and_episodes_are_new_items(home, monkeypatch):
     _login_hold(home, _iso(-timedelta(hours=5)))
     episode_one = _by_kind(home, "hold.credentials")[0]
     _journal(_steward_journal(home), [
-        {"ts": _iso(-timedelta(hours=4)), "run_id": "run-y", "status": "applied", "decided": []},
+        {"ts": _iso(-timedelta(hours=4)), "run_id": "run-y", "status": "applied", "decided": 0,
+         "calls": 1, "failed_calls": 0, "unfinished": []},
     ])
     assert _by_kind(home, "hold.credentials") == [], "a later success ends the episode"
     _login_hold(home, _iso(-timedelta(hours=1)))
@@ -674,3 +676,223 @@ def test_plain_registration_can_be_redone_by_its_original_id(tmp_path, monkeypat
     assert project not in hosts.load_hosts(env.ledger).projects
     attention_answers.undo(env.ledger, item["id"], redo=True, note="Restore the registration")
     assert project in hosts.load_hosts(env.ledger).projects
+
+
+# ------------------------------------------------------------------ broken jobs
+
+
+def _ago(**kw) -> str:
+    return _iso(-timedelta(**kw))
+
+
+def _closing(at: str, **over) -> dict:
+    """A steward run's closing row (`steward._drive_run`'s last journal write)."""
+    return {"ts": at, "run_id": "run-x", "status": "applied", "calls": 2, "failed_calls": 0,
+            "decided": 1, "refused": 0, "unfinished": [], "close_out_error": None, **over}
+
+
+def _host_journal(home: Path, rows: list[dict]) -> None:
+    from self_learn import serve
+
+    _journal(attention.cache_dir(home) / serve.SERVE_JOURNAL_FILENAME, rows)
+
+
+def _why(home: Path, kind: str = "broken.job") -> list[str]:
+    return [i["_why"] for i in attention.collect(home) if i["kind"] == kind]
+
+
+ALL_FAILED = {"status": "partial", "decided": 0, "failed_calls": 2, "unfinished": ["lrn-0000aaaa"]}
+
+
+@pytest.mark.parametrize("closing, why", [
+    (ALL_FAILED, "every model call failed (2 of 2)"),
+    ({"status": "stopped", "stopped": True, "decided": 0}, "a commit to the ledger failed"),
+    ({"status": "partial", "close_out_error": "OSError: full", "unfinished": ["lrn-0000aaaa"]},
+     "could not be parked: OSError: full"),
+])
+def test_a_steward_night_that_did_nothing_is_a_failure_not_a_completed_run(home, closing, why):
+    """SA-B1. The closing row always has `decided`; its value and the row's
+    other fields say whether the run completed."""
+    _journal(_steward_journal(home), [_closing(_ago(days=5)), _closing(_ago(days=1), **closing)])
+    (said,) = _why(home)
+    assert why in said
+    _journal(_steward_journal(home), [_closing(_iso())])
+    assert _why(home) == [], "a completed run ends the item"
+
+
+def test_a_steward_night_that_only_waits_or_is_held_is_no_failure(home):
+    """A decision the ledger refused is tried again without a model call,
+    and a night held by the login has its own item (none once the login is
+    back)."""
+    _journal(_steward_journal(home), [
+        _closing(_ago(days=6)),
+        _closing(_ago(days=2), status="partial", calls=0, unfinished=["lrn-0000aaaa"]),
+        _closing(_ago(days=1), **ALL_FAILED, held=LOGIN_CAUSE),
+    ])
+    assert _why(home) == []
+    _journal(_steward_journal(home), [_closing(_iso(), **ALL_FAILED)])
+    assert len(_why(home)) == 1, "neither of them counted as a completed run"
+
+
+def test_the_steward_marker_dates_a_completed_run_the_journal_tail_lost(home):
+    marker = attention.cache_dir(home) / "steward" / "steward.last-run"
+    _journal(_steward_journal(home), [_closing(_iso(), **ALL_FAILED)])
+    assert len(_why(home)) == 1  # control
+    marker.write_text(_ago(days=1) + "\n", encoding="utf-8")
+    assert _why(home) == []
+
+
+def test_only_a_model_call_that_succeeded_ends_a_hold(home):
+    """SA-B1's second reader."""
+    _login_hold(home, _ago(hours=5))
+    _journal(_steward_journal(home), [
+        _closing(_ago(hours=4), calls=0), _closing(_ago(hours=3), **ALL_FAILED),
+    ])
+    assert len(_by_kind(home, "hold.credentials")) == 1
+    _journal(_steward_journal(home), [_closing(_ago(hours=2), failed_calls=1)])
+    assert _by_kind(home, "hold.credentials") == []
+
+
+def test_unexplained_ledger_paths_stay_until_a_run_completes(home):
+    """SA-B1's third reader."""
+    _journal(_steward_journal(home), [
+        {"ts": _ago(hours=5), "status": "dirty-refused", "paths": ["user/x.md"], "error": "x"},
+        _closing(_ago(hours=4), **ALL_FAILED),
+    ])
+    assert len(_by_kind(home, "decided.ledger-paths")) == 1
+    _journal(_steward_journal(home), [_closing(_ago(hours=3))])
+    assert _by_kind(home, "decided.ledger-paths") == []
+
+
+@pytest.mark.parametrize("status", ["applied", "partial", "refused"])
+def test_a_finished_overseer_run_is_a_completed_run(home, status):
+    """OS-B8: the journal never says `complete`; the row that ends a run
+    carries `code` and `model_calls`."""
+    journal = attention.cache_dir(home) / "overseer.journal"
+    _journal(journal, [{"at": _ago(days=4), "run": "r1", "status": "a-incomplete", "reason": "bad yaml"}])
+    assert _why(home) == ["bad yaml"]  # control
+    _journal(journal, [{"at": _ago(days=3, hours=20), "run": "r2", "status": status, "code": 0,
+                        "model_calls": 3}])
+    assert _why(home) == []
+
+
+def test_a_failed_phase_s_is_not_a_failed_overseer(home):
+    """OS-B8: phase S costs the run its skill candidates and nothing else."""
+    journal = attention.cache_dir(home) / "overseer.journal"
+    _journal(journal, [
+        {"at": _ago(days=9), "run": "r1", "status": "applied", "code": 0, "model_calls": 3},
+        {"at": _ago(days=2), "run": "r2", "status": "phase-s-failed", "reason": "its call failed"},
+    ])
+    assert _why(home) == []
+    _journal(journal, [{"at": _ago(days=1), "run": "r3", "status": "crashed", "error": "KeyError"}])
+    assert _why(home) == ["KeyError"]  # control: the same journal, a real failure
+
+
+def _approve_and_report(home: Path, item: dict, *, approved: str, done: str | None) -> None:
+    folder = home / "attention"
+    folder.mkdir(exist_ok=True)
+    _journal(folder / "choices.jsonl", [{
+        "id": "chc-0000aaaa", "at": approved, "item": item["id"], "subject": item["subject"],
+        "how": "clicked", "option": "opt-agent", "label": "Have an agent look at it",
+        "effect": "approve", "answers": {"kind": "instruction", "ref": item["subject"]}}])
+    if done is not None:
+        _journal(folder / "outcomes.jsonl", [{
+            "id": "out-0000aaaa", "at": done, "subject": item["subject"], "source_item": item["id"],
+            "item": attention.item_id("approved.pending", item["subject"]), "result": "done",
+            "note": "raised the timeout", "by": "agent"}])
+
+
+def _crashed(at: str) -> dict:
+    return {"ts": at, "status": "crashed", "job": "steward", "error": "KeyError: 1"}
+
+
+def test_a_job_that_fails_again_after_an_agents_done_needs_you_again(home):
+    """SA-B2, and its mirror: once the job completes, the item that says how
+    it ended stays."""
+    _journal(_steward_journal(home), [_closing(_ago(days=6)), _crashed(_ago(days=3))])
+    (item,) = _by_kind(home, "broken.job")
+    reported = _ago(days=1)
+    _approve_and_report(home, item, approved=_ago(days=2), done=reported)
+    assert _by_kind(home, "broken.job") == []
+    assert len(_by_kind(home, "decided.approved-done")) == 1  # control: nothing failed since
+
+    _journal(_steward_journal(home), [_crashed(_ago(hours=2))])
+    (again,) = _by_kind(home, "broken.job")
+    assert again["id"] == item["id"] and again["state"] == "open"
+    assert _by_kind(home, "decided.approved-done") == []
+    (why,) = _why(home)
+    day = attention.day_words(attention._local_day(reported) or "")  # noqa: SLF001
+    assert f"on {day}" in why and "raised the timeout" in why and "KeyError" in why
+
+    _journal(_steward_journal(home), [_closing(_iso())])
+    assert _by_kind(home, "broken.job") == []
+    (ended,) = _by_kind(home, "decided.approved-done")
+    assert "raised the timeout" in ended["title"]
+
+
+def test_a_cured_job_keeps_its_approved_item_while_the_session_holds_it(home):
+    """SA-B2's mirror: the session that cured the job by running it can still
+    report how it ended."""
+    _journal(_steward_journal(home), [_closing(_ago(days=6)), _crashed(_ago(days=3))])
+    (item,) = _by_kind(home, "broken.job")
+    _approve_and_report(home, item, approved=_ago(hours=2), done=None)
+    assert len(_by_kind(home, "approved.pending")) == 1  # control
+    _journal(_steward_journal(home), [_closing(_ago(hours=1))])
+    assert _by_kind(home, "approved.pending") == []  # nobody is on it, and nothing is left to do
+    claims = attention.cache_dir(home) / "attention" / "claims"
+    claims.mkdir(parents=True)
+    approved_id = attention.item_id("approved.pending", item["subject"])
+    (claims / f"{approved_id}.json").write_text(
+        json.dumps({"at": _ago(hours=1), "session": "sess-fix"}), encoding="utf-8")
+    (running,) = _by_kind(home, "approved.pending")
+    assert running["id"] == approved_id and running["state"] == "running"
+
+
+def test_a_crashing_miner_reaches_the_inbox(home):
+    """SA-B3: the host writes a miner's crash to its own journal."""
+    miner_journal = attention.cache_dir(home) / "miner" / "journal.jsonl"
+    _journal(miner_journal, [{"ts": _ago(days=5), "status": "ok", "sessions_called": 1}])
+    _host_journal(home, [
+        {"at": _ago(days=2), "status": "crashed", "job": "mine", "error": "KeyError: 'x'"},
+        {"at": _ago(days=2), "status": "job-finished", "job": "mine", "ok": False, "result": None},
+        {"at": _ago(days=1), "status": "crashed", "job": "worker", "error": "not this one"},
+    ])
+    (item,) = _by_kind(home, "broken.job")
+    assert item["title"] == "The miner job keeps failing" and _why(home) == ["KeyError: 'x'"]
+    # A night with nothing new to read is a completed run.
+    _journal(miner_journal, [{"ts": _ago(hours=5), "status": "idle", "deferred_files": 0}])
+    assert _why(home) == []
+
+
+def test_a_failing_you_page_reading_reaches_the_inbox(home):
+    """SA-B3: a crash, and a night whose reading failed."""
+    finished = {"status": "job-finished", "job": "user-model", "ok": True, "result": None}
+    _host_journal(home, [
+        {"at": _ago(days=6), **finished},
+        {"at": _ago(days=2), "status": "crashed", "job": "user-model", "error": "GitOpsError: locked"},
+    ])
+    (item,) = _by_kind(home, "broken.job")
+    assert "You page" in item["title"] and _why(home) == ["GitOpsError: locked"]
+    _host_journal(home, [
+        {"at": _ago(days=1), **finished, "result": "failed", "reason": "The model did not answer."},
+    ])
+    assert _why(home) == ["The model did not answer."]
+    _host_journal(home, [{"at": _iso(), **finished}])
+    assert _why(home) == []
+
+
+# ------------------------------------------------------------------ broken.stopped
+
+
+def test_an_intent_file_that_cannot_be_read_is_a_stopped_write(home):
+    """SA-B12: recovery refuses every write over it, so the inbox says so."""
+    folder = home / ".intents"
+    folder.mkdir()
+    broken = folder / "0123456789ab.json"
+    broken.write_text("{half", encoding="utf-8")
+    assert _by_kind(home, "broken.stopped") == []  # not yet a day old
+    old = (datetime.now(timezone.utc) - timedelta(days=2)).timestamp()
+    os.utime(broken, (old, old))
+    (item,) = _by_kind(home, "broken.stopped")
+    assert item["subject"] == "0123456789ab"
+    assert "unreadable intent file" in _why(home, "broken.stopped")[0]

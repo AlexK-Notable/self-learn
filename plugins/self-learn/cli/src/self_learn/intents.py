@@ -126,6 +126,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import gitops
@@ -147,6 +148,7 @@ __all__ = [
     "announce_recovered",
     "clear_stopped",
     "classify_status",
+    "stopped_on_disk",
     "StatusClass",
     "IntentStatus",
     "intents_dir",
@@ -973,6 +975,41 @@ class StatusClass:
     @property
     def busy(self) -> bool:
         return self.probe == "busy"
+
+
+def stopped_on_disk(home: Path | str) -> list[dict]:
+    """The intents that stop every ledger write, read from their files
+    alone: no git, no lock, no recovery (:func:`classify_status` runs git to
+    find the lock). One dict each: ``id``, ``op``, ``commit_subject``,
+    ``started``, ``reason``, ``at``. A file :func:`recover` could not read,
+    or could not make an intent of, is a STOP as well: it is named by its
+    stem and dated by its modification time. An intent with no marker is
+    left out (a write may be under way, or the next one recovers it)."""
+    home = Path(home)
+    folder = intents_dir(home)
+    try:
+        files = sorted(folder.glob("*.json")) if folder.is_dir() else []
+    except OSError:
+        return []
+    out: list[dict] = []
+    for f in files:
+        try:
+            changed = chrono.now_iso(datetime.fromtimestamp(f.stat().st_mtime, timezone.utc))
+            try:
+                intent = _from_dict(home, json.loads(f.read_text(encoding="utf-8")))
+            except FileNotFoundError:
+                raise
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                out.append({"id": f.stem, "op": None, "commit_subject": None, "started": changed,
+                            "reason": f"unreadable intent file ({exc})", "at": changed})
+                continue
+        except OSError:
+            continue  # it went away while it was being read
+        if isinstance(intent.stopped, dict):
+            out.append({"id": str(intent.id), "op": intent.op, "commit_subject": intent.commit_subject,
+                        "started": intent.started, "reason": intent.stopped.get("reason"),
+                        "at": intent.stopped.get("at")})
+    return out
 
 
 def classify_status(home: Path | str) -> StatusClass:

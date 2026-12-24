@@ -854,7 +854,8 @@ its traceback to stderr (the service log, journald under the unit) and one
 `crashed` row to the job's own journal — the steward's or the overseer's,
 where the cooldown reader finds its attempts — or, for a job with no journal
 of its own (mine, worker), to `serve.journal.jsonl` in `cache_dir()`
-(`NOT_REPO_TRUTH`, a fourth cache file beside those named above). Before, the
+(`NOT_REPO_TRUTH`, a fourth cache file beside those named above), where the
+inbox reads it (`02-schema.md` §3a.11). Before, the
 exception reached only the job record, which nothing read.
 
 **A raise inside either due-check is a HOLD, not an attempt** *(Added
