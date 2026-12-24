@@ -9,6 +9,7 @@ rule, (d) `receipt` not-attempted tail, (e) index rebuild == incremental,
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import sys
 from pathlib import Path
@@ -499,7 +500,7 @@ def test_f_evidence_only_is_the_cli_default_flag_behavior(tmp_path):
 
 def test_observe_presented_with_entries_threads_into_user_model(tmp_path):
     """`case observe --kind presented --entries um-...` flips each named
-    entry via `user_model._mark_seen_locked` — the case file and
+    entry via `user_model._apply_seen` — the case file and
     user-model.md land in ONE commit inside one held lock (fold-u2-r1
     item 1 / B1; see `cases.observe`'s own docstring)."""
     home = make_home(tmp_path)
@@ -972,12 +973,15 @@ def test_r2_s2_crash_between_case_write_and_user_model_flip_recovers_fully(tmp_p
     still_c = next(e for e in doc["containers"]["C"] if e["id"] == um_id)
     assert still_c["provisional"] is True
 
-    # a later unrelated mark_seen (the crash injection lifted — this is
+    # a later unrelated presentation (the crash injection lifted — this is
     # a NORMAL write, not another crash) must not commit a stray flip
     # left over from the crashed transaction — the ledger is clean, not
     # wedged.
     monkeypatch.setattr(user_model, "_apply_seen", real_apply_seen)
-    user_model.mark_seen(home, um_id)
+    cases.observe(
+        home, _record(tmp_path, home), "presented", text="shown", by="steward",
+        to="human", covering="all", entries=[um_id], outcome="agreed", via="cli",
+    )
     doc = user_model.show(home)
     seen = next(e for e in doc["containers"]["B"] if e["id"] == um_id)
     assert seen["provisional"] is False
@@ -1117,6 +1121,104 @@ def test_r2_s4_non_utf8_case_file_also_degrades_instead_of_raising(tmp_path):
     assert len(flagged) == 1 and flagged[0]["case"] == "case-00000004"
     ok_rows = [r for r in rows if r["frozen_ok"] is True]
     assert len(ok_rows) == 1 and ok_rows[0]["case"] == good
+
+
+def test_a_parked_case_with_a_damaged_header_keeps_its_hold(tmp_path):
+    """SA-B4: the row was built from an empty header, so the lesson was no
+    longer held and the case was in no list of edited parked cases."""
+    home = make_home(tmp_path)
+    lesson = STAGE_BASE["records"][0]
+    parked = _record(
+        tmp_path, home, kind="parked", outcome="parked",
+        overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"},
+    )
+    other = _record(tmp_path, home, records=["lrn-08ed825c"])
+    assert list(cases.held_lessons(home)) == [lesson]  # control
+    assert cases.tampered_parked(home) == []
+    for case_id in (parked, other):
+        path = next((home / "cases").glob(f"*/{case_id}.md"))
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "kind: ", "kind: a: ", 1), encoding="utf-8")
+
+    (row,) = cases.tampered_parked(home)
+
+    assert (row["case"], row["records"], row["unreadable"]) == (parked, [lesson], False)
+    assert list(cases.held_lessons(home)) == [lesson]
+    assert list(cases.holds_from_rows(cases.list_cases(home))) == [lesson]
+    # A damaged file no commit can explain is listed, never silent.
+    stray = path.with_name("case-00000009.md")
+    stray.write_text("---\ncase: [unclosed\n---\nbody\n", encoding="utf-8")
+    assert [(r["case"], r["unreadable"]) for r in cases.tampered_parked(home)
+            if r["case"] != parked] == [("case-00000009", True)]
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("answer", ["raises", "fails"])
+def test_a_hold_outlives_a_git_that_does_not_answer(tmp_path, monkeypatch, known, answer):
+    """SA-B4: a failed look into history was cached as "holds nothing", and
+    stayed so after git worked again."""
+    home = make_home(tmp_path)
+    lesson = STAGE_BASE["records"][0]
+    parked = _record(
+        tmp_path, home, kind="parked", outcome="parked",
+        overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"},
+    )
+    assert list(cases.held_lessons(home)) == [lesson]  # control
+    path = next((home / "cases").glob(f"*/{parked}.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace("kind: ", "kind: a: ", 1), encoding="utf-8")
+    if not known:
+        cases._index_path(worker.cache_dir(home)).unlink()
+    real = gitops._git
+
+    def no_history(repo, *args, **kwargs):
+        if args[0] != "log":
+            return real(repo, *args, **kwargs)
+        if answer == "raises":
+            raise gitops.GitOpsError("git log exceeded its time")
+        return subprocess.CompletedProcess(args, 128, "", "fatal: simulated")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitops, "_git", no_history)
+        for _read in range(2):
+            assert [r["case"] for r in cases.tampered_parked(home)] == [parked]
+            if known:
+                assert list(cases.held_lessons(home)) == [lesson]
+            else:  # nobody may decide while nobody can tell
+                with pytest.raises(gitops.GitOpsError, match="not known"):
+                    cases.held_lessons(home)
+                with pytest.raises(gitops.GitOpsError, match="not known"):
+                    cases.holds_from_rows(cases.list_cases(home))
+
+    assert list(cases.held_lessons(home)) == [lesson]
+    (row,) = cases.tampered_parked(home)
+    assert (row["unreadable"], row["unsettled"]) == (False, False)
+
+
+def test_a_malformed_index_row_is_discarded_and_known_to_nobody(tmp_path, monkeypatch):
+    """Review round 2: `null` in the index stopped even an explicit rebuild,
+    and a row without its fields must not say what a damaged case holds."""
+    home = make_home(tmp_path)
+    parked = _record(
+        tmp_path, home, kind="parked", outcome="parked",
+        overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"},
+    )
+    cache = worker.cache_dir(home)
+    index = cases._index_path(cache)
+    for bad in (None, 7, {"case": parked, "records": []}):
+        index.write_text(json.dumps({"cases": [bad]}), encoding="utf-8")
+        cases.rebuild_index(cache, home)
+        assert list(cases.held_lessons(home)) == STAGE_BASE["records"]
+
+    path = next((home / "cases").glob(f"*/{parked}.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace("kind: ", "kind: a: ", 1), encoding="utf-8")
+    index.write_text(json.dumps({"cases": [{"case": parked, "records": []}]}), encoding="utf-8")
+    monkeypatch.setattr(cases, "_frozen_history", _no_git)
+    with pytest.raises(gitops.GitOpsError, match="not known"):
+        cases.held_lessons(home)
+
+
+def _no_git(home, path):
+    raise gitops.GitOpsError("git log exceeded its time")
 
 
 # --------------------------------------------------------------- Astra 5

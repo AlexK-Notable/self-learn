@@ -19,20 +19,13 @@ Public surface:
     add_entry(home, *, container, title, because, source, by, ...) -> str
     lapse_entry(home, entry_id, *, changed_condition=None, contrary=None,
                 consolidated_into=None, by, at=None) -> str
-    mark_seen(home, entry_id) -> Path                  # standalone: own
-                                                         # lock span, own commit
     show(home) -> dict
 
-`_mark_seen_locked(home, entry_ids)` is the internal counterpart:
-validates every id, flips, and `_save`s — but does NOT commit. It
-assumes the CALLER already holds the ledger lock (its own, or a nested
-pass-through). `mark_seen` is a thin wrapper that opens its own lock and
-commits alone; `cases.observe(kind="presented")` calls the locked helper
-directly, inside its OWN already-open span, so the case file's write and
-every named entry's flip land in ONE commit (fold-u2-r1 item 1 / B1: a
-refused observation must never leave a flipped entry with no
-presentation record — see `_mark_seen_locked`'s own docstring for how it
-guarantees that).
+A reading is marked as seen only by `cases.observe(kind="presented")`,
+which validates every named entry (`_validate_seen`), writes the case file,
+then flips the entries (`_apply_seen`), all inside its own lock span and in
+ONE commit (fold-u2-r1 item 1 / B1: a refused observation must never leave a
+flipped entry with no presentation record).
 
 Rendering note: the spec's own worked examples (§3a.4) pack several
 sub-fields onto one bullet line (``- source: system-reading; ref: …;
@@ -71,7 +64,6 @@ __all__ = [
     "fresh_entry",
     "lapse_entry",
     "lapsed",
-    "mark_seen",
     "revise",
     "vouched",
     "show",
@@ -88,7 +80,7 @@ _CONTAINER_TITLES = {
 }
 #: §3a.4 table — who may ADD directly to each container. B is empty on
 #: purpose: "nobody writes here directly — an entry moves here when a
-#: presentation record names it" (only :func:`mark_seen` populates it).
+#: presentation record names it" (only :func:`_apply_seen` populates it).
 #: C7 (attention round 2026-10-31c): `agent` may do what `human` may, so an
 #: agent's shell records its own act as `agent` instead of as the person's.
 _WHO_MAY_ADD: dict[str, frozenset[str]] = {
@@ -114,7 +106,7 @@ _WHO_MAY_LAPSE: dict[str, frozenset[str]] = {
 #: Same universe as `cases.ACTORS` / `statements.RECORDED_BY_VALUES` (`agent`
 #: joined in the attention round, C7: an agent records its own act as its own)
 #: — kept as this module's own constant so this module never imports
-#: `cases` (which imports THIS module, for `mark_seen`; a reverse import
+#: `cases` (which imports THIS module, for `_apply_seen`; a reverse import
 #: would cycle).
 ACTORS = frozenset({"human", "steward", "overseer", "agent", "distiller"})
 SOURCES = frozenset({"own-words", "system-reading"})
@@ -590,7 +582,7 @@ def add_entry(
 ) -> str:
     """Add one entry to *container* (§3a.4 table). Refuses a container/
     source mismatch, a container B add (nobody adds there directly — see
-    :func:`mark_seen`), a container E system-reading add (S10: E holds
+    :func:`_apply_seen`), a container E system-reading add (S10: E holds
     only own-words entries — human unconditionally, steward/overseer
     only with an own-words reference), an actor not permitted for that
     container, a B/C system-reading with no statement id (R-6c),
@@ -797,7 +789,7 @@ def lapse_entry(
     return entry_id
 
 
-# ------------------------------------------------------------- mark_seen
+# ------------------------------------------------- seen by the user
 
 
 def _validate_seen(
@@ -806,7 +798,7 @@ def _validate_seen(
     """Load (under the caller's already-open lock) and validate every id
     in *entry_ids* — well-formed, known, `source == system-reading` (has
     a `provisional` field) — performing NO writes. Raises on the FIRST
-    invalid id. Split out of the old single `_mark_seen_locked` (gate r2
+    invalid id. Separate from the write (gate r2
     S2) so a caller with its OWN file to write first (`cases.observe`)
     can validate here — before ANYTHING is written anywhere (B1) — then
     write its own file, then call :func:`_apply_seen` for the flip,
@@ -838,8 +830,7 @@ def _apply_seen(
     targets: dict[str, tuple[str, dict]],
 ) -> Path:
     """Apply the flip for already-:func:`_validate_seen`-d *targets* and
-    `_save` — but does NOT commit (gate r2 S2, split out of the old
-    `_mark_seen_locked`). The CALLER must already hold the ledger lock
+    `_save` — but does NOT commit (gate r2 S2). The CALLER must already hold the ledger lock
     and is responsible for the commit.
 
     D-a: only a container-C entry moves into B when flipped (B's ≥1
@@ -873,47 +864,6 @@ def _apply_seen(
             ]
 
     path, _new_fm = _save(home, fm, containers_map, by=None)
-    return path
-
-
-def _mark_seen_locked(home: Path | str, entry_ids: list[str]) -> Path:
-    """Flip every id in *entry_ids* STORED `provisional` field `true` ->
-    `false`, in one write — but does NOT commit. The CALLER must already
-    hold the ledger lock (its own outermost acquisition, or a nested
-    pass-through) and is responsible for the commit. A thin combinator
-    of :func:`_validate_seen` + :func:`_apply_seen` (gate r2 S2 split
-    those apart so `cases.observe` can interleave its own case-file
-    write between them); kept as one call for `mark_seen`'s standalone
-    use and any direct/test caller that wants validate-then-flip in one
-    step, with the same "raises on the FIRST invalid id, nothing written
-    yet" guarantee (fold-u2-r1 item 1 / B1) as before the split."""
-    home = Path(home)
-    fm, containers_map, targets = _validate_seen(home, entry_ids)
-    return _apply_seen(home, fm, containers_map, targets)
-
-
-def mark_seen(home: Path | str, entry_id: str) -> Path:
-    """Standalone single-entry entry point: opens its own lock, flips
-    *entry_id* via :func:`_mark_seen_locked`, and commits alone. Never a
-    CLI verb (no `user-model mark-seen` in the parser) — the only
-    production caller is `cases.observe(kind="presented")`, which calls
-    `_mark_seen_locked` directly inside its OWN already-open lock span
-    instead, so its write and this one land in a single commit; this
-    wrapper exists for direct/test callers and any future standalone
-    use."""
-    home = Path(home)
-    hold = sentinel.hold()
-    sentinel.heartbeat()
-    try:
-        with intents.ledger_write(home) as recovered:
-            intents.announce_recovered(recovered)
-            path = _mark_seen_locked(home, [entry_id])
-            message = f"self-learn: user-model mark-seen {entry_id}"
-            sha = gitops.stage_and_commit(home, [path], message, None)
-            if sha is None:  # pragma: no cover
-                raise UserModelError("user-model mark-seen: internal — commit produced nothing")
-    finally:
-        hold.release()
     return path
 
 

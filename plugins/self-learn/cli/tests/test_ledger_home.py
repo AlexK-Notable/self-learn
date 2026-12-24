@@ -355,8 +355,8 @@ def test_the_backend_choice_is_made_against_the_ledger_home(tmp_path, monkeypatc
 
 
 def test_the_steward_repair_round_keeps_the_ledger_home(tmp_path):
-    """`_repair_spec` rebuilds the spec field by field; a rebuild that
-    forgot `ledger_home` would send the SECOND call of a two-call packet
+    """`_repair_spec` copies the first call's spec; a copy without
+    `ledger_home` would send the SECOND call of a two-call packet
     back to the bundled binary."""
     home = make_home(tmp_path)
     run_dir = tmp_path / "steward-run-u4b"

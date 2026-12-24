@@ -924,6 +924,12 @@ def test_a_legacy_reject_whose_steward_line_never_applied_is_the_persons(env):
     assert verbs.person_reject_case(env.home, A) != ""
     _applied(env, case, A)  # control: the same case with its line applied speaks for it
     assert verbs.person_reject_case(env.home, A) == ""
+    # SA-B4: a case file that is no longer text proves nothing, and its
+    # damage is the case reader's own refusal, not another exception
+    path = next((env.home / "cases").glob(f"*/{case}.md"))
+    path.write_bytes(path.read_bytes().replace(b"## Evidence\n", b"## Evidence\n\xff\n"))
+    assert [r["frozen_ok"] for r in cases.list_cases(env.home, record_id=A)] == [False]  # control
+    assert verbs.person_reject_case(env.home, A) != ""
 
 
 def test_a_reconsider_naming_only_one_lesson_still_carries_the_other_s_chain(env):

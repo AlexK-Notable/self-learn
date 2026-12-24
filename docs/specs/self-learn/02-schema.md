@@ -1931,11 +1931,29 @@ inbox's two options; refused from an agent's shell, 64). `--keep` writes the
 hash of the edited sections 1-4 into `decided_sha256`, so the edit becomes
 the case's account. `--restore` puts back sections 1-4 from the newest
 commit of the file whose own frozen part matched its own `decided_sha256`
-(a read of the ledger's history), keeping sections 5 and 6 as they are now,
-and that hash. Both run under the ledger lock and commit once (a restore
+(a read of the ledger's history), and that hash. Sections 5 and 6 are
+append-only, so each stays as the file has it now only when the file marks
+it beyond doubt (its heading and the next one are there once, in order) and
+it begins with everything that commit holds there; otherwise that commit's
+section is put back. Both run under the ledger lock and commit once (a restore
 that puts back exactly what HEAD holds writes the file and commits
 nothing). Exit 0; 2 an unknown case, or one that passes its check; 3 no
-commit matches; 10 held.
+commit matches, or `--keep` on a file that no longer reads as a case; 10
+held.
+
+*(2026-12-24.)* The edit may have damaged the file itself: a header that
+is not valid YAML, or a section heading taken out or added. Such a case is
+judged by the header of its newest commit that has a readable one, so it
+keeps its hold and its inbox item. `--keep` refuses it in a sentence that
+says to put the header and headings back first; `--restore` works, by the
+rule above for sections 5 and 6, and takes a header that no longer reads
+from the same commit. Nothing is written unless the result splits into its
+six sections, passes the freeze check and lost no committed line. While git
+cannot say what an unreadable header was, the lessons last known to be held
+stay held; when none are known, every question about holds is refused until
+the next read. A case file with no readable header in the worktree or in
+any commit holds no lesson anyone can name; it is listed with the
+hand-edited parked cases all the same.
 
 ```yaml
 ---
@@ -2874,7 +2892,11 @@ model parked keeps its own reason.
 `NOT_REPO_TRUTH` disposition): `case, opened_at, actor, kind, trigger,
 outcome, records[], supersedes, superseded_by, parked_for, parked_reason,
 provisional, presented_count, dependency_refs[], last_observation_at`. The
-overseer samples from it and never rereads the catalogue.
+overseer samples from it and never rereads the catalogue. A row also says
+whether the file passes its freeze check (`frozen_ok`) and whether no
+readable header exists for it, in the file or in any commit
+(`unreadable`). A row whose history git could not read is `unsettled`, and
+is built again on the next read.
 
 ### 3a.3 User-statement store
 

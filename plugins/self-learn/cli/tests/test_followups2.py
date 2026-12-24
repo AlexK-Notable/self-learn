@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from self_learn import ask, attention, attention_answers as answers, attention_packet, cases, cli
-from self_learn import settings, workspace
+from self_learn import gitops, settings, workspace
 from support import commit_all
 from test_attention_answers import (  # noqa: F401 -- the autouse fixtures apply here too
     _calls,
@@ -76,6 +76,139 @@ def test_decided_text_skips_a_committed_hand_edit_and_shows_what_was_decided(tmp
     cases.refreeze(ledger, case_id, keep=False)
     view = cases.show(ledger, case_id, evidence_only=False)
     assert _EDIT_FROM in view.to_text()
+
+
+@pytest.mark.parametrize("old, new", [
+    ("## Evidence\n", "Evidence\n"),  # a heading taken out
+    ("## Decision\n", "## Decision\n## My note\n"),  # a heading put in
+    ("## Later observations\n", ""),  # damage in the part that is not frozen
+    ("kind: ", "kind: a: "),  # a header that is not YAML
+    ("---\ncase: ", "case: "),  # no header at all
+    ("## Evidence\n", "## Evidence\n\udcff\n"),  # a byte that is not UTF-8
+    ("said later\n", "said later\n## My note"),  # a last heading with no line end
+])
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_damaged_case_file_is_restored_and_never_kept(tmp_path, monkeypatch, old, new, committed):
+    """SA-B5: both answers split the damaged text first and raised an error
+    the inbox does not catch."""
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    cases.observe(ledger, case_id, "statement", text="said later", by="human")
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_text(encoding="utf-8")
+    damaged = whole.replace(old, new, 1).encode("utf-8", "surrogateescape")
+    assert damaged != whole.encode("utf-8")
+    path.write_bytes(damaged)
+    if committed:
+        commit_all(ledger, "a hand edit, committed")
+    (item,) = [i for i in attention.collect(ledger) if i["kind"] == "conflict.case-tampered"]
+    assert item["subject"] == case_id  # control: the inbox offers both answers
+
+    with pytest.raises(answers.AnswerError, match="cannot be kept.*headings back first"):
+        answers.answer(ledger, item["id"], option="opt-keep")
+    assert path.read_bytes() == damaged  # nothing changed
+
+    answers.answer(ledger, item["id"], option="opt-restore")
+    assert path.read_text(encoding="utf-8") == whole
+    assert cases.tampered_parked(ledger) == []
+
+
+_APPLICATION = "## Application\n(none)\n"
+
+
+_LATER = "## Later observations\n"
+
+
+@pytest.mark.parametrize("old, new, kept_application, kept_later", [
+    ("## Evidence\n", "", True, True),
+    ("## Evidence\n", "\udcff", True, True),
+    ("## Application\n", "", False, True),  # its own lines cannot be told apart
+    ("## Application\n", "## Application\n## Application\n", False, True),
+    ("- added at the end\n", "- added at the end\n## My note", True, False),
+    (_LATER, "", False, False),
+    (_LATER, _LATER + _LATER, False, False),
+    ("- a receipt line\n", "- a receipt line \udcff\n", False, True),
+])
+def test_restoring_a_damaged_case_keeps_each_section_it_can_find(
+        tmp_path, monkeypatch, old, new, kept_application, kept_later):
+    """SA-B5: sections 5 and 6 are each kept as they are now while the file
+    marks them beyond doubt, whatever happened to the other."""
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_text(encoding="utf-8")
+    assert _APPLICATION in whole  # control
+
+    def with_lines(application: bool, later: bool) -> str:
+        text = whole.replace(_APPLICATION, _APPLICATION + "- a receipt line\n") if application else whole
+        return text + "- added at the end\n" if later else text
+
+    path.write_bytes(with_lines(True, True).replace(old, new, 1).encode("utf-8", "surrogateescape"))
+
+    cases.refreeze(ledger, case_id, keep=False)
+
+    assert path.read_text(encoding="utf-8") == with_lines(kept_application, kept_later)
+    cases.show(ledger, case_id)  # the normal reader accepts it
+
+
+_RECEIPT = "- 2026-12-24T00:00:00Z sheet=s.yaml#0badcafe item=1 lrn-0000aaaa park → parked (exit 0)\n"
+
+
+@pytest.mark.parametrize("old, new", [
+    (_RECEIPT, _LATER + _RECEIPT),  # the round 2 blocker
+    (_RECEIPT, "## My note\n" + _RECEIPT),
+    (_RECEIPT, ""),
+    (_RECEIPT, _RECEIPT.replace("(exit 0)", "(exit 0) or not")),
+    ("## Application\n" + _RECEIPT, _RECEIPT + "## Application\n"),
+    ("## Evidence\n", "## Evidence\n" + _LATER),
+    ("said later\n", "said lat\n"),
+    ("said later\n", "\n## Application\n"),
+])
+@pytest.mark.parametrize("committed", [False, True])
+def test_restoring_never_loses_a_committed_receipt_or_observation(
+        tmp_path, monkeypatch, old, new, committed):
+    """Review round 2: an extra observations heading above a committed
+    receipt made Application look empty, and restore committed that."""
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    cases.observe(ledger, case_id, "statement", text="said later", by="human")
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_text(encoding="utf-8").replace(_APPLICATION, "## Application\n" + _RECEIPT)
+    path.write_text(whole, encoding="utf-8")
+    commit_all(ledger, "the receipt")
+    # the frozen part is edited too, so every row is a case to restore
+    damaged = whole.replace(old, new, 1).replace(_EDIT_FROM, _EDIT_TO)
+    assert old in whole and _EDIT_TO in damaged  # controls
+    path.write_text(damaged, encoding="utf-8")
+    if committed:
+        commit_all(ledger, "a hand edit, committed")
+
+    cases.refreeze(ledger, case_id, keep=False)
+
+    assert path.read_text(encoding="utf-8") == whole
+
+
+def test_a_damaged_header_that_was_committed_is_skipped_on_windows_too(tmp_path, monkeypatch):
+    """Git's text reader on Windows replaces a bad byte, so the damaged
+    commit looked readable and said the case was parked for nobody."""
+    real = gitops._git  # noqa: SLF001
+
+    def windows_git(repo, *args, binary=False, **kwargs):
+        done = real(repo, *args, binary=True, **kwargs)
+        if not binary:
+            done.stdout = done.stdout.decode("utf-8", "replace")
+            done.stderr = done.stderr.decode("utf-8", "replace")
+        return done
+
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    held = list(cases.held_lessons(ledger))
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_bytes()
+    path.write_bytes(whole.replace(b"parked_for: overseer", b"parked_for: over\xffseer"))
+    assert path.read_bytes() != whole and held  # controls
+    commit_all(ledger, "a bad byte, committed")
+    monkeypatch.setattr(gitops, "_git", windows_git)
+
+    assert list(cases.held_lessons(ledger)) == held
+    cases.refreeze(ledger, case_id, keep=False)
+    assert path.read_bytes() == whole
 
 
 def test_decided_text_is_secret_scanned_and_capped(tmp_path, monkeypatch):

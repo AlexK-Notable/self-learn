@@ -821,7 +821,7 @@ ANTHROPIC_API_KEY is exported, it may be the wrong key", and for `API Error:
 MINOR 1)*; for credit, a model name or an old Claude Code (including the
 classifier's own "is too old"), its own step ("To fix it: …"); a cause with no
 known step keeps only its cause line. The session-start status's
-`steward_hold_fix` (`steward.hold_fix`) reads the same map, so the notification
+`steward_hold_fix` (`steward.nudge_fields`) reads the same map, so the notification
 and the hook never name different fixes for one cause. The preview also knows
 the rotation, and stays cache-only *(gate r1 MAJOR 1)*: the due check's rotation
 clause and the daily premise sweep, which ask "is a premise review overdue
