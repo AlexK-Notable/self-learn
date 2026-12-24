@@ -5521,7 +5521,9 @@ night, and each of its calls that succeeded, in `<cache>/portrait/journal.jsonl`
 ends one), the heartbeat and `.intents/` for
 `broken.*` (bounds: heartbeat 15 minutes stale while the unit is not active;
 a STOPPED intent 24 hours old, an intent file that recovery cannot read or
-make sense of counting as STOPPED since it was last written; a job with no
+make sense of counting as STOPPED since it was last written, with a plan that
+only inspects it when `reconcile --clear-intent` would not act on that entry
+alone; a job with no
 completed run for 72 hours and failures since that no hold explains; the rules
 for a job's rows are below),
 the case index for tampered parked
@@ -5559,7 +5561,8 @@ the row with `code` and `model_calls` is a completed run, except a week
 `closed` at the attempt cap (a failure when nothing landed, else neither). A
 run that ends `timed-out`, `refused`, `a-incomplete` or `runaway` without that
 row, or held for a cause that is neither login nor credit, is a failure; a
-rehearsal's (no `attempt-start` row) is not, and neither is a failed phase S.
+failed phase S is not. A rehearsal's rows all carry `dry_run: true` and are
+not read.
 *Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
 page's reading* (`user-model`): the host's `job-finished` row, completed when
 its `result` is `ok`, a failure when it is `failed`; any other result, such as
@@ -5568,8 +5571,9 @@ a night skipped because another reading was going on, says nothing. A
 failure of its job.
 
 A hold explains a failure that names a login or credit cause, and a miner run
-whose calls all failed (its row names no cause) in a stretch without a
-successful call in which a hold was met. It explains nothing else: a crash, an
+whose calls all failed (its row names no cause) while a hold was open: one met
+by then, with no successful call since. A hold met later does not explain a
+failure that came before it. It explains nothing else: a crash, an
 approval an agent has claimed and a recorded outcome stay visible while a hold
 is open. An agent's `done` on a
 `broken.job` item does not outlive the job's next failure: the item is open

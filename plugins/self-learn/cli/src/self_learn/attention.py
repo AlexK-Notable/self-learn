@@ -1113,13 +1113,11 @@ def _steward_closing(row: dict) -> tuple[bool, str | None]:
     return not held and not row.get("unfinished"), None
 
 
-def _overseer_ending(row: dict, started: set[object]) -> tuple[bool, str | None]:
+def _overseer_ending(row: dict) -> tuple[bool, str | None]:
     """What an overseer journal row says of its run: ``(completed, why it
     failed)``, neither for a row that ends no run. The row with ``code`` and
     ``model_calls`` ends a run that got as far as the ledger; every other
-    ending is a failure. *started* are the runs with an ``attempt-start``
-    row: a rehearsal (``--dry-run``) has none, and its failures are not the
-    job's."""
+    ending is a failure."""
     status = row.get("status")
     if "code" in row and "model_calls" in row:
         if status != "closed":
@@ -1129,8 +1127,6 @@ def _overseer_ending(row: dict, started: set[object]) -> tuple[bool, str | None]
                        if row["code"] == 1 else None)
     why = row.get("reason") or row.get("error")
     if status in ("timed-out", "refused", "a-incomplete", "runaway"):
-        if row.get("run") not in started:
-            return False, None
         phase = f"phase {str(row['phase']).upper()}: " if row.get("phase") else ""
         return False, f"{phase}{why or row.get('failure_tag') or status}"
     if status == "held-environment":
@@ -1144,17 +1140,14 @@ def _overseer_ending(row: dict, started: set[object]) -> tuple[bool, str | None]
 
 
 def _in_hold(events: list[tuple[str, str, str, str]], at: str) -> bool:
-    """Whether *at* falls in a stretch without one successful model call (of
-    any job) in which a login or credit hold was met: a run whose calls all
-    failed then failed for that."""
+    """Whether a login or credit hold was open at *at*: met by then, with no
+    successful model call (of any job) since. What came later says nothing
+    about a run that had already failed."""
     held = False
     for when, _surface, what, cause in events:
-        if what != "ok":
-            held = held or _hold_key(cause) is not None
-        elif when >= at:
+        if when > at:
             break
-        else:
-            held = False
+        held = what != "ok" and (held or _hold_key(cause) is not None)
     return held
 
 
@@ -1283,8 +1276,10 @@ def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
             since=intent["started"], updated_at=intent["at"],
             meanwhile="Every ledger write waits until the intent is cleared; nothing is lost.",
             why=_first_line(intent["reason"], 400),
-            plan=_plan_for(PLAN_BROKEN_STOPPED, intent_id),
+            plan=(_plan_for(PLAN_BROKEN_STOPPED, intent_id) if intent["clearable"]
+                  else _inspect_entry_plan(intent["entry"], intent["reason"])),
             facts=[{"label": "intent", "value": intent_id},
+                   {"label": "file", "value": f".intents/{intent['entry']}"},
                    {"label": "operation", "value": intent["op"]},
                    {"label": "commit", "value": intent["commit_subject"]}],
         )
@@ -1319,6 +1314,24 @@ def _repaired(home: Path, ctx: "_Ctx", shown: set[str]) -> list[dict]:
             if item["kind"] == "decided.approved-done" or (item["run"] or {}).get("claimed_by")
         )
     return out
+
+
+def _inspect_entry_plan(entry: str, reason: object) -> dict[str, Any]:
+    """The plan for an entry of ``.intents/`` that clearing by id would miss,
+    or take for another transaction: look and report, and no clear step."""
+    return {
+        **json.loads(json.dumps(PLAN_BROKEN_STOPPED)),
+        "summary": f"Look at .intents/{entry} in the ledger and report what it is; change nothing.",
+        "checks": [{"say": f"The ledger still has .intents/{entry}", "command": None}],
+        "steps": [
+            {"say": f"Look at .intents/{entry}: its name, what it points to and what it holds. "
+             f"What is wrong with it: {_first_line(reason, 400)}", "command": None, "sudo": False},
+            {"say": "Leave it in place. Clearing it by its id does not work for this entry: it "
+             "would do nothing, fail, or act on another transaction", "command": None, "sudo": False},
+            {"say": "Report what the entry is and what you would do with it", "command": None,
+             "sudo": False},
+        ],
+    }
 
 
 def _plan_for(plan: dict, subject: str) -> dict:
@@ -1372,16 +1385,16 @@ def _job_rows(home: Path, cache: Path) -> dict[str, list[_JobRow]]:
         ("miner", "miner/journal.jsonl", "ts"),
     ):
         path = cache / name
-        journal = [row for row in _tail_jsonl(path) if not row.get("dry_run")]
-        started: set[object] = {r.get("run") for r in journal if r.get("status") == "attempt-start"}
-        for row in journal:
+        for row in _tail_jsonl(path):
+            if row.get("dry_run"):  # a rehearsal's rows all say so
+                continue
             at, status = str(row.get(key) or ""), row.get("status")
             done, failure = False, None
             if job == "steward" and "decided" in row:
                 closings.add(at)
                 done, failure = _steward_closing(row)
             elif job == "overseer":
-                done, failure = _overseer_ending(row, started)
+                done, failure = _overseer_ending(row)
             elif job == "miner" and (
                 status == "ok" or (status == "idle" and not row.get("deferred_files"))
             ):

@@ -786,8 +786,7 @@ def test_a_finished_overseer_run_is_a_completed_run(home, status):
     """OS-B8: the journal never says `complete`; the row that ends a run
     carries `code` and `model_calls`."""
     journal = attention.cache_dir(home) / "overseer.journal"
-    _journal(journal, [{"at": _ago(days=4), "run": "r1", "status": "attempt-start"},
-                       {"at": _ago(days=4), "run": "r1", "status": "a-incomplete", "reason": "bad yaml"}])
+    _journal(journal, [{"at": _ago(days=4), "run": "r1", "status": "a-incomplete", "reason": "bad yaml"}])
     assert _why(home) == ["bad yaml"]  # control
     _journal(journal, [{"at": _ago(days=3, hours=20), "run": "r2", "status": status, "code": 0,
                         "model_calls": 3}])
@@ -826,10 +825,8 @@ def test_an_overseer_run_that_never_reached_the_ledger_is_a_failure(home, ending
     given up."""
     _journal(attention.cache_dir(home) / "overseer.journal", [
         {"at": _ago(days=7), "run": "r1", "status": "applied", "code": 0, "model_calls": 3},
-        {"at": _ago(hours=2), "run": "r2", "status": "attempt-start"},
         {"at": _ago(hours=1), "run": "r2", **ending},
-        # a rehearsal has no attempt-start row, and is not the job
-        {"at": _iso(), "run": "r3", "status": "refused", "reason": "a rehearsal"},
+        {"at": _iso(), "run": "r3", "status": "refused", "reason": "a rehearsal", "dry_run": True},
     ])
     assert _why(home) == [why]
 
@@ -904,7 +901,7 @@ def test_a_hold_hides_only_the_failures_it_explains(home):
          "sessions_called": 3, "sessions_failed": 3},
     ])
     assert _why(home) == ["every model call failed"]  # control: no hold yet
-    _login_hold(home, _ago(days=1))
+    _login_hold(home, _ago(days=3))
     assert len(_by_kind(home, "hold.credentials")) == 1
     assert _why(home) == []
 
@@ -922,6 +919,23 @@ def test_a_hold_hides_only_the_failures_it_explains(home):
     _approve_and_report(home, item, approved=_ago(hours=2), done=_iso())
     assert len(_by_kind(home, "decided.approved-done")) == 1
     assert len(_by_kind(home, "hold.credentials")) == 1  # the hold was open all along
+
+
+def test_a_later_login_problem_does_not_explain_an_earlier_failure(home):
+    _journal(attention.cache_dir(home) / "miner" / "journal.jsonl", [
+        {"ts": _ago(days=7), "status": "ok", "sessions_called": 1},
+        *({"ts": _ago(days=n), "status": "failed", "reason": "every model call failed",
+           "sessions_called": 3, "sessions_failed": 3} for n in (6, 5, 4, 3, 2)),
+    ])
+    (item,) = _by_kind(home, "broken.job")
+    _login_hold(home, _ago(days=1))
+    assert len(_by_kind(home, "hold.credentials")) == 1
+    assert [i["id"] for i in _by_kind(home, "broken.job")] == [item["id"]]
+    login = attention.cache_dir(home) / "attention" / "login-ok.json"
+    login.parent.mkdir(parents=True, exist_ok=True)
+    login.write_text(json.dumps({"at": _iso()}), encoding="utf-8")
+    assert _by_kind(home, "hold.credentials") == []
+    assert [i["id"] for i in _by_kind(home, "broken.job")] == [item["id"]]
 
 
 def test_a_login_the_you_page_misses_opens_the_login_alert(home):
@@ -994,3 +1008,19 @@ def test_an_intent_file_that_cannot_be_read_is_a_stopped_write(home):
     (item,) = _by_kind(home, "broken.stopped")
     assert item["subject"] == "0123456789ab"
     assert "unreadable intent file" in _why(home, "broken.stopped")[0]
+
+
+def test_an_entry_that_clearing_would_miss_gets_a_plan_that_only_inspects(home):
+    folder = home / ".intents"
+    folder.mkdir()
+    (folder / "0123456789ab.json").write_text("{half", encoding="utf-8")
+    (folder / "ba9876543210.json").write_text("[]", encoding="utf-8")
+    old = (datetime.now(timezone.utc) - timedelta(days=2)).timestamp()
+    for path in folder.iterdir():
+        os.utime(path, (old, old))
+    plans = {i["subject"]: json.dumps(i["_plan"]) for i in attention.collect(home)
+             if i["kind"] == "broken.stopped"}
+    assert "--clear-intent 0123456789ab" in plans["0123456789ab"]  # control: a clear removes it
+    inspect = plans["ba9876543210"]
+    assert "--clear-intent" not in inspect
+    assert ".intents/ba9876543210.json" in inspect and "unresolvable intent" in inspect
