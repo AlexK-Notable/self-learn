@@ -1214,6 +1214,9 @@ it, and a stray directory after a crash is a visible diagnostic. The
                                    # present only after a failed recovery attempt, §7.2a.3
 ```
 
+- **`commit_body`** appears only on a `restate` intent once both lessons
+  are written and `complete` records their final state, so a roll-forward
+  can use the original commit body.
 - **One step per PATH the transaction touches**, not per mutation of
   that path: only a path's state at the two endpoints matters for
   recovery. The step list covers EVERY ledger path the span touches —
@@ -1598,7 +1601,11 @@ deletion from the file's bytes and that attempt (an unmarked intent
 that recovers is recovered and reported, not cleared; a live writer's
 intent is refused with a named reason; a `status` snapshot is not
 authorisation), record the clearing in the
-envelope, then proceed with the ordinary scan (§7.2a.4). The clear leg belongs to the recovery module —
+envelope, then proceed with the ordinary scan (§7.2a.4). Regardless of the
+marker, if the entry is not a regular file, its inner id differs from the
+filename stem or it fails the platform's checks, the command names the
+entry and exits 6 without changing anything or running the ordinary scan.
+The clear leg belongs to the recovery module —
 `intents.clear_stopped(home, id)`, a named entry of §7.2a.5(1)'s exempt
 list and of H-8's census: it takes the lock the way `intents.recover`
 does and is exempt from the wrapper's check for the same reason — and

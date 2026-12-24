@@ -44,7 +44,7 @@ from pathlib import Path
 
 import pytest
 
-from self_learn import batch, cases, steward_inputs, steward_prompt, verbs
+from self_learn import batch, cases, reconcile, steward_inputs, steward_prompt, verbs
 from self_learn.ledger_ops import find_record_path
 from self_learn.overseer import formats
 from self_learn.overseer import run as overseer_run
@@ -177,6 +177,49 @@ def test_a_restate_applied_twice_writes_one_lesson(env):
     assert item.state == "already-applied", item
     assert _head(env.home) == head
     assert _pending_files(env, A) == files
+
+
+def test_reconcile_and_retry_after_a_restate_loses_the_second_write(env, monkeypatch):
+    _rejected(env, A)
+    before = _head(env.home)
+    create = verbs.create_record
+
+    def interrupt(*args, **kwargs):
+        create(*args, **kwargs)
+        raise InterruptedError("before the note on the closed lesson")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(verbs, "create_record", interrupt)
+        with pytest.raises(InterruptedError):
+            _run(env, [_line(A)])
+    assert len(_pending_files(env, A)) == 1
+    assert not _rec(env.home, A).notes
+    reconcile.reconcile(env.home, no_push=True)
+    (item,) = _run(env, [_line(A)]).items
+    new_id = _made(item)
+    assert _pending_files(env, A) == [f"{new_id}.md"]
+    assert _rec(env.home, A).notes[0]["key"] == _rec(env.home, new_id).notes[0]["key"]
+    assert git(env.home, "rev-parse", "HEAD^").stdout.strip() == before
+
+
+def test_restate_retry_after_both_writes_recovers_the_joint_commit(env, monkeypatch):
+    _rejected(env, A)
+    before = _head(env.home)
+
+    def interrupt(*args, **kwargs):
+        raise InterruptedError("before the joint commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(verbs, "_commit_ledger", interrupt)
+        with pytest.raises(InterruptedError):
+            _run(env, [_line(A)])
+    (pending,) = _pending_files(env, A)
+    assert _head(env.home) == before
+    (item,) = _run(env, [_line(A)]).items
+    assert item.state == "already-applied"
+    assert _pending_files(env, A) == [pending]
+    assert _subjects(env.home, 1) == [f"self-learn: restate {A} → {Path(pending).stem} (pending)"]
+    assert BECAUSE in git(env.home, "log", "-1", "--format=%b").stdout
 
 
 def test_a_different_text_for_the_same_lesson_is_a_new_restatement(env):
