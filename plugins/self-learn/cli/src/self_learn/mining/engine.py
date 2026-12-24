@@ -420,6 +420,7 @@ def session_spec(
     timeout: float,
     disallowed_tools: str,
     log: Callable[[str], None],
+    model: str,
     sweep: bool = True,
 ) -> invocation.SessionSpec:
     """The ``SessionSpec`` of call ``k`` of a run (plan §3.4). Only call 0
@@ -443,6 +444,7 @@ def session_spec(
         append_system_prompt_file=shared,
         exclude_dynamic_sections=True,
         transcript_group=run_id,
+        model=model,
         mcp_toolset=plan.toolset,
         sidecar_key=f"{run_id}-{k}",
         skip_orphan_sweep=k != 0 or not sweep,

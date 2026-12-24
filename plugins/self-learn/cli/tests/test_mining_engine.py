@@ -633,6 +633,7 @@ def test_the_journal_and_the_call_record_name_the_models_that_answered(home, roo
     result = run(home)
     asked = journal_last()["model"]
     assert journal_last()["models"]["asked"] == asked
+    assert {spec.model for spec in backend.specs} == {asked}
     assert sorted(journal_last()["models"]["answered"]) == ["m-1", "m-2"]
     call = json.loads((run_dir(result) / "calls" / "s1mmmmmm-0000.json").read_text())
     assert call["models"] == {"asked": asked, "answered": ["m-1"]}

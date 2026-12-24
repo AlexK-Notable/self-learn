@@ -18,14 +18,17 @@ says from which day on the sources say anything about a job.
 
 A run belongs to the local day it finished, or, when it never finished, the
 day it began. Dry runs and previews are left out. Nothing here quotes a
-transcript, a lesson or a model's failure output.
+transcript, a lesson, an exception or a model's failure output: a reason is a
+short category, or a sentence self-learn's own code wrote whole.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import sys
+import tarfile
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
@@ -47,13 +50,22 @@ _TRIED = frozenset({RAN, FAILED, UNFINISHED})
 
 #: A job started with nothing to do, switched off, or already running.
 _SKIPS = frozenset({"idle", "disabled", "busy", "too-soon"})
-#: The overseer's own endings that no other job uses in this sense.
-_OVERSEER_FAILURES = frozenset({"refused", "timed-out", "closed", "week-closed", "runaway"})
+#: Endings of the steward and the overseer that `attention._JOB_FAILURES` does
+#: not name; "refused" is a run none of whose decisions was carried out.
+_RUN_FAILURES = frozenset({"refused", "timed-out", "closed", "week-closed", "runaway"})
 #: The overseer journals each step of a run; these rows are how one ended.
-_OVERSEER_ENDS = _OVERSEER_FAILURES | {
+_OVERSEER_ENDS = _RUN_FAILURES | {
     "applied", "partial", "a-incomplete", "failed", "stopped", "disabled", "held-week-done",
     "held-environment", "due-check-error",
 }
+
+#: The mine's reasons that its code writes whole, by how they open. Its other
+#: rows can hold an exception's text.
+_MINE_REASONS = ("every model call failed", "could not save the checked answers", "sender evidence is incomplete")
+
+#: The You page's job, by the names its calls carry in the journal. The other
+#: names there (`talk-`, `discuss-`, `outcomes-`) are conversations.
+_LEARNING_CALLS = ("read-", "guess-", "compare-", "distil-", "case-")
 
 #: What Claude Code writes in place of a model on a message it made itself.
 _NOT_A_MODEL = "<synthetic>"
@@ -73,14 +85,6 @@ def models(asked: str, *outcomes: Any) -> dict[str, Any]:
     return {"models": {"asked": asked, "answered": answered}} if answered else {}
 
 
-def surface_models(surface: str, home: Path, outcome: Any) -> dict[str, Any]:
-    """:func:`models` for a caller that leaves the model to the invocation
-    layer, which asks for the one set for *surface*."""
-    from . import provider
-
-    return models("", outcome) and models(provider.model_for(surface, home=home), outcome)
-
-
 # ------------------------------------------------------------------ runs
 
 
@@ -96,10 +100,16 @@ class _Run:
     counts: dict[str, int] = field(default_factory=dict)
     decided: dict[str, int] | None = None
     models: list[dict] = field(default_factory=list)
+    #: the last sign of a run neither whose start nor whose end is known
+    seen: datetime | None = None
+    #: it took up again what an earlier attempt at the same run left
+    resumed: bool = False
+    #: calls made outside the host, in nobody knows how many passes
+    loose: bool = False
 
     @property
     def at(self) -> datetime | None:
-        return self.end or self.start
+        return self.end or self.start or self.seen
 
     @property
     def day(self) -> str | None:
@@ -137,28 +147,50 @@ def _epoch(value: object) -> datetime | None:
     return datetime.fromtimestamp(value, timezone.utc) if isinstance(value, (int, float)) else None
 
 
-def _line(value: object) -> str | None:
-    from . import attention, attention_packet
+def _word(value: object) -> str | None:
+    """*value* when it is one of the code's own words, never a sentence."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,40}", value) else None
 
-    return attention._first_line(attention_packet.redact_text(value), 200) if isinstance(value, str) and value else None
+
+def _raised(status: str, text: object) -> str:
+    """*status* with the type of the exception that *text* opens with, and
+    nothing of its message."""
+    kind = re.match(r"[A-Za-z_]\w*(?=:)", str(text or ""))
+    return f"{status} ({kind[0]})" if kind else status
 
 
-def _reason(row: dict) -> str | None:
-    """Why, in the journal's own one line or a short category. An exception's
-    text and what the model or its transport printed are left where they are."""
-    status = str(row.get("status") or "")
+def _hold(cause: object) -> str:
+    """Why the model could not be called: the step that mends it, in the
+    code's own words, never the message the call failed with."""
+    from .invocation import failure_class
+
+    fix = failure_class.hold_fix(cause if isinstance(cause, str) else None)
+    return "the model could not be called" + (f": {fix}" if fix else "")
+
+
+def _reason(job: str, row: dict, word: str | None) -> str | None:
+    """Why a run ended as *word* says. A journal's own sentence is passed on
+    only from the writers known to write it whole."""
+    status, reason = row.get("status"), row.get("reason")
     if status == "crashed":
-        kind = re.match(r"[A-Za-z_][\w.]*(?=:)", str(row.get("error") or ""))
-        return f"crashed ({kind[0]})" if kind else status
-    if isinstance(row.get("phase"), str) and status in _OVERSEER_FAILURES:
-        kind = row.get("failure_class")
-        return f"phase {row['phase']} {status}" + (f" ({kind})" if kind else "")
-    if str(row.get("reason") or "").startswith("crashed:"):
-        return "crashed"
-    return _line(row.get("cause") or row.get("reason") or row.get("failure"))
+        return _raised("crashed", row.get("error"))
+    if status == "due-check-error":
+        return _raised("due check failed", reason)
+    if status == "held-environment":
+        return _hold(row.get("cause"))
+    if job == "user-model" and isinstance(reason, str):
+        return reason  # `serve._run_user_model_job`: one fixed sentence
+    if job == "mine" and isinstance(reason, str):
+        if reason.startswith(_MINE_REASONS):
+            return reason.split(" (", 1)[0]
+        return "crashed" if reason.startswith("crashed:") else word
+    if word is None:
+        return None
+    phase, kind = _word(row.get("phase")), _word(row.get("failure_class") or row.get("failure"))
+    return (f"phase {phase} " if phase else "") + word + (f" ({kind})" if kind else "")
 
 
-def _state(job: str, status: object, ok: object = True) -> str:
+def _state(status: object, ok: object = True) -> str:
     """What a job's own word for how it ended comes to."""
     from . import attention
 
@@ -169,7 +201,7 @@ def _state(job: str, status: object, ok: object = True) -> str:
         return HELD  # the job never started: something outside it must change first
     if word in _SKIPS:
         return SKIPPED
-    if word in attention._JOB_FAILURES or job == "overseer" and word in _OVERSEER_FAILURES:
+    if word in attention._JOB_FAILURES or word in _RUN_FAILURES:
         return FAILED
     if word == "partial":
         return UNFINISHED
@@ -179,8 +211,8 @@ def _state(job: str, status: object, ok: object = True) -> str:
 def _ended(job: str, row: dict, start: datetime | None, end: datetime | None, *, ok: object = True,
            word: object = None) -> _Run:
     word = word if word is not None else row.get("status")
-    state = _state(job, word, ok)
-    return _Run(state, start, end, None if state == RAN else _reason(row) or (str(word) if word else None))
+    state = _state(word, ok)
+    return _Run(state, start, end, None if state == RAN else _reason(job, row, _word(word)))
 
 
 # --------------------------------------------------------- the host's journal
@@ -307,14 +339,17 @@ def _steward_runs(rows: list[dict]) -> list[_Run]:
             if run is None:
                 out.append(run := _Run(UNFINISHED, None, id=ident))
             run.end = at
+            run.answered(row)
             left = row.get("unfinished")
             if status == "stopped":
                 run.fail("stopped")
             elif row.get("held") and not row["decided"]:
-                run.state, run.reason = HELD, _line(row["held"])
+                run.state, run.reason = HELD, _hold(row["held"])
             elif left or row.get("close_out_error") or row.get("stopped"):
-                run.reason = _line(row.get("held")) or (
+                run.reason = _hold(row["held"]) if row.get("held") else (
                     "the ledger refused a decision for now" if row.get("ledger_held") else None)
+            elif status == "refused":
+                run.fail("refused")
             else:
                 run.state = RAN
             run.add("calls", row.get("calls"))
@@ -326,7 +361,7 @@ def _steward_runs(rows: list[dict]) -> list[_Run]:
             if run is None:
                 out.append(run := _Run(FAILED, None))
             run.end = at
-            run.fail(_reason(row))
+            run.fail(_reason("steward", row, None))
             going = {}
         elif ident is None and status in ("idle", "disabled", "stopped", "due-check-error"):
             out.append(_ended("steward", row, at, at))
@@ -336,7 +371,9 @@ def _steward_runs(rows: list[dict]) -> list[_Run]:
 def _overseer_runs(rows: list[dict]) -> list[_Run]:
     """One run per attempt: from an ``attempt-start`` row to the last row
     that says how it ended. The rows of a resumed run carry the resumed
-    run's id, which its ``attempt-start`` names in ``resume``."""
+    run's id, which its ``attempt-start`` names in ``resume``. The journal
+    drops its oldest rows, so an attempt can be known by its later rows
+    alone: then its start and how many calls it made are not."""
     out: list[_Run] = []
     attempts: dict[object, _Run] = {}
     last: _Run | None = None
@@ -345,24 +382,30 @@ def _overseer_runs(rows: list[dict]) -> list[_Run]:
         ident = row.get("resume") or row.get("run")
         if row.get("dry_run") or not at:
             continue
-        run = attempts.get(ident)
-        if status in ("attempt-start", "close-out-attempt"):
-            attempts[ident] = last = run = _Run(UNFINISHED, at, id=ident, counts={"calls": 0, "failed_calls": 0})
-            out.append(run)
-        elif run and (status.endswith("-returned") or status == "transient-retry"):
-            run.add("calls", 1)
-            run.add("failed_calls", int(row.get("ok") is not True))
-            run.answered(row)
-        elif status == "crashed":
+        starts = status in ("attempt-start", "close-out-attempt")
+        called = status.endswith("-returned") or status == "transient-retry"
+        if status == "crashed":
             if last is None or last.end and last.state != FAILED or last.start and at - last.start >= _LONGEST:
                 out.append(last := _Run(FAILED, None))
             last.end = at
-            last.fail(last.reason or _reason(row))
-        elif status in _OVERSEER_ENDS:
+            last.fail(last.reason if last.state == FAILED and last.reason else _reason("overseer", row, None))
+            continue
+        if not starts and not called and status not in _OVERSEER_ENDS:
+            continue
+        run = attempts.get(ident)
+        if starts or run is None:
+            run = _Run(UNFINISHED, at if starts else None, id=ident, resumed=bool(row.get("resume")),
+                       counts={"calls": 0, "failed_calls": 0} if starts else {})
+            out.append(run)
+            attempts[ident] = last = run
+        run.seen = at
+        if called:
+            if run.start:
+                run.add("calls", 1)
+                run.add("failed_calls", int(row.get("ok") is not True))
+            run.answered(row)
+        elif not starts:
             ended = _ended("overseer", row, at, at)
-            if run is None:
-                out.append(ended)
-                continue
             # A closing row often only repeats the word: keep what was said.
             if ended.reason == status and run.reason:
                 ended.reason = run.reason
@@ -372,23 +415,23 @@ def _overseer_runs(rows: list[dict]) -> list[_Run]:
 
 
 def _add_calls(job: str, runs: list[_Run], rows: list[dict]) -> None:
-    """The model calls of the title job and of the You page's job, counted
-    into the run they were made in. A title pass whose every call failed
-    failed, though the host saw it return. Title calls outside every run the
-    host saw were a pass of their own, one a day here; the You page's were
-    somebody talking to it, which is not the job."""
+    """The model calls of the title job and of the You page's learning job,
+    counted into the run they were made in. Calls outside every run the host
+    saw were made by hand (``title backfill``, ``user-model learn``): they are
+    kept by the day, and how many passes they were is not known. A pass whose
+    every call failed failed, though the host may have seen it return."""
     spans = _Spans(runs)
-    apart: dict[str, _Run] = {}
+    loose: dict[str, _Run] = {}
     wrong: dict[int, str] = {}
     for row in rows:
         at = chrono.to_dt(row.get("at"))
+        if not at or job == "user-model" and not str(row.get("name") or "").startswith(_LEARNING_CALLS):
+            continue
         run = spans.holding(at)
         if run is None:
-            if job != "titles" or not at:
-                continue
-            run = apart.get(_day(at) or "")
+            run = loose.get(str(_day(at)))
             if run is None:
-                apart[_day(at) or ""] = run = _Run(RAN, None)
+                loose[str(_day(at))] = run = _Run(RAN, None, loose=True)
                 runs.append(run)
             run.end = at
         good = row.get("ok") is True or row.get("outcome") == "valid"
@@ -396,8 +439,8 @@ def _add_calls(job: str, runs: list[_Run], rows: list[dict]) -> None:
         run.add("failed_calls", int(not good))
         run.answered(row)
         if not good:
-            wrong[id(run)] = str(row.get("outcome") or "failed")
-    for run in runs if job == "titles" else ():
+            wrong[id(run)] = _word(row.get("outcome")) or "failed"
+    for run in runs:
         if run.state == RAN and id(run) in wrong and run.counts["calls"] == run.counts["failed_calls"]:
             run.fail(wrong[id(run)])
 
@@ -420,18 +463,33 @@ def _add_proposals(runs: list[_Run], rows: list[dict]) -> None:
 
 
 def _run_records(home: Path) -> tuple[dict[str, list[dict]], list[str]]:
-    from . import decision_page
+    """Every committed run record by who ran, and the names of those that do
+    not read: all from the one tree HEAD names now, so neither an edit nobody
+    committed nor a commit landing meanwhile can mix in."""
+    from . import gitops
 
     records: dict[str, list[dict]] = {"steward": [], "overseer": []}
-    unreadable = []
-    for path in sorted((home / "cases" / "runs").glob("*.json")):
-        try:
-            data = decision_page.manifest(home, path.stem)
-        except (ValueError, OSError):
-            unreadable.append(path.stem)
-            continue
-        if data.get("actor") in records:
-            records[data["actor"]].append({**data, "run_id": data.get("run_id", path.stem)})
+    unreadable: list[str] = []
+    tree = gitops._git(home, "rev-parse", "--verify", "-q", "HEAD:cases/runs")
+    if tree.returncode == 1:
+        return records, unreadable  # no run was ever committed
+    if tree.returncode:
+        raise gitops.GitOpsError(f"the committed run records could not be read: git exited {tree.returncode}")
+    packed = gitops._git_bytes(home, "archive", "--format=tar", tree.stdout.strip())
+    with tarfile.open(fileobj=io.BytesIO(packed)) as files:
+        for item in files:
+            name = item.name.removesuffix(".json")
+            body = files.extractfile(item) if item.isfile() and "/" not in name and name != item.name else None
+            if body is None:
+                continue
+            try:
+                data = json.loads(body.read())
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or data.get("run_id", name) != name:
+                unreadable.append(name)
+            elif data.get("actor") in records:
+                records[data["actor"]].append({**data, "run_id": name})
     return records, unreadable
 
 
@@ -454,7 +512,8 @@ def _outcomes(record: dict) -> dict[str, int] | None:
 
 
 def _recorded_calls(run: _Run, record: dict, *, count: bool) -> None:
-    """The steward's model calls, from the attempts its run record keeps."""
+    """The steward's model calls, from the attempts its run record keeps,
+    counted only where the journal has not counted them."""
     for packet in record.get("packets") or []:
         for attempt in packet.get("attempts") or [] if isinstance(packet, dict) else []:
             for call in (attempt.get("transient_retry"), attempt) if isinstance(attempt, dict) else ():
@@ -465,37 +524,62 @@ def _recorded_calls(run: _Run, record: dict, *, count: bool) -> None:
                         run.add("failed_calls", int(call.get("failure") is not None))
 
 
+def _nothing_applied(record: dict) -> bool:
+    """Whether a completed overseer run carried out nothing and was refused
+    something: what its journal calls ``refused``, from the record alone."""
+    recipes = record.get("cases")
+    rows = [*(record.get("maintenance") or []), *(
+        row for recipe in (recipes.values() if isinstance(recipes, dict) else ()) if isinstance(recipe, dict)
+        for row in recipe.get("dispositions") or [])]
+    states = {row.get("state") for row in rows if isinstance(row, dict)}
+    return "refused" in states and "applied" not in states
+
+
 def _add_record(job: str, runs: list[_Run], record: dict) -> None:
     """Put one committed run record beside what the journal says of the same
     run: the journal has each attempt's times and reason, the record how the
-    run ended and what it decided, also where the journal is gone."""
+    run ended and what it decided, also where the journal is gone. The record
+    does not date its model calls, so they are used only where one day is
+    the only one they can belong to."""
+    ident = record["run_id"]
     began = chrono.to_dt(record.get("started_at") or record.get("started"))
     resumed = chrono.to_dt(record.get("last_attempt_at")) or began
+    one_day = _day(began) == _day(resumed)
+    word = record.get("outcome")
     if job == "steward":
         end = chrono.to_dt(record.get("completed_at"))
-        state = RAN if end else UNFINISHED
+        state = UNFINISHED if end is None else FAILED if word == "refused" else RAN
     else:
         end = None  # the overseer's record has no time of completion
         state = {"complete": RAN, "closed": FAILED}.get(str(record.get("status")), UNFINISHED)
-    own = [r for r in runs if r.id == record["run_id"]]
-    if began and _day(began) != _day(resumed) and not any(_day(began) in (_day(r.start), r.day) for r in own):
-        runs.append(_Run(UNFINISHED, began, id=record["run_id"]))
+        if state == RAN and _nothing_applied(record):
+            state, word = FAILED, "refused"
+    own = [r for r in runs if r.id == ident]
+    first = next((r for r in own if not r.resumed and _day(began) in (_day(r.start), r.day)), None)
+    if began and first is None and (own or not one_day):
+        # The journal does not have the attempt that opened the run.
+        runs.append(first := _Run(UNFINISHED, began, id=ident))
     run = own[-1] if own else None
+    if run and run is first and run.end and run.day != _day(resumed):
+        run = None  # nor the one that took it up again on a later day
     if run is None:
-        run = _Run(state, resumed, end, id=record["run_id"])
-        runs.append(run)
-        if job == "overseer":
-            run.add("calls", record.get("model_calls"))
+        runs.append(run := _Run(state, resumed, end, id=ident))
         if state == UNFINISHED and isinstance(record.get("unfinished"), list):
             run.add("unfinished", len(record["unfinished"]))
-    elif state != UNFINISHED:
+    elif state == FAILED or state == RAN and run.state == UNFINISHED:
+        run.reason = run.reason if run.state == state else None
         run.state, run.end = state, run.end or end
-        run.reason = None if state == RAN else run.reason
-    if state == FAILED and run.reason is None:
-        run.reason = _line(record.get("outcome")) or "closed"
-    if job == "steward":
-        _recorded_calls(run, record, count=not own)
-        if state == RAN:
+    if run.state == FAILED and run.reason is None:
+        run.reason = _word(word) or "closed"
+    if job == "overseer":
+        # Its calls are all the first attempt's: taking a run up again makes none.
+        caller = first or run
+        if "calls" not in caller.counts:
+            caller.add("calls", record.get("model_calls"))
+    else:
+        if one_day:
+            _recorded_calls(run, record, count=not own)
+        if end:
             run.decided = _outcomes(record)
 
 
@@ -518,8 +602,10 @@ def _cell(runs: list[_Run]) -> dict[str, Any]:
     last = shown[-1]
     spans = [(r.end - r.start).total_seconds() if r.start and r.end else None for r in shown]
     known = [s for s in spans if s is not None]
+    counted = not any(r.loose for r in shown)
     cell: dict[str, Any] = {
-        "state": last.state, "runs": len(tried), "failed_runs": sum(r.state == FAILED for r in tried),
+        "state": last.state, "runs": len(tried) if counted else None,
+        "failed_runs": sum(r.state == FAILED for r in tried) if counted else None,
         "started_at": _iso(shown[0].start), "finished_at": _iso(last.end),
         "secs": round(sum(known), 1) if len(known) == len(spans) else None, "reason": last.reason,
     }
