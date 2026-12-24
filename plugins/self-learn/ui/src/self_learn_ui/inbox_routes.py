@@ -515,7 +515,7 @@ def redo_next(item: dict, rows: list[dict]) -> bool:
     """Whether the decided item's next one-click act is redo (gate r1
     finding 4): the reader's ``undo.redo`` when it says so, else the
     item's transcript, whose last undo/redo row is the last act (the
-    CLI's own ``attention_answers.redo_offered`` reads the same rows)."""
+    CLI reads the same rows for its own ``undo.redo``)."""
     undo = item.get("undo") if isinstance(item.get("undo"), dict) else None
     if undo is None:
         return False

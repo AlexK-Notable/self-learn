@@ -419,13 +419,12 @@ def correct_destination(
 
 def _proposal_rules_topic(proposal: dict | None) -> str | None:
     """The ONE site that derives a record's own analyst-proposed rules
-    topic from its (already-loaded) proposal dict — used by both
-    :func:`proposed_destination`'s passthrough leg and the bucket-row
-    cycle in :func:`build_bucket_model`, so the two can never drift
-    apart. ``None`` unless the proposal names ``destination: claude-md``,
-    ``variant: rules``, and a non-empty ``rules_topic`` — mirrors
-    :func:`~self_learn_ui.routes._rules_topic_of`'s ledger-sourced
-    gate exactly."""
+    topic from its (already-loaded) proposal dict — used by
+    :func:`proposed_destination`'s passthrough leg, the bucket-row cycle
+    in :func:`build_bucket_model` and every POST-rendered action bar
+    (``routes._known_of``), so they can never drift apart. ``None`` unless
+    the proposal names ``destination: claude-md``, ``variant: rules``, and
+    a non-empty ``rules_topic``."""
     proposal = proposal or {}
     if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
         return None

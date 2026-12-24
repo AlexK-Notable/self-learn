@@ -822,12 +822,6 @@ def _hashable(value: Any) -> Hashable:
 # -------------------------------------------------------------------- Bucket
 
 
-def _find_bucket(home: Path, scope: str, name: str) -> ledger.Bucket | None:
-    """The ``(scope, name)`` bucket with its merge clusters, place and
-    project folder, from one read (`ledger.find_bucket`)."""
-    return ledger.find_bucket(home, scope, name)
-
-
 def _place(info: dict | None, name: str) -> dict[str, Any]:
     """Humane lane 1 (proposal §2/§10): a bucket's plain name and folder,
     from lane 0's `self_learn.places` (the same words `status --json`
@@ -1246,7 +1240,7 @@ def detail_page(
     # (`pending_dest is None`) on every ordinary render.
     pending_dest, pending_dest_note = _pending_dest_override(
         request, record_id, dest,
-        known={"scope": location.scope, "rules_topic": _rules_topic_of(bundle.proposal)},
+        known={"scope": location.scope, "rules_topic": models._proposal_rules_topic(bundle.proposal)},
     )
     if pending_dest is not None:
         model = dataclass_replace(
@@ -1805,7 +1799,7 @@ async def settings_set(
 
 def cluster_expand(request: Request, scope: str, name: str, cluster_id: str) -> HTMLResponse:
     home = _home(request)
-    bucket = _find_bucket(home, scope, name)
+    bucket = ledger.find_bucket(home, scope, name)
     if bucket is None:
         return HTMLResponse("<p>bucket not found</p>", status_code=404)
     clusters = bucket.clusters
@@ -2115,23 +2109,6 @@ def _record_scope(request: Request, record_id: str) -> str:
     return location.scope if location is not None else "user"
 
 
-def _rules_topic_of(proposal: dict | None) -> str | None:
-    """U-demand-user §3.4: the record's own analyst-proposed rules topic,
-    iff its proposal names ``destination: claude-md`` and ``variant:
-    rules``; ``None`` on any miss, an unreadable/unparseable proposal, or
-    an unlocatable record. Threads the per-record `o`-cycle through every
-    POST-rendered unarmed action bar (§3.4's blocker fix) — without it
-    the cycle reverts to the scope-level set on every re-render,
-    stranding a human who cycled onto the pathed dest with the bar lying
-    about why. From the ledger, never a client field."""
-    if proposal is None:
-        return None
-    if proposal.get("destination") != "claude-md" or proposal.get("variant") != "rules":
-        return None
-    topic = proposal.get("rules_topic")
-    return topic if isinstance(topic, str) and topic else None
-
-
 def _known_of(entry: "ledger.LessonEntry | None") -> dict[str, Any]:
     """``{"scope": ..., "rules_topic": ...}``, the two keyword arguments
     every unarmed action bar takes, from a lesson read the caller already
@@ -2139,7 +2116,7 @@ def _known_of(entry: "ledger.LessonEntry | None") -> dict[str, Any]:
     (see :func:`_record_scope`)."""
     if entry is None:
         return {"scope": "user", "rules_topic": None}
-    return {"scope": entry.location.scope, "rules_topic": _rules_topic_of(entry.proposal)}
+    return {"scope": entry.location.scope, "rules_topic": models._proposal_rules_topic(entry.proposal)}
 
 
 def _scope_and_topic(request: Request, record_id: str) -> dict[str, Any]:
@@ -2161,7 +2138,7 @@ def _scope_corrected_dest(
 
     U-demand-user §3.3(d')/F3: after correction, a QUALIFIED value is
     kept only when its topic equals the record's OWN proposed topic
-    (:func:`_rules_topic_of`) — never by trusting the echo. A
+    (:func:`models._proposal_rules_topic`) — never by trusting the echo. A
     hand-crafted POST naming a topic the record never proposed falls
     back to the scope's cycle[0], exactly like any other scope-invalid
     suggestion, rather than reaching the route verb and creating a

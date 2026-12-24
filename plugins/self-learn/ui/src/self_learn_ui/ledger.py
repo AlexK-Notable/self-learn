@@ -148,29 +148,14 @@ def _invoke_json(
     non-zero exit, unparseable stdout) becomes ``CliRead(data=None,
     error=...)`` (task pin: CLI invocation failures are explicit model
     states)."""
-    full_env = dict(env if env is not None else os.environ)
-    full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
-    if os.name == "nt":
-        return _windows_json(args, full_env=full_env, label=label, stdin=stdin, timeout=timeout)
+    code, stdout, stderr = _run_cli(args, home=home, env=env, timeout=timeout, stdin=stdin)
+    if code is None:
+        return CliRead(data=None, error=stderr)
+    if code != 0:
+        return CliRead(data=None, error=stderr.strip() or f"{label} exited {code}")
     try:
-        proc = subprocess.run(
-            [_self_learn_bin(), *args],
-            capture_output=True,
-            text=True,
-            env=full_env,
-            timeout=timeout,
-            input=stdin,
-        )
-    except OSError as exc:
-        return CliRead(data=None, error=f"{label} failed to start: {exc}")
-    except subprocess.TimeoutExpired:
-        return CliRead(data=None, error=f"{label} timed out after {timeout:.0f}s")
-    if proc.returncode != 0:
-        message = proc.stderr.strip() or f"{label} exited {proc.returncode}"
-        return CliRead(data=None, error=message)
-    try:
-        return CliRead(data=json.loads(proc.stdout), error=None)
+        return CliRead(data=json.loads(stdout), error=None)
     except json.JSONDecodeError as exc:
         return CliRead(data=None, error=f"{label} produced invalid JSON: {exc}")
 
@@ -201,22 +186,6 @@ def _windows_cli(args: list[str], *, full_env: dict[str, str], timeout: float, l
         return data.decode("utf-8", "replace").replace("\r\n", "\n")
 
     return proc.returncode, text(proc.stdout), text(proc.stderr)
-
-
-def _windows_json(args: list[str], *, full_env: dict[str, str], label: str,
-                  stdin: str | None = None, timeout: float = _CLI_TIMEOUT_SECS) -> CliRead:
-    """Windows: :func:`_invoke_json`'s outcome from :func:`_windows_cli`."""
-    code, stdout, stderr = _windows_cli(
-        args, full_env=full_env, timeout=timeout, label=label,
-        timed_out=f"{label} timed out after {timeout:.0f}s", stdin=stdin)
-    if code is None:
-        return CliRead(data=None, error=stderr)
-    if code != 0:
-        return CliRead(data=None, error=stderr.strip() or f"{label} exited {code}")
-    try:
-        return CliRead(data=json.loads(stdout), error=None)
-    except json.JSONDecodeError as exc:
-        return CliRead(data=None, error=f"{label} produced invalid JSON: {exc}")
 
 
 def list_items(
@@ -328,17 +297,20 @@ class PacketRead:
 
 
 def _run_cli(args: list[str], *, home: Path, env: dict[str, str] | None,
-             timeout: float) -> tuple[int | None, str, str]:
+             timeout: float, stdin: str | None = None) -> tuple[int | None, str, str]:
+    """Run ``self-learn <args>`` and return its exit code, stdout and
+    stderr, or ``(None, "", reason)`` when it could not start or timed
+    out. Without *stdin* its standard input is empty."""
     full_env = dict(env if env is not None else os.environ)
     full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
     if os.name == "nt":
         return _windows_cli(args, full_env=full_env, timeout=timeout, label=label,
-                            timed_out=f"{label} timed out after {timeout:.0f}s")
+                            timed_out=f"{label} timed out after {timeout:.0f}s", stdin=stdin)
     try:
         proc = subprocess.run(
             [_self_learn_bin(), *args], capture_output=True, text=True, env=full_env,
-            timeout=timeout, stdin=subprocess.DEVNULL,
+            timeout=timeout, input=stdin if stdin is not None else "",
         )
     except OSError as exc:
         return None, "", f"{label} failed to start: {exc}"

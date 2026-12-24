@@ -92,7 +92,6 @@ class AskTurn:
     text: str = ""
     tool: str | None = None
     drafts: list[dict] = field(default_factory=list)
-    events: list[dict] = field(default_factory=list)
     finished: bool = False
     #: Humane UI lane 5: the SSE envelope type this turn's events go out
     #: under -- ``ask`` for a question, ``summary`` for "Summarise this".
@@ -109,7 +108,6 @@ class AskTurn:
                 "tool": self.tool, "drafts": list(self.drafts)}
 
     def absorb(self, event: dict) -> None:
-        self.events.append(event)
         ev = event.get("ev")
         if ev in ("done", "error"):
             self.result = dict(event)
