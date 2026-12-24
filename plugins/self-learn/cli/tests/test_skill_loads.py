@@ -361,6 +361,24 @@ def test_report_counts_sessions_per_skill_and_names_the_unloaded_one(tmp_path):
     assert "beta: 1 placed -- 2 session(s)/30d" in text
 
 
+def test_skill_report_defers_zero_until_initial_look_back_finishes(tmp_path, root, monkeypatch):
+    home = make_home(tmp_path)
+    _write_skill_lesson(home, "omega", "lrn-aaaaaac2")
+    _write(root / "project" / f"{SESSION_A}.jsonl", [_first_turn("one")])
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_loads, "LOOK_BACK_SECONDS", 0)
+        assert skill_loads.sweep(home, root=root).files_left == 1
+    events = [{"kind": "skill-load", "skill": "other", "session": SESSION_B, "ts": days_ago(1)}]
+    block = skill_loads.section(home, today=date.today(), events=events)
+    assert block["skills"][0]["sessions_window"] is None
+    text = "\n".join(skill_loads.render_lines(block))
+    assert "history is still being read" in text and "1 file left" in text
+    assert "not loaded since" not in text
+    skill_loads.sweep(home, root=root)
+    block = skill_loads.section(home, today=date.today(), events=events)
+    assert block["skills"][0]["sessions_window"] == 0
+
+
 def test_a_skill_never_loaded_says_since_when_it_was_watched(tmp_path, root):
     home = make_home(tmp_path)
     _write_skill_lesson(home, "omega", "lrn-aaaaaac1")

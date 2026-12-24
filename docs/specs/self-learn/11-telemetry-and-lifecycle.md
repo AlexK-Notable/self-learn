@@ -335,7 +335,9 @@ bucket). For each such skill it prints the placed count, the sessions that loade
 30 days, how many ever, and the last load, or "not loaded since <start>"; before
 any sweep or load it says the loads are not observed and prints no counts
 (`report --json` key `skill_loads`; `state: not-observed` with every count
-null). The block is also a conditions-feed row (`report.skill_loads`), so the
+null). While the initial skill sweep is unfinished, zero counts stay null
+and the report shows how many files remain.
+The block is also a conditions-feed row (`report.skill_loads`), so the
 steward weighs a skill destination with it, and it feeds two overseer health
 rows (02 §3a, S-249). *Fix round after the blind review (2026-12-07):* the
 sweep skips what it cannot read instead of failing. A transcript row that does
@@ -381,9 +383,10 @@ inventory with no lessons gives an empty set. The run log counts files with
 inventories, malformed rows, changed sessions not observed and lesson/session
 rows written. Other sessions and the skill event stream still proceed.
 Every recognised delivery contributes to window counts, including those
-in incomplete sessions. For a rule with no delivery, a zero requires at
-least one session with complete coverage in the window. Otherwise the count
-is null. A session with unread history cannot establish absence.
+in incomplete sessions. For a rule with no delivery, a zero requires a
+finished look-back and at least one session with complete coverage in the
+window. Otherwise the count is null. A session with unread history cannot
+establish absence.
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing

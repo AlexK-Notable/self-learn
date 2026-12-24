@@ -260,6 +260,7 @@ def test_look_back_resumes_newest_first_without_budgeting_appends(tmp_path, monk
     assert first.files_read == 1 and "1 file(s) left" in log[0]
     assert rule_evidence.presence(home, SESSION_B) == set()
     assert rule_evidence.presence(home, SESSION_A) is None
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0005") is None
     assert reads.answer_without_upkeep(home, request)["data"]["look_back"] == {
         "complete": False, "files_left": 1}
 
@@ -270,6 +271,7 @@ def test_look_back_resumes_newest_first_without_budgeting_appends(tmp_path, monk
     assert second.files_read == 2 and "0 file(s) left" in log[-1]
     assert rule_evidence.presence(home, SESSION_A) == set()
     assert rule_evidence.window(home).for_lesson("lrn-cccc0003").warned == 1
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0005").sessions == 0
     assert reads.answer_without_upkeep(home, request)["data"]["look_back"] == {
         "complete": True, "files_left": 0}
     assert skill_loads.sweep(home).files_read == 0
@@ -304,6 +306,43 @@ def test_partial_file_resumes_without_repeating_warnings_or_delaying_appends(tmp
         patch.setattr(skill_loads, "LOOK_BACK_SECONDS", 0)
         assert skill_loads.sweep(home, root=root).files_left == 1
     assert rule_evidence.window(home).for_lesson("lrn-cccc0004").warned == 2
-    assert skill_loads.sweep(home, root=root).files_left == 0
+    # Grow past the measured size during the tail pass. History still
+    # has just one warning left when the clock expires on that warning.
+    _write(main, [warn])
+    scan = skill_loads._scan
+
+    def grow(*args, **kwargs):
+        if kwargs["deadline"] is None:
+            _write(main, [warn])
+        return scan(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_loads, "_scan", grow)
+        patch.setattr(skill_loads, "_monotonic", lambda: clock)
+        patch.setattr(rule_evidence.Scan, "observe", observe)
+        assert skill_loads.sweep(home, root=root).files_left == 0
     assert rule_evidence.presence(home, SESSION_A) == {"lrn-cccc0004"}
-    assert rule_evidence.window(home).for_lesson("lrn-cccc0004").warned == 3
+    assert rule_evidence.window(home).for_lesson("lrn-cccc0004").warned == 5
+    assert skill_loads.sweep(home, root=root).files_read == 0
+
+
+def test_unreadable_history_leaves_session_unknown_without_holding_up_look_back(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    root = tmp_path / "transcripts"
+    _write(root / "project" / f"{SESSION_A}.jsonl", [_first_turn("check"),
+           {"type": "attachment", "timestamp": days_ago(1),
+            "attachment": {"type": "instructions", "files": []}}])
+    agent = root / "project" / SESSION_A / "subagents" / "agent-fake.jsonl"
+    _write(agent, [_first_turn("subagent")])
+    scan = skill_loads._scan
+
+    def unreadable(path, *args, **kwargs):
+        if path == agent:
+            raise PermissionError
+        return scan(path, *args, **kwargs)
+
+    monkeypatch.setattr(skill_loads, "_scan", unreadable)
+    result = skill_loads.sweep(home, root=root)
+    assert result.unreadable == 1 and result.inventories == 1
+    assert result.files_left == 0
+    assert rule_evidence.presence(home, SESSION_A) is None

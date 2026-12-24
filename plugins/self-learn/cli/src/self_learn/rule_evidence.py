@@ -293,11 +293,11 @@ class Window:
 
     def for_lesson(self, lesson: str) -> Counts | None:
         """Distinct sessions, last delivery, sessions per way, and hook
-        totals in this window. Any delivery proves presence. Only a known
-        session supports zero for a missing lesson, otherwise return None."""
+        totals in this window. Any delivery proves presence. Zero requires
+        a known session and a completed look-back. Otherwise return None."""
         if lesson in self.lessons:
             return self.lessons[lesson]
-        return Counts() if self.observed_sessions else None
+        return Counts() if self.observed_sessions and self.files_left == 0 else None
 
 
 def window(home: Path | str, *, days: int = 30, now: datetime | None = None) -> Window:

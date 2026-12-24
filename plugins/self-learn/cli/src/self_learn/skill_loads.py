@@ -488,7 +488,8 @@ def sweep(
                     files[str(path)] = entry
                     continue
                 cursor = cursors[source]
-                reset = size < cursor.position
+                # The tail pass can read past the size measured before the sweep.
+                reset = work is current and size < cursor.position
                 if reset:
                     cursor = rule_evidence.Cursor()
                 previous = cursor.history_at if deadline is not None else cursor.position
@@ -498,6 +499,10 @@ def sweep(
                     loads = _scan(path, entry["offset"], scan, deadline=deadline)
                 except OSError:
                     result.unreadable += 1
+                    if work is history:
+                        # As for a vanished file, close history without claiming coverage.
+                        scans[source] = rule_evidence.Scan(session, previous, cursor.position, bad_rows=1)
+                        touched.add(session)
                     continue
                 files[str(path)] = entry
                 scans[source] = scan
@@ -522,8 +527,13 @@ def sweep(
             result.files_left, result.unobserved = rule_evidence.coverage(cache, touched - excluded)
         except (OSError, sqlite3.Error):
             result.evidence_unavailable = True
-    if result.files_left == 0 and state.pop("initial_look_back", False):
-        state.setdefault("observed_since", chrono.now_iso(now))
+    if state.get("initial_look_back"):
+        if result.files_left == 0:
+            state.pop("initial_look_back")
+            state.pop("files_left", None)
+            state.setdefault("observed_since", chrono.now_iso(now))
+        else:
+            state["files_left"] = result.files_left
         _save_state(cache, state)
     elif not read:
         _save_state(cache, state)
@@ -743,9 +753,15 @@ def section(
                 "settling": bool(since_days is not None and since_days < window_days),
             }
         )
+    if state.get("initial_look_back"):
+        for row in rows:
+            for key in ("sessions_window", "sessions_all_time", "sessions_since_text_written"):
+                if row[key] == 0:
+                    row[key] = None
     rows.sort(key=lambda r: (r["sessions_window"] or 0, -r["placed"], r["skill"]))
     return {
         "state": "ok" if observed else "not-observed",
+        **({"files_left": state.get("files_left")} if state.get("initial_look_back") else {}),
         "observation_start": observation_start,
         "first_sweep_at": state.get("first_sweep_at"),
         "last_sweep_at": state.get("last_sweep_at"),
@@ -764,7 +780,11 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
     rows = block.get("skills") or []
     window = block.get("window_days")
     lines = ["", f"Skill loads (sessions that loaded each skill holding placed lessons, {window}d window):"]
-    if block.get("state") != "ok":
+    if "files_left" in block:
+        left = block["files_left"]
+        remaining = f" ({left} file{'s' if left != 1 else ''} left)" if left is not None else ""
+        lines.append(f"  Skill history is still being read{remaining}")
+    elif block.get("state") != "ok":
         lines.append(
             "  NOT OBSERVED YET -- no sweep of the transcripts has run on this machine and no "
             "skill-load event is on file; the nightly mine starts it. Every load count below is "
@@ -787,7 +807,7 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
     for row in rows:
         owner = {"self-learn": ", self-learn's", "registered": ", registered"}.get(str(row.get("owner")), "")
         if row.get("sessions_window") is None:
-            loads = "loads: ABSENT (not observed)"
+            loads = "load count pending" if "files_left" in block else "loads: ABSENT (not observed)"
         elif row.get("last_loaded") is None:
             loads = f"0 sessions/{window}d, not loaded since {str(block.get('observation_start'))[:10]}"
         else:
@@ -795,7 +815,7 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
                 f"{row['sessions_window']} session(s)/{window}d, "
                 f"{row['sessions_all_time']} ever, last loaded {str(row['last_loaded'])[:10]}"
             )
-        if row.get("text_last_written") and row.get("sessions_window") is not None:
+        if row.get("text_last_written") and row.get("sessions_since_text_written") is not None:
             # S-252: a recent rewrite is still on trial
             loads += (
                 f"; text written {str(row['text_last_written'])[:10]}, "
