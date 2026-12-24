@@ -3134,41 +3134,6 @@ def _dry_run_items(
                         )
                     )
                     continue
-                # actor == "overseer": preview the SAME two-tier outcome
-                # `_dispatch` would apply — "placed only" (gate false)
-                # or "activated" (gate true) — after route's own
-                # preflight (`route_dry_run`) still clears, and without
-                # ever calling `hook_activation.activate` (BAT9: a dry
-                # run writes nothing at all, ledger AND hosts).
-                dr = verbs.route_dry_run(
-                    home, item.id, dest=item.fields.get("dest"),
-                    note=item.fields.get("note"),
-                    follow_up=_sheet_follow_up(item.fields),
-                    hook_input=item.fields.get("hook"),
-                    rules_paths=item.fields.get("rules_paths"),
-                    allow_empty_glob=item.fields.get("allow_empty_glob") is True,
-                    record_override=overlay.get(item.id),
-                )
-                if dr.would_refuse:
-                    result.items.append(
-                        DryRunItem(
-                            n=item.n, id=item.id, verb=item.verb,
-                            state="would-refuse",
-                            detail="; ".join(dr.would_refuse),
-                            route_preview=dr.to_json(),
-                            kind=_preview_kind(dr.refusal_errors),
-                        )
-                    )
-                    continue
-                label = "activated" if hook_activation else "placed only"
-                result.items.append(
-                    DryRunItem(
-                        n=item.n, id=item.id, verb=item.verb, state="would-apply",
-                        detail=f"{actor} path: route, then hook {label}",
-                        route_preview=dr.to_json(),
-                    )
-                )
-                continue
             dr = verbs.route_dry_run(
                 home, item.id, dest=item.fields.get("dest"),
                 note=item.fields.get("note"),
@@ -3179,9 +3144,13 @@ def _dry_run_items(
                 record_override=overlay.get(item.id),
             )
             state = "would-refuse" if dr.would_refuse else "would-apply"
+            detail = "; ".join(dr.would_refuse) or None
+            if is_hook_dest and not dr.would_refuse:
+                label = "activated" if hook_activation else "placed only"
+                detail = f"{actor} path: route, then hook {label}"
             result.items.append(
                 DryRunItem(n=item.n, id=item.id, verb=item.verb, state=state,
-                           detail="; ".join(dr.would_refuse) or None,
+                           detail=detail,
                            route_preview=dr.to_json(),
                            kind=(_preview_kind(dr.refusal_errors)
                                  if dr.would_refuse else None))
@@ -3232,6 +3201,25 @@ def run(
             home, items, no_push=no_push, actor=actor,
             hook_activation=hook_activation, continuation=continuation,
             checkpoint=checkpoint,
+        )
+
+
+def _check_continuation_record(
+    home: Path, items: list[SheetItem], idx: int, result: BatchResult
+) -> None:
+    """Look up the path afresh in both the classification and dispatch spans."""
+    item = items[idx]
+    try:
+        path = find_record_path(home, item.id)
+    except LedgerOpsError:
+        return
+    dirty = gitops.dirty_paths(home, path)
+    if dirty:
+        raise BookkeepingHalt(
+            "batch continuation refuses uncommitted record "
+            f"state before item {item.n}: {dirty}",
+            result,
+            list(items[idx:]),
         )
 
 
@@ -3391,22 +3379,7 @@ def _run_items(
                             item_recovered.rolled_forward
                         )
                         result.recovered_restored.extend(item_recovered.restored)
-                        try:
-                            item_path = find_record_path(home, item.id)
-                        except LedgerOpsError:
-                            item_path = None
-                        dirty = (
-                            gitops.dirty_paths(home, item_path)
-                            if item_path is not None
-                            else []
-                        )
-                        if dirty:
-                            raise BookkeepingHalt(
-                                "batch continuation refuses uncommitted record "
-                                f"state before item {item.n}: {dirty}",
-                                result,
-                                list(items[idx:]),
-                            )
+                        _check_continuation_record(home, items, idx, result)
                         already_applied, unreadable = _classify_or_refuse(
                             home,
                             item,
@@ -3471,22 +3444,7 @@ def _run_items(
                         result.recovered_restored.extend(
                             dispatch_recovered.restored
                         )
-                        try:
-                            item_path = find_record_path(home, item.id)
-                        except LedgerOpsError:
-                            item_path = None
-                        dirty = (
-                            gitops.dirty_paths(home, item_path)
-                            if item_path is not None
-                            else []
-                        )
-                        if dirty:
-                            raise BookkeepingHalt(
-                                "batch continuation refuses uncommitted record "
-                                f"state before item {item.n}: {dirty}",
-                                result,
-                                list(items[idx:]),
-                            )
+                        _check_continuation_record(home, items, idx, result)
                     head_before = (
                         gitops.head_sha(home) if continuation is not None else None
                     )

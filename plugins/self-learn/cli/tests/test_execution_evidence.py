@@ -1376,3 +1376,25 @@ def test_a_host_outcome_failure_after_its_ledger_commit_still_halts(tmp_path, mo
     assert "after its ledger commit landed" in str(info.value)
     assert [(item.n, item.state) for item in info.value.result.items] == [(1, "refused")]
     assert Record.from_path(find_record_path(home, rid)).status == "pending"
+
+
+def test_continuation_rechecks_dirty_record_before_dispatch(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    rid = "lrn-acde1234"
+    _seed_pending(home, rid)
+    path = find_record_path(home, rid)
+    classify = batch._classify_or_refuse
+
+    def classify_then_edit(*args, **kwargs):
+        result = classify(*args, **kwargs)
+        path.write_text(path.read_text() + "\nmanual edit\n")
+        return result
+
+    monkeypatch.setattr(batch, "_classify_or_refuse", classify_then_edit)
+    with pytest.raises(batch.BookkeepingHalt, match="uncommitted") as raised:
+        batch.run(
+            home, _route_then_reject(rid), no_push=True, actor="steward",
+            continuation=_fresh_continuation(), checkpoint=lambda _: {"state": "ok"},
+        )
+    assert [item.n for item in raised.value.untouched_tail] == [1, 2]
+    assert "manual edit" in path.read_text()
