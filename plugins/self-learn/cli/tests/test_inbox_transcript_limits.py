@@ -358,6 +358,7 @@ assert any(e.get('context') for e in packet['evidence'])
 record = sys.argv[2]
 requests = {
     'attention': {}, 'list': {}, 'status': {}, 'report': {}, 'mine-status': {}, 'config': {},
+    'rule-use': {},
     'locate': {'record_id': record}, 'record': {'record_id': record},
     'lessons': {'record_ids': [record], 'records': True, 'next': True}, 'buckets': {},
     'bucket': {'scope': 'user', 'name': 'unbucketed', 'queue': True, 'lesson_ids': [record]},

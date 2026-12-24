@@ -49,6 +49,8 @@ health-detail   jobs, word limits and the premise checks, with
 nightly-week    seven nights of steward runs
 user-model      what self-learn believes about the person
 user-discussion one conversation about that model
+rule-use        every rule in use: sessions reached, times set off,
+                judgements, reports that it came back
 =============== ====================================================
 
 The first seven answer what the command shown prints. The rest have no
@@ -107,6 +109,7 @@ from typing import Any, Callable
 from .primitives.chrono import calendar_days
 
 from . import reads_wire as wire
+from . import rule_use
 
 #: Requests answered at once. More wait their turn for a moment and are
 #: then told to ask the command.
@@ -664,6 +667,7 @@ READS: dict[str, Callable[[Path, dict], Any]] = {
     "list": _read_list,
     "status": _read_status,
     "report": _read_report,
+    "rule-use": rule_use.read,
     "mine-status": _read_mine_status,
     "config": _read_config,
     "locate": _read_locate,

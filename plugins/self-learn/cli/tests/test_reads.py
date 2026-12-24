@@ -166,7 +166,7 @@ def test_only_reads_are_offered():
     assert sorted(reads.READS) == [
         "attention", "bucket", "buckets", "case-reason", "config", "decisions", "health-detail",
         "host-add-info", "host-state", "inbox-item", "lessons", "library", "list", "locate",
-        "mine-status", "nightly-run", "nightly-week", "packet", "record", "report", "status",
+        "mine-status", "nightly-run", "nightly-week", "packet", "record", "report", "rule-use", "status",
         "summary-state", "user-discussion", "user-model", "weekly-archive", "weekly-report",
     ]
 

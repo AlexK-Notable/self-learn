@@ -325,8 +325,9 @@ skill per file, then flushes. It skips a session whose first user turn is
 self-learn's own prompt (the miner's M-5 test) and a session in
 `miner.skip_sessions`. It was chosen over a hook on the Skill tool because a
 hook never sees a typed `/<name>`, needs a `settings.json` entry on every
-machine, and cannot look back; the first sweep covers every transcript still on
-disk and records the earliest row time it saw as `observed_since`. Readers
+machine, and cannot look back. The initial look-back covers every transcript
+still on disk across as many nights as needed and records the earliest row time
+it saw as `observed_since`. Readers
 count sessions, not events, so a re-read after a lost cache or a load in both
 a session and its subagent counts once. `self-learn report` counts each current lesson under the skill it compiles into
 (`new-skill` from any bucket, or `skill-md` and `reference` in that skill's
@@ -334,7 +335,9 @@ bucket). For each such skill it prints the placed count, the sessions that loade
 30 days, how many ever, and the last load, or "not loaded since <start>"; before
 any sweep or load it says the loads are not observed and prints no counts
 (`report --json` key `skill_loads`; `state: not-observed` with every count
-null). The block is also a conditions-feed row (`report.skill_loads`), so the
+null). While the initial skill sweep is unfinished, zero counts stay null
+and the report shows how many files remain.
+The block is also a conditions-feed row (`report.skill_loads`), so the
 steward weighs a skill destination with it, and it feeds two overseer health
 rows (02 §3a, S-249). *Fix round after the blind review (2026-12-07):* the
 sweep skips what it cannot read instead of failing. A transcript row that does
@@ -345,6 +348,45 @@ number, a `skills` value that is not a list of names) reads as a file not read
 yet; the state is then saved as usual. Before, one such row or entry raised out
 of the sweep, the state was never saved, and the same failure repeated every
 night.
+
+**Rule delivery (2026-12-24).** The same nightly pass records local
+evidence in `<cache>/skill-loads/rule-evidence.sqlite3`. This is a rebuildable
+cache, with no new tracked telemetry kind. The first pass covers the retained
+transcripts even on a machine that already swept skills. It processes
+only complete lines. Each night gives the look-back 300 seconds, newest
+files first by modification time. It checkpoints small batches of files
+and resumes unfinished history from the last saved byte. New appends have
+their own cursor and run outside this budget, even for a file whose earlier
+bytes are pending. The log and `rule-use` give completion and files left.
+Confirmed SQLite corruption or missing tables trigger a logged rebuild
+from retained transcripts. A busy database stays intact for a later run.
+The evidence offsets and observations commit together. A retry cannot count
+a warning twice. A shorter file replaces its own contribution. Removing a
+transcript does not erase a recorded observation, but losing the cache limits
+the next backfill to the files that remain.
+
+One row per session and lesson id holds dated deliveries, including repeats
+so a window can cut through a resumed session. Subagents count under their
+parent. The stored evidence contains ids, hashed file keys, times, counts
+and ways of delivery, never transcript text. Count the lesson marker at the
+end of its own line in `instructions.files` (except AutoMem), `nested_memory`
+or the actual text of a skill load as `start`, `on_demand` or `skill`.
+Count a self-learn warning in `hook_additional_context` as `warned`, and a
+self-learn PreToolUse hook error in a failed tool result as `blocked`.
+A guard reporting that it is failing closed counts only toward the run's
+`guard_errors`, never as a delivery or block.
+Reaching a session says nothing about whether the agent paid attention.
+
+These rows are internal to Claude Code. A missing or unreadable inventory
+or a malformed row makes that session's presence unknown. An understood
+inventory with no lessons gives an empty set. The run log counts files with
+inventories, malformed rows, changed sessions not observed and lesson/session
+rows written. Other sessions and the skill event stream still proceed.
+Every recognised delivery contributes to window counts, including those
+in incomplete sessions. For a rule with no delivery, a zero requires a
+finished look-back and at least one session with complete coverage in the
+window. Otherwise the count is null. A session with unread history cannot
+establish absence.
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
