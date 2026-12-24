@@ -45,6 +45,7 @@ from self_learn.records import Record
 
 from support import (
     commit_all,
+    failing_git_shim,
     git,
     hook_proposal_fields,
     init_repo,
@@ -1067,3 +1068,24 @@ def test_prune_preserves_unexpected_file_after_commit(tmp_path, monkeypatch):
     result = verbs.bucket_prune(home, no_push=True)
     assert late.read_text() == "unsaved lesson"
     assert not result.pruned
+
+
+@pytest.mark.parametrize("with_meta", [True, False])
+def test_prune_empty_commit_failure_reports_prior_removal(tmp_path, monkeypatch, capsys, with_meta):
+    home = make_env(tmp_path).ledger
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    bucket = home / "projects" / "example"
+    bucket.mkdir()
+    meta = bucket / "meta.yaml"
+    if with_meta:
+        meta.write_text("path: example\n")
+    failing_git_shim(tmp_path, monkeypatch).touch()
+    rc = cli.main(["bucket", "prune", "--no-push"])
+    err = capsys.readouterr().err
+    assert "simulated git commit failure" in err
+    if with_meta:
+        assert not meta.exists()
+        assert rc == 7 and "WRITE NOT COMMITTED" in err
+        assert str(meta) in err and "Repair: self-learn bucket prune" in err
+    else:
+        assert bucket.is_dir() and rc == 6

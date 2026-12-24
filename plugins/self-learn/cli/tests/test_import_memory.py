@@ -436,3 +436,19 @@ def test_import_commits_readable_topics_around_unreadable_file(tmp_path, bad_byt
     assert f"unreadable {bad.name}" in report.summary()
     assert git(home, "status", "--porcelain").stdout == ""
     assert all(rid in git(home, "show", "--name-only", "HEAD").stdout for rid in report.created)
+
+
+def test_prune_skips_unreadable_topic_and_keeps_its_index_line(tmp_path):
+    home, memory_dir, project = setup(tmp_path)
+    report = _import(home, memory_dir, project)
+    for name in ("beacon-host.md", "review-doctrine.md"):
+        resolve_record(home, id_for(report, name), "rejected")
+    bad = memory_dir / "beacon-host.md"
+    bad.write_bytes(bytes([255]))
+
+    prune = prune_memory(home, memory_dir)
+    assert "unreadable beacon-host.md" in prune.summary()
+    assert bad.read_bytes() == bytes([255])
+    index = (memory_dir / "MEMORY.md").read_text(encoding="utf-8")
+    assert bad.name in index and "review-doctrine.md" not in index
+    assert [name for _, name, _ in prune.pruned] == ["review-doctrine.md"]

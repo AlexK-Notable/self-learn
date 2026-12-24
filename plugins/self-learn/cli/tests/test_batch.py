@@ -1249,3 +1249,14 @@ def test_sheet_flags_require_yaml_booleans(verb, field, extra):
         assert parsed[1].fields[field] is value
     with pytest.raises(batch.BatchError, match=f"item 2.*{field}"):
         batch.parse_sheet(sheet + '"false"', source="sheet")
+
+
+def test_blank_sheet_flags_are_unset():
+    items = batch.parse_sheet(
+        "version: 1\nitems:\n"
+        "  - id: lrn-d0000001\n    verb: route\n    allow_empty_glob:\n"
+        "  - id: lrn-d0000002\n    verb: confirm-recurrence\n    event: example\n    tolerate:\n",
+        source="sheet",
+    )
+    assert items[0].fields.get("allow_empty_glob") is None
+    assert items[1].fields.get("tolerate") is None

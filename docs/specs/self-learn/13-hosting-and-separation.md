@@ -1399,9 +1399,9 @@ self-learn just created, or an existing EMPTY non-repo directory) — no
 intent can exist there, and each site is pinned to a literal `with
 gitops.commit_lock(…)` form the walker can see (`ledger.py`, the
 manual-`__enter__` note). `init_home`'s step-6 take is NOT exempt: that
-step mutates an EXISTING home — layout top-up, and an initial
-`--allow-empty` commit of whatever is staged when `HEAD` is absent,
-which under a STOP could be the stuck intent's own staged rename — so
+step tops up an EXISTING home and, when `HEAD` is absent, makes an
+empty initial commit with `--only --allow-empty`. Files already staged
+stay staged and out of the commit. Since this step changes the home,
 that one take converts to the wrapper, keeping its guard widened to the
 refusal type so `init` still refuses cleanly instead of leaking a
 traceback (the site's own comment names that signature) (re-read

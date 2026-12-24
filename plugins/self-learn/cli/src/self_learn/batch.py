@@ -942,7 +942,7 @@ def parse_sheet(text: str, *, source: Path | str, home: Path | str | None = None
                 f"key(s): {sorted(missing)}"
             )
         for flag in ("allow_empty_glob", "tolerate"):
-            if flag in raw and not isinstance(raw[flag], bool):
+            if raw.get(flag) is not None and not isinstance(raw[flag], bool):
                 raise BatchError(f"batch {path}: item {n} ({verb}): {flag} must be a boolean")
         # Fold r1 (F3): `by`, where permitted, is validated against the
         # SAME closed set `route`/`revise` already enforce at dispatch --

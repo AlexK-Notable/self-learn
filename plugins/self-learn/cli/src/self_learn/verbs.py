@@ -15126,11 +15126,16 @@ def bucket_prune(
                 return BucketPruneResult(pruned=[], dry_run=False)
             message = f"self-learn: bucket prune {len(candidates)} empty bucket(s)"
             touched: list[Path] = []
+            removed_untracked: list[Path] = []
             for b in candidates:
                 meta = b.path / "meta.yaml"
                 try:
-                    if _remove_file(home, meta) and gitops.known_paths(home, [meta]):
+                    if not _remove_file(home, meta):
+                        continue
+                    if gitops.known_paths(home, [meta]):
                         touched.append(meta)
+                    else:
+                        removed_untracked.append(meta)
                 except gitops.GitOpsError as exc:
                     # M-D fold r3 (MINOR): built HERE, not inside
                     # `_remove_file` — this loop is the only place that
@@ -15145,7 +15150,16 @@ def bucket_prune(
             if touched:
                 _, sha = _commit_ledger(home, touched, message, None)
             else:
-                sha = gitops.commit_empty(home, message)
+                try:
+                    sha = gitops.commit_empty(home, message)
+                except gitops.GitOpsError as exc:
+                    if not removed_untracked:
+                        raise  # The directory cleanup has not run yet.
+                    # Git cannot stage a deletion of a file it never tracked.
+                    raise gitops.HalfWrittenError(
+                        f"removed untracked metadata {', '.join(map(str, removed_untracked))}: {exc}",
+                        repair="self-learn bucket prune --no-push",
+                    ) from exc
             pruned = []
             for b in candidates:
                 # Git may already have removed the directory. Never unlink

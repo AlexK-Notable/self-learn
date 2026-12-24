@@ -212,6 +212,7 @@ class PruneReport:
     refused_in_flight: list[tuple[str, str, str]] = field(default_factory=list)
     drifted: list[tuple[str, str, str]] = field(default_factory=list)
     missing: list[tuple[str, str, str]] = field(default_factory=list)
+    unreadable: list[tuple[str, str, str]] = field(default_factory=list)
 
     def summary(self) -> str:
         verb = "would prune" if self.dry_run else "pruned"
@@ -231,6 +232,8 @@ class PruneReport:
             )
         for rid, fname, status in self.missing:
             lines.append(f"  = {fname} already absent ({rid}, {status})")
+        for rid, fname, status in self.unreadable:
+            lines.append(f"  ! unreadable {fname} — left alone ({rid}, {status})")
         return "\n".join(lines)
 
 
@@ -349,7 +352,12 @@ def prune_memory(home: Path, memory_dir: Path, dry_run: bool = False) -> PruneRe
                         _drop_index_line(memory_dir, filename)
                     report.missing.append(item)
                     continue
-                if sha_anchor(target.read_text(encoding="utf-8")) != sha:
+                try:
+                    text = target.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    report.unreadable.append(item)
+                    continue
+                if sha_anchor(text) != sha:
                     report.drifted.append(item)  # changed since import
                     continue
                 if not dry_run:
