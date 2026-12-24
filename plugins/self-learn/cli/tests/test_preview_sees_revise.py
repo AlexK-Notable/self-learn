@@ -32,6 +32,7 @@ from ruamel.yaml import YAML
 
 from self_learn import batch, steward, verbs
 from self_learn.ledger_ops import (
+    ProposalError,
     create_record,
     find_record_path,
     stamp_proposal,
@@ -378,3 +379,16 @@ def test_route_dry_run_never_changes_the_override_it_is_given(env):
     preview = verbs.route_dry_run(env.ledger, X, dest="skill-md", record_override=override)
     assert preview.would_refuse == []  # positive control: a full route preview ran
     assert override.to_text() == before
+
+
+def test_revise_bad_proposal_leaves_both_files_untouched(env):
+    _seed(env, X, instruction=TWO)
+    path = find_record_path(env.ledger, X)
+    proposal = path.parent.parent / "proposals" / f"{X}.yaml"
+    proposal.parent.mkdir(exist_ok=True)
+    proposal.write_text("broken: [\n")
+    commit_all(env.ledger, "malformed proposal")
+    before = path.read_bytes(), proposal.read_bytes(), git(env.ledger, "rev-parse", "HEAD").stdout
+    with pytest.raises(ProposalError, match="unparseable YAML"):
+        verbs.revise(env.ledger, X, section="Instruction", text=ONE, because="clarify", no_push=True)
+    assert (path.read_bytes(), proposal.read_bytes(), git(env.ledger, "rev-parse", "HEAD").stdout) == before

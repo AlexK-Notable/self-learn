@@ -75,7 +75,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 from collections import Counter
@@ -11710,17 +11709,18 @@ def followup_done(
     body — ``resolution_note`` stays write-once and untouched (02 §2)."""
     home = Path(home)
     _by_trailer(by)  # S-102: validates before any lock is taken
-    path, record = _preflight_followup_done(home, record_id, note=note)
+    _preflight_followup_done(home, record_id, note=note)
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        try:
-            record.complete_follow_up(done_note=note)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
         message = f"self-learn: follow-up done on {record_id}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
+            path, record = _preflight_followup_done(home, record_id, note=note)
+            try:
+                record.complete_follow_up(done_note=note)
+            except RecordError as exc:
+                raise VerbError(str(exc)) from exc
             record.write(path)
             staged, sha = _stage_and_commit(
                 home, [path], message,
@@ -12847,17 +12847,18 @@ def link_contradicts(
     ``self-learn: link lrn-… contradicts <target>``."""
     home = Path(home)
     _by_trailer(by)  # S-102: validates before any lock is taken
-    path, record = _preflight_link_contradicts(home, record_id, target, note=note)
+    _preflight_link_contradicts(home, record_id, target, note=note)
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        try:
-            record.append_contradicts(target)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
         message = f"self-learn: link {record_id} contradicts {target}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
+            path, record = _preflight_link_contradicts(home, record_id, target, note=note)
+            try:
+                record.append_contradicts(target)
+            except RecordError as exc:
+                raise VerbError(str(exc)) from exc
             record.write(path)
             staged, sha = _stage_and_commit(
                 home, [path], message,
@@ -15082,15 +15083,14 @@ def _bucket_is_empty(bucket_dir: Path) -> bool:
     holding an orphan proposal (no record) is **not** empty — pruning it
     would lose that proposal (M51's own guard; §2.6 measured 2 such
     buckets live)."""
-    for sub in ("pending", "resolved"):
-        d = bucket_dir / sub
-        if d.is_dir() and any(d.glob("lrn-*.md")):
-            return False
-    proposals = bucket_dir / "proposals"
-    if proposals.is_dir() and any(f.is_file() for f in proposals.rglob("*")):
+    if bucket_dir.is_symlink() or not bucket_dir.is_dir():
         return False
     for entry in bucket_dir.rglob("*"):
-        if entry.is_file() and entry.name != "meta.yaml":
+        if entry.is_symlink():
+            return False
+        if entry.is_dir():
+            continue
+        if entry != bucket_dir / "meta.yaml" or not entry.is_file():
             return False
     return True
 
@@ -15119,14 +15119,17 @@ def bucket_prune(
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        message = f"self-learn: bucket prune {len(candidates)} empty bucket(s)"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
+            candidates = [b for b in candidates if _bucket_is_empty(b.path)]
+            if not candidates:
+                return BucketPruneResult(pruned=[], dry_run=False)
+            message = f"self-learn: bucket prune {len(candidates)} empty bucket(s)"
             touched: list[Path] = []
             for b in candidates:
                 meta = b.path / "meta.yaml"
                 try:
-                    if _remove_file(home, meta):
+                    if _remove_file(home, meta) and gitops.known_paths(home, [meta]):
                         touched.append(meta)
                 except gitops.GitOpsError as exc:
                     # M-D fold r3 (MINOR): built HERE, not inside
@@ -15139,16 +15142,41 @@ def bucket_prune(
                     raise gitops.HalfWrittenError.for_commit(
                         home, message, [*touched, meta], exc
                     ) from exc
-            staged, sha = _commit_ledger(home, touched, message, None)
+            if touched:
+                _, sha = _commit_ledger(home, touched, message, None)
+            else:
+                sha = gitops.commit_empty(home, message)
+            pruned = []
             for b in candidates:
-                if b.path.is_dir():
-                    shutil.rmtree(b.path, ignore_errors=True)
+                # Git may already have removed the directory. Never unlink
+                # a late arrival, even from a writer outside our lock.
+                for directory, _, _ in os.walk(b.path, topdown=False):
+                    with contextlib.suppress(OSError):
+                        Path(directory).rmdir()
+                if not b.path.exists():
+                    pruned.append(b.path)
         push = _push_ledger(home, no_push)
         return BucketPruneResult(
-            pruned=[b.path for b in candidates], dry_run=False, commit_sha=sha, push=push
+            pruned=pruned, dry_run=False, commit_sha=sha, push=push
         )
     finally:
         hold.release()
+
+
+def _preflight_followup_add(home: Path, record_id: str, note: str | None) -> tuple[Path, Record]:
+    path = find_record_path(home, record_id)  # pending OR resolved
+    _scan_or_refuse([path], note)
+    try:
+        _, record = require_status(home, record_id, ROUTED_ONLY, verb="followup-add")
+    except LedgerOpsError as exc:
+        raise VerbError(str(exc)) from exc
+    existing = (record.routing or {}).get("follow_up")
+    if existing:
+        raise VerbError(
+            f"lrn-{record_id[4:]} already has an open follow-up: "
+            f"{existing.get('action')} — `followup done` clears it first"
+        )
+    return path, record
 
 
 def followup_add(
@@ -15183,18 +15211,7 @@ def followup_add(
     below."""
     home = Path(home)
     _by_trailer(by)  # S-102: validates before any lock is taken
-    path = find_record_path(home, record_id)  # pending OR resolved
-    _scan_or_refuse([path], note, texts=(("--action", action), ("--unblocks-on", unblocks_on)))
-    try:
-        _, record = require_status(home, record_id, ROUTED_ONLY, verb="followup-add")
-    except LedgerOpsError as exc:
-        raise VerbError(str(exc)) from exc
-    existing = (record.routing or {}).get("follow_up")
-    if existing:
-        raise VerbError(
-            f"lrn-{record_id[4:]} already has an open follow-up: "
-            f"{existing.get('action')} — `followup done` clears it first"
-        )
+    _preflight_followup_add(home, record_id, note)
     follow_up: dict[str, object] = {"action": action}
     if unblocks_on is not None:
         follow_up["unblocks_on"] = unblocks_on
@@ -15205,13 +15222,15 @@ def followup_add(
     except RecordError as exc:
         raise VerbError(str(exc)) from exc
 
+    _scan_or_refuse([], None, texts=(("--action", action), ("--unblocks-on", unblocks_on)))
+
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
         message = f"self-learn: follow-up add {record_id}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
-            record = Record.from_path(path)  # fresh read under the lock
+            path, record = _preflight_followup_add(home, record_id, note)
             try:
                 record.set_follow_up(action, unblocks_on=unblocks_on, note=note)
             except records_mod.MutationError as exc:
@@ -15227,9 +15246,7 @@ def followup_add(
                 # pre-lock shape check instead of calling the shipped
                 # validator) into an indistinguishable VerbError, which
                 # hollowed out META1's own named mutation. `MutationError`
-                # (record has no routing block; record is not `routed`)
-                # is a genuine race between the pre-lock read and this
-                # fresh one -- that, and only that, is what this catches.
+                # (e.g. a missing routing block) is all this catches.
                 raise VerbError(str(exc)) from exc
             record.write(path)
             staged, sha = _commit_ledger(
@@ -15677,14 +15694,15 @@ def revise(
                 # M-A's lesson, applied here too: never a blanket
                 # `except RecordError`).
                 raise VerbError(str(exc)) from exc
-            record.write(path)
-            touched = [path]
             proposal_path = path.parent.parent / "proposals" / f"{record_id}.yaml"
-            if proposal_path.is_file():
-                data = read_proposal(proposal_path)
+            data = read_proposal(proposal_path) if proposal_path.is_file() else None
+            if data is not None:
                 data["revised_at"] = _now_iso()
                 if by is not None:
                     data["revised_by"] = by
+            record.write(path)
+            touched = [path]
+            if data is not None:
                 _dump_yaml(data, proposal_path)
                 touched.append(proposal_path)
             staged, sha = _commit_ledger(

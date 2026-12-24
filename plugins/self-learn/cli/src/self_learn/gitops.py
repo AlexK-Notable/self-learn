@@ -765,6 +765,14 @@ def commit(
     return _git_ok(repo, "rev-parse", "HEAD").stdout.strip()
 
 
+def commit_empty(repo: Path, message: str) -> str:
+    """Record a directory-only ledger change without taking staged files."""
+    body = attribution.stamp(None)
+    _git_ok(repo, "commit", "--only", "--allow-empty", "-q", "-m", message,
+            *(("-m", body) if body else ()))
+    return head_sha(repo)
+
+
 def stage_and_commit(
     root: Path,
     paths: Iterable[Path | str],

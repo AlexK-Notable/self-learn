@@ -454,3 +454,16 @@ def test_init_does_not_create_parent_chain(tmp_path):
     with pytest.raises(InitError):
         init_home(deep)
     assert not (tmp_path / "a").exists()
+
+
+def test_init_preserves_staged_document_in_unborn_repo(tmp_path):
+    home = tmp_path / "ledger"
+    init_repo(home)
+    (home / "draft.txt").write_text("pending work")
+    git(home, "add", "draft.txt")
+    before = git(home, "ls-files", "--stage").stdout
+    result = init_home(home)
+    assert result.made_head and _has_head(home)
+    assert git(home, "ls-tree", "HEAD").stdout == ""
+    assert git(home, "ls-files", "--stage").stdout == before
+    assert git(home, "status", "--porcelain").stdout == "A  draft.txt\n"
