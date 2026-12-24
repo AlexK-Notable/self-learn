@@ -490,8 +490,8 @@ def _integrity(home: Path) -> list[str]:
     for name in sorted({r["skill"] for r in records}):
         group = [r for r in records if r["skill"] == name]
         folder = skill_writer.skill_dir(root, name)
+        md = folder / "SKILL.md"
         try:
-            md = folder / "SKILL.md"
             broken = (os.name == "nt" and _redirected(root, md) is not None) or links.is_any_link(folder) or not md.is_file() or _usage_changed(md, records, name)
         except Exception as exc:
             broken = True

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from . import decision_page, domain, hosts, page_slice, placement_counts, places, record_page
 from .ledger import Bucket, discover_buckets
@@ -142,7 +143,7 @@ def library(home: Path, *, scope: str | None = "user", name: str | None = "user"
     if overview:
         ordered = ordered[:1] + sorted(ordered[1:], key=lambda p: -p["counts"]["active"])[:3]
     rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
-    selection = dict(scope=scope, name=name, view=view, kind=kind)
+    selection: dict[str, Any] = dict(scope=scope, name=name, view=view, kind=kind)
     if whole:
         visible, after, restarted = rows, None, False
         selection["all"] = True

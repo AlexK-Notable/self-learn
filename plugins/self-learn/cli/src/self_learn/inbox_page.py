@@ -585,7 +585,9 @@ def _report_questions(home: Path, report_id: str, prompts: dict, *, manifest: di
     items = attention.question_items(home)
     snapshots = (manifest or {}).get("questions")
     snapshots = snapshots.get("questions") if isinstance(snapshots, dict) else None
-    extra = {"published": [r for r in snapshots if isinstance(r, dict)]} if isinstance(snapshots, list) else {}
+    extra: dict[str, Any] = (
+        {"published": [r for r in snapshots if isinstance(r, dict)]} if isinstance(snapshots, list) else {}
+    )
     instant = (manifest or {}).get("published_at") or (manifest or {}).get("completed_at")
     if instant:
         extra["published_at"] = instant

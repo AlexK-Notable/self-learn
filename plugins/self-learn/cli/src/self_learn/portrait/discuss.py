@@ -785,7 +785,8 @@ def held_entries(home: Path) -> dict[str, str]:
     held: dict[str, str] = {}
     for live in _holding(home):
         for entry in _replaced(live["draft"]):
-            held[entry] = min(held.get(entry, live["at"]), live["at"])
+            at = str(live["at"])
+            held[entry] = min(held.get(entry, at), at)
     return held
 
 
