@@ -1032,8 +1032,11 @@ def _src_withdrawn(home: Path, ctx: "_Ctx") -> list[dict]:
 
 
 def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
-    """``(at, surface, "held"|"ok", cause)`` from the runners' journals and
+    """``(at, surface, "held"|"ok", cause)`` from the runners' journals, the
+    You page's (its calls, and the host's row for each of its nights) and
     ``login-ok.json``."""
+    from . import serve
+
     events: list[tuple[str, str, str, str]] = []
     for row in _tail_jsonl(cache / "steward" / "journal.jsonl"):
         if row.get("dry_run"):
@@ -1063,6 +1066,14 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
             events.append((at, "miner", "held", str(row.get("reason") or "")))
         elif status == "ok" and (row.get("sessions_called") or row.get("sessions_scanned")):
             events.append((at, "miner", "ok", ""))
+    for row in _tail_jsonl(cache / "portrait" / "journal.jsonl"):
+        if row.get("ok") is True:  # one row per model call
+            events.append((str(row.get("at") or ""), "You page", "ok", ""))
+    for row in _tail_jsonl(cache / serve.SERVE_JOURNAL_FILENAME):
+        # A night that ended well may have made no call: only one that failed
+        # says anything about the login.
+        if row.get("job") == "user-model" and row.get("result") == "failed":
+            events.append((str(row.get("at") or ""), "You page", "held", str(row.get("reason") or "")))
     try:
         login = json.loads((cache / "attention" / "login-ok.json").read_text("utf-8"))
         if isinstance(login, dict) and isinstance(login.get("at"), str):
@@ -1081,11 +1092,12 @@ def _count(row: dict, key: str) -> int:
 def _steward_closing(row: dict) -> tuple[bool, str | None]:
     """What a steward run's closing journal row (the one with ``decided``,
     whatever its value) says: ``(completed, why it failed)``. Completed is a
-    run that left nothing unfinished, as the steward's own ``last-run``
-    marker has it. Failed is a run that could not do its work at all. A run
-    can be neither: one that only waits on a decision the ledger refused,
-    one that left part of its lessons for the next night, or one held by a
-    login or by credit (its own item, ``hold.*``)."""
+    run that left nothing unfinished. Failed is a run that could not do its
+    work at all, whatever it did with the lessons it gave up on. A run can be
+    neither: one that only waits on a decision the ledger refused, one that
+    left part of its lessons for the next night, one that made no call and
+    only parked what earlier runs gave up on, or one held by a login or by
+    credit (its own item, ``hold.*``)."""
     if row.get("stopped"):
         return False, "a commit to the ledger failed, so the run stopped"
     if row.get("close_out_error"):
@@ -1096,7 +1108,54 @@ def _steward_closing(row: dict) -> tuple[bool, str | None]:
         if held and _hold_key(str(held)):
             return False, None
         return False, f"every model call failed ({failed} of {calls})" + (f": {held}" if held else "")
+    if not calls and (row.get("abandoned") or row.get("abandoned_units")):
+        return False, None
     return not held and not row.get("unfinished"), None
+
+
+def _overseer_ending(row: dict, started: set[object]) -> tuple[bool, str | None]:
+    """What an overseer journal row says of its run: ``(completed, why it
+    failed)``, neither for a row that ends no run. The row with ``code`` and
+    ``model_calls`` ends a run that got as far as the ledger; every other
+    ending is a failure. *started* are the runs with an ``attempt-start``
+    row: a rehearsal (``--dry-run``) has none, and its failures are not the
+    job's."""
+    status = row.get("status")
+    if "code" in row and "model_calls" in row:
+        if status != "closed":
+            return True, None
+        # The week was given up at the attempt cap. Code 1: nothing landed.
+        return False, ("it gave up on the week after its last attempt; nothing was decided"
+                       if row["code"] == 1 else None)
+    why = row.get("reason") or row.get("error")
+    if status in ("timed-out", "refused", "a-incomplete", "runaway"):
+        if row.get("run") not in started:
+            return False, None
+        phase = f"phase {str(row['phase']).upper()}: " if row.get("phase") else ""
+        return False, f"{phase}{why or row.get('failure_tag') or status}"
+    if status == "held-environment":
+        # A login or credit cause is the hold's own item.
+        cause = str(row.get("cause") or "the model call cannot run here")
+        return False, None if _hold_key(cause) else cause
+    # A failed phase S costs the run nothing but its skill candidates.
+    if status in _JOB_FAILURES and status != "phase-s-failed":
+        return False, str(why or status)
+    return False, None
+
+
+def _in_hold(events: list[tuple[str, str, str, str]], at: str) -> bool:
+    """Whether *at* falls in a stretch without one successful model call (of
+    any job) in which a login or credit hold was met: a run whose calls all
+    failed then failed for that."""
+    held = False
+    for when, _surface, what, cause in events:
+        if what != "ok":
+            held = held or _hold_key(cause) is not None
+        elif when >= at:
+            break
+        else:
+            held = False
+    return held
 
 
 def _hold_key(cause: str) -> str | None:
@@ -1230,19 +1289,17 @@ def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
                    {"label": "commit", "value": intent["commit_subject"]}],
         )
         out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now))
-    hold_kinds = {i["kind"] for i in ctx.holds}
-    out.extend(_broken_jobs(home, ctx, hold_kinds))
-    out.extend(_repaired(home, ctx, {i["subject"] for i in out}, jobs=not hold_kinds))
+    out.extend(_broken_jobs(home, ctx))
+    out.extend(_repaired(home, ctx, {i["subject"] for i in out}))
     return out
 
 
-def _repaired(home: Path, ctx: "_Ctx", shown: set[str], *, jobs: bool) -> list[dict]:
+def _repaired(home: Path, ctx: "_Ctx", shown: set[str]) -> list[dict]:
     """What an agent did about a ``broken.stopped`` or ``broken.job`` item
     whose cause is gone, so no source names it any more: its "Done by an
     agent" item, and the approved item while the session that repaired it
     still holds its claim (``attention done`` needs it to record how it
-    ended). *shown* are the subjects that still have an item; without
-    *jobs* (a hold hides the jobs) only stopped writes are looked at."""
+    ended). *shown* are the subjects that still have an item."""
     out: list[dict] = []
     for choice in ctx.choices:
         subject = choice.get("subject")
@@ -1250,7 +1307,7 @@ def _repaired(home: Path, ctx: "_Ctx", shown: set[str], *, jobs: bool) -> list[d
             continue
         is_job = subject.startswith("job:")
         kind = "broken.job" if is_job else "broken.stopped"
-        if choice.get("item") != item_id(kind, subject) or (is_job and not jobs):
+        if choice.get("item") != item_id(kind, subject):
             continue
         shown.add(subject)
         job = subject[len("job:"):].partition("@")[0]
@@ -1299,45 +1356,56 @@ class _JobRow:
     journal: Path
 
 
-def _job_rows(cache: Path) -> dict[str, list[_JobRow]]:
+def _job_rows(home: Path, cache: Path) -> dict[str, list[_JobRow]]:
     """Each job's completed and failed runs, oldest first, from the job's
     own journal and the host's (where a crash of a job with no journal of
     its own, and every night of the You page's reading, is recorded). A row
-    that says neither is left out."""
+    that says neither is left out, and so is a failure that a login or
+    credit hold explains: the hold has its own item."""
     from . import serve
 
+    holds: list[tuple[str, str, str, str]] | None = None
+    closings: set[str] = set()
     rows: dict[str, list[_JobRow]] = {job: [] for job in _HOST_JOURNAL_JOBS.values()}
     for job, name, key in (
         ("steward", "steward/journal.jsonl", "ts"), ("overseer", "overseer.journal", "at"),
         ("miner", "miner/journal.jsonl", "ts"),
     ):
         path = cache / name
-        for row in _tail_jsonl(path):
-            if row.get("dry_run"):
-                continue
-            status = row.get("status")
+        journal = [row for row in _tail_jsonl(path) if not row.get("dry_run")]
+        started: set[object] = {r.get("run") for r in journal if r.get("status") == "attempt-start"}
+        for row in journal:
+            at, status = str(row.get(key) or ""), row.get("status")
             done, failure = False, None
             if job == "steward" and "decided" in row:
+                closings.add(at)
                 done, failure = _steward_closing(row)
-            elif job == "overseer" and "code" in row and "model_calls" in row:
-                done = True  # the row that ends a run, whatever its status
+            elif job == "overseer":
+                done, failure = _overseer_ending(row, started)
             elif job == "miner" and (
                 status == "ok" or (status == "idle" and not row.get("deferred_files"))
             ):
                 done = True
-            elif status in _JOB_FAILURES and status != "phase-s-failed":
-                # A failed phase S costs the overseer's run nothing but its
-                # skill candidates: the run goes on without them.
+            elif status in _JOB_FAILURES:
                 failure = str(row.get("reason") or row.get("error") or status)
+                if job == "miner" and status == "failed":
+                    if _hold_key(failure) is not None:
+                        continue
+                    if 0 < _count(row, "sessions_called") <= _count(row, "sessions_failed"):
+                        # Its row never says why the calls failed.
+                        holds = _hold_events(home, cache) if holds is None else holds
+                        if _in_hold(holds, at):
+                            continue
             if done or failure is not None:
-                rows[job].append(_JobRow(str(row.get(key) or ""), failure, path))
-    # The steward's own marker of its last completed run, for when that run's
-    # row is past the part of the journal read here.
+                rows[job].append(_JobRow(at, failure, path))
+    # The steward's own marker of the last run it closed, for when that run's
+    # row is past the part of the journal read here. The row, when it is
+    # there, says more: a run that gave up on every lesson is closed too.
     try:
         marked = (cache / "steward" / "steward.last-run").read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         marked = ""
-    if _dt(marked) is not None:
+    if _dt(marked) is not None and marked not in closings:
         rows["steward"].append(_JobRow(marked, None, cache / "steward" / "journal.jsonl"))
     path = cache / serve.SERVE_JOURNAL_FILENAME
     for row in _tail_jsonl(path):
@@ -1348,23 +1416,22 @@ def _job_rows(cache: Path) -> dict[str, list[_JobRow]]:
         if status == "crashed":
             rows[job].append(_JobRow(at, str(row.get("error") or status), path))
         elif job == "user-model" and status == "job-finished" and row.get("ok"):
-            if row.get("result") != "failed":
+            # Any other result says nothing: a night skipped because another
+            # reading was going on, or one from before the job said `ok`.
+            if row.get("result") == "ok":
                 rows[job].append(_JobRow(at, None, path))
-            elif _hold_key(reason := str(row.get("reason") or "failed")) is None:
+            elif row.get("result") == "failed" and _hold_key(reason := str(row.get("reason") or "failed")) is None:
                 rows[job].append(_JobRow(at, reason, path))
     for found in rows.values():
         found.sort(key=lambda r: r.at)
     return rows
 
 
-def _broken_jobs(home: Path, ctx: "_Ctx", hold_kinds: set[str]) -> list[dict]:
+def _broken_jobs(home: Path, ctx: "_Ctx") -> list[dict]:
     """``broken.job``: a job with no completed run for the bound and failures
-    since its last one, and no hold cause (a hold is `credentials`/`money`
-    instead)."""
-    if hold_kinds:
-        return []
+    since its last one that no hold explains (:func:`_job_rows`)."""
     out: list[dict] = []
-    for job, rows in _job_rows(ctx.cache).items():
+    for job, rows in _job_rows(home, ctx.cache).items():
         last_done = max((r.at for r in rows if r.failure is None), default=None)
         failures = [r for r in rows if r.failure is not None and r.at > (last_done or "")]
         if not failures:

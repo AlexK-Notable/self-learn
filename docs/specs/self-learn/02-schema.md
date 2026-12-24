@@ -5515,12 +5515,15 @@ work, the steward's and overseer's journals and the miner's journal for
 holds (an episode starts at the first held row of its key after the last
 success on any surface, and ends at the next success or a newer
 `<cache>/attention/login-ok.json`; a success is a model call that
-succeeded, so a steward run that made none, or whose calls all failed, ends
-nothing), the heartbeat and `.intents/` for
+succeeded, so a run that made none, or whose calls all failed, ends
+nothing; the You page's reading opens one too, from the host's row for its
+night, and each of its calls that succeeded, in `<cache>/portrait/journal.jsonl`,
+ends one), the heartbeat and `.intents/` for
 `broken.*` (bounds: heartbeat 15 minutes stale while the unit is not active;
-a STOPPED intent 24 hours old, an intent file that cannot be read counting as
-STOPPED since it was last written; a job with no completed run for 72 hours and
-failures since, with no hold cause; the rules for a job's rows are below),
+a STOPPED intent 24 hours old, an intent file that recovery cannot read or
+make sense of counting as STOPPED since it was last written; a job with no
+completed run for 72 hours and failures since that no hold explains; the rules
+for a job's rows are below),
 the case index for tampered parked
 cases, `cases/runs/*.json` for run digests and their `attention_effects`
 (whichever runner wrote them: answer 5; a digest's refs lead with the
@@ -5544,16 +5547,31 @@ instruction lines in a run is one item that names every line.
 
 **A job's completed and failed runs** (`attention._job_rows`). *Steward:* its
 closing row (the one with `decided`) is a completed run when nothing is
-unfinished and nothing held or stopped it, or its `steward.last-run` marker
-says so; it is a failure when a commit stopped the run, when a close-out
-could not be written, or when every model call failed for a reason that is
-not a hold. A run that only waits on a decision the ledger refused is
-neither. *Overseer:* the row that ends a run carries `code` and
-`model_calls`, whatever its status; a failed phase S is no failure of the
-run. *Miner:* `ok`, or `idle` with no file deferred. *The You page's reading*
-(`user-model`): the host's `job-finished` row, a failure when its `result` is
-`failed`. A `crashed` row in the job's own journal or in
-`serve.journal.jsonl` is a failure of its job. An agent's `done` on a
+unfinished and nothing held or stopped it; it is a failure when a commit
+stopped the run, when a close-out could not be written, or when every model
+call failed for a reason that is not a hold, even if the run then parked every
+lesson and closed. A run that only waits on a decision the ledger refused, or
+that made no call and only parked what earlier runs gave up on, is neither.
+The `steward.last-run` marker is written when the paperwork is closed, not
+when the work succeeded, so it dates a completed run only when no closing row
+with its time is in the part of the journal read; the row wins. *Overseer:*
+the row with `code` and `model_calls` is a completed run, except a week
+`closed` at the attempt cap (a failure when nothing landed, else neither). A
+run that ends `timed-out`, `refused`, `a-incomplete` or `runaway` without that
+row, or held for a cause that is neither login nor credit, is a failure; a
+rehearsal's (no `attempt-start` row) is not, and neither is a failed phase S.
+*Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
+page's reading* (`user-model`): the host's `job-finished` row, completed when
+its `result` is `ok`, a failure when it is `failed`; any other result, such as
+a night skipped because another reading was going on, says nothing. A
+`crashed` row in the job's own journal or in `serve.journal.jsonl` is a
+failure of its job.
+
+A hold explains a failure that names a login or credit cause, and a miner run
+whose calls all failed (its row names no cause) in a stretch without a
+successful call in which a hold was met. It explains nothing else: a crash, an
+approval an agent has claimed and a recorded outcome stay visible while a hold
+is open. An agent's `done` on a
 `broken.job` item does not outlive the job's next failure: the item is open
 again, under the same id, and says what the agent reported and when. Once the
 cause of a `broken.job` or `broken.stopped` item is gone, its *Done by an
@@ -6070,8 +6088,8 @@ from and the times it did not hold.
   whether they have seen it. Nothing waits for them to look.
 - **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
   a night before the steward, at most four stretches. A night that fails, for
-  any reason, says why on the page, and its result is `failed` or a crash, which
-  the inbox reads (§3a.11). `self-learn user-model
+  any reason, says why on the page, and its result is `failed` or a crash (`ok`
+  otherwise), which the inbox reads (§3a.11). `self-learn user-model
   learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
   on), `models.user_reader`, `models.user_distiller`.
 

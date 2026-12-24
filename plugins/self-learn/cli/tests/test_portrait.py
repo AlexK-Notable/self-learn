@@ -373,3 +373,7 @@ def test_a_night_that_fails_says_so_on_the_page_and_to_the_host(home, monkeypatc
     monkeypatch.setattr(reader, "read", lambda *_a, **_k: {"problem": "The model did not answer."})
     done = job.run(home, now=2e9)
     assert (done["status"], done["reason"]) == ("failed", "The model did not answer.")
+
+    monkeypatch.setattr(reader, "read", lambda *_a, **_k: {"problem": None})
+    monkeypatch.setattr(foresight, "guess", lambda *_a, **_k: 0)
+    assert job.run(home, now=3e9, distilling=False)["status"] == "ok"
