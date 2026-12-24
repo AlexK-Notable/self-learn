@@ -4403,6 +4403,13 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
             return result.push.exit_code
         return EXIT_OK
     for line in result.blocked:
+        if line[:2] in reconcile_mod.UNMERGED:
+            print(
+                f"reconcile: NOT touched — {line}\n"
+                "  unresolved Git conflict. Resolve it in Git before running reconcile again.",
+                file=sys.stderr,
+            )
+            continue
         print(
             f"reconcile: NOT touched — {line}\n"
             "  a staged rename/deletion is a half-committed resolution; "

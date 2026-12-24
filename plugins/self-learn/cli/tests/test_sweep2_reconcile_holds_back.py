@@ -141,3 +141,15 @@ def test_cli_reconcile_exits_partial_when_the_rest_was_committed(home, capsys):
     assert "other-host.yaml" in captured.err
     assert "committed 3 orphaned path(s)" in captured.out
     assert all(p in head_files(home) for p in landed)
+
+
+def test_unmerged_meta_holds_back_its_record(home, tmp_path, monkeypatch, capsys):
+    record = make_behavior(scope="project", record_id="lrn-9a00000e")
+    path = create_record(home, record, project_path=tmp_path)
+    meta = path.parent.parent / "meta.yaml"
+    monkeypatch.setattr(reconcile_mod, "_porcelain", lambda _: [("AA", meta), ("??", path)])
+    assert cli.main(["reconcile", "--no-push"]) == cli.EXIT_GIT_FAILED
+    err = capsys.readouterr().err
+    assert "unresolved Git conflict" in err and "meta.yaml" in err
+    assert f"{path}: held back" in err
+    assert path.relative_to(home).as_posix() not in head_files(home)
