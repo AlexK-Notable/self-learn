@@ -93,6 +93,10 @@ _SCRUBBED = (
     "SELF_LEARN_SDK_MODEL_CLI_FLOORS", "SELF_LEARN_SDK_PREFER_INSTALLED_CLI",
 )
 
+# The historical model/CLI pair used by steps 1 and 2.
+FLOOR_MODEL = "claude-fable-5-1"
+FLOOR_VERSION = "2.1.251"
+
 
 class Refused(Exception):
     """A reason to stop before anything runs (exit 2)."""
@@ -267,7 +271,11 @@ def step_1(r: Run, bundled: str, bundled_v: str) -> None:
     if not bundled:
         r.skip("the SDK ships no _bundled claude.exe in this venv; there is no too-old binary to point at")
         return
-    out = r.sl("doctor", "invocation", extra={"SELF_LEARN_SDK_CLI_PATH": bundled}).stdout
+    out = r.sl("doctor", "invocation", extra={
+        "SELF_LEARN_SDK_CLI_PATH": bundled,
+        "SELF_LEARN_STEWARD_MODEL": FLOOR_MODEL,
+        "SELF_LEARN_SDK_MODEL_CLI_FLOORS": f"{FLOOR_MODEL}={FLOOR_VERSION}",
+    }).stdout
     rows = [line for line in out.splitlines() if " sdk —" in line]
     if any("doctor: FAIL sdk —" in line for line in rows):
         print("\n".join(line for line in rows if "FAIL" in line))
@@ -307,7 +315,10 @@ def step_2(r: Run, bundled: str, working: str) -> None:
     else:
         r.sl("worker", "run", extra={"SELF_LEARN_SDK_CLI_PATH": working})
         r.calls += 1  # the worker reports no count; one batch, one call
-        first = r.sl_json("steward", "run", "--json", extra={"SELF_LEARN_SDK_CLI_PATH": bundled})
+        first = r.sl_json("steward", "run", "--json", extra={
+            "SELF_LEARN_SDK_CLI_PATH": bundled,
+            "SELF_LEARN_STEWARD_MODEL": FLOOR_MODEL,
+        })
         r.calls += int(first.get("calls") or 0)
         runs = sorted((r.home / "cases" / "runs").glob("run-*.json"))
         if not runs:

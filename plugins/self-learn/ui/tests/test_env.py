@@ -30,7 +30,7 @@ def test_defaults_with_empty_environ() -> None:
     assert cfg.ui_port == DEFAULT_UI_PORT == 7357
     assert cfg.ui_browser is None
     assert cfg.ui_monitor is None
-    assert cfg.pane_model == DEFAULT_PANE_MODEL == "claude-sonnet-5"
+    assert cfg.pane_model == DEFAULT_PANE_MODEL == "sonnet"
     assert cfg.pane_budget_usd == DEFAULT_PANE_BUDGET_USD == 1.00
     assert cfg.pane_max_turns == DEFAULT_PANE_MAX_TURNS == 15
     assert cfg.pane_engine == DEFAULT_PANE_ENGINE == "sdk"

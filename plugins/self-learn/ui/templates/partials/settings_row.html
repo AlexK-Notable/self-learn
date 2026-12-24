@@ -18,21 +18,19 @@
     {% if row.show_plain %}<p class="setting-plain">{{ row.plain|calendar_prose }}</p>{% endif %}
     <div class="setting-meta-line">
       <p class="setting-meta">
-        <span class="badge badge-source-{{ row.source_kind }}" title="{{ row.source }}">{{ row.source_words }}</span>
-        {% if row.source_kind != "default" %}<span>Default {{ row.default_words }}</span>{% endif %}
+        <span class="badge badge-source-{{ row.source_kind }}" title="{{ row.source }}. Default {{ row.default_words }}">{{ row.source_words }}</span>
       </p>
       <details class="setting-more">
         <summary>Details</summary>
         <dl>
           <dt>Config key</dt><dd><code class="setting-key">{{ row.name }}</code></dd>
           <dt>Technical note</dt><dd>{{ row.description }}</dd>
-          <dt>Built-in default</dt><dd>{{ row.default_words }}</dd>
           {% if row.note %}<dt>Note</dt><dd>{{ row.note }}</dd>{% endif %}
         </dl>
       </details>
     </div>
   </div>
-  <div class="setting-control settings-value">
+  <div class="setting-control settings-value" title="Default {{ row.default_words }}">
     {% if editable %}
     <form hx-post="/settings/set" hx-target="#setting-row-{{ dom_name }}"
           hx-swap="outerHTML" hx-disabled-elt="find button" data-setting-form>

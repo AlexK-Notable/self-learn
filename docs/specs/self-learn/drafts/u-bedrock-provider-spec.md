@@ -1,5 +1,8 @@
 # Spec — U-bedrock: the provider surface (Bedrock as configuration and contract)
 
+> This draft records the defaults and probes from its own implementation round.
+> S-257 in ../README.md gives the current model defaults.
+
 Status: **r4 — CLEARED FOR BUILD.** Two gate rounds, 22 findings, all
 folded. r2 blind gate: **NOT SOUND — 1 BLOCKER / 6 MAJOR / 8 NOTE**;
 r3 delta gate: **0 BLOCKER / 1 MAJOR / 6 NOTE**, with fourteen of the

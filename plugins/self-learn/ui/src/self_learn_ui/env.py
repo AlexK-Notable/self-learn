@@ -5,7 +5,7 @@ The complete list, verbatim: ``SELF_LEARN_HOME`` (existing, 08) ·
 (launcher-only — consumed by ``self-learn-ui-open``, never read by the
 server itself; kept here anyway so this module stays the single source of
 the *complete* var list, per 10 §1) · ``SELF_LEARN_PANE_MODEL`` (default
-``claude-sonnet-5``) · ``SELF_LEARN_PANE_BUDGET_USD`` (default ``1.00``) ·
+``sonnet``) · ``SELF_LEARN_PANE_BUDGET_USD`` (default ``1.00``) ·
 ``SELF_LEARN_PANE_MAX_TURNS`` (default ``15``) · ``SELF_LEARN_PANE_ENGINE``
 (``sdk`` | ``cli``, default ``sdk``; ``cli`` is the specced-not-built
 alternative, 09 §4.1 — selecting it is a hard exit with the pinned
@@ -37,7 +37,7 @@ from self_learn.primitives import names
 ENGINE_NOT_BUILT_MESSAGE = "engine not built — see 09 §4.1"
 
 DEFAULT_UI_PORT = 7357
-DEFAULT_PANE_MODEL = "claude-sonnet-5"
+DEFAULT_PANE_MODEL = "sonnet"
 DEFAULT_PANE_BUDGET_USD = 1.00
 DEFAULT_PANE_MAX_TURNS = 15
 DEFAULT_PANE_ENGINE = "sdk"

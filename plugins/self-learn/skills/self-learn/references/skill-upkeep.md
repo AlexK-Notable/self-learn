@@ -111,8 +111,10 @@ self-learn skill script deactivate <id> --note "Why to stop using it"
 ```
 
 Drafts stay non-executable outside the skills root. The mechanical screen only
-refuses. Review starts a fresh tool-free claude-fable-5-2 session and requires model
-proof from init and every assistant message. Only its explicit approval activates
+refuses. Review starts a fresh tool-free session with a Fable model. The
+configuration accepts `fable` (the default) or a full `claude-fable-…` ID.
+Init and every assistant message must record the same concrete Fable model ID.
+Only its explicit approval activates
 the exact source+usage version, installs an executable and adds a managed usage
 entry. Nobody can approve by command or from an already running session. Each
 version gets one review attempt ever (default manual cap 5/day, overseer 3/run).

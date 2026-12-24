@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import test_skill_write as sk1
-from self_learn import cli, skill_scripts as scripts, skill_writer, settings
+from self_learn import cli, script_proof, skill_scripts as scripts, skill_writer, settings
 from self_learn.script_screen import screen
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.invocation.contract import Containment
@@ -97,7 +97,9 @@ def held(env, name="count", text=GOOD, usage="Run with a local input path to cou
     return scripts.draft(env.home, sk1.NAME, name=name, text=text, usage=usage, note="repeatable count")
 
 
-def fake(monkeypatch, *, verdict="approve", init=(scripts.MODEL,), assistants=(scripts.MODEL,), raw=None):
+OBSERVED_FABLE = "claude-fable-9-9"
+
+def fake(monkeypatch, *, verdict="approve", init=(OBSERVED_FABLE,), assistants=(OBSERVED_FABLE,), raw=None):
     calls = []
     def run(self, spec):
         calls.append(spec)
@@ -107,6 +109,15 @@ def fake(monkeypatch, *, verdict="approve", init=(scripts.MODEL,), assistants=(s
 
     monkeypatch.setattr(sdk.SdkBackend, "text_session", run)
     return calls
+
+
+def test_fable_model_family():
+    assert script_proof.is_fable_model("fable")
+    assert script_proof.is_fable_model(OBSERVED_FABLE)
+    assert script_proof.is_fable_model(OBSERVED_FABLE, observed=True)
+    assert not script_proof.is_fable_model("fable", observed=True)
+    for model in ("opus", "claude-opus-5-6", ""):
+        assert not script_proof.is_fable_model(model)
 
 
 def test_draft_permissions_version_and_storage(env):
@@ -127,25 +138,41 @@ def test_draft_permissions_version_and_storage(env):
 def test_review_proof(env, monkeypatch, scenario, expected):
     options = {"verdict": "reject"} if scenario == "reject" else {}
     if scenario == "wrong": options["init"] = ("other",)
-    if scenario == "mixed": options["assistants"] = (scripts.MODEL, "other")
+    if scenario == "mixed": options["assistants"] = (OBSERVED_FABLE, "other")
     if scenario == "unproven": options["init"] = ()
     if scenario == "missing-assistant": options["assistants"] = (None,)
     if scenario == "bad-json": options["raw"] = "yes"
+    configured_model = OBSERVED_FABLE if scenario == "reject" else "fable"
+    monkeypatch.setenv("SELF_LEARN_SCRIPT_REVIEW_MODEL", configured_model)
     calls = fake(monkeypatch, **options)
     row = scripts.review(env.home, held(env)["id"], note="review now")
     assert row["state"] == expected
     assert len(calls) == 1 and isinstance(calls[0], sdk.TextOnlySpec)
-    assert calls[0].model == scripts.MODEL and calls[0].resume_session_id is None
+    assert calls[0].model == configured_model and calls[0].resume_session_id is None
     assert scripts.LIMITS in json.loads(calls[0].prompt)["user_words"]
     review = row["review"]
     assert review["version"] == row["version"] and review["screen"]["ok"]
     if scenario in {"approve", "reject"}:
-        assert review["model"] == scripts.MODEL and review["session"] == "fake-session" and review["cost_usd"] == .12
+        assert review["model"] == OBSERVED_FABLE and review["session"] == "fake-session" and review["cost_usd"] == .12
     else:
         assert review["verdict"] == "no review"
     with pytest.raises(ValueError, match="one review"):
         scripts.review(env.home, row["id"], note="retry")
     assert len(calls) == 1
+
+
+def test_consistent_opus_response_cannot_approve(env, monkeypatch):
+    model = "claude-opus-5-6"
+    monkeypatch.setenv("SELF_LEARN_SCRIPT_REVIEW_MODEL", "fable")
+    calls = fake(monkeypatch, init=(model,), assistants=(model,))
+    row = scripts.review(env.home, held(env)["id"], note="review now")
+
+    assert len(calls) == 1
+    assert row["state"] == "drafted"
+    review = scripts.get(env.home, row["id"])["review"]
+    assert review["proof"] == {"init": [model], "assistant": [model]}
+    assert review["verdict"] == "no review"
+    assert review["model"] is None
 
 
 def test_activation_and_writer(env, monkeypatch):
@@ -324,8 +351,8 @@ def test_overseer_extract_and_hold(env, monkeypatch):
 def test_sdk_proof_capture_and_no_tools(env, monkeypatch):
     from claude_agent_sdk import AssistantMessage, SystemMessage, TextBlock, ClaudeAgentOptions
     from self_learn.invocation_sdk.events import EventLog
-    messages = [SystemMessage(subtype="init", data={"model": scripts.MODEL, "session_id": "proof"}),
-        AssistantMessage(content=[TextBlock(text="first")], model=scripts.MODEL),
+    messages = [SystemMessage(subtype="init", data={"model": OBSERVED_FABLE, "session_id": "proof"}),
+        AssistantMessage(content=[TextBlock(text="first")], model=OBSERVED_FABLE),
         AssistantMessage(content=[TextBlock(text="second")], model="different")]
     class Client:
         async def connect(self): pass
@@ -334,13 +361,13 @@ def test_sdk_proof_capture_and_no_tools(env, monkeypatch):
             for message in messages: yield message
     monkeypatch.setattr(sdk.lifecycle, "child_pid_of", lambda _: None)
     spec = sdk.TextOnlySpec(surface="analyst", prompt="review", cwd=env.home, timeout=2,
-        containment=Containment("", "", (), (), True, "default"), log=lambda _: None, model=scripts.MODEL)
+        containment=Containment("", "", (), (), True, "default"), log=lambda _: None, model=OBSERVED_FABLE)
     observed, sessions = [], []
     result, text = asyncio.run(sdk._run_session(spec, Client(), ClaudeAgentOptions(), EventLog(), lambda _: None, sessions.append, observed))
-    assert observed == [("init", scripts.MODEL), ("assistant", scripts.MODEL), ("assistant", "different")]
+    assert observed == [("init", OBSERVED_FABLE), ("assistant", OBSERVED_FABLE), ("assistant", "different")]
     assert sessions == ["proof"] and text == "second"
     options = sdk.options_kwargs(spec)
-    assert options["tools"] == [] and options["mcp_servers"] == {} and options["model"] == scripts.MODEL
+    assert options["tools"] == [] and options["mcp_servers"] == {} and options["model"] == OBSERVED_FABLE
     with pytest.raises(ValueError, match="cannot resume"):
         sdk.options_kwargs(replace(spec, resume_session_id="old"))
 
@@ -366,8 +393,8 @@ def test_integrity_entrypoints(env, monkeypatch, entry, capsys):
 
 def test_sdk_outcome_carries_observed_models(env, monkeypatch):
     from claude_agent_sdk import AssistantMessage, SystemMessage, TextBlock, ResultMessage, ClaudeAgentOptions
-    messages = [SystemMessage(subtype="init", data={"model": scripts.MODEL, "session_id": "fresh"}),
-        AssistantMessage(content=[TextBlock(text="approved")], model=scripts.MODEL),
+    messages = [SystemMessage(subtype="init", data={"model": OBSERVED_FABLE, "session_id": "fresh"}),
+        AssistantMessage(content=[TextBlock(text="approved")], model=OBSERVED_FABLE),
         ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="fresh", result="approved", total_cost_usd=.03)]
     class Client:
         async def connect(self): pass
@@ -385,19 +412,20 @@ def test_sdk_outcome_carries_observed_models(env, monkeypatch):
     monkeypatch.setattr(sdk, "write_event_log", lambda *a, **k: logs.append(k["meta"]))
     monkeypatch.setattr(sdk, "prune_event_logs", lambda *a: None)
     spec = sdk.TextOnlySpec(surface="analyst", prompt="review", cwd=env.home, timeout=2,
-        containment=Containment("", "", (), (), True, "default"), log=lambda _: None, model=scripts.MODEL, skip_orphan_sweep=True)
+        containment=Containment("", "", (), (), True, "default"), log=lambda _: None, model=OBSERVED_FABLE, skip_orphan_sweep=True)
     outcome = asyncio.run(sdk._drive(spec))
-    assert outcome.ok and outcome.init_models == (scripts.MODEL,) and outcome.assistant_models == (scripts.MODEL,)
+    assert outcome.ok and outcome.init_models == (OBSERVED_FABLE,) and outcome.assistant_models == (OBSERVED_FABLE,)
     assert outcome.session_id == "fresh" and outcome.cost_usd == .03
-    assert logs[0]["model_observations"] == [("init", scripts.MODEL), ("assistant", scripts.MODEL)]
+    assert logs[0]["model_observations"] == [("init", OBSERVED_FABLE), ("assistant", OBSERVED_FABLE)]
 
 
 def test_review_failure_reservation_and_wrong_setting(env, monkeypatch):
-    fake(monkeypatch)
+    calls = fake(monkeypatch)
     row = held(env)
-    monkeypatch.setenv("SELF_LEARN_SCRIPT_REVIEW_MODEL", "other")
-    with pytest.raises(ValueError, match="requires claude-fable"):
+    monkeypatch.setenv("SELF_LEARN_SCRIPT_REVIEW_MODEL", "opus")
+    with pytest.raises(ValueError, match="requires a Fable model"):
         scripts.review(env.home, row["id"], note="test")
+    assert not calls
     assert scripts.get(env.home, row["id"])["review"] is None
     monkeypatch.delenv("SELF_LEARN_SCRIPT_REVIEW_MODEL")
     def broken(self, spec):

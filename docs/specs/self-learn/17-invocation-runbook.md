@@ -489,8 +489,7 @@ doctor: SKIP orphans — no orphan report hook exported by the sdk backend
 ```
 
 That `INFO sdk` row is the healthy shape: the operative binary differs
-from the copy the SDK wheel bundles, which is normal — and on a machine
-running Fable, required — because Claude Code is updated independently
+from the copy the SDK wheel bundles because Claude Code is updated independently
 of the SDK. The row used to read `WARN` for exactly this, and used to
 print a `host-cli=` field holding the PATH `claude`'s version; both are
 gone. **The field renames and the verdict change are the same
@@ -516,7 +515,7 @@ The `sdk` row now resolves each surface's model through the same
 | State | Verdict |
 |---|---|
 | Operative binary older than the floor for **any** surface's selected model | **FAIL**, naming the surface, the model, the operative version, the floor, and the fix (`set sdk.cli_path to a newer claude binary`) |
-| Selected model has **no** registered floor (every Sonnet and Opus surface today) | contributes nothing — never FAIL, never WARN |
+| Selected model has **no** registered floor (the shipped default for all surfaces) | contributes nothing — never FAIL, never WARN |
 | Floors met, bundled and operative versions merely differ | **INFO** |
 | Floors met, versions identical | **PASS** |
 | Operative version unprobed or unreadable, and some selected model has a floor | **WARN**, saying the floor could **not** be verified — never PASS |
@@ -532,15 +531,11 @@ verified", never PASS.
 setting, `config.yaml` (`sdk:` / `model_cli_floors:`) over
 `SELF_LEARN_SDK_MODEL_CLI_FLOORS` over the code default. The registry's
 kinds are `str`/`int`/`float`/`bool` and have no map, so the map is
-encoded as one comma-separated `<model id>=<version>` string:
-
-```yaml
-sdk:
-  model_cli_floors: claude-fable-5-1=2.1.251
-```
-
-A value set here **replaces** the shipped default rather than merging
-with it.
+encoded as one comma-separated `<model id>=<version>` string. The
+shipped string is empty. Entries match the configured model string exactly.
+For example, a ledger that explicitly selects the historic
+`claude-fable-5-1` ID can set `sdk.model_cli_floors` to
+`claude-fable-5-1=2.1.251`.
 
 > **Where 2.1.251 comes from, and where it does not.** The only source
 > for this number is the API error string quoted above, recorded on
@@ -622,7 +617,7 @@ which the user accepted.)*
 With `sdk.cli_path` unset, self-learn used to pass no binary at all and
 let `claude_agent_sdk` decide. The SDK's own `_find_cli` takes its
 **bundled** copy first — 2.1.226 in the pinned wheel — and
-`claude-fable-5-1`, the steward's and the overseer's model, needs
+`claude-fable-5-1`, then the steward's and overseer's model, needed
 2.1.251 or later. So a default install could not run either of them.
 That is the 2026-09-14 outage, and it needed a hand-written setting to
 work around.
@@ -677,9 +672,8 @@ host-cli-path=<home>/.local/bin/claude (context, not compared)
 stubbed, wrapped for width, with the home directory replaced by
 `<home>`; nothing else is edited.)*
 
-The version floor of §3a is unchanged, and now usually passes on a
-default install. The bundled-fallback case with a floor still in play
-still **FAILs**, and its fix text now leads with *install or update
+The table in §3a starts empty. When the user configures a floor and
+the bundled fallback is below it, the row **FAILs**, and its fix text now leads with *install or update
 Claude Code* — because with the installed binary preferred, the ordinary
 cause of that FAIL is that there is no installed Claude Code to find.
 
@@ -751,7 +745,7 @@ below are only ever a fallback when `provider=anthropic`:
    fourth is exactly what used to be trap 1: **`SELF_LEARN_WORKER_MODEL`**
    (which also governs the repair round — there is no separate repair
    variable), **`SELF_LEARN_MINER_MODEL`**, **`SELF_LEARN_ANALYST_MODEL`**;
-   all default to `claude-sonnet-5`.
+   all default to `sonnet`.
 2. **Run the doctor.** Under `provider=bedrock`, the `consistency` row
    will FAIL loudly on the two mistakes that matter (no region; an
    Anthropic alias where a Bedrock id belongs). All surfaces already use SDK. The

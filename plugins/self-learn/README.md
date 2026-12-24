@@ -144,19 +144,22 @@ renders every read count as ABSENT — never as a false zero.
 | Variable | Default | Meaning |
 |---|---|---|
 | `SELF_LEARN_HOME` | `~/.self-learn` | the ledger home (its own git repo); all buckets resolve under it |
-| `SELF_LEARN_ANALYST_MODEL` | `claude-sonnet-5` | model for the one-shot `teach --route` analyst |
+| `SELF_LEARN_ANALYST_MODEL` | `sonnet` | model for the one-shot `teach --route` analyst |
 | `SELF_LEARN_ANALYST_TIMEOUT` | `120` | analyst timeout, seconds |
 | `SELF_LEARN_MEMORY_DIR` | (unset — required) | `import --memory` / `prune-memory` target dir; no default, both verbs refuse without it |
-| `SELF_LEARN_WORKER_MODEL` | `claude-sonnet-5` | model for the background worker's analysis pass |
+| `SELF_LEARN_WORKER_MODEL` | `sonnet` | model for the background worker's analysis pass |
 | `SELF_LEARN_COALESCE_SECS` | `600` | worker kick coalescing window, seconds |
 | `SELF_LEARN_WORKER_AUTOKICK` | (unset) | set `0` to disable teach/import auto-kick (test suites) |
 | `SELF_LEARN_MINER` | (unset) | set `0` to disable the transcript miner entirely (runs + watchdog + staleness alarm) |
 | `SELF_LEARN_MINER_AUTOKICK` | (unset) | set `0` to disable only the >24 h verb watchdog spawn |
-| `SELF_LEARN_MINER_MODEL` | `claude-sonnet-5` | model for the miner's contained reader pass |
+| `SELF_LEARN_MINER_MODEL` | `sonnet` | model for the miner's contained reader pass |
 | `SELF_LEARN_MINE_CAP_PER_SESSION` | `2` | landings allowed per scanned session (use-scaled cap) |
 | `SELF_LEARN_MINE_CAP_MAX` | `15` | absolute landing ceiling per run |
 | `SELF_LEARN_MINE_PENDING_GATE` | `25` | miner lands nothing while total pending ≥ this |
 | `SELF_LEARN_TRANSCRIPTS_DIR` | `~/.claude/projects` | transcript corpus root (tests redirect it) |
+
+Model defaults use Claude Code family names such as `sonnet` and `fable`.
+You can also set a full model ID, which self-learn passes through as supplied.
 
 These variables are one source among several. `self-learn doctor settings`
 lists every operator-facing setting with its value and source (built-in

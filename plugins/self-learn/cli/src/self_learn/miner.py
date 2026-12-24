@@ -117,7 +117,7 @@ STALE_AFTER_SECS = 36 * 60 * 60  # R1 layer 3: SessionStart alarm
 #: operative value; env name SELF_LEARN_READER_TIMEOUT_SECS, FW-100).
 INVOKE_TIMEOUT_SECS = float(cast(float, settings.by_name("miner.reader_timeout_secs").default))
 JOURNAL_CAP_BYTES = 2_000_000
-DEFAULT_MINER_MODEL = "claude-sonnet-5"
+DEFAULT_MINER_MODEL = "sonnet"
 
 
 #: 12 §11 / 02 §1 (U18): the episode brief's dedicated cap, one-sided by

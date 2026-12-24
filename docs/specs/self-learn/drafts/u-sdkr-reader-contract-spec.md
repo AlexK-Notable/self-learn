@@ -1,5 +1,8 @@
 # Spec — U-sdkr: the miner-reader's SDK contract, and its containment holes closed
 
+> This draft records the defaults and probes from its own implementation round.
+> S-257 in ../README.md gives the current model defaults.
+
 Status: **r4 — DELTA-GATE FOLD APPLIED (r3 returned 0 BLOCKER / 2 MAJOR
 / 4 NOTE; all remedies folded. r2 had returned NOT SOUND: 0 BLOCKER / 7
 MAJOR / 12 NOTE).** §8's four values questions are

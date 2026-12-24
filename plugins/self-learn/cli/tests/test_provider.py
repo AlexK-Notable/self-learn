@@ -513,8 +513,8 @@ def test_md7_steward_and_overseer_model_env_first_and_bedrock_config(tmp_path, m
     provider=bedrock (mirrors `test_md2`); the `provider.bedrock.models.
     <surface>` config rung wins over the default only when active and
     set, and never over env (mirrors `test_md3`)."""
-    assert provider.model_for("steward", home=tmp_path) == "claude-fable-5-1"
-    assert provider.model_for("overseer", home=tmp_path) == "claude-fable-5-1"
+    assert provider.model_for("steward", home=tmp_path) == "fable"
+    assert provider.model_for("overseer", home=tmp_path) == "fable"
 
     monkeypatch.setenv("SELF_LEARN_STEWARD_MODEL", "env-steward")
     monkeypatch.setenv("SELF_LEARN_OVERSEER_MODEL", "env-overseer")

@@ -688,7 +688,7 @@ the 2026-07-15 doctrine (this change activates real background behavior
   `miner-reader` surface (**no** filesystem read tools — the worker deny
   list plus `Read,Grep,Glob`; settings-file Edit rule family over the
   miner spool only; timeout; `SELF_LEARN_MINER_MODEL` default
-  claude-sonnet-5) *(corrected 2026-08-19, U-docs — same defect as §2's
+  `sonnet`) *(corrected 2026-08-19, U-docs — same defect as §2's
   Phase-2 paragraph; see `Sub-9`)*;
   prompt = mining rubric (versioned reference file) + ledger index +
   compiled canon list + digests; artifact contract: one file at a FIXED

@@ -339,8 +339,8 @@ def test_native_sdk_transcript_marks_tool_use(env, monkeypatch):
     from self_learn.invocation_sdk.events import EventLog
     from self_learn import script_proof
     verdict = json.dumps({"verdict": "approve", "reasons": ["claimed"], "changes": [], "version": "a" * 64})
-    messages = [SystemMessage(subtype="init", data={"model": scripts.MODEL, "session_id": "native"}),
-        AssistantMessage(content=[TextBlock(text=verdict), ToolUseBlock(id="use", name="Bash", input={"command": "unused"})], model=scripts.MODEL)]
+    messages = [SystemMessage(subtype="init", data={"model": original.OBSERVED_FABLE, "session_id": "native"}),
+        AssistantMessage(content=[TextBlock(text=verdict), ToolUseBlock(id="use", name="Bash", input={"command": "unused"})], model=original.OBSERVED_FABLE)]
     class Client:
         async def connect(self): pass
         async def query(self, prompt): pass
@@ -348,7 +348,7 @@ def test_native_sdk_transcript_marks_tool_use(env, monkeypatch):
             for message in messages: yield message
     monkeypatch.setattr(sdk.lifecycle, "child_pid_of", lambda _: None)
     spec = sdk.TextOnlySpec(surface="analyst", prompt="review", cwd=env.home, timeout=2,
-        containment=original.Containment("", "", (), (), True, "default"), log=lambda _: None, model=scripts.MODEL)
+        containment=original.Containment("", "", (), (), True, "default"), log=lambda _: None, model=original.OBSERVED_FABLE)
     events, observed = EventLog(), []
     asyncio.run(sdk._run_session(spec, Client(), ClaudeAgentOptions(), events, lambda _: None, None, [], observed))
     assert events.tool_events and observed[-1]["tool_use"] is True

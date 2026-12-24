@@ -89,10 +89,10 @@ byte-for-byte today's behavior.
 version: 1
 
 models:                     # §1.3 — role → model name
-  miner:   claude-sonnet-5
-  worker:  claude-sonnet-5
-  pane:    claude-sonnet-5
-  analyst: claude-sonnet-5
+  miner:   sonnet
+  worker:  sonnet
+  pane:    sonnet
+  analyst: sonnet
 
 miner:
   cadence_hours: 24         # §5
@@ -112,10 +112,10 @@ notify:
 | Key | Type | Default | Consumer (verified) | Fail-closed rule |
 |---|---|---|---|---|
 | `version` | int | `1` | §6 migration guard | non-int → warn, treat as 1 |
-| `models.miner` | str | `claude-sonnet-5` | `miner.miner_model()` `miner.py:167` → `build_reader_argv --model` `:563` | non-str/empty → default + warn |
-| `models.worker` | str | `claude-sonnet-5` | `worker.worker_model()` `worker.py:263` → `build_argv --model` `:319` | non-str/empty → default + warn |
-| `models.pane` | str | `claude-sonnet-5` | `env.load_env().pane_model` `env.py:121` → `pane.py:987` → `SdkPaneEngine(model=)` `sdk.py:356` | non-str/empty → default + warn |
-| `models.analyst` | str | `claude-sonnet-5` | `analyst._model()` `analyst.py:115` → `build_argv --model` `:136` | non-str/empty → default + warn |
+| `models.miner` | str | `sonnet` | `miner.miner_model()` `miner.py:167` → `build_reader_argv --model` `:563` | non-str/empty → default + warn |
+| `models.worker` | str | `sonnet` | `worker.worker_model()` `worker.py:263` → `build_argv --model` `:319` | non-str/empty → default + warn |
+| `models.pane` | str | `sonnet` | `env.load_env().pane_model` `env.py:121` → `pane.py:987` → `SdkPaneEngine(model=)` `sdk.py:356` | non-str/empty → default + warn |
+| `models.analyst` | str | `sonnet` | `analyst._model()` `analyst.py:115` → `build_argv --model` `:136` | non-str/empty → default + warn |
 | `miner.cadence_hours` | number > 0 | `24` | derives `KICK_AFTER_SECS`/`STALE_AFTER_SECS` `miner.py:79,83` + run-gate (§5) | ≤0/non-number → default + warn |
 | `miner.pending_gate` | int ≥ 0 | `25` | `miner.pending_gate()` `miner.py:162` (`DEFAULT_PENDING_GATE` `:77`) | non-int → default + warn |
 | `miner.cap_per_session` | int ≥ 1 | `2` | `landing cap` `miner.py:156-158` (`DEFAULT_CAP_PER_SESSION`) | <1/non-int → default + warn |
@@ -232,7 +232,7 @@ Exactly four model-choice sites exist (census verified against
    `models.worker`.
 3. **pane engine** (interactive SDK session) — `models.pane`. It also
    carries a *fallback* model (`sdk.py:82`
-   `DEFAULT_FALLBACK_MODEL="claude-haiku-4-5"`, `sdk.py:357`) — **not
+   `DEFAULT_FALLBACK_MODEL="haiku"`, `sdk.py:357`) — **not
    exposed** in v1 (it is an SDK-degradation detail, not a role choice;
    noted as a non-goal, §6).
 4. **one-shot analyst** (`teach --route` inline mode) —
@@ -329,7 +329,7 @@ Per the round-4 principles and FW-19's page-composition convention
 3. **The config form** — the always-visible spine. Each key row shows:
    label (plain words, Y-9), the **current committed value**, the
    **code default** shown inline when current ≠ default ("default:
-   claude-sonnet-5"), an input, and a per-key one-line description.
+   sonnet"), an input, and a per-key one-line description.
    Grouped by section with quiet dividers — *composed, not stacked*
    (round-4): the sections are a rhythm, not five equal cards.
 4. **Operator notes** (tier B, §4) — its own always-visible but
