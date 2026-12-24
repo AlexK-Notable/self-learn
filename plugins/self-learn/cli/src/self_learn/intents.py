@@ -631,6 +631,24 @@ def preflight_windows_intents(home: Path) -> None:
         raise LedgerStoppedError(stopped)
 
 
+def _read_intent(home: Path, f: Path) -> tuple[Intent | None, str | None]:
+    """The intent in file *f*, or why it is a STOP: the one reading that
+    :func:`recover` acts on and :func:`stopped_on_disk` reports."""
+    try:
+        if os.name == "nt":
+            from .primitives._capture_windows import checked_path
+
+            checked_path(home, f)
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"unreadable intent file ({exc})"
+    try:
+        intent = _windows_intent(home, f, data) if os.name == "nt" else _from_dict(home, data)
+    except (ValueError, KeyError, TypeError) as exc:
+        return None, f"unresolvable intent ({exc})"
+    return intent, None
+
+
 def recover(home: Path | str) -> RecoverResult:
     """Find and resolve every intent left behind under *home* -- called
     from :func:`reconcile.reconcile` (before its own orphan scan: an
@@ -680,22 +698,9 @@ def recover(home: Path | str) -> RecoverResult:
             # reader can see (§7.2a.3) -- so this leg never calls
             # `_mark_stopped`, and the reported "id" is the file's own
             # stem (there is no parsed intent to name one from).
-            try:
-                if os.name == "nt":
-                    from .primitives._capture_windows import checked_path
-
-                    checked_path(home, f)
-                data = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                result._stop(f.stem, f"unreadable intent file ({exc})")
-                continue
-            try:
-                if os.name == "nt":
-                    intent = _windows_intent(home, f, data)
-                else:
-                    intent = _from_dict(home, data)
-            except (ValueError, KeyError) as exc:
-                result._stop(f.stem, f"unresolvable intent ({exc})")
+            intent, why = _read_intent(home, f)
+            if intent is None:
+                result._stop(f.stem, str(why))
                 continue
             try:
                 _recover_one(home, intent, result)
@@ -912,7 +917,7 @@ def clear_stopped(home: Path | str, intent_id: str) -> str:
                 return "cleared"
             try:
                 intent = _from_dict(home, data)
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 path.unlink(missing_ok=True)
                 return "cleared"
             if intent.stopped is not None:
@@ -981,10 +986,11 @@ def stopped_on_disk(home: Path | str) -> list[dict]:
     """The intents that stop every ledger write, read from their files
     alone: no git, no lock, no recovery (:func:`classify_status` runs git to
     find the lock). One dict each: ``id``, ``op``, ``commit_subject``,
-    ``started``, ``reason``, ``at``. A file :func:`recover` could not read,
-    or could not make an intent of, is a STOP as well: it is named by its
-    stem and dated by its modification time. An intent with no marker is
-    left out (a write may be under way, or the next one recovers it)."""
+    ``started``, ``reason``, ``at``. A file :func:`recover` would stop on
+    without trying (:func:`_read_intent`) is named by its stem and dated by
+    the entry's own modification time, ``None`` when that cannot be read. An
+    intent with no marker is left out: a write may be under way, or the next
+    one recovers it."""
     home = Path(home)
     folder = intents_dir(home)
     try:
@@ -993,19 +999,17 @@ def stopped_on_disk(home: Path | str) -> list[dict]:
         return []
     out: list[dict] = []
     for f in files:
-        try:
-            changed = chrono.now_iso(datetime.fromtimestamp(f.stat().st_mtime, timezone.utc))
+        intent, why = _read_intent(home, f)
+        if intent is None:
             try:
-                intent = _from_dict(home, json.loads(f.read_text(encoding="utf-8")))
+                changed = chrono.now_iso(datetime.fromtimestamp(f.lstat().st_mtime, timezone.utc))
             except FileNotFoundError:
-                raise
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                out.append({"id": f.stem, "op": None, "commit_subject": None, "started": changed,
-                            "reason": f"unreadable intent file ({exc})", "at": changed})
-                continue
-        except OSError:
-            continue  # it went away while it was being read
-        if isinstance(intent.stopped, dict):
+                continue  # the entry itself went away: its write finished
+            except (OSError, ValueError, OverflowError):
+                changed = None
+            out.append({"id": f.stem, "op": None, "commit_subject": None, "started": changed,
+                        "reason": why, "at": changed})
+        elif isinstance(intent.stopped, dict):
             out.append({"id": str(intent.id), "op": intent.op, "commit_subject": intent.commit_subject,
                         "started": intent.started, "reason": intent.stopped.get("reason"),
                         "at": intent.stopped.get("at")})

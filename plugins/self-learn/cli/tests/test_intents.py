@@ -2323,6 +2323,39 @@ class TestCoreMechanics:
         assert "unreadable intent file" not in result.stopped[0]
         assert bad.is_file(), "a STOP must leave the intent file in place"
 
+    def test_the_reader_reports_what_recovery_stops_on(self, tmp_path, monkeypatch):
+        """SA-B12: the inbox reads the stopped writes without recovery, by
+        the same reading, so a file that stops every write is never skipped."""
+        repo = tmp_path / "repo"
+        init_repo(repo)
+        (repo / "placeholder.txt").write_text("x", encoding="utf-8")
+        commit_all(repo, "seed")
+        folder = intents.intents_dir(repo)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "deadbeef0003.json").symlink_to(folder / "gone")  # present, unreadable
+        (folder / "deadbeef0004.json").write_text("[]", encoding="utf-8")  # no intent at all
+
+        found = intents.stopped_on_disk(repo)
+
+        assert [i["id"] for i in found] == ["deadbeef0003", "deadbeef0004"]
+        assert all(i["started"] for i in found), "dated by the entry itself"
+        recovered = intents.recover(repo)
+        assert [(d.id, d.reason) for d in recovered.stopped_detail] == [
+            (i["id"], i["reason"]) for i in found]
+
+        # On Windows a file under another name than its id is a STOP too.
+        copied = {"op": "x", "id": "deadbeef0005", "started": "2026-09-05T00:00:00Z",
+                  "steps": [], "commit_subject": "x"}
+        (folder / "deadbeef0006.json").write_text(json.dumps(copied), encoding="utf-8")
+        assert len(intents.stopped_on_disk(repo)) == 2  # control: only pending here
+        from types import SimpleNamespace
+
+        from self_learn.primitives import _capture_windows
+
+        monkeypatch.setattr(intents, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(_capture_windows, "checked_path", lambda _root, path: path)
+        assert "deadbeef0006" in [i["id"] for i in intents.stopped_on_disk(repo)]
+
     def test_recover_reports_a_non_utf8_intent_file_as_unreadable(self, tmp_path):
         """Gate r3: the r2 fold's read-leg guard was `(OSError,
         json.JSONDecodeError)` -- too narrow. `f.read_text(encoding=
