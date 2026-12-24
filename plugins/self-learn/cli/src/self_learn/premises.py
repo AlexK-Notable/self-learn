@@ -61,7 +61,11 @@ by construction of this module rather than by convention:
   whatever runner is injected. No sudo, no pkexec, no ``busctl``/D-Bus
   method call, no network (``GIT_NO_LAZY_FETCH``), no shell, no running
   the tool a lesson is about. ``systemctl`` carries ``--no-ask-password``
-  so it can never start a polkit conversation.
+  so it can never start a polkit conversation. A YAML or TOML file is
+  parsed by self-learn's own Python in a second process that gets the
+  file's bytes on stdin and opens nothing (:func:`_parse_apart`): a few
+  hundred bytes of either can keep a parser busy, or eat memory, for
+  hours, and only a process can be killed.
 - stdin is ``/dev/null`` and every probe has a :data:`PROBE_TIMEOUT`
   (5 s) bound: a probe that blocks is ``unavailable``, never a hang
   (lrn-373f59d9). A command is bounded through :func:`procs.run_bounded`
@@ -132,6 +136,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -291,6 +296,8 @@ PROBE_TIMEOUT = 5.0
 #: dead mount costs at most this many stuck threads, never one per probe
 #: per night.
 MAX_BLOCKED_PROBES = 4
+#: Timeouts in a row after which one env stops asking the same program.
+GIVE_UP_AFTER = 3
 #: The most a file probe reads, and the most command output kept.
 READ_LIMIT = 256 * 1024
 #: The most a ``file-match`` ``contains`` probe will stream through (it
@@ -465,6 +472,11 @@ _CREDENTIAL_COMPONENTS = frozenset(
         # typed or of logins -- vim's and less's histories, hub's GitHub
         # login, WireGuard's private keys.
         ".viminfo", ".lesshst", "hub", "wireguard",
+        # S-259: files whose only job is to hold a login (mail, S3, MySQL,
+        # Google Cloud, Docker's old format). Shell files stay readable:
+        # refusing them would lose useful premises.
+        ".authinfo", ".msmtprc", ".s3cfg", ".my.cnf", ".mylogin.cnf", ".boto",
+        ".fetchmailrc", ".dockercfg", "_netrc",
     }
 )
 #: A component starting with one of these (``id_rsa``, ``id_ed25519``,
@@ -507,7 +519,8 @@ def credential_path_problem(path: str, *, reads_content: bool = True) -> str | N
         return _windows_credential_problem(path, reads_content=reads_content)
     if path.startswith("/"):
         for root in _DENIED_ROOTS:
-            if path == root or path.startswith(root + "/"):
+            # Removable drives are mounted under /run/media: files, not runtime state.
+            if (path == root or path.startswith(root + "/")) and not path.startswith("/run/media/"):
                 return f"paths under {root} are never probed"
     for part in PurePosixPath(path).parts:
         low = part.lower()
@@ -692,7 +705,8 @@ def _posix_credential_problem(path: str, *, reads_content: bool) -> str | None:
         return "the path is empty"
     if path.startswith("/"):
         for root in _DENIED_ROOTS:
-            if path == root or path.startswith(root + "/"):
+            # Removable drives are mounted under /run/media: files, not runtime state.
+            if (path == root or path.startswith(root + "/")) and not path.startswith("/run/media/"):
                 return f"paths under {root} are never probed"
     for part in PurePosixPath(path).parts:
         low = part.lower()
@@ -849,7 +863,8 @@ def _windows_credential_problem(path: str, *, reads_content: bool) -> str | None
 
     if path.startswith("/"):
         for root in _DENIED_ROOTS:
-            if path == root or path.startswith(root + "/"):
+            # Removable drives are mounted under /run/media: files, not runtime state.
+            if (path == root or path.startswith(root + "/")) and not path.startswith("/run/media/"):
                 return f"paths under {root} are never probed"
     pure = PureWindowsPath(path)
     drive = pure.drive
@@ -2025,6 +2040,20 @@ class ProbeEnv:
     mounts: Callable[[], MountTable] = read_mount_table
     denied_roots: tuple[str, ...] = ()
     _mount_cache: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _timeouts: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def gave_up(self, name: str) -> bool:
+        """Has *name* (a program, or one file's parse) run out of time
+        :data:`GIVE_UP_AFTER` times in a row for this env? Each probe is
+        bounded, but a hung ``systemctl`` would cost its bound again for
+        every premise of the sweep, with the steward waiting behind it."""
+        return self._timeouts.get(name, 0) >= GIVE_UP_AFTER
+
+    def timed_out(self, name: str) -> None:
+        self._timeouts[name] = self._timeouts.get(name, 0) + 1
+
+    def answered(self, name: str) -> None:
+        self._timeouts.pop(name, None)
 
     def mount_table(self) -> MountTable:
         """The mount table, read on first use and kept for this env's life.
@@ -2182,14 +2211,18 @@ def _run_command(
         if timeout <= 0:
             return "timed out"
         bound = min(bound, timeout)
+    if env.gave_up(argv[0]):
+        return f"{argv[0]} timed out {GIVE_UP_AFTER} times in a row; not asked again in this run"
     try:
         result = env.runner(list(argv), _child_env(env), bound)
     except subprocess.TimeoutExpired:
+        env.timed_out(argv[0])
         return "timed out"
     except FileNotFoundError:
         return f"{argv[0]} is not installed"
     except OSError as exc:
         return f"{argv[0]} could not run ({type(exc).__name__})"
+    env.answered(argv[0])
     if len(result.stdout) > READ_LIMIT:
         return "output too large"
     return result
@@ -2241,6 +2274,8 @@ def _shown(value: str) -> str:
         return value
     if scan.scan(value) or _token_shaped(value) or _names_a_secret(value):
         return ""
+    if any(_secret_key_word(m.group(1)) for m in _NAMED_VALUE_RE.finditer(value)):
+        return ""  # `SMTP_PASS=...`, `pin: ...`: the name a key probe would refuse
     return value
 
 
@@ -2249,6 +2284,7 @@ def _shown(value: str) -> str:
 #: ``password=`` followed by 8 or more characters, so a short password
 #: inline in a libpq conninfo string or a mount's options passed both
 #: screens. The hash still records the value.
+_NAMED_VALUE_RE = re.compile(r"([A-Za-z_][\w.-]*)[\"']?\s*[=:]\s*\S")
 _SECRET_WORDS_IN_A_VALUE = (
     "password", "passwd", "secret", "token", "apikey", "api_key", "api-key",
     "credential",
@@ -2300,6 +2336,10 @@ class _Unavailable:
     reason: str
     cause: str = ""
     mount: str = ""
+
+
+class _Unshown(str):
+    """A value whose hash is kept and whose text is never shown."""
 
 
 def _home_problem(path: str, env: ProbeEnv) -> _Unavailable | None:
@@ -2408,6 +2448,43 @@ def _absent_mount(target: str, env: ProbeEnv) -> _Unavailable | None:
     return None
 
 
+def _automount_ahead(path: str, env: ProbeEnv, *, enters: bool) -> _Unavailable | None:
+    """``unavailable`` when looking at *path* would make the system mount
+    something: an automount point that is not mounted now lies on the way
+    (or is *path* itself, when the probe *enters* it). Walking below such a
+    point mounts it, over the network when it is a share, which rule 1
+    forbids; looking at the point itself does not (stat(2),
+    ``AT_NO_AUTOMOUNT``). Links are followed one step at a time, so a link
+    into an automount is seen before it is crossed."""
+    table = env.mount_table()
+    traps = {point for point, fstype in table.current.items() if fstype == "autofs"}
+    if not traps or not path.startswith("/"):
+        return None
+    pending = [part for part in reversed(path.split("/")) if part]
+    here, links = "/", 0
+    while pending:
+        part = pending.pop()
+        if part in (".", ".."):
+            here = os.path.dirname(here) if part == ".." else here
+            continue
+        here = os.path.join(here, part)
+        if here in traps and (pending or enters):
+            return _Unavailable(
+                f"the filesystem mounted at {here} is not mounted, and looking further would make its automount mount it",
+                cause=CAUSE_MOUNT_ABSENT, mount=here,
+            )
+        try:
+            target = os.readlink(here)
+        except (OSError, ValueError):
+            continue  # not a link, or not there: the probe itself says which
+        links += 1
+        if links > 40:
+            return None  # a loop; resolving it reports that
+        pending.extend(p for p in reversed(target.split("/")) if p)
+        here = "/" if target.startswith("/") else os.path.dirname(here)
+    return None
+
+
 def _open_regular(path: str, env: ProbeEnv) -> tuple[int, os.stat_result] | _Unavailable:
     """Open a regular file for reading, or ``_Unavailable``. Every path
     rule lives here, so a read and a stream search share them: the
@@ -2424,6 +2501,9 @@ def _open_regular(path: str, env: ProbeEnv) -> tuple[int, os.stat_result] | _Una
     if home is not None:
         return home
     expanded = _expand(path, env.home)
+    trap = _automount_ahead(expanded, env, enters=True)
+    if trap is not None:
+        return trap
     try:
         real = os.path.realpath(expanded)
     except (OSError, ValueError) as exc:
@@ -2554,6 +2634,9 @@ def _probe_path(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     if home is not None:
         return home
     parent, name = os.path.split(_expand(raw, env.home))
+    trap = _automount_ahead(_expand(raw, env.home), env, enters=False)
+    if trap is not None:
+        return trap
     try:
         target = os.path.join(os.path.realpath(parent), name)
     except (OSError, ValueError) as exc:
@@ -2627,15 +2710,12 @@ def _walk_key(doc: Any, key: list[str | int]) -> tuple[bool, Any]:
     return True, node
 
 
-def _probe_key(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
-    data = _read_file(str(probe["path"]), env)
-    if isinstance(data, _Unavailable):
-        return data
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return _Unavailable("the file is not UTF-8 text")
-    kind = probe["kind"]
+def _answer_key(kind: str, text: str, key: list[str | int]) -> str | _Unavailable:
+    """Parse *text* and answer the value at *key*. Only a single value may be
+    shown: a section or a list carries names and values the key's own check
+    never saw (``db`` holds what ``db.pass`` is refused for), so it is
+    :class:`_Unshown`, and so is a list item that follows the name of a
+    secret (``["--pin", "4711"]``)."""
     try:
         if kind == "json-key":
             doc = json.loads(text)
@@ -2647,17 +2727,91 @@ def _probe_key(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
             doc = YAML(typ="safe", pure=True).load(text)
     except RecursionError:
         return _Unavailable("the file nests too deeply to parse")
+    except MemoryError:
+        return _Unavailable("the file needs too much memory to parse")
     except Exception as exc:  # noqa: BLE001 -- any parse failure is the same answer
         return _Unavailable(f"the file does not parse ({type(exc).__name__})")
-    key = _key_parts(probe["key"])
-    assert key is not None  # validated
     found, node = _walk_key(doc, key)
     if not found:
         return MISSING_KEY
     try:
-        return _canonical(node)
+        value = _canonical(node)
     except (_Budget, RecursionError):
         return _Unavailable("the value is too large to compare")
+    if isinstance(node, (Mapping, list, tuple)) and node:
+        return _Unshown(value)
+    _, holder = _walk_key(doc, key[:-1])
+    if isinstance(holder, list) and int(key[-1]) > 0:
+        before = holder[int(key[-1]) - 1]
+        if isinstance(before, str) and _secret_key_word(before) is not None:
+            return _Unshown(value)
+    return value
+
+
+#: What a parsing process may use. An ordinary file at :data:`READ_LIMIT`
+#: takes about 2 s and well under half of this.
+_PARSE_MEMORY = 1024 * 1024 * 1024
+_PARSE_CODE = "import sys; sys.path.insert(0, sys.argv[1]); from self_learn import premises; premises._parse_child()"
+
+
+def _parse_child() -> None:
+    """The second process of :func:`_parse_apart`: one JSON question on
+    stdin, one JSON answer on stdout, no file opened."""
+    if sys.platform != "win32":
+        import resource
+
+        _, hard = resource.getrlimit(resource.RLIMIT_AS)
+        limit = _PARSE_MEMORY if hard == resource.RLIM_INFINITY else min(_PARSE_MEMORY, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    asked = json.loads(sys.stdin.buffer.read())
+    answer = _answer_key(asked["kind"], asked["text"], asked["key"])
+    if isinstance(answer, _Unavailable):
+        out = {"unavailable": answer.reason}
+    else:
+        out = {"value": str(answer), "shown": not isinstance(answer, _Unshown)}
+    sys.stdout.write(json.dumps(out))
+
+
+def _parse_apart(kind: str, text: str, key: list[str | int], path: str, env: ProbeEnv) -> str | _Unavailable:
+    """:func:`_answer_key` in a process that is killed at the probe's bound.
+    Both parsers can be made to work, or allocate, without end by a small
+    file (YAML merge keys that double at every step; one long dotted TOML
+    key), and in this process nothing could stop them."""
+    argv = [sys.executable, "-I", "-c", _PARSE_CODE, str(Path(__file__).resolve().parents[1])]
+    bound = env.bounded_timeout() * 0.9
+    if env.gave_up("parse " + path):
+        return _Unavailable("this file was not parsed in time earlier; not trying it again")
+    try:
+        done = procs.run_bounded(
+            argv, timeout=bound, cwd=None if os.name == "nt" else "/", env=None if os.name == "nt" else _child_env(env),
+            input=json.dumps({"kind": kind, "text": text, "key": key}).encode("ascii"), binary=True,
+        )
+        env.answered("parse " + path)
+        answer = json.loads(done.stdout) if done.returncode == 0 else {"unavailable": "the file could not be parsed (its parser stopped)"}
+    except subprocess.TimeoutExpired:
+        env.timed_out("parse " + path)
+        return _Unavailable(f"the file was not parsed within {bound:g} s")
+    except (OSError, ValueError) as exc:
+        return _Unavailable(f"the file's parser could not run ({type(exc).__name__})")
+    if "unavailable" in answer:
+        return _Unavailable(str(answer["unavailable"]))
+    return str(answer["value"]) if answer["shown"] else _Unshown(answer["value"])
+
+
+def _probe_key(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
+    data = _read_file(str(probe["path"]), env)
+    if isinstance(data, _Unavailable):
+        return data
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return _Unavailable("the file is not UTF-8 text")
+    key = _key_parts(probe["key"])
+    assert key is not None  # validated
+    if probe["kind"] == "json-key":
+        return _answer_key("json-key", text, key)
+    return _parse_apart(str(probe["kind"]), text, key, str(probe["path"]), env)
 
 
 def _systemd_step(argv: list[str], env: ProbeEnv, deadline: float) -> CommandResult | _Unavailable:
@@ -2711,13 +2865,15 @@ def _probe_which(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     name = str(probe["name"])
     if os.name == "nt":
         return _windows_which(name, env)
-    found = shutil.which(name, path=env.path_env)
+    entries = env.path_env.split(os.pathsep)
+    trapped = {entry: trap for entry in entries if (trap := _automount_ahead(entry, env, enters=True)) is not None}
+    found = shutil.which(name, path=os.pathsep.join(entry for entry in entries if entry not in trapped))
     if found:
         return found
     # `not-found` is a value only when every PATH directory could be looked
     # in: one on a filesystem that is not mounted may hold the program.
-    for entry in env.path_env.split(os.pathsep):
-        absent = _absent_mount(entry, env) if entry.startswith("/") else None
+    for entry in entries:
+        absent = trapped.get(entry) or (_absent_mount(entry, env) if entry.startswith("/") else None)
         if absent is not None:
             return _Unavailable(
                 f"{name} is not on the PATH, and the PATH directory {entry} cannot be "
@@ -2752,6 +2908,9 @@ def _probe_git_file(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     home = _home_problem(raw_repo, env)
     if home is not None:
         return home
+    trap = _automount_ahead(_expand(raw_repo, env.home), env, enters=True)
+    if trap is not None:
+        return trap
     try:
         real_repo = os.path.realpath(_expand(raw_repo, env.home))
     except (OSError, ValueError) as exc:
@@ -3023,10 +3182,11 @@ def observation_from_value(
 ) -> Observation:
     """An :data:`OBS_OK` observation of *value* (normalized here). The
     value itself is dropped once hashed; only a scan-clean short display
-    string survives. U8 builds its placement observations with this."""
+    string survives, and none for a value marked :class:`_Unshown`. U8
+    builds its placement observations with this."""
     norm = normalize_value(value)
     return Observation(
-        state=OBS_OK, value_sha=value_sha(norm), shown=_shown(norm),
+        state=OBS_OK, value_sha=value_sha(norm), shown="" if isinstance(value, _Unshown) else _shown(norm),
         claim=_judge(premise, norm), reason="", observed_at=observed_at or chrono.now_iso(),
     )
 

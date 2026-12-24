@@ -1772,10 +1772,12 @@ def check(
     placed, _unparseable = routed_lessons(home)
     if record_id is not None and not any(rec.id == record_id for _b, rec in placed):
         raise LookupError(f"{record_id} is not a live routed lesson in this ledger")
+    base_env = env if env is not None else premises.ProbeEnv()
     probe_env = dataclasses.replace(
-        env if env is not None else premises.ProbeEnv(),
+        base_env,
         ledger_home=(env.ledger_home if env is not None and env.ledger_home else home),
         now=lambda: at,
+        denied_roots=tuple(dict.fromkeys((*base_env.denied_roots, *fenced_roots(home)))),
     )
     history = read_history(cache_dir)
     out: list[CheckRow] = []
