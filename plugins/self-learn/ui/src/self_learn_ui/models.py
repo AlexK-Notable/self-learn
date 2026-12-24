@@ -1587,7 +1587,7 @@ def build_jobs(
         odetail = "Switched off."
     elif _on_hold(overseer_next):
         olate = True
-        odetail = f"On hold: {overseer_next.removeprefix('held:').strip().rstrip('.')}."
+        odetail = f"On hold: {str(overseer_next).removeprefix('held:').strip().rstrip('.')}."
         problems.append("The weekly check is on hold")
     elif weekly_overdue(status_read, now):
         olate = True
