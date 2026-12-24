@@ -941,6 +941,9 @@ def parse_sheet(text: str, *, source: Path | str, home: Path | str | None = None
                 f"batch {path}: item {n} ({verb}) is missing required "
                 f"key(s): {sorted(missing)}"
             )
+        for flag in ("allow_empty_glob", "tolerate"):
+            if flag in raw and not isinstance(raw[flag], bool):
+                raise BatchError(f"batch {path}: item {n} ({verb}): {flag} must be a boolean")
         # Fold r1 (F3): `by`, where permitted, is validated against the
         # SAME closed set `route`/`revise` already enforce at dispatch --
         # a sheet naming `by: bogus` on ANY resolution verb is refused
@@ -1722,7 +1725,7 @@ def _dispatch_reroute(
     result = verbs.reroute(
         home, item.id, dest=_reroute_dest(item), by=by, note=f.get("note"),
         no_push=True, hook_input=f.get("hook"), rules_paths=f.get("rules_paths"),
-        allow_empty_glob=bool(f.get("allow_empty_glob", False)),
+        allow_empty_glob=f.get("allow_empty_glob") is True,
         execution=execution,
     )
     if is_hook_dest and actor in HOOK_ROUTING_ACTORS:
@@ -2130,7 +2133,7 @@ def _dispatch_route(
         by=(f.get("by") or (actor if actor != "human" else None)),
         note=f.get("note"), no_push=True, follow_up=follow_up,
         collapse=f.get("collapse"),
-        allow_empty_glob=bool(f.get("allow_empty_glob", False)),
+        allow_empty_glob=f.get("allow_empty_glob") is True,
         execution=execution,
         hook_input=f.get("hook"),
         rules_paths=f.get("rules_paths"),
@@ -2304,7 +2307,7 @@ def _dispatch(
         elif verb == "confirm-recurrence":
             result = verbs.confirm_recurrence(
                 home, item.id, event_ref=f["event"],
-                tolerate=bool(f.get("tolerate", False)), note=f.get("note"),
+                tolerate=f.get("tolerate") is True, note=f.get("note"),
                 no_push=True,
                 execution=execution,
             )
@@ -2669,7 +2672,7 @@ def _preview_confirm_recurrence(
 ) -> None:
     verbs._preflight_confirm_recurrence(
         home, item.id, event_ref=item.fields["event"],
-        tolerate=bool(item.fields.get("tolerate", False)),
+        tolerate=item.fields.get("tolerate") is True,
         note=item.fields.get("note"),
     )
 
@@ -2899,7 +2902,7 @@ def _preview_reroute(
             by=f.get("by") or (actor if actor != "human" else None),
             note=f.get("note"), user_claude_md=None, hook_input=f.get("hook"),
             rules_paths=f.get("rules_paths"),
-            allow_empty_glob=bool(f.get("allow_empty_glob", False)),
+            allow_empty_glob=f.get("allow_empty_glob") is True,
         )
     except _PREVIEW_REFUSALS as exc:
         return DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-refuse",
@@ -3143,7 +3146,7 @@ def _dry_run_items(
                     follow_up=_sheet_follow_up(item.fields),
                     hook_input=item.fields.get("hook"),
                     rules_paths=item.fields.get("rules_paths"),
-                    allow_empty_glob=bool(item.fields.get("allow_empty_glob", False)),
+                    allow_empty_glob=item.fields.get("allow_empty_glob") is True,
                     record_override=overlay.get(item.id),
                 )
                 if dr.would_refuse:
@@ -3172,7 +3175,7 @@ def _dry_run_items(
                 follow_up=_sheet_follow_up(item.fields),
                 hook_input=item.fields.get("hook"),
                 rules_paths=item.fields.get("rules_paths"),
-                allow_empty_glob=bool(item.fields.get("allow_empty_glob", False)),
+                allow_empty_glob=item.fields.get("allow_empty_glob") is True,
                 record_override=overlay.get(item.id),
             )
             state = "would-refuse" if dr.would_refuse else "would-apply"

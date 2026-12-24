@@ -1233,3 +1233,19 @@ def test_preview_refuses_follow_up_secret(tmp_path, monkeypatch):
     item = batch.dry_run(home, sheet).items[0]
     assert item.state == "would-refuse"
     assert "private-key" in item.detail and secret not in item.detail
+
+
+@pytest.mark.parametrize("verb,field,extra", [
+    ("route", "allow_empty_glob", "dest: claude-md:rules:example\n    rules_paths: [missing/*.py]"),
+    ("confirm-recurrence", "tolerate", "event: example"),
+])
+def test_sheet_flags_require_yaml_booleans(verb, field, extra):
+    sheet = (
+        "version: 1\nitems:\n  - id: lrn-d0000001\n    verb: reject\n"
+        f"  - id: lrn-d0000002\n    verb: {verb}\n    {extra}\n    {field}: "
+    )
+    for value in (True, False):
+        parsed = batch.parse_sheet(sheet + str(value).lower(), source="sheet")
+        assert parsed[1].fields[field] is value
+    with pytest.raises(batch.BatchError, match=f"item 2.*{field}"):
+        batch.parse_sheet(sheet + '"false"', source="sheet")

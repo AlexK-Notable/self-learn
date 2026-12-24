@@ -4207,6 +4207,8 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
         # already committed -- 8, never 6's "wrote nothing".
         print(str(exc), file=sys.stderr)
         return EXIT_BATCH_PARTIAL if exc.earlier_commits else EXIT_GIT_FAILED
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written("recompile", exc)
     except gitops.GitOpsError as exc:  # BLOCKER B: never a traceback
         print(f"self-learn recompile: {exc}", file=sys.stderr)
         return EXIT_GIT_FAILED
@@ -4668,6 +4670,8 @@ def _cmd_followup(args: argparse.Namespace) -> int:
         # existing "partial, read what landed" code, reused here rather
         # than minting a tenth.
         return EXIT_BATCH_PARTIAL if exc.earlier_commits else EXIT_GIT_FAILED
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written(surface, exc)
     except gitops.GitOpsError as exc:  # BLOCKER B: never a traceback
         print(f"self-learn {surface}: {exc}", file=sys.stderr)
         return EXIT_GIT_FAILED
@@ -5513,6 +5517,8 @@ def _cmd_link(args: argparse.Namespace) -> int:
     except LedgerOpsError as exc:
         print(f"self-learn link contradicts: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written("link contradicts", exc)
     except gitops.GitOpsError as exc:  # BLOCKER B: never a traceback
         print(f"self-learn link contradicts: {exc}", file=sys.stderr)
         return EXIT_GIT_FAILED

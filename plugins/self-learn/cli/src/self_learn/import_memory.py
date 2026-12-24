@@ -153,7 +153,11 @@ def _import_topics(
     for path in sorted(memory_dir.glob("*.md")):
         if path.name == INDEX_BASENAME:
             continue
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            report.unreadable.append(path.name)
+            continue
         origin = f"memory/{path.name}#{sha_anchor(text)}"
         if origin in known:
             report.skipped_dup.append(origin)

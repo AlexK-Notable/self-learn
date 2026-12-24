@@ -25,7 +25,7 @@ from self_learn.normalize import sha_anchor
 from self_learn.primitives import fsops
 from self_learn.records import Record
 
-from support import init_repo, make_env
+from support import git, init_repo, make_env
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "memory"
 TOPIC_FILES = ("beacon-host.md", "research-archive.md", "review-doctrine.md")
@@ -420,3 +420,19 @@ def test_drop_index_line_returns_true_false_exactly_as_before(tmp_path):
     no_index_dir = tmp_path / "no-index"
     no_index_dir.mkdir()
     assert _drop_index_line(no_index_dir, "a.md") is False
+
+
+@pytest.mark.parametrize("bad_bytes", [True, False])
+def test_import_commits_readable_topics_around_unreadable_file(tmp_path, bad_bytes):
+    home, memory_dir, project = setup(tmp_path)
+    bad = memory_dir / "middle.md"
+    if bad_bytes:
+        bad.write_bytes(bytes([255]))
+    else:
+        bad.mkdir()
+    report = _import(home, memory_dir, project)
+    assert report.committed and len(report.created) == len(TOPIC_FILES)
+    assert report.unreadable == [bad.name]
+    assert f"unreadable {bad.name}" in report.summary()
+    assert git(home, "status", "--porcelain").stdout == ""
+    assert all(rid in git(home, "show", "--name-only", "HEAD").stdout for rid in report.created)
