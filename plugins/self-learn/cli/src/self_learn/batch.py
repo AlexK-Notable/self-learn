@@ -695,6 +695,8 @@ class ItemResult:
     #: :func:`refusal_kind`), set only when the item failed; ``None`` for an
     #: applied, already-applied or not-attempted item.
     kind: str | None = None
+    # Only this dispatch counts. A continuation can carry an older SHA.
+    committed_before_refusal: bool = False
 
 
 @dataclass(frozen=True)
@@ -1663,6 +1665,7 @@ def _dispatch_hook_activation(
         return ItemResult(
             n=item.n, id=item.id, verb=verb, rc=1, state="refused",
             sha=route_result.commit_sha if route_result is not None else None,
+            committed_before_refusal=route_result is not None,
             detail=detail,
             warnings=(list(route_result.warnings) if route_result is not None else []),
             kind=refusal_kind(exc, rc=1, state="refused"),
@@ -2556,7 +2559,7 @@ def decision_code(results: list[ItemResult]) -> int:
     4. ≥1 refusal AND ≥1 commit landed → 8 (EXIT_BATCH_PARTIAL);
     5. ≥1 refusal, ZERO commits → 1 — `1`'s ratified meaning (refused,
        nothing written) is never emitted after a write."""
-    landed = any(r.state == "applied" for r in results)
+    landed = any(r.state == "applied" or r.committed_before_refusal for r in results)
     ledger_level_high = [r.rc for r in results if r.rc in (3, 4, 7)]
     if ledger_level_high:
         for code in (7, 4, 3):

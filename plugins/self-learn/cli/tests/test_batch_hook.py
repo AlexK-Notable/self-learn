@@ -332,6 +332,13 @@ class TestFailureAfterPlacementUndoes:
         record = Record.from_path(env.resolved(RID))
         assert record.status == "routed"  # route's own commit stands
         assert not any(h.get("event") == "hook-activated" for h in record.history)
+        assert item.sha and result.process_code == 8
+
+        retry = batch.run(
+            env.home, items, no_push=True, actor="overseer", hook_activation=True,
+        )
+        assert retry.items[0].state == "refused" and retry.items[0].sha is None
+        assert retry.process_code == 1
 
 
 # ------------------------------------------------------------------- F5
