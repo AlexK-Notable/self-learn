@@ -700,7 +700,7 @@ def test_e_a_retirement_whose_sheet_did_not_apply_whole_leaves_the_skill_live(en
 
     monkeypatch.setattr(skill_writer, "retire", never)
     refusals: list[str] = []
-    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals, [])
+    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals)
     assert recipe["skill"]["state"] == "refused"
     assert refusals and "not retired" in refusals[0]
     # a sheet that STOPPED leaves the step for the resume, unrefused
@@ -709,7 +709,7 @@ def test_e_a_retirement_whose_sheet_did_not_apply_whole_leaves_the_skill_live(en
         items=[batch.ItemResult(n=1, id=RID, verb="supersede", rc=6, state="stopped")],
         process_code=6,
     )
-    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe2, stopped, [], [])
+    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe2, stopped, [])
     assert "state" not in recipe2["skill"]
 
 
@@ -991,7 +991,7 @@ def test_e_a_retirement_whose_line_met_a_retried_refusal_waits_for_the_resume(en
 
     monkeypatch.setattr(skill_writer, "retire", never)
     refusals: list[str] = []
-    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals, [])
+    overseer_run._apply_skill_retire(env.home, "abcd1234", "case-1a2b3c4d", recipe, result, refusals)
     assert "state" not in recipe["skill"]
     assert refusals == []
 
@@ -1237,20 +1237,20 @@ def test_a_skill_write_met_with_git_trouble_waits_for_the_resume(env, monkeypatc
     recipe = {"case_name": "case-build.yaml", "skill": step.to_json()}
 
     with pytest.raises(overseer_run._SkillRefused) as first:
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert first.value.kind == "git"
     assert recipe["skill"]["state"] == "retry"
     assert "resume writes the skill again" in first.value.line
     with pytest.raises(overseer_run._SkillRefused):  # the next attempt writes again
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert len(calls) == 2
 
     # control: target-busy is final, and never written again
     with pytest.raises(overseer_run._SkillRefused) as busy:
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert busy.value.kind is None and recipe["skill"]["state"] == "refused"
     with pytest.raises(overseer_run._SkillRefused):
-        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [], [])
+        overseer_run._apply_skill_write(env.home, "abcd1234", "case-1a2b3c4d", recipe, [])
     assert len(calls) == 3
 
 

@@ -855,17 +855,18 @@ def _plan_with(cwd) -> dict:
     }
 
 
-def test_windows_plan_cwd_rule():
-    plan, problem, refile = overseer_run._plan_problem_windows(_plan_with("C:\\work\\repo"))  # noqa: SLF001
+def test_windows_plan_cwd_rule(monkeypatch):
+    monkeypatch.setattr(overseer_run, "os", SimpleNamespace(name="nt"))
+    plan, problem, refile = overseer_run._plan_problem(_plan_with("C:\\work\\repo"))  # noqa: SLF001
     assert (problem, refile) == (None, None) and plan is not None
     assert plan["cwd"] == "C:\\work\\repo"
     assert list(plan) == ["summary", "cwd", "checks", "steps", "files", "sudo"]
     for bad in ("/home/me/repo", "\\\\srv\\s\\x", "C:x", 4):
-        assert overseer_run._plan_problem_windows(_plan_with(bad))[1] == (  # noqa: SLF001
+        assert overseer_run._plan_problem(_plan_with(bad))[1] == (  # noqa: SLF001
             "plan.cwd must be one absolute path, or null")
     # The other rules still apply to a plan with a Windows cwd.
     no_steps = {**_plan_with("C:\\work"), "steps": []}
-    assert overseer_run._plan_problem_windows(no_steps)[1] == "a plan needs at least one step"  # noqa: SLF001
+    assert overseer_run._plan_problem(no_steps)[1] == "a plan needs at least one step"  # noqa: SLF001
 
 
 def _look_at_ask(look_at) -> tuple[dict, dict]:
@@ -879,24 +880,27 @@ def _look_at_ask(look_at) -> tuple[dict, dict]:
     return item, row
 
 
-def _r2(item, row, fn):
-    return fn(item, row, known_statements={"stmt-00000001"}, look_at_home=None,
-              now="2026-11-28T00:00:00Z", notes=[], label="q1")
+def _r2(item, row):
+    return overseer_run._r2_ask(
+        item, row, known_statements={"stmt-00000001"}, look_at_home=None,
+        now="2026-11-28T00:00:00Z", notes=[], label="q1",
+    )
 
 
-def test_windows_look_at_rule():
+def test_windows_look_at_rule(monkeypatch):
+    monkeypatch.setattr(overseer_run, "os", SimpleNamespace(name="nt"))
     item, row = _look_at_ask(["C:\\work\\repo\\notes.md", "c:/work/b.md"])
-    result, problem = _r2(item, row, overseer_run._r2_ask_windows)  # noqa: SLF001
+    result, problem = _r2(item, row)  # noqa: SLF001
     assert problem is None and result is not None, problem
     assert result["look_at"] == ["C:\\work\\repo\\notes.md", "c:/work/b.md"]
     keys = list(result)
     assert keys.index("look_at") == keys.index("statements") - 1
     for bad in (["/home/me/x"], ["\\\\srv\\s\\x"], "C:\\x", [3], ["~\\x"]):
         item, row = _look_at_ask(bad)
-        assert _r2(item, row, overseer_run._r2_ask_windows) == (  # noqa: SLF001
+        assert _r2(item, row) == (  # noqa: SLF001
             None, "look_at must be a list of absolute paths")
     item, row = _look_at_ask(["C:\\work\\ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"])
-    result, problem = _r2(item, row, overseer_run._r2_ask_windows)  # noqa: SLF001
+    result, problem = _r2(item, row)  # noqa: SLF001
     assert result is None and problem is not None and problem.startswith("look_at matched the secret scan")
 
 
@@ -928,7 +932,7 @@ def test_linux_overseer_and_ancestry_paths_unchanged(tmp_path):
     assert overseer_run._plan_problem(_plan_with("C:\\work"))[1] == (  # noqa: SLF001
         "plan.cwd must be one absolute path, or null")
     item, row = _look_at_ask(["C:\\work\\a.md"])
-    assert _r2(item, row, overseer_run._r2_ask) == (None, "look_at must be a list of absolute paths")  # noqa: SLF001
+    assert _r2(item, row) == (None, "look_at must be a list of absolute paths")  # noqa: SLF001
     kept, dropped = attention_packet.filter_look_at(tmp_path / "h", ["C:\\work\\a.md"])
     assert (kept, dropped) == ([], ["C:\\work\\a.md: not an absolute path"])
     parent = tmp_path / "Parent"
@@ -948,7 +952,7 @@ def test_windows_overseer_takes_drive_paths_through_its_entry_points(base):
     assert overseer_run._plan_problem(_plan_with("/home/me"))[1] == (  # noqa: SLF001
         "plan.cwd must be one absolute path, or null")
     item, row = _look_at_ask(["C:\\work\\a.md"])
-    result, problem = _r2(item, row, overseer_run._r2_ask)  # noqa: SLF001
+    result, problem = _r2(item, row)  # noqa: SLF001
     assert problem is None and result is not None and result["look_at"] == ["C:\\work\\a.md"]
 
 
@@ -1527,7 +1531,7 @@ def _r2_rows() -> list[tuple[str, object]]:
     ]
 
 
-def _r2_view(root: str, sep: str, monkeypatch, change, fn):
+def _r2_view(root: str, sep: str, monkeypatch, change):
     def spell(value):
         if isinstance(value, str):
             return value.replace("{R}", root).replace("{S}", sep)
@@ -1547,9 +1551,12 @@ def _r2_view(root: str, sep: str, monkeypatch, change, fn):
     notes: list[str] = []
     with monkeypatch.context() as patch:
         patch.setattr(attention_packet, "filter_look_at", fake_filter)
-        result, problem = fn(item, dict(row), known_statements={"stmt-00000001"},
-                             look_at_home=Path("ledger"), now="2026-11-28T00:00:00Z",
-                             notes=notes, label="q1")
+        if sep == "\\":
+            patch.setattr(overseer_run, "os", SimpleNamespace(name="nt"))
+        result, problem = overseer_run._r2_ask(
+            item, dict(row), known_statements={"stmt-00000001"},
+            look_at_home=Path("ledger"), now="2026-11-28T00:00:00Z", notes=notes, label="q1",
+        )
 
     def neutral(value):
         if isinstance(value, str):
@@ -1568,8 +1575,8 @@ def _r2_view(root: str, sep: str, monkeypatch, change, fn):
 def test_linux_and_windows_overseer_asks_give_the_same_verdicts_and_notes(monkeypatch):
     problems = set()
     for name, change in _r2_rows():
-        linux_view = _r2_view("/", "/", monkeypatch, change, overseer_run._r2_ask)  # noqa: SLF001
-        windows_view = _r2_view("C:\\", "\\", monkeypatch, change, overseer_run._r2_ask_windows)  # noqa: SLF001
+        linux_view = _r2_view("/", "/", monkeypatch, change)
+        windows_view = _r2_view("C:\\", "\\", monkeypatch, change)
         assert windows_view == linux_view, name
         problems.add(linux_view[1])
     assert None in problems and len(problems) >= 8  # a control: the rows reach distinct rules

@@ -471,19 +471,19 @@ def _live_problem(home: Path, row: dict, root: Path, *, notices: list[str] | Non
     return script_proof.verify(home, row, notices=notices)
 
 
-def _integrity(home: Path, *, enforce: bool) -> list[str]:
+def _integrity(home: Path) -> list[str]:
     notices: list[str] = []
     try:
         records = rows(home)
     except Exception as exc:
         notices.append(f"script index unreadable: {type(exc).__name__}; unverified managed files require quarantine")
         try:
-            records = _recover_rows(home, enforce=enforce)
+            records = _recover_rows(home)
         except Exception as recovery_error:
             notices.append(f"script index recovery incomplete: {type(recovery_error).__name__}; checking committed identities")
             records = _recovery_identities(home)
     if not records and (home / "skill-scripts").exists():
-        records = _recover_rows(home, enforce=enforce)
+        records = _recover_rows(home)
     if not records:
         return notices
     root = skill_writer._skills_root(home)
@@ -503,7 +503,7 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                 evidence_notices: list[str] = []
                 if os.name == "nt" and (problem := _windows_row_problem(root, row, path)) is not None:
                     if row["state"] == "active" or row.get("activation_pending"):
-                        notices.append(_deactivate_locked(home, records, row, problem) if enforce else f"script {name}/{row['name']}: {problem}; run self-learn recompile")
+                        notices.append(_deactivate_locked(home, records, row, problem))
                     elif row.get("owns_target") or row.get("deactivated_at"):
                         notices.append(f"script {name}/{row['name']}: {problem}; left in place")
                     continue
@@ -520,10 +520,9 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                             fingerprint = hashlib.sha256(path.read_bytes()).hexdigest() if not links.is_any_link(path) and path.is_file() else "foreign-link"
                             if row.get("foreign_notice") != fingerprint:
                                 notices.append(f"script {name}/{row['name']}: not managed by self-learn; left in place")
-                                if enforce:
-                                    row["foreign_notice"] = fingerprint
-                                    _save(home, records, f"script foreign file noticed {row['id']}")
-                            if broken and enforce and not links.is_any_link(folder) and not links.is_any_link(path.parent):
+                                row["foreign_notice"] = fingerprint
+                                _save(home, records, f"script foreign file noticed {row['id']}")
+                            if broken and not links.is_any_link(folder) and not links.is_any_link(path.parent):
                                 notices.append(_deactivate_locked(home, records, row, "remove stale managed usage; foreign file left in place"))
                             continue
                 if row.get("activation_pending") and row.get("target_created", True):
@@ -533,16 +532,13 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                 if broken and row.get("owns_target") and (row.get("activation_pending") or md.is_file()):
                     reason = reason or "usage block changed or missing"
                 if reason:
-                    if enforce:
-                        notices.append(_deactivate_locked(home, records, row, reason))
-                    else:
-                        notices.append(f"script {name}/{row['name']}: {reason}; run self-learn recompile")
+                    notices.append(_deactivate_locked(home, records, row, reason))
                 elif row["state"] == "approved" and row is [r for r in group if r["name"] == row["name"]][-1]:
                     from . import script_proof
                     error = script_proof.verify(home, row, notices=evidence_notices)
                     if error:
                         notices.append(f"script {name}/{row['name']}: {error}")
-                    elif enforce:
+                    else:
                         try:
                             _activate_locked(home, records, row)
                             notices.append(f"script {name}/{row['name']}: activation applied")
@@ -552,12 +548,11 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                             notices.append(f"script {name}/{row['name']}: activation held: {exc}")
                 if evidence_notices and not row.get("transcript_missing_noticed"):
                     notices.extend(f"script {name}/{row['name']}: {notice}" for notice in evidence_notices)
-                    if enforce:
-                        row["transcript_missing_noticed"] = True
-                        _save(home, records, f"script transcript absence noticed {row['id']}")
+                    row["transcript_missing_noticed"] = True
+                    _save(home, records, f"script transcript absence noticed {row['id']}")
             except Exception as exc:
                 notices.append(f"script {name}/{row['name']}: integrity failure ({type(exc).__name__}: {exc})")
-                if enforce and (row["state"] == "active" or row.get("owns_target")):
+                if row["state"] == "active" or row.get("owns_target"):
                     notices.extend(_emergency_revoke(home, root, records, row))
     return notices
 
@@ -577,7 +572,7 @@ def audit(home: Path | str, *, enforce: bool = True) -> list[str]:
             return []
         with intents.ledger_write(home):
             with gitops.host_lock(skill_writer._skills_root(home), "git"):
-                return _integrity(home, enforce=True)
+                return _integrity(home)
     except Exception as exc:
         return [f"script integrity could not finish: {type(exc).__name__}: {exc}; retry self-learn recompile"]
 
@@ -990,11 +985,9 @@ def _recovery_identities(home: Path) -> list[dict]:
     return records
 
 
-def _recover_rows(home: Path, *, enforce: bool) -> list[dict]:
+def _recover_rows(home: Path) -> list[dict]:
     """Preserve damaged bytes and restore verified approvals from git history."""
     records = _recovery_identities(home)
-    if not enforce:
-        return records
     extra = []
     original = home / INDEX
     if original.exists():

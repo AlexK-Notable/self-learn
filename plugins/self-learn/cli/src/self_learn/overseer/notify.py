@@ -1,5 +1,4 @@
-"""Code-owned notification cue selection for overseer runs (O-6), and the
-one popup self-learn still shows: a login hold (attention round, answer 1)."""
+"""The one popup self-learn still shows, a login hold (attention round, answer 1)."""
 
 from __future__ import annotations
 
@@ -7,46 +6,9 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Iterable, Mapping
 
 from .. import worker
 from ..invocation import failure_class
-
-_REMOVAL_VERBS = frozenset({"reject", "retire", "replace", "supersede"})
-
-
-def classify(
-    outcomes: Iterable[Mapping[str, Any]], *, broad_removal_threshold: int
-) -> str:
-    """Choose exactly one cue from applied result facts, in priority order."""
-    rows = list(outcomes)
-    if any(bool(row.get("hook_activated")) for row in rows):
-        return "hook-activated"
-    if any(bool(row.get("always_loaded_user_scope")) for row in rows):
-        return "always-loaded-user-scope"
-    removals = sum(1 for row in rows if row.get("verb") in _REMOVAL_VERBS)
-    if removals > broad_removal_threshold:
-        return "broad-removal"
-    if any(bool(row.get("close_call")) for row in rows):
-        return "close-call"
-    return "routine"
-
-
-def _line(cue: str, summary: str, ids: list[str]) -> str:
-    if cue == "hook-activated":
-        record = ids[0] if ids else "unknown record"
-        return (
-            f"CRITICAL — {summary}; hook activated for {record}. "
-            f"Deactivate with: self-learn hook deactivate {record}"
-        )
-    if cue == "always-loaded-user-scope":
-        return f"ATTENTION — user-scope always-loaded surface changed; {summary}"
-    if cue == "broad-removal":
-        return f"ATTENTION — broad catalogue removal; {summary}"
-    if cue == "close-call":
-        return f"ATTENTION — close call flagged for review; {summary}"
-    return summary
-
 
 #: The one kind of event that may still interrupt the user with a popup
 #: (answer 1, attention design r2 §3.9): self-learn cannot work at all until
@@ -93,10 +55,9 @@ def send(
     if worker._notifications_suppressed(home):
         return
     if os.name == "nt":
-        _send_windows(home, _line(cue, summary, ids))
+        _send_windows(home, summary)
         return
     helper = shutil.which("self-learn-notify")
-    line = _line(cue, summary, ids)
     if not helper:
         worker.log("notify: self-learn-notify not on PATH — notification skipped")
         return
@@ -104,7 +65,7 @@ def send(
     # both wrapped by ``timeout --kill-after=5 40`` and branch on action output.
     try:
         subprocess.Popen(
-            [helper, "--line", line, "--page", POPUP_PAGE],
+            [helper, "--line", summary, "--page", POPUP_PAGE],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

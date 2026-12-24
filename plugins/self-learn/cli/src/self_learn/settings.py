@@ -1424,16 +1424,6 @@ REGISTRY: tuple[Setting, ...] = (
         description="cross-invocation runaway guard for one overseer run (a loop stop, not a ration)",
         validate=lambda v: max(cast(int, v), 0),
     ),
-    Setting(
-        name="overseer.broad_removal_threshold",
-        env_var=None,
-        config_section="overseer",
-        config_key="broad_removal_threshold",
-        kind="int",
-        default=3,
-        description="removal actions above this count raise the overseer notification cue",
-        validate=lambda v: max(cast(int, v), 0),
-    ),
     # SK3 (S-107 part 6, as amended 2026-10-31): whether the
     # overseer deploys the skills it writes. Tier C, config.yaml only (no
     # env var, no override channel), like `miner.engine`. The runner
@@ -2518,6 +2508,12 @@ def preflight(home: Path | str) -> list[SettingRow]:
                 )
             )
     for key in unknown_keys(home):
+        if key == "overseer.broad_removal_threshold":
+            rows.append(SettingRow(
+                name="retired", verdict="WARN",
+                detail=f"{key} is retired and has no effect. Remove it with `self-learn config unset {key}`.",
+            ))
+            continue
         rows.append(
             SettingRow(name="unknown", verdict="WARN", detail=f"unknown settings config key: {key}")
         )
@@ -3094,7 +3090,15 @@ def config_unset(home: Path | str, name: str, *, note: str | None = None) -> tup
     :class:`config.ConfigWriteError` on that same malformed shape --
     same file, same refusal, matching `set`'s own posture."""
     try:
-        setting = by_name(name)
+        if name == "overseer.broad_removal_threshold":
+            # Removal only. Old configs can shed this key without offering it in Settings.
+            setting = Setting(
+                name=name, env_var=None, config_section="overseer",
+                config_key="broad_removal_threshold", kind="int", default=3,
+                description="retired notification threshold", operator_facing=False,
+            )
+        else:
+            setting = by_name(name)
     except KeyError:
         # Removal-only descriptor: never re-register an obsolete setting or
         # let config set resurrect it. Share all ordinary unset safeguards.

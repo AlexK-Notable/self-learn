@@ -565,13 +565,6 @@ def _skills_root(home: Path) -> Path | None:
         return None
 
 
-def _files_at_last_write(home: Path, name: str, row: dict) -> dict[str, str] | None:
-    """The skill's files as self-learn's last write (or its last rename)
-    committed them to the skills root (one definition:
-    ``skill_writer.files_at_last_write``)."""
-    return skill_writer.files_at_last_write(home, name, row)
-
-
 def _diff_lines(old: str, new: str, rel: str) -> list[str]:
     lines = []
     for line in difflib.unified_diff(
@@ -595,7 +588,7 @@ def _changed_since_last_write(
         return (
             f"# Unchanged: {name}'s text is as self-learn last wrote it ({case}).\n"
         )
-    old = _files_at_last_write(home, name, row)
+    old = skill_writer.files_at_last_write(home, name, row)
     if old is None:
         return (
             f"# Changed: {name}'s text is not as self-learn last wrote it ({case}), and that "

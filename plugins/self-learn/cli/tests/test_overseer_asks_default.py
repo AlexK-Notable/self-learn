@@ -91,7 +91,7 @@ def _validate(tmp_path: Path, entries: list[dict], known: set[str]):
     path = tmp_path / "questions.yaml"
     with path.open("w", encoding="utf-8") as fh:
         YAML().dump({"questions": entries}, fh)
-    return overseer_run._questions(path, {}, known)
+    return overseer_run._questions(path, known)
 
 
 def _observations(home: Path, case_id: str) -> str:

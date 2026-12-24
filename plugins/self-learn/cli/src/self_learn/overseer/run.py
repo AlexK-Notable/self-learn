@@ -351,37 +351,6 @@ class OverseerError(Exception):
     """A fail-closed stage or output-contract refusal."""
 
 
-class _DeferredNotice:
-    """Run notifications only after the enclosing ledger lock exits.
-
-    A queue, not a single slot: one failed attempt can both refuse for a
-    reason of its own and be the attempt that closes the week out, and the
-    user needs to be told both things.
-    """
-
-    def __init__(self) -> None:
-        self.home: Path | None = None
-        self.cue = "routine"
-        self.message: str | None = None
-        self.ids: list[str] = []
-        self.queued: list[tuple[str, str, list[str]]] = []
-
-    def add(self, home: Path, cue: str, message: str, ids: list[str]) -> None:
-        self.home = home
-        self.queued.append((cue, message, list(ids)))
-
-    def __enter__(self) -> "_DeferredNotice":
-        return self
-
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        pending = list(self.queued)
-        if self.message is not None:
-            pending.insert(0, (self.cue, self.message, list(self.ids)))
-        for cue, message, ids in pending:
-            assert self.home is not None
-            notify.send(self.home, cue, message, ids)
-
-
 def journal_path(home: Path | str) -> Path:
     return worker.cache_dir(home) / "overseer.journal"
 
@@ -563,15 +532,6 @@ def _kept_selection(
     return cleaned, tuple(ids), drops
 
 
-def _selected_ids(selection: dict[str, Any], available: set[str]) -> tuple[str, ...]:
-    """The strict form: every entry valid, or :class:`OverseerError` (the
-    workspace's format examples are checked with it)."""
-    _cleaned, ids, drops = _kept_selection(selection, available)
-    if drops:
-        raise OverseerError(drops[0])
-    return ids
-
-
 def _kept_initial_views(
     path: Path, selected: tuple[str, ...]
 ) -> tuple[dict[str, Any], tuple[str, ...], list[str]]:
@@ -611,14 +571,6 @@ def _kept_initial_views(
         if case_id not in found:
             drops.append(f"{case_id}: de-selected — no valid initial view in initial-views.yaml")
     return {**data, "cases": [found[case_id] for case_id in kept]}, kept, drops
-
-
-def _validate_initial(path: Path, selected: tuple[str, ...]) -> None:
-    """The strict form: every entry valid and every selected case viewed,
-    or :class:`OverseerError` (the workspace's format examples)."""
-    _data, _kept, drops = _kept_initial_views(path, selected)
-    if drops:
-        raise OverseerError(drops[0])
 
 
 def _stage_files(stage: Path) -> list[Path]:
@@ -1859,10 +1811,8 @@ def _full_inputs(
     home: Path, stage: Path, selected: tuple[str, ...], parked_rows: list[dict[str, Any]],
     *, answers_since: str | None, notes: list[str] | None = None,
     offered_receipts: set[tuple] | None = None,
-) -> dict[str, Any]:
-    """Write phase B's inputs; answer the user-model document it was given
-    (which a `kind: reading` question was validated against until readings
-    stopped being asked, S-117). *answers_since*: the
+) -> None:
+    """Write phase B's inputs. *answers_since* is the
     `last_run_at` the run found before writing its own coverage
     (:func:`_question_answers`)."""
     full_dir = stage / "full"
@@ -1875,8 +1825,7 @@ def _full_inputs(
         case_id = row["case"]
         _write_stage(stage, parked_dir / f"{case_id}.md", cases.show(home, case_id, evidence_only=False).to_text() + "\n")
     _stage_lessons(home, stage)
-    model_doc = user_model.show(home)
-    _write_stage(stage, stage / "user-model.yaml", _yaml_text(model_doc))
+    _write_stage(stage, stage / "user-model.yaml", _yaml_text(user_model.show(home)))
     _write_stage(stage, stage / HOW_THEY_DECIDE, portrait_view.for_agents(home) + "\n")
     # S-122 (§3.8): the person's option clicks, labelled
     # as chosen (never as said), and their feedback clicks on asks.
@@ -1940,7 +1889,6 @@ def _full_inputs(
             }
         ),
     )
-    return model_doc
 
 
 def _safe_questions(home: Path) -> list[dict[str, Any]]:
@@ -2066,20 +2014,14 @@ def _options_problem(
     return out, None
 
 
-def _plan_problem_windows(raw: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """:func:`_plan_problem` on Windows for a plan with a ``cwd``: the cwd
-    is one drive-rooted path (``premises.windows_drive_path_problem``; a
-    path starting with ``/`` names nothing here), and every other rule is
-    the Linux one, applied to the plan without its cwd."""
-    from ..premises import windows_drive_path_problem
+def _absolute_path_ok(path: object) -> bool:
+    if not isinstance(path, str):
+        return False
+    if os.name == "nt":
+        from ..premises import windows_drive_path_problem
 
-    cwd = raw.get("cwd")
-    if not isinstance(cwd, str) or windows_drive_path_problem(cwd) is not None:
-        return None, "plan.cwd must be one absolute path, or null", None
-    plan, problem, refile = _plan_problem({**raw, "cwd": None})
-    if plan is not None:
-        plan["cwd"] = cwd
-    return plan, problem, refile
+        return windows_drive_path_problem(path) is None
+    return path.startswith("/") and "\n" not in path
 
 
 def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | None]:
@@ -2089,8 +2031,6 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     (the ask goes in the user's stead, named), never a plan an agent could
     reach a sudo step in. `plan.sudo` is derived from the steps; a `sudo`
     key the model wrote is ignored."""
-    if os.name == "nt" and isinstance(raw, dict) and raw.get("cwd") is not None:
-        return _plan_problem_windows(raw)
     if not isinstance(raw, dict):
         return None, "plan must be a mapping", None
     unknown = set(raw) - set(PLAN_MODEL_KEYS) - {"sudo"}
@@ -2100,7 +2040,7 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     if summary is None:
         return None, "a plan needs a summary", None
     cwd = raw.get("cwd")
-    if cwd is not None and (not isinstance(cwd, str) or not cwd.startswith("/") or "\n" in cwd):
+    if cwd is not None and not _absolute_path_ok(cwd):
         return None, "plan.cwd must be one absolute path, or null", None
 
     def say_rows(key: str, *, sudo: bool) -> list[dict[str, Any]] | str:
@@ -2159,64 +2099,6 @@ def _plan_problem(raw: Any) -> tuple[dict[str, Any] | None, str | None, str | No
     return plan, None, None
 
 
-def _r2_ask_windows(
-    item: dict[str, Any], row: dict[str, Any], *,
-    known_statements: set[str] | None, look_at_home: Path | None, now: str,
-    notes: list[str], label: str,
-) -> tuple[dict[str, Any] | None, str | None]:
-    """:func:`_r2_ask` on Windows for an ask with ``look_at``, step for step
-    in the Linux order: the secret scan over every field in the same key
-    order, then ``options`` and ``recommend``, then the look_at paths (each
-    one drive-rooted path, ``premises.windows_drive_path_problem``, filtered
-    by ``attention_packet.filter_look_at``'s Windows rules, its refusals put
-    in *notes* at the point Linux puts them), then every later rule, the
-    Linux code's, applied to the ask without its look_at. The kept paths
-    take look_at's place in the row (before statements).
-    ``test_windows_paths.py`` holds the two to the same verdicts and notes."""
-    from ..premises import windows_drive_path_problem
-
-    for key in ("options", "recommend", "plan", "look_at", "statements"):
-        hits = [hit for text in _strings(item.get(key)) for hit in scan.scan(text)]
-        if hits:
-            return None, f"{key} matched the secret scan ({hits[0].rule})"
-    options: list[dict[str, Any]] | None = None
-    if item.get("options") is not None:
-        options, problem = _options_problem(item["options"], register=bool(row.get("register")))
-        if problem is not None:
-            return None, problem
-    recommend = item.get("recommend")
-    if recommend is not None:
-        if (
-            not isinstance(recommend, dict) or set(recommend) - {"option", "reasoning"}
-            or not isinstance(recommend.get("option"), str)
-            or not options or recommend.get("option") not in {o["id"] for o in options}
-        ):
-            return None, "recommend must be {option, reasoning} naming one of the ask's options"
-        if _text(recommend.get("reasoning")) is None:
-            return None, "recommend needs its reasoning"
-    raw_paths = item["look_at"]
-    if not isinstance(raw_paths, list) or not all(
-        isinstance(path, str) and windows_drive_path_problem(path) is None for path in raw_paths
-    ):
-        return None, "look_at must be a list of absolute paths"
-    if look_at_home is not None:
-        from .. import attention_packet
-
-        kept, refused = attention_packet.filter_look_at(look_at_home, list(raw_paths))
-        notes.extend(f"question {label}: look_at {why}" for why in refused)
-    else:
-        kept = list(raw_paths)[:5]
-    result, problem = _r2_ask({**item, "look_at": None}, row, known_statements=known_statements,
-                              look_at_home=look_at_home, now=now, notes=notes, label=label)
-    if result is None or not kept:
-        return result, problem
-    named = result.pop("statements", None)
-    result["look_at"] = kept
-    if named is not None:
-        result["statements"] = named
-    return result, problem
-
-
 def _r2_ask(
     item: dict[str, Any], row: dict[str, Any], *,
     known_statements: set[str] | None, look_at_home: Path | None, now: str,
@@ -2227,9 +2109,6 @@ def _r2_ask(
     None)`, or `(None, problem)` to drop it. A `needs: user` ask with no
     valid `because`, or whose plan puts a sudo step after a plain one, is
     filed in the user's stead with its own default, and named in *notes*."""
-    if os.name == "nt" and item.get("look_at") is not None:
-        return _r2_ask_windows(item, row, known_statements=known_statements,
-                               look_at_home=look_at_home, now=now, notes=notes, label=label)
     for key in ("options", "recommend", "plan", "look_at", "statements"):
         hits = [hit for text in _strings(item.get(key)) for hit in scan.scan(text)]
         if hits:
@@ -2255,9 +2134,7 @@ def _r2_ask(
     look_at: list[str] = []
     if item.get("look_at") is not None:
         raw_paths = item["look_at"]
-        if not isinstance(raw_paths, list) or not all(
-            isinstance(path, str) and path.startswith("/") and "\n" not in path for path in raw_paths
-        ):
+        if not isinstance(raw_paths, list) or not all(_absolute_path_ok(path) for path in raw_paths):
             return None, "look_at must be a list of absolute paths"
         if look_at_home is not None:
             from .. import attention_packet
@@ -2441,7 +2318,7 @@ def _ask_default(item: dict[str, Any]) -> str:
 
 
 def _questions(
-    path: Path, model_doc: dict[str, Any], known_cases: set[str], *,
+    path: Path, known_cases: set[str], *,
     known_statements: set[str] | None = None,
     withdrawn: list[dict[str, Any]] | None = None,
     carried: set[str] | None = None,
@@ -2464,8 +2341,7 @@ def _questions(
     entry with a proposition id) is dropped and named, and every kept ask
     carries `default` -- the model's sentence, or the fixed change-nothing
     one for a `system: true` or `register` ask -- and `system: true` when it
-    was set. *model_doc* is no longer read (it was what a reading was
-    validated against); the parameter stays for the callers.
+    was set.
 
     S-122 (§3.8): an ask that says `needs` is indexed by
     :func:`_r2_ask` (options, recommend, plan, look_at, statements; a
@@ -2481,7 +2357,6 @@ def _questions(
     approved, and one they answered with a choice. A re-emitted row with
     such an id is dropped and named, so the user's click never stands for
     words or a plan written after it."""
-    del model_doc
     try:
         data = _yaml_mapping(path)
     except OverseerError:
@@ -3872,13 +3747,7 @@ def _drop_preview_refused(
     rows = data.get("items") or []
     data["items"] = [rows[index - 1] for index in kept_indexes]
     _write_stage(stage, sheet_file, _yaml_text(data))
-    kept = batch.load_sheet(sheet_file, home=home)
-    old_close_calls = getattr(sheet, "close_calls", {})
-    cast(Any, kept).close_calls = {
-        new: bool(old_close_calls.get(old, False))
-        for new, old in enumerate(kept_indexes, start=1)
-    }
-    return kept, lines
+    return batch.load_sheet(sheet_file, home=home), lines
 
 
 def _uncovered_moved_by(home: Path, case_data: object) -> frozenset[str]:
@@ -4278,7 +4147,7 @@ def _commit_failed_attempt(
 
 
 def _refuse_in_span(
-    home: Path, *, dry_run: bool, manual: bool, deferred_notice: "_DeferredNotice",
+    home: Path, *, dry_run: bool, manual: bool,
     intent: intents.Intent | None, coverage_path: Path, coverage_before: bytes | None,
     stage: Path, week: str, attempt: int, cap: int, run_id: str, started: str,
     model: str, selected: tuple[str, ...], population_count: int, excluded: int,
@@ -4314,8 +4183,6 @@ def _refuse_in_span(
             journal_text=_model_journal_text(home, stage, run_id, started[:10]),
             trigger=trigger,
         )
-        if closed_text is not None:
-            _queue_week_closed(deferred_notice, home, week, attempt, kind, [run_id])
     _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "refused",
         "reason": reason[:300]})
     return RunResult(
@@ -4453,18 +4320,15 @@ def _load_sheet_allow_empty(path: Path, home: Path) -> batch.Sheet | None:
                 f"{path.name}: an empty sheet permits only version: 1 and items: []"
             )
         return None
-    close_calls: dict[int, bool] = {}
+    # Older sheets may still include the boolean notification hint.
     for index, item in enumerate(data.get("items") or [], start=1):
         if not isinstance(item, dict):
             continue
         value = item.pop("close_call", False)
         if not isinstance(value, bool):
             raise OverseerError(f"{path.name}: item {index} close_call must be boolean")
-        close_calls[index] = value
     fsops.atomic_write(path, _yaml_text(data), fsync=False)
-    sheet = batch.load_sheet(path, home=home)
-    cast(Any, sheet).close_calls = close_calls
-    return sheet
+    return batch.load_sheet(path, home=home)
 
 
 def _worst_code(codes: list[int], *, any_applied: bool) -> int:
@@ -5155,8 +5019,8 @@ def _close_out_pending_week(
         ),
     )
     # Review B m3 (2026-12-04): the scheduler keeps this week due until the
-    # close-out is written. Journal the try BEFORE the write, so a write or
-    # a notification that raises still arms the two-hour cooldown instead
+    # close-out is written. Journal the try BEFORE the write, so a write
+    # that raises still arms the two-hour cooldown instead
     # of being re-entered on the next tick, and journal the failure as
     # `failed`, so the health view shows it.
     _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "close-out-attempt", "week": week})
@@ -5167,7 +5031,6 @@ def _close_out_pending_week(
             started=started, attempt=attempts, cap=cap, kind=kind, detail=detail,
             closed_text=closed_text, write_note=False,
         )
-        _notify_week_closed(home, week, attempts, kind, [run_id])
     except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
         _journal(home, {
             "at": chrono.now_iso(), "run": run_id, "status": "failed", "week": week,
@@ -5224,7 +5087,6 @@ def _commit_phase_a_failure(
     )
     if closed_text is None:
         return None
-    _notify_week_closed(home, week, attempt, kind, [run_id])
     return published
 
 
@@ -5275,38 +5137,6 @@ def _progress_signature(manifest: dict[str, Any]) -> dict[str, int]:
 
 def _made_progress(before: dict[str, int], after: dict[str, int]) -> bool:
     return any(value > before.get(key, 0) for key, value in after.items())
-
-
-def _week_closed_summary(week: str, attempts: int, kind: str) -> str:
-    return (
-        f"self-learn overseer: the week that opened {week} was closed after "
-        f"{attempts} failed attempts ({kind}); its report carries the "
-        "question, and the next week's run may start"
-    )
-
-
-def _notify_week_closed(
-    home: Path, week: str, attempts: int, kind: str, ids: list[str]
-) -> None:
-    """Ruling 2's "the user is notified", ONCE per closed week, through the
-    shipped helper unchanged — this module never calls `notify-send`."""
-    try:
-        notify.send(home, "routine", _week_closed_summary(week, attempts, kind), ids)
-    except Exception as exc:  # noqa: BLE001 -- a notification never fails a run
-        _journal(home, {
-            "at": chrono.now_iso(), "run": ids[0] if ids else week,
-            "status": "notify-failed", "reason": str(exc)[:300],
-        })
-
-
-def _queue_week_closed(
-    deferred: "_DeferredNotice", home: Path, week: str, attempts: int,
-    kind: str, ids: list[str],
-) -> None:
-    """The same notification, from inside the run's ledger lock: queued so
-    it fires only after the lock exits (a notification must never be sent
-    while the commit lock is held)."""
-    deferred.add(home, "routine", _week_closed_summary(week, attempts, kind), ids)
 
 
 def _scan_manifest_or_refuse(manifest: dict[str, Any]) -> None:
@@ -5440,7 +5270,6 @@ def _prepare_manifest(
                     "n": item.n,
                     "id": item.id,
                     "verb": item.verb,
-                    "close_call": bool(getattr(loaded, "close_calls", {}).get(item.n, False)),
                 }
                 for item in effective
             ],
@@ -6711,21 +6540,9 @@ def _skill_step(recipe: dict[str, Any]) -> "skills_mod.SkillStep | None":
     return skills_mod.SkillStep.from_json(raw) if isinstance(raw, dict) else None
 
 
-def _skill_cue(step: "skills_mod.SkillStep") -> dict[str, Any]:
-    """A deployed skill change for the run's notification cue: a new or
-    changed skill's description is read in every session's skill listing
-    (D-AUTHOR §3.5: "the higher-risk cue"); a retirement is a removal."""
-    return {
-        "verb": "retire" if step.action == "retire" else "skill-write",
-        "hook_activated": False,
-        "always_loaded_user_scope": step.action != "retire",
-        "close_call": False,
-    }
-
-
 def _apply_skill_write(
     home: Path, run_id: str, case_id: str, recipe: dict[str, Any],
-    cue_outcomes: list[dict[str, Any]], notes: list[str],
+    notes: list[str],
 ) -> None:
     """SK3: write the pair's skill before its case is recorded. A step made
     or refused in an earlier attempt of this run is not made again; a
@@ -6757,7 +6574,6 @@ def _apply_skill_write(
         raise _SkillRefused(line, kind=outcome.kind)
     if outcome.state == "refused":
         raise _SkillRefused(line)
-    cue_outcomes.append(_skill_cue(step))
     if outcome.warning:
         raw["warning"] = _failure_detail(outcome.warning) or outcome.warning
         notes.append(str(raw["warning"]))
@@ -6765,7 +6581,7 @@ def _apply_skill_write(
 
 def _apply_skill_rename(
     home: Path, run_id: str, case_id: str, recipe: dict[str, Any],
-    cue_outcomes: list[dict[str, Any]], notes: list[str],
+    notes: list[str],
 ) -> None:
     """S-110 (SK-C2): rename the pair's skill before its case
     is recorded, as a write is. A step made or refused in an earlier attempt
@@ -6791,7 +6607,6 @@ def _apply_skill_rename(
         raise _SkillRefused(line, kind=outcome.kind)
     if outcome.state == "refused":
         raise _SkillRefused(line)
-    cue_outcomes.append(_skill_cue(step))
     if outcome.warning:
         notes.append(_failure_detail(outcome.warning) or outcome.warning)
 
@@ -6834,7 +6649,7 @@ def _owed_requests_not_carried(home: Path, skill_steps: dict[Path, "skills_mod.S
 
 def _apply_skill_retire(
     home: Path, run_id: str, case_id: str, recipe: dict[str, Any], result: batch.BatchResult,
-    refusals: list[str], cue_outcomes: list[dict[str, Any]],
+    refusals: list[str],
 ) -> None:
     """SK3: retire the pair's skill once its sheet moved every lesson out.
     A sheet that stopped part-way leaves the step for the resume; one with
@@ -6872,8 +6687,6 @@ def _apply_skill_retire(
         "case": case_id, "state": raw["state"]})
     if outcome.state == "refused":
         refusals.append(line)
-    else:
-        cue_outcomes.append(_skill_cue(step))
 
 
 def _skill_written_case_refused(recipe: dict[str, Any], case_id: str) -> str | None:
@@ -7198,7 +7011,6 @@ def _execute_manifest(
     refusals: list[str] = []
     hook_lines: list[str] = []
     user_model_lines: list[str] = []
-    cue_outcomes: list[dict[str, Any]] = []
     #: S-122: the run manifest's `attention_effects` (§4.4),
     #: one row per applied lesson, kept across a resume (the finalize
     #: writes it, `_FINALIZE_OWNED_FIELDS`).
@@ -7207,8 +7019,6 @@ def _execute_manifest(
         if isinstance(row, dict)
     ]
     manifest["attention_effects"] = attention_effects
-    hook_ids: list[str] = []
-    notice_ids: list[str] = []
     application_count = 0
     #: W-294: sheet items of this attempt that did not land (refused,
     #: stopped, host unresolved), for the runner's note under "In short".
@@ -7245,10 +7055,10 @@ def _execute_manifest(
                 raise waiting
             # SK3: a pair that builds or rewrites a skill writes it first; a
             # refused write drops the pair (`_SkillRefused`, below).
-            _apply_skill_write(home, run_id, case_id, recipe, cue_outcomes, runner_notes)
+            _apply_skill_write(home, run_id, case_id, recipe, runner_notes)
             # S-110 (SK-C2): a pair that renames a skill renames
             # it first, as a write is made first.
-            _apply_skill_rename(home, run_id, case_id, recipe, cue_outcomes, runner_notes)
+            _apply_skill_rename(home, run_id, case_id, recipe, runner_notes)
             if recipe.get("sheet") is None:
                 result, receipt, effective = _record_sheetless(home, stage, case_id, recipe)
             else:
@@ -7350,7 +7160,7 @@ def _execute_manifest(
         # moved every lesson out (never when the pair was refused or the
         # sheet halted: the resume finishes the sheet first).
         if not pair_refused and not halted:
-            _apply_skill_retire(home, run_id, case_id, recipe, result, refusals, cue_outcomes)
+            _apply_skill_retire(home, run_id, case_id, recipe, result, refusals)
             retirement = recipe.get('skill') or {}
             if retirement.get('action') == 'retire' and retirement.get('state') == 'retry':
                 retry_pending.append(retirement['line'])
@@ -7369,12 +7179,7 @@ def _execute_manifest(
         by_n = {item.n: item for item in result.items}
         for sheet_item in effective:
             item_result = by_n.get(sheet_item.n)
-            recipe_item = next(
-                (row for row in recipe["items"] if row["n"] == sheet_item.n),
-                {},
-            )
             if item_result is not None and item_result.state in {"applied", "already-applied"}:
-                notice_ids.append(item_result.id)
                 # S-243 fix round (blind review MAJOR-2): a replace line
                 # into a hook switches a hook on as a route line does, and
                 # the lesson whose hook it is is the one the replace made.
@@ -7382,15 +7187,7 @@ def _execute_manifest(
                     sheet_item.verb, sheet_item.fields.get("dest"), item_result.id,
                     item_result.detail,
                 )
-                hook_activated = bool(
-                    gate
-                    and effects_mod.activates_hook(sheet_item.verb, sheet_item.fields.get("dest"))
-                )
-                if hook_activated:
-                    hook_ids.append(placed)
-                # S-122 (§3.8; critique 8): the inbox's row
-                # for this applied lesson, built from the same facts as the
-                # cue below. A line an earlier attempt applied
+                # S-122 (§3.8; critique 8): a line an earlier attempt applied
                 # (`already-applied`) gets its row once: the row is keyed on
                 # lesson, verb and destination.
                 dest = sheet_item.fields.get("dest")
@@ -7407,17 +7204,6 @@ def _execute_manifest(
                     for row in attention_effects
                 ):
                     attention_effects.append(effect)
-                cue_outcomes.append(
-                    {
-                        "verb": sheet_item.verb,
-                        "hook_activated": hook_activated,
-                        "always_loaded_user_scope": bool(
-                            sheet_item.verb in effects_mod.ALWAYS_LOADED_VERBS
-                            and effects_mod.always_loaded_user_scope(home, item_result.id)
-                        ),
-                        "close_call": bool(recipe_item.get("close_call")),
-                    }
-                )
             if effects_mod.activates_hook(sheet_item.verb, sheet_item.fields.get("dest")):
                 if item_result is not None:
                     detail = item_result.detail or item_result.state
@@ -7622,7 +7408,7 @@ def _execute_manifest(
 
     # Ruling 2. At the cap the run CLOSES — so the next week's run can
     # start — each stuck item becomes a question put to the user in the
-    # report, and one notification fires. The count is committed evidence,
+    # report. The count is committed evidence,
     # taken at the start of this attempt, so an exception that recurs
     # identically on every two-hour resume still gets here.
     closed = False
@@ -7729,8 +7515,6 @@ def _execute_manifest(
             home, manifest, report_text=_render, complete=not halted, closed=closed,
             week=week, closed_text=closed_text,
         )
-        if closed:
-            _notify_week_closed(home, week, attempts, _failure_kind_text(manifest), [run_id])
         if not halted and _counts_as_week_review(manifest.get("trigger")):
             # A manual completion leaves the cache marker alone: the
             # scheduler reads it (`last_run_iso`) as "the week's review".
@@ -7775,10 +7559,6 @@ def _execute_manifest(
                 home, manifest, report_text=partial_text, complete=False,
                 closed=closed, week=week, closed_text=closed_text,
             )
-            if closed:
-                _notify_week_closed(
-                    home, week, attempts, _failure_kind_text(manifest), [run_id],
-                )
         except Exception as handler_exc:
             _journal(home, {
                 "at": chrono.now_iso(), "run": run_id,
@@ -7811,24 +7591,6 @@ def _execute_manifest(
                     "at": chrono.now_iso(), "run": run_id,
                     "status": "push-report-error", "reason": str(exc)[:300],
                 })
-    threshold, _source = settings.resolve_setting(
-        home, settings.by_name("overseer.broad_removal_threshold")
-    )
-    cue = notify.classify(
-        cue_outcomes, broad_removal_threshold=cast(int, threshold)
-    )
-    if not closed:
-        # Ruling 2: at the cap "the user is notified" — once. A closing run
-        # has already sent the close-out notification, which says strictly
-        # more than the ordinary per-run cue would; sending both is two
-        # notifications for one event.
-        notify.send(
-            home,
-            cue,
-            f"overseer {_status_text(status_name, decisions_staged, decisions_dropped)}: "
-            f"{len(selected)} examined",
-            list(dict.fromkeys([*hook_ids, *notice_ids])) or [run_id],
-        )
     journal_entry: dict[str, Any] = {
         "at": chrono.now_iso(), "run": run_id, "status": status_name,
         "code": decision, "model_calls": model_calls,
@@ -8262,7 +8024,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     # `gitops.COMMIT_LOCK_TIMEOUT`: a clean refusal (a person's verb), or
     # one discarded model call for a worker batch -- never a lesson.
     lock_context = gitops.commit_lock(home) if dry_run else intents.ledger_write(home)
-    with _DeferredNotice() as deferred_notice, lock_context:
+    with lock_context:
         if dry_run and any(intents.intents_dir(home).glob("*.json")):
             reason = "preview held: an interrupted write awaits ledger recovery"
             _journal(home, {"at": started, "run": run_id, "status": "stopped", "reason": reason})
@@ -8287,7 +8049,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         input_notes: list[str] = []
         try:
             offered_receipts: set[tuple] = set()
-            model_doc = _full_inputs(
+            _full_inputs(
                 home, stage, selected, parked_rows, answers_since=answers_since,
                 notes=input_notes, offered_receipts=offered_receipts,
             )
@@ -8313,7 +8075,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         except Exception as exc:  # noqa: BLE001 -- counted and traced, never escapes
             # 2026-09-27 (fail-state audit finding 5).
             return _refuse_in_span(
-                home, dry_run=dry_run, manual=manual, deferred_notice=deferred_notice,
+                home, dry_run=dry_run, manual=manual,
                 intent=intent, coverage_path=coverage_path, coverage_before=coverage_before,
                 stage=stage, week=week, attempt=attempt, cap=cap, run_id=run_id,
                 started=started, model=str(model), selected=selected,
@@ -8399,8 +8161,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     journal_text=journal_text, trigger=trigger,
                     classified=model_failures.failure_fields(outcome_b),
                 )
-                if closed_text is not None:
-                    _queue_week_closed(deferred_notice, home, week, attempt, kind, [run_id])
             _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": state, "phase": "b", "model_calls": model_calls, **model_failures.failure_fields(outcome_b)})
             return RunResult(state, EXIT_REFUSED, run_id, model_calls, selected, excluded, report=str(report_path))
 
@@ -8487,10 +8247,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     )
                     if closed_text is not None:
                         report_path = published
-                        _queue_week_closed(
-                            deferred_notice, home, week, attempt,
-                            "schema-repair", [run_id],
-                        )
                 _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "refused", "reason": str(exc)[:300]})
                 return RunResult("refused", EXIT_REFUSED, run_id, model_calls, selected, excluded, report=str(report_path))
 
@@ -8537,13 +8293,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                 )
                 if closed_text is not None:
                     report_path = published
-                    _queue_week_closed(
-                        deferred_notice, home, week, attempt, "secret-scan", [run_id]
-                    )
-            deferred_notice.home = home
-            deferred_notice.cue = "routine"
-            deferred_notice.message = f"overseer refused: {reason}"
-            deferred_notice.ids = [run_id]
             _journal(home, {
                 "at": chrono.now_iso(), "run": run_id,
                 "status": "refused", "reason": reason,
@@ -8578,10 +8327,6 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                     detail=detail, closed_text=closed_text,
                     journal_text=journal_text, trigger=trigger,
                 )
-                if closed_text is not None:
-                    _queue_week_closed(
-                        deferred_notice, home, week, attempt, "schema-repair", [run_id]
-                    )
             _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "refused", "reason": refusal_reason})
             return RunResult("refused", EXIT_REFUSED, run_id, model_calls, selected, excluded, report=str(report_path))
 
@@ -8602,7 +8347,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                 pass  # the open-asks read already answered none
             question_notes: list[str] = []
             questions, question_drops = _questions(
-                stage / "questions.yaml", model_doc,
+                stage / "questions.yaml",
                 {row["case"] for row in cases.list_cases(home, only_ok=True)},
                 known_statements={
                     str(row.get("id")) for row in statements.list_statements(home)
@@ -9117,7 +8862,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             request_decisions = skill_work_requests.read_decisions(stage, work_requests, case_drops)
         except Exception as exc:  # noqa: BLE001 -- count even unexpected staged-output failures
             return _refuse_in_span(
-                home, dry_run=dry_run, manual=manual, deferred_notice=deferred_notice,
+                home, dry_run=dry_run, manual=manual,
                 intent=intent, coverage_path=coverage_path, coverage_before=coverage_before,
                 stage=stage, week=week, attempt=attempt, cap=cap, run_id=run_id,
                 started=started, model=str(model), selected=selected,
@@ -9178,7 +8923,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             # not be prepared (e.g. the manifest's secret-scan backstop).
             # Nothing of phase B was applied; the attempt counts.
             return _refuse_in_span(
-                home, dry_run=dry_run, manual=manual, deferred_notice=deferred_notice,
+                home, dry_run=dry_run, manual=manual,
                 intent=intent, coverage_path=coverage_path, coverage_before=coverage_before,
                 stage=stage, week=week, attempt=attempt, cap=cap, run_id=run_id,
                 started=started, model=str(model), selected=examined_ids,

@@ -165,8 +165,6 @@ _TABLE: dict[str, Plain] = {
         "On: drafting sends no desktop notifications."),
     "attention.terminal": _p("attention", "Terminal for approved work",
         "The terminal an approved change or a login opens in, such as 'alacritty -e'. Empty: your $TERMINAL, else the first one found."),
-    "overseer.broad_removal_threshold": _p("attention", "Tell me when it removes more than",
-        "If one weekly check removes more rules than this, it says so in its notification."),
     # ------------------------------------------------------------- reading
     "miner.transcripts_dir": _p("reading", "Where sessions are",
         "The folder the overnight read scans for Claude Code session transcripts."),

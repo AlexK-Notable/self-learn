@@ -104,7 +104,7 @@ def _validate(tmp_path: Path, entries: list[dict], known: set[str], **kw):
     path = tmp_path / "questions.yaml"
     with path.open("w", encoding="utf-8") as fh:
         YAML().dump({"questions": entries}, fh)
-    return overseer_run._questions(path, {}, known, **kw)
+    return overseer_run._questions(path, known, **kw)
 
 
 def _ids(index: dict) -> list[str]:

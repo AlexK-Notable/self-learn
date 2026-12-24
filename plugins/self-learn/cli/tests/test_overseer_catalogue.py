@@ -1064,13 +1064,12 @@ def test_building_the_catalogue_writes_nothing(world: World) -> None:
 
     # Every public entry point, including both renderers.
     placed = catalogue.placed_lessons(world.home, claude_dir=world.claude, now=NOW)
-    catalogue.render_surfaces(placed)
+    surfaces = catalogue.render_surfaces(placed)
     machine = catalogue.skills_on_machine(world.home, claude_dir=world.claude, placed=placed)
-    catalogue.render_skills_index(machine)
-    built = catalogue.build_catalogue(world.home, claude_dir=world.claude, now=NOW)
+    skills_index = catalogue.render_skills_index(machine)
     # CONTROL: the calls did real work, through every kind of place.
-    assert built.surfaces
-    assert {row["name"] for row in built.skills_index["skills"]} >= {
+    assert surfaces
+    assert {row["name"] for row in skills_index["skills"]} >= {
         "s", "demo:drawing", "demo:hello", "anthropic-skills:pdf", "data:viz", "grp:act",
     }
 
