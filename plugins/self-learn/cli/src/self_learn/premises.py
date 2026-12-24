@@ -1265,7 +1265,7 @@ _SECRET_KEY_WORDS = frozenset(
         "secrets", "token", "tokens", "credential", "credentials", "creds", "apikey",
         "key", "keys", "privkey", "private", "auth", "authorization", "cookie",
         "cookies", "bearer", "signature", "salt", "otp", "totp", "pin", "cert",
-        "certificate", "dsn", "webhook",
+        "certificate", "dsn", "webhook", "psk", "passcode",
     }
 )
 #: Stems matched inside the key part with punctuation removed
@@ -2289,6 +2289,7 @@ def _shown(value: str) -> str:
 _NAMED_VALUE_RE = re.compile(r"([A-Za-z_][\w.-]*)[\"']?\s*[=:]\s*\S")
 #: The options that carry a password without naming it.
 _LOGIN_OPTION_RE = re.compile(r"(?:^|[\s\"'])(?:-p\s*\S|(?:-[uU]|--user|--proxy-user)[\s=]*[^\s:]+:\S)")
+_LOGIN_FLAGS = ("-p", "-P", "-a", "-u", "-U", "--user", "--proxy-user")
 _SECRET_WORDS_IN_A_VALUE = (
     "password", "passwd", "secret", "token", "apikey", "api_key", "api-key",
     "credential",
@@ -2718,9 +2719,10 @@ def _answer_key(kind: str, text: str, key: list[str | int]) -> str | _Unavailabl
     """Parse *text* and answer the value at *key*. Only a single value may be
     shown: a section or a list carries names and values the key's own check
     never saw (``db`` holds what ``db.pass`` is refused for), so it is
-    :class:`_Unshown`. So is a value whose neighbours name a secret: a list
-    item after the name (``["--pin", "4711"]``), a value beside it (``{"name":
-    "SMTP_PASS", "value": "4711"}``), and ``name:value`` under a login key."""
+    :class:`_Unshown`. So is a value whose neighbours, at any level above it,
+    name a secret: an earlier list item (``["--pin", "4711"]``) or a value
+    beside it (``{"name": "SMTP_PASS", "value": {"raw": "4711"}}``). So is the
+    list item after a login option, and ``name:value`` under a login key."""
     try:
         if kind == "json-key":
             doc = json.loads(text)
@@ -2745,15 +2747,17 @@ def _answer_key(kind: str, text: str, key: list[str | int]) -> str | _Unavailabl
         return _Unavailable("the value is too large to compare")
     if isinstance(node, (Mapping, list, tuple)) and node:
         return _Unshown(value)
-    _, holder = _walk_key(doc, key[:-1])
-    if isinstance(holder, list) and int(key[-1]) > 0:
-        before = holder[int(key[-1]) - 1]
-        if isinstance(before, str) and _secret_key_word(before) is not None:
+    for depth in range(len(key)):
+        _, holder = _walk_key(doc, key[:depth])
+        _, inside = _walk_key(doc, key[:depth + 1])
+        if isinstance(holder, list):
+            beside = holder[:int(key[depth])]
+            if beside and beside[-1] in _LOGIN_FLAGS:
+                return _Unshown(value)
+        else:
+            beside = [other for other in holder.values() if other is not inside]
+        if any(isinstance(other, str) and _secret_key_word(other) is not None for other in beside):
             return _Unshown(value)
-    if isinstance(holder, Mapping) and any(
-        isinstance(beside, str) and beside is not node and _secret_key_word(beside) is not None for beside in holder.values()
-    ):
-        return _Unshown(value)
     if isinstance(node, str) and re.fullmatch(r"[^\s:]+:\S+", node) and any(
         word.lower() in ("login", "user", "username", "account") for word in _KEY_WORD_RE.findall(str(key[-1]))
     ):

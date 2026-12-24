@@ -99,7 +99,7 @@ check, format, convert, collect facts or report. Keep the skill's manual procedu
 complete. Bash only (Python helpers are refused for now), with an extensionless name.
 No network (even local machines), credential reads, deletion, moving, truncation,
 overwriting existing files, updates/downloads/installers, background processes or
-unbounded loops. Print results or exclusively create new files beneath a caller path.
+unbounded loops. Print results; the caller saves them.
 
 ```
 self-learn skill script draft <skill> --file <path> --name <name> --usage "How to use it" --note "Why it helps"

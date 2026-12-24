@@ -946,9 +946,11 @@ class TestKeys:
 
     def test_a_section_is_compared_but_never_shown(self, fakes):
         # S-259: `db.pass` is refused, so asking for `db` may not answer it.
-        config = {"db": {"host": "x", "pass": "hunter2"}, "args": ["--pin", "4711", "plain"],
+        config = {"db": {"host": "x", "pass": "hunter2"}, "args": ["--pin", "4711", "plain"], "paths": ["a", "plain"],
                   "env": ["SMTP_PASS=correct horse"], "empty": {}, "login": "bob:hunter2", "address": "bob:8080",
-                  "pairs": [{"name": "SMTP_PASS", "value": "hunter2"}, {"name": "SMTP_HOST", "value": "mail"}]}
+                  "pairs": [{"name": "SMTP_PASS", "value": "hunter2"}, {"name": "SMTP_HOST", "value": "mail"},
+                            {"name": "SMTP_PASS", "value": {"raw": "hunter2"}}, {"name": "SMTP_PASS", "values": ["hunter2"]}],
+                  "command": ["mysql", "-u", "bob", "-p", "hunter2"], "fetch": ["--user", "bob:hunter2"], "sep": ["--pin", "=", "hunter2"]}
         (fakes.home / "a.json").write_text(json.dumps(config), encoding="utf-8")
         (fakes.home / "a.yaml").write_text(json.dumps(config), encoding="utf-8")
 
@@ -957,11 +959,12 @@ class TestKeys:
             assert obs.state == OBS_OK and obs.value_sha, obs
             return obs.shown
 
-        assert (shown("json", "db.host"), shown("json", "args.2"), shown("yaml", "db.host")) == ('"x"', '"plain"', '"x"')  # control
+        assert (shown("json", "db.host"), shown("json", "paths.1"), shown("yaml", "db.host")) == ('"x"', '"plain"', '"x"')  # control
         assert shown("json", "empty") == "{}"
         for kind in ("json", "yaml"):
             assert (shown(kind, "pairs.1.value"), shown(kind, "address")) == ('"mail"', '"bob:8080"')  # control
-            for key in ("db", "args", "args.1", "env", "env.0", "pairs.0.value", "login"):
+            for key in ("db", "args", "args.1", "args.2", "env", "env.0", "pairs.0.value", "login", "pairs.2.value.raw",
+                        "pairs.3.values.0", "command.4", "fetch.1", "sep.2"):
                 assert shown(kind, key) == "", (kind, key)
 
     def test_long_or_risky_values_are_hashed_but_not_shown(self, fakes):

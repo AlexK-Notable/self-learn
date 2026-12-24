@@ -6,9 +6,9 @@
     "ask.doctrine": "b95161400309522d9d59aa1f9c233e123b562474f2a1cd771bd53807201a72a3",
     "ask.tools": "434ca8cc430fe9ed5154577e3621efc9cc97299014f3b439cc303f50a48fa6e7",
     "premise_tool.definition": "1263351039a8348de78ad5c12bb6d7d8f419de840b794999395358bf75ad03d2",
-    "overseer.phase_b_prompt": "cdf6460360d844c881511127b26982bda7d09f4dfbb9b2465a5650091d04bc3e",
-    "overseer.phase_b_prompt_no_discovery": "17db1785a3d1054a7dff80f8e8b643e65827e0c9b4a6262b1a03475a08a08bd7",
-    "overseer.formats_readme_b": "cdc84ed11f2ef88b59d329084a239cc97ee547675e5d0a9b18500e935f559113",
+    "overseer.phase_b_prompt": "63f7525daa05277b84fe25f98a0861af1263edca7bca052c1903e0eb80f6e899",
+    "overseer.phase_b_prompt_no_discovery": "a7a227d00f5fcf84b71f1055de025098d179f92f3d0020b2b21c14a4b0835866",
+    "overseer.formats_readme_b": "76097e6027d31efc20e3067e3776488cd880449c040a6d490bc7d716b1553cbc",
     "steward.output_contract": "c70c8ef4c1394a762a8b267dcf5fdc0da44c6ef870bb648cfad414b55c8959c4",
     "steward.output_contract_owned": "6a5edeb0d6d0ed8743393d55953460d95701ee40b3df80c2b841ddcf384fe298"
   },

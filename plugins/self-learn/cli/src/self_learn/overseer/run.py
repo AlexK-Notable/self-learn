@@ -938,9 +938,11 @@ A safety screen refuses what it cannot read: write `set -o noclobber` right afte
 then plain commands, pipes, if/else and name=$(command); no loops, functions or backslash
 escapes outside quotes. Write `sort -- "$1"`, not `sort "$1"` (the same for uniq and sed), and
 `find "$1/"`, so an argument can never be read as an option. awk may count and total.
+Always put variables in double quotes, name a file with one whole variable, and redirect only
+to /dev/null or with >&2.
 No network (including local networks), credential reads, deletion, moving, truncation,
 overwriting, updates, installers, background work or unbounded loops. Output is stdout
-or exclusively created new files beneath a caller argument. Only a fresh, proven
+only; the caller saves it. Only a fresh, proven
 approval by a Fable model activates; mechanical checks never approve. Existing active
 scripts and their usage block belong to the runner and are preserved across rewrites.
 

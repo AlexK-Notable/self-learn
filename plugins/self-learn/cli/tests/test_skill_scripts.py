@@ -24,7 +24,7 @@ GOOD = SH + 'wc -l "$1"\n'
     ("git status", "git"), ("git fetch", "git"), ("git push", "git"), ("git clone x", "git"),
     ("git cat-file --filters x", "git"), ("date --set=today", "command-effects"), ("sort --compress-program=bad x", "command-effects"), ("git remote", "git"), ("git diff --output=x", "git"),
     ('echo hi >| "$1"', "shell-effects"), ('echo hi >> "$1"', "shell-effects"),
-    ('echo hi > out', "output-path"), ('echo hi &', "shell-effects"),
+    ('echo hi > out', "output-path"), ('printf report > "$1"', "output-path"), ('echo hi &', "shell-effects"),
     ('source "$1"', "shell-syntax"), ('eval "$1"', "shell-syntax"),
     ('exec cat "$1"', "shell-syntax"), ('while true; do echo x; done', "shell-syntax"),
     ('echo $(curl x)', "shell-syntax"), ("sed -i s/a/b/ x", "sed-effects"),
@@ -39,7 +39,7 @@ def test_bash_refusals(code, rule):
 
 
 @pytest.mark.parametrize("code", [GOOD, SH + 'wc -l "$1"\n', SH + 'cat "$1" | sort | uniq\n',
-    SH + 'printf report > "$1"\n', SH + 'git --no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short log --no-ext-diff --no-textconv --oneline\n',
+    SH + 'git --no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short log --no-ext-diff --no-textconv --oneline\n',
     SH + "sed 's/a/b/g' -- \"$1\"\n",
 ])
 def test_allowed(code):

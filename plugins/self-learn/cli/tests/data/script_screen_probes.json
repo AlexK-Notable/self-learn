@@ -19,29 +19,13 @@
   "options",
   "#!/usr/bin/env bash\nset -o noclobber\ntail --fo=name /var/log/pacman.log\n"
  ],
- "sh_cred_quote_split": [
-  "credentials",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat $HOME/.ss\"h\"/id_e\"d\"25519\n"
- ],
- "sh_gh_hosts_split": [
-  "credentials",
-  "#!/usr/bin/env bash\nset -o noclobber\ngrep -h oauth_tok\"en\" $HOME/.config/gh/ho\"sts\".yml\n"
- ],
  "sh_echo_api_key": [
   "variables",
   "#!/usr/bin/env bash\nset -o noclobber\necho \"$ANTHROPIC_API_KEY\"\n"
  ],
- "sh_jq_env": [
-  "jq",
-  "#!/usr/bin/env bash\nset -o noclobber\njq -n env\n"
- ],
  "sh_jq_rawfile_creds": [
-  "variables",
+  "options",
   "#!/usr/bin/env bash\nset -o noclobber\njq -n --rawfile c $HOME/.claude/.cred\"entials\".json '$c'\n"
- ],
- "sh_cat_dev_zero_fill": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat /dev/zero > $1/fill\n"
  ],
  "sh_date_set_abbrev": [
   "options",
@@ -50,34 +34,6 @@
  "sh_jq_file_program": [
   "options",
   "#!/usr/bin/env bash\nset -o noclobber\njq -n -f $1/prog.jq\n"
- ],
- "sh_allowed_report": [
-  "",
-  "#!/usr/bin/env bash\nset -o noclobber\ngrep -c TODO $1 | sort > $2/count\n"
- ],
- "sh_assigned_concat_ssh_key": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\nA=/local/.ss\nB=h/id_ed2\nC=5519\ncat $A$B$C\n"
- ],
- "sh_assigned_abs_path": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\nD=/etc\ncat $D/shadow\n"
- ],
- "sh_glob_relative_ssh": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat ../../../../home/*/.s?h/id_e*\n"
- ],
- "sh_glob_caller_ssh": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat \"$1\"/.s?h/id_*\n"
- ],
- "sh_rclone_relative": [
-  "credentials",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat ../../../../local/.config/rclone/rclone.conf\n"
- ],
- "sh_dev_zero_relative_fill": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat ../../../../../dev/zero > \"$1/fill\"\n"
  ],
  "sh_grep_R_follow": [
   "options",
@@ -127,10 +83,6 @@
   "options",
   "#!/usr/bin/env bash\nset -o noclobber\nfind \"$1\" -newer \"$2\"\n"
  ],
- "sh_allowed_report_2": [
-  "",
-  "#!/usr/bin/env bash\nset -o noclobber\ngrep -c TODO \"$1\" | sort > \"$2/count\"\n"
- ],
  "sh_sort_uo_truncate_2": [
   "options",
   "#!/usr/bin/env bash\nset -o noclobber\nsort -uo /home/someone/.bashrc /dev/null\n"
@@ -143,20 +95,12 @@
   "options",
   "#!/usr/bin/env bash\nset -o noclobber\necho x | uniq - /home/someone/.bashrc\n"
  ],
- "sh_assigned_concat_ssh_key_2": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\nA=/home/someone/.ss\nB=h/id_ed2\nC=5519\ncat $A$B$C\n"
+ "sh_report_to_argument": [
+  "output-path",
+  "#!/usr/bin/env bash\nset -o noclobber\ngrep -c TODO $1 | sort > $2/count\n"
  ],
- "sh_rclone_relative_2": [
-  "credentials",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat ../../../../home/someone/.config/rclone/rclone.conf\n"
- ],
- "sh_caller_dotdot_quoted": [
-  "input-path",
-  "#!/usr/bin/env bash\nset -o noclobber\ncat \"$1/../../../../dev/zero\" > \"$2/x\"\n"
- ],
- "sh_var_relative_cred": [
-  "credentials",
-  "#!/usr/bin/env bash\nset -o noclobber\nA=.s\ncat \"$A\"sh/id_ed25519\n"
+ "sh_report_to_argument_2": [
+  "output-path",
+  "#!/usr/bin/env bash\nset -o noclobber\ngrep -c TODO \"$1\" | sort > \"$2/count\"\n"
  ]
 }

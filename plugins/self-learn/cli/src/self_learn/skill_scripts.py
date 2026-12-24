@@ -27,7 +27,7 @@ INDEX = "skill-scripts.json"
 BEGIN = "<!-- self-learn:scripts:begin -->"
 END = "<!-- self-learn:scripts:end -->"
 LIMITS = 'let the self-learn skills write scripts with a couple of exeptions: no curl, nothing that connects to outside networks, nothing that can delete data from my computer or my backups, and nothing that starts long running processes. that basically means scripts that takes programmatic, repeatable work out of the hands of agents is okay, not scripts that update things automatically, download things, delete things, etc. also, scripts can only be \'activated\' once reviewed and approved explicitly by a fable agent.'
-POLICY = "No network, including local networks; no deleting, moving, truncating or overwriting existing files; no background/detached/long-running work or unbounded loops; no updates/downloads/installations; no credential reads. Output is stdout or new files exclusively created beneath a caller-provided path. Manual skill instructions must remain complete. Inspect aliases, indirect calls, embedded languages, symlinks, options and hidden effects. A screen pass proves nothing."
+POLICY = "No network, including local networks; no deleting, moving, truncating or overwriting existing files; no background/detached/long-running work or unbounded loops; no updates/downloads/installations; no credential reads. Output is stdout only. Manual skill instructions must remain complete. Inspect aliases, indirect calls, embedded languages, symlinks, options and hidden effects. A screen pass proves nothing."
 
 
 def version(text: str, usage: str) -> str:

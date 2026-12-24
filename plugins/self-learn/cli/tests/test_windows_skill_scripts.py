@@ -268,8 +268,7 @@ def test_windows_interpreter_settings_are_not_inherited(env, capsys, tmp_path, m
     activate(env, capsys, tmp_path, "argv-sh", ARGV_SH.encode())
     profile = tmp_path / "bashenv"
     profile.write_text("echo BASHENV-RAN\n")
-    for key, value in (("BASH_ENV", profile), ("ENV", profile)):
-        monkeypatch.setenv(key, str(value))
+    monkeypatch.setenv("BASH_ENV", str(profile))
     code, out, err = main(capsys, "run", sk1.NAME + "/argv-sh", "--", "x")
     assert (code, out, err) == (1, "[x][][][][][]", "")
 

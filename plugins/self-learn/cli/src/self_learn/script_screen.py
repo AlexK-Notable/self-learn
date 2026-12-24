@@ -1,6 +1,7 @@
 """S-160: a conservative refusal filter, never a safety proof or approval.
 
-S-259: Bash only, and the screen lists what it allows and refuses the rest. A
+S-259: a first filter only; what enforces the owner's rule is run-time
+containment, still to be built. Bash only, and the screen lists what it allows and refuses the rest. A
 shell construct, a command, an option or a git form it does not name is a
 refusal, so a route nobody thought of fails closed instead of passing unseen.
 Python is refused whole until a script can be run inside limits that hold at
@@ -88,12 +89,14 @@ def _relative(text: str) -> bool:
 
 class _Word(str):
     """One word after quote removal. ``vars``: the variables expanded in it;
-    ``unquoted``: one of them outside double quotes; ``plain``: no quote and no variable;
+    ``whole``: it is one variable and nothing else but a closing slash;
+    ``quotes``: its quoted pieces; ``plain``: no quote and no variable;
     ``assign``: the name, when Bash reads the word as an assignment; ``inner``: the
     commands of a ``name=$(...)`` whose output it holds."""
 
     vars: tuple[str, ...] = ()
-    unquoted = False
+    whole = False
+    quotes = 0
     plain = False
     assign: str | None = None
     inner: tuple["_Command", ...] | None = None
@@ -112,11 +115,6 @@ _UNSUPPORTED = frozenset("eval exec source . while until for do done function tr
 #: Shell and program control: a script that sets one changes what its commands
 #: do (which program runs, which configuration git reads).
 _CONTROL = re.compile(r"PATH|IFS|ENV|SHELLOPTS|BASHOPTS|CDPATH|GLOBIGNORE|HOME|PAGER|EDITOR|VISUAL|TMPDIR|LOCPATH|NLSPATH|POSIXLY_CORRECT|PS4|PROMPT_COMMAND|SHELL|OPT[A-Z]+|_[A-Z_0-9]*|RANDOM|SRANDOM|SECONDS|LINENO|EPOCH[A-Z]+|DIRSTACK|GROUPS|FUNCNAME|PIPESTATUS|E?UID|PPID|(?:OLD)?PWD|REPLY|MAPFILE|(?:BASH|COMP|COPROC|LD|GIT|XDG|LC|LANG|GREP|JQ|GLIBC|MALLOC|HIST|GCONV)[A-Z_]*")
-_SIMPLE = re.compile(r"[A-Za-z0-9_.,:=@%+/-]+")
-_COMPONENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
-#: A whole variable, or a path beneath one.
-_VARIABLE_WORD = re.compile(rf"\$(?:[1-9]|{_NAME})(?:/{_COMPONENT})*/?")
-_CALLER_TARGET = re.compile(rf"\$[1-9](?:/{_COMPONENT})?")
 #: Programs with an option that deletes, overwrites or runs a program. A
 #: variable must not be able to supply one, not even the caller's own argument:
 #: a helper that lists files must not delete them because it was given -delete.
@@ -129,6 +127,8 @@ def _bash_tokens(text: str, rules: list[str], i: int = 0, nested: bool = False) 
     or the ``)`` that closes a ``name=$(...)`` when *nested*."""
     tokens: list[tuple[str, _Word]] = []
     shell = "shell-syntax: evaluation, functions, loops, escapes, expansions other than $1 and $name, and substitution other than name=$(command) on one line are refused"
+    braces = 'shell-syntax: write $name, not ${...}; for a default, write n=10 and then if [ -n "$2" ]; then n="$2"; fi'
+    continued = "shell-syntax: a backslash at a line end is refused; end the line with | or && instead, or write one line"
     effects = "shell-effects: background work, append and unsafe redirects are refused"
     end = len(text)
     while i < end:
@@ -174,7 +174,7 @@ def _bash_tokens(text: str, rules: list[str], i: int = 0, nested: bool = False) 
             continue
         built: list[str] = []
         names: list[str] = []
-        unquoted, quoted, prefix = False, False, ""
+        quotes, prefix = 0, ""
         substitution = None if nested else _SUBSTITUTION.match(text, i)
         if substitution:
             inner, i = _bash_tokens(text, rules, substitution.end(), nested=True)
@@ -196,10 +196,10 @@ def _bash_tokens(text: str, rules: list[str], i: int = 0, nested: bool = False) 
                     rules.append("syntax: invalid shell quoting")
                     return tokens, end
                 built.append(text[i + 1:close])
-                quoted, i = True, close + 1
+                quotes, i = quotes + 1, close + 1
                 continue
             if char == '"':
-                quoted, i = True, i + 1
+                quotes, i = quotes + 1, i + 1
                 while i < end and text[i] != '"':
                     found = _EXPANSION.match(text, i)
                     if found:
@@ -207,7 +207,9 @@ def _bash_tokens(text: str, rules: list[str], i: int = 0, nested: bool = False) 
                         names.append(found[1])
                         i = found.end()
                         continue
-                    if text[i] in "$`" or text[i] == "\\" and text[i + 1:i + 2] in {"$", "`", '"', "\\", "\n"}:
+                    if text.startswith("${", i):
+                        rules.append(braces)
+                    elif text[i] in "$`" or text[i] == "\\" and text[i + 1:i + 2] in {"$", "`", '"', "\\", "\n"}:
                         rules.append(shell)
                     built.append(text[i])
                     i += 1
@@ -220,22 +222,29 @@ def _bash_tokens(text: str, rules: list[str], i: int = 0, nested: bool = False) 
             if found:
                 built.append(found[0])
                 names.append(found[1])
-                unquoted, i = True, found.end()
+                rules.append(f'variables: write "{found[0]}" in double quotes; outside them Bash splits its value into several words')
+                i = found.end()
                 continue
-            if char == "[" and not built and not quoted and text[i + 1:i + 2] in {" ", "\t"}:
+            if char == "[" and not built and not quotes and text[i + 1:i + 2] in {" ", "\t"}:
                 pass  # the [ command
             elif char in "*?[":
                 rules.append("input-path: unquoted glob operands are refused")
             elif char == "~":
                 rules.append("input-path: parent traversal and home expansion are refused")
+            elif text.startswith("${", i):
+                rules.append(braces)
+            elif text.startswith("\\\n", i):
+                rules.append(continued)
+                i += 1
             elif char not in _BARE:
                 rules.append(shell)
-            if not quoted and not names:
+            if not quotes and not names:
                 prefix += char
             built.append(char)
             i += 1
         word = _Word("".join(built))
-        word.vars, word.unquoted, word.plain = tuple(names), unquoted, not quoted and not names
+        word.vars, word.quotes, word.plain = tuple(names), quotes, not quotes and not names
+        word.whole = len(names) == 1 and word.removesuffix("/") == "$" + names[0]
         assignment = re.match(rf"({_NAME})=", prefix)
         word.assign = assignment[1] if assignment else None
         tokens.append(("word", word))
@@ -348,8 +357,6 @@ def _bash_command(command: _Command, values: dict[str, list[str | None]]) -> lis
                 continue
             if name not in values:
                 rules.append("variables: only positional or script-assigned variables may expand")
-            elif word.unquoted and any(v is not None and v != _OUTPUT and not _SIMPLE.fullmatch(v) for v in values.get(name, ())):
-                rules.append(f'variables: write "${name}" in double quotes; its value would be split or expanded')
     if not words:
         return [*rules, "command: a redirect needs a command"] if command.redirects else rules
     if words[0].assign and len(words) == 1 and not command.redirects:
@@ -357,10 +364,11 @@ def _bash_command(command: _Command, values: dict[str, list[str | None]]) -> lis
     for operator, target in command.redirects:
         if target == "/dev/null" and not target.vars:
             continue
-        if operator not in {"<", ">"} or not target.vars or not _CALLER_TARGET.fullmatch(target):
-            rules.append("output-path: redirects must name a caller argument")
-        if CREDENTIAL.search(target):
-            rules.append("credentials: a path names a credential")
+        # A name under /dev/tcp opens a connection, read or written, and a disk
+        # is not a regular file, so noclobber would not spare it. An argument
+        # can hold either.
+        rules.append('input-path: read a file as cat -- "$1" | ..., not with <' if operator == "<" else
+                     "output-path: print the result and let the caller redirect it; a script may redirect only to /dev/null and with >&2")
     name, args = words[0], words[1:]
     if name.plain and name == "[":
         if not args or not args[-1].plain or args[-1] != "]":
@@ -377,18 +385,17 @@ def _bash_command(command: _Command, values: dict[str, list[str | None]]) -> lis
     printed = "variables: text taken from a command or from $0 may only be printed or compared, in double quotes"
     if name not in {"echo", "printf", "test"} and any(_holds_output(w, values) for w in args):
         rules.append(printed)
-    if any(w.unquoted and any(_OUTPUT in values.get(v, ()) for v in w.vars) for w in args):
-        rules.append(printed)
-    if name == "git" and any(w.vars and not _VARIABLE_WORD.fullmatch(w) for w in args):
-        rules.append("input-path: composed variable operands are refused")
-    if name in _GUARDED and any(w.unquoted for w in args):
-        rules.append(f"options: write a variable given to {name} in double quotes, so it stays one argument")
+    joined = 'input-path: name a file with one literal or one whole variable ("$1"), not with pieces joined together'
+    if name == "git" and any(w.vars and not w.whole for w in args):
+        rules.append(joined)
     paths, problems = _command_rules(str(name), args)
     rules.extend(problems)
     for path in paths:
-        if "$" in path and not _VARIABLE_WORD.fullmatch(path):
-            rules.append("input-path: composed variable operands are refused")
-        if name == "test" and _OUTPUT in values.get(path[1:].partition("/")[0], ()):
+        if path.startswith("-") and isinstance(path, _Word) and path.vars:
+            rules.append('options: write an option and its variable value as two words, such as -d "$2"')
+        elif "$" in path and not (isinstance(path, _Word) and path.whole) or isinstance(path, _Word) and path.quotes > 1:
+            rules.append(joined)
+        if name == "test" and _OUTPUT in values.get(path[1:].removesuffix("/"), ()):
             rules.append(printed)
         if CREDENTIAL.search(path):
             rules.append("credentials: a path names a credential")
@@ -452,6 +459,7 @@ OPTIONS = {
     "comm": ("123z", "", "check-order nocheck-order zero-terminated total", "output-delimiter", 2, 2),
     "diff": ("abBiEwZyqrsuN", "UC", "text ignore-space-change ignore-blank-lines ignore-case ignore-tab-expansion ignore-all-space ignore-trailing-space side-by-side brief recursive report-identical-files new-file", "unified context width", 2, 2),
 }
+_JQ_WORDS = frozenset("length keys values sort unique reverse flatten map select true false null type tostring tonumber add min max has".split())
 #: Commands whose operands are text or names, never a file they open.
 _TEXT_ONLY = frozenset({"echo", "printf", "tr", "basename", "dirname", "true", "false", "exit"})
 _SED = re.compile(r"s/(?:[^/\n\\]|\\[^\n])*/(?:[^/\n\\]|\\[^\n])*/[gIp0-9]*|(?:[0-9]+(?:,[0-9]+)?|/(?:[^/\n\\]|\\[^\n])*/)?[pdq]")
@@ -562,13 +570,13 @@ def _command_rules(name: str, args: list[_Word]) -> tuple[Sequence[str], list[st
     if name in _TEXT_ONLY:
         return [], []
     problems = guard if parsed.loose and name in _GUARDED else []
-    paths: list[str] = [str(w) for w in operands]
+    paths: list[str] = [*operands]
     if name == "jq":
         # Small data-expression language: no file programs, environment, input
         # streams, recursion, loops or user-defined filters.
         words = set(re.findall(r"(?<![.\w])[A-Za-z_][A-Za-z_0-9]*", operands[0]))
-        if not words <= {"length", "keys", "values", "sort", "unique", "reverse", "flatten", "map", "select", "true", "false", "null", "type", "tostring", "tonumber", "add", "min", "max", "has"}:
-            problems = [*problems, "jq: unsupported data expression"]
+        if not words <= _JQ_WORDS:
+            problems = [*problems, f"jq: unsupported data expression; use paths such as .items[] | .name, .size with {' '.join(sorted(_JQ_WORDS))}, not an object {{...}}"]
         if operands[0].vars or re.search(r"\.\.|\b(?:env|input|inputs|repeat|recurse|while|until|def)\b|\$", operands[0]):
             problems = [*problems, "jq: persistent, environment or indirect program access"]
         return paths[1:], problems
@@ -627,9 +635,9 @@ def _sed(args: list[_Word], guard: list[str]) -> tuple[Sequence[str], list[str]]
     sed d deletes pattern space, not disk data. File scripts, extensions and
     unknown flags refuse. Every -e expression is checked independently.
     """
-    refused = ["sed-effects: only simple substitutions and print/delete/quit expressions are permitted"]
+    refused = ["sed-effects: only s/a/b/ and p, d or q are permitted, with one line number, two line numbers (1,20p) or one /pattern/ before p, d or q; a range that starts or ends at a pattern is refused"]
     expressions: list[_Word] = []
-    files: list[str] = []
+    files: list[_Word] = []
     expected, options, loose = False, True, False
     for arg in args:
         if expected:
@@ -659,13 +667,13 @@ def _find(args: list[_Word]) -> tuple[Sequence[str], list[str]]:
     unsupported = ["options: unsupported find option"]
     valued = {"-name", "-iname", "-path", "-ipath", "-type", "-size", "-mtime", "-maxdepth", "-mindepth"}
     plain = {"-print", "-print0", "-empty", "-readable", "-writable", "-executable", "-a", "-o", "-not", "!"}
-    i, starts = 0, []
+    i, starts = 0, list[str]()
     while i < len(args) and args[i] in {"-H", "-L", "-P"}:
         i += 1
     while i < len(args) and not args[i].startswith("-") and args[i] != "!":
         if args[i].vars and "/" not in args[i]:
             return [], ['options: write the folder given to find as "$1/", so its value cannot be an action such as -delete']
-        starts.append(str(args[i]))
+        starts.append(args[i])
         i += 1
     while i < len(args):
         word = args[i]

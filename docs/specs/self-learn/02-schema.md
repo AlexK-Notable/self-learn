@@ -4519,9 +4519,10 @@ Every probe obeys these rules, enforced by the runner, not by the writer:
 5. Every stored value passes the secret scan or is stored as a hash only.
    *(S-259:)* A key probe shows a single value only. A section or list is
    compared by hash and never shown: `db` would answer what `db.pass` is
-   refused for. Neither is a value beside a secret's name: the next list item
-   (`--pin 4711`) or another value of the same mapping (`{"name": "SMTP_PASS",
-   "value": …}`), nor any value holding `name=value`, `name: value` or `name
+   refused for. Neither is a value that has a secret's name beside it or beside
+   anything above it: a later list item (`--pin`, `4711`) or another value of the
+   same mapping (`{"name": "SMTP_PASS", "value": {"raw": …}}`), nor the list item
+   after a login option (`-p`, `-a`, `-u`, `--user`), nor any value holding `name=value`, `name: value` or `name
    value` where a key probe would refuse the name, nor one with a login option
    (`-p…`, `-u name:value`), nor `name:value` under a login key.
 

@@ -130,7 +130,7 @@ The user's own typed limits (15 November 2026):
 > let the self-learn skills write scripts with a couple of exeptions: no curl, nothing that connects to outside networks, nothing that can delete data from my computer or my backups, and nothing that starts long running processes. that basically means scripts that takes programmatic, repeatable work out of the hands of agents is okay, not scripts that update things automatically, download things, delete things, etc. also, scripts can only be 'activated' once reviewed and approved explicitly by a fable agent.
 
 Here a helper may parse, count, compare, check, format, convert or report local
-facts. It prints or exclusively creates new files under a caller-supplied path.
+facts. It prints its result; the caller saves it.
 No network at all, including local machines; no credential reads, deleting,
 moving, truncating or overwriting existing files; no background/detached/long
 running processes, updates, downloads or installers. Bash only: Python

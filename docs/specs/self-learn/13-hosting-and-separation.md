@@ -2635,9 +2635,10 @@ constant-folded concatenations, f-strings and joins; credential names include
 rclone, Docker, npm, PostgreSQL, netrc, git, Kubernetes, GnuPG, AWS, password-store,
 age, GitHub, Claude and id_* keys. Exclusive outputs still require caller paths.
 Bash input operands cannot combine variables with other variables or literal
-suffixes (S-259: except a plain path beneath one, `"$1/notes.md"`); unquoted path globs, parent traversal, recursive grep and device paths
+suffixes; unquoted path globs, parent traversal, recursive grep and device paths
 other than /dev/null refuse. Redirects retain a single caller output directory
-plus one simple filename, under noclobber, for the report-writing control.
+plus one simple filename, under noclobber, for the report-writing control (S-259: no
+longer; a script prints its result).
 Oversized constant ranges and iteration that grows the iterated collection refuse.
 
 Index recovery restores the last good committed rows and rechecks approvals;
@@ -2651,7 +2652,8 @@ left in place and noticed once, outside the managed scripts block.
 A review found scripts that break the owner's rule and pass the screen, most of
 them because the screen listed what is forbidden and a route was missing from the
 list. It now names what a script may contain and refuses the rest; a construct it
-does not read is a refusal, never a pass.
+does not read is a refusal, never a pass. **The screen is only a first filter: what
+enforces the owner's rule is run-time containment, which is still to be built.**
 
 **Python helpers are refused.** `screen()` answers every Python script, before any
 other rule, with one reason: "Python helper scripts are not accepted yet: self-learn
@@ -2677,7 +2679,7 @@ characters, Windows line endings included, refuse. Credential names are looked f
 words and paths, not in comments; names that are ordinary words elsewhere (`token`,
 `credentials`, `age`, `*.key`, `id_*`) count only in a path. The reader knows words,
 quotes, comments, `;` `|` `&&` `||` (also at a line end), `if`/`elif`/`else`/`fi`, `!`,
-`test` and `[ … ]`, redirects to a caller path, to `/dev/null` and between the two open
+`test` and `[ … ]`, redirects to `/dev/null` and between the two open
 streams, and the variables `$1`-`$9`, `$name`, `$0`, `$#` and `$?`. `set` may turn on
 errexit, nounset and pipefail after noclobber; `exit`, `true` and `false` are allowed.
 Everything else with a meaning to Bash refuses, every form of loop included.
@@ -2685,12 +2687,19 @@ Everything else with a meaning to Bash refuses, every form of loop included.
 - `name=$(command)` or `name="$(command)"`, alone on its line and not nested, is read
   like any other command. The text it holds, and `$0`, may only be printed or compared:
   it is never a file, an option or part of a command.
-- An assigned value may not start with `-`; one holding spaces or pattern characters must be
-  used in double quotes. The first assignment of a name stands on a line of its own (in a branch or a list it
+- Every variable stands in double quotes, in every command and in `[ … ]`. Outside them Bash
+  splits the value into words the screen never read: a new program for `awk`, or a
+  condition that runs a command.
+- A script prints its result and the caller redirects it. A redirect to or from an argument
+  refuses: `/dev/tcp/…` would open a connection, and a disk device is not protected by
+  noclobber.
+- A file is named by one literal or one whole variable (`"$1"`, or `"$1/"` for a folder), not
+  by pieces joined together, which can spell a name the credential check never sees.
+- An assigned value may not start with `-`. The first assignment of a name stands on a line of its own (in a branch or a list it
   might not run, and the name would show the caller's environment). Names that Bash or its
   programs treat specially cannot be assigned.
 - For a program with an option that deletes, overwrites or runs a program (`find`,
-  `sed`, `sort`, `uniq`, `git`, `date`) a variable must be in double quotes and
+  `sed`, `sort`, `uniq`, `git`, `date`) a variable must
   stand where it cannot be an option: after `--`, for `find` as `"$1/"`, for a git revision
   after `--end-of-options`. The refusal says which, and the overseer's writing instructions
   give the spellings. This holds for the script's own arguments too: `find "$1"` given
@@ -2712,7 +2721,7 @@ Everything else with a meaning to Bash refuses, every form of loop included.
 
 **The screen does not bound how long a script may run.** No loop passes, but a command
 can still wait or grow: `tail` given `-f` by its caller, a read from a pipe that never
-ends, or a filter whose input list includes its own new output file. On Linux nothing
+ends, or a search of a very large folder. On Linux nothing
 stops these except the tool that runs the script.
 
 A script approved earlier that a stricter screen refuses is taken out of use by the next
