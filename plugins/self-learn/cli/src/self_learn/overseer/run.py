@@ -40,6 +40,7 @@ from .. import always_loaded, attribution, batch, cases, conditions, config, exe
 from .. import effects as effects_mod
 from .. import prompt_platform
 from .. import hosts as hosts_mod
+from .. import job_days
 from .. import notices as project_notices
 from .. import report as report_mod
 from .. import report_impacts, report_titles
@@ -1279,6 +1280,7 @@ def _run_phase_s(
         record = _session_record(outcome, "phase-s")
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-s-returned",
             "ok": bool(outcome.ok), "tool_turns": _reported_turns(outcome),
+            **job_days.surface_models("overseer", home, outcome),
             **({"session": record} if record is not None else {})})
         # Whatever happens next, what phase S logged is part of the run.
         _append_journal_entries(stage, _phase_s_journal(workspace))
@@ -1376,6 +1378,7 @@ def _invoke(
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "transient-retry",
             "phase": label, "detail": _failure_detail(outcome.detail),
             **model_failures.failure_fields(outcome),
+            **job_days.surface_models("overseer", home, outcome),
             **({"session": record} if record is not None else {})})
         model_failures.backoff()
         outcome = invocation.write_session(spec)
@@ -7910,6 +7913,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         record_a = _session_record(outcome_a, "phase-a")
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-a-returned",
             "ok": bool(outcome_a.ok), "tool_turns": _reported_turns(outcome_a),
+            **job_days.surface_models("overseer", home, outcome_a),
             **({"session": record_a} if record_a is not None else {})})
     # A15: a failure of the FIRST model call leaves a committed trace with
     # its real reason. It happens before any `intents.begin` here, so the
@@ -8102,6 +8106,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         record_b = _session_record(outcome_b, "phase-b")
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-b-returned",
             "ok": bool(outcome_b.ok), "tool_turns": _reported_turns(outcome_b),
+            **job_days.surface_models("overseer", home, outcome_b),
             **({"session": record_b} if record_b is not None else {})})
         # Both phases have written to it by now; every commit below carries
         # it (already secret-scanned; a hit is the stub).

@@ -3220,6 +3220,18 @@ has them in its journal lines only (`phase-a-returned`, `phase-b-returned`,
 `transient-retry`). Counts only, never text; no row when
 `sdk.capture_sessions` is off.
 
+**Which model answered.** A model setting names a family, so what was asked
+for no longer says what ran. A record of a model call therefore carries
+`models`: `{asked, answered}`, `asked` the model as the setting named it and
+`answered` the distinct ids the replies named, in the order seen. It is on
+each steward `attempts` row (and its `transient_retry`), on the overseer's
+`phase-a-returned`, `phase-s-returned`, `phase-b-returned` and
+`transient-retry` journal rows, on the mine's journal row (over the run's
+calls) and each `calls/<session>.json` of its run folder (12), and on the
+rows of `<cache>/lesson-titles/journal.jsonl` and
+`<cache>/portrait/journal.jsonl`. There is no field when no reply named a
+model, and none on rows written before it existed.
+
 ### 3a.6 Transcript refs (the checked pointer)
 
 *(Added 2026-09-26, U1 of the pipeline redesign; code `refs.py`.)* The
@@ -5526,6 +5538,34 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     day); `unfinished` (no run completed that day and `unfinished` runs
     started on it and never completed, the running one included); or
     `no-run`.
+  - `job-days` (`from`, `to`, at most 366 dates, default the last 21):
+    `{from, to, earliest, days: [{date, jobs}], unreadable_runs}`, each day
+    with one entry for each of `mine`, `worker`, `hosts`, `premises`,
+    `maintenance`, `user-model`, `steward`, `overseer` and `titles`:
+    `{state, runs, failed_runs, started_at, finished_at, secs, reason}`. A
+    run belongs to the day it finished, or, never finished, the day it
+    began; one started by hand counts, a dry run or a preview does not.
+    `state` is that of the day's last run that started its work: `ran`,
+    `failed`, or `unfinished` (it stopped, is still going, or left work a
+    later run takes up again). A day without such a run is `held` (something
+    outside the job kept it from working: a login, the flood gate, a week
+    already reviewed), `skipped` (it had nothing to do, was off, or was
+    already running), or `no-record`, which has no other field: the sources
+    hold nothing, which is not "did not run", since the journals are cache
+    files. `earliest` gives, for each job, the first day the sources cover;
+    a job they never covered is not in it. `runs` counts the runs that
+    started their work and `failed_runs` the failed ones among them; `secs`
+    is null when a run's length is not known. `reason` is a journal's own
+    line or a short category, never an exception's text or a transcript.
+    Counts are there only when a source holds them: `sessions`,
+    `new_lessons`, `seen_again` (mine); `proposals` (worker); `calls`,
+    `failed_calls` (steward, overseer, titles, user-model); `unfinished`,
+    the lessons still open, and `decided`, the cases of the runs completed
+    that day by outcome group as `nightly-week` names them (steward).
+    `models` is a list of `{asked, answered}`, one for each model asked for
+    (§3a.5). The sources are `serve.journal.jsonl`, each job's own journal
+    in the cache, and `cases/runs/`, which goes back furthest;
+    `unreadable_runs` names the run records that do not read.
   - `health-detail` (`details`): `metrics`, `budgets`, `jobs`, `checks`
     and `warnings`. A job's row is its latest journal row; the steward's
     `notes` name the decisions the ledger refused, from the latest summary

@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Container, Mapping, Sequence
 
-from .. import invocation, lesson_writing, provenance, refs, settings, worker
+from .. import invocation, job_days, lesson_writing, provenance, refs, settings, worker
 from ..invocation import failure_class
 from ..primitives import fsops
 from ..records import Record
@@ -476,6 +476,8 @@ class CallRecord:
     duration_secs: float = 0.0
     transcript: dict | None = None
     attempt_log: list[dict] = field(default_factory=list)
+    #: the models the replies named, every attempt's (`job_days.models`)
+    assistant_models: tuple[str | None, ...] = ()
 
     @property
     def counted_usd(self) -> float:
@@ -536,6 +538,7 @@ def _one_call(
         rec.attempts = attempt
         info = _attempt(outcome)
         rec.attempt_log.append(info)
+        rec.assistant_models += tuple(getattr(outcome, "assistant_models", ()) or ())
         if info["cost_usd"] is not None:
             costs.append(float(info["cost_usd"]))
         if info["ok"] or info["failure_class"] != "transient" or attempt == 2:
@@ -744,7 +747,8 @@ def save_result(folder: RunFolder, res: SessionResult) -> None:
     if res.tasks or res.task_drops:
         # beside out/, never in it: out/ holds one checked document per session
         folder.put_json(f"tasks/{sid}.json", {"tasks": list(res.tasks), "drops": list(res.task_drops)})
-    folder.put_json(f"calls/{sid}.json", {**res.call.to_json(), "out_status": res.status, "error": res.error})
+    folder.put_json(f"calls/{sid}.json", {**res.call.to_json(), **job_days.models(res.checked.get("model", ""), res.call),
+                                          "out_status": res.status, "error": res.error})
 
 
 # --------------------------------------------------------------- run record

@@ -53,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from . import attribution, gitops, intents, invocation, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
+from . import attribution, gitops, intents, invocation, job_days, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
 from .primitives import chrono, fsops, locks
 from . import transcript_lines
 from . import reconcile as reconcile_mod
@@ -3878,6 +3878,7 @@ def _run_session_engine(
               # called sessions whose cursor did not move (nothing saved)
               "cursors_held": len(to_call) - len(saved) if calling else 0,
               "waiting": waiting,
+              **job_days.models(base["model"], *(r.call for r in results.values())),
               "duration_secs": round(time.time() - t0, 1)})
     log(
         f"run {run_id}: {result.status} — {len(results)} sessions called, {len(saved)} saved, "

@@ -366,7 +366,7 @@ requests = {
     'library': {}, 'host-add-info': {'scope': 'project', 'name': 'example'}, 'decisions': {},
     'nightly-run': {'run_id': 'run-bbbbbbbbbbbb'}, 'case-reason': {'case_id': item['subject']},
     'weekly-archive': {}, 'summary-state': {'kind': 'overseer-report', 'ref': 'latest'},
-    'health-detail': {}, 'nightly-week': {}, 'user-model': {},
+    'health-detail': {}, 'nightly-week': {}, 'job-days': {}, 'user-model': {},
     'user-discussion': {'id': 'disc-00000000'},
 }
 assert set(requests) == set(reads.READS)

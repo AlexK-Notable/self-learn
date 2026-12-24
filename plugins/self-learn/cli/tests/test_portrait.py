@@ -356,3 +356,11 @@ def test_the_night_learns_when_there_is_enough_or_they_answered(home, monkeypatc
     assert not job.worth_distilling(home, now) and job.worth_distilling(home, now + job.WEEK)
     seed(home, job.ENOUGH - 1, start=21)
     assert job.worth_distilling(home, now)
+
+
+def test_the_journal_names_the_model_that_answered(home, monkeypatch):
+    from self_learn.portrait import call
+    model(monkeypatch, SimpleNamespace(ok=True, stdout="Yes.", cost_usd=0, assistant_models=("m-1", "m-1")))
+    call.answer(home, task="user_reader", name="t", doctrine="", prompt="?", timeout=5)
+    row, = [json.loads(line) for line in (call.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}

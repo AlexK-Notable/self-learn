@@ -770,3 +770,13 @@ def test_title_diagnostic_matches_the_journalled_attempt(home, monkeypatch, bad,
     rejected, accepted = [json.loads(line) for line in journal.read_text().splitlines()]
     assert (rejected["rule"], rejected["outcome"]) == (rule, "invalid-title")
     assert accepted["outcome"] == "valid" and "rule" not in accepted
+
+
+def test_the_journal_names_the_model_that_answered(home, monkeypatch):
+    from types import SimpleNamespace
+    capture(home)
+    monkeypatch.setattr(ask, "summary_session", lambda spec: SimpleNamespace(
+        ok=True, stdout=ANSWER, cost_usd=0, assistant_models=("m-1", "m-1")))
+    assert job.backfill(home, limit=1)["updated"]
+    row, = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}

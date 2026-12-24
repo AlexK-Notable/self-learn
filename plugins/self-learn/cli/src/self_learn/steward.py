@@ -40,6 +40,7 @@ from . import (
     gitops,
     intents,
     invocation,
+    job_days,
     ledger_ops,
     premise_tool,
     settings,
@@ -7788,6 +7789,7 @@ def _drive_run(
                 transient_retry = {"failure": outcome.failure,
                     "detail": _failure_detail(outcome.detail),
                     **model_failures.failure_fields(outcome),
+                    **job_days.surface_models("steward", home, outcome),
                     **_attempt_transcript(outcome)}
                 _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
                     "status": "transient-retry", "packet": packet_index,
@@ -7805,6 +7807,7 @@ def _drive_run(
                 "failure": outcome.failure, "duration_secs": duration,
                 **model_failures.failure_fields(outcome),
                 **({"transient_retry": transient_retry} if transient_retry else {}),
+                **job_days.surface_models("steward", home, outcome),
                 **_attempt_usage(outcome),
                 **_attempt_transcript(outcome),
                 # U3a data points: what the brief carried, and how much
@@ -7964,6 +7967,7 @@ def _drive_run(
                     repair_retry = {"failure": repair.failure,
                         "detail": _failure_detail(repair.detail),
                         **model_failures.failure_fields(repair),
+                        **job_days.surface_models("steward", home, repair),
                         **_attempt_transcript(repair)}
                     _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
                         "status": "transient-retry", "packet": packet_index,
@@ -7977,6 +7981,7 @@ def _drive_run(
                     "duration_secs": float(time.monotonic() - repair_started),
                     **model_failures.failure_fields(repair),
                     **({"transient_retry": repair_retry} if repair_retry else {}),
+                    **job_days.surface_models("steward", home, repair),
                     **_attempt_usage(repair),
                     **_attempt_transcript(repair),
                     "reads": steward_inputs.tool_reads(repair, home)})
