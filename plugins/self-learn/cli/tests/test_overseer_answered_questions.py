@@ -117,6 +117,33 @@ def test_the_answer_stays_in_the_store_for_the_next_weekly_run(tmp_path):
     assert any(row["id"] == result.statement_id for row in statements.list_statements(home))
 
 
+def test_a_secret_looking_question_in_the_store_never_reaches_a_run_s_inputs(tmp_path):
+    """A row stored before the question was scanned: the field is withheld
+    and everything else is staged. Before, `answers.yaml` matched the secret
+    scan at every run and refused each one."""
+    home = make_home(tmp_path)
+    token = "ghp_" + "Ab1" * 12
+    rows = [
+        ("stmt-00000001", f"Rotate {token} now?", "Yes, rotate it."),
+        ("stmt-00000002", "Scaffold it?", "my token: abc\ndef"),  # matches only as YAML
+        ("stmt-00000003", "Keep it?", "Keep it."),
+    ]
+    (home / "user-statements.jsonl").write_text("".join(json.dumps({
+        "id": sid, "at": f"2026-12-0{n}T00:00:00Z", "verbatim": said, "recorded_by": "human",
+        "answers": {"kind": "question", "ref": f"q-{n}", "text": asked},
+        "source": {"message_ref": f"transcript:s#L{n}"}, "scope": {"level": "user", "host": None},
+    }) + "\n" for n, (sid, asked, said) in enumerate(rows, 1)), encoding="utf-8")
+
+    staged = overseer_run._question_answers(home, since=None)
+
+    assert not scan_text(overseer_run._yaml_text({"answers": staged}))
+    third, second, first = staged  # newest first
+    assert (first["id"], first["ref"], first["verbatim"]) == ("stmt-00000001", "q-1", "Yes, rotate it.")
+    assert "github-token" in first["asked"] and token not in first["asked"]
+    assert (second["asked"], second["verbatim"]) == ("Scaffold it?", "my token: abc def")
+    assert (third["asked"], third["verbatim"]) == ("Keep it?", "Keep it.")
+
+
 def test_an_unreadable_statement_store_leaves_the_questions_listed(tmp_path):
     home, _proposition, _ask_row, _ask_case = _two_questions(tmp_path)
     (home / "user-statements.jsonl").write_text("{not json\n", encoding="utf-8")

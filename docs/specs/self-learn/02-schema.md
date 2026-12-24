@@ -1179,7 +1179,9 @@ cited cases exist — and DROPS an entry that fails, naming it in the report's
 "Refused / could not do" section; nothing about questions refuses a run. A
 reply to an ask is a statement with `answers.kind: question` and `answers.ref`
 the ask's id; phase B receives every such answer, newest first, as the staged
-`answers.yaml`.
+`answers.yaml`. *(2026-12-24)* A field of an answer the secret scan matches is
+withheld there and the rest of its row is staged, so a stored answer never
+refuses a run.
 
 *(Added 2026-10-31, S-103.)* **A question that registers a host.** An
 ask may carry `register: {path, mode, kind?}`: a plain yes to it registers that
@@ -2920,7 +2922,9 @@ a new line naming the line it amends.
 ```
 
 - `verbatim` is the user's words, unedited; secret-scanned on write, refused
-  if it trips.
+  if it trips. `answers.text`, the question, is scanned too, and a match in it is
+  replaced by `[withheld]`: the question is not the user's words, so it never
+  costs them their answer *(2026-12-24)*.
 - `answers.kind` ∈ `proposition | question | instruction`; `answers.ref` is
   the thing it answers (a user-model entry, a case, a record, or null).
 - `source.message_ref` is `transcript:<session-id>#L<n>` (the miner's own

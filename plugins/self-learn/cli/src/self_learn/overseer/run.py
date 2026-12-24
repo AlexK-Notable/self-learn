@@ -1463,7 +1463,7 @@ def _question_answers(home: Path, *, since: str | None) -> list[dict[str, Any]]:
         )
     ]
     rows.sort(key=lambda row: str(row.get("at") or ""), reverse=True)
-    return [
+    staged = [
         {
             "id": row.get("id"),
             "kind": row["answers"].get("kind"),
@@ -1475,6 +1475,18 @@ def _question_answers(home: Path, *, since: str | None) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+    # The answers are staged every week, so one field the secret scan matches
+    # would refuse every later run: it is withheld, the rest of its row stays.
+    discovery_mod._withhold_matches(staged)  # noqa: SLF001
+    if scan.scan(_yaml_text(staged)):
+        # A match only the YAML spelling makes (`token: abc\ndef`, the line
+        # break escaped): the text on one line, or withheld if that matches too.
+        for row in staged:
+            if scan.scan(_yaml_text([row])):
+                row.update({key: " ".join(str(row[key] or "").split()) for key in ("asked", "verbatim")})
+                if scan.scan(_yaml_text([row])):
+                    row["asked"] = row["verbatim"] = scan.WITHHELD
+    return staged
 
 
 def _choice_input(choice: dict[str, Any]) -> dict[str, Any]:
