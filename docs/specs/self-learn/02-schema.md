@@ -5468,17 +5468,18 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `host-add-info` (`scope`, `name`): what registering a project's
     folder as a host needs.
   - `decisions` (`from`, `to`, at most 366 dates; `day`, `kind`, `cursor`,
-    `limit` 1 to 50): the decided inbox items and weekly reports of the
-    range, with `days` and `by_kind` counting them over the whole range,
-    and `by_outcome` counting the cases opened in the range by outcome
-    group (`use`, `no`, `later`, `kept`; `unknown` for a verb in none),
-    whoever decided them.
+    `limit` 1 to 50; `outcomes`): the decided inbox items and weekly
+    reports of the range, with `days` and `by_kind` counting them over the
+    whole range. `outcomes` adds `by_outcome`, which reads every case file:
+    the cases opened in the range by outcome group (`use`, `no`, `later`,
+    `kept`; `unknown` for a verb in none), whoever decided them.
   - `nightly-run` (`run_id`; `case_id` or `cursor`; `limit` 1 to 200,
-    default 8): one completed steward run's cases, `total` and
+    default 8; `reasons`): one completed steward run's cases, `total` and
     `outcomes` over the whole run. A row's `reason_excerpt` is the opening
-    of the reason; `because` is the whole of it, and with `question` and
-    `confidence` it equals what `case-reason` says. They are null for a
-    case that does not read or fails its freeze check.
+    of the reason. `reasons` reads each case of the page again and adds
+    `because`, the whole reason, with `question` and `confidence`: what
+    `case-reason` says, null for a case that does not read or fails its
+    freeze check.
   - `case-reason` (`case_id`): that one case's `{id, outcome, question,
     verb, confidence, because, excerpt}`, or `{id, error}`.
   - `weekly-archive` (`before`, `limit` 1 to 12): the past weekly reports.
@@ -5495,17 +5496,18 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     day); `unfinished` (no run completed that day and `unfinished` runs
     started on it and never completed, the running one included); or
     `no-run`.
-  - `health-detail` (no arguments): `metrics`, `budgets`, `jobs`, `checks`
+  - `health-detail` (`details`): `metrics`, `budgets`, `jobs`, `checks`
     and `warnings`. A job's row is its latest journal row; the steward's
     `notes` name the decisions the ledger refused, from the latest summary
     of each run, since a run writes its push row after its summary.
     A row of `checks` is one check of the latest premise sweep:
-    `{lesson_id, lesson_title, scope, bucket, place, label, kind,
-    expected, observed, state, observed_at, reason, recent}`. `kind` is
-    `probe`, `ledger` or `placement`; `expected` is the claim checked, null
-    when the lesson no longer carries the probe that was run; `recent`
-    holds that check's last observations, `{at, state, observed}`, newest
-    first, at most the three the sweep keeps.
+    `{lesson_id, label, expected, observed, state}`; `expected` is the
+    claim checked, null when the lesson no longer carries the probe that
+    was run. `details` adds `{lesson_title, scope, bucket, place, kind,
+    observed_at, reason, recent}`: `kind` is `probe`, `ledger` or
+    `placement`, `reason` why the check could not run or what a placement
+    check found, and `recent` that check's last observations, `{at, state,
+    observed}`, newest first, at most the three the sweep keeps.
   - `user-model`: the model of the user (§3a.14). `user-discussion` (`id`):
     one conversation about it (§3a.15).
 
@@ -5514,13 +5516,15 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   readable lesson in exactly one cell, `outcome` its state as `library`
   names it and `placement_class` null unless it is active, so the cells
   sum to `total`; and its `deferred` and `suspects_dismissed` rows carry
-  `scope`, `bucket` and the title fields. The conditions feed (§3a.5) keeps
-  the title out. A `config` row carries `configured` (what `config.yaml`
+  `scope`, `bucket` and the title fields. The conditions feed (§3a.5) carries
+  the deferred row without them. A `config` row carries `configured` (what `config.yaml`
   holds for the key, as written, null for nothing), `active` (false when
   the provider in use leaves the setting out), `env_var` and `hint` (the
   values it takes, in words). Its `value` is what is obeyed: an
   `overseer.skill_writing` the overseer reads as off is `off`, with the
-  reason in `note`.
+  reason in `note` and, when `config.yaml` cannot be read, the `source`
+  `unreadable (config.yaml)`. The settings page shows both, so neither
+  names a command (09 §2.7).
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI

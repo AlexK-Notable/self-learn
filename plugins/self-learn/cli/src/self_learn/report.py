@@ -584,7 +584,7 @@ def hand_step_groups(steps: list[dict]) -> list[dict]:
     return groups
 
 
-def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
+def ledger_metrics(home: Path | str, *, today: date | None = None, records: list[Record] | None = None) -> dict:
     """The 04 §Success-metrics counters (T19) — counted, never modeled;
     computed from the ledger + git on demand, no state files:
 
@@ -601,6 +601,9 @@ def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
     - ``routed_and_corrected``: routed lessons later CORRECTIVELY
       superseded — excludes ``superseded_by: canon`` graduations, which
       are successes (04; blind adjudication 2026-07-12).
+
+    *records* are the ledger's readable lessons when the caller has already
+    walked them.
     """
     home = Path(home)
     # M-B: ONE clock for membership+age (domain.is_queued/record_age_days)
@@ -613,7 +616,7 @@ def ledger_metrics(home: Path | str, *, today: date | None = None) -> dict:
     triage_days: list[int] = []
     pending_ages: list[int] = []
     corrected = 0
-    for record in _walk_records(home):
+    for record in _walk_records(home) if records is None else records:
         if domain.is_queued(record, now):
             pending_ages.append(domain.record_age_days(record, now))
             continue

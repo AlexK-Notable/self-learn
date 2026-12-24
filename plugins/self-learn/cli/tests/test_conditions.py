@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 
 
-from self_learn import cases, conditions, gitops, hosts, user_model, worker
+from self_learn import cases, conditions, gitops, hosts, report, user_model, worker
 from self_learn.ledger_ops import create_record
 from self_learn.overseer import population
 from support import commit_all, make_behavior, make_home
@@ -181,16 +181,20 @@ def test_feed_never_leaks_a_lesson_body_or_telemetry_text(tmp_path):
     written.set_deferred_until("2030-01-01T00:00:00Z")
     written.write(path)
 
-    items = conditions.feed(home)
-    rendered = "\n".join(f"{it.key}={it.value}|{it.source}" for it in items)
-    assert marker not in rendered
+    # Positive control: the report has the text, and names the lessons.
+    (reported,) = report.gather(home)["deferred"]
+    assert marker in reported["display_title"] and reported["scope"] == "skill"
 
-    # Positive control: the record's id DOES surface (a count/identity,
-    # never its body) — report.routed_live carries it.
+    # The records' ids DO surface (a count/identity, never a body), and the
+    # deferred row is exactly the one the unattended jobs always read.
+    items = conditions.feed(home)
     by_key = _item_map(items)
     routed_ids = [row.get("id") for row in by_key["report.routed_live"].value]
     assert "lrn-aa00fead" in routed_ids
-    assert [row.get("id") for row in by_key["report.deferred"].value] == ["lrn-aa00dead"]
+    assert by_key["report.deferred"].value == [{
+        "id": "lrn-aa00dead", "bucket": "s", "until": reported["until"], "overdue_days": reported["overdue_days"]}]
+    rendered = "\n".join(f"{it.key}={it.value}|{it.source}" for it in items)
+    assert marker not in rendered
 
 
 # ---------------------------------------- own extra mutation (declared.*)

@@ -573,16 +573,21 @@ def test_note_field_names_the_fold_when_provider_name_config_value_is_off_whitel
     assert row_folded["note"] == "'off-whitelist-value' folded to 'anthropic'"
 
 
-@pytest.mark.parametrize("text", ["overseer:\n  skill_writing: false\n", "overseer: [\n"])
-def test_setting_row_shows_the_skill_writing_value_the_overseer_obeys(tmp_path, text):
+@pytest.mark.parametrize("text, source, says", [
+    ("overseer:\n  skill_writing: false\n", "config:overseer.skill_writing", "config.yaml holds false, "),
+    ("overseer: [\n", "unreadable (config.yaml)", "config.yaml could not be read"),
+])
+def test_setting_row_shows_the_skill_writing_value_the_overseer_obeys(tmp_path, text, source, says):
     home = tmp_path / "home"
     home.mkdir()
     setting = settings.by_name("overseer.skill_writing")
     assert settings.setting_row(home, setting)["value"] == "on"  # control: no file, the default
     (home / "config.yaml").write_text(text, encoding="utf-8")
     row = settings.setting_row(home, setting)
-    assert (row["value"], row["source"]) == ("off", "config:overseer.skill_writing")
-    assert row["note"] == settings.skill_writing_misread(home) and row["warn"] is None
+    assert (row["value"], row["source"], row["warn"]) == ("off", source, None)
+    assert row["note"].startswith(says) and row["note"].endswith("changes as a draft.")
+    # The settings page shows the note and spells out no command (09 §2.7).
+    assert "self-learn" not in row["note"] and "`" not in row["note"]
 
 
 def test_setting_row_says_what_was_written_when_something_else_governs(tmp_path, monkeypatch):

@@ -37,12 +37,15 @@ host-state      the autosync-pause sentinel and the heartbeat's
 library         the places, their totals, and a page of lesson rows
                 or (``all``) every row
 host-add-info   what registering a place's folder as a host needs
-decisions       what was decided over a range of dates
-nightly-run     one nightly review's decisions with their reasons
+decisions       what was decided over a range of dates, with
+                (``outcomes``) counts by outcome
+nightly-run     one nightly review's decisions, with (``reasons``)
+                the whole reason of each
 case-reason     why one case was decided as it was
 weekly-archive  past weekly reports, newest first
 summary-state   whether a written summary exists and is current
-health-detail   jobs, word limits and the premise checks
+health-detail   jobs, word limits and the premise checks, with
+                (``details``) each check's lesson and history
 nightly-week    seven nights of steward runs
 user-model      what self-learn believes about the person
 user-discussion one conversation about that model
@@ -535,7 +538,7 @@ def _read_host_add_info(home: Path, args: dict) -> dict:
 
 def _read_decisions(home: Path, args: dict) -> dict:
     from . import decision_page
-    _only(args, "from", "to", "day", "kind", "cursor", "limit")
+    _only(args, "from", "to", "day", "kind", "cursor", "limit", "outcomes")
     end = _day(args, "to") or date.today()
     start = _day(args, "from") or end - timedelta(days=20)
     if not 0 <= calendar_days(start, end) < 366:
@@ -546,18 +549,19 @@ def _read_decisions(home: Path, args: dict) -> dict:
     _gate(home)
     _own_ledger(home)
     return decision_page.decisions(home, start=str(start), end=str(end), day=day, kind=_text(args, "kind"),
-                                   cursor=_cursor(args), limit=_number(args, "limit", 50, 1, 50))
+                                   cursor=_cursor(args), limit=_number(args, "limit", 50, 1, 50),
+                                   outcomes=_flag(args, "outcomes"))
 
 
 def _read_nightly_run(home: Path, args: dict) -> dict:
     from . import cases, decision_page
-    _only(args, "run_id", "case_id", "cursor", "limit")
+    _only(args, "run_id", "case_id", "cursor", "limit", "reasons")
     run = _id(args, "run_id", r"(?:run-)?[0-9a-f]{6,32}")
     case = _id(args, "case_id", cases.CASE_ID_RE.pattern) if "case_id" in args else None
     if case and "cursor" in args:
         raise ReadRefused(wire.KIND_BAD_REQUEST, "choose case_id or cursor")
     return decision_page.nightly_run(home, run, case_id=case, offset=_number(args, "cursor", 0, 0, 2**31),
-                                     limit=_number(args, "limit", 8, 1, 200))
+                                     limit=_number(args, "limit", 8, 1, 200), reasons=_flag(args, "reasons"))
 
 
 def _read_case_reason(home: Path, args: dict) -> dict:
@@ -603,10 +607,10 @@ def _read_summary_state(home: Path, args: dict) -> dict:
 
 def _read_health_detail(home: Path, args: dict) -> dict:
     from . import health_page
-    _only(args)
+    _only(args, "details")
     _gate(home)
     _own_ledger(home)
-    return health_page.health_detail(home)
+    return health_page.health_detail(home, details=_flag(args, "details"))
 
 
 def _read_nightly_week(home: Path, args: dict) -> dict:

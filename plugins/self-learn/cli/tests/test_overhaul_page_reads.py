@@ -29,6 +29,12 @@ def answer(home, read, **args):
     return reply["data"]
 
 
+def refused(home, read, **args):
+    reply = reads.answer_without_upkeep(home, dict(v=1, home=str(home), read=read, args=args))
+    assert reply["kind"] == reads_wire.KIND_BAD_REQUEST, reply
+    return reply["error"]
+
+
 def seed(home, index, scope="user", status="routed", replaced=None):
     folder = home / ("user" if scope == "user" else "skills/s" if scope == "skill:s" else "projects/s")
     directory = folder / ("pending" if status in ("pending", "deferred") else "resolved")
@@ -118,6 +124,9 @@ def test_library_all_returns_every_lesson_in_one_answer(home, monkeypatch):
     assert len(answer(home, "library", all=True, scope="user", name="user")["rows"]) == 62
     assert [r["id"] for r in answer(home, "library", all=True, scope="user", name="user", view="pending")["rows"]] == [pending]
     assert [r["id"] for r in answer(home, "library", all=True, scope="project", name="s", view="place")["rows"]] == [project]
+    for extra in ({"limit": 5}, {"overview": True}, {"cursor": "a" * 24 + ":50"}):
+        assert "all takes no cursor, limit or overview" in refused(home, "library", all=True, **extra)
+    assert "unknown library view" in refused(home, "library", all=True, view="nowhere")
     # The kinds are counted over every readable lesson, on a paged call too.
     paged = answer(home, "library")
     assert paged["kind_totals"] == whole["kind_totals"] == {"anti-pattern": 63}
@@ -199,15 +208,20 @@ def test_a_whole_nights_decisions_come_in_one_read_with_full_reasons(tmp_path, m
                            because="The shelf record matches.\nThe signed receipt confirms it.")
     first = answer(home, "nightly-run", run_id="run-cccccccccccc")
     assert len(first["rows"]) == 8 and first["next"] == 8
-    whole = answer(home, "nightly-run", run_id="run-cccccccccccc", limit=200)
+    assert "because" not in first["rows"][0]  # a second read of every case, so only when asked for
+    assert "between 1 and 200" in refused(home, "nightly-run", run_id="run-cccccccccccc", limit=201)
+    whole = answer(home, "nightly-run", run_id="run-cccccccccccc", limit=200, reasons=True)
     assert {r["case_id"] for r in whole["rows"]} == set(ids) and whole["next"] is None
     row = whole["rows"][0]
-    assert "signed receipt" not in row["reason_excerpt"]
+    assert row["reason_excerpt"] == "The shelf record matches."
     reason = answer(home, "case-reason", case_id=row["case_id"])
     assert "signed receipt confirms it" in row["because"]
     assert all(row[key] == reason[key] for key in ("because", "question", "confidence"))
-    found = answer(home, "decisions")
+    found = answer(home, "decisions", outcomes=True)
     assert found["by_outcome"] == {"use": 6, "no": 5} and found["by_kind"] == {"decided.steward-run": 1}
+    from self_learn import series
+    monkeypatch.setattr(series, "_cases", lambda *a: pytest.fail("an ordinary page read every case file"))
+    assert answer(home, "decisions")["by_kind"] == found["by_kind"]
 
 
 def test_decisions_counts_deduplicate_digest_and_keep_effects(home, monkeypatch):
@@ -307,9 +321,14 @@ def test_each_check_says_what_it_expected_and_of_which_lesson(home):
                 "claim": "holds", "shown": "1.2", "observed_at": stamp, "psha": sig, **extra}
     history = {"p1": [row("p1", sweep=old, observed_at=old, claim="contradicted", shown="1.1"), row("p1")],
                "p2": [row("p2", psha="a probe the lesson no longer has")],
-               "@reach": [row("@reach", kind="placement", psha="", failing=False)]}
+               "@reach": [row("@reach", kind="placement", psha="", failing=True, shown="600 words, rank 9",
+                              detail="met 2 times in 1 session")]}
     premise_sweep._store_history(cache, {(record.id, k): v for k, v in history.items()})
-    checks = {c["label"]: c for c in answer(home, "health-detail")["checks"]["rows"]}
+    plain = {c["label"]: c for c in answer(home, "health-detail")["checks"]["rows"]}
+    assert plain["p1"] == {"lesson_id": record.id, "label": "p1", "expected": "the sample unit stays installed",
+                           "observed": "1.2", "state": "pass"}
+    checks = {c["label"]: c for c in answer(home, "health-detail", details=True)["checks"]["rows"]}
+    assert all({**checks[label], **row} == checks[label] for label, row in plain.items())
     one = checks["p1"]
     assert one["expected"] == "the sample unit stays installed" and one["observed"] == "1.2"
     assert (one["lesson_title"], one["scope"], one["bucket"], one["kind"]) == (
@@ -318,12 +337,12 @@ def test_each_check_says_what_it_expected_and_of_which_lesson(home):
     assert one["recent"] == [{"at": stamp, "state": "pass", "observed": "1.2"},
                              {"at": old, "state": "fail", "observed": "1.1"}]
     assert checks["@reach"]["expected"] == "a session loads the file this lesson was placed in"
+    assert (checks["@reach"]["state"], checks["@reach"]["observed"], checks["@reach"]["reason"]) == (
+        "fail", "600 words, rank 9", "met 2 times in 1 session")
     assert checks["p2"]["expected"] is None
 
 
 @pytest.mark.parametrize("read,args", [
-    ("library", {"all": True, "limit": 5}), ("library", {"all": True, "view": "nowhere"}),
-    ("nightly-run", {"run_id": "aaaaaa", "limit": 201}),
     ("library", {"scope": "user"}), ("library", {"limit": True}), ("library", {"cursor": "raw"}),
     ("decisions", {"from": "2026-13-10"}), ("nightly-run", {"run_id": "../sample"}),
     ("nightly-run", {"run_id": "aaaaaa", "cursor": 0, "case_id": "case-ffffffff"}),
@@ -448,7 +467,9 @@ def test_health_lists_refused_decisions_written_before_the_push_row(home):
     # The run that held it finished later: nothing is held any more.
     rows += [row(4, "run-aaaaaaaaaaaa", "applied", coverage={}), row(5, "run-aaaaaaaaaaaa", "push", ok=True)]
     journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
-    assert "notes" not in answer(home, "health-detail")["jobs"][0]
+    job = answer(home, "health-detail")["jobs"][0]
+    assert (job["job"], job["result"], job["observed_at"]) == ("steward", "push", "2026-10-01T05:05:00Z")
+    assert "notes" not in job
 
 
 def test_older_route_effect_requires_one_matching_frozen_case(tmp_path, monkeypatch):
@@ -583,6 +604,8 @@ def test_a_nightly_review_that_never_completed_is_unfinished_not_absent(home):
     assert (nights["2026-10-04"]["state"], nights["2026-10-04"]["unfinished"]) == ("unfinished", 1)
     assert nights["2026-10-04"]["runs"] == 0 and nights["2026-10-04"]["total"] is None
     assert (nights["2026-10-05"]["state"], nights["2026-10-05"]["unfinished"]) == ("no-run", 0)
+    # A later week offers the way back to it.
+    assert answer(home, "nightly-week", end="2026-11-05")["earliest"] == "2026-10-04"
 
 
 def test_inbox_run_selects_its_own_edition_or_reports_it_missing(home):

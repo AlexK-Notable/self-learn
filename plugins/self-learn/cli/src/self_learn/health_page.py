@@ -113,7 +113,10 @@ def nightly_week(home: Path, end: date) -> dict:
             elif data.get("actor") == "steward" and not data.get("completed_at"):
                 # The run record is written when a run starts, so a run that
                 # died has a start and no completion.
-                unfinished[attention._local_day(data.get("started_at"))] += 1
+                began = attention._local_day(data.get("started_at"))
+                if began:
+                    unfinished[began] += 1
+                    earliest = min(earliest, began) if earliest else began
         except (ValueError, OSError):
             errors.append(path.stem)
     result = []
@@ -161,15 +164,6 @@ def _short(text: object) -> str:
     return attention_packet.redact_text(str(text or ""))[:240]
 
 
-def _checked_lessons(home: Path, ids: set[str]) -> dict[str, tuple]:
-    """``{lesson id: (record, what a check row says of its lesson)}``."""
-    labels = places.bucket_places(discover_buckets(home)) if ids else {}
-    return {record.id: (record, dict(
-                lesson_title=resolve_title(record)["display_title"], scope=bucket.scope,
-                bucket=bucket.name, place=labels.get((bucket.scope, bucket.name), {}).get("label")))
-            for bucket, record in (report._walk_records_in_buckets(home) if ids else ()) if record.id in ids}
-
-
 def _expected(record, premise_id: str, row: dict) -> str | None:
     """What the check expects, in words: a placement check's own claim, or
     the claim the lesson records for this probe. ``None`` when the lesson no
@@ -182,7 +176,22 @@ def _expected(record, premise_id: str, row: dict) -> str | None:
     return _short(claim) or None
 
 
-def _checks(home: Path, cache: Path) -> dict:
+def _check_details(row: dict, history: list[dict], lesson: tuple | None, labels: dict) -> dict:
+    """What a check row adds when a page asks for `details`."""
+    bucket, record = lesson or (None, None)
+    return dict(
+        lesson_title=resolve_title(record)["display_title"] if record is not None else None,
+        scope=bucket.scope if bucket else None, bucket=bucket.name if bucket else None,
+        place=labels.get((bucket.scope, bucket.name), {}).get("label") if bucket else None,
+        kind=row.get("kind"), observed_at=row.get("observed_at"),
+        # A placement check that ran has no `reason`; why it failed is its `detail`.
+        reason=_short(row.get("reason") or row.get("detail")) or None,
+        # Newest first; an older row made under another probe answered another question.
+        recent=[dict(at=r.get("observed_at"), state=_check_state(r), observed=_short(r.get("shown") or r.get("reason")))
+                for r in reversed(history) if r.get("psha") == row.get("psha")])
+
+
+def _checks(home: Path, cache: Path, walked: list[tuple], *, details: bool) -> dict:
     sweep = premise_sweep.read_state(cache)
     stamp = sweep.get("last_finished_at")
     out = {"as_of": stamp, "state": "unavailable", "pass": None, "fail": None,
@@ -192,19 +201,17 @@ def _checks(home: Path, cache: Path) -> dict:
     if not stamp:
         return out
     rows = []
-    checked = {key: history for key, history in sorted(premise_sweep.read_history(cache).items())
-               if history[-1].get("sweep") == stamp}
-    lessons = _checked_lessons(home, {lesson for lesson, _ in checked})
-    for (lesson, premise_id), history in checked.items():
+    lessons = {record.id: (bucket, record) for bucket, record in walked}
+    labels = places.bucket_places(discover_buckets(home)) if details else {}
+    for (lesson, premise_id), history in sorted(premise_sweep.read_history(cache).items()):
         row = history[-1]
-        record, about = lessons.get(lesson, (None, dict(lesson_title=None, scope=None, bucket=None, place=None)))
-        # Newest first; an older row made under another probe answered another question.
-        recent = [dict(at=r.get("observed_at"), state=_check_state(r), observed=_short(r.get("shown") or r.get("reason")))
-                  for r in reversed(history) if r.get("psha") == row.get("psha")]
-        rows.append(dict(lesson_id=lesson, label=premise_id, **about, kind=row.get("kind"),
-                         expected=_expected(record, premise_id, row), observed=recent[0]["observed"],
-                         state=recent[0]["state"], observed_at=recent[0]["at"],
-                         reason=_short(row.get("reason")) or None, recent=recent))
+        if row.get("sweep") != stamp:
+            continue
+        found = lessons.get(lesson)
+        rows.append(dict(lesson_id=lesson, label=premise_id,
+                         expected=_expected(found[1] if found else None, premise_id, row),
+                         observed=_short(row.get("shown") or row.get("reason")), state=_check_state(row),
+                         **(_check_details(row, history, found, labels) if details else {})))
     probes, placement = sweep.get("probes"), sweep.get("placement")
     if not isinstance(probes, int) or not isinstance(placement, int) or len(rows) != probes + placement:
         return {**out, "rows": rows}
@@ -275,9 +282,12 @@ def _jobs(cache: Path) -> list[dict]:
     return list(jobs.values())
 
 
-def health_detail(home: Path) -> dict:
+def health_detail(home: Path, *, details: bool = False) -> dict:
+    """Jobs, word limits and checks. *details* adds to each check its lesson,
+    its place and its last observations, for a page that shows them."""
     cache = attention.cache_dir(home)
-    checks = _checks(home, cache)
+    walked = list(report._walk_records_in_buckets(home))
+    checks = _checks(home, cache, walked, details=details)
     jobs = _jobs(cache)
     budget, _, _ = report._budget_signal(home)
     used = budget["session_baseline_words"]
@@ -295,5 +305,6 @@ def health_detail(home: Path) -> dict:
                         ("checks", checks["fail"])):
         if count:
             warnings.append(dict(kind=kind, count=count, target="#" + kind))
-    return dict(as_of=date.today().isoformat(), windows={"nightly_days": 7}, metrics=report.ledger_metrics(home),
+    return dict(as_of=date.today().isoformat(), windows={"nightly_days": 7},
+                metrics=report.ledger_metrics(home, records=[record for _, record in walked]),
                 budgets=budgets, jobs=jobs, checks=checks, warnings=warnings)
