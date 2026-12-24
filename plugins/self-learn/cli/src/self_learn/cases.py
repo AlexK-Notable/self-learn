@@ -344,8 +344,14 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     m = _FRONTMATTER_RE.match(text)
     if not m:
         raise CaseError("case: file is not frontmatter + body — malformed")
-    fm = _yaml().load(m.group(1))
-    return dict(fm or {}), m.group(2)
+    try:
+        fm = dict(_yaml().load(m.group(1)) or {})
+    except (YAMLError, ValueError, TypeError) as exc:
+        # One error type for a damaged file, whichever part is damaged.
+        raise CaseError("case: the header between the '---' lines is not valid YAML — malformed") from exc
+    if not fm:
+        raise CaseError("case: the header between the '---' lines is empty — malformed")
+    return fm, m.group(2)
 
 
 def _render_frontmatter(fm: dict) -> str:
@@ -1515,18 +1521,25 @@ def _index_row(path: Path, home: Path) -> dict:
     (`_split_frontmatter`'s `_yaml().load(...)`) raised a bare
     `ruamel.yaml` error PAST this function, killing the whole rebuild —
     exactly the population-hiding failure S6/`frozen_ok` exists to
-    avoid, just from a different cause. Widened to catch `YAMLError`
-    too, and the fallback row's `case` is the FILENAME STEM (not
+    avoid, just from a different cause. `_split_frontmatter` now raises
+    `CaseError` for it, and the fallback row's `case` is the FILENAME STEM (not
     `fm.get("case")`, which is `None` whenever the frontmatter itself
     never parsed) so `_serialize_index`'s sort never sees a `None`.
     `path.read_text` is INSIDE the same `try` (not hoisted above it): a
     non-UTF-8 case file or a lost-file race would otherwise raise past
     this function exactly like the YAML case above — the same
     population-hiding failure, just from `UnicodeDecodeError`/`OSError`
-    instead of a YAML one."""
+    instead of a YAML one.
+
+    A header that cannot be read says neither that the case is parked nor
+    which lessons it holds, so the row takes the header of the newest
+    commit of the file that has a readable one: a damaged parked case keeps
+    its hold. With no such commit the row says `unreadable: true`, which
+    :func:`tampered_parked` lists."""
     fm: dict = {}
     sections: dict[str, str] = {}
     frozen_ok = False
+    unreadable = False
     try:
         text = path.read_text(encoding="utf-8")
         fm, body = _split_frontmatter(text)
@@ -1534,8 +1547,10 @@ def _index_row(path: Path, home: Path) -> dict:
         if _hash_frozen(frozen_text) == fm.get("decided_sha256"):
             sections = _parse_sections(body)
             frozen_ok = True
-    except (CaseError, YAMLError, OSError, UnicodeDecodeError):
-        pass
+    except (CaseError, OSError, UnicodeDecodeError):
+        if not fm:
+            fm = _committed_header(home, path)
+            unreadable = not fm
 
     deps_text = sections.get("Dependencies", "")
     dependency_refs: list[str] = []
@@ -1574,9 +1589,16 @@ def _index_row(path: Path, home: Path) -> dict:
         "dependency_refs": dependency_refs,
         "last_observation_at": last_obs_at,
         "frozen_ok": frozen_ok,
+        "unreadable": unreadable,
         "scope_kind": scope_kind,
         "record_bucket": record_bucket,
     }
+
+
+def _current_row(row: dict) -> bool:
+    """Whether a cached row carries every field :func:`_index_row` writes
+    now; a row cached by older code is built again."""
+    return "scope_kind" in row and "unreadable" in row
 
 
 def _serialize_index(rows: list[dict], stamps: dict, head: str | None, dirty_records: list[str]) -> str:
@@ -1690,7 +1712,7 @@ def _refresh_index(cache: Path, home: Path, old: dict, changed: str | None = Non
         case_id = Path(rel).stem
         row = by_id.get(case_id)
         if (case_id == changed or stamp != previous.get(rel) or row is None
-                or "scope_kind" not in row or changed_records.intersection(row.get("records") or [])):
+                or not _current_row(row) or changed_records.intersection(row.get("records") or [])):
             row = _index_row(home / rel, home)
         rows.append(row)
     return _write_index(cache, rows, stamps, sha, dirty_records)
@@ -1762,7 +1784,7 @@ def _read_case_rows(cache_dir: Path, home: Path) -> list[dict]:
     else:
         rows = data.get("cases") or []
         if (isinstance(data.get("files"), dict) and len(rows) == len(data["files"])
-                and all("scope_kind" in row for row in rows)):
+                and all(_current_row(row) for row in rows)):
             if _watch_case_files(_cases_root(home), stat):
                 return rows
             fresh = False
@@ -1836,10 +1858,15 @@ def tampered_parked(home: Path | str) -> list[dict]:
     said so: the steward decided the lesson as if it had never been
     parked. Now the hold keeps them (:func:`held_lessons`), and the
     steward names them in its brief and tells the user once
-    (`steward._tell_tampered_holds`): only a person can repair the file."""
+    (`steward._tell_tampered_holds`): only a person can repair the file.
+
+    A case whose header no longer parses is judged by its last readable
+    committed header (:func:`_index_row`). One with none (``unreadable``)
+    is listed too: nothing says it was not parked."""
     return [
-        row for row in list_cases(home, parked_for="overseer")
-        if row.get("frozen_ok") is False and not row.get("superseded_by")
+        row for row in list_cases(home)
+        if (row.get("parked_for") == "overseer" or row.get("unreadable"))
+        and row.get("frozen_ok") is False and not row.get("superseded_by")
     ]
 
 
@@ -2366,9 +2393,36 @@ def _frozen_history(home: Path, path: Path) -> Iterator[tuple[str, str, str]]:
         sha, _sep, when = line.strip().partition(" ")
         if not sha:
             continue
-        shown = gitops._git(home, "show", f"{sha}:{rel}")  # noqa: SLF001
+        try:
+            shown = gitops._git(home, "show", f"{sha}:{rel}")  # noqa: SLF001
+        except UnicodeDecodeError:
+            continue  # a commit that holds bytes no case file has
         if shown.returncode == 0:
             yield sha, when, shown.stdout
+
+
+def _committed_header(home: Path, path: Path) -> dict:
+    """The header of the newest commit of the case file at *path* that has
+    a readable one, or ``{}`` when no commit has or git does not answer."""
+    try:
+        for _sha, _when, text in _frozen_history(home, path):
+            try:
+                return _split_frontmatter(text)[0]
+            except CaseError:
+                continue
+    except (gitops.GitOpsError, OSError, ValueError):
+        pass
+    return {}
+
+
+def _later_sections(text: str) -> str | None:
+    """Sections 5 and 6 of a damaged case file, as :func:`_split_frozen`
+    returns them, or ``None`` when they are damaged too."""
+    starts = [m.start() for m in re.finditer(r"^## Application\n", text, re.MULTILINE)]
+    rest = text[starts[-1]:] if starts else ""
+    if re.findall(r"^## .*\n", rest, re.MULTILINE) != ["## Application\n", "## Later observations\n"]:
+        return None
+    return "\n\n" + rest
 
 
 def _decided_version(home: Path, path: Path) -> tuple[str, str, str, str] | None:
@@ -2440,7 +2494,12 @@ def refreeze(home: Path | str, case_id: str, *, keep: bool, note: str | None = N
     whose own frozen part matched its own ``decided_sha256`` -- the
     application and later observations of the file as it is now are kept --
     and keeps that commit's hash. Both run under ``ledger_write`` and commit
-    once. Returns the new ``decided_sha256``."""
+    once. Returns the new ``decided_sha256``.
+
+    A file whose header or section headings no longer read cannot be kept
+    (:class:`RefreezeError`: an edit self-learn cannot read cannot become
+    the case's account). It can be restored: each part that is damaged,
+    the header or sections 5 and 6, comes from that same commit too."""
     home = Path(home)
     hold = sentinel.hold()
     sentinel.heartbeat()
@@ -2451,16 +2510,29 @@ def refreeze(home: Path | str, case_id: str, *, keep: bool, note: str | None = N
                 path = _case_path_for_id(home, case_id)
             except CaseUsageError as exc:
                 raise RefreezeError(str(exc), 2) from exc
-            content = path.read_text(encoding="utf-8")
-            fm, body = _split_frontmatter(content)
-            frozen_text, rest = _split_frozen(body)
-            if _hash_frozen(frozen_text) == fm.get("decided_sha256"):
+            content, body, frozen_text = "", "", ""
+            fm: dict | None = None
+            rest: str | None = None
+            damage: Exception | None = None
+            try:
+                content = path.read_text(encoding="utf-8")
+                fm, body = _split_frontmatter(content)
+                frozen_text, rest = _split_frozen(body)
+            except (CaseError, OSError, UnicodeDecodeError) as exc:
+                damage = exc
+            if fm is not None and damage is None and _hash_frozen(frozen_text) == fm.get("decided_sha256"):
                 raise RefreezeError(
                     f"case refreeze: {case_id} passes its freeze check; there is nothing to "
                     "keep or restore", 2,
                 )
-            fm = dict(fm)
             if keep:
+                if fm is None or damage is not None:
+                    raise RefreezeError(
+                        f"case refreeze: the edit of {case_id} cannot be kept, because the file "
+                        f"can no longer be read as a case ({damage}). Put its header and its six "
+                        "section headings back first, or restore the decided version; nothing "
+                        "was changed", 3,
+                    ) from damage
                 new_body = body
                 fm["decided_sha256"] = _hash_frozen(frozen_text)
                 action = "keep"
@@ -2471,13 +2543,23 @@ def refreeze(home: Path | str, case_id: str, *, keep: bool, note: str | None = N
                         f"case refreeze: no commit of {case_id} holds a frozen part that "
                         "matches its own hash; nothing was changed", 3,
                     )
-                _sha, _when, restored, restored_hash = decided
+                sha, _when, restored, restored_hash = decided
+                if fm is None or rest is None:
+                    rel = path.resolve().relative_to(home.resolve()).as_posix()
+                    decided_fm, decided_body = _split_frontmatter(
+                        gitops._git(home, "show", f"{sha}:{rel}").stdout  # noqa: SLF001
+                    )
+                    fm = decided_fm if fm is None else fm
+                    rest = _later_sections(content) or _split_frozen(decided_body)[1]
                 new_body = restored + rest
                 fm["decided_sha256"] = restored_hash
                 action = "restore"
             message = f"self-learn: case refreeze {case_id} ({action})"
             rendered = _render_frontmatter(fm) + new_body
-            committed = _committed_case_for_id(home, case_id)
+            try:
+                committed = _committed_case_for_id(home, case_id)
+            except UnicodeDecodeError:
+                committed = None  # the damage itself was committed
             if committed is not None and committed[1] == rendered:
                 # The edit was never committed and the restore puts back
                 # exactly what HEAD holds: the file is repaired, and there

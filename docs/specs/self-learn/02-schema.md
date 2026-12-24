@@ -1934,7 +1934,18 @@ commit of the file whose own frozen part matched its own `decided_sha256`
 and that hash. Both run under the ledger lock and commit once (a restore
 that puts back exactly what HEAD holds writes the file and commits
 nothing). Exit 0; 2 an unknown case, or one that passes its check; 3 no
-commit matches; 10 held.
+commit matches, or `--keep` on a file that no longer reads as a case; 10
+held.
+
+*(2026-12-24.)* The edit may have damaged the file itself: a header that
+is not valid YAML, or a section heading taken out or added. Such a case is
+judged by the header of its newest commit that has a readable one, so it
+keeps its hold and its inbox item. `--keep` refuses it in a sentence that
+says to put the header and headings back first; `--restore` works, and
+takes each damaged part (the header, sections 5 and 6) from the same commit
+as sections 1-4. A case file with no readable header in the worktree or in
+any commit holds no lesson anyone can name; it is listed with the
+hand-edited parked cases all the same.
 
 ```yaml
 ---
@@ -2873,7 +2884,10 @@ model parked keeps its own reason.
 `NOT_REPO_TRUTH` disposition): `case, opened_at, actor, kind, trigger,
 outcome, records[], supersedes, superseded_by, parked_for, parked_reason,
 provisional, presented_count, dependency_refs[], last_observation_at`. The
-overseer samples from it and never rereads the catalogue.
+overseer samples from it and never rereads the catalogue. A row also says
+whether the file passes its freeze check (`frozen_ok`) and whether no
+readable header exists for it, in the file or in any commit
+(`unreadable`).
 
 ### 3a.3 User-statement store
 

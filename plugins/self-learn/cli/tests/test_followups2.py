@@ -78,6 +78,52 @@ def test_decided_text_skips_a_committed_hand_edit_and_shows_what_was_decided(tmp
     assert _EDIT_FROM in view.to_text()
 
 
+@pytest.mark.parametrize("old, new", [
+    ("## Evidence\n", "Evidence\n"),  # a heading taken out
+    ("## Decision\n", "## Decision\n## My note\n"),  # a heading put in
+    ("## Later observations\n", ""),  # damage in the part that is not frozen
+    ("kind: ", "kind: a: "),  # a header that is not YAML
+    ("---\ncase: ", "case: "),  # no header at all
+    ("## Evidence\n", "## Evidence\n\udcff\n"),  # a byte that is not UTF-8
+])
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_damaged_case_file_is_restored_and_never_kept(tmp_path, monkeypatch, old, new, committed):
+    """SA-B5: both answers split the damaged text first and raised an error
+    the inbox does not catch."""
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    cases.observe(ledger, case_id, "statement", text="said later", by="human")
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    whole = path.read_text(encoding="utf-8")
+    damaged = whole.replace(old, new, 1).encode("utf-8", "surrogateescape")
+    assert damaged != whole.encode("utf-8")
+    path.write_bytes(damaged)
+    if committed:
+        commit_all(ledger, "a hand edit, committed")
+    (item,) = [i for i in attention.collect(ledger) if i["kind"] == "conflict.case-tampered"]
+    assert item["subject"] == case_id  # control: the inbox offers both answers
+
+    with pytest.raises(answers.AnswerError, match="cannot be kept.*headings back first"):
+        answers.answer(ledger, item["id"], option="opt-keep")
+    assert path.read_bytes() == damaged  # nothing changed
+
+    answers.answer(ledger, item["id"], option="opt-restore")
+    assert path.read_text(encoding="utf-8") == whole
+    assert cases.tampered_parked(ledger) == []
+
+
+def test_restoring_a_damaged_case_keeps_its_later_sections(tmp_path, monkeypatch):
+    """SA-B5: sections 5 and 6 are kept as they are now while they can
+    still be found."""
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch)
+    path = next((ledger / "cases").glob(f"*/{case_id}.md"))
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("## Evidence\n", "") + "- added at the end\n", encoding="utf-8")
+
+    cases.refreeze(ledger, case_id, keep=False)
+
+    assert path.read_text(encoding="utf-8") == text + "- added at the end\n"
+
+
 def test_decided_text_is_secret_scanned_and_capped(tmp_path, monkeypatch):
     """Mutations: return the frozen text unscanned -> red (the token
     shows); drop the cap -> red."""

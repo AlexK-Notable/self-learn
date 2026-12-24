@@ -1119,6 +1119,35 @@ def test_r2_s4_non_utf8_case_file_also_degrades_instead_of_raising(tmp_path):
     assert len(ok_rows) == 1 and ok_rows[0]["case"] == good
 
 
+def test_a_parked_case_with_a_damaged_header_keeps_its_hold(tmp_path):
+    """SA-B4: the row was built from an empty header, so the lesson was no
+    longer held and the case was in no list of edited parked cases."""
+    home = make_home(tmp_path)
+    lesson = STAGE_BASE["records"][0]
+    parked = _record(
+        tmp_path, home, kind="parked", outcome="parked",
+        overrides={"parked_for": "overseer", "parked_reason": "authority-unclear"},
+    )
+    other = _record(tmp_path, home, records=["lrn-08ed825c"])
+    assert list(cases.held_lessons(home)) == [lesson]  # control
+    assert cases.tampered_parked(home) == []
+    for case_id in (parked, other):
+        path = next((home / "cases").glob(f"*/{case_id}.md"))
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "kind: ", "kind: a: ", 1), encoding="utf-8")
+
+    (row,) = cases.tampered_parked(home)
+
+    assert (row["case"], row["records"], row["unreadable"]) == (parked, [lesson], False)
+    assert list(cases.held_lessons(home)) == [lesson]
+    assert list(cases.holds_from_rows(cases.list_cases(home))) == [lesson]
+    # A damaged file no commit can explain is listed, never silent.
+    stray = path.with_name("case-00000009.md")
+    stray.write_text("---\ncase: [unclosed\n---\nbody\n", encoding="utf-8")
+    assert [(r["case"], r["unreadable"]) for r in cases.tampered_parked(home)
+            if r["case"] != parked] == [("case-00000009", True)]
+
+
 # --------------------------------------------------------------- Astra 5
 
 
