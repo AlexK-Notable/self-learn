@@ -1620,6 +1620,9 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
         ))
         effects = manifest.get("attention_effects")
         origins = _effect_cases(manifest) if effects else {}
+        # One decision can change several lines: its item (the subject is the
+        # case) names every one of them.
+        lines: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for effect in effects if isinstance(effects, list) else []:
             if not isinstance(effect, dict) or not isinstance(effect.get("lesson"), str):
                 continue
@@ -1649,23 +1652,19 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             # own CLAUDE.md is "a line every session loads"; a path-scoped
             # rules file or a project's file is named as what it is (an
             # older row's stored flag is read again, effects.row_*).
+            line = {
+                "lesson": lesson, "about": about, "at": at, "case": case_id,
+                "lesson_title": lesson_title, "did": f"{effect.get('verb')} {lesson}",
+            }
             if effects_mod.row_always_loaded(home, effect, lookup):
-                subject = case_id or lesson
-                out.append(_new_item(
-                    "decided.always-loaded", subject,
-                    title=(f"The {actor} changed a line every session loads: {about}" if about
-                           else f"The {actor} changed a line every session loads ({lesson})"),
-                    since=at, by=str(actor), run=run_id,
-                    refs=[lesson, *([case_id] if case_id else [])],
-                    meanwhile="The line is in your CLAUDE.md, which every new session loads.",
-                    decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
-                             "because": None, "changes_now": "every new session loads it"},
-                    lesson=lesson, case=case_id, lesson_title=lesson_title,
-                ))
+                lines.setdefault(("decided.always-loaded", case_id or lesson), []).append({
+                    **line, "what": "a line every session loads",
+                    "meanwhile": "The line is in your CLAUDE.md, which every new session loads.",
+                    "changes_now": "every new session loads it",
+                })
                 continue
             place = effects_mod.row_some_sessions(home, effect, lookup)
             if place is not None:
-                subject = case_id or lesson
                 where = effects_mod.placement_words(place)
                 if place.get("class") == "rules":
                     what = (f"a rule in the rules file {place['topic']}" if place.get("topic")
@@ -1676,19 +1675,51 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
                     what = (f"a line in the {place['project']} project's {name}"
                             if place.get("project") else f"a line in a project's {name}")
                     changes_now = "only new sessions in that project load it"
-                out.append(_new_item(
-                    "decided.instruction-line", subject,
-                    title=(f"The {actor} changed {what}: {about}" if about
-                           else f"The {actor} changed {what} ({lesson})"),
-                    since=at, by=str(actor), run=run_id,
-                    refs=[lesson, *([case_id] if case_id else [])],
-                    meanwhile=f"The line is in {where}; it is not loaded in every session.",
-                    decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
-                             "because": None, "changes_now": changes_now},
-                    lesson=lesson, case=case_id, lesson_title=lesson_title,
-                    placement=place,
-                ))
+                lines.setdefault(("decided.instruction-line", case_id or lesson), []).append({
+                    **line, "what": what, "changes_now": changes_now, "placement": place,
+                    "meanwhile": f"The line is in {where}; it is not loaded in every session.",
+                })
+        out.extend(_lines_item(kind, subject, rows, actor=str(actor), run_id=run_id)
+                   for (kind, subject), rows in lines.items())
     return out
+
+
+def _lines_item(
+    kind: str, subject: str, rows: list[dict[str, Any]], *, actor: str, run_id: str
+) -> dict[str, Any]:
+    """The one item for the instruction lines (*rows*, in the order they were
+    applied) that one decision changed."""
+    first = rows[0]
+    updated_at = max(r["at"] for r in rows)
+    rows = list({(r["lesson"], r["what"]): r for r in rows}.values())
+    if len(rows) == 1:
+        title = (f"The {actor} changed {first['what']}: {first['about']}" if first["about"]
+                 else f"The {actor} changed {first['what']} ({first['lesson']})")
+    elif kind == "decided.always-loaded":
+        title = (f"The {actor} changed {len(rows)} lines every session loads: "
+                 + "; ".join(r["about"] or r["lesson"] for r in rows))
+    else:
+        title = (f"The {actor} changed {len(rows)} instruction lines: "
+                 + "; ".join(f"{r['what']}: {r['about'] or r['lesson']}" for r in rows))
+
+    def each(key: str) -> str:
+        return " ".join(dict.fromkeys(r[key] for r in rows))
+
+    return _new_item(
+        kind, subject, title=title, since=first["at"], updated_at=updated_at,
+        by=actor, run=run_id,
+        refs=list(dict.fromkeys([*(r["lesson"] for r in rows),
+                                 *([first["case"]] if first["case"] else [])])),
+        meanwhile=each("meanwhile"),
+        decided={"what": "; ".join(dict.fromkeys(r["did"] for r in rows)), "by": actor,
+                 "at": first["at"], "because": None,
+                 "changes_now": "; ".join(dict.fromkeys(r["changes_now"] for r in rows))},
+        lesson=first["lesson"], case=first["case"],
+        # The one lesson's label, which a list may show in place of the
+        # title: none when the title names several.
+        lesson_title=first["lesson_title"] if len(rows) == 1 else None,
+        **({"placement": first["placement"]} if "placement" in first else {}),
+    )
 
 
 def _hook_kind_words(facts: dict | None) -> str:
