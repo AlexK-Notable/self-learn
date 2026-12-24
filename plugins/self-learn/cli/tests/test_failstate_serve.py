@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from self_learn import serve, steward
+from self_learn import health_page, serve, steward
 from self_learn.overseer import run as overseer_run
 
 
@@ -88,6 +88,17 @@ def test_a_crashed_job_without_a_journal_of_its_own_goes_to_serves(tmp_path, mon
     assert crash == {"at": crash["at"], "status": "crashed", "job": "mine",
                      "error": "RuntimeError: synthetic crash in the job"}
     assert (finished["status"], finished["job"], finished["ok"]) == ("job-finished", "mine", False)
+
+
+def test_returned_user_model_problem_is_failed_in_health(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setattr(serve.user_model_job, "run", lambda *a, **kw: {"problem": "private detail"})
+    job = serve.Job("user-model", "ask", lambda: serve._run_user_model_job(home, time.time()))
+    assert serve.run_one_job(tmp_path, job, home=home).ok
+    row, = _rows(tmp_path / serve.SERVE_JOURNAL_FILENAME)
+    assert row["result"] == "failed" and row["reason"]
+    assert "private detail" not in json.dumps(row)
+    assert health_page._jobs(tmp_path)[0]["state"] == "failed"
 
 
 def test_a_job_that_returns_writes_no_crash_row(tmp_path, monkeypatch, capsys):

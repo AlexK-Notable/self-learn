@@ -60,6 +60,8 @@ def test_serve_formats_epoch_timestamps_via_utc(tmp_path, monkeypatch):
     monkeypatch.setattr(serve, "_write_stranded", lambda _, rows, at: written.append((rows, at)))
 
     home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("steward:\n  enabled: true\noverseer:\n  enabled: true\n")
     cache = tmp_path / "cache"
     def local(epoch):
         return datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()

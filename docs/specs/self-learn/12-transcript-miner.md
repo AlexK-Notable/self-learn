@@ -1352,8 +1352,7 @@ and recurrence-suspects are the miner's output, not usage telemetry: a spool
 that fails raises. Within one run a sighting or rule check of one record at
 one moment (a fork and its parent) lands once (`skipped-duplicate-moment`).
 Each check drop becomes a `dropped-check` outcome at the answer's save. A run
-that only folds commits too (`_commit_landing(..., folds_alone=True)`; the
-digest engine's rule is unchanged).
+that only folds commits too.
 
 *Stale items.* Each item is checked against the ledger as it is when it
 lands, not as it was when it was saved. An item that can no longer land is

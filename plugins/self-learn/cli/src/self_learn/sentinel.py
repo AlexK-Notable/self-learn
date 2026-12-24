@@ -355,5 +355,8 @@ def heartbeat(path: Path | None = None) -> bool:
     path = path if path is not None else sentinel_path()
     if not is_live(path):
         return False
-    os.utime(path, None)
+    try:
+        os.utime(path, None)
+    except FileNotFoundError:  # the owner released it after is_live
+        return False
     return True

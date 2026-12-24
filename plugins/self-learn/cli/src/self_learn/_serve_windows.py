@@ -613,7 +613,8 @@ def _beat(cache_dir: Path) -> None:
         age = serve.heartbeat_age_secs(cache_dir)
         if age is None or age < tick * BEAT_SHARE:
             return
-        serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job=record.get("next_job"), tick_secs=tick)
+        serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job=record.get("next_job"),
+                              next_runs=record.get("next"), tick_secs=tick)
     except Exception:  # noqa: BLE001 -- a heartbeat never widens anything
         pass
 

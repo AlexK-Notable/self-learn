@@ -129,6 +129,18 @@ class TestLiveness:
 
 
 class TestHeartbeat:
+    def test_owner_releases_between_check_and_touch(self, monkeypatch):
+        hold = sentinel.hold()
+        touch = os.utime
+
+        def release_then_touch(path, times):
+            assert hold.release()
+            touch(path, times)
+
+        monkeypatch.setattr(os, "utime", release_then_touch)
+        assert not sentinel.heartbeat()
+        assert not hold.path.exists()
+
     def test_retouches_live_sentinel(self):
         hold = sentinel.hold()
         age(hold.path, 600)

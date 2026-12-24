@@ -437,6 +437,18 @@ def test_e5_a_lesson_lands_as_a_pending_record_with_refs_and_steps(home, root, b
     assert items[0].verdict == "exact"
 
 
+def test_no_push_keeps_the_flush_local_and_reaches_the_worker(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1nopush-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()])
+    pushes, kicks = [], []
+    monkeypatch.setattr(miner.gitops, "push_pending", pushes.append)
+    monkeypatch.setattr(miner.worker, "kick", lambda home, *, no_push=False: kicks.append(no_push))
+    assert run(home).landed
+    assert "telemetry flush" in git(home, "log", "-1", "--format=%s").stdout
+    assert (pushes, kicks) == ([], [True])
+
+
 def test_e5_a_withheld_quote_lands_without_a_quote(home, root, backend, tmp_path):
     sid = "s2ffffff-0000"
     token = "ghp_" + "Ab12" * 10
@@ -913,7 +925,7 @@ def test_the_landing_lands_one_lesson_per_moment_even_past_the_plan(home):
         a.learned = True  # what it teaches the store is there
     with intents.ledger_write(home):
         report = miner._drain_waiting(home, answers, result, 10, "this-run")  # pyright: ignore[reportPrivateUsage]
-        miner._commit_landing(home, result, "this-run", no_push=True, folds_alone=True)  # pyright: ignore[reportPrivateUsage]
+        miner._commit_landing(home, result, "this-run", no_push=True)  # pyright: ignore[reportPrivateUsage]
         miner._finish_drain(home, answers, report, committed=True)  # pyright: ignore[reportPrivateUsage]
     assert len(result.landed) == 1 and report.landed_this_run == 1
     assert [o["outcome"] for o in result.outcomes] == ["landed", "skipped-duplicate-moment"]

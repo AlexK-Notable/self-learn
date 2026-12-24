@@ -2978,24 +2978,9 @@ def _run_job(
             "run_id": run_id,
             "trigger": trigger,
             "rubric_version": _rubric()[1],
-            # M-S (S-58 code-gate fold r1, minor-1): the STAMP records
-            # the model that would actually run the "miner-reader"
-            # surface -- `provider.model_for`'s full registry-backed
-            # answer (`models.miner` / `provider.bedrock.models.miner`
-            # under this run's OWN `home`), not `miner_model()`'s bare
-            # env-or-default rung, which is invisible to a `models.
-            # miner: X` config.yaml value entirely. `miner_model()`
-            # itself is UNCHANGED (it stays a registry default rung --
-            # `_default_miner_model` in settings.py calls it -- calling
-            # `model_for` FROM it would recurse). Measured: `model_for`
-            # never raises (no `model_for`/`resolve_setting` call site
-            # in its graph raises; refusal is a separate mechanism in
-            # `session_env`/`resolve()` this pure-heuristic `run()`
-            # never touches), so this stamp adds no new raise where
-            # today there is only a write.
-            "model": provider.model_for("miner-reader", home=home),
+            # Stamp the session model resolved against this run's ledger.
+            "model": provider.model_for(engine_mod.SURFACE, home=home),
         }
-        base["model"] = provider.model_for(engine_mod.SURFACE, home=home)
 
         # BLOCKER 11 (audit 2026-07-16): the nightly miner resolves the
         # home too — and a unit resolving a DIFFERENT home than the shell
@@ -3511,7 +3496,7 @@ def _run_session_engine(
                     landed = _drain_waiting(home, answers, result, cap, run_id, sent=sent)
                     report.landed_earlier, report.landed_this_run = landed.landed_earlier, landed.landed_this_run
                     report.terminal = landed.terminal
-                    _commit_landing(home, result, run_id, no_push=no_push, folds_alone=True,
+                    _commit_landing(home, result, run_id, no_push=no_push,
                                     also=landed.commit_also)
                     # the marks come after a commit that succeeded
                     _finish_drain(home, answers, report, committed=not result.landing_uncommitted)
@@ -3550,7 +3535,7 @@ def _run_session_engine(
             # a fire or recurrence-suspect spooled by a run that stopped
             # before its flush is flushed here, whatever this run spooled
             try:
-                flush_report = telemetry.flush(home)
+                flush_report = telemetry.flush(home, push=not no_push)
             except telemetry.TelemetryError as exc:
                 log(f"run {run_id}: telemetry flush refused ({exc})")
             else:
@@ -3563,7 +3548,7 @@ def _run_session_engine(
                 for intent_id in flush_report.recovered_restored:
                     log(f"run {run_id}: recovered {intent_id} (restored: its mutation was undone)")
         if result.landed:
-            worker.kick(home)
+            worker.kick(home, no_push=no_push)
 
     def stop(status: str, reason: str) -> MineResult:
         result.status = status
@@ -3800,6 +3785,9 @@ def _run_session_engine(
 
     # ---- the run record (after the landing: it says what landed)
     failures = Counter(r.error for r in results.values() if r.error)
+    # run.json has a closed counts schema and already records each save.
+    # Only the returned summary and the journal need the aggregate.
+    save_failures = 0 if preview else len(ok) - len(saved)
     counts = {
         "quote_redacted": sum(r.quote_redacted for r in results.values()),
         "cut_to_limit": sum(r.cut_to_limit for r in results.values()),
@@ -3830,7 +3818,8 @@ def _run_session_engine(
         summary.update(
             called=run["totals"]["called"], not_run=run["totals"]["not_run"], cost_usd=run["totals"]["cost_usd"],
             lessons=run["totals"]["lessons"], sightings=run["totals"]["sightings"],
-            rule_checks=run["totals"]["rule_checks"], drops=dict(run["totals"]["drops"]), counts=counts,
+            rule_checks=run["totals"]["rule_checks"], drops=dict(run["totals"]["drops"]),
+            counts={**counts, "save_failures": save_failures},
             status=run_status, spine_tokens=sorted(p.spine.tokens_est for _s, p, _h in to_call if p.spine),
             run_folder=f"runs/{run_id}",
         )
@@ -3845,7 +3834,8 @@ def _run_session_engine(
         (miner_dir() / "miner.last-run").touch()
         _night_failures_clear()
     else:
-        summary["reason"] = _night_failed(run_id)
+        cause = "could not save the checked answers" if ok else "every model call failed"
+        summary["reason"] = _night_failed(run_id, cause)
     waiting = _waiting_counts(report)
     if gated or report.gate_held:
         result.status = "held-gate"
@@ -3871,6 +3861,7 @@ def _run_session_engine(
               "sessions_scanned": len(results),
               "sessions_called": len(results),
               "sessions_failed": sum(1 for r in results.values() if r.status != "ok"),
+              "save_failures": save_failures,
               "sessions_saved": len(saved),
               "not_run": run["totals"]["not_run"] if run else 0,
               "excluded": len(processed),
@@ -3896,7 +3887,7 @@ def _run_session_engine(
     return result
 
 
-#: review B MAJOR 2: a run where every model call failed is retried once in
+#: review B MAJOR 2: a run that called sessions but saved nothing is retried once in
 #: the same night (after the serve loop's two-hour cooldown); the second
 #: such run counts as the night's run, so the mine waits for the next
 #: night's slot instead of paying for the same sessions every two hours.
@@ -3915,8 +3906,8 @@ def _night_failures_clear() -> None:
         log(f"the all-failed night count was not cleared ({exc})")
 
 
-def _night_failed(run_id: str) -> str:
-    """Count a run where every call failed. The second in one night touches
+def _night_failed(run_id: str, cause: str) -> str:
+    """Count a run that saved no answers. The second in one night touches
     ``miner.last-run`` (the night counts as run). Returns the run's reason,
     in plain words."""
     path = miner_dir() / NIGHT_FAILURES_NAME
@@ -3933,14 +3924,13 @@ def _night_failed(run_id: str) -> str:
     if count >= NIGHT_FAILED_RUNS:
         (miner_dir() / "miner.last-run").touch()
         _night_failures_clear()
-        reason = (f"every model call failed on {count} runs tonight; tonight's mine counts as failed "
-                  "and it will be tried again the next night")
+        reason = f"{cause}; after {count} failed runs tonight, the mine waits for the next night"
     else:
         try:
             fsops.private_write(path, json.dumps({"first_at": first, "count": count}) + "\n")
         except OSError as exc:
             log(f"run {run_id}: the all-failed night count was not saved ({exc})")
-        reason = ("every model call failed; the mine is tried once more tonight "
+        reason = (f"{cause}; the mine is tried once more tonight "
                   "after the two-hour pause, then waits for the next night")
     log(f"run {run_id}: {reason}")
     return reason
@@ -3983,7 +3973,7 @@ def _run_preview(
 
 
 def _commit_landing(
-    home: Path, result: MineResult, run_id: str, *, no_push: bool, folds_alone: bool = False,
+    home: Path, result: MineResult, run_id: str, *, no_push: bool,
     also: Sequence[Path] = (),
 ) -> None:
     """The landing commit. **The caller holds the lock** — everything here
@@ -4005,21 +3995,16 @@ def _commit_landing(
     that they were simply lost — the cursors advance regardless, so
     nothing ever re-mined them.
 
-    ``folds_alone`` (the session engine, R2): a run that only folded
-    sightings into pending records commits those too. The digest engine
-    keeps its old rule (no landing, no commit; the next run's reconcile
-    commits a fold) unchanged.
-
     ``also`` (the session engine, fix round 7): tracked telemetry files a
     replay found its event in; those still uncommitted are committed here
     too, so the item's mark finds them clean (a failed telemetry commit
     is otherwise committed only by a later flush that appends to them)."""
     extra = [p for p in also if gitops.paths_dirty(home, p)]
-    if not extra and (not result.touched or not (result.landed or (folds_alone and result.folded))):
+    if not extra and (not result.touched or not (result.landed or result.folded)):
         return
     touched = [*result.touched, *extra]
     subject = f"self-learn: mine {len(result.landed)} candidate(s) ({run_id})"
-    if folds_alone and result.folded:
+    if result.folded:
         subject = f"self-learn: mine {len(result.landed)} candidate(s), {len(result.folded)} fold(s) ({run_id})"
     try:
         gitops.stage(home, touched)
@@ -4285,8 +4270,10 @@ def backfill_tasks(
         store.save()
         if not dry_run:
             mining_tasks.append_night(miner_dir(), run_id, rep)
+        failure = rep.failure or ("all session reads failed" if called and failed == called else None)
         report = {
-            "status": "stopped-ceiling" if stopped else "ok",
+            "status": "failed" if failure else "stopped-ceiling" if stopped else "ok",
+            **({"reason": failure} if failure else {}),
             "run_id": run_id,
             "dry_run": dry_run,
             "days": days,

@@ -656,6 +656,73 @@ def test_no_report_yet_says_so(tmp_path, monkeypatch):
     assert got == {"text": None, "error": "no weekly report has been written yet", "dates": []}
 
 
+def test_host_state_returns_the_schedule_behind_the_sentence(tmp_path, monkeypatch):
+    from self_learn import serve
+
+    home = make_home(tmp_path)
+    (home / "config.yaml").write_text("steward:\n  enabled: true\noverseer:\n  enabled: true\n")
+    cache = attention.cache_dir(home)
+    now = time.time()
+    monkeypatch.setattr(serve, "_due_or_hold", lambda *args: False)
+    monkeypatch.setattr(serve, "_today_mine_target", lambda *args: now + 60)
+    monkeypatch.setattr(serve, "_steward_next", lambda *args: (now + 120, "to retry its unfinished run"))
+
+    def broken_preview(now):
+        raise ValueError("bad schedule")
+
+    monkeypatch.setattr(serve, "_overseer_target_for", broken_preview)
+    serve._write_holds(cache, {"mine": {"at": now, "cause": "wedged"}})
+    serve._run_tick(home, cache, now=now, pid=42, tick_secs=60)
+    mine, steward = (serve._local_schedule_iso(now + delta) for delta in (60, 120))
+    data = reads.answer(home, _request(home, "host-state"))["data"]
+    assert data["next_job"] == (
+        f"mine at {mine}; steward at {steward} to retry its unfinished run; "
+        "overseer at held: ValueError: bad schedule; holding: mine (wedged)"
+    )
+    assert data["next"] == [
+        {"job": "mine", "at": mine, "why": "wedged", "held": True},
+        {"job": "steward", "at": steward, "why": "to retry its unfinished run", "held": False},
+        {"job": "overseer", "at": None, "why": "ValueError: bad schedule", "held": True},
+    ]
+    with serve._RunningHeartbeat(cache, pid=42, job="worker", tick_secs=60):
+        assert reads.answer(home, _request(home, "host-state"))["data"] == data
+
+
+def test_host_state_keeps_the_schedule_during_the_second_job(tmp_path):
+    from self_learn import serve
+
+    home = make_home(tmp_path)
+    cache = attention.cache_dir(home)
+    cache.mkdir(parents=True, exist_ok=True)
+    text, rows = serve._next_schedule(home, cache, time.time())
+    assert len(rows) == 3 and rows[0]["at"]
+    serve.write_heartbeat(cache, pid=42, next_job=text, next_runs=rows)
+    serve.run_one_job(cache, serve.Job("mine", "miner-reader", lambda: None), home=home)
+    with serve._RunningHeartbeat(cache, pid=42, job="worker", tick_secs=60):
+        data = reads.answer(home, _request(home, "host-state"))["data"]
+        assert data["next_job"] == "mine"
+        assert data["next"] == rows
+
+
+def test_host_state_gives_switched_off_jobs_no_time(tmp_path, monkeypatch):
+    from self_learn import serve
+
+    home = make_home(tmp_path)
+    (home / "config.yaml").write_text(
+        "miner:\n  enabled: false\nsteward:\n  enabled: false\noverseer:\n  enabled: false\n"
+    )
+    monkeypatch.setattr(serve, "_due_or_hold", lambda *args: False)
+    cache = attention.cache_dir(home)
+    cache.mkdir(parents=True, exist_ok=True)
+    serve._run_tick(home, cache, now=time.time(), pid=42, tick_secs=60)
+    data = reads.answer(home, _request(home, "host-state"))["data"]
+    assert data["next"] == [
+        {"job": job, "at": None, "why": "switched off", "held": False}
+        for job in ("mine", "steward", "overseer")
+    ]
+    assert data["next_job"] == "mine switched off; steward switched off; overseer switched off"
+
+
 def test_a_stale_heartbeat_names_no_next_run(tmp_path, monkeypatch):
     """Gate r2 NIT B (moved here from the web UI's tests with the reader):
     a host that stopped leaves its heartbeat file; its next_job is no
@@ -674,8 +741,13 @@ def test_a_stale_heartbeat_names_no_next_run(tmp_path, monkeypatch):
     beat(5)
     got = reads.answer(home, _request(home, "host-state"))
     assert got["ok"] is True and got["data"]["next_job"] == "mine at 2026-11-02T03:31:00"  # control
+    assert got["data"]["next"] == []  # old heartbeat
     beat(3600)
-    assert reads.answer(home, _request(home, "host-state"))["data"]["next_job"] is None
+    stale = json.loads(serve.heartbeat_path(cache).read_text())
+    stale["next"] = [{"job": "mine", "at": "2026-11-02T03:31:00", "why": None, "held": False}]
+    serve.heartbeat_path(cache).write_text(json.dumps(stale))
+    data = reads.answer(home, _request(home, "host-state"))["data"]
+    assert data["next_job"] is None and data["next"] == []
 
 
 def test_the_sentinel_s_time_is_read_from_the_cache(tmp_path, monkeypatch):

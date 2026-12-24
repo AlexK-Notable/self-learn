@@ -449,15 +449,23 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
 
 
 def _read_host_state(home: Path, args: dict) -> Any:
-    """``{sentinel_mtime, next_job}`` (`inbox_page.host_state`): the
+    """``{sentinel_mtime, next_job, next}`` (`inbox_page.host_state`): the
     autosync-pause sentinel and the heartbeat's next job, read from the
     cache, never from this process's memory: a service that stopped
     leaves its last heartbeat behind, and the page says what the file
     says."""
     _only(args)
-    from . import inbox_page
+    from . import attention, inbox_page, serve
 
-    return inbox_page.host_state(home)
+    state = inbox_page.host_state(home)
+    state["next"] = []
+    if state["next_job"] is not None:
+        # Only pair a fresh sentence with its own schedule. The host can
+        # replace the heartbeat between these two reads.
+        beat = serve.read_heartbeat(attention.cache_dir(home)) or {}
+        if beat.get("next_job") == state["next_job"] and isinstance(beat.get("next"), list):
+            state["next"] = beat["next"]
+    return state
 
 
 def _number(args: dict, name: str, default: int, low: int, high: int) -> int:
