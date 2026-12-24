@@ -2039,11 +2039,8 @@ def _undo_remove(plan: _RetirePlan, snapshot: dict[Path, bytes | None], relink: 
 
 
 def _apply_retire(home: Path, plan: _RetirePlan, *, case: str | None, by: str, now: str) -> RetireResult:
-    """The locked half of :func:`retire`: link, then files, then the script
-    index, then the row. The caller holds the ledger lock and the skills
-    root's lock."""
-    from . import skill_scripts  # local: it imports this module
-
+    """The locked half of :func:`retire`: link, then files, then the row.
+    The caller holds the ledger lock and the skills root's lock."""
     name = plan.name
     subject = _subject("retire", name, case)
     body = f"By: {by}"
@@ -2057,20 +2054,14 @@ def _apply_retire(home: Path, plan: _RetirePlan, *, case: str | None, by: str, n
             name=name, ok=False, kind=KIND_GIT,
             problems=(f"the skills-root removal failed ({exc}); {undone}",),
         )
-    notes: list[str] = []
     try:
-        # Before the row: once it is retired, running the retire again does nothing.
-        try:
-            skill_scripts.close_rows(home, name, case=case, by=by)
-        except (ValueError, KeyError, TypeError) as exc:
-            notes.append(f"the script index is unreadable ({exc}), so {name}'s helper scripts were not closed in it")
         ledger_sha = skill_registry.with_update(
             home,
             partial(_registry_after_retire, name=name, case=case, by=by, now=now),
             subject=subject,
             body=body,
         )
-    except (gitops.GitOpsError, SkillRegistryError, OSError) as exc:
+    except (gitops.GitOpsError, SkillRegistryError) as exc:
         # The skill is already gone from the skills root; only the row is
         # left. The removal commit is returned so retire() still pushes it,
         # and running the same retire again marks the row.
@@ -2084,8 +2075,7 @@ def _apply_retire(home: Path, plan: _RetirePlan, *, case: str | None, by: str, n
             host_sha=host_sha, unlinked=unlinked,
         )
     return RetireResult(
-        name=name, ok=True, ledger_sha=ledger_sha, host_sha=host_sha, unlinked=unlinked,
-        notes=tuple(notes),
+        name=name, ok=True, ledger_sha=ledger_sha, host_sha=host_sha, unlinked=unlinked
     )
 
 
@@ -2165,8 +2155,6 @@ def retire(
 #    compile-record entries under ``plugins/<old>/skills/<old>/`` are
 #    re-keyed to the new path (the regions are byte for byte the same) --
 #    one ledger commit, or none when the bucket is empty;
-# 3b. the skill's rows in the script index, with their held files, move to
-#    the new name (``skill_scripts.carry_rows``): one ledger commit, or none;
 # 4. every lesson routed ``new-skill:<old>`` is re-routed to
 #    ``new-skill:<new>``, one ledger commit each. Its routing block stays
 #    whole except ``new_skill`` (``routed_at`` keeps the compiler's line
@@ -3174,7 +3162,7 @@ def _apply_rename(home: Path, plan: _RenamePlan, *, case: str | None, by: str) -
     """The locked half of :func:`rename`: steps 1 to 6 of the section
     comment, each skipped when an earlier run finished it. The caller
     holds the ledger lock and the skills root's lock."""
-    from . import ledger_ops, skill_scripts  # local: as in _routed
+    from . import ledger_ops  # local: as in _routed
 
     old, new, root = plan.old, plan.new, plan.root
     subject = _rename_subject(old, new, case)
@@ -3242,23 +3230,6 @@ def _apply_rename(home: Path, plan: _RenamePlan, *, case: str | None, by: str) -
     if carried is not None:
         shas.append(carried)
 
-    warnings: list[str] = []
-    try:
-        scripts_sha = skill_scripts.carry_rows(home, old, new, case=case, by=by)
-        if scripts_sha is not None:
-            shas.append(scripts_sha)
-    except (ValueError, KeyError, TypeError) as exc:
-        warnings.append(f"the helper scripts of {old} were not carried to {new}: {exc}")
-    except (gitops.GitOpsError, OSError) as exc:
-        return _rename_outcome(
-            plan, ok=False, kind=KIND_GIT, ledger_shas=shas, host_sha=host_sha, link=link,
-            unlinked=unlinked,
-            problems=[
-                f"carrying the helper scripts of {old} to {new} stopped ({exc}); run the same "
-                "rename again to finish"
-            ],
-        )
-
     rerouted: list[str] = []
     try:
         # Read again after step 3a: a lesson filed in the skill's own bucket
@@ -3287,6 +3258,7 @@ def _apply_rename(home: Path, plan: _RenamePlan, *, case: str | None, by: str) -
             ],
         )
 
+    warnings: list[str] = []
     settle_sha = None
     if plan.stage != _STAGE_DONE:
         settle_sha, warning = _settle_section(home, plan, body)

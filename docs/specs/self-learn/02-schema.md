@@ -6418,17 +6418,6 @@ Only `may_edit` owned/registered non-vetoed names qualify. A new draft leaves th
 active predecessor in place. Only approved activation swaps it out under both locks.
 Versions and review attempts are retained indefinitely.
 
-*(Added 2026-12-24.)* **Rename and retire.** `skill rename` moves the skill's rows
-to the new name in one ledger commit, with their held files (`proposal.json`
-included), so a waiting draft is reviewed under the new name. A version approved
-but not yet active goes back to `drafted` with its review in `superseded_reviews`,
-because its review commit names the old skill. `skill retire` closes the skill's
-rows: `state: drafted` and `closed: {at, case, by, note}`. A closed row keeps its
-history and is never sent for review, activated or moved by a later rename;
-drafting the same version again, for a skill written anew under that name, removes
-`closed`. When a rename meets a version the new name already has a row for, that row
-is kept (and opened) and the one under the old name is closed.
-
 The screen stamp contains language, ok and named rules. A refusal blocks a review
 and does not spend an attempt. A review stamp is committed BEFORE invocation:
 `verdict: no review`, at, note, run (null for manual), version, screen, model,
