@@ -63,6 +63,9 @@ if mode == "ok":
     emit({"ev": "draft", "draft_id": "drf-1a2b3c4d", "option": None, "text": "No, it is done."})
     emit({"ev": "done", "turn": 2, "text": "The drop-in already exists.", "session": "s", "sealed": [2, 3]})
     sys.exit(0)
+if mode == "long":
+    emit({"ev": "done", "turn": 2, "text": "x" * 300_000, "session": "s", "sealed": [2, 3]})
+    sys.exit(0)
 if mode == "crash":
     print("Traceback: boom", file=sys.stderr)
     sys.exit(1)
@@ -212,6 +215,56 @@ def test_a_crashed_verb_becomes_an_error_with_its_stderr(tmp_path, fake_cli):
     errors = [e for e in events if e["ev"] == "error"]
     assert errors and "Traceback: boom" in errors[0]["message"]
     assert events[-1] == {"type": "ask", "item": ITEM, "ev": "end", "exit": 1}
+
+
+def test_an_answer_longer_than_a_stream_line_limit_arrives_whole(tmp_path, fake_cli):
+    """UI-B6: the final event is one line; past 64 KiB `readline` raises."""
+    events: list[dict] = []
+
+    async def go():
+        runner = _runner(tmp_path, fake_cli, events, ask_timeout=30, env={"FAKE_MODE": "long"})
+        await runner.start(ITEM, "x")
+        await _finish(runner, ITEM)
+
+    asyncio.run(go())
+    assert [e["ev"] for e in events] == ["start", "done", "end"]
+    assert events[1]["text"] == "x" * 300_000 and events[-1]["exit"] == 0
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_an_error_while_reading_ends_the_turn_and_stops_the_child(
+    tmp_path, fake_cli, monkeypatch, stream
+):
+    """UI-B6: without it the item answers "Still answering" for good and
+    one of the two places is lost."""
+    events: list[dict] = []
+
+    async def broken(*args, **kw):
+        raise ValueError("the pipe broke")
+
+    async def go():
+        runner = _runner(tmp_path, fake_cli, events, ask_timeout=30, env={"FAKE_MODE": "hang"})
+        real = runner._terminate
+        stopped = []
+
+        async def terminate(proc):
+            await real(proc)
+            stopped.append(proc.returncode)
+
+        monkeypatch.setattr(runner, "_terminate", terminate)
+        if stream:
+            monkeypatch.setattr(runner, "_pump", broken)
+        else:
+            monkeypatch.setattr(asyncio.subprocess.Process, "communicate", broken)
+        argv = ["ask", ITEM, "--message-file", "-", "--stream"]
+        assert await runner.start_command(ITEM, argv, stream=stream) is None
+        await _finish(runner, ITEM)
+        assert not runner.busy and runner.refusal(ITEM) is None
+        assert len(stopped) == 1 and stopped[0] is not None
+
+    asyncio.run(go())
+    assert [e["ev"] for e in events] == ["error", "end"]
+    assert "the pipe broke" in events[0]["message"]
 
 
 def test_check_login_runs_its_verb_and_reports_the_fix(tmp_path, fake_cli):
