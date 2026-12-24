@@ -98,7 +98,10 @@ def test_settings_get_and_readback_use_the_pure_config_transport(tmp_path, monke
     assert fragment.status_code == 200
     assert 'id="setting-row-sample-limit"' in fragment.text
     assert 'name="value" aria-label="Sample limit" value="8"' in fragment.text
-    assert "Set in config.yaml" in fragment.text and "Default 8" in fragment.text
+    assert "Set in config.yaml" in fragment.text
+    # The default is a hover tooltip on the value, never visible row text.
+    assert 'class="setting-control settings-value" title="Default 8"' in fragment.text
+    assert ">Default 8<" not in fragment.text and "Built-in default" not in fragment.text
     assert "Saved." not in fragment.text
     assert len(calls) == 2
 
