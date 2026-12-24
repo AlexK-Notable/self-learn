@@ -9000,20 +9000,24 @@ def restate_lesson(
                 raise VerbError(
                     f"restate: {record_id} already carries this restatement -- nothing to do"
                 )
-            path = create_record(home, record, project_path=plan.project_path)
-            touched = [path]
-            meta = path.parent.parent / "meta.yaml"
-            if meta.is_file():
+            # Reconcile must never pick up just the new lesson as an orphan.
+            bucket = bucket_dir_for_scope(home, record.scope, project_path=plan.project_path)
+            touched = [bucket / "pending" / f"{record.id}.md"]
+            meta = bucket / "meta.yaml"
+            if record.scope == "project" or meta.is_file():
                 touched.append(meta)
+            touched.append(anchor_path)
+            intent = intents.begin(home, "restate", touched, message)
+            create_record(home, record, project_path=plan.project_path)
             anchor.append_note(
                 f"restated as {record.id}: {' '.join(because.split())}",
                 by=plan.note_by, key=plan.key,
             )
             anchor.write(anchor_path)
-            touched.append(anchor_path)
-            staged, sha = _commit_ledger(
-                home, touched, message, _body_with_by_trailer(body, None, execution)
-            )
+            intent.commit_body = _body_with_by_trailer(body, None, execution)
+            intents.complete(intent)
+            staged, sha = _commit_ledger(home, touched, message, intent.commit_body)
+            intents.finish(intent)
         push = _push_ledger(home, no_push)
         return VerbResult(
             action="restate", record_id=record_id, commit_message=message,

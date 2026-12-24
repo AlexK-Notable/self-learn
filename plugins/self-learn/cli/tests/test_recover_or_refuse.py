@@ -481,6 +481,47 @@ class TestClearStopped:
         assert outcome == "recovered"
         assert not restorable.file_path.exists()
 
+    def test_clear_refuses_a_copy_without_recovering_the_original(self, env, capsys):
+        home = env.ledger
+        target = _probe_file(home)
+        original = _plant_restorable(home, target)
+        contents = original.file_path.read_bytes()
+        copy = original.file_path.with_name("deadbeef0006.json")
+        copy.write_bytes(contents)
+        prior = target.read_bytes()
+        rc = run_cli(["reconcile", "--clear-intent", copy.stem, "--no-push"])
+        assert rc == 6 and copy.name in capsys.readouterr().err
+        assert target.read_bytes() == prior
+        assert copy.read_bytes() == original.file_path.read_bytes() == contents
+
+    @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+    def test_clear_refuses_a_dangling_entry(self, env):
+        path = intents.intents_dir(env.ledger) / "deadbeef0003.json"
+        path.parent.mkdir(exist_ok=True)
+        path.symlink_to(path.parent / "gone")
+        with pytest.raises(intents.LedgerStoppedError, match=path.name):
+            intents.clear_stopped(env.ledger, path.stem)
+        assert path.is_symlink()
+
+    def test_clear_checks_windows_steps_even_on_a_marked_intent(self, env, monkeypatch):
+        from types import SimpleNamespace
+
+        from self_learn.primitives import _capture_windows
+
+        home = env.ledger
+        intent = _plant_restorable(home, _probe_file(home))
+        path = intent.file_path
+        data = intent.to_dict()
+        data["steps"][0]["path"] = ".git/config"
+        data["stopped"] = {"reason": "inspect"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        prior = path.read_bytes()
+        monkeypatch.setattr(intents, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(_capture_windows, "checked_path", lambda _root, p: p)
+        with pytest.raises(intents.LedgerStoppedError, match=path.name):
+            intents.clear_stopped(home, intent.id)
+        assert path.read_bytes() == prior
+
     def test_not_found_for_an_id_naming_no_intent_file(self, env):
         home = env.ledger
         outcome = intents.clear_stopped(home, "lrn-doesnotexist")

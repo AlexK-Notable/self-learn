@@ -121,6 +121,7 @@ import base64
 import contextlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import uuid
@@ -268,6 +269,8 @@ class Intent:
     steps: list[dict]
     commit_subject: str
     stopped: dict | None = None
+    # A restatement needs its reason and execution trailers on roll-forward.
+    commit_body: str | None = None
 
     @property
     def file_path(self) -> Path:
@@ -289,10 +292,13 @@ class Intent:
         }
         if self.stopped is not None:
             out["stopped"] = self.stopped
+        if self.commit_body is not None:
+            out["commit_body"] = self.commit_body
         return out
 
 
 def _from_dict(home: Path, data: dict) -> Intent:
+    body = data.get("commit_body") if isinstance(data, dict) and data.get("op") == "restate" else None
     return Intent(
         home=home,
         op=data["op"],
@@ -301,6 +307,7 @@ def _from_dict(home: Path, data: dict) -> Intent:
         steps=[dict(s) for s in data["steps"]],
         commit_subject=data["commit_subject"],
         stopped=data.get("stopped"),
+        commit_body=body if isinstance(body, str) else None,
     )
 
 
@@ -524,9 +531,9 @@ class RecoverResult:
 
 
 #: Humane UI lane 5 (gate r1 MINOR 3): transaction ops that never have a
-#: host phase -- summary and lesson title writes touch only the ledger, so
+#: host phase -- summary, lesson title and restatement writes touch only the ledger, so
 #: their roll-forward needs no recompile.
-NO_HOST_PHASE_OPS = frozenset({"summary", "title"})
+NO_HOST_PHASE_OPS = frozenset({"summary", "title", "restate"})
 
 
 def rolled_forward_words(result: RecoverResult, intent_id: str) -> str:
@@ -542,7 +549,7 @@ def _recover_one(home: Path, intent: Intent, result: RecoverResult) -> None:
     if all(_step_verifies_final(home, s) for s in intent.steps):
         paths = [Path(home) / s["path"] for s in intent.steps]
         try:
-            gitops.stage_and_commit(home, paths, intent.commit_subject, allow_empty=True)
+            gitops.stage_and_commit(home, paths, intent.commit_subject, intent.commit_body, allow_empty=True)
         except gitops.HalfWrittenError as exc:
             reason = f"roll-forward commit failed: {exc}"
             marked = _mark_stopped(intent, reason)
@@ -881,6 +888,22 @@ def announce_recovered(result: RecoverResult) -> None:
 _CLEAR_INTENT_TIMEOUT = 5.0
 
 
+class _UnsafeClear(LedgerStoppedError):
+    """Stop before reconcile's ordinary scan can act on the wrong entry."""
+
+    def __init__(self, intent_id: str, reason: str) -> None:
+        result = RecoverResult()
+        result._stop(intent_id, reason)
+        super().__init__(result)
+
+    def __str__(self) -> str:
+        detail = self.result.stopped_detail[0]
+        return (
+            f"self-learn: refused to clear .intents/{detail.id}.json ({detail.reason}). "
+            "Nothing changed. Inspect the entry by hand."
+        )
+
+
 def clear_stopped(home: Path | str, intent_id: str) -> str:
     """§7.2a.6's clear leg — ``self-learn reconcile --clear-intent
     <id>``. Removes ``<home>/.intents/<id>.json`` ONLY if *intent_id*
@@ -898,24 +921,25 @@ def clear_stopped(home: Path | str, intent_id: str) -> str:
     run at all.
 
     Returns one of ``"cleared"`` / ``"recovered"`` (not cleared) /
-    ``"not-found"`` / ``"refused"`` (a live writer holds the lock)."""
+    ``"not-found"`` / ``"refused"`` (a live writer holds the lock). An unsafe
+    entry raises before the caller can start its ordinary recovery scan."""
     home = Path(home)
-    path = intents_dir(home) / f"{intent_id}.json"
     try:
         with gitops.commit_lock(home, timeout=_CLEAR_INTENT_TIMEOUT):
-            if not path.is_file():
+            try:
+                path = intents_dir(home) / f"{intent_id}.json"
+                if path.name != f"{intent_id}.json":
+                    raise _UnsafeClear(intent_id, "expected a single entry name")
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise _UnsafeClear(intent_id, "not a regular file")
+            except FileNotFoundError:
                 return "not-found"
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                path.unlink(missing_ok=True)
-                return "cleared"
-            try:
-                intent = _from_dict(home, data)
-            except (ValueError, KeyError):
-                path.unlink(missing_ok=True)
-                return "cleared"
-            if intent.stopped is not None:
+            except (OSError, ValueError) as exc:
+                raise _UnsafeClear(intent_id, str(exc)) from exc
+            intent, why, clearable = _inspect(home, path, for_clear=True)
+            if not clearable:
+                raise _UnsafeClear(intent_id, why or "intent id differs from its filename")
+            if intent is None or intent.stopped is not None:
                 path.unlink(missing_ok=True)
                 return "cleared"
             # Unmarked: attempt the exact recovery an ordinary run would,
@@ -939,6 +963,8 @@ def clear_stopped(home: Path | str, intent_id: str) -> str:
                 return "recovered"
             path.unlink(missing_ok=True)
             return "cleared"
+    except _UnsafeClear:
+        raise
     except gitops.GitOpsError:
         return "refused"
 
@@ -977,7 +1003,7 @@ class StatusClass:
         return self.probe == "busy"
 
 
-def _inspect(home: Path, f: Path) -> tuple[Intent | None, str | None, bool]:
+def _inspect(home: Path, f: Path, *, for_clear: bool = False) -> tuple[Intent | None, str | None, bool]:
     """Read intent file *f* and nothing more: ``(the intent, why recovery
     cannot use the file, whether :func:`clear_stopped` acts on this entry and
     no other)``. The checks are :func:`recover`'s, with the Windows ones
@@ -993,18 +1019,20 @@ def _inspect(home: Path, f: Path) -> tuple[Intent | None, str | None, bool]:
         data = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return None, f"unreadable intent file ({exc})", clearable
+    # A broken record can still name another transaction. Check before
+    # parsing so a missing field cannot turn a mismatch into a deletion.
+    if for_clear and isinstance(data, dict) and data.get("id", f.stem) != f.stem:
+        return None, "intent id differs from its filename", False
     try:
         intent = _from_dict(home, data)
     except (ValueError, KeyError) as exc:
-        return None, f"unresolvable intent ({exc})", clearable
+        return None, f"unresolvable intent ({exc})", clearable and not (for_clear and os.name == "nt")
     except (TypeError, AttributeError) as exc:
         return None, f"unresolvable intent ({exc})", False
     if os.name == "nt":
         try:
             _windows_intent(home, f, data)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            # The clear reads the file without these checks, so it would act
-            # on the transaction the file names.
             return None, f"unresolvable intent ({exc})", False
     return intent, None, clearable and intent.id == f.stem
 
