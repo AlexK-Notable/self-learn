@@ -957,6 +957,15 @@ def _unread_response(request: Request, item_id: str, reason: str) -> HTMLRespons
                    {"gone": item_id, "unread": reason, "unread_line": UNREAD_LINE}, status_code=503)
 
 
+def _missing_response(request: Request, read: ledger.CliRead, item_id: str) -> HTMLResponse:
+    """An item missing from *read*: "could not be read" when the inbox
+    itself could not be, else gone."""
+    unread = _unread(read)
+    if unread is not None:
+        return _unread_response(request, item_id, unread)
+    return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+
+
 def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, Any]:
     if read is None:
         read = ledger.CliRead(data=None, error="the inbox was not read")
@@ -2211,7 +2220,7 @@ async def inbox_run(request: Request, item_id: str, login: str | None = Form(Non
     read = await _doc(request)
     item = _find(read, item_id)
     if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+        return _missing_response(request, read, item_id)
     argv = ["attention", "run", item_id] + (["--login"] if login == "1" else []) + ["--json"]
     result = await _run_verb(request, argv)
     data = _run_json(result)
@@ -2288,7 +2297,7 @@ async def inbox_fix(request: Request, item_id: str, option: str = Form(...)) -> 
     read = await _doc(request)
     item = _find(read, item_id)
     if item is None:
-        return _render(request, "partials/workspace_gone.html", {"gone": item_id}, status_code=404)
+        return _missing_response(request, read, item_id)
     offered = {o.get("id") for o in item.get("options") or [] if o.get("via") == "fix"}
     if option not in offered:
         return _render(request, "partials/workspace_run.html", {
@@ -2301,6 +2310,12 @@ async def inbox_fix(request: Request, item_id: str, option: str = Form(...)) -> 
         "message": ((result.stdout if result.ok else result.stderr) or "").strip()
         or _verb_message(result),
     })
+
+
+#: A login check that passed while the inbox could not be read: nothing is
+#: said about the item, or about what else waits.
+LOGIN_OK_UNREAD = ("The login works. The inbox could not be read just now, so this page cannot say "
+                   "whether this item is closed. Reload the page to see.")
 
 
 @router.post("/inbox/{item_id}/check-login", response_class=HTMLResponse)
@@ -2319,7 +2334,10 @@ async def inbox_check_login(request: Request, item_id: str) -> HTMLResponse:
         "ok": outcome.ok, "exit": outcome.exit_code, "message": outcome.message,
         "item_id": item_id, "next_jobs": next_jobs,
     }
-    if outcome.ok:
+    if outcome.ok and _unread(list_read) is not None:
+        # The check ran and passed; whether its item left the list is unknown.
+        ctx.update(ok=False, message=LOGIN_OK_UNREAD)
+    elif outcome.ok:
         # Walk fixes, item 4: the outcome goes to the top of the page in
         # plain words (out of band), the list is redrawn with it (so the
         # item leaving it is the click's own, explained result), and the
