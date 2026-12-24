@@ -499,7 +499,7 @@ def test_f_evidence_only_is_the_cli_default_flag_behavior(tmp_path):
 
 def test_observe_presented_with_entries_threads_into_user_model(tmp_path):
     """`case observe --kind presented --entries um-...` flips each named
-    entry via `user_model._mark_seen_locked` — the case file and
+    entry via `user_model._apply_seen` — the case file and
     user-model.md land in ONE commit inside one held lock (fold-u2-r1
     item 1 / B1; see `cases.observe`'s own docstring)."""
     home = make_home(tmp_path)
@@ -972,12 +972,15 @@ def test_r2_s2_crash_between_case_write_and_user_model_flip_recovers_fully(tmp_p
     still_c = next(e for e in doc["containers"]["C"] if e["id"] == um_id)
     assert still_c["provisional"] is True
 
-    # a later unrelated mark_seen (the crash injection lifted — this is
+    # a later unrelated presentation (the crash injection lifted — this is
     # a NORMAL write, not another crash) must not commit a stray flip
     # left over from the crashed transaction — the ledger is clean, not
     # wedged.
     monkeypatch.setattr(user_model, "_apply_seen", real_apply_seen)
-    user_model.mark_seen(home, um_id)
+    cases.observe(
+        home, _record(tmp_path, home), "presented", text="shown", by="steward",
+        to="human", covering="all", entries=[um_id], outcome="agreed", via="cli",
+    )
     doc = user_model.show(home)
     seen = next(e for e in doc["containers"]["B"] if e["id"] == um_id)
     assert seen["provisional"] is False

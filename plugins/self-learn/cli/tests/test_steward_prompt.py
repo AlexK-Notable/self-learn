@@ -333,7 +333,7 @@ def test_prior_case_for_record_precedes_brief_and_is_blind(tmp_path):
 
 
 def test_user_model_container_order_is_a_b_e_before_c_then_lapsed(tmp_path):
-    # Container B is only ever populated by `mark_seen` (`add_entry`
+    # Container B is only ever populated by a presentation (`add_entry`
     # refuses a direct B add — §3a.4); this second A-container entry
     # stands in for "A/B" collectively, the same shape the gate probe
     # (P1) used.
