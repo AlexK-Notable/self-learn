@@ -58,6 +58,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   count must not grow; compare before and after on the same machine.
 - `self-learn --selftest`, `self-learn doctor invocation`, and `self-learn doctor
   settings` are the read-only health views.
+- `self-learn-ui.service` showing `inactive (dead)` is normal, not a fault: the UI
+  exits by itself after about ten idle minutes (exit status 0) and
+  `self-learn-ui-open` or the tray starts it again on demand. Don't report it,
+  restart it, or enable anything to "fix" it. Its pages need the token cookie
+  that launcher sets, so a bare `curl` gets a 403.
 - `plugins/self-learn/cli/scripts/liveness-acceptance` is the opt-in acceptance
   script a HUMAN runs by hand: it makes REAL model calls, so it refuses to do
   anything without `--i-understand-this-calls-the-real-model`, and it works only
