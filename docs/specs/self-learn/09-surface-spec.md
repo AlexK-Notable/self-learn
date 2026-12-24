@@ -608,8 +608,11 @@ section records what the surface is.
   the first thing on screen; `j`/`k` show the list, and opening an item
   hides it again. With nothing at all,
   the page says "Nothing needs you, and nothing new." and links the
-  weekly report. Clicking an item swaps only the workspace and pushes
-  the item's URL. **Mark all seen** runs `attention seen
+  weekly report. *(Amended 2026-12-24: the list holds only **Needs you**
+  and **Being carried out**. The time groups and the nightly reviews'
+  fold above are gone; decided items are on the Decisions page,
+  `/decisions`, which the list links.)* Clicking an item swaps only the
+  workspace and pushes the item's URL. **Mark all seen** runs `attention seen
   --all-decided`. The front page (§2.1) gains an "Inbox (N)" link, N
   being needs-you plus new, `?` when the read failed; it fills in after
   the page loads (`GET /inbox/count`), so the front page never waits on

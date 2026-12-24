@@ -265,8 +265,8 @@ def feedback_words(item: dict, wanted: str) -> str:
                 "moved there in the list. You can change this on the settings page.")
     if wanted == "decided":
         return ("Noted: items like this one no longer wait for you; self-learn decides them and "
-                "shows them under Decided for you, so this one has moved there in the list. You "
-                "can change this on the settings page.")
+                "shows them on the Decisions page, so this one has moved there. You can change "
+                "this on the settings page.")
     return ("Noted: items like this one no longer show in the inbox. You can change this on the "
             "settings page.")
 
@@ -545,43 +545,23 @@ def _group(items: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
-# ------------------------------------------------------------------ the list in time groups
+# ------------------------------------------------------------------ the list's sections
 #
-# Humane UI lane 3 (proposal §4): under "Needs you" and "Being carried out",
-# the decided items stand in time groups -- Today, Earlier this week, Older --
-# and the nightly reviews already seen fold into one row per group. The
-# order inside a group is still :func:`inbox_order`'s (unseen flagged, then
-# unseen, then seen newest first), and the item that opens first is still
-# the first by :func:`inbox_order` over the whole inbox.
+# The list holds what waits for the person and what is being carried out;
+# decided items are on the Decisions page.
 
-#: The time groups of decided items, in page order: (key, heading).
-TIME_GROUPS = (("today", "Today"), ("week", "Earlier this week"), ("older", "Older"))
 #: Who did it, in the list's meta line (``source.by``).
 BY_WORDS = {"steward": "steward", "overseer": "overseer", "agent": "an agent",
             "code": "self-learn", "human": "you"}
-#: The fewest seen nightly reviews a group folds into one row.
-FOLD_MIN = 2
 
 
 def _now() -> datetime:
-    """The reference instant for the time groups (a seam for the tests)."""
+    """The reference instant for the rows' times (a seam for the tests)."""
     return datetime.now(timezone.utc)
 
 
 def _when(item: dict) -> datetime | None:
     return _parse(item.get("updated_at") or item.get("since"))
-
-
-def _time_group(item: dict, now: datetime) -> str:
-    when = _when(item)
-    if when is None:
-        return "older"
-    local_now, local = now.astimezone(), when.astimezone()
-    if local.date() == local_now.date():
-        return "today"
-    if chrono.age_days(when, now) < 7:
-        return "week"
-    return "older"
 
 
 def _when_words(item: dict, now: datetime) -> str:
@@ -597,75 +577,25 @@ def _when_words(item: dict, now: datetime) -> str:
     return calendar_words(local.isoformat(), now=now)
 
 
-def _day_span(items: list[dict]) -> str:
-    """Show both local dates, or one label if all entries fell on one day."""
-    from .rendering import calendar_words
-
-    days = sorted({w.astimezone().date() for w in (_when(i) for i in items) if w is not None})
-    if not days:
-        return ""
-    first, last = calendar_words(days[0].isoformat()), calendar_words(days[-1].isoformat())
-    return first if first == last else f"{first} – {last}"
-
-
 def _list_row(item: dict, now: datetime) -> dict:
     by = (item.get("source") or {}).get("by") if isinstance(item.get("source"), dict) else None
     return {**item, "by_words": BY_WORDS.get(str(by), str(by or "")),
             "when_words": _when_words(item, now)}
 
 
-def _fold_rows(items: list[dict], selected: str | None, now: datetime) -> list[dict]:
-    """The rows of one time group: each item, except that the nightly
-    reviews (``decided.steward-run``) not flagged for attention, when there
-    are at least :data:`FOLD_MIN` of them, become one fold row where the
-    first of them stood. Seen or not: on the live inbox of 1 November all 30
-    nightly reviews were unseen, so folding only the seen ones folded
-    nothing. The fold says how many are not seen yet, and each row inside
-    keeps its own mark. A fold holding the selected item is drawn open."""
-    folded = [i for i in items if i.get("kind") == "decided.steward-run" and not i.get("flagged")]
-    if len(folded) < FOLD_MIN:
-        return [{"item": _list_row(i, now)} for i in items]
-    folded_ids = {str(i.get("id")) for i in folded}
-    unseen = sum(1 for i in folded if not i.get("seen"))
-    count = len(folded)
-    rows: list[dict] = []
-    placed = False
-    for item in items:
-        if str(item.get("id")) in folded_ids:
-            if not placed:
-                placed = True
-                rows.append({"fold": {
-                    "label": f"Nightly reviews, {_day_span(folded)}",
-                    "meta": (f"{count} reviews, all seen" if not unseen
-                             else f"{count} reviews, {unseen} not seen yet"),
-                    "unseen": unseen,
-                    "items": [_list_row(i, now) for i in folded],
-                    "open": any(i.get("id") == selected for i in folded),
-                }})
-            continue
-        rows.append({"item": _list_row(item, now)})
-    return rows
-
-
-def list_sections(items: list[dict], selected: str | None, now: datetime | None = None) -> list[dict]:
+def list_sections(items: list[dict], now: datetime | None = None) -> list[dict]:
     """The list's sections in page order: ``needs-you`` (always, so an
-    empty one can say so), ``approved`` (when any), then the time groups
-    that hold an item. Each section has ``key``, ``title`` and ``rows``
-    (``{"item": …}`` or ``{"fold": …}``)."""
+    empty one can say so), then ``approved`` (when any). Each section has
+    ``key``, ``title`` and ``rows`` (``{"item": …}``)."""
     now = now or _now()
     ordered = sorted(items, key=inbox_order)
     needs = [i for i in ordered if i.get("class") == "needs-you"]
     approved = [i for i in ordered if i.get("class") == "approved"]
-    rest = [i for i in ordered if i.get("class") not in ("needs-you", "approved")]
     out: list[dict] = [{"key": "needs-you", "title": "Needs you",
                         "rows": [{"item": _list_row(i, now)} for i in needs]}]
     if approved:
         out.append({"key": "approved", "title": "Being carried out",
                     "rows": [{"item": _list_row(i, now)} for i in approved]})
-    for key, title in TIME_GROUPS:
-        group = [i for i in rest if _time_group(i, now) == key]
-        if group:
-            out.append({"key": key, "title": title, "rows": _fold_rows(group, selected, now)})
     return out
 
 
@@ -967,7 +897,7 @@ def _list_ctx(read: ledger.CliRead | None, selected: str | None) -> dict[str, An
     return {
         "groups": groups,
         "inbox": inbox_link(read),
-        "sections": list_sections(queue, selected),
+        "sections": list_sections(queue),
         "selected_id": selected,
         "counts": data.get("counts") or {},
         "reader_error": reader_error,
