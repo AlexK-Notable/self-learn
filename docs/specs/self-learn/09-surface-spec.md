@@ -1400,8 +1400,8 @@ permission surface of §4.3).
   *(Amended 2026-07-18 — U16/§11 Y-19 item 1, survey P2b: while a
   Detail page is open for record N, a background task warms record
   N+1's own Reads bundle — the exact record the queue-walk would land
-  on next (the SAME computation `next_record_url` already makes, one
-  shared function) — so the post-confirm `HX-Redirect` hop can skip
+  on next (the SAME computation the queue walk's redirect uses, one
+  shared function, `record_page.next_in_bucket`) — so the post-confirm `HX-Redirect` hop can skip
   this subprocess-read stall. Zero model cost: this is CLI reads +
   server render only, never a `claude -p` call. CRITICAL staleness
   rule, satisfied by construction, never by a timer: a warmed entry is
@@ -3118,9 +3118,14 @@ removed the last competing workstream — the build gate is open.*
   invent a key). Post-confirm surface behavior: Detail keeps working
   (record lookup is id-based, bucket-independent) and both source
   and destination bucket pages refresh off the standard file events;
-  after a confirmed rehome from a record pane, the existing
-  `next_record_url` redirect resolves in the record's NEW bucket —
-  intended, the human follows the lesson to its new home (fold F8).
+  after a confirmed rehome from a record pane, the review goes on in
+  the queue it was in: the next lesson of the bucket the record LEFT
+  (picked before the verb), the bucket-clear notice when none waits
+  there, or that bucket's page when the lesson list could not be read.
+  *(Amended 2026-12-24, UI-B7. Before, the redirect resolved in the
+  record's NEW bucket, so the human followed the lesson to its new home
+  (fold F8); that dropped them into another project's queue, or said the
+  bucket was clear while lessons still waited in theirs.)*
   Substrate: no `list --json` change — bucket membership is already
   the pinned `bucket` field; build lands as 10 §3 U15.
 - **Y-19 · Queue-walk trio — next-record prefetch, worker Force-run,
@@ -3139,7 +3144,7 @@ removed the last competing workstream — the build gate is open.*
   §3's Reads bullet (the mechanism) and §3's Refresh bullet (the
   staleness gate it rides). While Detail is open for record N, a
   background task warms record N+1's own read bundle — the exact
-  record `next_record_url` would land on — so the post-confirm
+  record the queue walk would land on — so the post-confirm
   `HX-Redirect` hop paints without the subprocess-read stall every
   other Detail load pays. Zero model cost (CLI reads + a server render,
   never a `claude -p` turn). **CRITICAL staleness rule**, satisfied
