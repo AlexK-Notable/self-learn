@@ -203,6 +203,7 @@ def write_heartbeat(
     *,
     pid: int,
     next_job: str | None,
+    next_runs: list[dict[str, Any]] | None = None,
     tick_secs: float | None = None,
     running: str | None = None,
     running_since: float | None = None,
@@ -237,6 +238,7 @@ def write_heartbeat(
         "ts": time.time(),
         "pid": pid,
         "next_job": next_job,
+        "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
     }
     if running is not None:
@@ -265,7 +267,9 @@ class _RunningHeartbeat:
         tick = tick_secs if tick_secs is not None and tick_secs > 0 else DEFAULT_TICK_SECS
         self._interval = tick / 2
         self._since = time.time()
-        self._next_job = (read_heartbeat(cache_dir) or {}).get("next_job")
+        previous = read_heartbeat(cache_dir) or {}
+        self._next_job = previous.get("next_job")
+        self._next_runs = previous.get("next")
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._loop, name=f"serve-heartbeat-{job}", daemon=True
@@ -274,7 +278,7 @@ class _RunningHeartbeat:
     def _beat(self) -> None:
         try:
             write_heartbeat(
-                self._cache_dir, pid=self._pid, next_job=self._next_job,
+                self._cache_dir, pid=self._pid, next_job=self._next_job, next_runs=self._next_runs,
                 tick_secs=self._tick_secs, running=self._job, running_since=self._since,
             )
         except OSError:
@@ -743,14 +747,20 @@ def _due_or_hold(
     return due
 
 
-def _holds_text(cache_dir: Path, now: float) -> str:
+def _active_holds(cache_dir: Path, now: float) -> dict[str, str]:
+    return {
+        job: cause
+        for job in ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "steward", "overseer", "titles")
+        if (cause := _held_cause(cache_dir, job, now)) is not None
+    }
+
+
+def _holds_text(cache_dir: Path, now: float, *, holds: dict[str, str] | None = None) -> str:
     """The heartbeat's (and so `doctor`'s serve row's) rendering of every
     job currently held by a failing due check."""
-    held = [
-        f"{job} ({_held_cause(cache_dir, job, now)})"
-        for job in ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "steward", "overseer", "titles")
-        if _held_cause(cache_dir, job, now) is not None
-    ]
+    if holds is None:
+        holds = _active_holds(cache_dir, now)
+    held = [f"{job} ({cause})" for job, cause in holds.items()]
     return f"; holding: {', '.join(held)}" if held else ""
 
 
@@ -966,6 +976,10 @@ def _local_schedule_iso(epoch: float) -> str:
 
 
 def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
+    return _next_schedule(home, cache_dir, now)[0]
+
+
+def _next_schedule(home: Path, cache_dir: Path, now: float) -> tuple[str, list[dict[str, Any]]]:
     """Gate r2 N-7': once today's target has passed, "next" must mean
     TOMORROW's occurrence, not restate a target that is now in the past
     for the rest of the day (measured: `next: mine at
@@ -981,31 +995,30 @@ def _describe_next(home: Path, cache_dir: Path, now: float) -> str:
     only operator-visible surface says "next: steward at ..." about a job
     that has not been evaluated for hours. Each leg is guarded
     separately: one broken preview never blanks the other two."""
-    try:
-        target = _today_mine_target(cache_dir, now, home)
-        if now >= target:
-            target = _day_target(now, 1, home)
-        when = _local_schedule_iso(target)
-    except Exception as exc:  # noqa: BLE001 — a preview must never raise
-        when = f"held: {_short_cause(exc)}"
-    try:
-        # S-115: cache-only, like the overseer's preview -- the
-        # attempt journal and the last-run marker, never the case store -- and
-        # through the same rules the predicate uses, so the instant it prints
-        # is the instant the steward becomes due.
-        steward_epoch, steward_why = _steward_next(home, cache_dir, now)
-        steward_when = f"{_local_schedule_iso(steward_epoch)} {steward_why}"
-    except Exception as exc:  # noqa: BLE001 — a preview must never raise
-        steward_when = f"held: {_short_cause(exc)}"
-    try:
-        # Heartbeats stay cache-only and never walk committed case manifests.
-        overseer_when = _local_schedule_iso(_overseer_target_for(now))
-    except Exception as exc:  # noqa: BLE001 — a preview must never raise
-        overseer_when = f"held: {_short_cause(exc)}"
-    return (
-        f"mine at {when}; steward at {steward_when}; "
-        f"overseer at {overseer_when}" + _holds_text(cache_dir, now)
-    )
+    holds = _active_holds(cache_dir, now)
+    parts: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for job in ("mine", "steward", "overseer"):
+        why = None
+        cause = holds.get(job)
+        try:
+            if job == "mine":
+                target = _today_mine_target(cache_dir, now, home)
+                if now >= target:
+                    target = _day_target(now, 1, home)
+            elif job == "steward":
+                # S-115: cache-only, like the overseer, never the case store.
+                target, why = _steward_next(home, cache_dir, now)
+            else:
+                target = _overseer_target_for(now)
+            at = _local_schedule_iso(target)
+            parts.append(f"{job} at {at}" + (f" {why}" if why else ""))
+        except Exception as exc:  # noqa: BLE001 — a preview must never raise
+            at = None
+            cause = _short_cause(exc)
+            parts.append(f"{job} at held: {cause}")
+        rows.append({"job": job, "at": at, "why": cause if cause is not None else why, "held": cause is not None})
+    return "; ".join(parts) + _holds_text(cache_dir, now, holds=holds), rows
 
 
 #: S-115: the steward's nightly slot opens when the night's mine
@@ -2245,10 +2258,12 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
     # right after mine already ran). Overwrite once more, unconditionally,
     # with what `SUP1` actually promises -- "the next scheduled job" --
     # now that this tick's due-check has already run and can describe it.
+    next_job, next_runs = _next_schedule(home, cache_dir, now)
     write_heartbeat(
         cache_dir,
         pid=pid,
-        next_job=_describe_next(home, cache_dir, now),
+        next_job=next_job,
+        next_runs=next_runs,
         tick_secs=tick_secs,
     )
     return ran

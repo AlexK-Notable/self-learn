@@ -5341,11 +5341,16 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `weekly-report` (`date`, default the latest): `{text, error, dates}`;
     a `date` that is not `YYYY-MM-DD` is "no such report", never a path;
     `dates` are the dated reports, newest first.
-  - `host-state`: `{sentinel_mtime, next_job}`: the autosync-pause
+  - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
     than one tick (a service that stopped leaves its last heartbeat
-    behind).
+    behind). `next` lists `{job, at, why, held}` for mine, steward and
+    overseer in that order, or `[]` without a fresh schedule. `at` is the
+    same local ISO time as in the sentence, or null if the preview failed.
+    `held` is true for an active due-check hold or a failed preview.
+    `why` gives the failure or hold cause, otherwise the scheduling
+    explanation when present, or null.
 
   **Transcript evidence within a packet budget** *(S-211)*.
   The service builds ledger evidence and quotes it can resolve within its
