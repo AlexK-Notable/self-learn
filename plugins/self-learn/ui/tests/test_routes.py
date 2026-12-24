@@ -266,9 +266,11 @@ class TestFeedbackRound1Chrome:
         sb = make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         c, _runner = make_client(sb)
-        # These table controls remain available with the legacy projection.
+        # The table shows when the library could not be read.
+        def unread(home, **kw):
+            raise ledger.ReadFailed("invented read failure")
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("self_learn_ui.ledger.library", lambda home, **kw: None)
+            patch.setattr(ledger, "library", unread)
             return c.get("/").text
 
     def test_every_bucket_column_is_sortable(self, tmp_path: Path) -> None:

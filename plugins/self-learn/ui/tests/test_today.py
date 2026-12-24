@@ -1,4 +1,4 @@
-"""Today uses the same real read boundaries in both releases."""
+"""Today, through the page's own reads."""
 
 from __future__ import annotations
 
@@ -53,8 +53,13 @@ def request_today(tmp_path, monkeypatch):
     monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(
         ok=True, next_job="Next overnight read at 04:00",
     ))
-    for name in ("library", "decisions", "weekly_archive", "health_detail"):
-        monkeypatch.setattr(ledger, name, lambda home, **kwargs: None)
+    def unread(home, **kwargs):
+        raise ledger.ReadFailed("invented read failure")
+    # Places and health then come from the status and report reads above.
+    for name in ("library", "health_detail"):
+        monkeypatch.setattr(ledger, name, unread)
+    monkeypatch.setattr(ledger, "decisions", lambda home, **kwargs: {"rows": []})
+    monkeypatch.setattr(ledger, "weekly_archive", lambda home, **kwargs: None)
     return client
 
 
@@ -165,17 +170,11 @@ def test_legacy_and_compact_weekly_paths(tmp_path, monkeypatch):
     assert "No weekly report has been published yet" not in failure
 
 
-def test_recent_overview_uses_three_dated_rows_and_old_full_item_link(tmp_path, monkeypatch):
+def test_recent_overview_uses_three_dated_rows(tmp_path, monkeypatch):
     client = request_today(tmp_path, monkeypatch)
     monkeypatch.setattr(ledger, "attention", lambda home: CliRead(data={
-        "counts": {"needs_you": 1}, "items": [
-            {"id": "att-0123456789ab", "class": "decided", "kind": "decided.steward-run",
-             "title": "Nightly review: 1 decision", "updated_at": "2026-11-29T08:00:00Z"},
-        ],
+        "counts": {"needs_you": 1}, "items": [],
     }))
-    old = client.get("/home/needs-you").text
-    assert "One item needs you." in old
-    assert 'href="/inbox/att-0123456789ab"' in old and "Nightly review: 1 decision" in old
 
     def decisions(home, **args):
         assert args.keys() == {"limit", "from", "to", "day"} and args["day"] == "all"
@@ -188,6 +187,7 @@ def test_recent_overview_uses_three_dated_rows_and_old_full_item_link(tmp_path, 
 
     monkeypatch.setattr(ledger, "decisions", decisions, raising=False)
     new = client.get("/home/needs-you").text
+    assert "One item needs you." in new
     assert "Label 4" in new and "Event 3" in new and "Event 2" in new
     assert "Event 1" not in new
     assert "/decisions?day=" in new and "run=run-4&amp;case=case-4#case-case-4" in new

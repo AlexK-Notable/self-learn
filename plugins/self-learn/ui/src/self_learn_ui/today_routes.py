@@ -17,21 +17,13 @@ router = APIRouter()
 
 
 def _projection(request: Request, name: str, **args: Any) -> dict | None:
-    """Optional lane 3 adapters. None means the older CLI shape is needed."""
-    reader = getattr(ledger, name, None)
-    if reader is None:
-        return None
+    """One of the ledger's page reads; a read that failed is ``{"error": …}``."""
 
     def load() -> dict | None:
         try:
-            result = reader(routes._home(request), **args)
+            return getattr(ledger, name)(routes._home(request), **args)
         except ledger.ReadFailed as exc:
             return {"error": str(exc)}
-        if isinstance(result, ledger.CliRead):
-            return {"error": result.error} if result.error else view.fields(result.data)
-        if result is None or isinstance(result, dict):
-            return result
-        return {"error": "This summary returned an unreadable answer."}
 
     return routes._read(
         request, (name, tuple(sorted(args.items()))), load,
@@ -83,7 +75,7 @@ def front(request: Request, notice: str | None = None) -> HTMLResponse:
         health=view.health_exceptions(None if health_error else health, home),
         health_as_of=view.fields(health).get("as_of"),
         library_error=library_error, health_error=health_error,
-        legacy_places=library is None or bool(library_error),
+        legacy_places=bool(library_error),
         report_error=report.error, status_error=status.error, queue_error=listed.error,
         placed_text=models.placed_text, days_ago_words=models.days_ago_words,
     ))
@@ -105,11 +97,8 @@ async def home_needs_you(request: Request) -> HTMLResponse:
     inbox = inbox_routes.inbox_link(attention if isinstance(attention, ledger.CliRead) else None)
     count = inbox["count"] if inbox["label"] != "?" else None
     decision_data = view.fields(decisions)
-    if decisions is None:
-        recent_ok = isinstance(data.get("items"), list) and attention_ok
-    else:
-        recent_ok = isinstance(decision_data.get("rows"), list) and not decision_data.get("error")
-    recent = view.overnight(decision_data if decisions is not None else None, data) if recent_ok else []
+    recent_ok = isinstance(decision_data.get("rows"), list) and not decision_data.get("error")
+    recent = view.overnight(decision_data) if recent_ok else []
     return routes._render(request, "partials/home_answer_tile.html", dict(
         count=count, approved=view.count(counters.get("approved")),
         inbox=inbox,

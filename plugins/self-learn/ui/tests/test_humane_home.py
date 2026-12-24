@@ -395,7 +395,9 @@ class TestHomeRoute:
         quiet = make_behavior(scope="skill:t")  # a place with only a decided rule
         seed_record(sb.ledger, quiet)
         resolve_record_directly(sb.ledger, sb.ledger / "skills" / "t", quiet)
-        monkeypatch.setattr(ledger_mod, "library", lambda home, **args: None)
+        def unread(home, **args):
+            raise ledger_mod.ReadFailed("invented read failure")
+        monkeypatch.setattr(ledger_mod, "library", unread)
         html = _client(sb).get("/").text
         table = html.split('<table class="bucket-walk places-table">', 1)[1].split("</table>", 1)[0]
         assert 'href="/bucket/skill/s"' in table  # positive control: the waiting place is a row

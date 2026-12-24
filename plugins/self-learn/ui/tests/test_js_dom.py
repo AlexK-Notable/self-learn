@@ -54,6 +54,7 @@ import uvicorn
 
 from self_learn.verbs import GITOPS_DIRTY_MARKER
 
+from self_learn_ui import ledger
 from self_learn_ui.app import create_app
 from self_learn_ui.env import EnvConfig
 from self_learn_ui.keymap import keymap_as_dicts
@@ -3931,7 +3932,9 @@ class TestHumanePlacesAtPhoneWidth:
             assert box and box["width"] > 0 and 0 <= box["x"] < box["x"] + box["width"] <= 390
         # The module shares a live server and its read cache. Reload the
         # fallback explicitly before checking the legacy directory's columns.
-        monkeypatch.setattr("self_learn_ui.ledger.library", lambda home, **kw: None)
+        def unread(home, **kw):
+            raise ledger.ReadFailed("invented read failure")
+        monkeypatch.setattr(ledger, "library", unread)
         page.set_extra_http_headers({"Cache-Control": "no-cache"})
         _open(page, server, "/")
         page.locator("#place-directory > summary").click()

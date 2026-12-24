@@ -896,17 +896,7 @@ async def _item_data(request: Request, item_id: str, **parts: Any) -> ledger.Inb
     :func:`_doc` does."""
     generation = _count_cache(request)["generation"]
     home = _home(request)
-    # Older UI read clients have neither the optional keyword nor the result field.
-    if parts.pop("question", False) and hasattr(ledger.InboxItem, "report_question"):
-        parts["report_question"] = True
-    try:
-        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
-    except ledger.ReadFailed as exc:
-        if "report_question" not in parts or "unknown argument report_question" not in str(exc):
-            raise
-        del parts["report_question"]
-        data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
-
+    data = await asyncio.to_thread(ledger.inbox_item, home, item_id, **parts)
     if data.list is not None and _count_cache(request)["generation"] == generation:
         _seed_count(request, data.list)
     return data
@@ -1006,7 +996,7 @@ def _ask_state(packet: dict | None) -> dict[str, Any]:
 
 def _question(data: ledger.InboxItem, item: dict | None) -> dict | None:
     """The dated question from the read, also accepted embedded in an attention item."""
-    row = getattr(data, "report_question", None) or (item or {}).get("report_question")
+    row = data.report_question or (item or {}).get("report_question")
     return row if isinstance(row, dict) else None
 
 
@@ -1021,11 +1011,11 @@ async def _full_workspace(request: Request, item: dict, packet_read: ledger.Pack
     if (item.get("kind") == "decided.overseer-run" and isinstance(date, str)
             and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)):
         kind, ref = "overseer-report", date
-    state = getattr(data, "summary", None) or packet.get("summary")
-    reader = getattr(ledger, "summary_state", None)
-    if state is None and reader and not deferred:
+    state = data.summary or packet.get("summary")
+    if state is None and not deferred:
         try:
-            state = await asyncio.to_thread(reader, _home(request), kind, ref, packet=packet or None)
+            state = await asyncio.to_thread(
+                ledger.summary_state, _home(request), kind, ref, packet=packet or None)
         except ledger.ReadFailed as exc:
             state = {"error": str(exc)}
     if isinstance(state, dict):
@@ -1035,7 +1025,7 @@ async def _full_workspace(request: Request, item: dict, packet_read: ledger.Pack
         ctx["in_short"] = summary_routes._box(request, kind, ref, state=state,
                                               scheduled=state.get("scheduled"), counted=state.get("counted"))
     else:
-        # Older readers serve the existing summary fragment and its start/stop controls.
+        # The packet is late, so the summary's state was not read: its fragment loads by itself.
         ctx["in_short"] = {"lazy": True, "url": f"/summary/{kind}/{ref}"}
     return ctx
 
@@ -1346,9 +1336,9 @@ async def _workspace_for(
     task = await _workspace_packet(request, item_id, late=budget is None)
     listed = _find(given, item_id)
     needs_binding = str((listed or {}).get("subject") or "").startswith(("q-", "um-"))
-    if given is None or (needs_binding and hasattr(ledger.InboxItem, "report_question")):
+    if given is None or needs_binding:
         # The dated question is joined to the current list in the same host read.
-        data = await _item_data(request, item_id, rows=True, answered=True, report=full, question=True)
+        data = await _item_data(request, item_id, rows=True, answered=True, report=full, report_question=True)
         read = data.list
     else:
         data = await _item_data(request, item_id, with_list=False, rows=True)
@@ -1747,7 +1737,7 @@ async def inbox_answer(
     # nothing is sent.
     try:
         data = await _item_data(request, item_id, rows=True, answered=True,
-                                question=True, report_date=report_id, reply=_reply_of(text, draft_id))
+                                report_question=True, report_date=report_id, reply=_reply_of(text, draft_id))
         item = _item_or_answered(data, item_id)
         if _unread(data.list):
             return read_problem(UNREAD_BAR)
@@ -1972,7 +1962,7 @@ async def inbox_answer(
     subject = item.get("subject") if item.get("class") == "approved" else None
     try:
         after: ledger.InboxItem | None = await _item_data(
-            request, item_id, rows=True, answered=True, question=True, report_date=report_id,
+            request, item_id, rows=True, answered=True, report_question=True, report_date=report_id,
             subject=subject if isinstance(subject, str) else None)
     except ledger.ReadFailed as exc:
         uilog.log(f"inbox: the read after an answer failed: {exc}")
@@ -2053,14 +2043,14 @@ async def inbox_change(request: Request, item_id: str, instance_id: str | None =
         if not _INSTANCE.fullmatch(instance_id):
             return HTMLResponse("Unknown answer form.", status_code=400)
         try:
-            current = await _item_data(request, item_id, answered=True, question=True, report_date=report_id)
+            current = await _item_data(request, item_id, answered=True, report_question=True, report_date=report_id)
             q = _question(current, _item_or_answered(current, item_id)) if not _unread(current.list) else None
         except ledger.ReadFailed:
             q = None
         return _question_fragment(request, q or {"item_id": item_id, "state": "unknown"},
                                   instance_id, result={"state": "changing"} if view == "change" else None)
     try:
-        data = await _item_data(request, item_id, rows=True, answered=True, question=True)
+        data = await _item_data(request, item_id, rows=True, answered=True, report_question=True)
         item = _item_or_answered(data, item_id)
         if item is None:
             return _gone_or_unread(request, data, item_id)

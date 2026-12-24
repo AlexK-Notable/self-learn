@@ -27,10 +27,7 @@ def _document(request: Request, date: str | None, edition: int | None = None):
         return ledger.WeeklyReport(None, "no such report")
     if edition is not None:
         return ledger.weekly_report(home, date, detail=True, edition=edition)
-    found = ledger.weekly_report(home, date, detail=True)
-    if not found.read and "unknown argument detail" in (found.error or ""):
-        return ledger.weekly_report(home, date)
-    return found
+    return ledger.weekly_report(home, date, detail=True)
 
 
 @router.get("/weekly-reports", response_class=HTMLResponse)

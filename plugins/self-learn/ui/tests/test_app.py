@@ -190,7 +190,7 @@ def test_host_add_rechecks_adapter_before_running(tmp_path, monkeypatch):
     def read(home, scope, name):
         calls.append((scope, name))
         return info
-    monkeypatch.setattr(ledger, "host_add_info", read, raising=False)
+    monkeypatch.setattr(ledger, "host_add_info", read)
     uri = "/bucket/project/example/host-add"
     headers = {"HX-Request": "true", "HX-Target": "host-add-bar"}
     armed = client.post(uri + "/arm", headers=headers)

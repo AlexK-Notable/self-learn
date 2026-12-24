@@ -113,13 +113,11 @@ def test_legacy_text_without_bindings_stays_readable(tmp_path, monkeypatch):
 
     def read(home, date=None, *, detail=False):
         calls.append(detail)
-        if detail:
-            return ledger.WeeklyReport(None, "unknown argument detail", read=False)
         return ledger.WeeklyReport("## Questions for you\n- q-proof: Original prompt", None)
 
     monkeypatch.setattr(ledger, "weekly_report", read)
     page = client.get("/overseer-report/2026-11-29").text
-    assert calls == [True, False]
+    assert calls == [True]
     assert "Original prompt" in page and "Status unavailable" in page and "Check in Inbox" in page
     assert "This publication has no linked run workspace." in page
     assert 'name="expected_revision"' not in page

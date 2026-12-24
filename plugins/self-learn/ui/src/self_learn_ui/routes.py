@@ -34,7 +34,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
-from self_learn.hosts import HOST_MODES, effective_default_mode, is_repo_root
+from self_learn.hosts import HOST_MODES
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
 from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view
@@ -3012,7 +3012,7 @@ async def _failed_verb_bar(
 # triple, because the record-scoped arm machine has nothing to hang a
 # path-parameter verb on. Build pins honored here:
 #   - the path is SERVER-derived from the bucket's meta.yaml
-#     (the host service's `bucket` read: `ledger.find_bucket`) — a client field never supplies it;
+#     (the host service's `host-add-info` read) — a client field never supplies it;
 #   - the only client-influenced value is which page confirm returns
 #     to, constrained to a record-id shape (else the bucket page),
 #     PLUS — on disclosure arms only — the Y-17 one-bit marker below;
@@ -3021,9 +3021,8 @@ async def _failed_verb_bar(
 #   - project buckets only — skill/user notices keep prose fallback.
 #
 # 09 §11 Y-17 (2026-07-18, U14): `needs_init` is derived SERVER-side at
-# arm AND re-derived at confirm via the CLI-owned `is_repo_root` helper
-# (imported — the canon_read_roots posture, never a second
-# implementation). Operationalization of record (builder's choice, the
+# arm AND re-derived at confirm by the CLI's own `is_repo_root` (inside
+# the `host-add-info` read, never a second implementation). Operationalization of record (builder's choice, the
 # marker-field variant): the arm-with-disclosure rendering carries a
 # server-rendered hidden field `init_disclosed=1` in its confirm form —
 # ONE client-supplied bit standing for "the ARM rendering displayed the
@@ -3069,14 +3068,6 @@ def build_host_add_argv(path: str, *, mode: str = "git", init: bool = False) -> 
     return argv
 
 
-def _needs_init(path: str) -> bool:
-    """Y-17: does registering *path* require the ``--init`` leg — i.e.
-    is the exact resolved path NOT already a git repo root? One
-    predicate, CLI-owned (:func:`self_learn.hosts.is_repo_root`),
-    imported for both the arm derivation and the confirm re-derivation."""
-    return not is_repo_root(path)
-
-
 def _host_add_ctx(
     *,
     scope: str,
@@ -3110,7 +3101,7 @@ def _host_add_ctx(
 
 def _host_add_target(request: Request, scope: str, name: str) -> dict | Response:
     """Resolve bucket + server-derived project path, or an error Response.
-    One `bucket` read without its clusters (blocking; the ``async``
+    One `host-add-info` read (blocking; the ``async``
     confirm runs this through :func:`asyncio.to_thread`); a read that
     could not be made raises :class:`ledger.ReadFailed`, which the app
     answers with "could not be read" and nothing is registered."""
@@ -3119,35 +3110,24 @@ def _host_add_target(request: Request, scope: str, name: str) -> dict | Response
         # path being underivable (a stray meta.yaml in a skill bucket
         # must not arm registration; review 2026-07-17 host-add, F5).
         return HTMLResponse("registration arms for project buckets only", status_code=400)
-    adapter = getattr(ledger, "host_add_info", None)
-    if adapter is not None:
-        info = adapter(_home(request), scope, name)
-        if not isinstance(info, dict) or info.get("error"):
-            raise ledger.ReadFailed("Registration details could not be read.")
-        if info.get("registered") is True:
-            message = "This project is already registered."
-            if request.headers.get("HX-Target") == "host-add-bar":
-                return _render(request, "partials/read_failed_bar.html", {
-                    "dom_id": "host-add-bar", "error": message,
-                    "return_url": f"/bucket/{quote(scope, safe='')}/{quote(name, safe='')}",
-                })
-            return HTMLResponse(message, status_code=409)
-        if not info.get("path"):
-            return HTMLResponse("no registration candidate for this bucket", status_code=400)
-        if (info.get("registered") is not False or not isinstance(info["path"], str)
-                or info.get("default_mode") not in HOST_MODES
-                or not isinstance(info.get("needs_init"), bool)):
-            raise ledger.ReadFailed("Registration details are incomplete.")
-        return info
-    # Compatibility with releases that predate the host-add-info read.
-    bucket = ledger.find_bucket(_home(request), scope, name, clusters=False)
-    if bucket is None:
-        return HTMLResponse("bucket not found", status_code=404)
-    path = bucket.project_path
-    if not path:
+    info = ledger.host_add_info(_home(request), scope, name)
+    if not isinstance(info, dict) or info.get("error"):
+        raise ledger.ReadFailed("Registration details could not be read.")
+    if info.get("registered") is True:
+        message = "This project is already registered."
+        if request.headers.get("HX-Target") == "host-add-bar":
+            return _render(request, "partials/read_failed_bar.html", {
+                "dom_id": "host-add-bar", "error": message,
+                "return_url": f"/bucket/{quote(scope, safe='')}/{quote(name, safe='')}",
+            })
+        return HTMLResponse(message, status_code=409)
+    if not info.get("path"):
         return HTMLResponse("no registration candidate for this bucket", status_code=400)
-    return {"path": path, "needs_init": _needs_init(path),
-            "default_mode": effective_default_mode(_home(request))}
+    if (info.get("registered") is not False or not isinstance(info["path"], str)
+            or info.get("default_mode") not in HOST_MODES
+            or not isinstance(info.get("needs_init"), bool)):
+        raise ledger.ReadFailed("Registration details are incomplete.")
+    return info
 
 
 @router.post("/bucket/{scope}/{name}/host-add/arm", response_class=HTMLResponse)
