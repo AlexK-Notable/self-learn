@@ -1344,6 +1344,43 @@ class TestRehomeProposalRoutes:
         assert manager.proposal_slot.current is None
         assert "HX-Redirect" in resp.headers
 
+    @pytest.mark.parametrize("case", ["one-left", "none-left", "list-unread"])
+    def test_after_a_move_the_review_stays_in_the_queue_it_was_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        """UI-B7: the next lesson is the old project's, never the first one
+        of the project the lesson moved to."""
+        sb, host_b, rec = _seed_two_projects(tmp_path)
+        left = make_behavior(scope="project")
+        if case == "one-left":
+            seed_record(sb.ledger, left, project_path=sb.host)
+        there = make_behavior(scope="project")
+        seed_record(sb.ledger, there, project_path=host_b)
+        if case == "list-unread":
+            real = ledger.lesson
+            monkeypatch.setattr(ledger, "lesson", lambda *a, **kw: replace(
+                real(*a, **kw), next_id=None, queue_error="boom"))
+
+        class Move(FakeRunner):
+            async def run(self, argv):
+                if argv[0] == "rehome":
+                    _move_record_cli_side(sb, rec, host_b)
+                return await super().run(argv)
+
+        c, _runner, manager = make_client(sb, runner=Move())
+        self._occupy_rehome(manager, sb, host_b, rec)
+        armed = manager.proposal_slot.arm(rec.id)
+        resp = c.post(
+            "/proposal/confirm",
+            data={"record_id": rec.id, "kind": "detail", "nonce": armed.nonce},
+            headers=HX,
+        )
+        assert resp.headers["HX-Redirect"] == {
+            "one-left": f"/record/{left.id}",
+            "none-left": "/?notice=bucket-clear",
+            "list-unread": f"/bucket/project/{slug_for(sb.host)}",
+        }[case]
+
     def test_human_action_bar_has_no_rehome_path(self, tmp_path: Path) -> None:
         """Y-18 decision 3: no human-side re-home key or control in M1 —
         the standing action-bar routes refuse the verb outright."""

@@ -3601,7 +3601,10 @@ async def proposal_confirm(
     # could not be made runs nothing and keeps the proposal (MINOR-3):
     # the guard must not fail open.
     try:
-        before = await asyncio.to_thread(ledger.lesson, home, record_id, proposals=True)
+        # A move takes the lesson out of the queue under review, so the next
+        # lesson of THIS bucket has to be picked before it.
+        before = await asyncio.to_thread(
+            ledger.lesson, home, record_id, proposals=True, next_in=prop.verb == "rehome")
     except ledger.ReadFailed:
         return _proposal_not_checked(request, kind, record_id, "Not done")
     known = _known_of(before)
@@ -3736,6 +3739,12 @@ async def proposal_confirm(
 
     if kind == "bucket":
         url = bucket_url
+    elif prop.verb == "rehome":
+        # The review stays in the queue it was in: the read after the verb
+        # finds the lesson, and so a next one, in the project it moved to.
+        # An unread list is never "bucket clear": the bucket's page then.
+        url = (bucket_url if before is None or before.queue_error is not None
+               else _hop_url(before.next_id))
     else:
         # Non-evidence verbs keep the PRE-EXISTING auto-redirect
         # byte-for-byte — `_hop_url`'s own bucket-clear fallback.
