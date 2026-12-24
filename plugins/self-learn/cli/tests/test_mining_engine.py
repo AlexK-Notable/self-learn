@@ -437,6 +437,18 @@ def test_e5_a_lesson_lands_as_a_pending_record_with_refs_and_steps(home, root, b
     assert items[0].verdict == "exact"
 
 
+def test_no_push_keeps_the_flush_local_and_reaches_the_worker(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1nopush-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()])
+    pushes, kicks = [], []
+    monkeypatch.setattr(miner.gitops, "push_pending", pushes.append)
+    monkeypatch.setattr(miner.worker, "kick", lambda home, *, no_push=False: kicks.append(no_push))
+    assert run(home).landed
+    assert "telemetry flush" in git(home, "log", "-1", "--format=%s").stdout
+    assert (pushes, kicks) == ([], [True])
+
+
 def test_e5_a_withheld_quote_lands_without_a_quote(home, root, backend, tmp_path):
     sid = "s2ffffff-0000"
     token = "ghp_" + "Ab12" * 10

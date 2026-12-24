@@ -717,6 +717,33 @@ def test_hp8_real_files_the_touch_and_the_read_address_the_same_file(tmp_path, m
     assert serve_attempts[0]["status"] == "failed"
 
 
+def test_disabled_miner_is_not_due_even_with_a_worker_retry_pending(env, monkeypatch):
+    seed_pending(env)
+    worker._write_failure_count(1)
+    assert worker.retry_due(env.home)
+    cache = worker.cache_dir(env.home)
+    now = time.time()
+    monkeypatch.setattr(serve, "_today_mine_target", lambda *a: now - 60)
+    monkeypatch.setattr(serve, "_run_worker_job", lambda home: worker.RunResult(status="failed"))
+    assert serve._mine_is_due(cache, now, home=env.home)
+    (env.home / "config.yaml").write_text("miner:\n  enabled: false\n")
+    serve.request_poke(cache)
+    for tick in (now, now + 60):
+        jobs = serve._run_tick(env.home, cache, now=tick, pid=42, tick_secs=60)
+        assert not {"mine", "worker"}.intersection(j.name for j in jobs)
+
+
+@pytest.mark.parametrize("status", ["disabled", "busy", "idle"])
+def test_worker_retry_requires_a_mine_that_ran(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **kw: True)
+    monkeypatch.setattr(serve, "_run_mine_job", lambda home: miner.MineResult(status=status))
+    monkeypatch.setattr(worker, "retry_due", lambda home: True)
+    monkeypatch.setattr(serve, "_run_worker_job", lambda home: worker.RunResult(status="failed"))
+    jobs = serve._run_tick(tmp_path / "home", tmp_path, now=time.time(), pid=42, tick_secs=60)
+    assert jobs[0].result.status == status
+    assert [j.name for j in jobs] == (["mine", "worker"] if status == "idle" else ["mine"])
+
+
 def test_hp8_a_landed_worker_follow_on_is_not_gated_by_a_due_predicate_at_all(monkeypatch, tmp_path):
     """`HP8`'s "same shape for a failing worker job" check, per gate r1
     B-1's instruction. Unlike the mine job, the worker follow-on is
@@ -1543,6 +1570,15 @@ def test_u1_a13_a_raising_due_check_holds_only_that_job(monkeypatch, tmp_path):
     # the held job and its cause while the hold lasts.
     record = serve.read_heartbeat(cache_dir)
     assert "holding: steward" in record["next_job"]
+
+
+def test_doctor_names_titles_and_user_model_until_their_holds_expire(tmp_path):
+    now = time.time()
+    serve._write_holds(tmp_path, {job: {"at": now, "cause": "wedged"} for job in ("titles", "user-model")})
+    text = serve._describe_next(tmp_path / "home", tmp_path, now)
+    assert "titles (wedged)" in text and "user-model (wedged)" in text
+    later = serve._describe_next(tmp_path / "home", tmp_path, now + miner.ATTEMPT_COOLDOWN_SECS)
+    assert "mine at" in later and "holding:" not in later
 
 
 def test_u1_a13_run_forever_survives_a_tick_that_raises(monkeypatch, tmp_path):

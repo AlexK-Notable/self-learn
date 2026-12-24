@@ -748,7 +748,7 @@ def _holds_text(cache_dir: Path, now: float) -> str:
     job currently held by a failing due check."""
     held = [
         f"{job} ({_held_cause(cache_dir, job, now)})"
-        for job in ("mine", "worker", "hosts", "premises", "maintenance", "steward", "overseer")
+        for job in ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "steward", "overseer", "titles")
         if _held_cause(cache_dir, job, now) is not None
     ]
     return f"; holding: {', '.join(held)}" if held else ""
@@ -934,6 +934,8 @@ def _mine_is_due(
     _mine_is_due(...)`, so a poke bypassed staleness AND cooldown both
     -- measured: a ledger mined 0.0s ago still triggered a full mine
     attempt on the very next poke."""
+    if not miner.miner_enabled(home):
+        return False
     last_iso = miner.last_run_iso()
     last_epoch = 0.0
     if last_iso:
@@ -1947,9 +1949,12 @@ def _run_user_model_job(home: Path, now: float) -> dict[str, Any] | None:
     """One night of :mod:`portrait`; None when a reading started by hand
     is still going."""
     try:
-        return user_model_job.run(home, now=now)
+        result = user_model_job.run(home, now=now)
     except user_model_job.Busy:
         return None
+    if result.get("problem") is not None:
+        return {**result, "status": "failed", "reason": "The user model could not finish. See the You page for details."}
+    return result
 
 
 def _run_steward_job(home: Path) -> "steward.RunResult":
@@ -2130,6 +2135,7 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             landed = getattr(mine_record.result, "landed", None)
             if landed or (
                 mine_record.ok and not getattr(mine_record.result, "stopped", None)
+                and mine_record.result.status not in ("disabled", "busy")
                 and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
             ):
                 worker_record = run_one_job(

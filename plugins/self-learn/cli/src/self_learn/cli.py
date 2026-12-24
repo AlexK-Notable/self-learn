@@ -2114,6 +2114,7 @@ def _cmd_mine_backfill_tasks(home: Path, args: argparse.Namespace) -> int:
             f"from {report['days']} day(s) (${report['read_cost_usd']:.2f}); found {report['found']}; "
             f"checked {check['checked']} (${check['cost_usd']:.2f}); approved {check['approved']}; "
             f"filed {len(check['filed'])}" + (" (dry run: nothing filed)" if report["dry_run"] else "")
+            + f"; session reads: {report['sessions_failed']} failed" + (f"; {report['reason']}" if report.get("reason") else "")
         )
         for item in report["items"]:
             print(_task_line(item))

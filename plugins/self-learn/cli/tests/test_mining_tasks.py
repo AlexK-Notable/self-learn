@@ -596,6 +596,29 @@ def test_backfill_dry_run_reads_whole_sessions_and_writes_nothing_live(home, roo
     assert path.is_file()
 
 
+@pytest.mark.parametrize("stage", ["read", "check"])
+def test_backfill_reports_failed_reads_or_check(home, root, cbackend, fake_tracker, tmp_path, monkeypatch, capsys, stage):
+    from self_learn import cli
+
+    sid = "s1failed-0000"
+    write_session(root, sid, task_rows(sid, host(tmp_path)))
+    if stage == "read":
+        cbackend.answers[sid] = [FakeOutcome(ok=False, failure="exit", rc=1)]
+    else:
+        cbackend.answers[sid] = answer(tasks=[task()])
+
+        def broken_check(*args, **kwargs):
+            raise RuntimeError("synthetic check failure")
+
+        monkeypatch.setattr(mt, "night", broken_check)
+    assert cli.main(["mine", "backfill-tasks", "--days", "14", "--dry-run"]) == cli.EXIT_HELD
+    text = capsys.readouterr().out
+    if stage == "read":
+        assert "1 failed" in text and "all session reads failed" in text
+    else:
+        assert "0 failed" in text and "the check step raised RuntimeError" in text
+
+
 def test_backfill_files_into_the_live_store_and_respects_its_cap(home, root, cbackend, fake_tracker, tmp_path):
     sid = "s1aaaaaa-0000"
     write_session(root, sid, task_rows(sid, host(tmp_path)))

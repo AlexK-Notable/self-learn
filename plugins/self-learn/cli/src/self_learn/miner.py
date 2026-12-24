@@ -3550,7 +3550,7 @@ def _run_session_engine(
             # a fire or recurrence-suspect spooled by a run that stopped
             # before its flush is flushed here, whatever this run spooled
             try:
-                flush_report = telemetry.flush(home)
+                flush_report = telemetry.flush(home, push=not no_push)
             except telemetry.TelemetryError as exc:
                 log(f"run {run_id}: telemetry flush refused ({exc})")
             else:
@@ -3563,7 +3563,7 @@ def _run_session_engine(
                 for intent_id in flush_report.recovered_restored:
                     log(f"run {run_id}: recovered {intent_id} (restored: its mutation was undone)")
         if result.landed:
-            worker.kick(home)
+            worker.kick(home, no_push=no_push)
 
     def stop(status: str, reason: str) -> MineResult:
         result.status = status
@@ -3806,6 +3806,7 @@ def _run_session_engine(
         "prose_before_json": sum(r.prose_before_json for r in results.values()),
         "checker_errors": failures.get("checker-error", 0),
         "call_failures": failures.get("call", 0),
+        "save_failures": 0 if preview else len(ok) - len(saved),
         "bad_output": sum(1 for r in results.values() if r.status == "bad-output"),
         "deferred": deferred,
         "flag_modes": dict(Counter(p.flag_mode for _s, p, _h in to_call if p.flag_mode)),
@@ -3845,7 +3846,8 @@ def _run_session_engine(
         (miner_dir() / "miner.last-run").touch()
         _night_failures_clear()
     else:
-        summary["reason"] = _night_failed(run_id)
+        cause = "could not save the checked answers" if ok else "every model call failed"
+        summary["reason"] = _night_failed(run_id, cause)
     waiting = _waiting_counts(report)
     if gated or report.gate_held:
         result.status = "held-gate"
@@ -3871,6 +3873,7 @@ def _run_session_engine(
               "sessions_scanned": len(results),
               "sessions_called": len(results),
               "sessions_failed": sum(1 for r in results.values() if r.status != "ok"),
+              "save_failures": counts["save_failures"],
               "sessions_saved": len(saved),
               "not_run": run["totals"]["not_run"] if run else 0,
               "excluded": len(processed),
@@ -3896,7 +3899,7 @@ def _run_session_engine(
     return result
 
 
-#: review B MAJOR 2: a run where every model call failed is retried once in
+#: review B MAJOR 2: a run that called sessions but saved nothing is retried once in
 #: the same night (after the serve loop's two-hour cooldown); the second
 #: such run counts as the night's run, so the mine waits for the next
 #: night's slot instead of paying for the same sessions every two hours.
@@ -3915,8 +3918,8 @@ def _night_failures_clear() -> None:
         log(f"the all-failed night count was not cleared ({exc})")
 
 
-def _night_failed(run_id: str) -> str:
-    """Count a run where every call failed. The second in one night touches
+def _night_failed(run_id: str, cause: str) -> str:
+    """Count a run that saved no answers. The second in one night touches
     ``miner.last-run`` (the night counts as run). Returns the run's reason,
     in plain words."""
     path = miner_dir() / NIGHT_FAILURES_NAME
@@ -3933,14 +3936,13 @@ def _night_failed(run_id: str) -> str:
     if count >= NIGHT_FAILED_RUNS:
         (miner_dir() / "miner.last-run").touch()
         _night_failures_clear()
-        reason = (f"every model call failed on {count} runs tonight; tonight's mine counts as failed "
-                  "and it will be tried again the next night")
+        reason = f"{cause}; after {count} failed runs tonight, the mine waits for the next night"
     else:
         try:
             fsops.private_write(path, json.dumps({"first_at": first, "count": count}) + "\n")
         except OSError as exc:
             log(f"run {run_id}: the all-failed night count was not saved ({exc})")
-        reason = ("every model call failed; the mine is tried once more tonight "
+        reason = (f"{cause}; the mine is tried once more tonight "
                   "after the two-hour pause, then waits for the next night")
     log(f"run {run_id}: {reason}")
     return reason
@@ -4285,8 +4287,10 @@ def backfill_tasks(
         store.save()
         if not dry_run:
             mining_tasks.append_night(miner_dir(), run_id, rep)
+        failure = rep.failure or ("all session reads failed" if called and failed == called else None)
         report = {
-            "status": "stopped-ceiling" if stopped else "ok",
+            "status": "failed" if failure else "stopped-ceiling" if stopped else "ok",
+            **({"reason": failure} if failure else {}),
             "run_id": run_id,
             "dry_run": dry_run,
             "days": days,
