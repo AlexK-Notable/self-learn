@@ -213,7 +213,8 @@ KINDS: dict[str, KindRow] = {
         options=(_AGENT_OPTION,), plan=PLAN_BROKEN_STOPPED,
     ),
     "broken.job": KindRow(
-        "needs-you", "broken", subject="job:<steward|overseer|miner>@<episode start>",
+        "needs-you", "broken",
+        subject="job:<steward|overseer|miner|user-model>@<episode start>",
         ends="a completed run", options=(_AGENT_OPTION,), plan=PLAN_BROKEN_JOB,
     ),
     "conflict.case-tampered": KindRow(
@@ -680,7 +681,7 @@ def _ask_answer_floor(row: dict, index_floor: str | None) -> datetime | None:
 
 def _approval_track(
     home: Path, base: dict, plan: dict | None, choices: list[dict], outcomes: list[dict],
-    now: datetime, *, since: datetime | None = None,
+    now: datetime, *, since: datetime | None = None, failed_at: datetime | None = None,
 ) -> list[dict]:
     """The needs-you item *base* (an ask with a plan, or a code item with an
     agent option) after its choices and outcomes (§1.3, §3.4.7): the item
@@ -688,7 +689,9 @@ def _approval_track(
     it, or the done item, or nothing (declined). Events are matched by the
     item's subject and taken in time order; a failed outcome returns the item
     to open and the approval no longer stands. With *since* (an ask's
-    :func:`_ask_answer_floor`), only events at or after it count."""
+    :func:`_ask_answer_floor`), only events at or after it count. With
+    *failed_at* (a job's last failure), a ``done`` reported before it did
+    not cure the job: the item is open again and says what was reported."""
     subject = base["subject"]
     events: list[tuple[str, str, dict]] = []
     for choice in choices:
@@ -738,6 +741,11 @@ def _approval_track(
             elif row.get("result") == "failed" and state == "approved":
                 state, failed = "open", row
     answer = _answer_of(None, last_choice) if last_choice is not None else None
+    disproved: dict | None = None
+    if state == "done" and done is not None and failed_at is not None:
+        done_at = _dt(done.get("at"))
+        if done_at is None or done_at < failed_at:
+            state, disproved = "open", done
     if state == "answered":
         return []
     if state == "open" or state == "awaiting-sudo":
@@ -750,6 +758,13 @@ def _approval_track(
         if failed is not None:
             out["_failed"] = failed
             out["updated_at"] = failed.get("at") or out["updated_at"]
+        if disproved is not None:
+            day = _local_day(disproved.get("at"))
+            out["_why"] = (
+                f"An agent reported this done{f' on {day_words(day)}' if day else ''} "
+                f"(\u201c{_first_line(disproved.get('note'), 300)}\u201d), but the job failed again "
+                f"after that: {base.get('_why')}"
+            )
         return [out]
     title = base["title"]
     if state == "done":
@@ -1017,8 +1032,11 @@ def _src_withdrawn(home: Path, ctx: "_Ctx") -> list[dict]:
 
 
 def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
-    """``(at, surface, "held"|"ok", cause)`` from the runners' journals and
+    """``(at, surface, "held"|"ok", cause)`` from the runners' journals, the
+    You page's (its calls, and the host's row for each of its nights) and
     ``login-ok.json``."""
+    from . import serve
+
     events: list[tuple[str, str, str, str]] = []
     for row in _tail_jsonl(cache / "steward" / "journal.jsonl"):
         if row.get("dry_run"):
@@ -1027,7 +1045,10 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
         status = row.get("status")
         if status == "held-environment":
             events.append((at, "steward", "held", str(row.get("cause") or "")))
-        elif status in ("applied", "partial", "refused", "stopped") and "decided" in row and not row.get("held"):
+        elif "decided" in row and not row.get("held") and _count(row, "calls") > _count(row, "failed_calls"):
+            # Only a model call that succeeded shows the login or the credit
+            # works again: a run that made none, or whose calls all failed,
+            # says nothing about it.
             events.append((at, "steward", "ok", ""))
     for row in _tail_jsonl(cache / "overseer.journal"):
         if row.get("dry_run"):
@@ -1045,6 +1066,14 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
             events.append((at, "miner", "held", str(row.get("reason") or "")))
         elif status == "ok" and (row.get("sessions_called") or row.get("sessions_scanned")):
             events.append((at, "miner", "ok", ""))
+    for row in _tail_jsonl(cache / "portrait" / "journal.jsonl"):
+        if row.get("ok") is True:  # one row per model call
+            events.append((str(row.get("at") or ""), "You page", "ok", ""))
+    for row in _tail_jsonl(cache / serve.SERVE_JOURNAL_FILENAME):
+        # A night that ended well may have made no call: only one that failed
+        # says anything about the login.
+        if row.get("job") == "user-model" and row.get("result") == "failed":
+            events.append((str(row.get("at") or ""), "You page", "held", str(row.get("reason") or "")))
     try:
         login = json.loads((cache / "attention" / "login-ok.json").read_text("utf-8"))
         if isinstance(login, dict) and isinstance(login.get("at"), str):
@@ -1053,6 +1082,73 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
         pass
     events.sort(key=lambda e: e[0])
     return events
+
+
+def _count(row: dict, key: str) -> int:
+    value = row.get(key)
+    return value if isinstance(value, int) else 0
+
+
+def _steward_closing(row: dict) -> tuple[bool, str | None]:
+    """What a steward run's closing journal row (the one with ``decided``,
+    whatever its value) says: ``(completed, why it failed)``. Completed is a
+    run that left nothing unfinished. Failed is a run that could not do its
+    work at all, whatever it did with the lessons it gave up on. A run can be
+    neither: one that only waits on a decision the ledger refused, one that
+    left part of its lessons for the next night, one that made no call and
+    only parked what earlier runs gave up on, or one held by a login or by
+    credit (its own item, ``hold.*``)."""
+    if row.get("stopped"):
+        return False, "a commit to the ledger failed, so the run stopped"
+    if row.get("close_out_error"):
+        return False, f"lessons it gave up on could not be parked: {row['close_out_error']}"
+    held = row.get("held")
+    calls, failed = _count(row, "calls"), _count(row, "failed_calls")
+    if calls and failed >= calls:
+        if held and _hold_key(str(held)):
+            return False, None
+        return False, f"every model call failed ({failed} of {calls})" + (f": {held}" if held else "")
+    if not calls and (row.get("abandoned") or row.get("abandoned_units")):
+        return False, None
+    return not held and not row.get("unfinished"), None
+
+
+def _overseer_ending(row: dict) -> tuple[bool, str | None]:
+    """What an overseer journal row says of its run: ``(completed, why it
+    failed)``, neither for a row that ends no run. The row with ``code`` and
+    ``model_calls`` ends a run that got as far as the ledger; every other
+    ending is a failure."""
+    status = row.get("status")
+    if "code" in row and "model_calls" in row:
+        if status != "closed":
+            return True, None
+        # The week was given up at the attempt cap. Code 1: nothing landed.
+        return False, ("it gave up on the week after its last attempt; nothing was decided"
+                       if row["code"] == 1 else None)
+    why = row.get("reason") or row.get("error")
+    if status in ("timed-out", "refused", "a-incomplete", "runaway"):
+        phase = f"phase {str(row['phase']).upper()}: " if row.get("phase") else ""
+        return False, f"{phase}{why or row.get('failure_tag') or status}"
+    if status == "held-environment":
+        # A login or credit cause is the hold's own item.
+        cause = str(row.get("cause") or "the model call cannot run here")
+        return False, None if _hold_key(cause) else cause
+    # A failed phase S costs the run nothing but its skill candidates.
+    if status in _JOB_FAILURES and status != "phase-s-failed":
+        return False, str(why or status)
+    return False, None
+
+
+def _in_hold(events: list[tuple[str, str, str, str]], at: str) -> bool:
+    """Whether a login or credit hold was open at *at*: met by then, with no
+    successful model call (of any job) since. What came later says nothing
+    about a run that had already failed."""
+    held = False
+    for when, _surface, what, cause in events:
+        if when > at:
+            break
+        held = what != "ok" and (held or _hold_key(cause) is not None)
+    return held
 
 
 def _hold_key(cause: str) -> str | None:
@@ -1106,22 +1202,14 @@ def _src_holds(home: Path, ctx: "_Ctx") -> list[dict]:
 
 
 def _billing_reason() -> str | None:
-    """The ask lane's ``ask.billing_route`` over this process's environment,
-    when that module is present: why "Check now" would bill money."""
-    import importlib
+    """``ask.billing_route`` over this process's environment: why "Check
+    now" would bill money."""
+    try:
+        from . import ask  # lazy: ask imports this module
 
-    try:
-        module = importlib.import_module("self_learn.ask")
-    except ImportError:
-        return None
-    route = getattr(module, "billing_route", None)
-    if not callable(route):
-        return None
-    try:
-        result = route(dict(os.environ))
+        return ask.billing_route(dict(os.environ))
     except Exception:  # noqa: BLE001 -- a disabled-reason is a courtesy
         return None
-    return result if isinstance(result, str) else None
 
 
 def _systemctl_active(unit: str) -> bool | None:
@@ -1142,8 +1230,11 @@ def _systemctl_active(unit: str) -> bool | None:
     return proc.stdout.strip() == "active"
 
 
+STOPPED_TITLE = "A ledger write stopped half-way and self-learn could not repair it"
+
+
 def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
-    from . import serve
+    from . import intents, serve
 
     out: list[dict] = []
     if os.name == "nt":
@@ -1174,39 +1265,73 @@ def _src_broken(home: Path, ctx: "_Ctx") -> list[dict]:
                     + ("missing" if age is None else f"{int(age // 60)} minutes old"),
                     facts=[{"label": "heartbeat age (s)", "value": None if age is None else int(age)}],
                 ))
-    # broken.stopped: a STOPPED intent older than the bound. Read straight
-    # from `.intents/` (intents.classify_status runs git for the lock path).
-    intents_dir = home / ".intents"
-    try:
-        files = sorted(intents_dir.glob("*.json")) if intents_dir.is_dir() else []
-    except OSError:
-        files = []
-    for path in files:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        stopped = data.get("stopped") if isinstance(data, dict) else None
-        if not isinstance(stopped, dict):
-            continue
-        started = _dt(data.get("started"))
+    # broken.stopped: a STOPPED intent older than the bound.
+    for intent in intents.stopped_on_disk(home):
+        started = _dt(intent["started"])
         if started is not None and (ctx.now - started).total_seconds() < STOPPED_BROKEN_SECS:
             continue
-        intent_id = str(data.get("id") or path.stem)
+        intent_id = intent["id"]
         base = _new_item(
-            "broken.stopped", intent_id,
-            title="A ledger write stopped half-way and self-learn could not repair it",
-            since=data.get("started"), updated_at=stopped.get("at"),
+            "broken.stopped", intent_id, title=STOPPED_TITLE,
+            since=intent["started"], updated_at=intent["at"],
             meanwhile="Every ledger write waits until the intent is cleared; nothing is lost.",
-            why=_first_line(stopped.get("reason"), 400),
-            plan=_plan_for(PLAN_BROKEN_STOPPED, intent_id),
+            why=_first_line(intent["reason"], 400),
+            plan=(_plan_for(PLAN_BROKEN_STOPPED, intent_id) if intent["clearable"]
+                  else _inspect_entry_plan(intent["entry"], intent["reason"])),
             facts=[{"label": "intent", "value": intent_id},
-                   {"label": "operation", "value": data.get("op")},
-                   {"label": "commit", "value": data.get("commit_subject")}],
+                   {"label": "file", "value": f".intents/{intent['entry']}"},
+                   {"label": "operation", "value": intent["op"]},
+                   {"label": "commit", "value": intent["commit_subject"]}],
         )
         out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now))
-    out.extend(_broken_jobs(home, ctx, {i["kind"] for i in ctx.holds}))
+    out.extend(_broken_jobs(home, ctx))
+    out.extend(_repaired(home, ctx, {i["subject"] for i in out}))
     return out
+
+
+def _repaired(home: Path, ctx: "_Ctx", shown: set[str]) -> list[dict]:
+    """What an agent did about a ``broken.stopped`` or ``broken.job`` item
+    whose cause is gone, so no source names it any more: its "Done by an
+    agent" item, and the approved item while the session that repaired it
+    still holds its claim (``attention done`` needs it to record how it
+    ended). *shown* are the subjects that still have an item."""
+    out: list[dict] = []
+    for choice in ctx.choices:
+        subject = choice.get("subject")
+        if not isinstance(subject, str) or subject in shown:
+            continue
+        is_job = subject.startswith("job:")
+        kind = "broken.job" if is_job else "broken.stopped"
+        if choice.get("item") != item_id(kind, subject):
+            continue
+        shown.add(subject)
+        job = subject[len("job:"):].partition("@")[0]
+        plan = _plan_for(PLAN_BROKEN_JOB if is_job else PLAN_BROKEN_STOPPED, subject)
+        base = _new_item(kind, subject, title=_job_title(job) if is_job else STOPPED_TITLE,
+                         since=choice.get("at"), plan=plan)
+        out.extend(
+            item for item in _approval_track(home, base, plan, ctx.choices, ctx.outcomes, ctx.now)
+            if item["kind"] == "decided.approved-done" or (item["run"] or {}).get("claimed_by")
+        )
+    return out
+
+
+def _inspect_entry_plan(entry: str, reason: object) -> dict[str, Any]:
+    """The plan for an entry of ``.intents/`` that clearing by id would miss,
+    or take for another transaction: look and report, and no clear step."""
+    return {
+        **json.loads(json.dumps(PLAN_BROKEN_STOPPED)),
+        "summary": f"Look at .intents/{entry} in the ledger and report what it is; change nothing.",
+        "checks": [{"say": f"The ledger still has .intents/{entry}", "command": None}],
+        "steps": [
+            {"say": f"Look at .intents/{entry}: its name, what it points to and what it holds. "
+             f"What is wrong with it: {_first_line(reason, 400)}", "command": None, "sudo": False},
+            {"say": "Leave it in place. Clearing it by its id does not work for this entry: it "
+             "would do nothing, fail, or act on another transaction", "command": None, "sudo": False},
+            {"say": "Report what the entry is and what you would do with it", "command": None,
+             "sudo": False},
+        ],
+    }
 
 
 def _plan_for(plan: dict, subject: str) -> dict:
@@ -1223,55 +1348,125 @@ _JOB_FAILURES = frozenset({
 })
 
 
-def _broken_jobs(home: Path, ctx: "_Ctx", hold_kinds: set[str]) -> list[dict]:
-    """``broken.job``: a job with no completed run for the bound and failures
-    since its last one, and no hold cause (a hold is `credentials`/`money`
-    instead)."""
-    if hold_kinds:
-        return []
-    journals = {
-        "steward": (ctx.cache / "steward" / "journal.jsonl", "ts"),
-        "overseer": (ctx.cache / "overseer.journal", "at"),
-        "miner": (ctx.cache / "miner" / "journal.jsonl", "ts"),
-    }
-    out: list[dict] = []
-    for job, (path, key) in journals.items():
-        rows = [r for r in _tail_jsonl(path) if not r.get("dry_run")]
-        if not rows:
+#: The job names of the host's own journal, as the inbox names them.
+_HOST_JOURNAL_JOBS = {
+    "mine": "miner", "steward": "steward", "overseer": "overseer", "user-model": "user-model",
+}
+
+
+def _job_title(job: str) -> str:
+    return ("The nightly reading for the You page keeps failing" if job == "user-model"
+            else f"The {job} job keeps failing")
+
+
+@dataclass(frozen=True)
+class _JobRow:
+    """A journal row that says how a run of a job ended: ``failure`` is why
+    it failed, ``None`` when the run completed."""
+
+    at: str
+    failure: str | None
+    journal: Path
+
+
+def _job_rows(home: Path, cache: Path) -> dict[str, list[_JobRow]]:
+    """Each job's completed and failed runs, oldest first, from the job's
+    own journal and the host's (where a crash of a job with no journal of
+    its own, and every night of the You page's reading, is recorded). A row
+    that says neither is left out, and so is a failure that a login or
+    credit hold explains: the hold has its own item."""
+    from . import serve
+
+    holds: list[tuple[str, str, str, str]] | None = None
+    closings: set[str] = set()
+    rows: dict[str, list[_JobRow]] = {job: [] for job in _HOST_JOURNAL_JOBS.values()}
+    for job, name, key in (
+        ("steward", "steward/journal.jsonl", "ts"), ("overseer", "overseer.journal", "at"),
+        ("miner", "miner/journal.jsonl", "ts"),
+    ):
+        path = cache / name
+        for row in _tail_jsonl(path):
+            if row.get("dry_run"):  # a rehearsal's rows all say so
+                continue
+            at, status = str(row.get(key) or ""), row.get("status")
+            done, failure = False, None
+            if job == "steward" and "decided" in row:
+                closings.add(at)
+                done, failure = _steward_closing(row)
+            elif job == "overseer":
+                done, failure = _overseer_ending(row)
+            elif job == "miner" and (
+                status == "ok" or (status == "idle" and not row.get("deferred_files"))
+            ):
+                done = True
+            elif status in _JOB_FAILURES:
+                failure = str(row.get("reason") or row.get("error") or status)
+                if job == "miner" and status == "failed":
+                    if _hold_key(failure) is not None:
+                        continue
+                    if 0 < _count(row, "sessions_called") <= _count(row, "sessions_failed"):
+                        # Its row never says why the calls failed.
+                        holds = _hold_events(home, cache) if holds is None else holds
+                        if _in_hold(holds, at):
+                            continue
+            if done or failure is not None:
+                rows[job].append(_JobRow(at, failure, path))
+    # The steward's own marker of the last run it closed, for when that run's
+    # row is past the part of the journal read here. The row, when it is
+    # there, says more: a run that gave up on every lesson is closed too.
+    try:
+        marked = (cache / "steward" / "steward.last-run").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        marked = ""
+    if _dt(marked) is not None and marked not in closings:
+        rows["steward"].append(_JobRow(marked, None, cache / "steward" / "journal.jsonl"))
+    path = cache / serve.SERVE_JOURNAL_FILENAME
+    for row in _tail_jsonl(path):
+        job = _HOST_JOURNAL_JOBS.get(str(row.get("job")))
+        if job is None:
             continue
-        last_done: str | None = None
-        for row in rows:
-            status = row.get("status")
-            done = (
-                (job == "steward" and "decided" in row and status != "held-environment")
-                or (job == "overseer" and status in ("complete", "closed"))
-                or (job == "miner" and status == "ok")
-            )
-            if done:
-                last_done = str(row.get(key) or "")
-        failures = [
-            r for r in rows if r.get("status") in _JOB_FAILURES
-            and str(r.get(key) or "") > (last_done or "")
-        ]
+        at, status = str(row.get("at") or ""), row.get("status")
+        if status == "crashed":
+            rows[job].append(_JobRow(at, str(row.get("error") or status), path))
+        elif job == "user-model" and status == "job-finished" and row.get("ok"):
+            # Any other result says nothing: a night skipped because another
+            # reading was going on, or one from before the job said `ok`.
+            if row.get("result") == "ok":
+                rows[job].append(_JobRow(at, None, path))
+            elif row.get("result") == "failed" and _hold_key(reason := str(row.get("reason") or "failed")) is None:
+                rows[job].append(_JobRow(at, reason, path))
+    for found in rows.values():
+        found.sort(key=lambda r: r.at)
+    return rows
+
+
+def _broken_jobs(home: Path, ctx: "_Ctx") -> list[dict]:
+    """``broken.job``: a job with no completed run for the bound and failures
+    since its last one that no hold explains (:func:`_job_rows`)."""
+    out: list[dict] = []
+    for job, rows in _job_rows(home, ctx.cache).items():
+        last_done = max((r.at for r in rows if r.failure is None), default=None)
+        failures = [r for r in rows if r.failure is not None and r.at > (last_done or "")]
         if not failures:
             continue
         last_dt = _dt(last_done)
         if last_dt is not None and (ctx.now - last_dt).total_seconds() < JOB_BROKEN_SECS:
             continue
-        first = str(failures[0].get(key) or "")
-        last = failures[-1]
-        reason = last.get("reason") or last.get("error") or last.get("status")
+        first, last = failures[0].at, failures[-1]
         subject = f"job:{job}@{first}"
         base = _new_item(
-            "broken.job", subject, title=f"The {job} job keeps failing",
-            since=first, updated_at=str(last.get(key) or first),
-            meanwhile="It retries on its schedule; lessons wait meanwhile, nothing is lost.",
-            why=_first_line(reason, 400), plan=_plan_for(PLAN_BROKEN_JOB, subject),
+            "broken.job", subject, title=_job_title(job),
+            since=first, updated_at=last.at or first,
+            meanwhile=("It tries again every night; until then the You page stays as it is, and "
+                       "nothing is lost." if job == "user-model" else
+                       "It retries on its schedule; lessons wait meanwhile, nothing is lost."),
+            why=_first_line(last.failure, 400), plan=_plan_for(PLAN_BROKEN_JOB, subject),
             facts=[{"label": "last completed run", "value": last_done},
                    {"label": "failures since", "value": len(failures)},
-                   {"label": "journal", "value": str(path)}],
+                   {"label": "journal", "value": str(last.journal)}],
         )
-        out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now))
+        out.extend(_approval_track(home, base, base["_plan"], ctx.choices, ctx.outcomes, ctx.now,
+                                   failed_at=_dt(last.at)))
     return out
 
 
@@ -1497,6 +1692,9 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
         ))
         effects = manifest.get("attention_effects")
         origins = _effect_cases(manifest) if effects else {}
+        # One decision can change several lines: its item (the subject is the
+        # case) names every one of them.
+        lines: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for effect in effects if isinstance(effects, list) else []:
             if not isinstance(effect, dict) or not isinstance(effect.get("lesson"), str):
                 continue
@@ -1526,23 +1724,19 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
             # own CLAUDE.md is "a line every session loads"; a path-scoped
             # rules file or a project's file is named as what it is (an
             # older row's stored flag is read again, effects.row_*).
+            line = {
+                "lesson": lesson, "about": about, "at": at, "case": case_id,
+                "lesson_title": lesson_title, "did": f"{effect.get('verb')} {lesson}",
+            }
             if effects_mod.row_always_loaded(home, effect, lookup):
-                subject = case_id or lesson
-                out.append(_new_item(
-                    "decided.always-loaded", subject,
-                    title=(f"The {actor} changed a line every session loads: {about}" if about
-                           else f"The {actor} changed a line every session loads ({lesson})"),
-                    since=at, by=str(actor), run=run_id,
-                    refs=[lesson, *([case_id] if case_id else [])],
-                    meanwhile="The line is in your CLAUDE.md, which every new session loads.",
-                    decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
-                             "because": None, "changes_now": "every new session loads it"},
-                    lesson=lesson, case=case_id, lesson_title=lesson_title,
-                ))
+                lines.setdefault(("decided.always-loaded", case_id or lesson), []).append({
+                    **line, "what": "a line every session loads",
+                    "meanwhile": "The line is in your CLAUDE.md, which every new session loads.",
+                    "changes_now": "every new session loads it",
+                })
                 continue
             place = effects_mod.row_some_sessions(home, effect, lookup)
             if place is not None:
-                subject = case_id or lesson
                 where = effects_mod.placement_words(place)
                 if place.get("class") == "rules":
                     what = (f"a rule in the rules file {place['topic']}" if place.get("topic")
@@ -1553,19 +1747,51 @@ def _src_runs(home: Path, ctx: "_Ctx") -> list[dict]:
                     what = (f"a line in the {place['project']} project's {name}"
                             if place.get("project") else f"a line in a project's {name}")
                     changes_now = "only new sessions in that project load it"
-                out.append(_new_item(
-                    "decided.instruction-line", subject,
-                    title=(f"The {actor} changed {what}: {about}" if about
-                           else f"The {actor} changed {what} ({lesson})"),
-                    since=at, by=str(actor), run=run_id,
-                    refs=[lesson, *([case_id] if case_id else [])],
-                    meanwhile=f"The line is in {where}; it is not loaded in every session.",
-                    decided={"what": f"{effect.get('verb')} {lesson}", "by": actor, "at": at,
-                             "because": None, "changes_now": changes_now},
-                    lesson=lesson, case=case_id, lesson_title=lesson_title,
-                    placement=place,
-                ))
+                lines.setdefault(("decided.instruction-line", case_id or lesson), []).append({
+                    **line, "what": what, "changes_now": changes_now, "placement": place,
+                    "meanwhile": f"The line is in {where}; it is not loaded in every session.",
+                })
+        out.extend(_lines_item(kind, subject, rows, actor=str(actor), run_id=run_id)
+                   for (kind, subject), rows in lines.items())
     return out
+
+
+def _lines_item(
+    kind: str, subject: str, rows: list[dict[str, Any]], *, actor: str, run_id: str
+) -> dict[str, Any]:
+    """The one item for the instruction lines (*rows*, in the order they were
+    applied) that one decision changed."""
+    first = rows[0]
+    updated_at = max(r["at"] for r in rows)
+    rows = list({(r["lesson"], r["what"]): r for r in rows}.values())
+    if len(rows) == 1:
+        title = (f"The {actor} changed {first['what']}: {first['about']}" if first["about"]
+                 else f"The {actor} changed {first['what']} ({first['lesson']})")
+    elif kind == "decided.always-loaded":
+        title = (f"The {actor} changed {len(rows)} lines every session loads: "
+                 + "; ".join(r["about"] or r["lesson"] for r in rows))
+    else:
+        title = (f"The {actor} changed {len(rows)} instruction lines: "
+                 + "; ".join(f"{r['what']}: {r['about'] or r['lesson']}" for r in rows))
+
+    def each(key: str) -> str:
+        return " ".join(dict.fromkeys(r[key] for r in rows))
+
+    return _new_item(
+        kind, subject, title=title, since=first["at"], updated_at=updated_at,
+        by=actor, run=run_id,
+        refs=list(dict.fromkeys([*(r["lesson"] for r in rows),
+                                 *([first["case"]] if first["case"] else [])])),
+        meanwhile=each("meanwhile"),
+        decided={"what": "; ".join(dict.fromkeys(r["did"] for r in rows)), "by": actor,
+                 "at": first["at"], "because": None,
+                 "changes_now": "; ".join(dict.fromkeys(r["changes_now"] for r in rows))},
+        lesson=first["lesson"], case=first["case"],
+        # The one lesson's label, which a list may show in place of the
+        # title: none when the title names several.
+        lesson_title=first["lesson_title"] if len(rows) == 1 else None,
+        **({"placement": first["placement"]} if "placement" in first else {}),
+    )
 
 
 def _hook_kind_words(facts: dict | None) -> str:
@@ -1803,7 +2029,8 @@ def _src_ledger_paths(home: Path, ctx: "_Ctx") -> list[dict]:
     for row in rows:
         if row.get("status") == "dirty-refused" and isinstance(row.get("paths"), list):
             latest = row
-        elif "decided" in row and latest is not None and str(row.get("ts") or "") > str(latest.get("ts") or ""):
+        elif (latest is not None and "decided" in row and _steward_closing(row)[0]
+              and str(row.get("ts") or "") > str(latest.get("ts") or "")):
             latest = None
     if latest is None:
         return []
@@ -1909,9 +2136,8 @@ UNDONE_NOW_DEFAULT = "Nothing now: you undid it."
 def _conversation(home: Path, item_id_: str) -> tuple[dict, bool]:
     """The item's conversation summary (§4.1 `conversation`) and whether a
     redo is what its undo offers next: its transcript's last undo/redo row
-    is an undo (§4.1 `undo.redo`; the same rule as
-    `attention_answers.redo_offered`, read from the rows already loaded).
-    Before the integration of 2026-10-31c `undo.redo` was always false."""
+    is an undo (§4.1 `undo.redo`). Before the integration of 2026-10-31c
+    `undo.redo` was always false."""
     from . import workspace
 
     try:

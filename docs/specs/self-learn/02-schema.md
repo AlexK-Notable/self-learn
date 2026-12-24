@@ -5600,7 +5600,7 @@ kind from it, the overseer classifies its own asks with `needs`/`because`):
 | `hold.money` | needs-you | money | no | `money@<episode start>` |
 | `broken.host` | needs-you | broken | no | `host@<episode start>` |
 | `broken.stopped` | needs-you | broken | no | intent id |
-| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner>@<episode start>` |
+| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model>@<episode start>` |
 | `conflict.case-tampered` | needs-you | conflict | no | case id |
 | `ask.<key>` (five) | needs-you | the ask's `because` | no | question id |
 | `approved.pending` | approved | – | no | the ask's (or code item's) subject |
@@ -5632,10 +5632,19 @@ else stead), statements and `attention/choices.jsonl` for answers,
 work, the steward's and overseer's journals and the miner's journal for
 holds (an episode starts at the first held row of its key after the last
 success on any surface, and ends at the next success or a newer
-`<cache>/attention/login-ok.json`), the heartbeat and `.intents/` for
+`<cache>/attention/login-ok.json`; a success is a model call that
+succeeded, so a run that made none, or whose calls all failed, ends
+nothing; the You page's reading opens one too, from the host's row for its
+night, and each of its calls that succeeded, in `<cache>/portrait/journal.jsonl`,
+ends one), the heartbeat and `.intents/` for
 `broken.*` (bounds: heartbeat 15 minutes stale while the unit is not active;
-a STOPPED intent 24 hours old; a job with no completed run for 72 hours and
-failures since, with no hold cause), the case index for tampered parked
+a STOPPED intent 24 hours old, an intent file that recovery cannot read or
+make sense of counting as STOPPED since it was last written, with a plan that
+only inspects it when `reconcile --clear-intent` would not act on that entry
+alone; a job with no
+completed run for 72 hours and failures since that no hold explains; the rules
+for a job's rows are below),
+the case index for tampered parked
 cases, `cases/runs/*.json` for run digests and their `attention_effects`
 (whichever runner wrote them: answer 5; a digest's refs lead with the
 run's case ids, then its decided lessons; *S-245:* a row that changed a
@@ -5653,7 +5662,43 @@ under an authority shows as its `decided.grant-use` item instead), the skill
 registry (writes, retirements and renames by the overseer or an agent), live
 project notices, the steward's latest unexplained-ledger-paths refusal, and
 `overseer/withdrawn.yaml`. Each source has a 0.5 s budget; a slower one
-keeps its items, marked `partial: true`.
+keeps its items, marked `partial: true`. One case that changed several
+instruction lines in a run is one item that names every line.
+
+**A job's completed and failed runs** (`attention._job_rows`). *Steward:* its
+closing row (the one with `decided`) is a completed run when nothing is
+unfinished and nothing held or stopped it; it is a failure when a commit
+stopped the run, when a close-out could not be written, or when every model
+call failed for a reason that is not a hold, even if the run then parked every
+lesson and closed. A run that only waits on a decision the ledger refused, or
+that made no call and only parked what earlier runs gave up on, is neither.
+The `steward.last-run` marker is written when the paperwork is closed, not
+when the work succeeded, so it dates a completed run only when no closing row
+with its time is in the part of the journal read; the row wins. *Overseer:*
+the row with `code` and `model_calls` is a completed run, except a week
+`closed` at the attempt cap (a failure when nothing landed, else neither). A
+run that ends `timed-out`, `refused`, `a-incomplete` or `runaway` without that
+row, or held for a cause that is neither login nor credit, is a failure; a
+failed phase S is not. A rehearsal's rows all carry `dry_run: true` and are
+not read.
+*Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
+page's reading* (`user-model`): the host's `job-finished` row, completed when
+its `result` is `ok`, a failure when it is `failed`; any other result, such as
+a night skipped because another reading was going on, says nothing. A
+`crashed` row in the job's own journal or in `serve.journal.jsonl` is a
+failure of its job.
+
+A hold explains a failure that names a login or credit cause, and a miner run
+whose calls all failed (its row names no cause) while a hold was open: one met
+by then, with no successful call since. A hold met later does not explain a
+failure that came before it. It explains nothing else: a crash, an
+approval an agent has claimed and a recorded outcome stay visible while a hold
+is open. An agent's `done` on a
+`broken.job` item does not outlive the job's next failure: the item is open
+again, under the same id, and says what the agent reported and when. Once the
+cause of a `broken.job` or `broken.stopped` item is gone, its *Done by an
+agent* item stays, and so does its approved item while a session holds a live
+claim on it.
 
 **Seen and the state.** `<cache>/attention/seen.json` maps an item id to the
 `updated_at` seen (a lost or corrupt file only shows items once more).
@@ -6012,7 +6057,7 @@ its `args` (`skill write` from its recorded `--from` folder, refused, 3,
 when that folder is gone; `skill veto` too); `decided.withdrawn` → `overseer.conversation.reopen`. Every
 other kind has none (3). Person-only inverses run under
 `grants.authorize` from an agent's shell. Each undo or redo seals a
-workspace row `kind: undo|redo`; `redo_offered` reads the last one.
+workspace row `kind: undo|redo`; the item's `undo.redo` reads the last one.
 
 **The steward re-decides** (§3.4.5). `_ASK_ANSWER_OBSERVATION_RE` and
 `_ASK_OVERTURN_OBSERVATION_RE` accept the observers `overseer|human|agent`
@@ -6164,7 +6209,9 @@ from and the times it did not hold.
   principles in order, then the beliefs, each with its limits, its evidence and
   whether they have seen it. Nothing waits for them to look.
 - **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
-  a night before the steward, at most four stretches. `self-learn user-model
+  a night before the steward, at most four stretches. A night that fails, for
+  any reason, says why on the page, and its result is `failed` or a crash (`ok`
+  otherwise), which the inbox reads (§3a.11). `self-learn user-model
   learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
   on), `models.user_reader`, `models.user_distiller`.
 

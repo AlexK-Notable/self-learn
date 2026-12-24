@@ -88,6 +88,14 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                     done["distilled"] = distil(home)
         except CallFailed as exc:
             done["problem"] = str(exc)
+        except Exception as exc:
+            done["problem"] = f"The reading stopped on an error: {type(exc).__name__}: {exc}"[:500]
+            raise
         finally:
             fsops.private_write(folder / "state.json", json.dumps({**state, "problem": done["problem"]}))
+        # The host journals these, and the inbox reads them there.
+        if done["problem"]:
+            done.update(status="failed", reason=done["problem"])
+        else:
+            done["status"] = "ok"
         return done

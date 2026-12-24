@@ -609,13 +609,11 @@ def test_undo_runs_each_kinds_inverse(tmp_path, monkeypatch):
     subject = hook["subject"]
     assert hook["undo"]["redo"] is False  # control: nothing undone yet
     answers.undo(home, hook["id"])
-    assert answers.redo_offered(home, hook["id"])
-    # Integration: `attention --json` says so too (§4.1 `undo.redo`, which
+    # Integration: `attention --json` offers the redo (§4.1 `undo.redo`, which
     # the reader hard-coded false). Mutation: drop the flag -> red.
     assert _item(home, subject)["undo"]["redo"] is True
     answers.undo(home, hook["id"], redo=True)
     assert calls == [("off", "lrn-0000aaaa"), ("on", "lrn-0000aaaa")]
-    assert not answers.redo_offered(home, hook["id"])
     assert _item(home, subject)["undo"]["redo"] is False
 
     digest = _item(home, "run-aaaaaaaaaaaa", "decided.steward-run")
@@ -1372,6 +1370,20 @@ def test_an_agent_look_at_a_stopped_ledger_is_held_launched_and_committed_by_don
     assert outcome["result"] == "done" and outcome["item"] == item["id"]
 
 
+def test_an_answer_is_refused_while_an_intent_file_cannot_be_read(tmp_path):
+    """SA-B12: every ledger write is refused over it, so the early check says
+    so before anything is written."""
+    home = make_home(tmp_path)
+    with pytest.raises(answers.AnswerError) as unknown:
+        answers.undo(home, "att-000000000000")
+    assert unknown.value.exit_code == answers.EXIT_UNKNOWN  # control
+    (home / ".intents").mkdir()
+    (home / ".intents" / "0123456789ab.json").write_text("{half", encoding="utf-8")
+    with pytest.raises(answers.AnswerError) as refused:
+        answers.undo(home, "att-000000000000")
+    assert refused.value.exit_code == answers.EXIT_HELD
+
+
 def test_undo_of_a_hook_item_whose_lesson_is_gone_is_refused_in_words(tmp_path, monkeypatch):
     """Integration (the ui-workspace lane met it in its walk world): the
     real `hook deactivate` on a lesson id the ledger does not hold raised
@@ -1397,7 +1409,7 @@ def test_undo_of_a_hook_item_whose_lesson_is_gone_is_refused_in_words(tmp_path, 
         answers.undo(home, hook["id"])
 
     assert refused.value.exit_code == 3 and "lrn-0000dead" in str(refused.value)
-    assert not answers.redo_offered(home, hook["id"])
+    assert _item(home, hook["subject"])["undo"]["redo"] is False
 
 
 def _report_question(home, subject):

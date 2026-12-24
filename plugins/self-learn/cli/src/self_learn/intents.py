@@ -126,6 +126,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import gitops
@@ -147,6 +148,7 @@ __all__ = [
     "announce_recovered",
     "clear_stopped",
     "classify_status",
+    "stopped_on_disk",
     "StatusClass",
     "IntentStatus",
     "intents_dir",
@@ -973,6 +975,72 @@ class StatusClass:
     @property
     def busy(self) -> bool:
         return self.probe == "busy"
+
+
+def _inspect(home: Path, f: Path) -> tuple[Intent | None, str | None, bool]:
+    """Read intent file *f* and nothing more: ``(the intent, why recovery
+    cannot use the file, whether :func:`clear_stopped` acts on this entry and
+    no other)``. The checks are :func:`recover`'s, with the Windows ones
+    there; an entry that ends :func:`recover` or :func:`clear_stopped` in an
+    error is reported here as well, as one that cannot be cleared."""
+    clearable = False
+    try:
+        if os.name == "nt":
+            from .primitives._capture_windows import checked_path
+
+            checked_path(home, f)
+        clearable = f.is_file()
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"unreadable intent file ({exc})", clearable
+    try:
+        intent = _from_dict(home, data)
+    except (ValueError, KeyError) as exc:
+        return None, f"unresolvable intent ({exc})", clearable
+    except (TypeError, AttributeError) as exc:
+        return None, f"unresolvable intent ({exc})", False
+    if os.name == "nt":
+        try:
+            _windows_intent(home, f, data)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # The clear reads the file without these checks, so it would act
+            # on the transaction the file names.
+            return None, f"unresolvable intent ({exc})", False
+    return intent, None, clearable and intent.id == f.stem
+
+
+def stopped_on_disk(home: Path | str) -> list[dict]:
+    """The intents that stop every ledger write, read from their files
+    alone: no git, no lock, no recovery (:func:`classify_status` runs git to
+    find the lock). One dict each: ``id``, ``op``, ``commit_subject``,
+    ``started``, ``reason``, ``at``, the directory entry's name ``entry`` and
+    ``clearable`` (:func:`_inspect`). An entry recovery cannot use is named
+    by its stem and dated by its own modification time, ``None`` when that
+    cannot be read. An intent with no marker is left out: a write may be
+    under way, or the next one recovers it."""
+    home = Path(home)
+    folder = intents_dir(home)
+    try:
+        files = sorted(folder.glob("*.json")) if folder.is_dir() else []
+    except OSError:
+        return []
+    out: list[dict] = []
+    for f in files:
+        intent, why, clearable = _inspect(home, f)
+        if intent is None:
+            try:
+                changed = chrono.now_iso(datetime.fromtimestamp(f.lstat().st_mtime, timezone.utc))
+            except FileNotFoundError:
+                continue  # the entry itself went away: its write finished
+            except (OSError, ValueError, OverflowError):
+                changed = None
+            out.append({"id": f.stem, "op": None, "commit_subject": None, "started": changed,
+                        "reason": why, "at": changed, "entry": f.name, "clearable": clearable})
+        elif isinstance(intent.stopped, dict):
+            out.append({"id": str(intent.id), "op": intent.op, "commit_subject": intent.commit_subject,
+                        "started": intent.started, "reason": intent.stopped.get("reason"),
+                        "at": intent.stopped.get("at"), "entry": f.name, "clearable": clearable})
+    return out
 
 
 def classify_status(home: Path | str) -> StatusClass:

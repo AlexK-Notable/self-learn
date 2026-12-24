@@ -162,6 +162,29 @@ def test_the_inbox_names_each_file_and_who_loads_it(placed):
     assert "every session" not in project["title"]
 
 
+def test_one_decision_that_changed_two_lines_names_both(placed):
+    """SA-B7: the item's identity is the case, so its lines share one item."""
+    second = "lrn-aaaa0004"
+    _placed(placed, second, "user", {"destination": "claude-md"}, trigger="About to rename a branch")
+    _manifest(placed, "run-aaaaaaaaaaaa", [
+        effects.effect_row(placed, lesson=lid, verb="route", destination=dest,
+                           hook_activation=False, case="case-aaaa0002")
+        for lid, dest in ((ALWAYS, "claude-md"), (second, "claude-md"),
+                          (RULES, "claude-md:rules:process-fakes"), (PROJECT, "claude-md:local"))
+    ])
+    items = {i["kind"]: i for i in attention.read(placed)["items"]}
+    always = items["decided.always-loaded"]
+    assert always["id"] == attention.item_id("decided.always-loaded", "case-aaaa0002")
+    assert always["refs"] == [ALWAYS, second, "case-aaaa0002"]
+    assert "2 lines every session loads" in always["title"]
+    assert "About to report a decision" in always["title"]
+    assert "About to rename a branch" in always["title"]
+    some = items["decided.instruction-line"]
+    assert some["refs"] == [RULES, PROJECT, "case-aaaa0002"]
+    assert "the rules file process-fakes" in some["title"]
+    assert "the cad project's CLAUDE.local.md" in some["title"]
+
+
 def test_an_older_row_that_called_a_rules_file_always_loaded_is_read_again(placed):
     """The live manifests carry rows written before the fix: a rules-file
     route stored ``always_loaded: true``, a CLAUDE.md replace ``false``."""
