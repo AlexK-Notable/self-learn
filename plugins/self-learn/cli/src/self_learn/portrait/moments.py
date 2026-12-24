@@ -1,16 +1,15 @@
 """``<ledger>/user-moments.jsonl``: the evidence, append only.
 
 Two kinds of row. A ``moment`` is one thing the person said or chose that
-shows something about them. A ``read`` row says how far the reading has got
-(``through``, the time of the last turn read); the newest one is where the
-next reading starts, so an interrupted run carries on and nothing is read
-twice."""
+shows something about them. A ``read`` row says how far a chunk got
+(``through``, the time of its last turn, even when passed over). The
+furthest timestamp is the bookmark for transcripts without a pending retry."""
 
 from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -19,11 +18,20 @@ from .. import intents, user_model
 MOODS = ("plain", "warm", "joking", "tired", "frustrated", "unsure")
 
 
+class Skipped(NamedTuple):
+    turns: int
+    sessions: int
+    first: str | None
+    last: str | None
+
+
 class Store(NamedTuple):
     moments: dict[str, dict]   #: by id, oldest first
     through: str               #: "" before the first reading
     turns: int
     sessions: int
+    skipped: Skipped
+    read_ids: set[str]          #: handled turn ids in the requested retry window
 
 
 def path(home: Path) -> Path:
@@ -48,19 +56,40 @@ def jsonl(file: Path) -> list[dict]:
     return rows
 
 
-def load(home: Path) -> Store:
+def load(home: Path, *, retry_after: str | None = None) -> Store:
     found: dict[str, dict] = {}
     sessions: set[str] = set()
+    skipped_sessions: set[str] = set()
+    read_ids: set[str] = set()
+    skipped_from, skipped_to = "", ""
+    missing_start = False
+    skipped_turns = 0
     through, turns = "", 0
     for row in jsonl(path(home)):
         if row.get("op") == "read":
-            through = max(through, str(row.get("through") or ""))
-            turns += int(row.get("turns") or 0)
-            sessions.update(row.get("sessions") or [])
+            end = str(row.get("through") or "")
+            through = max(through, end)
+            if retry_after is not None and end > retry_after:
+                read_ids.update(row.get("turn_ids") or [])
+            if row.get("passed_over"):
+                start = str(row.get("from") or "")
+                missing_start |= not start
+                if start:
+                    skipped_from = min(skipped_from or start, start)
+                skipped_to = max(skipped_to, end)
+                skipped_turns += int(row.get("turns") or 0)
+                skipped_sessions.update(row.get("sessions") or [])
+            else:
+                turns += int(row.get("turns") or 0)
+                sessions.update(row.get("sessions") or [])
         elif row.get("op") == "moment" and row.get("id"):
             found[row["id"]] = row
     ordered = dict(sorted(found.items(), key=lambda kv: str(kv[1].get("at"))))
-    return Store(ordered, through, turns, len(sessions))
+    first = local_day(skipped_from) if not missing_start else None
+    last = local_day(skipped_to)
+    skipped = Skipped(skipped_turns, len(skipped_sessions),
+                      first.isoformat() if first else None, last.isoformat() if last else None)
+    return Store(ordered, through, turns, len(sessions), skipped, read_ids)
 
 
 def new_id() -> str:
@@ -86,13 +115,20 @@ def session_of(moment: dict) -> str:
     return str(moment.get("ref") or "").removeprefix("transcript:").partition("#")[0]
 
 
+def local_day(at: str | None) -> date | None:
+    """The calendar day in the same local time zone as the moment list."""
+    if not at:
+        return None
+    try:
+        return datetime.fromisoformat(str(at)).astimezone().date()
+    except ValueError:
+        return None
+
+
 def day_words(at: str | None) -> str:
     """``2026-12-03T...`` as ``3 December``."""
-    try:
-        day = datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone()
-    except ValueError:
-        return str(at or "")[:10]
-    return f"{day.day} {day.strftime('%B')}"
+    day = local_day(at)
+    return f"{day.day} {day.strftime('%B')}" if day else str(at or "")[:10]
 
 
 _COUNT = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")

@@ -5180,6 +5180,21 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   (`locate`, `record`, `lessons`, `buckets`, `bucket`) and an inbox
   item's page reads (`inbox-item`, `packet`, `weekly-report`,
   `host-state`) are below, and then the remaining pages' reads.
+  - `user-model` (§3a.14–16) serves the You page. `reading.turns` and
+    `reading.conversations` count successful reading only. `reading.skipped`
+    gives passed-over turns, distinct conversations, and the first and last
+    skipped dates (`from` can be null for an older bookmark that lacks a start).
+    Beliefs keep their `strength` sentence and include `evidence` with counts
+    of supporting and opposing moments, distinct supporting conversations,
+    the first and last supporting dates, and a date per moment on each side.
+    `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
+    with `held` and `since`, the timestamp of its oldest active draft or null.
+    Foresight verdicts are counted by decision week (Monday dates, oldest
+    first), and each recent guess includes its reason and when it was made.
+    Evidence dates, skipped dates, and decision weeks use the owner's local
+    calendar.
+    `argued_past` gives summaries of cases outside the current `argued` list,
+    newest first, including the verdict and the person's answer, if any.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
   for ledger-only items and for transcript quotes within the budgets below.
@@ -6181,9 +6196,13 @@ from and the times it did not hold.
   picked, situation, shows, mood, call}`. A quote that is not in the turn, or a
   row that trips the secret scan, is dropped. `call: {before, did}` is a
   decision as it stood before they made it, and what they did. A
-  `{op: read, through, turns, sessions, refused, passed_over?}` row committed
+  `{op: read, through, turns, sessions, refused, passed_over?, from?, turn_ids?}` row committed
   with each stretch is the bookmark. A stretch that fails three times for its
-  own sake is passed over; a missing login or quota never counts.
+  own sake is passed over and records its start in `from`; a missing login or
+  quota never counts. An unreadable transcript keeps its earlier bookmark in
+  the cache until its waiting turns are handled or the transcript disappears.
+  While a retry is pending, committed reading rows record `turn_ids` to avoid
+  replaying resumed or forked copies.
 - **Foresight.** Decisions newer than what the model learned are guessed from
   the model first; a second session compares (`same | partly | different`).
 - **Distilling.** Runs when eight moments are new, when the person answered
@@ -6248,9 +6267,12 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. While a conversation holds an unapplied draft, the change is the
-  person's to make: the distiller does not read it, and may not touch the
-  entries, paragraphs and questions the draft would change.
+  new one. For 14 days after the open draft was written, the distiller leaves
+  its proposed entry, paragraph and question changes to the person and
+  defers reading the conversation. After that, those holds end and the
+  conversation becomes eligible for the next nightly reading. The draft
+  remains open and can still be applied if it fits. The You page's read
+  always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. Once a line it made has been changed again, there
   is nothing to undo.
@@ -6264,7 +6286,8 @@ What the person confirmed, wrote, applied, put back or turned down ("not me"),
 and the paragraphs they settled, stands against ordinary changes, but not for
 ever. The distiller may make a case against one (`portrait/challenge.py`), at
 most three a night. The kept order and the answered questions are not open to
-this; an unapplied draft's lines are not either.
+this. An open draft's lines are also protected while its 14-day hold lasts
+(§3a.15).
 
 - **The bar, checked in code:** at least five moments holding their own typed
   words, all from after the day they settled it, from three conversations on
