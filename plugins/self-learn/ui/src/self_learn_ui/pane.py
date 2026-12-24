@@ -81,7 +81,7 @@ from .proposals import PROPOSAL_TOOL_QUALIFIED_NAME, ProposalSlot, SessionScope,
 from .rendering import render_markdown
 from .runner import VerbRunner
 from .sse import AppEventHub
-from .store import PaneTranscriptStore, StoredSnapshot
+from .store import SDK_SESSIONS_DIR, PaneTranscriptStore, StoredSnapshot
 
 __all__ = [
     "BUCKET_CONTEXT_ROW_CAP",
@@ -1655,7 +1655,7 @@ def build_pane_manager(
             fallback_model=DEFAULT_FALLBACK_MODEL,
             max_turns=env.pane_max_turns,
             max_budget_usd=env.pane_budget_usd,
-            sdk_session_store_root=cache_dir() / "panes" / "sdk-sessions",
+            sdk_session_store_root=cache_dir() / "panes" / SDK_SESSIONS_DIR,
         )
 
     slot = ProposalSlot()
