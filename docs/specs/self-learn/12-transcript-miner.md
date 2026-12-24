@@ -1490,7 +1490,10 @@ they typed. A title the project already has is not filed again: when that item i
 self-learn's own idea (a create whose reply was lost) the item is recorded as
 filed under its id, otherwise it is skipped `already-tracked`. A refusal skips
 that one item (the third refusal gives it up, `refused`); a tracker that does
-not answer leaves every item where it was. A check answer of any shape never
+not answer leaves every item where it was. So does a title list that is not
+complete (a page without its items or total, one that ends early, a total that
+shrank): nothing is filed from it, because a lost create could then be made
+twice. A check answer of any shape never
 stops the step, and the store is saved whatever happens. An agent
 cannot drop or park an idea it filed; that stays the owner's.
 

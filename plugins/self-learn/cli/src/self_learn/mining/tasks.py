@@ -809,8 +809,9 @@ def file_approved(
     words, any status) is not filed again: when that item is self-learn's own
     (a create whose reply was lost) it is recorded as filed under that id,
     otherwise skipped ``already-tracked``. A refusal skips that item, and the
-    third refusal of one item gives it up (``refused``); a transport failure
-    stops the filing, and what is left stays approved."""
+    third refusal of one item gives it up (``refused``); a transport failure,
+    or a list of the project's titles that is not complete, stops the filing,
+    and what is left stays approved."""
     now = now or _now()
     out = FileOutcome()
     titles: dict[str, dict[str, Mapping[str, Any]]] = {}

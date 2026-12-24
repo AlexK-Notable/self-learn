@@ -157,11 +157,16 @@ class Tracker:
             out.append(Project(cur["id"], cur.get("name", cur["id"]), cur.get("description", "")))
         return [p for p in out if p.id]
 
-    def items(self, project: str, *, include_closed: bool = True, limit: int = 5000) -> list[dict[str, Any]]:
-        """A project's tracker items, newest first (znote lists them oldest
-        first, by id, so every page is read and the order turned round)."""
+    def items(self, project: str, *, include_closed: bool = True) -> list[dict[str, Any]]:
+        """Every tracker item of a project, newest first (znote lists them
+        oldest first, by id, so every page is read and the order turned
+        round). The filer looks titles up in this list to recognise an idea
+        whose create lost its reply, so a list that may be incomplete raises
+        :class:`TrackerError` and is never returned: a reply without its
+        items or its total, a page that ends early, or a total that shrank
+        between pages (an item left, so a later page may have skipped one)."""
         out: list[dict[str, Any]] = []
-        offset = 0
+        offset = known = 0
         while True:
             s = self.structured(
                 self.call(
@@ -171,12 +176,21 @@ class Tracker:
             )
             if s.get("ok") is False:
                 raise _refusal("the list", s.get("error"))
-            page = s.get("items") or []
-            out.extend(i for i in page if isinstance(i, dict))
-            total = s.get("total") or 0
+            page, total = s.get("items"), s.get("total")
+            if (
+                not isinstance(page, list)
+                or not isinstance(total, int)
+                or not all(isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("title"), str)
+                           for i in page)
+            ):
+                raise TrackerError("znote's list of the project's items is malformed")
+            out.extend(page)
             offset += len(page)
-            if not page or offset >= total or len(out) >= limit:
-                return list(reversed(out))[:limit]
+            if total < known or (not page and offset < total):
+                raise TrackerError(f"znote's list of the project's items is incomplete ({offset} of {total})")
+            known = total
+            if offset >= total:
+                return list(reversed(out))
 
     def search_notes(self, query: str, project: str | None = None, limit: int = 5) -> str:
         args: dict[str, Any] = {"query": query, "limit": limit, "sources": "notes", "output": "full"}

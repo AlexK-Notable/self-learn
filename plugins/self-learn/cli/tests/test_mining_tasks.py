@@ -806,3 +806,41 @@ def test_tracker_items_come_newest_first_and_sub_projects_keep_their_own_words()
     got = _PagedTracker([], text).projects()
     assert got == [Project("repo", "Repo", "the repo"), Project("repo/sub", "Sub", "the sub thing"),
                    Project("other", "Other", "")]
+
+
+def _approved_store(tmp_path, title: str) -> mt.Store:
+    return mt.Store(tmp_path / "t.json", {"s1#L4": item(status="approved", decision={
+        "file": True, "reason": "still-open", "project": "p", "title": title, "why": "w" * 30, "note": ""})})
+
+
+def test_a_lost_create_is_recovered_past_the_first_five_thousand_items(tmp_path):
+    pages = [[{"id": f"W-{n}", "title": f"t{n}"} for n in range(k, k + 100)] for k in range(1, 5001, 100)]
+    pages.append([{"id": "W-5001", "title": "Document the flag", "owner": "self-learn", "stage": "idea"}])
+    s = _approved_store(tmp_path, "Document the flag")
+    f = mt.file_approved(s, _PagedTracker(pages), 5, run_id="r1", now=NOW)
+    assert f.filed == ["W-5001"] and f.failure is None
+    assert s.items["s1#L4"]["item"] == "W-5001"
+
+
+@pytest.mark.parametrize("later", [
+    {"content": [{"type": "text", "text": "101 items"}]},  # no structured data
+    {"structuredContent": {"ok": True, "items": [], "total": 101}},  # ends early
+    {"structuredContent": {"ok": True, "items": [{"id": "W-101"}], "total": 101}},  # a row without its title
+    {"structuredContent": {"ok": True, "items": [], "total": 100}},  # an item left between the pages
+])
+def test_an_incomplete_title_list_files_nothing_and_keeps_the_item_approved(tmp_path, later):
+    class Partial(_PagedTracker):
+        created = 0
+
+        def call(self, tool, arguments):
+            if arguments["action"] == "create":
+                self.created += 1
+                return {"structuredContent": {"ok": True, "item": {"id": "W-900"}}}
+            return super().call(tool, arguments) if arguments["offset"] == 0 else later
+
+    pages = [[{"id": f"W-{n}", "title": f"t{n}"} for n in range(1, 101)], [{"id": "W-101", "title": "other"}]]
+    s = _approved_store(tmp_path, "Document the flag")
+    tr = Partial(pages)
+    f = mt.file_approved(s, tr, 5, run_id="r1", now=NOW)
+    assert f.failure and f.filed == [] and tr.created == 0
+    assert s.items["s1#L4"]["status"] == "approved"
