@@ -1453,13 +1453,6 @@ def weekly_late(status_read: CliRead, now: datetime) -> bool:
     return _on_hold(status.get("overseer_next")) or weekly_overdue(status_read, now)
 
 
-def weekly_next_left_out(status_read: CliRead) -> bool:
-    """Whether *status_read* speaks of the weekly check but not of its next
-    run, as ``status --fast`` does: it cannot then say it is on hold."""
-    status = status_read.data if status_read.ok and isinstance(status_read.data, dict) else {}
-    return "overseer_last_run" in status and "overseer_next" not in status
-
-
 def _miner_days_since(last_run: str | None, now: datetime) -> int | None:
     dt = _parse_dt(last_run)
     if dt is None:

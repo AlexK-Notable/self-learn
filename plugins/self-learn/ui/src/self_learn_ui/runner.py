@@ -21,8 +21,7 @@ in 10 §1's "Verb runner" row and built at task U4. It owns two things
 server-wide, so concurrent tabs never race the git index; (2) a forced
 ledger refresh after every verb, from the exit status alone — never by
 parsing stdout (07 §4 contract 2, restated at 09 §3). Interrupting a pane
-session first (P1-4) is the routes' own step, before they call the runner
-(``routes._interrupt_pane``).
+session first (P1-4) is the routes' own step, before they call the runner.
 """
 
 from __future__ import annotations

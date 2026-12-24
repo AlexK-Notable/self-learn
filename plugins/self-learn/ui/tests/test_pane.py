@@ -485,35 +485,6 @@ async def test_interrupt_active_session_with_no_live_session_at_all() -> None:
     assert await manager.interrupt_active_session(RECORD_ID) is False
 
 
-async def test_interrupt_active_session_waits_for_a_close_already_under_way() -> None:
-    """UI-S6: `q` takes the session out of the manager's hands at once; its
-    agent can write until the close has ended."""
-    import asyncio
-
-    gate = asyncio.Event()
-
-    class Slow(FakeEngine):
-        async def close(self) -> None:
-            await gate.wait()
-            await super().close()
-
-    engine = Slow(turns=[[Result("success", 0.0, None)]])
-    manager, *_ = _manager(engines={RECORD_ID: engine})
-    await _start_and_join(manager, RECORD_ID)
-    closing = asyncio.create_task(manager.close(RECORD_ID))
-    await asyncio.sleep(0)
-    assert manager.active_record_id is None
-    closing.cancel()  # whoever asked for it is gone; the close goes on
-
-    waiting = asyncio.create_task(manager.interrupt_active_session(RECORD_ID))
-    done, _ = await asyncio.wait({waiting}, timeout=0.05)
-    assert not done and engine.close_calls == 0
-    assert await manager.interrupt_active_session("lrn-bb000002") is False  # only this lesson
-    gate.set()
-    assert await waiting is True and engine.close_calls == 1
-    assert await manager.interrupt_active_session(RECORD_ID) is False
-
-
 # ----------------------------------------------------------- cap hit / errors
 
 
@@ -1246,7 +1217,6 @@ class TestNonBlockingStart:
         await asyncio.sleep(0)  # parked at the gate
 
         teardown = asyncio.create_task(manager.interrupt_active_session(RECORD_ID))
-        await asyncio.sleep(0)  # the shutdown's own task is made
         await asyncio.sleep(0)  # dispose issued the cancel; engine swallowed it
         engine.gate.set()  # the orphan runs on — into the identity guard
         assert await teardown is True

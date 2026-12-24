@@ -338,7 +338,7 @@ class TestHomeRoute:
 
     def test_every_page_says_the_weekly_check_is_on_hold(self, tmp_path, monkeypatch):
         """UI-B5: `status --fast` has no `overseer_next`, so the header of a
-        page other than Home asks the full status for the hold."""
+        page other than Home reads the full status, as Home does."""
         sb = make_env(tmp_path)
         monkeypatch.setattr(ledger_mod, "mine_status", lambda home, **kw: CliRead(data={
             "last_run": NOW.isoformat(), "stale": False, "runs": [_run()]}))
@@ -356,6 +356,19 @@ class TestHomeRoute:
         for path in ("/header/jobs", "/"):
             text = _client(sb).get(path).text
             assert "All jobs ran on time" in text and "on hold" not in text
+
+    def test_no_page_gives_the_all_clear_when_the_status_could_not_be_read(self, tmp_path, monkeypatch):
+        """UI-B5: a fast read that looks complete cannot stand in for it."""
+        sb = make_env(tmp_path)
+        monkeypatch.setattr(ledger_mod, "mine_status", lambda home, **kw: CliRead(data={
+            "last_run": NOW.isoformat(), "stale": False, "runs": [_run()]}))
+        monkeypatch.setattr(ledger_mod, "status_fast", lambda home, **kw: CliRead(data={
+            "overseer_last_run": datetime.now(timezone.utc).isoformat(), "buckets": []}))
+        monkeypatch.setattr(ledger_mod, "status", lambda home, **kw: CliRead(data=None, error="boom"))
+        for path in ("/header/jobs", "/"):
+            text = _client(sb).get(path).text
+            assert "Job status could not be read" in text
+            assert "All jobs ran on time" not in text
 
     def test_a_rule_row_shows_its_words_and_folds_its_four_choices(self, tmp_path, monkeypatch):
         sb = make_env(tmp_path)

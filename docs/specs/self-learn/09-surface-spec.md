@@ -1384,7 +1384,9 @@ permission surface of §4.3).
   Host/token/POST pins this is **~50 lines of middleware + renderer
   configuration — in scope for v1, not optional hardening**.
 - **Header reads (2026-11-01 performance amendment):** the jobs line uses
-  `status --json --fast` plus `mine status --json`. Health and Bucket pass
+  the full `status --json` Home shows, which alone carries
+  `overseer_next`, plus `mine status --json`; when the status cannot be
+  read the line says so. Health and Bucket pass
   their already-read full status to that background header request. Home
   supplies its already-built jobs line. Jobs and inbox-count fragments use
   a 30-second cache, invalidated by the existing refresh hub generation;
@@ -1459,11 +1461,7 @@ permission surface of §4.3).
   ≤2.5 s under the tuned constants), then runs the verb — never concurrently (the pane agent holds
   live write permission on the exact files the verb is about to
   `git mv`/`git rm`; an unserialized agent write could resurrect a
-  resolved record as a duplicate pending file). A session that has not
-  stopped within 30 seconds **refuses the verb** instead: nothing runs,
-  the page says the lesson's agent is still stopping and to try again
-  in a moment, and the lesson stays refused until the shutdown, which
-  goes on by itself, has ended; a bulk loop stops at that item. Sentinel
+  resolved record as a duplicate pending file). Sentinel
   hold/heartbeat/release is entirely inside the verb (08 §1); the
   server holds nothing, so a service up for weeks holds the autosync
   pause for zero seconds beyond each verb's own window (07 §4

@@ -82,18 +82,21 @@ def test_fast_header_rejects_invalid_body_like_full_status(tmp_path, valid_pendi
         assert full_bucket[key] == fast_bucket[key]
 
 
-def test_header_uses_fast_status_and_expires_on_refresh_and_ttl(tmp_path, monkeypatch):
+def test_header_makes_two_reads_and_expires_on_refresh_and_ttl(tmp_path, monkeypatch):
     sb = make_env(tmp_path)
     calls = []
+    # The weekly check ran and has a next run, as on a real ledger.
+    data = {"home_state": "ok", "runs": [], "overseer_next": "2026-11-08T04:15:00",
+            "overseer_last_run": datetime.now(timezone.utc).isoformat()}
     def invoke(args, **kw):
         calls.append(args)
-        return models.CliRead(data={"home_state": "ok", "runs": []})
+        return models.CliRead(data=data)
     monkeypatch.setattr(ledger, "_invoke_json", invoke)
     with _client(sb) as client:
         first = client.get("/header/jobs")
         assert first.status_code == 200 and "jobs-line" in first.text
         # the two reads now run at the same time, so their order is not fixed
-        assert sorted(calls) == [["mine", "status", "--json"], ["read", "status", "--args", '{"fast": true}']]
+        assert sorted(calls) == [["mine", "status", "--json"], ["read", "status", "--args", "{}"]]
         assert client.get("/header/jobs").text == first.text
         assert len(calls) == 2
         client.app.state.refresh_hub.force_refresh("front")
@@ -215,7 +218,6 @@ def test_health_search_cache_cannot_extend_header_status_lifetime(tmp_path, monk
     sb = make_env(tmp_path)
     monkeypatch.setattr(ledger, "report", lambda home: models.CliRead(data={}))
     monkeypatch.setattr(ledger, "status", lambda home: models.CliRead(data={"steward_hold": "old hold"}))
-    monkeypatch.setattr(ledger, "status_fast", lambda home: models.CliRead(data={"steward_hold": "new hold"}))
     monkeypatch.setattr(ledger, "mine_status", lambda home: models.CliRead(data={"runs": []}))
     with _client(sb) as client:
         assert client.get("/report/body").status_code == 200
@@ -223,15 +225,15 @@ def test_health_search_cache_cannot_extend_header_status_lifetime(tmp_path, monk
         cache = client.app.state.humane_jobs_line
         stamp, line = cache["line"]
         cache["line"] = (stamp - 31, line)
+        for entry in client.app.state.read_cache._entries.values():
+            entry.stamp -= 31
         # A cached Health search must not re-seed its older status snapshot.
         assert client.get("/report?q=rule", headers={"HX-Request": "true"}).status_code == 200
-        # Both holds word the header identically, so observe which read the
-        # header actually requests as well as the rendered positive control.
         reads = []
-        def fast(home):
+        def newer(home):
             reads.append(home)
             return models.CliRead(data={"steward_stale": True})
-        monkeypatch.setattr(ledger, "status_fast", fast)
+        monkeypatch.setattr(ledger, "status", newer)
         header = client.get("/header/jobs")
         assert "The nightly review is behind" in header.text
         assert reads == [sb.ledger]
@@ -245,15 +247,14 @@ def test_page_drops_header_seed_if_refresh_arrives_during_read(tmp_path, monkeyp
     monkeypatch.setattr(ledger, "report", lambda home: models.CliRead(data={}))
     monkeypatch.setattr(ledger, "mine_status", lambda home: models.CliRead(data={"runs": []}))
     calls = []
-    def fast(home):
-        calls.append(home)
-        return models.CliRead(data={"steward_stale": True})
-    monkeypatch.setattr(ledger, "status_fast", fast)
     with _client(sb) as client:
-        def old_status(home):
+        def status(home):
+            calls.append(home)
+            if len(calls) > 1:
+                return models.CliRead(data={"steward_stale": True})
             client.app.state.refresh_hub.force_refresh("front")
             return models.CliRead(data={"steward_hold": "old hold"})
-        monkeypatch.setattr(ledger, "status", old_status)
+        monkeypatch.setattr(ledger, "status", status)
         response = client.get(path, follow_redirects=False)
         assert response.status_code == 200 and 'class="site-header"' in response.text
         if path in LATE:  # the slow read runs in the section the page loads itself
@@ -262,7 +263,7 @@ def test_page_drops_header_seed_if_refresh_arrives_during_read(tmp_path, monkeyp
         assert "jobs-line" in header.text
         assert "The nightly review is behind" in header.text
         assert "on hold" not in header.text
-        assert calls == [sb.ledger]
+        assert calls == [sb.ledger, sb.ledger]
 
 
 @pytest.mark.parametrize("failed", [models.CliRead(data=None, error="unavailable"),

@@ -38,7 +38,7 @@ from starlette.responses import StreamingResponse
 from self_learn.hosts import HOST_MODES
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
-from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view, uilog
+from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view
 from .keymap import keymap_as_dicts, keymap_json
 from .prefetch import DetailPrefetchCache
 from .sse import envelope_applying, envelope_banner, envelope_bulk_progress, event_stream
@@ -530,32 +530,6 @@ def _pane_manager(request: Request) -> "pane.PaneManager | None":
     return getattr(request.app.state, "pane_manager", None)
 
 
-#: How long a click waits for a pane session to stop before it is refused.
-#: The engine's own interrupt gives up after seconds.
-_INTERRUPT_LIMIT_SECS = 30.0
-
-
-async def _interrupt_pane(request: Request, record_id: str) -> runner.RunResult | None:
-    """Interrupt-first (09 §3 P1-4): stop the pane session on *record_id*,
-    when there is one, before a verb runs on it. ``None``: no agent can
-    write to it any more, so the verb may run. Otherwise the refusal to
-    show in place of the verb's own failure: the agent is still stopping,
-    and the verb must not run beside it. The shutdown goes on without this
-    click, and the manager keeps the lesson blocked until it ends."""
-    manager = _pane_manager(request)
-    if manager is None:
-        return None
-    try:
-        await asyncio.wait_for(manager.interrupt_active_session(record_id), _INTERRUPT_LIMIT_SECS)
-    except TimeoutError:
-        uilog.log(f"pane: the session on {record_id} did not stop within "
-                  f"{_INTERRUPT_LIMIT_SECS:.0f}s; the action was refused")
-        return runner.RunResult(1, stderr=(
-            "The agent working on this lesson is still stopping, so nothing was done. "
-            "Try again in a moment."))
-    return None
-
-
 def _render(request: Request, name: str, ctx: dict[str, Any], status_code: int = 200) -> HTMLResponse:
     context = {**_base_ctx(request), "queue_suffix": _queue_suffix(request), **ctx}
     return _templates(request).TemplateResponse(request, name, context, status_code=status_code)
@@ -636,15 +610,12 @@ def header_jobs(request: Request) -> HTMLResponse:
         reads = _gather(
             request,
             status=(lambda: seeded[1]) if seeded is not None and now - seeded[0] < _JOBS_LINE_TTL_SECS
-            else (lambda: _status_fast_read(request)),
+            else (lambda: _status_read(request)),
             mine=lambda: _mine_read(request),
         )
-        # `status --fast` leaves the weekly check's next run out, and with it
-        # a hold: the full status Home shows (shared with it) then says.
+        # The full status, the one Home shows and shares: `status --fast`
+        # leaves the weekly check's next run out, and with it a hold.
         status = reads["status"]
-        if models.weekly_next_left_out(status):
-            full = _status_read(request)
-            status = full if full.ok else status
         # The switched-off state is read only when it matters: a hold or an
         # old last run is no problem then.
         weekly_off = (models.weekly_late(status, datetime.now(timezone.utc))
@@ -756,11 +727,6 @@ def _list_read(request: Request) -> ledger.CliRead:
 def _status_read(request: Request) -> ledger.CliRead:
     home = _home(request)
     return _read(request, "status", lambda: ledger.status(home))
-
-
-def _status_fast_read(request: Request) -> ledger.CliRead:
-    home = _home(request)
-    return _read(request, "status-fast", lambda: ledger.status_fast(home))
 
 
 def _report_read(request: Request) -> ledger.CliRead:
@@ -2449,12 +2415,14 @@ async def action_confirm(
     # 09 §3 P1-4 / P3-8: resolving a record under active iteration
     # interrupts FIRST, at verb dispatch — never concurrently with a
     # live pane session's writes to the very files this verb is about
-    # to git mv/rm. One that is still stopping refuses the verb.
-    result = await _interrupt_pane(request, record_id)
-    if result is None:
-        await _publish_applying(request, verb, record_id, "start")
-        result = await runner_seam.run(argv)
-        await _publish_applying(request, verb, record_id, "done" if result.ok else "error")
+    # to git mv/rm.
+    manager = _pane_manager(request)
+    if manager is not None:
+        await manager.interrupt_active_session(record_id)
+
+    await _publish_applying(request, verb, record_id, "start")
+    result = await runner_seam.run(argv)
+    await _publish_applying(request, verb, record_id, "done" if result.ok else "error")
 
     if not result.ok:
         _force_refresh(request, f"record:{record_id}")
@@ -2895,13 +2863,9 @@ async def commit_drift_confirm(
         return _read_failed_bar(request, kind, record_id, target, (
             f"The changes were committed, but the approval was not retried: the ledger could "
             f"not be read just now ({record_id}). Reload the page and approve again."))
-    if await _interrupt_pane(request, record_id) is not None:
-        _force_refresh(request, f"record:{record_id}")
-        return await _failed_verb_bar(
-            request, home, kind=kind, record_id=record_id, dest=dest, event=event,
-            target=target, dest_touched=dest_touched,
-            error_text="The changes were committed, but the approval was not retried: the agent "
-                       "working on this lesson is still stopping. Approve again in a moment.")
+    manager = _pane_manager(request)
+    if manager is not None:
+        await manager.interrupt_active_session(record_id)
     # §2.1: the retry argv must carry `--json`, exactly like
     # action_confirm's own `as_json=verb in _EVIDENCE_VERBS` (:1286) —
     # without it `RunResult.evidence` is `None` and the surface degrades
@@ -3516,15 +3480,9 @@ async def proposal_confirm(
     # under active iteration interrupts that session before the verb runs.
     # Bucket sessions never match a record id here — they hold zero write
     # allowance, so they survive the confirm by construction (09 §4.5).
-    if await _interrupt_pane(request, record_id) is not None:
-        # The slot is already clear (above), so the refusal says so.
-        _force_refresh(request, f"record:{record_id}")
-        return _proposal_gone(
-            request, kind, record_id,
-            error="The agent working on this lesson is still stopping, so nothing was done and its "
-                  "suggestion was closed. In a moment, use the lesson's own buttons.",
-            known=known,
-        )
+    manager = _pane_manager(request)
+    if manager is not None:
+        await manager.interrupt_active_session(record_id)
 
     await _publish_applying(request, prop.verb, record_id, "start")
     result = await runner.run(argv)
@@ -3786,21 +3744,16 @@ async def retire_bulk(
     runner = request.app.state.runner
     id_list = [i for i in ids.split(",") if i]
     hub = getattr(request.app.state, "app_hub", None)
+    manager = _pane_manager(request)
 
     failed_id: str | None = None
-    refused = None
     done = 0
     total = len(id_list)
     for record_id in id_list:
         # Same interrupt-first rule as action_confirm — "by keypress OR
-        # by a bulk loop reaching it" (09 §3). Refused: the loop stops at
-        # this item, as at one whose verb failed.
-        refused = await _interrupt_pane(request, record_id)
-        if refused is not None:
-            failed_id = record_id
-            if hub is not None:
-                await hub.publish(envelope_bulk_progress(done, total, failed_id))
-            break
+        # by a bulk loop reaching it" (09 §3).
+        if manager is not None:
+            await manager.interrupt_active_session(record_id)
         # §5.6/F5 fix: publish BEFORE the item runs, so item 1 is
         # narrated rather than silent — this frame IS the open; no
         # separate pre-loop frame (it would be byte-identical to item
@@ -3836,8 +3789,7 @@ async def retire_bulk(
         return _render(
             request,
             "partials/error_strip.html",
-            {"error": f"bulk retire stopped at {failed_id}"
-                      + (f": {refused.stderr}" if refused is not None else "")},
+            {"error": f"bulk retire stopped at {failed_id}"},
             status_code=200,
         )
     return RedirectResponse(url=_place_return(scope, name, "?queue=1"), status_code=303)
