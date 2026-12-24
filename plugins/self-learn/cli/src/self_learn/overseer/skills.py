@@ -1048,6 +1048,7 @@ def _preview_once_written(
         dr = verbs.route_dry_run(
             home, item.id, dest=line.fields.get("dest"),
             note=line.fields.get("note"),
+            follow_up=batch._sheet_follow_up(line.fields),  # noqa: SLF001 -- the real run's own mapping
             hook_input=line.fields.get("hook"),
             rules_paths=line.fields.get("rules_paths"),
             allow_empty_glob=bool(line.fields.get("allow_empty_glob", False)),

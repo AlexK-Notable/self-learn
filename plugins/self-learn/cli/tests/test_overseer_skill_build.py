@@ -957,6 +957,16 @@ def test_a_build_preview_sets_aside_only_the_not_owned_yet_refusal(env):
     assert skills.preview_for_step(env.home, preview, sheet, rewrite) is preview
 
 
+def test_a_build_preview_refuses_a_secret_in_a_line_s_follow_up(env):
+    _lesson(env, RID)
+    sheet = [batch.SheetItem(n=1, id=RID, verb="route", fields={
+        "dest": f"new-skill:{NAME}", "follow_up": "rotate " + "ghp_" + "Ab1" * 12})]
+    preview = batch.DryRunResult(items=[batch.DryRunItem(
+        n=1, id=RID, verb="route", state="would-refuse", detail=_sk2_refusal(RID), kind="bad-line")])
+    item, = [skills._preview_once_written(env.home, i, line, NAME) for i, line in zip(preview.items, sheet)]
+    assert item.state == "would-refuse" and "secret scan hit" in item.detail
+
+
 def test_a_build_no_line_of_which_would_move_a_lesson_in_drops_its_pair(env):
     """Gate r1 MINOR: before, a build whose every line refused for another
     reason was written first and stood live and owned with no lesson."""
