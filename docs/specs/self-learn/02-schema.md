@@ -5180,21 +5180,6 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   (`locate`, `record`, `lessons`, `buckets`, `bucket`) and an inbox
   item's page reads (`inbox-item`, `packet`, `weekly-report`,
   `host-state`) are below, and then the remaining pages' reads.
-  - `user-model` (§3a.14–16) serves the You page. `reading.turns` and
-    `reading.conversations` count successful reading only. `reading.skipped`
-    gives passed-over turns, distinct conversations, and the first and last
-    skipped dates (`from` can be null for an older bookmark that lacks a start).
-    Beliefs keep their `strength` sentence and include `evidence` with counts
-    of supporting and opposing moments, distinct supporting conversations,
-    the first and last supporting dates, and a date per moment on each side.
-    `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
-    with `held` and `since`, the timestamp of its oldest active draft or null.
-    Foresight verdicts are counted by decision week (Monday dates, oldest
-    first), and each recent guess includes its reason and when it was made.
-    Evidence dates, skipped dates, and decision weeks use the owner's local
-    calendar.
-    `argued_past` gives summaries of cases outside the current `argued` list,
-    newest first, including the verdict and the person's answer, if any.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
   for ledger-only items and for transcript quotes within the budgets below.
@@ -5553,8 +5538,23 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     `placement`, `reason` why the check could not run or what a placement
     check found, and `recent` that check's last observations, `{at, state,
     observed}`, newest first, at most the three the sweep keeps.
-  - `user-model`: the model of the user (§3a.14). `user-discussion` (`id`):
-    one conversation about it (§3a.15).
+  - `user-model` (§3a.14–16) serves the You page. `reading.turns` and
+    `reading.conversations` count successful reading only. `reading.skipped`
+    gives passed-over turns, distinct conversations, and the first and last
+    skipped dates (`from` can be null for an older bookmark that lacks a start).
+    Beliefs keep their `strength` sentence and include `evidence` with counts
+    of supporting and opposing moments, distinct supporting conversations,
+    the first and last supporting dates, and a date per moment on each side.
+    `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
+    with `held` and `since`, the timestamp of its oldest active draft or null.
+    Foresight verdicts are counted by decision week (Monday dates, oldest
+    first), and each recent guess includes its reason and when it was made.
+    Evidence dates, skipped dates, and decision weeks use the owner's local
+    calendar.
+    `argued_past` gives summaries of cases outside the current `argued` list,
+    newest first, including the verdict and the person's answer, if any.
+  - `user-discussion` (`id`): one conversation about the model of the
+    user (§3a.15).
 
   Two of the older reads carry more than their pages show. `report` has
   `flow`, `{total, cells: [{source, outcome, placement_class, n}]}`: every
