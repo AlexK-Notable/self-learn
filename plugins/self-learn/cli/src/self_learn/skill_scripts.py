@@ -64,14 +64,21 @@ def _held(home: Path, row: dict) -> Path:
 
 
 def _save(home: Path, records: list[dict], subject: str, extra: tuple[Path, ...] = (), *, trailers: str = "",
-          intent: intents.Intent | None = None) -> None:
+          intent: intents.Intent | None = None) -> str | None:
     path = home / INDEX
+    text = json.dumps({"version": 1, "scripts": records}, indent=2) + "\n"
     if intent is None:
+        if not extra and path.is_file() and path.read_bytes() == text.encode():
+            # Nothing to commit (a held activation failing as before). Git would
+            # refuse, and the intent left open would stop the ledger once the
+            # caller, a rename say, changes the index again under the same lock.
+            return None
         intent = intents.begin(home, "skill-scripts", [path, *extra], subject)
-    fsops.atomic_write(path, json.dumps({"version": 1, "scripts": records}, indent=2) + "\n", fsync=True)
+    fsops.atomic_write(path, text, fsync=True)
     intents.complete(intent)
-    gitops.stage_and_commit(home, [path, *extra], "self-learn: " + subject, "S-160 script lifecycle" + ("\n\n" + trailers if trailers else ""))
+    sha = gitops.stage_and_commit(home, [path, *extra], "self-learn: " + subject, "S-160 script lifecycle" + ("\n\n" + trailers if trailers else ""))
     intents.finish(intent)
+    return sha
 
 
 def _eligible(home: Path, skill: str) -> Path:
@@ -110,6 +117,10 @@ def draft(home: Path | str, skill: str, *, text: str, name: str, usage: str, not
         records = rows(home)
         same = next((r for r in records if (r["skill"], r["name"], r["version"]) == (skill, name, digest)), None)
         if same is not None:
+            if same.pop("closed", None) is not None:
+                # Its skill was retired and written again: the draft waits anew.
+                records.append(records.pop(records.index(same)))
+                _save(home, records, f"script draft {skill}/{name} reopened")
             return same
         target = skill_writer.skill_dir(_eligible(home, skill), skill) / "scripts" / name
         if (target.exists() or links.is_any_link(target)) and not any(r["skill"] == skill and r["name"] == name and r["state"] == "active" for r in records):
@@ -144,6 +155,78 @@ def draft(home: Path | str, skill: str, *, text: str, name: str, usage: str, not
         records.append(row)
         _save(home, records, subject, (path, proposal), intent=intent)
         return row
+
+
+def carry_rows(home: Path, old: str, new: str, *, case: str | None, by: str) -> str | None:
+    """A rename's step for the script index: the rows of *old* and their held
+    files move to *new*, in one commit (``None``: nothing to move). The caller
+    holds the ledger lock and has made sure no script of *old* is active.
+
+    An approval's review commit names the skill it was given for, so an
+    approved version not yet active goes back to a draft for a fresh review.
+    Rows closed by an earlier retirement of *old* stay. A version *new*
+    already has a row for (from a retired skill of that name) keeps that row,
+    open again, and the one under *old* is closed."""
+    records = rows(home)
+    stamp = {"at": chrono.now_iso(), "case": case, "by": by}
+    moves: list[tuple[Path, Path]] = []
+    proposals: dict[Path, str] = {}
+    last: list[dict] = []
+    found = [r for r in records if r["skill"] == old and "closed" not in r]
+    for row in found:
+        twin = next((r for r in records if (r["skill"], r["name"], r["version"]) == (new, row["name"], row["version"])), None)
+        if twin is not None:
+            row["closed"] = {**stamp, "note": f"{new} already has this version"}
+            twin.pop("closed", None)
+            last.append(twin)
+            continue
+        source = _held(home, row).parent
+        row["skill"] = new
+        target = _held(home, row).parent
+        _safe(home, source / "draft")
+        _safe(home, target / "draft")
+        renames: dict[str, str] = {}
+        review = row.get("review") or {}
+        if row["state"] == "approved":
+            row.setdefault("superseded_reviews", []).append(dict(review, superseded=True))
+            row.update(state="drafted", review=None)
+            row.pop("activation_error", None)
+            renames["review.jsonl"] = "superseded-review-" + uuid.uuid4().hex + ".jsonl"
+        elif review.get("transcript"):
+            review["transcript"] = names.relative_key(home, target / "review.jsonl")
+        for path in sorted(source.iterdir()) if source.is_dir() else ():
+            moves.append((path, target / renames.get(path.name, path.name)))
+            if path.name == "proposal.json":
+                proposals[target / path.name] = json.dumps({**json.loads(path.read_text(encoding="utf-8")), "skill": new})
+        last.append(row)
+    if not found:
+        return None
+    # Last in the index is the newest of its name.
+    records = [r for r in records if not any(r is moved for moved in last)] + last
+    subject = f"script rows carried {old} → {new}"
+    touched = [path for pair in moves for path in pair]
+    intent = intents.begin(home, "skill-scripts", [home / INDEX, *touched], f"self-learn: {subject}")
+    for path, target in moves:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+    for path, text in proposals.items():
+        fsops.atomic_write(path, text, mode=0o600, preserve_mode=False)
+    skill_writer._prune_empty_dirs(home / "skill-scripts" / old)
+    return _save(home, records, subject, tuple(touched), intent=intent)
+
+
+def close_rows(home: Path, skill: str, *, case: str | None, by: str) -> str | None:
+    """A retirement's step for the script index: every row of *skill* is
+    closed, in one commit (``None``: nothing to close). A closed row keeps its
+    history, is never sent for review or activated, and opens again only when
+    the same version is drafted for a skill written again under that name.
+    The caller holds the ledger lock."""
+    records = rows(home)
+    found = [r for r in records if r["skill"] == skill and "closed" not in r]
+    for row in found:
+        row.update(state="drafted", closed={"at": chrono.now_iso(), "case": case, "by": by, "note": "the skill was retired"})
+        row.pop("activation_error", None)
+    return _save(home, records, f"script rows closed {skill}") if found else None
 
 
 def get(home: Path | str, ident: str) -> dict:
@@ -215,6 +298,8 @@ def review(home: Path | str, ident: str, *, note: str, run: str | None = None) -
         row = _get(records, ident)
         _eligible(home, row["skill"])
         text = _fresh(home, records, row)
+        if "closed" in row:
+            raise ValueError("this draft was closed with its skill; draft it again")
         if row["review"] is not None:
             raise ValueError("one review per version, ever")
         check = screen(text)
@@ -1122,7 +1207,7 @@ def review_pending(
     except Exception as exc:
         return [f"script reviews unavailable: index unreadable ({type(exc).__name__}); drafts left unchanged"]
     for row in pending:
-        if row["state"] != "drafted" or row["review"] is not None:
+        if row["state"] != "drafted" or row["review"] is not None or "closed" in row:
             continue
         label = f"script {row['skill']}/{row['name']}"
         latest = [r for r in pending if (r["skill"], r["name"]) == (row["skill"], row["name"])][-1]
