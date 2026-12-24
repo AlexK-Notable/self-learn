@@ -5811,6 +5811,9 @@ lock, secret-scans each (a hit stores `text: null` and the rule in
 `redacted`), and commits. When the ledger is STOPPED it keeps the rows in
 `<cache>/workspace/<item-id>/pending.jsonl` (`t: null`); the next append
 that gets the lock seals them first, in order, and removes the file.
+The first flush saves a separate `pending_id` for each queued row before
+numbering it and carries that id into the transcript so a retry skips
+rows whose ids are already there.
 
 **The other inbox files** (each append-only and committed):
 `attention/choices.jsonl` (`{id: chc-…, at, item, item_kind, subject, how,

@@ -1862,6 +1862,7 @@ def _dispatch_replace(
         return ItemResult(
             n=item.n, id=item.id, verb=item.verb, rc=rc, state="refused",
             detail=f"{refusal_text(exc)} -- {made}", evidence=made,
+            committed_before_refusal=getattr(exc, "committed_before_refusal", False),
             kind=refusal_kind(exc, rc=rc, state="refused"),
         )
     if f.get("dest") == REFUSED_HOOK_DESTINATION and result.new_record_id:

@@ -8688,6 +8688,8 @@ def replace_lesson(
             setattr(exc, "replace_made", _half_merge_note(
                 home, plan.new_id, plan.also_todo[n:]
             ))
+            # A retry may have found the primary commit already in place.
+            setattr(exc, "committed_before_refusal", result is not None)
             raise
         warnings += merged.warnings
         result = result or merged

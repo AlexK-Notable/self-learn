@@ -1015,18 +1015,20 @@ def _inspect(home: Path, f: Path, *, for_clear: bool = False) -> tuple[Intent | 
             from .primitives._capture_windows import checked_path
 
             checked_path(home, f)
-        clearable = f.is_file()
+        clearable = stat.S_ISREG(f.lstat().st_mode)
         data = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return None, f"unreadable intent file ({exc})", clearable
     # A broken record can still name another transaction. Check before
     # parsing so a missing field cannot turn a mismatch into a deletion.
-    if for_clear and isinstance(data, dict) and data.get("id", f.stem) != f.stem:
-        return None, "intent id differs from its filename", False
+    if isinstance(data, dict) and data.get("id", f.stem) != f.stem:
+        clearable = False
+        if for_clear:
+            return None, "intent id differs from its filename", False
     try:
         intent = _from_dict(home, data)
     except (ValueError, KeyError) as exc:
-        return None, f"unresolvable intent ({exc})", clearable and not (for_clear and os.name == "nt")
+        return None, f"unresolvable intent ({exc})", clearable and os.name != "nt"
     except (TypeError, AttributeError) as exc:
         return None, f"unresolvable intent ({exc})", False
     if os.name == "nt":
@@ -1034,7 +1036,7 @@ def _inspect(home: Path, f: Path, *, for_clear: bool = False) -> tuple[Intent | 
             _windows_intent(home, f, data)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return None, f"unresolvable intent ({exc})", False
-    return intent, None, clearable and intent.id == f.stem
+    return intent, None, clearable
 
 
 def stopped_on_disk(home: Path | str) -> list[dict]:

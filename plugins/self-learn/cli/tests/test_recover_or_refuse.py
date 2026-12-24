@@ -503,6 +503,34 @@ class TestClearStopped:
             intents.clear_stopped(env.ledger, path.stem)
         assert path.is_symlink()
 
+    @pytest.mark.parametrize("platform, shape", [
+        ("posix", "wrong-id"), ("nt", "wrong-id"), ("nt", "missing-key"),
+        pytest.param("posix", "link", marks=pytest.mark.skipif(
+            os.name == "nt", reason="making a link needs a privilege on Windows")),
+    ])
+    def test_reader_and_clear_agree_on_unsafe_entries(self, env, monkeypatch, platform, shape):
+        from types import SimpleNamespace
+
+        from self_learn.primitives import _capture_windows
+
+        home = env.ledger
+        path = intents.intents_dir(home) / "deadbeef0006.json"
+        path.parent.mkdir(exist_ok=True)
+        if shape == "link":
+            target = path.with_suffix(".txt")
+            target.write_text("{half", encoding="utf-8")
+            path.symlink_to(target)
+        else:
+            inner = "deadbeef0005" if shape == "wrong-id" else path.stem
+            path.write_text(json.dumps({"id": inner}), encoding="utf-8")
+        monkeypatch.setattr(intents, "os", SimpleNamespace(name=platform))
+        monkeypatch.setattr(_capture_windows, "checked_path", lambda _root, p: p)
+        (entry,) = intents.stopped_on_disk(home)
+        assert entry["entry"] == path.name
+        with pytest.raises(intents.LedgerStoppedError, match=path.name):
+            intents.clear_stopped(home, path.stem)
+        assert entry["clearable"] is False
+
     def test_clear_checks_windows_steps_even_on_a_marked_intent(self, env, monkeypatch):
         from types import SimpleNamespace
 
