@@ -2272,6 +2272,9 @@ def gather(
                         suspects_dismissed.append(
                             {
                                 "id": record.id,
+                                "scope": bucket.scope,
+                                "bucket": bucket.name,
+                                **resolve_title(record),
                                 "ref": entry.get("ref"),
                                 "ts": entry.get("ts"),
                                 "dismissed_at": entry.get("dismissed_at"),
@@ -2341,7 +2344,9 @@ def gather(
                     deferred.append(
                         {
                             "id": record.id,
+                            "scope": bucket.scope,
                             "bucket": bucket.name,
+                            **resolve_title(record),
                             "until": str(record.deferred_until),
                             # positive = past due; filled below
                             "overdue_days": None,
@@ -2389,6 +2394,8 @@ def gather(
         # these split it by where a lesson loads, and count the last 30 days.
         "placements": placement_counts.live_split(live_records),
         "placements_recent": placement_counts.window_counts(home, all_records, today),
+        # Every lesson once, from its source to what became of it.
+        "flow": placement_counts.flow(all_records),
         "routed_live": sorted(
             routed_live, key=lambda r: -(r["routed_days_ago"] or 0)
         ),

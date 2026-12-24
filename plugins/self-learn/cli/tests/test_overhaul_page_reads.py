@@ -95,6 +95,47 @@ def test_library_pages_one_walk_per_request_and_scoped_counts(home, monkeypatch)
     assert reset["restarted"] and reset["rows"][0]["id"] == "lrn-00000064"
 
 
+def test_library_all_returns_every_lesson_in_one_answer(home, monkeypatch):
+    active = [seed(home, i) for i in range(60)]
+    project = seed(home, 90, "project")
+    pending = seed(home, 91, status="pending")
+    retired = seed(home, 92, status="superseded", replaced="canon")
+    from self_learn import library_page
+    monkeypatch.setattr(library_page, "read_events", lambda _: [
+        {"record": active[0], "kind": "recurrence-suspect", "nonce": nonce, "ts": ts}
+        for nonce, ts in (("one", "2026-10-05"), ("two", "2026-10-03"))])
+    whole = answer(home, "library", all=True)
+    rows = {r["id"]: r for r in whole["rows"]}
+    assert set(rows) == {*active, project, pending, retired} and whole["matching"] == 63
+    assert whole["next_cursor"] is None
+    row = rows[active[0]]
+    assert (row["category"], row["placement_class"], row["type"], row["source"]) == (
+        "active", "always", "behavior", "teach")
+    assert row["routed_at"] == row["first_routed_at"] == "2026-10-02T03:00:00Z"
+    assert (row["seen_open"], row["first_seen"], row["last_seen"]) == (2, "2026-10-03", "2026-10-05")
+    assert rows[retired]["superseded_by"] == "canon" and rows[pending]["placement_class"] is None
+    assert "original_excerpt" not in row and row["display_title"] == "Before opening sample 0."
+    # One place, all states; then one state of it.
+    assert len(answer(home, "library", all=True, scope="user", name="user")["rows"]) == 62
+    assert [r["id"] for r in answer(home, "library", all=True, scope="user", name="user", view="pending")["rows"]] == [pending]
+    assert [r["id"] for r in answer(home, "library", all=True, scope="project", name="s", view="place")["rows"]] == [project]
+    # The kinds are counted over every readable lesson, on a paged call too.
+    paged = answer(home, "library")
+    assert paged["kind_totals"] == whole["kind_totals"] == {"anti-pattern": 63}
+    assert {(p["scope"], p["name"]): p["kinds"] for p in paged["places"]}["project", "s"] == {"anti-pattern": 1}
+
+
+def test_library_all_dates_a_moved_lesson_by_its_first_placement(home):
+    from self_learn.records import Record
+    path = home / "user/resolved" / (seed(home, 1) + ".md")
+    record = Record.from_path(path)
+    record._fm["history"] = [{"event": "routing", "at": "2026-10-02T03:00:00Z", "by": "steward",
+                              "routing": {"destination": "hook", "routed_at": "2026-09-01T03:00:00Z"}}]
+    record.write(path)
+    row = answer(home, "library", all=True)["rows"][0]
+    assert (row["first_routed_at"], row["routed_at"]) == ("2026-09-01T03:00:00Z", "2026-10-02T03:00:00Z")
+
+
 def test_host_add_info_checks_only_the_registered_bucket_target(home, tmp_path):
     target = tmp_path / "host-repo"
     bucket = home / "projects" / "s"
@@ -151,6 +192,23 @@ def test_history_seeks_beyond_packet_and_verifies_the_case(tmp_path, monkeypatch
     assert len(week["rows"]) == 7 and week["rows"][-1]["total"] == 73
     assert week["rows"][0]["total"] is None
     assert answer(home, "nightly-week", end=str(date.fromisoformat(first["day"]) - timedelta(days=7)))["rows"][-1]["runs"] == 0
+
+
+def test_a_whole_nights_decisions_come_in_one_read_with_full_reasons(tmp_path, monkeypatch):
+    home, ids = _run_world(tmp_path, monkeypatch, ("route",) * 6 + ("reject",) * 5,
+                           lessons=tuple(f"lrn-0000bb{i:02}" for i in range(11)),
+                           because="The shelf record matches.\nThe signed receipt confirms it.")
+    first = answer(home, "nightly-run", run_id="run-cccccccccccc")
+    assert len(first["rows"]) == 8 and first["next"] == 8
+    whole = answer(home, "nightly-run", run_id="run-cccccccccccc", limit=200)
+    assert {r["case_id"] for r in whole["rows"]} == set(ids) and whole["next"] is None
+    row = whole["rows"][0]
+    assert "signed receipt" not in row["reason_excerpt"]
+    reason = answer(home, "case-reason", case_id=row["case_id"])
+    assert "signed receipt confirms it" in row["because"]
+    assert all(row[key] == reason[key] for key in ("because", "question", "confidence"))
+    found = answer(home, "decisions")
+    assert found["by_outcome"] == {"use": 6, "no": 5} and found["by_kind"] == {"decided.steward-run": 1}
 
 
 def test_decisions_counts_deduplicate_digest_and_keep_effects(home, monkeypatch):
@@ -233,7 +291,40 @@ def test_jobs_and_checks_are_observations(home, monkeypatch):
     assert answer(home, "health-detail")["checks"]["pass"] is None
 
 
+def test_each_check_says_what_it_expected_and_of_which_lesson(home):
+    from self_learn.records import Record
+    cache = attention.cache_dir(home)
+    path = home / "user/resolved" / (seed(home, 1) + ".md")
+    record = Record.from_path(path)
+    record.set_premises([{"id": "p1", "claim": "the sample unit stays installed", "source": "case-0000000a",
+                          "probe": {"kind": "package", "name": "sample"}, "holds_if": "changed",
+                          "on_change": "re-decide", "decided_at": "2026-10-02"}])
+    record.write(path)
+    sig = premise_sweep._premise_sig(record.premises[0])
+    old, stamp = "2026-10-01T10:30:00Z", "2026-10-02T10:30:00Z"
+    premise_sweep._store_state(cache, dict(last_finished_at=stamp, probes=2, placement=1))
+    def row(premise, **extra):
+        return {"sweep": stamp, "record": record.id, "premise": premise, "kind": "probe", "state": "ok",
+                "claim": "holds", "shown": "1.2", "observed_at": stamp, "psha": sig, **extra}
+    history = {"p1": [row("p1", sweep=old, observed_at=old, claim="contradicted", shown="1.1"), row("p1")],
+               "p2": [row("p2", psha="a probe the lesson no longer has")],
+               "@reach": [row("@reach", kind="placement", psha="", failing=False)]}
+    premise_sweep._store_history(cache, {(record.id, k): v for k, v in history.items()})
+    checks = {c["label"]: c for c in answer(home, "health-detail")["checks"]["rows"]}
+    one = checks["p1"]
+    assert one["expected"] == "the sample unit stays installed" and one["observed"] == "1.2"
+    assert (one["lesson_title"], one["scope"], one["bucket"], one["kind"]) == (
+        "Before opening sample 1.", "user", "user", "probe")
+    assert one["place"] and one["observed_at"] == stamp
+    assert one["recent"] == [{"at": stamp, "state": "pass", "observed": "1.2"},
+                             {"at": old, "state": "fail", "observed": "1.1"}]
+    assert checks["@reach"]["expected"] == "a session loads the file this lesson was placed in"
+    assert checks["p2"]["expected"] is None
+
+
 @pytest.mark.parametrize("read,args", [
+    ("library", {"all": True, "limit": 5}), ("library", {"all": True, "view": "nowhere"}),
+    ("nightly-run", {"run_id": "aaaaaa", "limit": 201}),
     ("library", {"scope": "user"}), ("library", {"limit": True}), ("library", {"cursor": "raw"}),
     ("decisions", {"from": "2026-13-10"}), ("nightly-run", {"run_id": "../sample"}),
     ("nightly-run", {"run_id": "aaaaaa", "cursor": 0, "case_id": "case-ffffffff"}),

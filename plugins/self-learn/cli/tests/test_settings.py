@@ -585,6 +585,17 @@ def test_setting_row_shows_the_skill_writing_value_the_overseer_obeys(tmp_path, 
     assert row["note"] == settings.skill_writing_misread(home) and row["warn"] is None
 
 
+def test_setting_row_says_what_was_written_when_something_else_governs(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _write_config(home, "provider", "name", "bedrock")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_PROVIDER_NAME", "anthropic")
+    row = settings.setting_row(home, settings.by_name("provider.name"))
+    assert (row["value"], row["configured"], row["active"]) == ("anthropic", "bedrock", True)
+    assert row["env_var"] == settings.by_name("provider.name").env_var and "bedrock" in str(row["hint"])
+    gated = next(s for s in settings.REGISTRY if s.enabled_when is not None and not s.enabled_when("anthropic"))
+    assert settings.setting_row(home, gated)["active"] is False
+
+
 def test_preflight_detail_carries_note_in_both_info_and_warn_branches(tmp_path, monkeypatch):
     """r6-m1(b) (dispatch requirement 4): BOTH of `preflight`'s two
     branches -- the ordinary INFO row AND the WARN/override row -- must

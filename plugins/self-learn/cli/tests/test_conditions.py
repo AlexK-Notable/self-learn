@@ -173,6 +173,13 @@ def test_feed_never_leaks_a_lesson_body_or_telemetry_text(tmp_path):
         {"routed_at": "2026-01-01T00:00:00Z", "destination": "skill-md", "by": "test"}
     )
     written.write(path)
+    # A lesson put off for later has a report row of its own.
+    put_off = make_behavior(record_id="lrn-aa00dead", trigger=f"Before touching {marker}.")
+    path = create_record(home, put_off)
+    written = Record.from_path(path)
+    written.set_status("deferred")
+    written.set_deferred_until("2030-01-01T00:00:00Z")
+    written.write(path)
 
     items = conditions.feed(home)
     rendered = "\n".join(f"{it.key}={it.value}|{it.source}" for it in items)
@@ -183,6 +190,7 @@ def test_feed_never_leaks_a_lesson_body_or_telemetry_text(tmp_path):
     by_key = _item_map(items)
     routed_ids = [row.get("id") for row in by_key["report.routed_live"].value]
     assert "lrn-aa00fead" in routed_ids
+    assert [row.get("id") for row in by_key["report.deferred"].value] == ["lrn-aa00dead"]
 
 
 # ---------------------------------------- own extra mutation (declared.*)

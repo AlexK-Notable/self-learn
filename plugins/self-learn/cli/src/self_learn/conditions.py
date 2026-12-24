@@ -149,6 +149,7 @@ _OVERSEER_RUN_KEYS = ("last_run_at", "last_examined_at")
 _BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "routed_live": ("title", "display_title"),
     "recurrence_suspects": ("title", "display_title"),
+    "deferred": ("display_title",),
 }
 
 

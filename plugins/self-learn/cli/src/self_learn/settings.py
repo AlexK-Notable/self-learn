@@ -2799,6 +2799,7 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
     it"), and this is the one place that text is computed for JSON
     consumers, so the CLI table (`preflight`) and the page can never
     drift apart."""
+    from .record_page import plain as plain_value
     from .settings_plain import plain_for  # deferred: it imports this module
 
     # A value the overseer reads as `off` while the resolver falls
@@ -2812,6 +2813,8 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         value, source = resolve_setting(home, setting)
         note = _fold_note(home, setting, source)
     plain = plain_for(setting.name)
+    written = (config.settings_leaf(home, setting.config_section, setting.config_key)
+               if setting.config_section is not None and setting.config_key is not None else None)
     return {
         "name": setting.name,
         "value": value,
@@ -2831,6 +2834,13 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         # (not hedged as "e.g.") -- `None` unless the answering rung's
         # raw value was actually folded by `validate`, or read as off (above).
         "note": note,
+        # What config.yaml holds for this key, as written: null when it holds
+        # none. An environment variable, an override or an inactive setting
+        # can leave it without effect.
+        "configured": plain_value(written[1]) if written is not None else None,
+        "active": not source.startswith("inactive"),
+        "env_var": setting.env_var,
+        "hint": setting.accepts_hint or setting.validate_hint,
     }
 
 

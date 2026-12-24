@@ -6,7 +6,9 @@ from statistics import median
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import attention, attention_packet, decision_page, gitops, premise_sweep, premises, report, series, serve
+from . import attention, attention_packet, decision_page, gitops, places, premise_sweep, premises, report, series, serve
+from .ledger import discover_buckets
+from .lesson_titles import resolve_title
 
 
 def _instant(value):
@@ -145,6 +147,41 @@ def nightly_week(home: Path, end: date) -> dict:
             "measure": "cases by local completion date of steward run"}
 
 
+def _check_state(row: dict) -> str:
+    if row["state"] == premises.OBS_UNAVAILABLE:
+        return "unavailable"
+    if row.get("failing") is True or row.get("claim") == premises.CLAIM_CONTRADICTED:
+        return "fail"
+    if row.get("failing") is False or row.get("claim") == premises.CLAIM_HOLDS:
+        return "pass"
+    return "unjudged"
+
+
+def _short(text: object) -> str:
+    return attention_packet.redact_text(str(text or ""))[:240]
+
+
+def _checked_lessons(home: Path, ids: set[str]) -> dict[str, tuple]:
+    """``{lesson id: (record, what a check row says of its lesson)}``."""
+    labels = places.bucket_places(discover_buckets(home)) if ids else {}
+    return {record.id: (record, dict(
+                lesson_title=resolve_title(record)["display_title"], scope=bucket.scope,
+                bucket=bucket.name, place=labels.get((bucket.scope, bucket.name), {}).get("label")))
+            for bucket, record in (report._walk_records_in_buckets(home) if ids else ()) if record.id in ids}
+
+
+def _expected(record, premise_id: str, row: dict) -> str | None:
+    """What the check expects, in words: a placement check's own claim, or
+    the claim the lesson records for this probe. ``None`` when the lesson no
+    longer carries the probe this row observed."""
+    claim = premise_sweep._PLACEMENT_CLAIMS.get(premise_id)
+    if claim is None and record is not None:
+        premise = premise_sweep._premise_by_id(record).get(premise_id)
+        if premise and premise_sweep._premise_sig(premise) == row.get("psha"):
+            claim = premise.get("claim")
+    return _short(claim) or None
+
+
 def _checks(home: Path, cache: Path) -> dict:
     sweep = premise_sweep.read_state(cache)
     stamp = sweep.get("last_finished_at")
@@ -155,21 +192,19 @@ def _checks(home: Path, cache: Path) -> dict:
     if not stamp:
         return out
     rows = []
-    for (lesson, premise_id), history in sorted(premise_sweep.read_history(cache).items()):
+    checked = {key: history for key, history in sorted(premise_sweep.read_history(cache).items())
+               if history[-1].get("sweep") == stamp}
+    lessons = _checked_lessons(home, {lesson for lesson, _ in checked})
+    for (lesson, premise_id), history in checked.items():
         row = history[-1]
-        if row.get("sweep") != stamp:
-            continue
-        if row["state"] == premises.OBS_UNAVAILABLE:
-            state = "unavailable"
-        elif row.get("failing") is True or row.get("claim") == premises.CLAIM_CONTRADICTED:
-            state = "fail"
-        elif row.get("failing") is False or row.get("claim") == premises.CLAIM_HOLDS:
-            state = "pass"
-        else:
-            state = "unjudged"
-        rows.append(dict(lesson_id=lesson, label=premise_id, expected=None,
-                         observed=attention_packet.redact_text(str(row.get("shown") or row.get("reason") or ""))[:240],
-                         state=state))
+        record, about = lessons.get(lesson, (None, dict(lesson_title=None, scope=None, bucket=None, place=None)))
+        # Newest first; an older row made under another probe answered another question.
+        recent = [dict(at=r.get("observed_at"), state=_check_state(r), observed=_short(r.get("shown") or r.get("reason")))
+                  for r in reversed(history) if r.get("psha") == row.get("psha")]
+        rows.append(dict(lesson_id=lesson, label=premise_id, **about, kind=row.get("kind"),
+                         expected=_expected(record, premise_id, row), observed=recent[0]["observed"],
+                         state=recent[0]["state"], observed_at=recent[0]["at"],
+                         reason=_short(row.get("reason")) or None, recent=recent))
     probes, placement = sweep.get("probes"), sweep.get("placement")
     if not isinstance(probes, int) or not isinstance(placement, int) or len(rows) != probes + placement:
         return {**out, "rows": rows}

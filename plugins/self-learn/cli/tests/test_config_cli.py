@@ -73,6 +73,8 @@ class TestConfigGet:
             # S-135 (w33-humane lane 0): the settings page's group
             # and plain words, from `settings_plain`.
             "group", "label", "plain",
+            # What config.yaml holds, and what governs the key.
+            "configured", "active", "env_var", "hint",
         }
         assert row == {
             "name": "sdk.event_logs",
@@ -87,6 +89,10 @@ class TestConfigGet:
             "tier": "A",
             "warn": None,
             "note": None,
+            "configured": None,
+            "active": True,
+            "env_var": settings.by_name("sdk.event_logs").env_var,
+            "hint": settings.by_name("sdk.event_logs").validate_hint,
         }
 
     def test_json_default_for_a_none_default_setting_is_json_null(
@@ -111,6 +117,10 @@ class TestConfigGet:
                 "tier": "A",
                 "warn": None,
                 "note": None,
+                "configured": None,
+                "active": True,
+                "env_var": settings.by_name("sdk.max_budget_usd").env_var,
+                "hint": settings.by_name("sdk.max_budget_usd").validate_hint,
             }
         ]
 
