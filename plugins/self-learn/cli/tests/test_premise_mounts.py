@@ -157,6 +157,14 @@ class TestPathProbe:
         repo = premises.run_probe({"kind": "git-file", "repo": str(point), "path": "a", "contains": "x"}, trapped)
         assert repo.cause == premises.CAUSE_MOUNT_ABSENT, repo
         assert premises.run_probe({"kind": "which", "name": "notes.txt"}, trapped).cause == premises.CAUSE_MOUNT_ABSENT
+        # A program that is itself a link into the automount.
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin" / "tool").symlink_to(target)
+        target.chmod(0o755)
+        which = {"kind": "which", "name": "tool"}
+        assert premises.run_probe(which, penv(tmp_path, mounted.mount_table(), path_env=str(tmp_path / "bin"))).state == premises.OBS_OK  # control
+        obs = premises.run_probe(which, penv(tmp_path, trapped.mount_table(), path_env=str(tmp_path / "bin")))
+        assert obs.cause == premises.CAUSE_MOUNT_ABSENT and obs.mount == str(point), obs
         # Looking at the point itself does not mount it.
         assert path_obs(point, trapped).shown == "dir"
 

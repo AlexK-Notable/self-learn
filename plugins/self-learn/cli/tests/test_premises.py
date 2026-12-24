@@ -947,7 +947,8 @@ class TestKeys:
     def test_a_section_is_compared_but_never_shown(self, fakes):
         # S-259: `db.pass` is refused, so asking for `db` may not answer it.
         config = {"db": {"host": "x", "pass": "hunter2"}, "args": ["--pin", "4711", "plain"],
-                  "env": ["SMTP_PASS=correct horse"], "empty": {}}
+                  "env": ["SMTP_PASS=correct horse"], "empty": {}, "login": "bob:hunter2", "address": "bob:8080",
+                  "pairs": [{"name": "SMTP_PASS", "value": "hunter2"}, {"name": "SMTP_HOST", "value": "mail"}]}
         (fakes.home / "a.json").write_text(json.dumps(config), encoding="utf-8")
         (fakes.home / "a.yaml").write_text(json.dumps(config), encoding="utf-8")
 
@@ -958,9 +959,10 @@ class TestKeys:
 
         assert (shown("json", "db.host"), shown("json", "args.2"), shown("yaml", "db.host")) == ('"x"', '"plain"', '"x"')  # control
         assert shown("json", "empty") == "{}"
-        for key in ("db", "args", "args.1", "env", "env.0"):
-            assert shown("json", key) == "", key
-        assert shown("yaml", "db") == ""
+        for kind in ("json", "yaml"):
+            assert (shown(kind, "pairs.1.value"), shown(kind, "address")) == ('"mail"', '"bob:8080"')  # control
+            for key in ("db", "args", "args.1", "env", "env.0", "pairs.0.value", "login"):
+                assert shown(kind, key) == "", (kind, key)
 
     def test_long_or_risky_values_are_hashed_but_not_shown(self, fakes):
         long_value = "v" * 200
@@ -1416,7 +1418,10 @@ def test_a_short_password_inline_in_a_value_is_never_shown():
     screens and was stored in baseline.shown. The hash still records it."""
     control = premises.observation_from_value("host=db user=app")
     assert control.shown == "host=db user=app"  # control: an ordinary value shows
-    for value in ("host=db user=app password=abc", "username=x,PASSWD=y", "api_key: q1"):
+    assert premises.observation_from_value("run -u bob --verbose").shown == "run -u bob --verbose"  # control
+    for value in ("host=db user=app password=abc", "username=x,PASSWD=y", "api_key: q1",
+                  "--pin 4711", "SMTP_PASS hunter2", "mysql -phunter2", "login -p hunter2", "fetch -u bob:hunter2 host",
+                  '"fetch --user=bob:hunter2 host"'):
         obs = premises.observation_from_value(value)
         assert obs.state == OBS_OK and obs.value_sha, value
         assert obs.shown == "", value

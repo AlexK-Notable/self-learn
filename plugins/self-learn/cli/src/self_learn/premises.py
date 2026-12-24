@@ -2276,6 +2276,8 @@ def _shown(value: str) -> str:
         return ""
     if any(_secret_key_word(m.group(1)) for m in _NAMED_VALUE_RE.finditer(value)):
         return ""  # `SMTP_PASS=...`, `pin: ...`: the name a key probe would refuse
+    if any(_secret_key_word(word) for word in value.split()[:-1]) or _LOGIN_OPTION_RE.search(value):
+        return ""  # `--pin 4711`, `mysql -phunter2`, `curl -u bob:hunter2`
     return value
 
 
@@ -2285,6 +2287,8 @@ def _shown(value: str) -> str:
 #: inline in a libpq conninfo string or a mount's options passed both
 #: screens. The hash still records the value.
 _NAMED_VALUE_RE = re.compile(r"([A-Za-z_][\w.-]*)[\"']?\s*[=:]\s*\S")
+#: The options that carry a password without naming it.
+_LOGIN_OPTION_RE = re.compile(r"(?:^|[\s\"'])(?:-p\s*\S|(?:-[uU]|--user|--proxy-user)[\s=]*[^\s:]+:\S)")
 _SECRET_WORDS_IN_A_VALUE = (
     "password", "passwd", "secret", "token", "apikey", "api_key", "api-key",
     "credential",
@@ -2714,8 +2718,9 @@ def _answer_key(kind: str, text: str, key: list[str | int]) -> str | _Unavailabl
     """Parse *text* and answer the value at *key*. Only a single value may be
     shown: a section or a list carries names and values the key's own check
     never saw (``db`` holds what ``db.pass`` is refused for), so it is
-    :class:`_Unshown`, and so is a list item that follows the name of a
-    secret (``["--pin", "4711"]``)."""
+    :class:`_Unshown`. So is a value whose neighbours name a secret: a list
+    item after the name (``["--pin", "4711"]``), a value beside it (``{"name":
+    "SMTP_PASS", "value": "4711"}``), and ``name:value`` under a login key."""
     try:
         if kind == "json-key":
             doc = json.loads(text)
@@ -2745,6 +2750,14 @@ def _answer_key(kind: str, text: str, key: list[str | int]) -> str | _Unavailabl
         before = holder[int(key[-1]) - 1]
         if isinstance(before, str) and _secret_key_word(before) is not None:
             return _Unshown(value)
+    if isinstance(holder, Mapping) and any(
+        isinstance(beside, str) and beside is not node and _secret_key_word(beside) is not None for beside in holder.values()
+    ):
+        return _Unshown(value)
+    if isinstance(node, str) and re.fullmatch(r"[^\s:]+:\S+", node) and any(
+        word.lower() in ("login", "user", "username", "account") for word in _KEY_WORD_RE.findall(str(key[-1]))
+    ):
+        return _Unshown(value)
     return value
 
 
@@ -2866,7 +2879,8 @@ def _probe_which(probe: Mapping, env: ProbeEnv) -> str | _Unavailable:
     if os.name == "nt":
         return _windows_which(name, env)
     entries = env.path_env.split(os.pathsep)
-    trapped = {entry: trap for entry in entries if (trap := _automount_ahead(entry, env, enters=True)) is not None}
+    # The program's own path too: it may be a link out of its folder.
+    trapped = {entry: trap for entry in entries if (trap := _automount_ahead(os.path.join(entry, name), env, enters=True)) is not None}
     found = shutil.which(name, path=os.pathsep.join(entry for entry in entries if entry not in trapped))
     if found:
         return found
