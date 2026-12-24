@@ -414,3 +414,21 @@ def test_link_contradicts_self_and_missing_target_refused(env, capsys):
     assert "itself" in capsys.readouterr().err
     rc = cli.main(["link", "contradicts", rid, "lrn-99999999", "--no-push"])
     assert rc == 64  # record-id target must exist (unknown id = usage)
+
+
+def test_link_after_concurrent_rejection_updates_only_resolved(env, monkeypatch):
+    pending = create_record(env.home, make_behavior(record_id=SURVIVOR))
+    commit_all(env.home, "pending")
+    lock = verbs._ledger_write
+
+    def after_reject(home):
+        monkeypatch.setattr(verbs, "_ledger_write", lock)
+        verbs.reject(home, SURVIVOR, no_push=True)
+        return lock(home)
+
+    monkeypatch.setattr(verbs, "_ledger_write", after_reject)
+    target = "guide.md#check"
+    verbs.link_contradicts(env.home, SURVIVOR, target, no_push=True)
+    record = Record.from_path(env.ledger / "resolved" / pending.name)
+    assert record.status == "rejected" and record.contradicts == (target,)
+    assert not pending.exists()

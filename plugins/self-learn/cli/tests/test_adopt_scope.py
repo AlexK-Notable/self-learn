@@ -28,7 +28,7 @@ from self_learn import cli, compiled, gitops, sentinel, verbs
 from self_learn.compilers import _LEARNINGS_HEADER, BEGIN_MARKER, POINTER_BEGIN_MARKER
 from self_learn.hosts import host_add, host_slug
 from self_learn.ledger_ops import create_record
-from support import commit_all, git, make_behavior, make_env
+from support import commit_all, failing_git_shim, git, make_behavior, make_env
 
 PERSONS_NOTE = "A person's own note, kept by hand.\n"
 
@@ -534,3 +534,13 @@ def test_an_adopt_run_that_raises_releases_the_sentinel_hold(env, tmp_path, monk
 
     assert live_during == [True]  # control: the run held it when it raised
     assert not sentinel.is_live()
+
+
+def test_adopt_post_write_failure_prints_repair(env, tmp_path, monkeypatch, capsys):
+    target = _managed_adopt_setup(env, tmp_path)
+    failing_git_shim(tmp_path, monkeypatch).touch()
+    rc = cli.main(["recompile", "--no-push", "--adopt", str(target)])
+    assert "compiled/" in git(env.ledger, "diff", "--cached", "--name-only").stdout
+    assert rc == 7
+    err = capsys.readouterr().err
+    assert "recompile: WRITE NOT COMMITTED" in err and "Repair: git" in err

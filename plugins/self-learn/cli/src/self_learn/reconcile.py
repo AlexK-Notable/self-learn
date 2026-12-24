@@ -201,8 +201,8 @@ _RECONCILABLE_HOME: tuple[tuple[str, str], ...] = (
     ("config.yaml", "config"),
 )
 
-#: Porcelain XY codes that mean "this path has a staged deletion or
-#: rename" — the half-committed-``git mv`` shape reconcile must not touch.
+#: The seven unmerged XY pairs from git status --porcelain.
+UNMERGED = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
 _BLOCKING_CODES = ("R", "D")
 
 
@@ -461,8 +461,15 @@ def _hold_back(
     held_ids: dict[str, str] = {}  # record id -> what it is held for
     held_buckets: dict[Path, str] = {}  # bucket -> its held meta.yaml
     for line in blocked:
-        rid = Path(line.split(" ", 1)[-1]).stem
-        if rid.startswith("lrn-"):
+        path = Path(line[3:])  # XY, a space, then the absolute path
+        rid = path.stem
+        if line[:2] in UNMERGED:
+            reason = f"an unresolved Git conflict in {path}"
+            if _classify(home, path) == "meta":
+                held_buckets.setdefault(path.parent, reason)
+            elif rid.startswith("lrn-"):
+                held_ids.setdefault(rid, reason)
+        elif rid.startswith("lrn-"):
             held_ids.setdefault(rid, f"the half-committed rename of {rid}")
 
     def mark(path: Path) -> None:
@@ -511,7 +518,7 @@ def find_orphans(home: Path) -> tuple[list[Path], list[str]]:
     for xy, path in _porcelain(home):
         if not _is_reconcilable(home, path):
             continue
-        if any(c in _BLOCKING_CODES for c in xy):
+        if xy in UNMERGED or any(c in _BLOCKING_CODES for c in xy):
             blocked.append(f"{xy} {path}")
             continue
         if path.exists():

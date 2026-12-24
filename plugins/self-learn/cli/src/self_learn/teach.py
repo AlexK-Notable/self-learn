@@ -94,7 +94,7 @@ from .gitops import EXIT_HALF_WRITTEN as _EXIT_HALF_WRITTEN
 from .hosts import capture_host_path
 from .ledger import EXIT_NO_HOME as _EXIT_NO_HOME
 from .ledger import home_state, home_state_message, resolve_home
-from .ledger_ops import LedgerOpsError, create_record, find_record_path, record_title
+from .ledger_ops import LedgerOpsError, RecordNotFound, create_record, find_record_path, record_title
 from .records import GENERALITIES, KINDS, RECORD_ID_RE, Record, RecordError
 from .scan import format_refusal, redact, scan
 
@@ -938,11 +938,11 @@ def _capture_to_pending(
     try:
         # H-5: still a producer write
         path, committed = _capture_txn(home, record, project_path, no_push=no_push)
-    except (LedgerOpsError, gitops.GitOpsError) as exc:
-        # capture itself failed — nothing written (the lock is taken before
-        # the write, round 7)
-        print(f"self-learn teach: {reason}", file=sys.stderr)
-        return _fail(f"and the pending capture also failed: {exc}")
+    except gitops.HalfWrittenError:
+        raise
+    except (LedgerOpsError, gitops.GitOpsError, OSError) as exc:
+        code = _fail(f"{reason}\nPending capture also failed: {exc}\nLesson to re-enter:\n{record_text}")
+        return EXIT_GIT_FAILED if isinstance(exc, gitops.GitOpsError) else code
     print(
         f"self-learn teach: {reason} — record captured to pending; {hint}",
         file=sys.stderr,
@@ -1075,11 +1075,18 @@ def _route_now(
     except verbs.SecretRefusal as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_SCAN
-    except (
-        verbs.VerbError,
-        LedgerOpsError,
-        CompileError,
-    ) as exc:
+    except gitops.HalfWrittenError:
+        raise  # already on disk; the CLI prints the repair
+    except (verbs.VerbError, LedgerOpsError, CompileError, gitops.GitOpsError) as exc:
+        if isinstance(exc, gitops.GitOpsError):
+            # A push can time out AFTER the route commit. Never capture
+            # the same lesson twice or tell the owner to re-enter it.
+            try:
+                find_record_path(home, record.id)
+            except RecordNotFound:
+                pass
+            else:
+                raise
         if os.name == "nt":
             from . import _windows_integration as _win
 

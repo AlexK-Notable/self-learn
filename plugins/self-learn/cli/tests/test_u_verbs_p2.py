@@ -45,6 +45,7 @@ from self_learn.records import Record
 
 from support import (
     commit_all,
+    failing_git_shim,
     git,
     hook_proposal_fields,
     init_repo,
@@ -982,3 +983,109 @@ class TestMETA5ReclassifyUsage:
         assert exc_info.value.exit_code == 64
         for type_ in sorted(records_mod.TYPES):
             assert type_ in message
+
+
+@pytest.mark.parametrize("adding", [True, False])
+def test_followup_rechecks_under_lock(env2, monkeypatch, adding):
+    rid = seed_routed(env2.home, follow_up=None if adding else {"action": "check"})
+    lock = verbs._ledger_write
+
+    def after_other_writer(home):
+        monkeypatch.setattr(verbs, "_ledger_write", lock)
+        if adding:
+            verbs.followup_add(home, rid, action="first", no_push=True)
+        else:
+            verbs.note(home, rid, append="concurrent note", no_push=True)
+        return lock(home)
+
+    monkeypatch.setattr(verbs, "_ledger_write", after_other_writer)
+    if adding:
+        with pytest.raises(verbs.VerbError, match="already has an open follow-up: first"):
+            verbs.followup_add(env2.home, rid, action="second", no_push=True)
+        assert Record.from_path(find_record_path(env2.home, rid)).follow_up["action"] == "first"
+    else:
+        verbs.followup_done(env2.home, rid, no_push=True)
+        record = Record.from_path(find_record_path(env2.home, rid))
+        assert record.follow_up_done["action"] == "check"
+        assert "concurrent note" in record.to_text()
+
+
+def test_prune_rechecks_under_lock(tmp_path, monkeypatch):
+    env = make_env(tmp_path)
+    bucket = env.ledger / "projects" / slug_for(env.host)
+    bucket.mkdir()
+    meta = bucket / "meta.yaml"
+    meta.write_text(f"path: {env.host}\n")
+    commit_all(env.ledger, "empty project")
+    before = git(env.ledger, "rev-parse", "HEAD").stdout
+    lock = verbs._ledger_write
+    record = make_knowledge(scope="project", record_id="lrn-f0000002")
+
+    def after_capture(home):
+        create_record(home, record, project_path=env.host)
+        return lock(home)
+
+    monkeypatch.setattr(verbs, "_ledger_write", after_capture)
+    result = verbs.bucket_prune(env.ledger, no_push=True)
+    assert result.pruned == []
+    assert meta.is_file() and find_record_path(env.ledger, record.id).is_file()
+    assert git(env.ledger, "rev-parse", "HEAD").stdout == before
+
+
+def test_prune_directory_only_keeps_unrelated_index(tmp_path):
+    home = make_env(tmp_path).ledger
+    bucket = home / "skills" / "s"
+    (bucket / "pending").mkdir(parents=True)
+    (home / "other").write_text("unrelated")
+    git(home, "add", "other")
+    before = git(home, "rev-parse", "HEAD").stdout.strip()
+    result = verbs.bucket_prune(home, no_push=True)
+    assert result.pruned == [bucket] and not bucket.exists()
+    assert git(home, "rev-parse", "HEAD^").stdout.strip() == before
+    assert git(home, "log", "-1", "--format=%s").stdout.strip() == (
+        "self-learn: bucket prune 1 empty bucket(s)"
+    )
+    assert git(home, "diff", "--name-only", before, "HEAD").stdout == ""
+    assert git(home, "status", "--porcelain").stdout == "A  other\n"
+
+
+def test_prune_preserves_unexpected_file_after_commit(tmp_path, monkeypatch):
+    home = make_env(tmp_path).ledger
+    bucket = home / "projects" / "example"
+    bucket.mkdir()
+    (bucket / "meta.yaml").write_text("path: example\n")
+    commit_all(home, "empty bucket")
+    commit = verbs._commit_ledger
+    late = bucket / "pending" / "lrn-a0000001.md"
+
+    def with_late_file(*args, **kwargs):
+        result = commit(*args, **kwargs)
+        late.parent.mkdir(parents=True, exist_ok=True)
+        late.write_text("unsaved lesson")
+        return result
+
+    monkeypatch.setattr(verbs, "_commit_ledger", with_late_file)
+    result = verbs.bucket_prune(home, no_push=True)
+    assert late.read_text() == "unsaved lesson"
+    assert not result.pruned
+
+
+@pytest.mark.parametrize("with_meta", [True, False])
+def test_prune_empty_commit_failure_reports_prior_removal(tmp_path, monkeypatch, capsys, with_meta):
+    home = make_env(tmp_path).ledger
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    bucket = home / "projects" / "example"
+    bucket.mkdir()
+    meta = bucket / "meta.yaml"
+    if with_meta:
+        meta.write_text("path: example\n")
+    failing_git_shim(tmp_path, monkeypatch).touch()
+    rc = cli.main(["bucket", "prune", "--no-push"])
+    err = capsys.readouterr().err
+    assert "simulated git commit failure" in err
+    if with_meta:
+        assert not meta.exists()
+        assert rc == 7 and "WRITE NOT COMMITTED" in err
+        assert str(meta) in err and "Repair: self-learn bucket prune" in err
+    else:
+        assert bucket.is_dir() and rc == 6
