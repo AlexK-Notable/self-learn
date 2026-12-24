@@ -20,7 +20,7 @@ def _window_metrics(home: Path, start: date, end: date) -> dict:
     quarter = date.fromordinal(max(1, end.toordinal() - 89))
     log = gitops._git(home, "log", "--reverse", "--format=%aI%x09%s")
     first = {}
-    removed = {}
+    removed: dict[str, list[str]] = {}
     for line in log.stdout.splitlines() if not log.returncode else ():
         stamp, _, subject = line.partition("\t")
         if not report._RESOLUTION_SUBJECT_RE.match(subject):
@@ -40,7 +40,7 @@ def _window_metrics(home: Path, start: date, end: date) -> dict:
         if verb == "route" and "supersedes " in subject:
             retired = report._LRN_ID_RE.findall(subject.partition("supersedes ")[2])
         for rid in retired:
-            removed.setdefault(rid, stamp)
+            removed.setdefault(rid, []).append(stamp)
     earliest = None
     hours = []
     missing_resolution = missing_capture = cohort = changed = unknown_outcome = undated_placements = 0
@@ -66,8 +66,10 @@ def _window_metrics(home: Path, start: date, end: date) -> dict:
             continue
         cohort += 1
         if record.superseded_by:
-            at = _instant(removed.get(record.id))
-            if at and at >= placed:
+            # A lesson can be removed, reopened and placed again: only a
+            # removal after the placement being counted ends that placement.
+            at = next((at for at in map(_instant, removed.get(record.id, ())) if at and at >= placed), None)
+            if at:
                 changed += int(at.astimezone().date() <= end)
             elif end == date.today():
                 changed += 1
@@ -91,6 +93,7 @@ def nightly_week(home: Path, end: date) -> dict:
         raise ValueError("A full seven-day window precedes the calendar.")
     start = end - timedelta(days=6)
     days = {str(start + timedelta(days=i)): [] for i in range(7)}
+    unfinished = Counter()
     earliest = None
     errors = []
     for path in sorted((home / "cases" / "runs").glob("*.json")):
@@ -105,6 +108,10 @@ def nightly_week(home: Path, end: date) -> dict:
                     continue
                 _, counts, other = attention_packet.run_case_rows(home, data)
                 days[day].append({**counts, "unknown": other})
+            elif data.get("actor") == "steward" and not data.get("completed_at"):
+                # The run record is written when a run starts, so a run that
+                # died has a start and no completion.
+                unfinished[attention._local_day(data.get("started_at"))] += 1
         except (ValueError, OSError):
             errors.append(path.stem)
     result = []
@@ -115,8 +122,9 @@ def nightly_week(home: Path, end: date) -> dict:
                 counts.update(observed)
         measured = bool(runs) and None not in runs
         result.append(dict(date=day, runs=len(runs), total=sum(counts.values()) if measured else None,
-                           outcomes=dict(counts) if measured else None,
-                           state="recorded" if measured else "unavailable" if runs or errors else "no-run"))
+                           outcomes=dict(counts) if measured else None, unfinished=unfinished[day],
+                           state=("recorded" if measured else "unavailable" if runs else
+                                  "unfinished" if unfinished[day] else "unavailable" if errors else "no-run")))
     case_counts = {d: Counter() for d in days}
     case_verbs = {d: Counter() for d in days}
     for when, _, outcome in series._cases(home):
@@ -176,13 +184,25 @@ def _stamp(value):
     return value if isinstance(value, str) else None
 
 
+def _held_decisions(rows: list[dict]) -> list[str]:
+    """The decisions the ledger refused that a steward run still holds, from
+    the journal's *rows*, oldest first. Only a run's summary row (the one with
+    `coverage`) carries them, and the same run writes its recompile and push
+    rows after it. One night can drive several runs, each with its own
+    summary, so the newest summary of every run counts; a run that got its
+    decisions applied or parked wrote a later summary without them."""
+    latest = {row.get("run_id"): row for row in rows if "coverage" in row and not row.get("dry_run")}
+    return [line for row in latest.values() for line in row.get("ledger_held") or []]
+
+
 def _jobs(cache: Path) -> list[dict]:
     jobs = {}
     notes: dict[str, list[str]] = {}
     sources = (("steward", "steward/journal.jsonl", "ts"), ("overseer", "overseer.journal", "at"),
                ("mine", "miner/journal.jsonl", "ts"))
     for job, filename, field in sources:
-        for row in reversed(attention._tail_jsonl(cache / filename)):
+        rows = attention._tail_jsonl(cache / filename)
+        for row in reversed(rows):
             status, observed = row.get("status"), row.get(field)
             if row.get("dry_run") or not isinstance(status, str) or not observed:
                 continue
@@ -193,7 +213,7 @@ def _jobs(cache: Path) -> list[dict]:
             # what the latest run said it is holding or going on without: a
             # decision the ledger refused (steward), a sender source it cannot
             # read (mine)
-            held = [*(row.get("ledger_held") or []), *(row.get("notices") or [])]
+            held = [*(_held_decisions(rows) if job == "steward" else ()), *(row.get("notices") or [])]
             notes[job] = [line for line in held if isinstance(line, str) and line]
             break
     for row in attention._tail_jsonl(cache / serve.SERVE_JOURNAL_FILENAME):

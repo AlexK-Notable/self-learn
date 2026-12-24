@@ -343,6 +343,24 @@ def test_existing_runner_observations_keep_timestamp_and_outcome_separate(home):
     assert job["started_at"] is None and job["finished_at"] is None
 
 
+def test_health_lists_refused_decisions_written_before_the_push_row(home):
+    """A steward run appends its push row after its summary, and one night
+    can drive two runs; the held decisions come from each run's summary."""
+    def row(minute, run, status, **extra):
+        return {"ts": f"2026-10-01T05:{minute:02}:00Z", "run_id": run, "status": status, **extra}
+    held = row(1, "run-aaaaaaaaaaaa", "partial", coverage={}, ledger_held=["lrn-aa000001: held"])
+    rows = [held, row(2, "run-bbbbbbbbbbbb", "applied", coverage={}), row(3, "run-bbbbbbbbbbbb", "push", ok=True)]
+    journal = attention.cache_dir(home) / "steward" / "journal.jsonl"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    job = answer(home, "health-detail")["jobs"][0]
+    assert job["result"] == "push" and job["notes"] == ["lrn-aa000001: held"]
+    # The run that held it finished later: nothing is held any more.
+    rows += [row(4, "run-aaaaaaaaaaaa", "applied", coverage={}), row(5, "run-aaaaaaaaaaaa", "push", ok=True)]
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert "notes" not in answer(home, "health-detail")["jobs"][0]
+
+
 def test_older_route_effect_requires_one_matching_frozen_case(tmp_path, monkeypatch):
     home, ids = _run_world(tmp_path, monkeypatch, ("route", "route"))
     lesson = cases.show(home, ids[0], evidence_only=True).frontmatter["records"][0]
@@ -448,6 +466,33 @@ def test_window_metrics_count_only_dated_pairs_and_bound_the_cohort(home, monkey
     after = health_page.nightly_week(home, date(2026, 10, 8))["metrics"]["replacement"]
     assert (before["percent"], before["known"]) == (0, 2)
     assert (after["replaced"], after["eligible"], after["percent"]) == (1, 2, 50)
+
+
+def test_a_lesson_removed_before_its_current_placement_keeps_a_known_outcome(home, monkeypatch):
+    from support import commit_all
+    rid = seed(home, 2)
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-10-01T18:00:00Z")
+    commit_all(home, f"self-learn: retire {rid}")
+    # Reopened, placed again on 2 October, then replaced on 7 October.
+    seed(home, 2, replaced="lrn-00000001")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-10-07T18:00:00Z")
+    commit_all(home, f"self-learn: supersede {rid} with lrn-00000001")
+    before = health_page.nightly_week(home, date(2026, 10, 5))["metrics"]["replacement"]
+    after = health_page.nightly_week(home, date(2026, 10, 8))["metrics"]["replacement"]
+    assert (before["replaced"], before["percent"]) == (0, 0)
+    assert (after["replaced"], after["percent"]) == (1, 100)
+
+
+def test_a_nightly_review_that_never_completed_is_unfinished_not_absent(home):
+    folder = home / "cases/runs"
+    folder.mkdir(parents=True)
+    (folder / "run-aaaaaaaaaaaa.json").write_text(json.dumps({
+        "actor": "steward", "run_id": "run-aaaaaaaaaaaa", "status": "running", "cases": {},
+        "started_at": "2026-10-04T12:00:00Z", "completed_at": None}))
+    nights = {r["date"]: r for r in answer(home, "nightly-week", end="2026-10-05")["rows"]}
+    assert (nights["2026-10-04"]["state"], nights["2026-10-04"]["unfinished"]) == ("unfinished", 1)
+    assert nights["2026-10-04"]["runs"] == 0 and nights["2026-10-04"]["total"] is None
+    assert (nights["2026-10-05"]["state"], nights["2026-10-05"]["unfinished"]) == ("no-run", 0)
 
 
 def test_inbox_run_selects_its_own_edition_or_reports_it_missing(home):

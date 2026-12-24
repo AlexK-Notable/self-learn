@@ -5438,6 +5438,23 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   Hermes database opened read-only. Inbox collection can check
   `systemctl --user is-active`, and case history can run `git log` and
   `git show` for a hand-edited case.
+- **The remaining pages' reads.** Every date is a local calendar day, and
+  a value nobody recorded is null, never zero.
+  - `nightly-week` (`end`, default today): seven dates ending at `end`,
+    each `{date, state, runs, unfinished, total, outcomes}` counted from
+    the steward runs completed on it, with `case_days`, `metrics` (hours
+    from capture to first decision; the share of the placements of the 90
+    days up to `end` replaced or retired since, each judged by its first
+    removal after the placement counted), `earliest` and `unreadable_runs`.
+    `state` is `recorded`; `unavailable` (a run record of that day has no
+    cases, or some record could not be read and nothing is known of the
+    day); `unfinished` (no run completed that day and `unfinished` runs
+    started on it and never completed, the running one included); or
+    `no-run`.
+  - `health-detail` (no arguments): `metrics`, `budgets`, `jobs`, `checks`
+    and `warnings`. A job's row is its latest journal row; the steward's
+    `notes` name the decisions the ledger refused, from the latest summary
+    of each run, since a run writes its push row after its summary.
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI

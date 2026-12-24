@@ -2801,7 +2801,16 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
     drift apart."""
     from .settings_plain import plain_for  # deferred: it imports this module
 
-    value, source = resolve_setting(home, setting)
+    # A value the overseer reads as `off` while the resolver falls
+    # through to the default `on` is shown as what is obeyed, with the reason
+    # in `note` (`warn` stays the active-override sentence alone, which the
+    # settings page introduces as one).
+    misread = skill_writing_misread(home) if setting.name == "overseer.skill_writing" else None
+    if misread is not None:
+        value, source, note = "off", f"config:{setting.name}", misread
+    else:
+        value, source = resolve_setting(home, setting)
+        note = _fold_note(home, setting, source)
     plain = plain_for(setting.name)
     return {
         "name": setting.name,
@@ -2820,8 +2829,8 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         "warn": _override_warn_text(setting) if source.startswith("override:") else None,
         # M-S (S-58, r5-m1(c)): the fold detail, named `note` outright
         # (not hedged as "e.g.") -- `None` unless the answering rung's
-        # raw value was actually folded by `validate`.
-        "note": _fold_note(home, setting, source),
+        # raw value was actually folded by `validate`, or read as off (above).
+        "note": note,
     }
 
 

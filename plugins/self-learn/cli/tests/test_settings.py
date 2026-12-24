@@ -573,6 +573,18 @@ def test_note_field_names_the_fold_when_provider_name_config_value_is_off_whitel
     assert row_folded["note"] == "'off-whitelist-value' folded to 'anthropic'"
 
 
+@pytest.mark.parametrize("text", ["overseer:\n  skill_writing: false\n", "overseer: [\n"])
+def test_setting_row_shows_the_skill_writing_value_the_overseer_obeys(tmp_path, text):
+    home = tmp_path / "home"
+    home.mkdir()
+    setting = settings.by_name("overseer.skill_writing")
+    assert settings.setting_row(home, setting)["value"] == "on"  # control: no file, the default
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+    row = settings.setting_row(home, setting)
+    assert (row["value"], row["source"]) == ("off", "config:overseer.skill_writing")
+    assert row["note"] == settings.skill_writing_misread(home) and row["warn"] is None
+
+
 def test_preflight_detail_carries_note_in_both_info_and_warn_branches(tmp_path, monkeypatch):
     """r6-m1(b) (dispatch requirement 4): BOTH of `preflight`'s two
     branches -- the ordinary INFO row AND the WARN/override row -- must
