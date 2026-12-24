@@ -907,11 +907,20 @@ skills:
                  authored_sha256: <hex>, reference_pack: anthropic-2026-11-15}
     retired: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent}  # only when retired
     renamed_from: [<old name>, ...]                                 # optional
+    renamed: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent, from: <old name>}
+                            # the latest rename (2026-12-24)
     retire_requested: {at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}  # optional, live rows only
 vetoed:
   - {name: <name>, at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}  # S-110
   - {name: <name>, at: <iso>, statement: stmt-xxxxxxxx}              # written before it
 ```
+
+*(Added 2026-12-24.)* A rename writes `renamed` (when, by whom, answering which
+case, from which name; `from` is one of `renamed_from`), and later writes keep it.
+The inbox shows a rename from that stamp, as one event. A row renamed before then
+has none: its rename is shown only while the newest skills-root write of the skill
+is the rename itself. Parsers from before this key refuse a row that carries it, as
+the S-159 rollback note below says of `reference_pack`.
 
 **S-159: authoring reference provenance.** Every successful full write and newly
 owned route scaffold records `reference_pack` in `last_write` and the nested

@@ -796,3 +796,43 @@ def test_retirement_request_follows_a_rename(env, monkeypatch, after_first_step)
     old, = skill_requests.pending_retire_requests(env.home)
     assert _rename(env).ok
     assert skill_requests.pending_retire_requests(env.home) == [{**old, "name": NEW}]
+
+
+# ======================================================== the inbox's events
+
+
+def _skill_events(env: Env) -> list[tuple[str, str]]:
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from self_learn import attention
+
+    ctx = SimpleNamespace(all_items=True, now=datetime.now(timezone.utc))
+    items = attention._src_skills(env.home, ctx)  # noqa: SLF001
+    return [(i["title"].split()[2], i["since"]) for i in items]
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_rename_is_one_event_and_a_later_update_does_not_repeat_it(env, monkeypatch, stamped):
+    """*stamped* False: a row written before the rename left its own stamp."""
+    clock = {"now": "2026-12-01T00:00:00Z"}
+    monkeypatch.setattr(skill_writer.chrono, "now_iso", lambda *_a: clock["now"])
+    assert env.write().ok
+    clock["now"] = "2026-12-02T00:00:00Z"
+    assert _rename(env).ok
+    row = env.row(NEW)
+    assert row["renamed"] == {"at": clock["now"], "case": CASE2, "by": "overseer", "from": NAME}
+    if not stamped:
+        def unstamp(registry) -> None:
+            del registry.skills[NEW]["renamed"]
+
+        skill_registry.with_update(env.home, unstamp, subject="an old row")
+    written, renamed = ("wrote", "2026-12-01T00:00:00Z"), ("renamed", "2026-12-02T00:00:00Z")
+    assert _skill_events(env) == [written, renamed]
+
+    clock["now"] = "2026-12-20T00:00:00Z"
+    files = draft(NEW)
+    files["SKILL.md"] += "\nOne more line.\n"
+    assert env.write(files, name=NEW, case=CASE3).ok
+    updated = ("updated", "2026-12-20T00:00:00Z")
+    assert _skill_events(env) == ([written, updated, renamed] if stamped else [written, updated])

@@ -22,6 +22,7 @@ Public surface::
     link_skill(skills_root, name) -> str
     relink(home, name) -> (outcome | None, problem | None)
     files_at_last_write(home, name, row=None) -> dict[str, str] | None
+    last_write_was_rename(home, name) -> bool
     routed_lessons(home, name) -> list[str]
     deployed_files(home, name) -> dict[str, str] | None
     deployed_authored_sha256(home, name) -> str | None
@@ -1666,6 +1667,8 @@ def _registry_after_write(
     }
     if row is not None and row.get("renamed_from"):
         fresh["renamed_from"] = list(row["renamed_from"])
+        if "renamed" in row:
+            fresh["renamed"] = dict(row["renamed"])
     registry.skills[name] = fresh
 
 
@@ -2287,6 +2290,18 @@ def _last_write_commit(root: Path, name: str, before: str | None) -> tuple[str, 
     return None
 
 
+def last_write_was_rename(home: Path | str, name: str) -> bool:
+    """Whether self-learn's newest write of *name* in the skills root is its
+    rename to that name. For a registry row from before a rename left its own
+    ``renamed`` stamp; ``False`` when the history cannot say."""
+    root = _skills_root_or_none(Path(home))
+    try:
+        found = _last_write_commit(root, name, None) if root is not None else None
+    except (gitops.GitOpsError, OSError):
+        return False
+    return found is not None and found[1].startswith("self-learn: skill rename ")
+
+
 def _skill_files_at(root: Path, sha: str, name: str) -> dict[str, str] | None:
     prefix = f"plugins/{name}/skills/{name}/"
     listing = gitops._git(root, "ls-tree", "-r", "-z", "--name-only", sha, "--", prefix)  # noqa: SLF001
@@ -2878,6 +2893,7 @@ def _rename_preflight(
                            **({"reference_pack": old_row["last_write"]["reference_pack"]}
                               if "reference_pack" in old_row["last_write"] else {})},
             "renamed_from": renamed_from,
+            "renamed": {"at": now, "case": case, "by": by, "from": old},
             **({"retire_requested": old_row["retire_requested"]} if "retire_requested" in old_row else {}),
         }
     else:
