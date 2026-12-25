@@ -5766,7 +5766,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     of supporting and opposing moments, distinct supporting conversations,
     the first and last supporting dates, and a date per moment on each side.
     `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
-    with `held` and `since`, the timestamp of its oldest open draft or null.
+    with `held` and `since`, the timestamp of its oldest open draft or null, and `went_into`, `{id, title}` when it was brought together with another
+    (the reason is then `dropped_because`), else null.
     Foresight verdicts are counted by decision week (Monday dates, oldest
     first), and each recent guess includes its reason and when it was made.
     Evidence dates, skipped dates, and decision weeks use the owner's local
@@ -5804,7 +5805,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     went by it (the same first five keys, `at`, `verdict`), newest first. `used` also counts `stood`, `reversed` and `unknown`, and each of its
     decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`),
     `answer` (the event that decided it) and, when reversed, `came_of`, shaped like a prediction's `outcome`. A decision whose record is damaged is
-    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30; `past` has, by id, every entry that
+    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30 and every older one that went into another; `past` has, by id, every entry that
     no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
     Each of `unsure` has its `id`. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
@@ -6598,7 +6599,7 @@ from and the times it did not hold.
   beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
   than three moments; which no prediction or decision has gone by, counting those that went by an
   entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
-  person settled are counted and not offered. The aim is told and never enforced: no code drops an entry for the count.
+  person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
   - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. What spoke
     against any of them goes along to the new one, as their moments do. It is made of all of them or, when one is no
     longer to be had at the time of writing, not at all.
@@ -6611,10 +6612,11 @@ from and the times it did not hold.
     finding stands. A last moment that is kept though it belongs elsewhere (`unfit_kept`) goes where it belongs. All of
     this is checked in the answer and again under the lock.
   - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
-    `joined_because`, which the page shows. It is not listed for the agents as no longer held, because it is
+    `joined_because`, at most 500 characters and kept word for word, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
     still true, nor for the distiller as replaced by the person. Putting it back leaves the other standing, as
     it does whenever more than one entry ended in favour of that other, or a principle took the place of a belief. The
-    other keeps that as `gathered`, so it holds however many of them are put back, in any order.
+    other keeps that as `gathered`, so it holds however many of them are put back, in any order. One that reads the same as the entry left standing is not put back until the
+    person has put that one in other words.
   - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
     standing entry, or word it better, before it writes a new one. The same two ways, reason included, are open to it. An answer that
     lets an entry go into one that changed since the session read it is refused.

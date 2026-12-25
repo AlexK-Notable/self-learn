@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from self_learn import user_model
-from self_learn.portrait import challenge, discuss, distil, fit, misses, moments, page, view
+from self_learn.portrait import challenge, discuss, distil, fit, misses, moments, page, view, voice
 from test_portrait import ACTS, S1, home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, later
 from test_portrait_fit import add, held
@@ -67,6 +67,28 @@ def test_a_line_that_is_theirs_is_not_offered(home):  # noqa: F811
     assert f"- {mine}" not in text and f"came up: {other}\n" in text and f"- {other}: 1 of its 1 moments also stand behind {mine}" in text
 
 
+def test_lines_that_share_evidence_are_told_by_the_smaller_one(home):  # noqa: F811
+    ids = seed(home, 8)
+    mine, wide = add(home, *ids[:2], title="You sew"), add(home, *ids[:6], title="You want books to last")
+    page.answer(home, mine, verdict="right")
+    assert f"- {mine}: 2 of its 2 moments also stand behind {wide} ({mine} is theirs and stays)" in told(home)
+    other = add(home, ids[5], ids[6], title="You stitch")
+    assert f"- {other}: 1 of its 2 moments also stand behind {wide}\n" in told(home) + "\n"
+    draft(home, wide, days=20)
+    assert "also stand behind" not in told(home)  # nothing can go into a line they are changing, nor can it go
+
+
+def test_the_number_never_changes_what_is_asked(home, monkeypatch):  # noqa: F811
+    for i in seed(home):
+        add(home, i, title=f"You bind {i}")
+    asked = []
+    for aim in (3, 4, 50):
+        monkeypatch.setattr(distil, "BELIEFS", aim)
+        asked.append(told(home).replace(f"about {aim})", ""))
+    assert asked[0] == asked[1] == asked[2] and "most clearly say the same" in asked[0]
+    assert "in the person's own words" in distil.JOIN
+
+
 def test_what_went_by_a_line_counts_for_the_one_that_took_its_place(home, monkeypatch):  # noqa: F811
     ids = seed(home)
     a, b = add(home, *ids[:3], title="You sew"), add(home, *ids[1:], title="You stitch")
@@ -102,7 +124,7 @@ def test_a_line_goes_into_one_that_says_it_already(home, monkeypatch, confirmed)
     # Its evidence goes along on both sides; what was found to say nothing about the other line does not.
     assert (stands["status"], stands["moments"], stands["against"]) == ("CURRENT", ids[:4], [ids[4]])
     assert (gone["status"], gone["changed_condition"]) == ("LAPSED", f"consolidated-into:{wide}")
-    assert lines(home)[narrow]["dropped_because"] == f"Became part of: You want books to last. {WHY}"
+    assert (lines(home)[narrow]["dropped_because"], lines(home)[narrow]["went_into"]["id"]) == (WHY, wide)
     # It is still true: the agents are not told to stop acting on it, nor a rethink that the person replaced it.
     assert "You sew an atlas" not in view.for_agents(home)
     assert "THE PERSON REPLACED THESE" not in distil._prompt(home, *state(home), None)
@@ -148,7 +170,8 @@ def test_two_lines_become_one_with_a_reason_and_all_that_speaks_against_them(hom
     assert distil.distil(home)["joined"] == 2
     (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
     assert set(new["moments"]) == set(ids[:4]) and new["against"] == [ids[4], ids[5]]
-    assert [lines(home)[i]["dropped_because"] for i in (a, b)] == [f"Became part of: You want books to last. {WHY}"] * 2
+    assert new["gathered"] is True  # so that putting one of them back never ends it
+    assert [(lines(home)[i]["dropped_because"], lines(home)[i]["went_into"]["title"]) for i in (a, b)] == [(WHY, BOTH["title"])] * 2
 
 
 @pytest.mark.parametrize("into", ["a new line", "a standing line"])
@@ -330,7 +353,7 @@ def test_lines_a_case_brings_together_need_a_reason(home, monkeypatch, line):  #
     prompts = model(monkeypatch, changed(i, both), changed(i, {**both, "why": WHY}))
     misses.look(home)
     assert "say why these lines belong together" in prompts[1].split("COULD NOT BE USED")[1]
-    assert left(home) == [] and [lines(home)[e]["dropped_because"] for e in (line, twin)] == [f"Became part of: You want books to last. {WHY}"] * 2
+    assert left(home) == [] and [lines(home)[e]["dropped_because"] for e in (line, twin)] == [WHY] * 2
 
 
 @pytest.mark.parametrize("into", ["a new line", "a standing line"])
@@ -422,6 +445,53 @@ def test_a_line_that_took_another_in_has_that_in_its_history(home, monkeypatch, 
         assert [c["did"] for c in lines(home)[twin]["changed_by"]] == (["evidence"] if kept else [])
         (gone,) = [c for c in shown(home, i)["conclusions"] if c["id"] == line]
         assert gone["did"] == "replaced" and gone["into"] == {"id": twin, "title": "You tape", "standing": "unreviewed"}
+
+
+def test_a_line_is_not_put_back_beside_its_double(home):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You want books to last"), add(home, ids[1], title="You stitch")
+    distil._apply(home, rethink(changes=[{**BOTH, "moments": ids, "replaces": [a, b], "why": WHY}]), state(home)[1], "2026")
+    (new,) = [i for i, e in held(home).items() if e["status"] == "CURRENT"]
+    before = state(home)
+    with pytest.raises(page.PageError, match="still stands, in the same words"):
+        page.restore(home, a)
+    assert state(home) == before
+    page.answer(home, new, words="I want every book to last")  # told apart, it can come back
+    page.restore(home, a)
+    assert held(home, a)["status"] == "CURRENT"
+
+
+def test_a_reason_is_checked_as_it_is_kept(home):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You use self-learn"), add(home, ids[1], title="You stitch")
+    long = 'You said "' + "a word and " * 44 + 'they like it".'
+    assert len(long) > 500 and voice.faults("why", long) == [] and voice.faults("why", long[:500])
+    merge = {**BOTH, "moments": ids, "replaces": [a, b]}
+    for change in (fold(b, a, why=long), {**merge, "why": long}, {"do": "drop", "id": b, "why": long}):
+        assert "longer than 500 characters" in faults(home, change)
+    distil._apply(home, rethink(changes=[fold(b, a, why="It saves you time.")]), state(home)[1], "2026")
+    told = lines(home)[b]  # the title and the reason are told apart, so that the one does not change what the other says
+    assert (told["dropped_because"], told["went_into"]) == ("It saves you time.", {"id": a, "title": "You use self-learn"})
+
+
+def test_what_was_brought_together_stays_on_the_page_however_long_ago(home):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    distil._apply(home, rethink(changes=[fold(a, b)]), state(home)[1], "2026")
+    user_model.revise(home, lambda c: user_model._find(c, a)[1].update(lapsed_at="2000-01-01"), by="distiller", message="seed")
+    for n in range(31):
+        page.answer(home, add(home, ids[2], title=f"You bind {n}"), verdict="not-me")
+    shown_ = page.data(home)
+    assert shown_["dropped"][-1]["id"] == a and len(shown_["dropped"]) == 31 and shown_["dropped_total"] == 32
+
+
+def test_a_later_case_is_told_where_a_line_went(home, monkeypatch, line):  # noqa: F811
+    twin = add(home, *seed(home, 1, start=20), title="You tape", **ACTS)
+    (i,) = missed(home, went_by=[line])
+    distil._apply(home, rethink(changes=[fold(line, twin)]), state(home)[1], "2026", "2026")
+    prompts = model(monkeypatch, ruling(ruled(i)))
+    misses.look(home)
+    assert f"    this line is part of {twin} now: {WHY}" in prompts[0] and "no longer held" not in prompts[0]
 
 
 def test_a_case_puts_no_line_into_one_that_changed_meanwhile(home, monkeypatch, line):  # noqa: F811

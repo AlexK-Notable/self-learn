@@ -152,8 +152,7 @@ def data(home: Path | str) -> dict[str, Any]:
         into = str(e.get("changed_condition") or "").removeprefix("consolidated-into:")
         why = e.get("changed_condition")
         if lapsed and into in entries:
-            why = (f"Became part of: {entries[into]['title'].rstrip('.')}. {came_of.say(e['joined_because'])}" if e.get("joined_because")
-                   else f"Became: {entries[into]['title']}")
+            why = came_of.say(e.get("joined_because")) or f"Became: {entries[into]['title']}"
         elif lapsed:
             why = came_of.say(why)
         against_lately = _in_a_row_against(e, known)
@@ -177,6 +176,8 @@ def data(home: Path | str) -> dict[str, Any]:
             "used": leaned(e["id"]),
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
+            # Still true, in another line; the reason for that is then in ``dropped_because``.
+            "went_into": {"id": into, "title": entries[into]["title"]} if lapsed and into in entries and e.get("joined_because") else None,
         }
 
     held = {c: [e for e in containers[c] if e["status"] == "CURRENT"] for c in containers}
@@ -217,7 +218,8 @@ def data(home: Path | str) -> dict[str, Any]:
         "principles": [belief(e) for e in view.in_order(containers["F"], doc.get("order") or [])],
         "groups": groups,
         "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
-        "dropped": [belief(e) for e in gone[:30]],
+        # What was brought together says why here and nowhere else.
+        "dropped": [belief(e) for n, e in enumerate(gone) if n < 30 or e.get("joined_because")],
         "dropped_total": len(gone),
         "past": came_of.past(changed_by, gone_by, {i: leaned(i) for i in used}),
         "decisions": {**{k: v for k, v in outcomes.summary(decisions).items() if isinstance(v, int)},
@@ -424,7 +426,11 @@ def restore(home: Path, entry_id: str) -> dict:
                 # Others went into it as well, or it is a principle and this one an instance of it. Marked now, because
                 # what shows it is gone once this one is back.
                 newer["gathered"] = True
-            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at") and not newer.get("gathered"):
+            stays = newer is not None and newer["status"] == "CURRENT" and (newer.get("confirmed_at") or newer.get("gathered"))
+            if newer is not None and stays and user_model.reads_the_same(newer["title"], entry["title"]):
+                raise PageError("That line still stands, in the same words, and says more than this one did. Put that one in other "
+                                "words first, and then put this one back.")
+            if newer is not None and newer["status"] == "CURRENT" and not stays:
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])
             entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])

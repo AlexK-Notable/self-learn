@@ -54,6 +54,18 @@ def test_page_reads_as_a_letter_and_starts_nothing(world):
     assert runner.calls == [] and ask.command_calls == []
 
 
+def test_a_belief_brought_together_with_another_is_not_called_disbelieved(world):
+    client, _runner, _ask, state = world
+    joined = {**state["model"]["dropped"][0], "id": "um-d409", "title": "You like small patches.", "lapsed_at": "2026-12-10",
+              "dropped_because": "Both say that you want changes small.", "went_into": {"id": "um-a101", "title": "You would rather a change be small"}}
+    state["model"]["dropped"].insert(0, joined)
+    text = client.get("/you").text
+    mine, other = text.split('id="belief-um-d409"')[1].split('id="belief-um-d401"')
+    assert "is part of “You would rather a change be small”." in mine and "Both say that you want changes small." in mine
+    assert "It stopped believing this" not in mine and "It stopped believing this" in other
+    assert "What it no longer believes" not in text and "Put it back" in mine
+
+
 def test_overview_points_at_every_part_and_doubts_keep_their_evidence_folded(world):
     client, *_ = world
     text = client.get("/you").text

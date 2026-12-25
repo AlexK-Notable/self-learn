@@ -353,7 +353,8 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
         fared = f"{record(guessed_by.get(i, []))} {outcomes.record(used.get(i, []))}".strip()
         lines = [_clip(view.entry_text(e, known, stands, show=0, record=fared), 4000)]
         if e["status"] != "CURRENT":
-            lines.append(f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
+            into, why = str(e.get("changed_condition")).partition("consolidated-into:")[2], _clip(e.get("joined_because"), 300)
+            lines.append(f"    this line is part of {into} now: {why}" if why else f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
         elif i in theirs:
             lines.append("    this line is theirs or in a draft of theirs: it stays as it is" + (
                 "" if i in hold or i in {x["id"] for c in "AE" for x in containers[c]} else ", but you may add evidence to it"))

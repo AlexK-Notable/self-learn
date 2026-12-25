@@ -119,7 +119,12 @@
     {{ body(b, slot) }}
   </details>
   {%- if slot == "dropped" %}
+  {%- if b.went_into %}
+  <p class="belief-gone-why">{% if b.lapsed_at %}Since {{ b.lapsed_at }} this{% else %}This{% endif %} is part of “{{ b.went_into.title }}”.</p>
+  {%- if b.dropped_because %}<p class="belief-gone-why">{{ b.dropped_because }}</p>{% endif %}
+  {%- else %}
   <p class="belief-gone-why">{% if b.lapsed_at %}It stopped believing this on {{ b.lapsed_at }}{% if b.dropped_because %}: {% else %}.{% endif %}{% endif %}{% if b.dropped_because %}{{ b.dropped_because }}{% endif %}</p>
+  {%- endif %}
   {%- if b.id %}
   <form hx-post="/you/belief/{{ b.id }}/restore" hx-target="closest [data-belief]" hx-swap="outerHTML" class="belief-undo">
     {{ hidden(b, slot) }}<button type="submit" class="you-act">Put it back</button>

@@ -30,6 +30,8 @@ TITLE_MAX = 160
 #: How many beliefs the rethink aims for. An aim it is told, never a limit: no
 #: code takes a line away because there are many.
 BELIEFS = 50
+#: A reason for a drop, or for bringing lines together.
+WHY_MAX = 500
 
 _WHAT = """\
 You keep a model of one person: the owner of this machine, whose background agents decide small
@@ -120,12 +122,13 @@ CHANGE_RULES = f"""\
 "evidence" adds moments to an entry whose wording still holds. To change an entry's wording, write a new
 one that "replaces" it. Every new line has a "key" of its own. Moments are named by id only, never described. Every principle and belief rests on
 at least one moment; a principle on at least three, from more than one conversation. Titles are at most
-{TITLE_MAX} characters. {fit.PHRASE_RULES}
+{TITLE_MAX} characters, and every "why" at most {WHY_MAX}. {fit.PHRASE_RULES}
  Each value is a single line. Never use the words "ruled", "ratified", "stated" or
 "contradicted"."""
 JOIN = """\
 To bring lines together: {"do": "drop", "id": "um-...", "into": "um-...", "why": "..."} lets a line go into a standing
-one that says it already, and its moments go along. A new line that "replaces" more than one has a "why" of its own
+one that says it already, and its moments go along, except into a line in the person's own words: nothing is added to
+those. A new line that "replaces" more than one has a "why" of its own
 too. That "why" tells the person, in a sentence, why these belong together."""
 ASK = f"""\
 Answer with one JSON object and nothing else:
@@ -161,6 +164,12 @@ def _evidence(known: dict[str, dict], cited: set[str], upto: str | None) -> tupl
         else:
             left_out += 1
     return "\n".join(line for mid, line in rows if mid in shown), left_out
+
+
+def _why_faults(what: str, change: dict) -> list[str]:
+    """What is wrong with the reason in *change*, which is kept word for word."""
+    why = _text(change, "why", 4000)
+    return voice.faults(what, why) + ([f"{what} is longer than {WHY_MAX} characters"] if len(why) > WHY_MAX else [])
 
 
 def _off_limits(home: Path, containers: dict[str, list[dict]], hold: Iterable[str], *,
@@ -211,9 +220,7 @@ def _how_many(home: Path, containers: dict[str, list[dict]], known: dict[str, di
     behind = {e["id"]: {m for m in e.get("moments") or [] if m in known} for e in beliefs + principles}
     open_ = {e["id"] for e in beliefs + principles if not user_model.vouched(e)} - hold
     gone_by = _gone_by(home, containers) if predictions else None
-    over = len(beliefs) - BELIEFS
-    out = [count(containers) + (f" That is {over} beliefs more than the aim, so look for the few that most clearly belong together or "
-                                "that no agent needs." if over > 0 else "")]
+    out = [count(containers) + " Whatever the number, look for the few that most clearly say the same."]
     offered = [e for e in beliefs if e["id"] in open_]
     if thin := [e for e in offered if len(behind[e["id"]]) < 3]:
         out += ["Beliefs that rest on little:", *(
@@ -223,10 +230,11 @@ def _how_many(home: Path, containers: dict[str, list[dict]], known: dict[str, di
                    + ", ".join(idle))
     pairs = []
     for pair in combinations(behind, 2):
-        small, large = sorted(pair, key=lambda i: (i not in open_, len(behind[i])))
+        small, large = sorted(pair, key=lambda i: (len(behind[i]), i not in open_))
         shared = len(behind[small] & behind[large])
-        if small in open_ and shared * 2 >= len(behind[small]) > 0:
-            pairs.append(f"- {small}: {shared} of its {len(behind[small])} moments also stand behind {large}")
+        if open_ & set(pair) and not hold & set(pair) and shared * 2 >= len(behind[small]) > 0:
+            theirs = "".join(f" ({i} is theirs and stays)" for i in pair if i not in open_)
+            pairs.append(f"- {small}: {shared} of its {len(behind[small])} moments also stand behind {large}{theirs}")
     if pairs:
         out += ["Lines that share much of their evidence, and may say the same (others may too):", *pairs]
     return "\n".join(out)
@@ -346,8 +354,8 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 wrong.append(f"{what}: the title is longer than {TITLE_MAX} characters")
             for key, text in texts.items():
                 wrong += voice.faults(f"{what}: {key}", text)
-            wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
-            if len(_ids(change, "replaces")) > 1 and not _text(change, "why", 500):
+            wrong += _why_faults(f"{what}: why", change)
+            if len(_ids(change, "replaces")) > 1 and not _text(change, "why", WHY_MAX):
                 wrong.append(f"{what}: say why these lines belong together, in \"why\"")
             wrong += fit.faults(what, change)
             off = user_model.barred(containers, texts["title"]) & set(_ids(change, "moments"))
@@ -371,9 +379,9 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             bad = [] if target in entries else [target]
             if change["do"] == "drop":
                 ends[target] += 1
-                if not _text(change, "why", 500):
+                if not _text(change, "why", WHY_MAX):
                     wrong.append(f"{what}: say why")
-                wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
+                wrong += _why_faults(f"{what}: why", change)
                 if change.get("into") is not None:
                     joins.append((what, into := str(change["into"])))
                     bad += [] if into in entries else [into]
@@ -558,7 +566,7 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         if len(joining) > 1:
             entry["gathered"] = True
         for old in replaced:
-            replace(old, entry["id"], _text(change, "why", 500) if len(joining) > 1 else None)
+            replace(old, entry["id"], _text(change, "why", WHY_MAX) if len(joining) > 1 else None)
 
     for change in changes:
         if change["do"] not in ("drop", "evidence"):
@@ -588,9 +596,9 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                         touched.add(into["id"])
                         did.append({"id": into["id"], "did": "evidence", "moments": went})
                 into["gathered"] = True
-                replace(entry["id"], into["id"], _text(change, "why", 500))
+                replace(entry["id"], into["id"], _text(change, "why", WHY_MAX))
             elif entry["id"] in touchable:
-                user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", 500))
+                user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", WHY_MAX))
                 count("dropped")
                 did.append({"id": entry["id"], "did": "dropped"})
             else:
