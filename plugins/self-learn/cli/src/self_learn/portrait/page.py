@@ -16,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, foresight, moments, view
+from . import challenge, decided, foresight, moments, view
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -33,12 +33,13 @@ class PageError(Exception):
 
 _CITED = re.compile(r"^- user_model: \[(.*)\]\s*$", re.M)
 _DATED = re.compile(r"^(?:opened_at|created_at): ['\"]?(\d{4}-\d{2}-\d{2})", re.M)
-_cases: dict[str, tuple[int, str, frozenset[str]]] = {}
+_cases: dict[str, tuple[int, str, frozenset[str], dict]] = {}
 
 
-def _used(home: Path) -> dict[str, list[dict]]:
+def _used(home: Path, facts: dict[str, dict] | None = None) -> dict[str, list[dict]]:
     """Which decisions leaned on which entry, newest first. Case files
-    rarely change, so each is read again only when it does."""
+    rarely change, so each is read again only when it does. *facts* collects
+    what each of those decisions says (`decided.facts`), by case."""
     found: dict[str, list[dict]] = {}
     for path in (home / "cases").glob("[0-9]*/case-*.md"):
         key = str(path)
@@ -49,15 +50,41 @@ def _used(home: Path) -> dict[str, list[dict]]:
                 text = path.read_text(encoding="utf-8")
                 cited = frozenset(i for line in _CITED.findall(text) for i in re.findall(r"um-[0-9a-f]{4}", line))
                 day = _DATED.search(text)
-                kept = (stamp, day.group(1) if day else path.parent.name, cited)
+                kept = (stamp, day.group(1) if day else path.parent.name, cited,
+                        decided.facts(text) if cited else {})
                 _cases[key] = kept
         except (OSError, UnicodeError):
             continue
+        if facts is not None and kept[2]:
+            facts[path.stem] = kept[3]
         for entry_id in kept[2]:
             found.setdefault(entry_id, []).append({"case": path.stem, "date": kept[1]})
     for rows in found.values():
         rows.sort(key=lambda r: (r["date"], r["case"]), reverse=True)
     return found
+
+
+#: This many conversations in a row against a conclusion, with none for it
+#: since, and it looks out of date.
+OUT_OF_DATE = 3
+
+
+def _in_a_row_against(entry: dict, known: dict[str, dict]) -> int:
+    """How many of the latest conversations about *entry* went against it and
+    never for it. What came before the person last vouched for it is not held
+    against it."""
+    since = max(str(entry.get("confirmed_at") or ""), str(entry.get("held_since") or "")) if user_model.vouched(entry) else ""
+    talks: dict[str, tuple[str, bool]] = {}
+    for key in ("moments", "against"):
+        for m in (known[i] for i in entry.get(key) or [] if i in known and str(known[i]["at"])[:10] > since):
+            last, held = talks.get(moments.session_of(m), ("", False))
+            talks[moments.session_of(m)] = (max(last, str(m["at"])), held or key == "moments")
+    n = 0
+    for _last, held in sorted(talks.values(), reverse=True):
+        if held:
+            break
+        n += 1
+    return n
 
 
 def _moment(m: dict) -> dict:
@@ -73,7 +100,10 @@ def data(home: Path | str) -> dict[str, Any]:
     store = moments.load(home)
     known = store.moments
     doc = view.portrait(home)
-    used = _used(home)
+    facts: dict[str, dict] = {}
+    used = _used(home, facts)
+    paths = decided.where_lessons_are(home) if facts else {}
+    told = {case: decided.tell(home, found, paths) for case, found in facts.items()}
     from . import discuss  # it builds on this module
 
     entries = {e["id"]: e for c in containers.values() for e in c}
@@ -82,6 +112,11 @@ def data(home: Path | str) -> dict[str, Any]:
     def names(ids: list[str] | None) -> list[dict]:
         return [{"id": i, "title": entries[i]["title"]} for i in ids or []
                 if i in entries and entries[i]["status"] == "CURRENT"]
+
+    def side(e: dict, key: str, phrase: str) -> dict:
+        rows = sorted((known[m] for m in e.get(key) or [] if m in known), key=lambda m: str(m["at"]), reverse=True)
+        return {"phrase": e.get(phrase), "conversations": len({moments.session_of(m) for m in rows}),
+                "moments": [{**_moment(m), "conversation": moments.session_of(m)} for m in rows]}
 
     def belief(e: dict) -> dict:
         rows = sorted((known[m] for m in e.get("moments") or [] if m in known),
@@ -96,7 +131,8 @@ def data(home: Path | str) -> dict[str, Any]:
         why = e.get("changed_condition")
         if lapsed and into in entries:
             why = f"Became: {entries[into]['title']}"
-        uses = used.get(e["id"], [])
+        uses = [{**row, **told.get(row["case"], {})} for row in used.get(e["id"], [])]
+        against_lately = _in_a_row_against(e, known)
         return {
             "id": e["id"], "r": e["r"], "title": e["title"], "because": e.get("because"),
             "limits": e.get("limits"), "yields_to": names(e.get("yields_to")), "about": e.get("about") or "person",
@@ -109,7 +145,10 @@ def data(home: Path | str) -> dict[str, Any]:
             "standing": "yours" if mine else "confirmed" if e.get("confirmed_at") else "unreviewed",
             "moments": [_moment(m) for m in rows[:SHOWN]], "more_moments": max(0, len(rows) - SHOWN),
             "against": [_moment(m) for m in against],
-            "used": {"count": len(uses), "recent": uses[:5]},
+            "acted_on": side(e, "moments", "acted_on"), "acted_against": side(e, "against", "acted_against"),
+            "against_in_a_row": against_lately,
+            "looks_out_of_date": not lapsed and against_lately >= OUT_OF_DATE,
+            "used": {"count": len(uses), "recent": uses[:5], "decisions": uses},
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
         }
@@ -120,14 +159,28 @@ def data(home: Path | str) -> dict[str, Any]:
               if (items := [b for b in rest if b["about"] == key])]
     gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
                   key=lambda e: str(e.get("lapsed_at")), reverse=True)
-    guesses = foresight.rows(home)
+    guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
+    missed = [r.get("missed") or "unsorted" for r in guesses if r["verdict"] != "same"]
     cases = challenge.rows(home)
     waiting = challenge.waiting(home, containers, doc, cases=cases)
     current_cases = {r["id"] for r in waiting}
     state = _state(home)
+    shown_by = doc.get("portrait_from") or {}
+
+    def guess(r: dict) -> dict:
+        m = known.get(str(r.get("moment")))
+        said = _moment(m) if m else {}
+        return {**{k: r.get(k) for k in ("moment", "at", "situation", "guessed", "did", "verdict", "why", "because",
+                                         "guessed_at", "topic", "missed")},
+                "quote": said.get("quote"), "picked": said.get("picked"),
+                "from": [{"id": i, "title": entries[i]["title"]} for i in r.get("from") or [] if i in entries]}
+
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",
-        "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at")} if doc.get("portrait") else None,
+        "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at"), "parts": [
+            {"lead": re.split(r"(?<=[.!?])\s", p, maxsplit=1)[0], "text": p,
+             "moment": _moment(known[m]) if (m := shown_by.get(p)) in known else None} for p in doc["portrait"]],
+        } if doc.get("portrait") else None,
         "reading": {"through": store.through or None, "turns": store.turns, "moments": len(known),
                     "conversations": store.sessions, "problem": state.get("problem"),
                     "skipped": {"turns": store.skipped.turns, "conversations": store.skipped.sessions,
@@ -143,9 +196,8 @@ def data(home: Path | str) -> dict[str, Any]:
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
             "by_week": foresight.by_week(guesses),
-            "recent": [{k: r.get(k) for k in
-                        ("moment", "at", "situation", "guessed", "did", "verdict", "why", "because", "guessed_at")}
-                       for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
+            "missed": {k: missed.count(k) for k in (*foresight.MISSES, "unsorted")},
+            "recent": [guess(r) for r in guesses[:30]], "all": [guess(r) for r in guesses],
         } if guesses else None,
         "discussions": discuss.recent(home),
         "argued": [{k: r.get(k) for k in ("id", "at", "kind", "since", "was", "new", "argument", "for_keeping", "why")}

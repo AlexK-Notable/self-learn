@@ -418,6 +418,9 @@ def _add_user_model_parser(sub) -> None:
         "learn", help="read what is new in your conversations and rethink the model (real model calls)")
     ulearn.add_argument("--chunks", type=int, help="read at most this many stretches (default: all)")
     ulearn.add_argument("--no-distil", action="store_true", help="read only; leave the model as it is")
+    urefresh = um_sub.add_parser(
+        "refresh-words", help="say in words what acting on each conclusion looks like, and take off evidence "
+        "that does not fit it (real model calls; the nightly job does the same, a little at a time)")
     utell = um_sub.add_parser("tell", help="say something about yourself, in your words")
     utell.add_argument("--words", required=True)
     uanswer = um_sub.add_parser("answer", help="say whether one entry, or a case that changed one, is right")
@@ -438,7 +441,7 @@ def _add_user_model_parser(sub) -> None:
     udiscuss.add_argument("--words", help="say: what you say")
     udiscuss.add_argument("--draft", type=int, help="apply: the number of the draft you are looking at")
     udiscuss.add_argument("--stream", action="store_true", help="say: print the reply as it is written, one JSON event a line")
-    for verb in (ulearn, utell, uanswer, urestore, uask, udiscuss):
+    for verb in (ulearn, urefresh, utell, uanswer, urestore, uask, udiscuss):
         verb.add_argument("--json", action="store_true", dest="as_json")
 
     ulapse = um_sub.add_parser("lapse", help="mark one entry LAPSED")
@@ -5306,6 +5309,8 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
         if verb == "learn":
             result = job.run(home, chunks=args.chunks, distilling=False if args.no_distil else None,
                              say=lambda line: print(line, file=sys.stderr, flush=True))
+        elif verb == "refresh-words":
+            result = job.refresh_words(home, say=lambda line: print(line, file=sys.stderr, flush=True))
         elif verb == "ask":
             result = {"answer": page.ask(home, args.question, args.about)}
         elif verb == "discuss":
@@ -5377,7 +5382,7 @@ def _cmd_user_model(args: argparse.Namespace) -> int:
                     for e in entries:
                         print(f"  {e['id']} (r{e['r']}) {e['title']} — {e['status']}")
             return EXIT_OK
-        if args.user_model_command in ("learn", "tell", "answer", "restore", "ask", "discuss"):
+        if args.user_model_command in ("learn", "refresh-words", "tell", "answer", "restore", "ask", "discuss"):
             return _user_model_person(home, args)
         if args.user_model_command == "add":
             entry_id = user_model.add_entry(

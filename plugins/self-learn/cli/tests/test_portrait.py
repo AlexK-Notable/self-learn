@@ -7,6 +7,7 @@ goes down with one bad row."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from self_learn import ask, conditions, provenance, refs, settings, statements, user_model
-from self_learn.portrait import call, distil, foresight, job, moments, page, reader, view, words
+from self_learn.portrait import call, distil, fit, foresight, job, moments, page, reader, view, words
 from support import make_home
 
 S1, S2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
@@ -48,11 +49,25 @@ def write(home, session, *rows):
     path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
 
 
-def model(monkeypatch, *replies):
-    """The model answers *replies* in turn; returns the prompts it was sent."""
-    prompts, left = [], list(replies)
+class Sent(list):
+    """The prompts a fake was sent; ``judged`` holds those it answered by
+    itself (:func:`model`), so that no call goes unseen."""
+
+    def __init__(self):
+        super().__init__()
+        self.judged = []
+
+
+def model(monkeypatch, *replies, fits=True):
+    """The model answers *replies* in turn; returns the prompts it was sent.
+    With *fits*, a session that asks whether evidence fits is told "all of it,
+    where it is", and is listed under ``judged`` instead."""
+    prompts, left = Sent(), list(replies)
 
     def session(spec):
+        if fits and fit.JUDGE in spec.prompt:
+            prompts.judged.append(spec.prompt)
+            return SimpleNamespace(ok=True, stdout=json.dumps(all_fit(spec)), cost_usd=0)
         prompts.append(spec.prompt)
         reply = left.pop(0)
         if isinstance(reply, SimpleNamespace):
@@ -61,6 +76,15 @@ def model(monkeypatch, *replies):
 
     monkeypatch.setattr(ask, "summary_session", session)
     return prompts
+
+
+def all_fit(spec):
+    held = {e["id"]: e for c in user_model.show(spec.ledger_home)["containers"].values() for e in c}
+    return {"conclusions": [{"id": i, "acting": held[i].get("moments") or [], "against": held[i].get("against") or []}
+                            for i in re.findall(r"^(um-\w+)  ", spec.prompt, re.M)]}
+
+
+ACTS = {"acted_on": "told an agent to rebind a book", "acted_against": "had a book glued"}
 
 
 def seed(home, n=4, start=1, **extra):
@@ -77,7 +101,7 @@ def seed(home, n=4, start=1, **extra):
 def proposal(ids, **extra):
     return {"changes": [{"do": "principle", "key": "root", "title": "Would rather fix the cause", "because": "So it stays fixed.",
                          "limits": "not when it is thrown away tomorrow", "about": "quality", "moments": ids,
-                         "against": [], "yields_to": [], "replaces": []}],
+                         "against": [], "yields_to": [], "replaces": [], **ACTS}],
             "order": ["root"], "portrait": ["You fix things once."], "unsure": [{"text": "Does it hold for toys?"}], **extra}
 
 
@@ -265,6 +289,7 @@ def test_the_distiller_cannot_touch_the_persons_own_words(home, monkeypatch):
 
 def test_no_job_undoes_what_they_vouched_for(home, monkeypatch):
     ids = seed(home)
+    (new,) = seed(home, 1, start=9)
     model(monkeypatch, proposal(ids))
     distil.distil(home)
     entry = user_model.show(home)["containers"]["F"][0]["id"]
@@ -273,11 +298,11 @@ def test_no_job_undoes_what_they_vouched_for(home, monkeypatch):
     known = moments.load(home).moments
     again = proposal(ids)
     again["changes"][0]["replaces"] = [entry]
-    again["changes"].append({"do": "evidence", "id": entry, "against": ids[:1]})
+    again["changes"].append({"do": "evidence", "id": entry, "against": [new]})
     assert any("stays as it is" in w for w in distil.check(again, user_model.show(home)["containers"], known))
     distil._apply(home, again, known, "2026")
     (held,) = user_model.show(home)["containers"]["F"]
-    assert held["status"] == "CURRENT" and held["against"] == ids[:1]
+    assert held["status"] == "CURRENT" and held["against"] == [new]
     mine = page.tell(home, "I like linen")["entry"]
     for who in ("steward", "overseer", "distiller"):
         for target in (entry, mine):

@@ -5773,6 +5773,26 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     calendar.
     `argued_past` gives summaries of cases outside the current `argued` list,
     newest first, including the verdict and the person's answer, if any.
+    *(S-264.)* Each belief has `acted_on` and `acted_against`, `{phrase,
+    conversations, moments}`: every moment on that side, newest first, each with
+    its `conversation`, and the number of conversations as `strength` counts
+    them; moments taken off are in neither. `against_in_a_row` counts the latest
+    conversations that went against it with none for it since, counting only
+    moments from after the person last vouched for it, and `looks_out_of_date` is true from three.
+    `used.decisions` lists every decision that leaned on it, and each row there
+    and in `used.recent` has `about` (the lesson's title), `decided` (words that
+    follow "self-learn", such as 'put the lesson "..." into a hook') and
+    `carried_out`. `decided` calls a thing done only when the case's receipt has
+    that line applied for that lesson; it tells a sheet carried out in part one
+    part at a time (`carried_out` null), and says "decided to" where there is no
+    receipt. It names a place only when the run's record or the lesson's
+    history ties it to that case, and a skill only by the case's own scope. It is
+    null for a case that cannot be read. `foresight.all` lists every prediction,
+    newest first, as `recent` does the last 30. A foresight row in `recent` adds the person's `quote`, what they
+    `picked`, `from`, `topic` and `missed`; `foresight.missed` counts the misses,
+    with `unsorted` for older rows. `portrait.parts` gives each paragraph with
+    its first sentence (`lead`) and the moment that shows it best, where the
+    distiller named one (`portrait_from` in `user-portrait.json`).
   - `user-discussion` (`id`): one conversation about the model of the
     user (§3a.15).
 
@@ -6451,6 +6471,9 @@ from and the times it did not hold.
   replaying resumed or forked copies.
 - **Foresight.** Decisions newer than what the model learned are guessed from
   the model first; a second session compares (`same | partly | different`).
+  *(S-264.)* A row also keeps `from` (the entries the guess went by), `topic` (a
+  short heading) and, for a miss, `missed`: `more`, `less` or `other`. Older rows
+  have none of these.
 - **Distilling.** Runs when eight moments are new, when the person answered
   something, or a week after the last one if any moment is new. It proposes
   principles (container F; at least three moments, from two conversations or
@@ -6462,8 +6485,47 @@ from and the times it did not hold.
   (`user_model.vouched`) stands against ordinary changes: a job may add
   evidence to it, and move it only by winning a case (§3a.16).
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
-  `against`, `confirmed_at`. Adding evidence does not bump `r`. How strong an
+  `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
+  `judged` and `unfit_kept`, below. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
+- **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
+  each finish the sentence "In 7 conversations you ...": something concrete the
+  person did or said, in plain past tense, one line, at most 160 characters, no
+  ids. The second is there even when nothing goes against the entry. The
+  distiller writes both for every principle and belief it makes, and for the
+  line it wants instead in a case (§3a.16); a proposal without them goes back.
+  Any current entry that lacks them gets them from a session of its own,
+  including one the person wrote or confirmed: the phrases describe a line, so
+  nothing else on it changes, `r` and `confirmed_at` included. They last through
+  a confirmation, a drop and a put-back. A line the person rewords starts
+  without them; one from a conversation (§3a.15) keeps them only when its title
+  reads as before.
+- **The fit check** *(S-264)*. A separate session gets an entry's title, limits
+  and phrases with the moments linked to it (their words or click, and what was
+  going on; not which side they are on, nor the first reader's reading) and says
+  of each whether the first phrase is true of it, the second, or neither. A
+  moment on the wrong side moves; one that is neither comes off. `judged` holds
+  every moment looked at, so one on neither side was taken off: the distiller is
+  told, and code keeps it from being linked again to that entry or to a later one
+  whose title reads the same, whoever writes it; a draft (§3a.15) that names it is
+  returned. An entry that says something else starts afresh. A moment the
+  answer leaves out or puts in two lists stays unjudged, and so does everything in
+  a reply that names an entry twice or holds a list that cannot be read. The last
+  moment for an entry is never taken away: `unfit_kept` holds it with the side it
+  belongs to ("mo-... neither"), the run names the entry, and it goes there without
+  another call as soon as another moment speaks for the entry. The
+  three-moments rule for a principle is not applied here.
+- **When.** Each distil checks the links it added, right after its own commit.
+  The nightly job then goes on with whatever is still missing anywhere, but not
+  with a batch that already failed twice that night, and not at all when there is
+  no login or quota. Both share four model calls a night. `self-learn user-model refresh-words [--json]`
+  does all of it at once, by hand, with real model calls, for an estimated eight
+  at 75 entries and 1,200 moments. Phrases come before fit, an entry is never
+  split over two sessions, each batch is one commit, and what is left out is
+  asked for once more, so a run cut short goes on where it stopped. An answer is
+  kept in the cache until its commit lands, so an interruption never pays for it
+  twice. Two answers that cannot be used are a problem like a failed call: the
+  page says so and the night's result is `failed`.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces

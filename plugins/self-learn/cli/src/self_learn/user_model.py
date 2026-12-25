@@ -67,6 +67,7 @@ __all__ = [
     "revise",
     "vouched",
     "show",
+    "taken_off",
 ]
 
 CONTAINERS = ("A", "B", "C", "D", "E", "F")
@@ -297,8 +298,14 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 
 #: S-253, all optional. Free text is kept as text even when it
 #: looks like a list or a boolean; the rest are lists of plain ids.
-_TEXT_FIELDS = frozenset({"about", "limits", "confirmed_at"})
-_ID_LIST_FIELDS = ("yields_to", "moments", "against")
+#: S-264: ``acted_on`` and ``acted_against`` each finish "In 7 conversations
+#: you ..."; ``judged`` names the moments whose fit was looked at, so one that
+#: is on neither side was taken off (:func:`taken_off`); ``unfit_kept`` is the
+#: last supporting moment, kept though it does not fit, and where it goes once
+#: another supports the entry ("mo-... neither").
+_TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
+                          "unfit_kept", "confirmed_at"})
+_ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
 
 
 def _parse_entry_fields(body: str) -> dict:
@@ -493,7 +500,7 @@ def _render_entry(e: dict) -> str:
     lines = [f"### {e['id']} — {e['title']}          (r{e['r']})"]
     lines.append(f"- held_since: {e['held_since']}")
     lines.append(f"- because: {e['because']}")
-    for name in ("about", "limits"):
+    for name in ("about", "limits", "acted_on", "acted_against"):
         if e.get(name):
             lines.append(f"- {name}: {e[name]}")
     lines.append(f"- conditions: {_fmt_list(e.get('conditions') or [])}")
@@ -513,6 +520,8 @@ def _render_entry(e: dict) -> str:
     for name in _ID_LIST_FIELDS:
         if e.get(name):
             lines.append(f"- {name}: {_fmt_list(e[name])}")
+    if e.get("unfit_kept"):
+        lines.append(f"- unfit_kept: {e['unfit_kept']}")
     if e.get("confirmed_at"):
         lines.append(f"- confirmed_at: {e['confirmed_at']}")
     if "provisional" in e and e["provisional"] is not None:
@@ -879,7 +888,8 @@ def one_line(text: str) -> str:
 
 def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any) -> dict:
     """Append a new CURRENT entry to *container* and return it; for an
-    ``edit`` passed to :func:`revise`. The caller has checked the text."""
+    ``edit`` passed to :func:`revise`. The caller has checked the text. What was
+    taken off an entry that read the same stays off this one."""
     entry: dict[str, Any] = {
         "id": _new_um_id(containers), "r": 1, "held_since": chrono.now_iso()[:10],
         "conditions": [], "status": "CURRENT", "source": "system-reading", "ref": None,
@@ -887,6 +897,11 @@ def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any
     }
     if entry["source"] == "system-reading":
         entry.setdefault("provisional", True)
+    if off := barred(containers, str(entry.get("title"))):
+        for key in ("moments", "against"):
+            if entry.get(key):
+                entry[key] = [m for m in entry[key] if m not in off]
+        entry["judged"] = sorted(off)
     containers[container].append(entry)
     return entry
 
@@ -896,6 +911,25 @@ def vouched(entry: dict) -> bool:
     drop or reword it; only they can."""
     return bool(entry.get("confirmed_at")) or (
         entry.get("source") == "own-words" and entry.get("recorded_by") == "human")
+
+
+def taken_off(entry: dict) -> list[str]:
+    """The moments found to say nothing about *entry* (S-264). No job links
+    them to it again."""
+    linked = {*(entry.get("moments") or []), *(entry.get("against") or [])}
+    return [m for m in entry.get("judged") or [] if m not in linked]
+
+
+def reads_the_same(one: str, other: str) -> bool:
+    """Whether two titles say the same, capitals and the full stop aside."""
+    return one_line(one).casefold().rstrip(" .") == one_line(other).casefold().rstrip(" .")
+
+
+def barred(containers: dict[str, list[dict]], title: str) -> set[str]:
+    """The moments taken off any entry, held or not, that reads as *title*
+    does. A line that says something else starts afresh."""
+    return {m for entries in containers.values() for e in entries if reads_the_same(e["title"], title)
+            for m in taken_off(e)}
 
 
 def lapsed(entry: dict, why: str) -> None:

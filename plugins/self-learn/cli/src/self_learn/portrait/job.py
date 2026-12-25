@@ -1,4 +1,4 @@
-"""The nightly run: read what is new, guess, learn.
+"""The nightly run: read what is new, guess, learn, and put it in words.
 
 It runs before the steward, so the night's decisions are made from what the
 person said that day. Each step saves what it finished; one that fails says
@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from .. import attribution, intents, miner, settings, user_model
 from ..primitives import fsops, locks
-from . import discuss, foresight, moments, reader, view
+from . import discuss, fit, foresight, moments, reader, view
 from .call import CallFailed, cache_dir
 from .distil import distil
 from .page import _state
@@ -62,6 +62,25 @@ def worth_distilling(home: Path, now: float) -> bool:
     return new >= ENOUGH or answered or discuss.talked_since(home, str(doc.get("heard") or doc.get("at"))) or (new > 0 and now - _epoch(doc.get("at")) >= WEEK)
 
 
+def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> None:
+    """Phrases and evidence checks still missing anywhere (S-264), with the
+    calls the distil left of the night's share."""
+    words = done["words"] = fit.refresh(home, calls=fit.A_NIGHT, after=(done["distilled"] or {}).get("fit"), say=say)
+    if any(words["left"].values()):
+        done["problem"] = words["problem"]
+
+
+@attribution.as_job("distiller")
+def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
+    """Bring every stored conclusion up to date at once, by hand. Each batch
+    is saved as it comes, so a run cut short is started again and goes on."""
+    folder = cache_dir(home)
+    folder.mkdir(parents=True, exist_ok=True)
+    with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
+        done = fit.refresh(home, say=say)
+    return {**done, "message": fit.describe(done)}
+
+
 @attribution.as_job("distiller")
 def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_NIGHT,
         guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None,
@@ -73,7 +92,7 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
     with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
         state = {"attempt": now, "problem": None}
         fsops.private_write(folder / "state.json", json.dumps(state))
-        done: dict[str, Any] = {"read": None, "guessed": 0, "distilled": None, "problem": None}
+        done: dict[str, Any] = {"read": None, "guessed": 0, "distilled": None, "words": None, "problem": None}
         try:
             done["read"] = reader.read(home, limit=chunks, say=say)
             done["problem"] = done["read"]["problem"]
@@ -86,6 +105,8 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                 if worth_distilling(home, now) if distilling is None else distilling:
                     say("rethinking the model")
                     done["distilled"] = distil(home)
+                if distilling is not False:
+                    _catch_up(home, done, say)
         except CallFailed as exc:
             done["problem"] = str(exc)
         except Exception as exc:
