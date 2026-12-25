@@ -256,8 +256,16 @@ def test_the_eight_that_were_stuck_pass(old, new):
     ("The user model recommended a delay. The user approved the release.", "The user model recommended a delay. The user model approved the release.", False),
     ("The user model recommended a delay. The user approved the release.", "The user model recommended a delay. You approved the release.", True),
     ("The user said the agents themselves signed the form.", "You, said the agents themselves, signed the form.", False),
-    ("The user said the agents themselves signed the form.", "You said the agents themselves signed the form.", True)])
-def test_the_user_is_only_you_and_commas_stay_beside_a_themselves(old, new, fine):
+    ("The user said the agents themselves signed the form.", "You (said the agents themselves) signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You - said the agents themselves - signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You \u2013 said the agents themselves \u2013 signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You\u2014said the agents themselves\u2014signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You: said the agents themselves signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You said the agents themselves; signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You said the agents themselves signed the form.", True),
+    ("The user said (twice) the agents themselves signed - in ink: the form; it held.",
+     "You said (twice) the agents themselves signed \u2014 in ink: the form; it held.", True)])
+def test_the_user_is_only_you_and_marks_stay_beside_a_themselves(old, new, fine):
     assert verdicts(old, new) == {fine}
 
 

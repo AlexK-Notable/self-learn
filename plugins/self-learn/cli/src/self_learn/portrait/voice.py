@@ -158,7 +158,9 @@ def named(text: str | None, entries: dict[str, dict]) -> str | None:
 #: What is compared letter by letter.
 _LITERAL = re.compile(_QUOTED.pattern + r"|\[[^\[\]]*\]")
 _TOKEN = re.compile(_LITERAL.pattern + rf"|\b(?i:{_NAMES})" + r"|(?:(?<!\w)[-+](?=\d))?\w+(?:['’.,:/@#-]\w+)*|[%$€£<>=&~\[\]]")
-_TOKEN_OR_COMMA = re.compile(_TOKEN.pattern + "|,")
+#: The marks that can set a part of a sentence apart; every dash is the same one.
+_MARK = re.compile("[,:;()]|-+|[\u2013\u2014]")
+_TOKEN_OR_MARK = re.compile(_TOKEN.pattern + "|" + _MARK.pattern)
 _WHO = {"they": "<they>", "them": "<they>", "their": "<their>", "theirs": "<their>", "themself": "<themselves>",
         "themselves": "<themselves>", "you": "<you>", "your": "<your>", "yours": "<your>", "yourself": "<yourself>",
         "yourselves": "<yourself>"}
@@ -185,11 +187,11 @@ class _Word(NamedTuple):
     raw: str
 
 
-def _words(text: str, commas: bool = False) -> list[_Word]:
+def _words(text: str, marks: bool = False) -> list[_Word]:
     """*text* as the words that have to stay: without the articles, with
     contractions written out, and one form for each way to name the person;
-    with *commas*, each comma between them too."""
-    raw = (_TOKEN_OR_COMMA if commas else _TOKEN).findall(text)
+    with *marks*, each :data:`_MARK` between them too."""
+    raw = (_TOKEN_OR_MARK if marks else _TOKEN).findall(text)
     out: list[_Word] = []
     n = 0
     while n < len(raw):
@@ -205,6 +207,8 @@ def _words(text: str, commas: bool = False) -> list[_Word]:
             parts = (word[:-2], "is")
         elif _LITERAL.fullmatch(word):
             parts = (word,)
+        elif _MARK.fullmatch(word):
+            parts = ("-" if word[0] in "-\u2013\u2014" else word,)
         elif ending := next((e for e in _ENDS if word.endswith(e)), None):
             parts = (word.removesuffix(ending), _ENDS[ending])
         else:
@@ -244,18 +248,18 @@ def drift(old: str, new: str, context: str = "") -> str | None:
     *old* begins with; a "they" or "it" that becomes one word, a
     name found in *old* or in *context*; and one of :data:`_VERBS` right after
     either. "The user" becomes "you" and nothing else. Beside a "themselves"
-    that stays, the commas stay as well: "The user said the agents themselves
+    that stays, every :data:`_MARK` stays as well: "The user said the agents themselves
     signed" is not "You, said the agents themselves, signed". Whether that is
     the right name, and whether a "themselves" is the person, only a reader can
     tell."""
     if lost := [q for q in _QUOTED.findall(old) if q not in new]:
         return f"changes quoted words: {lost[0]}"
-    commas = bool(_REFLEXIVE.search(_QUOTED.sub(" ", new)))
-    was, now = _words(old, commas), _words(new, commas)
+    marks = bool(_REFLEXIVE.search(_QUOTED.sub(" ", new)))
+    was, now = _words(old, marks), _words(new, marks)
     names = {"agent", "agents", "self-learn"} | {w.text for w in [*was, *_words(context)]}
     names |= {s for w in names for s in _with_s(w)}
     names |= {w[:-1] for w in names if len(w) > 3 and w[-1] == "s"}
-    names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[],"}
+    names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[]" and not _MARK.fullmatch(w)}
     # How much of *now* the first words of *was* can account for, and whether a verb there may lose or gain its "s".
     here: set[tuple[int, str]] = {(0, "")}
     if was and now and now[0].text == "<you>" and was[0].text in _VERBS | {"do", "have", "is", "was"}:
@@ -280,7 +284,7 @@ def drift(old: str, new: str, context: str = "") -> str | None:
         if any(n == len(now) for n, _ in here):
             return None
         where = "by adding to the end"
-    return (f"changes the words {where}. Keep every word{' and every comma' if commas else ''}, in the same order; only who "
+    return (f"changes the words {where}. Keep every word{', comma, bracket, dash and colon' if marks else ''}, in the same order; only who "
             'it speaks to, the verb right after it, and a "they" or "it" that needs a name, of one word, may change')
 
 
