@@ -6686,7 +6686,11 @@ from and the times it did not hold.
   work to do) until somebody runs the verb, or the instructions for that kind of work
   change: then the nights try it again, three times at most (S-NEXT-op-words). The message of
   the run in which it failed for the third time already says so, and counts it in `given_up`, not
-  under what the next run goes on with; so does a run by hand that fails on it once more.
+  under what the next run goes on with; so does a run by hand that fails on it once more. When the
+  night has no call left for the second answer, the next night's answer is the second, with
+  what was wrong with the first, and the failure is counted then. The good answers beside it wait in the cache.
+  Failures are counted for each kind of work under its instructions, and paid answers are kept whatever the
+  instructions, and checked before they are used.
 - **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
   steward's and overseer's cases (§3a.2) whose frozen text still checks out.
   Each case counts once for each conclusion in `Dependencies.user_model`.

@@ -6,6 +6,7 @@ of added to, or a stubborn text costing a call every night."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta
@@ -553,6 +554,67 @@ def test_a_text_given_up_on_gets_another_chance_when_the_instructions_change(hom
     model(monkeypatch, told((bad, YOURS)))
     words = job.run(home, now=5e9)["words"]
     assert (words["told"], words["given_up"]) == (1, 0)
+
+
+@pytest.mark.parametrize("a_night, calls", [(1, [1, 1, 1, 1, 1, 1, 0, 0]), (2, [2, 2, 2, 0, 0]), (3, [2, 2, 2, 0, 0])])
+def test_a_short_night_leaves_the_retry_to_the_next_and_still_counts(home, monkeypatch, a_night, calls):  # noqa: F811
+    good, bad = seed(home, 2, situation=THEIRS)
+    prompts = model(monkeypatch, told((good, YOURS), (bad, "They did.")), *[told((bad, "They did."))] * 5)
+    nights = [fit.refresh(home, calls=a_night) for _ in calls]
+    assert [n["calls"] for n in nights] == calls and nights[-1]["given_up"] == 1
+    assert 'says "they"' in prompts[1].partition("COULD NOT")[2] and good not in prompts[1]  # what was wrong is said, whenever it is asked
+    assert sum(n["told"] for n in nights) == 1 and moments.load(home).moments[good]["told"] == YOURS
+    assert sum("leave it alone" in (n["problem"] or "") for n in nights) == 1
+    assert sum("next run tries again" in (n["problem"] or "") for n in nights) == 2
+
+
+def test_a_retry_left_to_the_next_night_can_still_be_right(home, monkeypatch):  # noqa: F811
+    ids = seed(home, 2, situation=THEIRS)
+    model(monkeypatch, told((ids[0], YOURS), (ids[1], "They did.")), told((ids[1], YOURS)))
+    assert [fit.refresh(home, calls=1)["told"] for _ in range(3)] == [0, 2, 0]
+    more = seed(home, 1, start=9, situation=THEIRS)
+    prompts = model(monkeypatch, told((more[0], "They did.")), told((more[0], YOURS)))
+    assert fit.refresh(home, calls=2)["told"] == 1 and "COULD NOT" not in prompts[0]  # nothing is left over from before
+
+
+def before(step, text):
+    """The name a piece of work had before its instructions counted."""
+    return hashlib.sha256(f"{step}\n{text}".encode()).hexdigest()[:16]
+
+
+def test_what_was_given_up_on_or_paid_for_before_an_update_is_still_known(home, monkeypatch):  # noqa: F811
+    steps = {s.name: s for s in fit._STEPS}
+    folder = page.cache_dir(home)
+    (guess,) = predictions(home, {"verdict": "same"})
+    unphrased = add(home, guess)
+    (given_up, paid, stale) = seed(home, 3, start=5, situation=THEIRS)
+    known = moments.load(home).moments
+    texts = {"sort": fit._to_sort(by_moment(home)[guess], known), "phrases": fit._to_phrase(held(home, unphrased), known),
+             **{i: fit._to_tell(known[i], known) for i in (given_up, paid, stale)}}
+    (folder / "answers").mkdir(parents=True)
+    counts = {before("sort", texts["sort"]): 3, before("phrases", texts["phrases"]): 3, before("told", texts[given_up]): 3}
+    (folder / "word-tries.json").write_text(json.dumps(counts))
+    (folder / "answers" / before("told", texts[paid])).write_text(json.dumps([{"id": paid, "told": YOURS}]))
+    (folder / "answers" / before("told", texts[stale])).write_text(json.dumps([{"id": stale, "told": "They did."}]))
+    prompts = model(monkeypatch, told((given_up, YOURS)), told((stale, YOURS)))
+    done = fit.refresh(home, calls=4)
+    # Those instructions are the same as before, so what failed under them is not asked again; "told" has new ones.
+    # When one of these three is reworded, take its line out of `fit._FIRST` and out of here.
+    assert {s for s in steps if fit._counted(steps[s], "x") == before(s, "x")} == {"phrases", "fit", "sort"}
+    assert (done["calls"], done["told"], done["given_up"], todo(done)) == (2, 3, 2, {})
+    assert [[i in p for i in (given_up, paid, stale)] for p in prompts] == [[True, False, False], [False, False, True]]
+
+
+@pytest.mark.parametrize("reply", [{}, {"moments": "?"}, "no JSON", []])
+def test_an_answer_that_cannot_be_read_is_also_said_to_be_given_up_on(home, monkeypatch, reply):  # noqa: F811
+    seed(home, 1, situation=THEIRS)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    model(monkeypatch, *[reply] * 6)
+    nights = [job.run(home, now=n * 1e9) for n in range(1, 5)]
+    assert [n["words"]["calls"] for n in nights] == [2, 2, 2, 0]
+    assert all("The next run tries again." in n["reason"] and "The answer" in n["reason"] for n in nights[:2])
+    assert "The answer" in nights[2]["reason"] and "the nights leave it alone" in nights[2]["reason"]
+    assert "next run" not in nights[2]["reason"]
 
 
 def test_the_third_failure_of_a_night_is_still_said(home, monkeypatch):  # noqa: F811
