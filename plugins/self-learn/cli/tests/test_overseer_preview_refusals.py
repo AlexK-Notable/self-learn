@@ -173,22 +173,22 @@ def test_a_lesson_record_the_secret_scan_matches_is_staged_as_a_stub(tmp_path, m
     assert result.status == "dry-run", result  # a hit in an input file would have refused the run
 
 
-def test_a_line_after_an_earlier_non_revise_line_on_its_lesson_is_not_dropped():
-    """The preview overlays only `reopen` and `revise`, so a later line on a lesson an
-    earlier `route` already acts on can preview a refusal it would not meet
-    at apply; it goes ahead. A line on an untouched lesson is still dropped
-    (the positive control)."""
+def test_a_refusal_after_another_line_on_its_lesson_is_believed():
+    """The preview carries what every earlier line does to the ledger, so a
+    refusal it shows is the one the run gives. Not believed: a refusal after
+    a line that git or lock trouble held back in the preview, or after a
+    `premises` line, which may put back a host file the preview cannot."""
     from self_learn import batch
 
-    preview = batch.DryRunResult(items=[
-        batch.DryRunItem(n=1, id="lrn-a", verb="route", state="would-apply"),
-        batch.DryRunItem(n=2, id="lrn-a", verb="rehome", state="would-refuse", detail="not routed"),
-        batch.DryRunItem(n=3, id="lrn-b", verb="reject", state="would-refuse", detail="no"),
-    ])
-    assert [item.n for item in overseer_run._preview_refusals(preview)] == [3]
+    def refused(first: dict) -> list[int]:
+        return [item.n for item in overseer_run._preview_refusals(batch.DryRunResult(items=[
+            batch.DryRunItem(n=1, id="lrn-a", **first),
+            batch.DryRunItem(n=2, id="lrn-a", verb="rehome", state="would-refuse", detail="no", kind="status"),
+            batch.DryRunItem(n=3, id="lrn-b", verb="reject", state="would-refuse", detail="no", kind="status"),
+        ]))]
 
-    revised = batch.DryRunResult(items=[
-        batch.DryRunItem(n=1, id="lrn-a", verb="revise", state="would-apply"),
-        batch.DryRunItem(n=2, id="lrn-a", verb="rehome", state="would-refuse", detail="no"),
-    ])
-    assert [item.n for item in overseer_run._preview_refusals(revised)] == [2]
+    for verb in ("route", "revise", "reopen", "retire", "defer"):
+        assert refused({"verb": verb, "state": "would-apply"}) == [2, 3], verb
+    assert refused({"verb": "retire", "state": "would-refuse", "kind": "status"}) == [1, 2, 3]
+    assert refused({"verb": "retire", "state": "would-refuse", "kind": "target-busy"}) == [3]
+    assert refused({"verb": "premises", "state": "would-apply"}) == [3]

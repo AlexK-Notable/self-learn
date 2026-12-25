@@ -746,15 +746,19 @@ def _route_sites(
     # (deliberately, DRY3's "zero side effects" spirit) no telemetry
     # spool either. It is excluded BY NAME, not by weakening the
     # `set_routing`/`resolve_record` match this criterion is built on.
+    # W-316: `_leave_routed` is that preview's half too (it leaves the routed
+    # lesson in memory for the sheet's next line), and `reroute_in_memory`
+    # changes a copy for either: its writer, `reroute_record`, is the site.
     _DRY_RUN_EXEMPT = {
         "route_dry_run",
+        "_leave_routed",
+        "reroute_in_memory",
         # M-1 fold (U-verbs Phase 2 code gate r1): `followup_add` was
         # exempted here for one gate round -- the gate proved that
         # avoidable (its sibling `followup_done` uses
         # `Record.complete_follow_up` and never touches `set_routing`
         # at all), so `followup_add` was rewritten to match rather
-        # than kept as a second, weaker exemption. This set stays at
-        # its original one entry.
+        # than kept as a second, weaker exemption.
     }
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -765,7 +769,7 @@ def _route_sites(
             if not isinstance(inner, ast.Call):
                 continue
             name = _call_name(inner.func)
-            if name == "set_routing":
+            if name in ("set_routing", "reroute_in_memory"):
                 sites[node.name] = node
                 break
             if name == "resolve_record" and len(inner.args) >= 3:

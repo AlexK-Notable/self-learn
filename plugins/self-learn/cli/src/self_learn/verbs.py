@@ -83,7 +83,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from . import cases
 from . import config as policy_config
@@ -190,12 +190,14 @@ from .ledger_ops import (
     bucket_dir_for_scope,
     bucket_project_path,
     create_record,
+    current_record,
     defer_record,
     ensure_project_meta,
     find_record_path,
     glob_reaches,
     globs_may_intersect,
     move_record,
+    proposal_file_exists,
     proposal_info,
     read_proposal,
     reopen_record,
@@ -658,7 +660,7 @@ def _scan_or_refuse(
         raise SheetLineError(str(exc)) from exc
     findings: list[tuple[str, list]] = []
     for path in paths:
-        hits = secret_scan(path.read_text(encoding="utf-8"))
+        hits = secret_scan(ledger_ops.record_file_text(path))
         if hits:
             findings.append((str(path), hits))
     caller_labels = {"--note"}
@@ -689,7 +691,7 @@ def _orphaned_followup_warning(path: Path, record_id: str) -> list[str]:
     open-follow-up list (status gate) — say so loudly instead of letting
     the planned upgrade dead-letter (E-2; audit 2026-07-15)."""
     try:
-        record = Record.from_path(path)
+        record = current_record(path)
     except RecordError:
         return []
     fu = record.follow_up
@@ -1765,7 +1767,7 @@ def _resolve_destination(
         ):
             topic = qualifier[len("rules:") :]
             sibling_path = bucket_dir / "proposals" / f"{record_id}.yaml"
-            if sibling_path.is_file():
+            if proposal_file_exists(sibling_path):
                 try:
                     sibling = read_proposal(sibling_path)
                     validate_proposal(sibling)
@@ -1780,7 +1782,7 @@ def _resolve_destination(
                     rules_paths = sibling.get("rules_paths")
         return _Destination(destination, qualifier, rules_paths=rules_paths)
     proposal_path = bucket_dir / "proposals" / f"{record_id}.yaml"
-    if not proposal_path.is_file():
+    if not proposal_file_exists(proposal_path):
         raise NoProposalError(
             f"{NO_PROPOSAL_MARKER} {record_id} — pass --dest or run review"
         )
@@ -3191,7 +3193,7 @@ def _prepare_hook_route(
     (M3-2), CLI-stamped script, record_sha freshness, replay — every
     refusal lands before any commit."""
     proposal_path = bucket_dir / "proposals" / f"{record.id}.yaml"
-    if not proposal_path.is_file():
+    if not proposal_file_exists(proposal_path):
         raise NeedsPerson(
             f"hook routes apply a proposal-carried, approved script — no "
             f"proposal for {record.id}; author proposals/{record.id}.yaml "
@@ -6139,7 +6141,7 @@ def _load_cluster(
     still be pending in THIS bucket (any member resolved ⇒ the cluster is
     invalidated — the worker sweeps it; refuse here)."""
     merge_path = bucket_dir / "proposals" / f"{cluster_id}.yaml"
-    if not merge_path.is_file():
+    if not proposal_file_exists(merge_path):
         raise SheetLineError(f"no merge proposal {cluster_id} in {bucket_dir}")
     data = read_proposal(merge_path)
     validate_merge_proposal(data)
@@ -6150,7 +6152,7 @@ def _load_cluster(
             f"({', '.join(members)})"
         )
     for rid in members:
-        if not (bucket_dir / "pending" / f"{rid}.md").is_file():
+        if not ledger_ops.record_file_exists(bucket_dir / "pending" / f"{rid}.md"):
             raise SheetLineError(
                 f"cluster {cluster_id} is invalidated: member {rid} is no "
                 "longer pending — the worker sweeps it; nothing to collapse"
@@ -6302,7 +6304,7 @@ def route_dry_run(
     hook_input: dict | None = None,
     rules_paths: list[str] | None = None,
     allow_unpathed: bool = False,
-    record_override: Record | None = None,
+    collapse: str | None = None,
 ) -> RouteDryRunResult:
     """U-verbs §4.3: runs every preflight the real `route` runs, in the
     SAME order, and computes the bytes the compiler would write instead
@@ -6311,23 +6313,12 @@ def route_dry_run(
     second way. Takes NO lock, holds NO sentinel, mutates nothing
     (`DRY3`) — every record touched is a fresh in-memory copy.
 
-    *record_override* (S-79 as amended, E0b): the lesson as the earlier
-    lines of the same sheet would leave it -- ``batch.dry_run``'s
-    in-memory copy after a ``reopen`` or ``revise`` that would apply. When given, it
-    stands in for the record read from disk in every check below that
-    reads the record (the loaded-text check, a hook's ``record_sha`` and
-    script, the supersede and rules-glob preflights, the target's scope)
-    and in the byte prediction, exactly as the real `route` reads the
-    revised file once the revise has run. The status gate reads it too,
-    through ``ledger_ops.previewing``; the secret scan of the record file
-    still reads the disk, because the earlier line's own preview scanned
-    its text. Never written; a copy
-    is taken, so the caller's record is never mutated."""
+    In a sheet's preview (``ledger_ops.previewing``; S-79 as amended, E0b,
+    W-316) every check reads the lesson, its proposals and a merge's members
+    as the earlier lines of the sheet would leave them, exactly as the real
+    `route` reads the files once those lines have run; and a route that would
+    apply leaves its own result there for the lines after it."""
     home = Path(home)
-    if record_override is not None and record_override.id != record_id:
-        raise ValueError(
-            f"route_dry_run: record_override is {record_override.id}, not {record_id}"
-        )
     path = find_record_path(home, record_id)  # unknown id: bare LedgerOpsError, 64
 
     # DRY4: every failed preflight is REPORTED, not just the first — so
@@ -6354,9 +6345,7 @@ def route_dry_run(
     except LedgerOpsError as exc:
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
-        record = Record.from_path(path)  # still needed below (scope)
-    if record_override is not None:
-        record = Record.from_text(record_override.to_text())
+        record = current_record(path)  # still needed below (scope)
 
     # The predecessor preflight the real `route` runs — previewed through
     # the SAME helper, so a `teach --supersedes` record whose predecessor
@@ -6364,15 +6353,27 @@ def route_dry_run(
     # `would-refuse` here instead of `would-apply` followed by a real
     # refusal (that gap is what let the steward's 2026-09-21 sheet past
     # `batch --dry-run`).
+    old_id: str | None = None
     old_record: Record | None = None
     old_path: Path | None = None
     try:
-        _, old_record, old_path = _supersede_completion_preflight(home, record_id, record)
+        old_id, old_record, old_path = _supersede_completion_preflight(home, record_id, record)
     except (VerbError, LedgerOpsError) as exc:
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
 
     bucket_dir = path.parent.parent
+    supersedes = [old_id] if old_id is not None else []
+    if collapse is not None:
+        # The real route's merge checks, in its place in the order (W-316).
+        try:
+            _merge_path, losers = _load_cluster(home, bucket_dir, record_id, collapse)
+            _scan_or_refuse([bucket_dir / "pending" / f"{rid}.md" for rid in losers], None)
+            supersedes += losers
+        except (VerbError, LedgerOpsError, ProposalError) as exc:
+            would_refuse.append(refusal_text(exc))
+            errors.append(exc)
+    resolved_by = by if by is not None else ("human" if dest is not None else "analyst")
     resolved_dest: _Destination | None = None
     try:
         resolved_dest = _resolve_destination(bucket_dir, record_id, dest, rules_paths)
@@ -6419,10 +6420,16 @@ def route_dry_run(
         # runs in a scratch directory) -- is previewed as `route` runs it,
         # so a line whose replay fails previews as refused.
         try:
-            if hook_input is not None:
+            hook_route = (
                 _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
-            else:
-                _prepare_hook_route(home, bucket_dir, record)
+                if hook_input is not None
+                else _prepare_hook_route(home, bucket_dir, record)
+            )
+            if not would_refuse:
+                _leave_routed(
+                    home, path, record, hook_route.spec, hook_route, by=resolved_by,
+                    note=note, follow_up=follow_up, supersedes=supersedes,
+                )
         except (VerbError, LedgerOpsError, ProposalError) as exc:
             would_refuse.append(refusal_text(exc))
             errors.append(exc)
@@ -6469,14 +6476,9 @@ def route_dry_run(
         )
 
     # The AS-IF-ROUTED record the byte prediction is computed from — a
-    # fresh in-memory copy; the file on disk is never touched. With an
-    # override, a copy of the lesson as the earlier lines leave it.
-    simulated = (
-        Record.from_path(path) if record_override is None
-        else Record.from_text(record_override.to_text())
-    )
+    # fresh in-memory copy; the file on disk is never touched.
+    simulated = Record.from_text(record.to_text())
     routed_at = _now_iso()
-    resolved_by = by if by is not None else ("human" if dest is not None else "analyst")
     routing: dict = {
         "routed_at": routed_at,
         "destination": destination,
@@ -6543,6 +6545,11 @@ def route_dry_run(
             unified, added, removed = _unified_diff_stats(current, expected)
     # new-skill: scaffolds a directory, not a single region — no diff to
     # preview; destination/target/host are still reported below.
+    if not would_refuse:
+        _leave_routed(
+            home, path, record, spec, None, by=resolved_by, note=note,
+            follow_up=follow_up, supersedes=supersedes,
+        )
 
     return RouteDryRunResult(
         id=record_id,
@@ -6948,6 +6955,48 @@ def _supersede_precheck(home: Path, old_id: str, new_id: str, *, verb: str) -> N
     require_status(home, old_id, RESOLVABLE_STATUSES, verb=verb)
 
 
+def _routing_fields(spec: TargetSpec, hook_route: "_HookRoute | None") -> dict[str, Any]:
+    """The routing a route or a reroute into *spec* stores, as keywords for
+    `ledger_ops` -- persisted FROM the RESOLVED spec, not a pre-resolve
+    value: the one source that can never diverge from what was actually
+    written (A2 §4.3/§4.4). The preview of a sheet reads it too."""
+    return {
+        "destination": spec.destination,
+        "reference_file": spec.ref_name if spec.destination == "reference" else None,
+        "hook": hook_route.meta if hook_route is not None else None,
+        "new_skill": spec.new_skill if spec.destination == "new-skill" else None,
+        "variant": spec.variant,
+        "rules_topic": spec.rules_topic,
+        "rules_paths": list(spec.rules_paths) if spec.rules_paths else None,
+        "rules_paths_from": spec.rules_paths_from,
+        "allow_empty_glob": spec.glob_bypass,
+        "glob_bypass_reason": spec.glob_bypass_reason,
+    }
+
+
+def _leave_routed(
+    home: Path, path: Path, record: Record, spec: TargetSpec, hook_route: "_HookRoute | None",
+    *, by: str, note: str | None, follow_up: dict | None, supersedes: list[str],
+) -> None:
+    """W-316: leave in the open preview what a route that would apply leaves
+    in the ledger: the lesson routed, and *supersedes* -- the predecessor it
+    completes and the lessons a merge takes in -- superseded by it. Nothing
+    outside a preview (`route --dry-run`)."""
+    if not ledger_ops.in_preview():
+        return
+    fields = _routing_fields(spec, hook_route)
+    record.set_routing(ledger_ops.routing_block(
+        fields.pop("destination"), by=by, follow_up=follow_up, **fields
+    ))
+    ledger_ops.resolve_in_memory(record, "routed", note=note)
+    ledger_ops.leave_in_preview(path, record)
+    for old_id in supersedes:
+        old_path = find_record_path(home, old_id)
+        old = current_record(old_path)
+        ledger_ops.resolve_in_memory(old, "superseded", superseded_by=record.id)
+        ledger_ops.leave_in_preview(old_path, old)
+
+
 def _execute_route(
     home: Path,
     record: Record,
@@ -7189,24 +7238,12 @@ def _execute_route(
                 home,
                 record_id,
                 "routed",
-                destination=spec.destination,
                 by=by,
                 routed_at=routed_at,
                 note=note,
                 follow_up=follow_up,
-                reference_file=spec.ref_name if spec.destination == "reference" else None,
-                hook=hook_route.meta if hook_route is not None else None,
-                new_skill=spec.new_skill if spec.destination == "new-skill" else None,
-                # persisted FROM the RESOLVED spec, not a pre-resolve
-                # value — the one source that can never diverge from
-                # what was actually written (A2 §4.3/§4.4).
-                variant=spec.variant,
-                rules_topic=spec.rules_topic,
-                rules_paths=list(spec.rules_paths) if spec.rules_paths else None,
-                rules_paths_from=spec.rules_paths_from,
-                allow_empty_glob=spec.glob_bypass,
-                glob_bypass_reason=spec.glob_bypass_reason,
                 verb="route",
+                **_routing_fields(spec, hook_route),
             )
             routed_record = Record.from_path(
                 bucket_dir / "resolved" / f"{record_id}.md"
@@ -9004,6 +9041,16 @@ def _preflight_restate(
     return _RestatePlan(record_id, key, record, project_path, False, note_by)
 
 
+def _note_restatement(anchor: Record, plan: _RestatePlan, because: str) -> None:
+    """What a restate changes in the closed lesson; shared with a sheet's
+    preview."""
+    assert plan.record is not None
+    anchor.append_note(
+        f"restated as {plan.record.id}: {' '.join(because.split())}",
+        by=plan.note_by, key=plan.key,
+    )
+
+
 def restate_lesson(
     home: Path | str,
     record_id: str,
@@ -9062,10 +9109,7 @@ def restate_lesson(
             touched.append(anchor_path)
             intent = intents.begin(home, "restate", touched, message)
             create_record(home, record, project_path=plan.project_path)
-            anchor.append_note(
-                f"restated as {record.id}: {' '.join(because.split())}",
-                by=plan.note_by, key=plan.key,
-            )
+            _note_restatement(anchor, plan, because)
             anchor.write(anchor_path)
             intent.commit_body = _body_with_by_trailer(body, None, execution)
             intents.complete(intent)
@@ -9433,7 +9477,7 @@ def _reconsider_retirement_if_routed(
     locked section). The verbs run it under their hold; `batch.dry_run`
     calls it too (S-71 fold), so a hook-routed lesson, which
     `_reconsider_retirement_preflight` refuses, previews as refused."""
-    pre_record = Record.from_path(path)
+    pre_record = current_record(path)
     if extra_allowed is not None and pre_record.status == "routed":
         return _reconsider_retirement_preflight(home, pre_record, path, verb=verb)
     return None, []
@@ -9950,7 +9994,7 @@ def _preflight_move(
     # again inside, since a duplicated id is corruption to surface,
     # never to merge into.
     for sub in ("pending", "resolved"):
-        if (target_bucket / sub / f"{record_id}.md").exists():
+        if ledger_ops.record_file_exists(target_bucket / sub / f"{record_id}.md"):
             raise NeedsPerson(
                 f"record {record_id} already exists in {target_bucket} — "
                 "a duplicated id is corruption to surface, never to merge "
@@ -10151,8 +10195,7 @@ def undefer(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             record = Record.from_path(path)
-            record.set_status("pending")
-            record.set_deferred_until(None)
+            ledger_ops.undefer_in_memory(record)
             record.write(path)
             staged, sha = _commit_ledger(home, [path], message, body)
         push = _push_ledger(home, no_push)
@@ -10454,7 +10497,7 @@ def person_reject_case(
     not only those naming the lesson."""
     hand = "no case an agent recorded covers it, so it was rejected by hand"
     try:
-        record = Record.from_path(find_record_path(home, record_id))
+        record = current_record(find_record_path(home, record_id))
     except (LedgerOpsError, RecordError, OSError, ValueError):
         record = None
     recorded = record.resolution_by if record is not None else None
@@ -11058,18 +11101,10 @@ def reroute(
             touched = reroute_record(
                 home,
                 record_id,
-                destination=destination,
                 by=by,
                 routed_at=routed_at,
-                reference_file=ref_name if destination == "reference" else None,
-                variant=spec.variant,
-                rules_topic=spec.rules_topic,
-                rules_paths=list(spec.rules_paths) if spec.rules_paths else None,
-                rules_paths_from=spec.rules_paths_from,
-                allow_empty_glob=spec.glob_bypass,
-                glob_bypass_reason=spec.glob_bypass_reason,
-                hook=hook_route.meta if hook_route is not None else None,
-                new_skill=spec.new_skill if destination == "new-skill" else None,
+                **{**_routing_fields(spec, hook_route), "destination": destination,
+                   "reference_file": ref_name if destination == "reference" else None},
             )
             routed_record = Record.from_path(path)  # AS RESOLVED — routed_at now set
 
@@ -11751,6 +11786,14 @@ def _preflight_followup_done(
     return path, record
 
 
+def _followup_done_in_memory(record: Record, note: str | None) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    try:
+        record.complete_follow_up(done_note=note)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
+
+
 def followup_done(
     home: Path | str,
     record_id: str,
@@ -11775,10 +11818,7 @@ def followup_done(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             path, record = _preflight_followup_done(home, record_id, note=note)
-            try:
-                record.complete_follow_up(done_note=note)
-            except RecordError as exc:
-                raise VerbError(str(exc)) from exc
+            _followup_done_in_memory(record, note)
             record.write(path)
             staged, sha = _stage_and_commit(
                 home, [path], message,
@@ -11880,6 +11920,19 @@ def _preflight_confirm_recurrence(
     return event, path, record
 
 
+def _confirm_recurrence_in_memory(
+    record: Record, event: dict, event_ref: str, note: str | None
+) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    entry = {"ts": event.get("ts"), "origin": event.get("origin"), "ref": event_ref}
+    if note is not None:
+        entry["note"] = note
+    try:
+        record.append_recurrence(entry)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
+
+
 def confirm_recurrence(
     home: Path | str,
     record_id: str,
@@ -11906,17 +11959,7 @@ def confirm_recurrence(
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        entry = {
-            "ts": event.get("ts"),
-            "origin": event.get("origin"),
-            "ref": event_ref,
-        }
-        if note is not None:
-            entry["note"] = note
-        try:
-            record.append_recurrence(entry)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
+        _confirm_recurrence_in_memory(record, event, event_ref, note)
         message = f"self-learn: recurrence confirmed on {record_id}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
@@ -12801,6 +12844,29 @@ def _preflight_dismiss_suspect(
     return event, path, record
 
 
+def _dismiss_suspect_in_memory(
+    record: Record, event: dict, event_ref: str, why: str | None, note: str | None
+) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    entry = {
+        "ref": event_ref,
+        "ts": event.get("ts"),
+        "why": why,
+        "origin": event.get("origin"),
+        "basis": event.get("basis")
+        or (None if event.get("kind") != "fire"
+            else FIRE_SUSPECT_BASIS if event.get("outcome") == "suspected-violation"
+            else HOOK_SILENT_BASIS),
+        "dismissed_at": _now_iso()[:10],
+    }
+    if note is not None:
+        entry["note"] = note
+    try:
+        record.append_dismissed_suspect(entry)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
+
+
 def dismiss_suspect(
     home: Path | str,
     record_id: str,
@@ -12830,23 +12896,7 @@ def dismiss_suspect(
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        entry = {
-            "ref": event_ref,
-            "ts": event.get("ts"),
-            "why": why,
-            "origin": event.get("origin"),
-            "basis": event.get("basis")
-            or (None if event.get("kind") != "fire"
-                else FIRE_SUSPECT_BASIS if event.get("outcome") == "suspected-violation"
-                else HOOK_SILENT_BASIS),
-            "dismissed_at": _now_iso()[:10],
-        }
-        if note is not None:
-            entry["note"] = note
-        try:
-            record.append_dismissed_suspect(entry)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
+        _dismiss_suspect_in_memory(record, event, event_ref, why, note)
         message = f"self-learn: suspect dismissed on {record_id}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
@@ -12896,8 +12946,16 @@ def _preflight_link_contradicts(
             secret_scan(target),
             where="item",
         )
-    record = Record.from_path(path)
+    record = current_record(path)
     return path, record
+
+
+def _link_contradicts_in_memory(record: Record, target: str) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    try:
+        record.append_contradicts(target)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
 
 
 def link_contradicts(
@@ -12923,10 +12981,7 @@ def link_contradicts(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             path, record = _preflight_link_contradicts(home, record_id, target, note=note)
-            try:
-                record.append_contradicts(target)
-            except RecordError as exc:
-                raise VerbError(str(exc)) from exc
+            _link_contradicts_in_memory(record, target)
             record.write(path)
             staged, sha = _stage_and_commit(
                 home, [path], message,
@@ -15909,7 +15964,6 @@ def _preflight_revise(
     text: str,
     because: str,
     by: str | None,
-    record_override: Record | None = None,
 ) -> tuple[Path, Record]:
     """S-71 §6: `revise`'s checks before any lock (fields, scans, status, the
     splice, the simulated body) — moved here verbatim so the verb and
@@ -15918,13 +15972,8 @@ def _preflight_revise(
     Returns the record file's path and the simulated record: an in-memory
     copy carrying the revised body, which ``batch.dry_run`` keeps so the
     later lines of the same sheet are previewed against it (S-79 as
-    amended, E0b). *record_override* is that copy from an EARLIER revise of
-    the same lesson in the same preview (or the lesson an earlier reopen
-    leaves); the splice and the "nothing to revise" check then start from it
-    instead of the file on disk. The status gate reads it too, through
-    ``ledger_ops.previewing``; the secret scan of the record file still reads
-    the disk, because the earlier line's own preview scanned its text. The
-    verb passes none."""
+    amended, E0b). In that preview the splice and the "nothing to revise"
+    check start from the lesson as the earlier lines leave it."""
     if not isinstance(section, str) or not section.strip():
         raise SheetLineUsageError("revise needs --section")
     if not isinstance(text, str) or not text.strip():
@@ -15941,7 +15990,7 @@ def _preflight_revise(
     # never a lying "not found" for an existing but wrongly-staged id.
     _scan_or_refuse([path], text)
     _scan_or_refuse([], because)  # P2-7: `because` rides the commit body
-    record = Record.from_path(path) if record_override is None else record_override
+    record = current_record(path)
     try:
         require_status(home, record_id, records_mod.DRAFT_STATUSES, verb="revise")
     except LedgerOpsError as exc:

@@ -143,10 +143,11 @@ def _fake_hook_phases(
 ):
     """``extra_refusal`` adds an item whose PREVIEW says would-refuse
     (`undefer` of a lesson that is pending): the overseer no longer applies
-    such an item. ``extra_apply_refusal`` adds item 2, a `reject` of the same
-    lesson, which previews would-apply (the lesson is pending when previewed)
-    and is refused only AT APPLY, after item 1 has routed it: the shape every
-    test of an apply-time refusal needs (S-101)."""
+    such an item. ``extra_apply_refusal`` adds item 2, a `note` on the same
+    lesson, which previews would-apply and would apply; the tests script its
+    refusal or stop at the dispatch: the shape every test of an apply-time
+    refusal needs (S-101). (It was a `reject`, which item 1's route makes the
+    run refuse; since W-316 the preview sees that, so it is never sent.)"""
     calls = []
 
     def invoke(spec):
@@ -185,7 +186,7 @@ def _fake_hook_phases(
             if extra_refusal:
                 items.append({"id": rid, "verb": "undefer"})
             if extra_apply_refusal:
-                items.append({"id": rid, "verb": "reject"})
+                items.append({"id": rid, "verb": "note", "append": "seen again"})
             _dump(stage / "sheet-hook.yaml", {"version": 1, "items": items})
         return type("SdkLike", (), {
             "ok": True, "rc": 0, "stdout": "", "detail": "", "failure": None, "turns": 1,
@@ -1481,7 +1482,7 @@ def test_a_refused_host_verb_that_wrote_nothing_lets_the_rest_of_the_sheet_run(
     _fake_hook_phases(monkeypatch, rid, parked, extra_apply_refusal=True)
     _silence_notifications(monkeypatch)
     # Every dispatch is a simulated refusal that wrote nothing: item 1 never
-    # lands, so item 2 (a reject of a still-pending lesson) would apply for
+    # lands, and item 2 (a note) would apply for
     # real if it were left to the real dispatch.
     dispatched = _dispatch_returning(monkeypatch, 1)
 
@@ -2233,12 +2234,11 @@ def test_a_target_busy_refusal_is_dispatched_again_when_the_run_resumes(tmp_path
 
     assert dispatched == [1, 2, 1, 2], "the target-busy refusal is dispatched again"
     assert second.run == first.run
-    # ...and this time the real route lands (item 2, a reject of the lesson
-    # item 1 has just routed, refuses for real: a routed lesson is not live).
+    # ...and this time both land for real.
     manifest = execution_evidence.read_manifest(home, first.run)
     (recipe,) = manifest["cases"].values()
     states = {row["n"]: row["state"] for row in recipe["dispositions"]}
-    assert states == {1: "applied", 2: "refused"}, recipe["dispositions"]
+    assert states == {1: "applied", 2: "applied"}, recipe["dispositions"]
     rid = recipe["items"][0]["id"]
     assert Record.from_path(find_record_path(home, rid)).status == "routed"
 

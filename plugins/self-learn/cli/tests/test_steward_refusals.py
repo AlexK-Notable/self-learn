@@ -213,10 +213,10 @@ def test_a_lesson_decided_by_hand_between_selection_and_apply_is_overtaken(
 def test_a_status_refusal_the_steward_own_earlier_line_caused_is_not_overtaken(
     tmp_path, monkeypatch
 ):
-    """A `reject` line, then a `defer` line for the same lesson: the first
-    applies, the second finds it rejected. The status moved -- but by the
-    steward's own line, so this is the steward's mistake (sent back), never
-    `overtaken`."""
+    """A `reject` line, then a `defer` line for the same lesson, which finds
+    it rejected. The status moved -- but by the steward's own line, so this
+    is the steward's mistake (sent back), never `overtaken`. Since W-316 the
+    preview sees it, so the reject is not applied on its own either."""
     env = make_env(tmp_path)
     home = env.ledger
     rid = _seed(home, "lrn-b0000002")
@@ -234,8 +234,7 @@ def test_a_status_refusal_the_steward_own_earlier_line_caused_is_not_overtaken(
     result = steward.run(home)
 
     row = _dispositions(home, result.run_id)[rid]
-    # positive control: the first line really applied
-    assert ledger_ops.find_record_path(home, rid).parent.name == "resolved"
+    assert ledger_ops.find_record_path(home, rid).parent.name == "pending"
     assert row["state"] == "returned", row
     assert row["kind"] == "status"
 
