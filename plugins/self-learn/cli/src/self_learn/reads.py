@@ -467,7 +467,9 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
                 coverage = states.summary(home, events=[]).coverage
                 sentence = coverage.get("sentence") if coverage else None
                 if isinstance(sentence, str) and sentence.strip():
-                    page["occasion_coverage"] = {**coverage, "sentence": "Current reader coverage. " + sentence}
+                    page["occasion_coverage"] = {**coverage, "sentence": (
+                        "How far your agents' work has been searched for moments when a lesson applied, "
+                        "as of now: " + sentence)}
             except Exception:  # noqa: BLE001 - optional coverage cannot hide the report
                 pass
         return page

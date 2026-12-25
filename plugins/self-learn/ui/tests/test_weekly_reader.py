@@ -126,7 +126,7 @@ def test_legacy_text_without_bindings_stays_readable(tmp_path, monkeypatch):
 def test_weekly_reader_shows_current_coverage_outside_the_publication(tmp_path, monkeypatch):
     client = client_for(tmp_path, monkeypatch)
     data = {"text": "## Examined\nA signed sample.", "questions": []}
-    sentence = "Current reader coverage. Read 80 of 100 pieces."
+    sentence = "As of now: Read 80 of 100 pieces."
 
     def read(home, name, args):
         assert name == "weekly-report" and args == {"date": "2026-11-29", "detail": True}

@@ -672,7 +672,8 @@ def test_weekly_reader_adds_current_coverage_to_a_dated_report(run_home, monkeyp
     args = {"date": "2026-10-18", "detail": True}
     page = reads.answer(home, _request(home, "weekly-report", args))["data"]
     assert page["text"] == "# the 18th\n"
-    assert page["occasion_coverage"] == {"sentence": "Current reader coverage. " + sentence, "read": 80}
+    shown = page["occasion_coverage"]
+    assert shown["read"] == 80 and shown["sentence"].endswith("as of now: " + sentence)
     recent = reads.answer(home, _request(home, "weekly-report"))["data"]
     assert recent["text"].startswith("# report") and "occasion_coverage" not in recent
     missing = reads.answer(home, _request(home, "weekly-report", {**args, "date": "2026-10-01"}))["data"]

@@ -5546,7 +5546,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     `dates` are the dated reports, newest first. *(S-NEXT-page)* A
     successful detail read (`detail: true`) may also return
     `occasion_coverage`, the CLI's current 30-day coverage summary. Its
-    `sentence` identifies the figures as current reader coverage and the
+    `sentence` says that the figures are as of now and the
     page displays it outside the publication's own facts. A missing or
     failing summary leaves the field and line out.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
