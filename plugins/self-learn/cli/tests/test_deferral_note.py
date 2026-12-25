@@ -152,6 +152,18 @@ def test_an_older_deferral_s_note_is_not_shown_for_a_later_one(home):
     assert rid not in _selected(home)
 
 
+def test_a_date_the_noted_deferral_did_not_set_does_not_carry_its_words(home):
+    """The newest `defer` commit is not where this date came from."""
+    rid = _lesson(home, "lrn-de000041")
+    verbs.defer(home, rid, until=_FAR, note=_WORDS, by="human", no_push=True)
+    assert _WORDS in _brief(home, rid)  # control
+    path = ledger_ops.find_record_path(home, rid)
+    path.write_text(path.read_text(encoding="utf-8").replace(_FAR, "2097-01-01"), encoding="utf-8")
+    commit_all(home, "the date moved some other way")
+    assert _WORDS not in _brief(home, rid)
+    assert rid not in _selected(home)
+
+
 def test_a_note_the_secret_scan_matches_is_withheld_from_the_brief(home):
     rid = _lesson(home, "lrn-de000050")
     secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" + "k1L2m3N4o5P6q7R8"
