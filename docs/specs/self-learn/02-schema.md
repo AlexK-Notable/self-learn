@@ -5789,9 +5789,10 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     history ties it to that case, and a skill only by the case's own scope. It is
     null for a case that cannot be read. `foresight.all` lists every prediction,
     newest first, as `recent` does the last 30. Every moment's `situation` here is
-    its `told` text, or the stored one until there is one. A foresight row in `recent` adds the person's `quote`, what they
-    `picked`, `from` (null when the row does not say), `topic` and `missed`;
-    `foresight.missed` counts the misses, with `unsorted` for rows not sorted yet. `portrait.parts` gives each paragraph with
+    its `told` text, or the stored one until there is one, and so are a
+    prediction's `situation`, `guessed`, `did` and `because`. A foresight row in `recent` adds the person's `quote`, what they
+    `picked`, `from` (a list, empty with `from_known` false when the row does not say), `topic` and `missed`;
+    `foresight.missed` counts the misses, with `unsorted` for rows not sorted yet or that do not tell. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
     distiller named one (`portrait_from` in `user-portrait.json`).
   - `user-discussion` (`id`): one conversation about the model of the
@@ -6523,18 +6524,30 @@ from and the times it did not hold.
     both; `situation` stays as it was and is what agents read. A stored moment
     whose situation may speak about the person ("they", "them", "their", "the
     user", "the person", "the owner", outside quotation marks) gets its `told`
-    later, in a new row. Code refuses a `told` that uses one of those words, changes a
-    number or a quoted word, adds or drops more than a few of the longer words,
-    is much longer or shorter, names an id or trips the secret scan.
+    later, in a new row.
+  - *The check* on every such rewrite: it must hold the same words, numbers and
+    quoted words in the same order. Only four things may differ: the person
+    becomes "you", also where a line left that unsaid; a verb takes the form that goes with
+    it; "they" or "it" becomes a name that stands in the text itself or beside
+    it ("the agent", "the books"); an article or a contraction. So a lost "not", two swapped
+    numbers, or "before" for "after" is refused, as is one that uses one of the
+    words above, names an id or trips the secret scan. Code cannot tell
+    whether a "they" was the person or somebody else.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
     under the same checks, with "you" in the title. It keeps its id, `r`,
-    evidence, phrases and `held_since`; `addressed` marks it as read. A line in
-    the person's own words, one they confirmed, and one in their open draft are
-    never touched.
-  - *A prediction* made before S-264 gets its `topic` and `missed` from what its row
-    says, in a new row for the same moment that takes the old one's place.
-    `from` stays absent, because the row does not say.
+    evidence, phrases and `held_since`; `addressed` marks it as read. It may not
+    come to read like a line the person turned down or replaced, or like one
+    that some of its evidence was taken off. A line in the person's own words, one
+    they confirmed, and one that any open draft of theirs would change, however
+    old the draft, are never touched.
+  - *A prediction* that lacks a `topic` or `missed` gets what is missing from what its row
+    says, in a new row for the same moment that takes the old one's place. The
+    answer may be that the row does not tell; `sorted` marks it as looked at, and a
+    row with nothing to go by is not asked about. `from` stays absent, because the row does not say.
+  - *A prediction's* `situation`, `guessed`, `did` and `because`, where they may speak about the
+    person, are told to them under the same names in its `told`. The agents, and the
+    guess and its comparison, go on using the row's own.
 - **When.** Each distil checks the links it added, right after its own commit.
   The nightly job then goes on with whatever is still missing anywhere, of any
   kind, the oldest need first (the day an entry is held since, or of the moment
@@ -6542,14 +6555,17 @@ from and the times it did not hold.
   with a batch that already failed twice that night, and not at all when there is
   no login or quota. Both share four model calls a night. `self-learn user-model refresh-words [--json]`
   does all of it at once, by hand, with real model calls: an estimated eight for the
-  phrases and the fit of 75 entries and 1,200 moments, and eight more for the
+  phrases and the fit of 75 entries and 1,200 moments, and nine more for the
   rewrites. An entry's phrases come before its fit, an entry is never
-  split over two sessions, each batch is one commit, and what is left out is
-  asked for once more, so a run cut short goes on where it stopped. An answer is
-  kept in the cache until its commit lands, so an interruption never pays for it
+  split over two sessions, and what is left out or wrong is
+  asked for once more. Conclusions are saved after each answer; moments and
+  predictions once for each batch, after that second answer. What was answered
+  about each piece is kept in the cache until its commit lands, whatever else a later run asks
+  about with it, so an interruption never pays for it
   twice. Two answers that cannot be used are a problem like a failed call: the
-  page says so and the night's result is `failed`. What failed on three runs is left
-  as it is (`given_up` counts it) until somebody runs the verb.
+  page says so and the night's result is `failed`, the third time too. What failed on three runs is left
+  as it is (`given_up` counts it, and evidence that waits for it is not called
+  work to do) until somebody runs the verb.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
