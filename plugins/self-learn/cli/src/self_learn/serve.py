@@ -2171,11 +2171,11 @@ def _run_user_model_job(home: Path, now: float) -> dict[str, Any] | None:
     return result
 
 
-def _run_occasions_job(home: Path, now: float) -> dict[str, Any]:
-    """One night of :mod:`occasions`; its reason is always a sentence that
-    self-learn's own code wrote."""
+def _run_occasions_job(home: Path, now: float, slot: float) -> dict[str, Any]:
+    """One night of :mod:`occasions`, found due at *slot*; its reason is always
+    a sentence that self-learn's own code wrote."""
     try:
-        return occasions_job.run(home, now)
+        return occasions_job.run(home, now, slot=slot)
     except occasions_job.Busy:
         return {"status": "busy"}
 
@@ -2454,7 +2454,7 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
         # the clock now: work done while the mine ran is not in the future.
         if _due_or_hold("occasions", home, cache_dir, now, lambda: occasions_job.is_due(home, now)):
             ran.append(run_one_job(
-                cache_dir, Job("occasions", "ask", lambda: _run_occasions_job(home, time.time())),
+                cache_dir, Job("occasions", "ask", lambda: _run_occasions_job(home, time.time(), now)),
                 pid=pid, tick_secs=tick_secs, home=home,
             ))
         if _due_or_hold(

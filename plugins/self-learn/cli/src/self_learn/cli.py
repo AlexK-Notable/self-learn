@@ -456,13 +456,21 @@ def _add_occasions_parser(sub) -> None:
     occ_p = sub.add_parser("occasions", help="when lessons applied: what was read and found, and reading now")
     occ_sub = occ_p.add_subparsers(dest="occasions_command", metavar="<verb>")
     status = occ_sub.add_parser("status", help="how much work was read, what waits, the last runs and what they cost")
+    paid = "These are real model calls, paid for by your plan or your API key. "
+    limit = "With --calls N it makes at most N %s calls and then at most N checking calls."
     read = occ_sub.add_parser(
-        "read", help="read finished work now, switched on or not, then check and record what was found (real model calls)")
+        "read", help="read finished work now, then check and record what was found (real model calls)",
+        description="Read finished work now, switched on or not, then look again at what went wrong and record what was "
+        "found. " + paid + limit % "reading")
     search = occ_sub.add_parser(
-        "search", help="search now for the lessons not seen lately, switched on or not, then check and record what was "
-        "found (real model calls and paid embeddings)")
+        "search", help="search now for the lessons not seen lately, then check and record what was found (real model "
+        "calls and paid embeddings)",
+        description="Search now for the lessons not seen lately, switched on or not, then look again at what went wrong "
+        "and record what was found. " + paid + limit % "searching" + " Before them it may make a few more calls to "
+        "describe lessons it has no description of yet, and it pays for embeddings up to the monthly limit.")
     for verb in (read, search):
-        verb.add_argument("--calls", type=int, metavar="N", help="at most this many calls (default: the setting)")
+        verb.add_argument("--calls", type=int, metavar="N", help="at most N calls for each of the two steps (default: "
+                          "the settings)")
     for verb in (status, read, search):
         verb.add_argument("--json", action="store_true", dest="as_json")
 

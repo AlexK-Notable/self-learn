@@ -59,7 +59,7 @@ class Coverage:
 
 _TABLES = {
     "files": "source TEXT PRIMARY KEY, session, stamp, settled, own",
-    "pieces": """id TEXT PRIMARY KEY, source, path, session, agent, kind, start, end, at, cwd, text,
+    "pieces": """id TEXT PRIMARY KEY, source, path, session, agent, kind, start, end, at, cwd, text, moments,
         state CHECK(state IN ('new','waiting','failed','expired','read','skipped','duplicate')), changed""",
     "moments": "uuid TEXT, source TEXT, piece_id, PRIMARY KEY(uuid, source)",
     "answers": "call TEXT PRIMARY KEY, piece_ids, answer, at, landed DEFAULT 0",
@@ -163,6 +163,11 @@ class Store:
         with self.db:
             self.db.execute("UPDATE answers SET landed=1 WHERE call=?", (call,))
 
+    def set_answer_aside(self, call: str):
+        """It can never be applied. Kept for its month, and not tried again."""
+        with self.db:
+            self.db.execute("UPDATE answers SET landed=-1 WHERE call=?", (call,))
+
     def add_occasions(self, rows: list[Occasion], *, now) -> int:
         added = 0
         with self.db:
@@ -257,10 +262,18 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, _iso(value)))
 
     def prune(self, now):
+        """Work an answer still to be applied, or a finding still to be
+        checked, speaks of is kept with it, for as long as findings are. A
+        time nobody can read counts as long ago."""
+        waiting = {
+            "answers": " AND landed!=0",
+            "pieces": """ AND id NOT IN (SELECT value FROM answers, json_each(piece_ids) WHERE landed=0)
+                AND id NOT IN (SELECT piece_id FROM occasions WHERE status='needs-check')""",
+        }
         with self.db:
-            for table in ("pieces", "vectors", "answers", "occasions"):
-                cutoff = _iso(now - timedelta(days=60 if table == "occasions" else 30))
-                self.db.execute(f"DELETE FROM {table} WHERE julianday(at)<julianday(?)", (cutoff,))
+            for table, days in (("occasions", 60), ("answers", 60), ("answers", 30), ("pieces", 30), ("vectors", 30)):
+                self.db.execute(f"DELETE FROM {table} WHERE coalesce(julianday(at),0)<julianday(?)"
+                                + (waiting.get(table, "") if days == 30 else ""), (_iso(now - timedelta(days=days)),))
             for table in ("moments", "search_hits"):
                 self.db.execute(f"DELETE FROM {table} WHERE piece_id NOT IN (SELECT id FROM pieces)")
 

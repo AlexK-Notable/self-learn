@@ -12,11 +12,21 @@ from typing import Any, cast
 from .. import ask, attention_packet, gitops, invocation, job_days, settings
 from ..primitives import chrono, locks, names
 
+#: How the prompt of every session started here begins, so that neither the
+#: miner nor the occasions reader takes it for work (`miner.SELF_PROMPT_HEADERS`).
+SESSION_OPENING = "self-learn session for the You page."
+
 
 class CallFailed(Exception):
     """``environment``: nothing was wrong with the request (no login, no
     quota left), so it should not count against the text that was sent.
     ``transient``: an overload or a lost connection, worth one more try."""
+
+    #: What the failed call came to, where the caller knows: whether anything
+    #: was sent at all, its token counts and its cost.
+    sent: bool = True
+    usage: dict | None = None
+    cost_usd: float | None = None
 
     def __init__(self, why: str, *, environment: bool = False, transient: bool = False) -> None:
         super().__init__(why)
@@ -52,7 +62,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
     work.mkdir(parents=True, exist_ok=True)
     chosen = model(home, task)
     spec = invocation.SessionSpec(
-        surface="ask", prompt=prompt, cwd=work, timeout=timeout,
+        surface="ask", prompt=f"{SESSION_OPENING}\n\n{prompt}", cwd=work, timeout=timeout,
         containment=invocation.containment_for(
             "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
             read_denied_names=attention_packet.SECRET_DENY.names,

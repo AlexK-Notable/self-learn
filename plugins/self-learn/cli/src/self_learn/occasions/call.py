@@ -31,6 +31,7 @@ class Answer:
     cost_usd: float | None
     duration_secs: float
     usage: dict | None = None
+    estimated_usd: float | None = None
 
 
 def _journal(home, row):
@@ -79,17 +80,18 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         log=lambda _line: None, ledger_home=home, max_turns=1,
         doctrine=None if shared else doctrine, append_system_prompt_file=shared,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="occasions",
-        sidecar_key=sidecar, skip_orphan_sweep=True, billing_job=job,
+        sidecar_key=sidecar, skip_orphan_sweep=True, billing_job=job, exclude_dynamic_sections=True,
     )
     started, now = time.monotonic(), datetime.now(timezone.utc)
-    ok, cost, usage, estimate = False, None, None, None
+    ok, sent, cost, usage, estimate = False, False, None, None, None
     try:
         token = billing.reserve(home, job, chosen, len(doctrine) + len(prompt), now, by_hand=by_hand)
         lifecycle.sweep_orphan("ask", sidecar, spec.log)
+        sent = True
         outcome: Any = ask.summary_session(spec)
         cost, usage = getattr(outcome, "cost_usd", None), getattr(outcome, "usage", None)
         if outcome.failure in ("not-found", "unavailable"):  # no session was started
-            usage = {"input_tokens": 0, "output_tokens": 0}
+            sent, usage = False, {"input_tokens": 0, "output_tokens": 0}
         estimate = billing.settle(home, token, usage, now, reported_usd=cost)
         if not outcome.ok:
             if outcome.failure == "timeout":
@@ -106,7 +108,8 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         if not text:
             raise CallFailed("The model answered with nothing.")
         ok = True
-    except CallFailed:
+    except CallFailed as exc:
+        exc.sent, exc.usage, exc.cost_usd = sent, usage, estimate if cost is None else cost
         raise
     except Exception:
         # Transport exceptions may contain credentials or request text.
@@ -118,4 +121,4 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
                                 usage=usage, estimated_usd=estimate, cost_usd=cost, duration_secs=seconds))
         except OSError:
             logging.getLogger(__name__).warning("Could not write the occasions call journal.")
-    return Answer(text, chosen, cost, seconds, usage)
+    return Answer(text, chosen, cost, seconds, usage, estimate)

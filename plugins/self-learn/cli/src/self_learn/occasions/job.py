@@ -1,6 +1,6 @@
-"""The run that finds when lessons applied: cut the new work, read it, search
-for the quiet lessons once a week, look again at what went badly, and record
-the rest.
+"""The run that finds when lessons applied: apply what an earlier run left,
+cut the new work, read it, search for the quiet lessons once a week, look again
+at what went badly, and record the rest.
 
 Each part saves what it finished, and one that fails never stops the others.
 It runs after the night's mine, whose sweep says what each agent had been
@@ -20,7 +20,7 @@ from typing import Any
 
 from .. import intents, miner, settings, skill_loads
 from ..primitives import chrono, fsops, locks
-from . import checker, land, pieces, reader, spend, store as storing
+from . import billing, checker, land, pieces, reader, spend, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -42,7 +42,7 @@ def _state(home: Path) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
-def _note(home: Path, **changes: float) -> None:
+def _note(home: Path, **changes: str) -> None:
     folder = cache_dir(home)
     fsops.ensure_private_parent(folder)
     fsops.private_write(folder / "state.json", json.dumps({**_state(home), **changes}))
@@ -79,21 +79,38 @@ def _search_is_due(home: Path, store: Store, now: datetime) -> bool:
     return bool(search.is_due(home, store, now))
 
 
-def is_due(home: Path, now: float) -> bool:
-    """Once a night, in the slot the mine's end opens: always while the reader
-    is on, else only when the weekly search is due."""
+def _night(home: Path, now: float) -> str | None:
+    """The day whose run may be made at *now*: that of the newest time the
+    mine was due, once that mine has finished. When it never does, the
+    steward's own wait ends it, so that no day is lost."""
     from .. import attention, serve  # serve runs this job
 
+    target = serve._mine_target_today(attention.cache_dir(home), now, home)
+    if now < target:
+        target = serve._day_target(now, -1, home)
+    mined = serve._mine_finished_epoch()
+    if (mined is None or mined < target) and now < target + serve.STEWARD_MINE_GRACE_SECS:
+        return None
+    return _day(target)
+
+
+def _day(at: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(at))
+
+
+def is_due(home: Path, now: float) -> bool:
+    """Once for each night: always while the reader is on, else only when the
+    weekly search is due or something found earlier is still open."""
     reading = _on(home, "occasions.reader_enabled")
     if not reading and not _on(home, "occasions.search_enabled"):
         return False
-    slot, state = serve._steward_slot(attention.cache_dir(home), now, home), _state(home)
+    night, state = _night(home, now), _state(home)
 
-    def since(key: str) -> bool:
-        at = state.get(key)
-        return isinstance(at, (int, float)) and slot <= at <= now
+    def taken(key: str) -> bool:
+        # A day still to come was written by a clock that was wrong.
+        return isinstance(day := state.get(key), str) and str(night) <= day <= _day(now)
 
-    if (since("attempt") or not reading and since("asked") or not miner.transcripts_root(home).is_dir()
+    if (night is None or taken("day") or not reading and taken("asked") or not miner.transcripts_root(home).is_dir()
             or intents.classify_status(home).stopped):
         return False
     try:
@@ -101,60 +118,67 @@ def is_due(home: Path, now: float) -> bool:
             if reading:
                 return True
             with Store.open(home) as store:
-                due = _search_is_due(home, store, _utc(now))
+                due = bool(store.answers(landed=False) or store.occasions(status=["needs-check", "ready"])
+                           or _search_is_due(home, store, _utc(now)))
             if not due:
-                _note(home, asked=now)
+                _note(home, asked=night)
             return due
     except Busy:
         return False
 
 
-def run(home: Path, now: float | None = None, *, only: str | None = None, calls: int | None = None) -> dict[str, Any]:
+def run(home: Path, now: float | None = None, *, only: str | None = None, calls: int | None = None,
+        slot: float | None = None) -> dict[str, Any]:
     """One run. *only* (``read`` or ``search``) is a person asking for that
-    part now, whether or not it is switched on; *calls* then limits it."""
-    at = _utc(time.time() if now is None else now)
+    part now, whether or not it is switched on; *calls* then limits it, and
+    the second look as well. *slot* is when a night's run was found due."""
+    now = time.time() if now is None else now
+    at, by_hand = _utc(now), only is not None
     with _alone(home):
-        if only is None:
-            _note(home, attempt=at.timestamp())
-        done: dict[str, Any] = {"at": chrono.now_iso(at), "by_hand": only is not None, "errors": []}
+        if not by_hand and (night := _night(home, now if slot is None else slot)):
+            _note(home, day=night)
+        done: dict[str, Any] = {"at": chrono.now_iso(at), "by_hand": by_hand, "errors": []}
 
         def part(name: str, step: Callable[[], Any]) -> Any:
+            done[name] = None
             try:
                 done[name] = step()
             except Exception as exc:  # noqa: BLE001 -- one part's trouble never holds back the others
-                # Its message can quote a session, so only its kind is kept.
+                # Its message and its source line can quote a session, so only
+                # its kind and its place are kept.
                 done["errors"].append(f"{_PARTS[name]} stopped on an error ({type(exc).__name__}).")
-                traceback.print_exc(file=sys.stderr)
-                done[name] = None
+                last = traceback.extract_tb(exc.__traceback__)[-1]
+                print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
 
-        with Store.open(home) as store:
-            spent = spend.status(home, at)["usd"]
-            part("cut", lambda: pieces.refresh(home, store, at))
-            part("shown", lambda: _sweep(home))
-            part("finished", lambda: reader.finish(home, store, at))
-            part("ranked", lambda: reader.rank(home, store, at))
-            if only == "read" or only is None and _on(home, "occasions.reader_enabled"):
-                part("reader", lambda: reader.run(home, store, at, calls))
+        def search(store: Store) -> dict[str, Any] | None:
+            if not by_hand and not _search_is_due(home, store, at):
+                return None
+            from . import search as searching  # pyright: ignore[reportAttributeAccessIssue]
 
-            def search() -> dict[str, Any] | None:
-                if only is None and not _search_is_due(home, store, at):
-                    return None
-                from . import search as searching  # pyright: ignore[reportAttributeAccessIssue]
+            return searching.run(home, store, at, calls, by_hand)
 
-                return searching.run(home, store, at, calls if only else None)
+        def parts() -> None:
+            from . import search as searching  # pyright: ignore[reportAttributeAccessIssue]
 
-            if only != "read":
-                part("search", search)
-            if not (done.get("reader") or {}).get("stopped"):  # it is paid for the same way
-                part("checker", lambda: checker.run(home, store, at))
-            part("landed", lambda: land.run(home, store, at))
-            part("pruned", lambda: store.prune(at))
-            part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
-        embedding = spend.status(home, at)
-        known = embedding["usd"] is not None and spent is not None
-        done["embedding_usd"] = round(embedding["usd"] - spent, 4) if known else None
-        done["embedding_stopped"] = embedding["why"] if done.get("search") else None
+            with Store.open(home) as store:
+                left = {"left_reading": reader, "left_search": searching, "left_checks": checker}
+                for name, module in left.items():
+                    part(name, lambda module=module: module.finish(home, store, at))
+                part("cut", lambda: pieces.refresh(home, store, at))
+                part("shown", lambda: _sweep(home))
+                part("ranked", lambda: reader.rank(home, store, at))
+                if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
+                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                if only != "read":
+                    part("search", lambda: search(store))
+                if not (done.get("reader") or {}).get("stopped"):  # it is paid for the same way
+                    part("checker", lambda: checker.run(home, store, at, calls, by_hand))
+                part("landed", lambda: land.run(home, store, at))
+                part("pruned", lambda: store.prune(at))
+                part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
+
+        part("store", parts)
         done["said"] = _say(done)
         done.update(_ending(done))
         done["finished_at"] = chrono.now_iso()
@@ -164,7 +188,8 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 
 #: Each part as a sentence about its failure names it.
 _PARTS = {"cut": "Cutting the new work", "shown": "Noting what each agent was shown",
-          "finished": "Finishing an earlier reading", "ranked": "Choosing what to read",
+          "left_reading": "Finishing an earlier reading", "left_search": "Finishing an earlier search",
+          "left_checks": "Finishing an earlier second look", "store": "The run", "ranked": "Choosing what to read",
           "reader": "The reading", "search": "The weekly search", "checker": "The second look",
           "landed": "Recording what was found", "pruned": "Clearing out old work", "waiting": "Counting what is left"}
 
@@ -176,51 +201,54 @@ def _n(count: int, thing: str) -> str:
 def _say(done: dict[str, Any]) -> list[str]:
     """The run in plain sentences."""
     out = []
+    left = [row for name in ("left_reading", "left_search", "left_checks") if (row := done.get(name))]
+    if found := sum(row["found"] for row in left):
+        out.append(f"Finished what an earlier run had left: {_n(found, 'moment')} when a lesson applied.")
+    if aside := sum(row["set_aside"] for row in left):
+        out.append(f"{_n(aside, 'saved answer')} could not be used and {'was' if aside == 1 else 'were'} set aside.")
     if (read := done.get("reader")) is not None:
         out.append(f"Read {_n(read['read'], 'piece')} of work in {_n(read['calls'], 'call')} "
                    f"and found {_n(read['found'], 'moment')} when a lesson applied.")
-        if read["failed_calls"]:
-            out.append(f"{_n(read['failed_calls'], 'call')} got no answer; that work is read again another night.")
-        if read["unusable"]:
-            out.append(f"The answers about {_n(read['unusable'], 'piece')} could not be used; they are read again another night.")
         if read["stopped"]:
             out.append(f"The reading stopped early. {read['stopped']}")
     if (search := done.get("search")) is not None:
-        out.append(f"Searched for {_n(search.get('searched') or 0, 'quiet lesson')} "
-                   f"and found {_n(search.get('found') or 0, 'moment')}.")
-        out += [text for text in (search.get("stopped"), search.get("note")) if isinstance(text, str) and text]
+        out.append(f"Searched for {_n(search['searched'], 'quiet lesson')} and found {_n(search['found'], 'moment')}.")
+        if search["stopped"]:
+            out.append(f"The search stopped early. {search['stopped']}")
+        if search["note"]:
+            out.append(search["note"])
+        if usd := search.get("embedding_usd"):
+            out.append(f"Spent {'about $' + format(usd, '.2f') if usd >= 0.005 else 'less than a cent'} on embeddings.")
     if (check := done.get("checker")) is not None:
         if check["checked"]:
             out.append(f"Looked again at {_n(check['checked'], 'finding')} that something went wrong: {check['confirmed']} "
                        f"confirmed, {check['changed']} judged differently, {check['refuted']} mistaken.")
         if check["stopped"]:
             out.append(f"The second look stopped early. {check['stopped']}")
-        if check.get("left"):
+        if check["left"]:
             out.append(f"{_n(check['left'], 'finding')} still to be looked at again.")
-    if done["landed"] is not None:
+    if failed := sum(row["failed_calls"] for row in (read, search, check) if row):
+        out.append(f"{_n(failed, 'call')} brought no usable answer. What they left open is taken up again another night.")
+    if done.get("landed") is not None:
         out.append(f"Recorded {_n(done['landed'], 'moment')}.")
-    if done["waiting"] is not None:
+    if done.get("waiting") is not None:
         out.append(f"{_n(done['waiting'], 'piece')} of work left waiting to be read.")
-    if done["embedding_usd"]:
-        cents = done["embedding_usd"] >= 0.005
-        out.append(f"Spent {'about $' + format(done['embedding_usd'], '.2f') if cents else 'less than a cent'} on embeddings.")
-    if done["embedding_stopped"]:
-        out.append(done["embedding_stopped"])
     return out + done["errors"]
 
 
 def _ending(done: dict[str, Any]) -> dict[str, str]:
-    """``status`` and why, in the words the host's journal uses: ``held`` when
-    something outside kept every call from being made."""
+    """``status`` and why, in the words the host's journal uses: ``ok`` when
+    an answer was of use or nothing had to be asked, ``held`` when something
+    outside kept every call from being answered."""
     ran = [row for row in (done.get("reader"), done.get("search"), done.get("checker")) if row]
-    answered = any(row.get("calls") for row in ran)
-    stopped = next((why for row in ran if isinstance(why := row.get("stopped"), str) and why), None)
     if done["errors"]:
         return {"status": "failed", "reason": done["errors"][0]}
-    if stopped and not answered:
+    if any(row["usable"] for row in ran):
+        return {"status": "ok"}
+    if stopped := next((row["stopped"] for row in ran if row["stopped"]), None):
         return {"status": "held", "reason": stopped}
-    if not answered and any(row.get("failed_calls") for row in ran):
-        return {"status": "failed", "reason": "No call to the model got an answer."}
+    if any(row["calls"] for row in ran):
+        return {"status": "failed", "reason": "No call to the model brought a usable answer."}
     return {"status": "ok"}
 
 
@@ -241,17 +269,12 @@ def status(home: Path, now: float | None = None) -> dict[str, Any]:
     and what it costs. Writes nothing."""
     at = _utc(time.time() if now is None else now)
     counts = storing.coverage(home, now=at)
-    out: dict[str, Any] = {
+    return {
         "reader_enabled": _on(home, "occasions.reader_enabled"), "search_enabled": _on(home, "occasions.search_enabled"),
         "route": settings.resolve_setting(home, settings.by_name("occasions.route"))[0],
         "coverage": None if counts is None else vars(counts), "embedding": spend.status(home, at),
-        "runs": runs(home, 5)[::-1],
+        "runs": runs(home, 5)[::-1], "api": billing.status(home, at),
     }
-    try:
-        from . import billing  # pyright: ignore[reportAttributeAccessIssue]
-    except ImportError:
-        return out
-    return {**out, "api": billing.status(home, at)}
 
 
 def describe(status: dict[str, Any]) -> str:
@@ -274,7 +297,7 @@ def describe(status: dict[str, Any]) -> str:
             out.append(f"The search looked where the reader had been and found {_n(seen['reader_checked'], 'moment')}; "
                        f"the reader had missed {seen['reader_missed']} of them.")
     out.append(money(status["embedding"], "Embeddings"))
-    if "api" in status and (status["route"] == "api" or status["api"]["usd"]):
+    if status["route"] == "api" or status["api"]["usd"]:
         out.append(money(status["api"], "The API key"))
     for row in status["runs"]:
         out.append(f"\n{row.get('at')}{' (by hand)' if row.get('by_hand') else ''}: {' '.join(row.get('said') or [])}")

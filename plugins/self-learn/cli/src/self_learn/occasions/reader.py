@@ -2,7 +2,8 @@
 
 Code decides what is due to be read and checks every answer. An answer is
 saved before anything is made of it, so a run cut off in between finishes from
-the saved one and never pays for the same reading twice.
+the saved one. Only a crash between the provider's finishing and our saving
+makes the next run pay for the same reading again.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import uuid
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +23,11 @@ from ..index.store import _sections
 from ..ledger import Bucket
 from ..mining import flags, tools
 from ..mining.engine import _VERSION_RE
-from ..portrait.call import CallFailed, as_json
 from ..primitives import chrono
 from ..records import Record
 from ..scan import redact
-from . import READER_OPENING, call
-from .answers import ask_all, check_items, label, occasion
+from . import READER_OPENING, answers, call
+from .answers import Tally, ask_all, check_items, label, occasion
 from .pieces import Piece
 from .store import Store
 
@@ -56,14 +56,17 @@ class Lessons:
     """The lessons in use, and which of them speak to a piece of work."""
 
     def __init__(self, home: Path) -> None:
+        unread: list[str] = []
         self.records: dict[str, Record] = {}
         self.buckets: dict[str, Bucket] = {}
-        for rid, (bucket, record) in sorted(tools.load_records(home).items()):
+        for rid, (bucket, record) in sorted(tools.load_records(home, unread).items()):
             if domain.is_canon_live(record):
                 self.records[rid], self.buckets[rid] = record, bucket
+        #: In the ledger, but not to be read at the moment: not the same as retired.
+        self.unreadable = {Path(name).stem for name in unread} - self.records.keys()
         self.projects = hosts.load_hosts(home).projects
         self._scopes: dict[str | None, frozenset[str]] = {}
-        self._placed = {rid: chrono.to_dt((r.routing or {}).get("routed_at")) for rid, r in self.records.items()}
+        self.placed = {rid: chrono.to_dt((r.routing or {}).get("routed_at")) for rid, r in self.records.items()}
 
     @cached_property
     def shared(self) -> tuple[str, ...]:
@@ -94,7 +97,7 @@ class Lessons:
         """What could have come up in it: a lesson placed later could not."""
         ids = [*self.shared, *(rid for name in self.scope(piece.cwd) for rid in self.of_project[name])]
         at = _when(piece)
-        return frozenset(rid for rid in ids if (placed := self._placed[rid]) is None or placed <= at)
+        return frozenset(rid for rid in ids if (placed := self.placed[rid]) is None or placed <= at)
 
     def situation(self, rid: str) -> str:
         record = self.records[rid]
@@ -204,31 +207,30 @@ def _calls(waiting: Sequence[Piece], lessons: Lessons, size: int) -> list[list[P
     return [ordered[i:i + size] for i in range(0, len(ordered), size)]
 
 
-def _land(home: Path, store: Store, saved: dict[str, Any], records: dict[str, Record], now: datetime) -> int:
-    """Everything that follows from one saved answer. Safe to do twice."""
+def _land(home: Path, store: Store, saved: dict[str, Any], lessons: Lessons, now: datetime) -> int:
+    """Everything that follows from one saved answer. Safe to do twice, and
+    done again while a lesson it speaks of cannot be read."""
     pieces = {p.id: p for p in store.pieces(ids=saved["piece_ids"])}
-    rows = [occasion(home, pieces[item["piece_id"]], records[item["lesson"]], item, "reader")
-            for item in saved["answer"]["items"] if item["piece_id"] in pieces and item["lesson"] in records]
+    items = saved["answer"]["items"]
+    rows = [occasion(home, pieces[item["piece_id"]], lessons.records[item["lesson"]], item, "reader")
+            for item in items if item["piece_id"] in pieces and item["lesson"] in lessons.records]
     added = store.add_occasions(rows, now=now)
     store.set_state(saved["piece_ids"], "read", now=now)
-    store.mark_answer_landed(saved["call"])
+    if not any(item["lesson"] in lessons.unreadable for item in items):
+        store.mark_answer_landed(saved["call"])
     return added
 
 
-def finish(home: Path, store: Store, now: datetime) -> int:
+def finish(home: Path, store: Store, now: datetime) -> dict[str, int]:
     """Land the answers an earlier run saved and did not get to."""
-    left = [row for row in store.answers(landed=False) if row["answer"].get("part") == "reader"]
-    if not left:
-        return 0
-    records = Lessons(home).records
-    return sum(_land(home, store, row, records, now) for row in left)
+    lessons = cache(lambda: Lessons(home))  # reading the ledger takes a while, and mostly nothing is left
+    return answers.finish(store, "reader", lambda saved: _land(home, store, saved, lessons(), now))
 
 
-def run(home: Path, store: Store, now: datetime, calls: int | None = None) -> dict[str, Any]:
+def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_hand: bool = False) -> dict[str, Any]:
     """Read what waits, newest first, in at most *calls* calls (default
     ``occasions.calls_per_night``)."""
-    done: dict[str, Any] = {"calls": 0, "failed_calls": 0, "read": 0, "found": finish(home, store, now), "dropped": {},
-                            "unusable": 0, "stopped": None, "usage": {}, "cost_usd": 0.0}
+    done = {**Tally().report(), "read": 0, "found": finish(home, store, now)["found"], "dropped": {}}
     size = max(1, settings.resolve_int(home, "occasions.pieces_per_call"))
     limit = settings.resolve_int(home, "occasions.calls_per_night") if calls is None else calls
     # One whose answer could not be used comes after the ones never tried.
@@ -241,29 +243,25 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None) -> di
 
         def ask(n: int) -> call.Answer:
             return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
-                               prompt=_prompt(batches[n], lessons))
+                               prompt=_prompt(batches[n], lessons), by_hand=by_hand)
 
-        def take(n: int, answer: call.Answer) -> None:
+        def take(n: int, answer: call.Answer) -> bool:
             pieces = batches[n]
             ids = [p.id for p in pieces]
-            try:
-                items = as_json(answer.text).get("occasions")
-            except (CallFailed, RecursionError):
-                items = None
+            items = (answers.whole(answer.text) or {}).get("occasions")
             if not isinstance(items, list):
                 store.set_state(ids, "failed", now=now)
-                done["unusable"] += len(ids)
-                return
-            good, bad = check_items(items, pieces, {p.id: lessons.for_piece(p) for p in pieces})
+                return False
+            good, bad = check_items(items, pieces, {p.id: lessons.for_piece(p) for p in pieces}, lessons.placed)
             saved = {"call": f"reader-{run_id}-{n}", "piece_ids": ids,
                      "answer": {"part": "reader", "method": done["method"], "items": good, "dropped": bad}}
             store.save_answer(saved["call"], ids, saved["answer"], now=now)
-            done["found"] += _land(home, store, saved, lessons.records, now)
+            done["found"] += _land(home, store, saved, lessons, now)
             done["read"] += len(ids)
             dropped.update(bad)
+            return True
 
         tally = ask_all(range(len(batches)), ask, take, parallel=settings.resolve_int(home, "occasions.parallel"))
-        done.update(calls=tally.calls, failed_calls=tally.failed_calls, stopped=tally.stopped, dropped=dict(dropped),
-                    usage=dict(tally.usage), cost_usd=round(tally.cost_usd, 6))
+        done.update(tally.report(), dropped=dict(dropped))
     done["waiting"] = len(store.pieces(states=["waiting", "failed"]))
     return done

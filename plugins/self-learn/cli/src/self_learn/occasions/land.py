@@ -48,12 +48,18 @@ def run(home, store, now) -> int:
             key = (row.lesson, origin)
             moment = (row.lesson, row.uuid)
             if key not in origins and moment not in moments:
-                miner._spool_output(
-                    "fire", now=now, record=row.lesson, origin=origin, moment=row.uuid,
-                    line_format=transcript_lines.FORMAT, presence=row.presence,
-                    result=row.result, found_by=row.found_by,
-                    checked=row.checked, hook_silent=row.hook_silent, occurred_at=row.at,
-                )
+                try:
+                    miner._spool_output(
+                        "fire", now=now, record=row.lesson, origin=origin, moment=row.uuid,
+                        line_format=transcript_lines.FORMAT, presence=row.presence,
+                        result=row.result, found_by=row.found_by,
+                        checked=row.checked, hook_silent=row.hook_silent, occurred_at=row.at,
+                    )
+                except telemetry.TelemetryError:
+                    # No event can be made of it, today or later. Drop it alone.
+                    store.db.execute("UPDATE occasions SET status='refuted' WHERE lesson=? AND piece_id=?",
+                                     (row.lesson, row.piece_id))
+                    continue
                 origins.add(key)
                 if row.uuid:
                     moments.add(moment)
