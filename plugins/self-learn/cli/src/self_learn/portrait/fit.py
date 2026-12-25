@@ -41,8 +41,10 @@ against it. Each finishes the sentence "In 7 conversations you ...". Write a con
 that they would remember doing, in plain past tense, without the leading "you", on one line of at most
 {PHRASE_MAX} characters. For a line about fixing causes: "told an agent to find the cause, though a patch was
 quicker" and "took the quick patch and left the cause alone". Call an agent "an agent" and self-learn
-"self-learn", never "it". No ids. Do not repeat the line or speak of evidence, habits or preferences. Write
-"acted_against" even when they have never done so: say what going against the line would look like."""
+"self-learn", never "it". The sentence speaks to the person, so the person is "you" and "your" throughout; do
+not use "they", "them" or "their" for anyone, name who is meant. No ids. Do not repeat the line or speak of
+evidence, habits or preferences. Write "acted_against" even when the person has never done so: say what going
+against the line would look like."""
 
 WRITE = f"""\
 self-learn keeps a model of a person. Each line of it is a conclusion about them, and rests on moments from
@@ -78,6 +80,9 @@ one list:
 {"conclusions": [{"id": "um-...", "acting": ["mo-..."], "against": ["mo-..."], "neither": ["mo-..."]}]}"""
 
 _SIDES = ("acting", "against", "neither")
+#: The page puts "you" before a phrase, so the person is never "they" in one,
+#: and a "them" that might mean the person or an agent cannot be read.
+_THIRD = re.compile(r"\b(?:they|them|their|theirs|themself|themselves)\b", re.IGNORECASE)
 _ID = re.compile(r"\b(?:um-[0-9a-f]{4}|(?:mo|lrn|case|stmt|chal|disc)-[0-9a-f]{8})\b")
 
 
@@ -102,6 +107,8 @@ def faults(what: str, item: dict) -> list[str]:
             wrong.append(f'{what}: {key} is needed. It finishes "In 7 conversations you ..."')
         if len(text) > PHRASE_MAX:
             wrong.append(f"{what}: {key} is longer than {PHRASE_MAX} characters")
+        if _THIRD.search(text):
+            wrong.append(f'{what}: {key} says "they", "them" or "their"; the person is "you", and anyone else is named')
         if _ID.search(text):
             wrong.append(f"{what}: {key} names an id; the person reads it")
         if user_model._FORBIDDEN_RE.search(text):  # noqa: SLF001
@@ -114,7 +121,7 @@ def faults(what: str, item: dict) -> list[str]:
 
 
 def _unphrased(entry: dict, _known: dict[str, dict]) -> bool:
-    return not all(entry.get(key) for key in KEYS)
+    return not all(entry.get(key) for key in KEYS) or bool(faults(entry["id"], entry))
 
 
 def _moment_line(m: dict) -> str:
