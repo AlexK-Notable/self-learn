@@ -173,7 +173,10 @@ _LITERAL_ENV_FIRST_NAMES = frozenset(
 
 _LITERAL_CONFIG_FIRST_NAMES = frozenset(
     [
-        "occasions.reader_enabled", "occasions.route", "occasions.api_monthly_usd",
+        "occasions.reader_enabled", "occasions.search_enabled", "occasions.route",
+        "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
+        "occasions.calls_per_night", "occasions.pieces_per_call",
+        "occasions.search_calls", "occasions.parallel", "occasions.timeout_secs",
         "user_model.enabled",  # S-253
         "models.user_reader",
         "models.user_distiller",

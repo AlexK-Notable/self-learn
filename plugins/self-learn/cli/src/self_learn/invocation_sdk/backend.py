@@ -562,6 +562,11 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
         kwargs["tools"] = []
         kwargs["mcp_servers"] = {toolset.server: _build_mcp_server(toolset)}
 
+    if spec.transcript_group == "occasions":
+        if "tools" not in supported or toolset is not None:
+            raise ValueError("Cannot run without tools.")
+        kwargs["tools"] = []
+
     if isinstance(spec, TextOnlySpec):
         if spec.resume_session_id is not None or spec.mcp_toolset is not None:
             raise ValueError("text-only review cannot resume or have tools")
