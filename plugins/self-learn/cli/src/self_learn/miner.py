@@ -160,6 +160,10 @@ class DigestLimits:
     session_chars: int = MAX_DIGEST_CHARS
 
 
+# Shared with occasions.search without loading the weekly job on a miner import.
+SEARCH_CLUE_HEADER = "Describe how self-learn lessons show up in a coding session."
+SEARCH_JUDGE_HEADER = "Check whether self-learn lessons came up in these pieces of work."
+
 #: Sessions whose FIRST user turn opens with one of these are the
 #: system's own machinery — never mined (M-5). The worker's, the steward's and
 #: the overseer's openings are not typed here: each is defined beside the
@@ -172,6 +176,7 @@ class DigestLimits:
 #: :func:`halt_tracked_self_sessions` then checks the tracked files once more.
 SELF_PROMPT_HEADERS = (
     "You are the self-learn transcript miner.",
+    SEARCH_CLUE_HEADER, SEARCH_JUDGE_HEADER,
     *worker.SESSION_OPENINGS,
     *steward_prompt.SESSION_OPENINGS,
     *overseer_run.SESSION_OPENINGS,

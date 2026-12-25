@@ -1551,3 +1551,46 @@ inside the run folder and files nothing; `--file-from RUN` then files exactly
 what that dry run approved, and nothing else waiting in the live store, with
 no model call. An explicit `--max-file` replaces the day's remaining cap. `mine tasks` lists the
 store. `tasks-nights.jsonl` keeps one line of counts and ids per night.
+
+## 16. Weekly search for quiet lessons *(S-NEXT-search)*
+
+With `occasions.search_enabled` on (the default), try once every seven days,
+even while the nightly reader is off. Look for every lesson in use with no
+occasion in the past 30 days since its current placement. Start with lessons
+never searched in their current wording, then the oldest finished searches.
+Record the attempt before calling the model. A stop leaves the remaining
+lessons in place for next week.
+
+Search the month's work after placement, including skipped, failed and
+expired pieces. Exclude duplicates. For a project lesson, use only work in
+that project. Without eligible work there is no finished search. Rank the
+pieces by keywords, by similarity to the trigger (the fact for a knowledge
+lesson) as a query, and by similarity to a one-line example of the situation
+in a log. Each ranking contributes 1 divided by 20 plus the number of pieces
+ahead of this one, with no contribution for a missing match. Take the best
+five. If fewer score, fill the remaining places with the most recent eligible
+work. A piece shared by several lessons need only appear once per call.
+
+The agent writes examples for the lessons being searched, up to 100 per call.
+Keep each with the lesson's wording hash and ask again when the wording
+changes. These calls are in addition to `occasions.search_calls` (default 6),
+each judging up to 100 lesson and piece pairs. Both use the plan login
+regardless of `occasions.route`. For every pair ask whether the situation
+really arose. A shared topic or an edit to the lesson is insufficient.
+Require the reader's evidence for a yes, including a quote of at most 15
+words on the cited line. Code determines presence. Save the checked answer
+before recording findings or completion. A missing or invalid judgement
+leaves that lesson unfinished. An ignored lesson or visible problem awaits
+the second check. A finding the reader missed in work it already read counts
+toward the estimate of missed occasions. Searching never changes read coverage.
+
+Gemini embeddings cost $0.20 per million tokens, about $1.60 for the measured
+month. The separate `occasions.embed_monthly_usd` limit defaults to $10 per
+UTC month. Zero stops new embeddings. Reuse saved vectors and embed missing
+work newest first, with redacted text only. Check the remaining allowance
+before each batch using a token per UTF-8 byte including instructions. Record
+the provider's token count even for a failed batch, using the estimate if
+no count arrives. If the next batch will not fit, the record cannot be read,
+the key is absent or the provider fails, say why and continue with keywords
+and whatever comparable vectors remain. This can miss situations described
+in different words.

@@ -421,9 +421,10 @@ class GeminiEmbedder:
         }
         payload = self._post("batchEmbedContents", body, profile)
         embeddings = payload.get("embeddings") or []
+        # A short response can still report a charge.
+        self._account_usage(payload, len(texts))
         if len(embeddings) != len(texts):
             raise GeminiEmbedError(f"asked for {len(texts)} embeddings, got {len(embeddings)}")
-        self._account_usage(payload, len(texts))
 
         out: list[list[float]] = []
         for i, item in enumerate(embeddings):
