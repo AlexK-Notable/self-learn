@@ -86,6 +86,8 @@ passes the same compile+commit path this sentence's own paragraph names.
 
 ## Revision log
 
+- **2026-12-25 — S-NEXT-op-skills. A refused script activation exits 1.** `skill script activate` still prints the version and its `activation_error` as JSON. A successful retry exits 0. S-261 already keeps the reviewed bytes in the ledger and repairs edited usage lines without a second review.
+
 - **2026-12-25 — S-264. The model of the user can say what the person did.** (cli: portrait/fit.py, portrait/decided.py, portrait/voice.py and portrait/misses.py (new), portrait/distil, challenge, discuss, foresight, job, page; user_model, cli, primitives/capabilities; 02 §3a.10b, §3a.14; 03 S-253; CLAUDE.md. No UI change.) The owner could not understand the page that shows it: "The wording is completely unintelligible to me. 'You did. You didn't. It was wrong. You go further than it expects.' What did I do? How was it wrong? What is 'it' and what are its expectations?" A conclusion was stored as one sentence and a tally for and against, so no screen could say more than that.
   - **Two phrases.** Every conclusion now says what acting on it looks like and what going against it looks like, each finishing "In 7 conversations you ...". The distiller writes them; a run fills them in for conclusions stored before.
   - **Evidence that fits.** A separate session holds every linked moment against those phrases. One that shows neither is taken off and stays off, one on the wrong side moves, and a conclusion keeps its last moment.
