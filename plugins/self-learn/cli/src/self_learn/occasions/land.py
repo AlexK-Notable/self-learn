@@ -36,7 +36,10 @@ def run(home, store, now) -> int:
         pending = []
         for row in ready:
             session, agent = places[row.piece_id]
-            found = miner._find_record_path(home, row.lesson)
+            try:
+                found = miner._find_record_path(home, row.lesson)
+            except miner._LandingHeld:
+                continue  # Retry just this ready row after the lesson is repaired.
             if not found or found[0].status != "routed":
                 store.db.execute("UPDATE occasions SET status='refuted' WHERE lesson=? AND piece_id=?",
                                  (row.lesson, row.piece_id))
