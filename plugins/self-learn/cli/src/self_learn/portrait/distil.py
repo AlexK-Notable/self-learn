@@ -285,9 +285,35 @@ def _adds(entry: dict, change: dict, known: dict[str, dict]) -> dict[str, list[s
     """The moments an "evidence" *change* would really add to each side of
     *entry*: not one whose side is known, that was taken off, or that goes when
     another speaks for the entry."""
-    settled = {*(entry.get("judged") or []), str(entry.get("unfit_kept")).partition(" ")[0]}
+    settled = _looked_at(entry)
     return {key: [m for m in _ids(change, key) if m in known and m not in settled and m not in (entry.get(key) or [])]
             for key in ("moments", "against")}
+
+
+def _behind(entry: dict, known: dict[str, dict]) -> dict[str, list[str]]:
+    """What stands for and against *entry*, by what was found of each moment:
+    the last one, kept for it only so that something is (`fit.py`), counts where
+    it belongs."""
+    last, _, side = str(entry.get("unfit_kept") or "").partition(" ")
+    found = {key: [m for m in entry.get(key) or [] if m in known and m != last] for key in ("moments", "against")}
+    if side == "against" and last in known:
+        found["against"].append(last)
+    return found
+
+
+def _torn(sides: list[dict[str, list[str]]], settled: Iterable[str]) -> list[str]:
+    """The moments that would stand both for and against the line that comes of
+    bringing *sides* together. Nobody has judged that, so it is not done.
+    *settled* are those that were looked at for that line before."""
+    return sorted({m for s in sides for m in s["moments"]} & {m for s in sides for m in s["against"]} - set(settled))
+
+
+def _looked_at(entry: dict) -> set[str]:
+    return {*(entry.get("judged") or []), str(entry.get("unfit_kept")).partition(" ")[0]}
+
+
+_TORN = ("would stand both for and against it. The moments of the lines you bring together go along on the side they are on, so list none "
+         "of them on the other. Where the lines themselves differ on a moment they do not say the same: leave them apart")
 
 
 def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known: dict[str, dict],
@@ -305,6 +331,7 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
     if not all(isinstance(k, str) and k and not user_model.UM_ID_RE.match(k) for k in named) or len(keys) != len(named):
         wrong.append("every new line needs a key of its own, a short name and not an id")
     gone: set[str] = set()
+    ends: Counter[str] = Counter()
     joins: list[tuple[str, str]] = []
     for n, change in enumerate(changes, 1):
         what = f"change {n} ({change.get('do')} {change.get('key') or change.get('id') or ''})"
@@ -324,6 +351,10 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 wrong.append(f"{what}: say why these lines belong together, in \"why\"")
             wrong += fit.faults(what, change)
             off = user_model.barred(containers, texts["title"]) & set(_ids(change, "moments"))
+            ending = [entries[i] for i in _ids(change, "replaces") if i in entries]
+            if len(ending) > 1 and (torn := _torn([{k: _ids(change, k) for k in ("moments", "against")},
+                                                   *(_behind(e, known) for e in ending)], user_model.barred(containers, texts["title"]))):
+                wrong.append(f"{what}: {', '.join(torn[:5])} {_TORN}")
             good = [known[m] for m in _ids(change, "moments") if m in known and m not in off]
             note = f" ({', '.join(sorted(off))} said nothing about this line and cannot support it)" if off else ""
             if not good:
@@ -334,12 +365,12 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 wrong.append(f"{what}: about must be one of {', '.join(view.SUBJECTS)}")
             bad = [i for i in _ids(change, "yields_to") if i not in entries and i not in keys]
             bad += [i for i in _ids(change, "replaces") if i not in entries]
-            gone |= set(_ids(change, "replaces"))
+            ends.update(_ids(change, "replaces"))
         elif change.get("do") in ("evidence", "drop"):
             target = str(change.get("id"))
             bad = [] if target in entries else [target]
             if change["do"] == "drop":
-                gone.add(target)
+                ends[target] += 1
                 if not _text(change, "why", 500):
                     wrong.append(f"{what}: say why")
                 wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
@@ -348,6 +379,10 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                     bad += [] if into in entries else [into]
                     if into == target:
                         wrong.append(f"{what}: a line cannot go into itself")
+                    elif into in entries and target in entries and (torn := _torn(
+                            [_behind(entries[target], known), {k: entries[into].get(k) or [] for k in ("moments", "against")}],
+                            _looked_at(entries[into]))):
+                        wrong.append(f"{what}: {', '.join(torn[:5])} {_TORN}")
             elif target in apart:
                 wrong.append(f"{target}: the person wrote it, or is changing it now; it stays as it is, evidence included")
         else:
@@ -355,6 +390,8 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             wrong.append(f"{what}: not a kind of change")
         if bad:
             wrong.append(f"{what}: no such entry {', '.join(bad[:5])}")
+    gone |= set(ends)
+    wrong += [f"{i}: more than one change ends it; it can go one way only" for i, n in ends.items() if n > 1]
     for what, into in joins:
         if into in held:
             wrong.append(f"{what}: the person is changing {into} now; it stays as it is")
@@ -375,6 +412,9 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
         return ["changes and unsure must be lists"]
     changes = [c for c in proposed["changes"] if isinstance(c, dict)]
     wrong, gone, _keys = _change_faults(changes, containers, known, hold or ())
+    argued = {str(c.get("against")) for c in challenge._cases(proposed)}  # noqa: SLF001
+    wrong += [f"drop {c.get('id')}: {c['into']} is argued against in the same answer; do one or the other" for c in changes
+              if c.get("do") == "drop" and c.get("into") is not None and str(c["into"]) in argued]
     stands = ({e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - gone
               | {c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str)})
     if set(_ids(proposed, "order")) != stands:
@@ -488,22 +528,22 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
             continue
         if fixed := [i for i in replaced if i not in touchable]:
             refuse(f"{', '.join(fixed)}: not there any more, or the person's own; it stays as it is")
-            if len(fixed) == len(replaced):
-                continue
+            continue  # what was to be said for all of them is not said for the rest
         off = user_model.barred(containers, title)
+        joining = [touchable[old] for old in replaced]
+        sides = [_behind(e, known) for e in joining] if len(joining) > 1 else [
+            {"moments": e.get("moments") or [], "against": []} for e in joining]  # a rewording may have answered what spoke against it
+        if len(joining) > 1 and _torn([{k: _ids(change, k) for k in ("moments", "against")}, *sides], off):
+            refuse(f"{change['key']}: a moment {_TORN}")
+            continue
         mine = [m for m in _ids(change, "moments") if m in known and m not in off]
         if len(mine) < len(_ids(change, "moments")) or off & set(_ids(change, "against")):
             refuse(f"{change['key']}: some of its moments were found to say nothing about this line")
-        for old in replaced:
-            if old in touchable:
-                mine += [m for m in touchable[old].get("moments") or [] if m in known and m not in mine and m not in off]
+        mine += [m for m in dict.fromkeys(m for s in sides for m in s["moments"]) if m in known and m not in {*mine, *off}]
         if not mine:
             continue  # what it rested on was taken off since it was checked
-        joining = [old for old in replaced if old in touchable]
         against = [m for m in _ids(change, "against") if m in known]
-        if len(joining) > 1:  # what spoke against either still does; a rewording may have answered it
-            against += [m for m in dict.fromkeys(m for old in joining for m in touchable[old].get("against") or [])
-                        if m in known and m not in {*mine, *off, *against}]
+        against += [m for m in dict.fromkeys(m for s in sides for m in s["against"]) if m not in {*against, *off}]
         entry = user_model.fresh_entry(
             containers, "F" if change["do"] == "principle" else "D", title=title,
             because=_text(change, "because", 2000), limits=_text(change, "limits", 1000) or None,
@@ -515,7 +555,7 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         touched.add(entry["id"])
         count("principles" if change["do"] == "principle" else "beliefs")
         did.append({"id": entry["id"], "did": "wrote"})
-        for old in joining:
+        for old in replaced:
             replace(old, entry["id"], _text(change, "why", 500) if len(joining) > 1 else None)
 
     for change in changes:
@@ -530,9 +570,13 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                 if into is None or into is entry or into["status"] != "CURRENT" or into["id"] in held_back:
                     refuse(f"{change['into']}: not there any more, or being changed by the person; nothing can go into it")
                     continue
+                behind = _behind(entry, known)
+                if _torn([behind, {k: into.get(k) or [] for k in ("moments", "against")}], _looked_at(into)):
+                    refuse(f"{entry['id']}: a moment {_TORN}")
+                    continue
                 if side not in "AE":  # to a line in their own words no job adds anything
                     linked = {*(into.get("moments") or []), *(into.get("against") or [])}
-                    for key, found in _adds(into, entry, known).items():
+                    for key, found in _adds(into, behind, known).items():
                         if found := [m for m in found if m not in linked]:
                             both: list[str] = [*(into.get(key) or []), *found]
                             into[key] = sorted(both, key=when)

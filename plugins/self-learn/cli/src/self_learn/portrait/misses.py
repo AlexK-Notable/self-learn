@@ -631,6 +631,10 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
                 raise Refused("no more cases can be heard tonight. Ask the person instead, or keep the line and say why")
             if a["case"] and a["case"].get("against") in {g["case"].get("against") for g in good if g["case"]}:
                 raise Refused("another case argues against the same thing")
+            goes = [{str(c["into"]) for c in g["changes"] if c["do"] == "drop" and c.get("into") is not None} for g in (a, *good)]
+            if (a["case"] and str(a["case"].get("against")) in set().union(*goes)
+                    or goes[0] & {str(g["case"].get("against")) for g in good if g["case"]}):
+                raise Refused("one case argues against a line that another puts a line into, in the same answer; do one or the other")
             row, _none = _carry_out(a, work, paper, home=home, rows=rows, known=known, hold=hold, settled=settled, seen=seen)
         except Refused as exc:
             faults[a["id"]] = [str(exc)]

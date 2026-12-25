@@ -6599,11 +6599,16 @@ from and the times it did not hold.
   entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
   person settled are counted and not offered. The aim is told and never enforced: no code drops an entry for the count.
   - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. What spoke
-    against any of them goes along to the new one, as their moments do.
+    against any of them goes along to the new one, as their moments do. It is made of all of them or, when one is no
+    longer to be had at the time of writing, not at all.
   - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
     which may be one the person confirmed. Its moments go along on the side they were on, except those once taken off the other, and the fit
     check then looks at them. Into an entry in the person's own words no moments go. An entry in an open draft, or one that goes in the
-    same answer, takes none.
+    same answer or that a case in it argues against, takes none.
+  - *Never.* No entry ends by more than one change of an answer. No moment changes sides: where one would stand both for and against what
+    comes of it, the entries are not brought together, unless the standing one was looked at for that moment before, whose
+    finding stands. A last moment that is kept though it belongs elsewhere (`unfit_kept`) goes where it belongs. All of
+    this is checked in the answer and again under the lock.
   - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
     `joined_because`, which the page shows. It is not listed for the agents as no longer held, because it is
     still true, nor for the distiller as replaced by the person. Putting it back leaves the other standing, as
