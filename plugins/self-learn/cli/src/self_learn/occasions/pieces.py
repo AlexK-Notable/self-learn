@@ -70,14 +70,15 @@ def _digest(value):
 def _read(path):
     """The rows and the stat they were read at, tried once more when the file
     grew meanwhile; no rows when it grew again."""
+    stat = path.stat()
     for _ in range(2):
-        stat = path.stat()
         with path.open("rb") as stream:
             lines = transcript_lines.split(stream.read().decode("utf-8", "replace"), complete=True)
         after = path.stat()
         if provenance._stat_fingerprint(after) == provenance._stat_fingerprint(stat):
             return lines, stat
-    return None, after
+        stat = after
+    return None, stat
 
 
 def _cut(db, path, session, agent, source, entries, sent, settled, now):

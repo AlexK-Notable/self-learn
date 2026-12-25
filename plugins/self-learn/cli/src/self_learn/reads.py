@@ -466,7 +466,7 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
                 # Coverage comes from the store, independently of lesson fires.
                 coverage = states.summary(home, events=[]).coverage
                 sentence = coverage.get("sentence") if coverage else None
-                if isinstance(sentence, str) and sentence.strip():
+                if coverage and isinstance(sentence, str) and sentence.strip():
                     page["occasion_coverage"] = {**coverage, "sentence": (
                         "How far your agents' work has been searched for moments when a lesson applied, "
                         "as of now: " + sentence)}
