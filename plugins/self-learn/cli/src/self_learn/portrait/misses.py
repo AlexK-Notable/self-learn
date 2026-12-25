@@ -59,6 +59,7 @@ KINDS = ("changed", "kept", "asked")
 #: What a "changed" outcome may have done to a conclusion.
 CHANGES = ("wrote", "replaced", "dropped", "evidence")
 NOT_YET = "Self-learn has not looked at this one yet."
+LOOKING_AGAIN = "Self-learn is looking at this one again."
 COUNTS = "Self-learn was right, and this counts for the conclusions behind the prediction."
 UNWRITTEN_YET = ("Self-learn was right without using any conclusion, so self-learn knows something about you that is "
                  "written down nowhere.")
@@ -89,6 +90,11 @@ On the cases:
   an exception.
 - Some guesses are older than the model you see. Judge them against the model as it stands now; when what misled
   the guess has been changed since, say that.
+- A guess is made before self-learn learns from the decision. Where a case says "counted since the guess",
+  self-learn has learned from it already: those lines count what the person did there as evidence, and some were
+  written because of it. Say that self-learn has learned this since, and what the line says now. You are not told
+  when a line was written. Never say that the guess overlooked a line, or that the model already held one, unless
+  the case names that line among those it went by.
 - A decision that was reversed says "self-learn decided" and "what followed". See there who reversed it. When it was
   an agent, that is the agent's view: it does not show what the person wants, and "why" never says the person did it.
   When it was the person, ask whether the lines misled the decision, or whether something else about it was wrong. A
@@ -172,23 +178,37 @@ def _undone(touch: dict, entries: dict[str, dict]) -> bool:
             and set(touch.get("moments") or []) <= set(user_model.taken_off(entries[touch["id"]])))
 
 
+def counted(row: dict, entries: dict[str, dict]) -> dict[str, list[str]]:
+    """The conclusions that stand and count the moment of the prediction *row*
+    as evidence, for and against. A guess is made before its decision is
+    learned from, so each of these took the case in after the guess."""
+    i = None if _reversed(row) else row.get("moment")
+    return {side: [e["id"] for e in entries.values() if i and e["status"] == "CURRENT" and i in (e.get(key) or [])]
+            for side, key in (("for", "moments"), ("against", "against"))}
+
+
 def outcome(row: dict, entries: dict[str, dict]) -> dict | None:
     """What came of the prediction *row*, or None while nobody has said. When
     all that changed was evidence that did not stay, nothing came of it after
-    all."""
+    all. And "nothing changes", said by a session that was not told that the
+    model had learned from the case since the guess (it leaves ``counted``
+    unwritten), is said again by one that is."""
     found = row.get("outcome")
     if row.get("verdict") == "same" or not isinstance(found, dict) or found.get("kind") not in KINDS:
         return None
     if found["kind"] == "changed" and all(_undone(t, entries) for t in found.get("touched") or []):
         return None
+    if found["kind"] == "kept" and "counted" not in found and any(counted(row, entries).values()):
+        return None
     return found
 
 
 def waiting(home: Path, containers: dict[str, list[dict]] | None = None) -> list[dict]:
-    """The misses and the reversed decisions without an outcome, longest first."""
+    """The misses and the reversed decisions without an outcome, longest
+    first; those that are looked at again come after those never looked at."""
     entries = by_id(containers or user_model.show(home)["containers"])
     return sorted((r for r in in_question(home) if r["verdict"] != "same" and r.get("moment") and not outcome(r, entries)),
-                  key=lambda r: str(r.get("at")))
+                  key=lambda r: (isinstance(r.get("outcome"), dict), str(r.get("at"))))
 
 
 def _tries(home: Path) -> dict[str, dict]:
@@ -279,6 +299,8 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     asked = {r["moment"] for r in put}
     before = {r["moment"]: r for r in rows if r.get("moment") and r["moment"] not in asked and outcome(r, entries)}
     gone_by, went_by = by_line(rows), [i for i in by_line(put) if i in entries]
+    learned = {r["moment"]: counted(r, entries) for r in put}
+    counting = [i for i in dict.fromkeys(i for sides_ in learned.values() for ids in sides_.values() for i in ids) if i not in went_by]
     form = _form()
     opening = ("Below are a few cases, predictions that missed or decisions that were reversed, and what bears on them. What to "
                "answer stands at the end.")
@@ -288,7 +310,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     # Each moment is shown once, under THE MOMENTS, and named by its id elsewhere.
     told: dict[str, dict] = {i: known[i] for i in asked if i in known}
     sides: dict[str, list[str]] = {}
-    for i in went_by:
+    for i in [*went_by, *counting]:
         for key in ("moments", "against"):
             linked = sorted((known[m] for m in entries[i].get(key) or [] if m in known), key=lambda m: str(m["at"]))[-BEHIND:]
             sides[f"{i} {key}"] = [m["id"] for m in linked]
@@ -312,6 +334,9 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
             f"  {'on this case: ' if _reversed(row) else 'how it compared: ' + row['verdict'] + '. '}{_clip(row.get('why'), 1500)}",
             "  the lines it went by: " + ("not written down" if lines is None else ", ".join(i for i in lines if i in entries) or "none")
             + ("" if lines is None or isinstance(row.get("from"), list) else " (worked out from its reason)"),
+            *(["  counted since the guess, when self-learn learned from this decision: "
+               + "; ".join(f"{side} {', '.join(ids)}" for side, ids in learned[row["moment"]].items() if ids)]
+              if any(learned[row["moment"]].values()) else []),
             *([f"  other moments that may bear on it: {', '.join(m['id'] for m in near)}"] if near else [])]))
 
     def in_full(i: str) -> str:
@@ -346,9 +371,11 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
         [f"- {u['id']}: {_clip(u['text'], 300)}" for u in questions[-QUESTIONS:]], 8_000)
     argue = sheet.part(challenge.brief(home, containers, known, only=set(arguable), most=hearings), [""]) if arguable else ""
     behind = sheet.part("THE LINES THESE GUESSES WENT BY, IN FULL", [in_full(i) for i in went_by], 90_000, counts=True)
+    later = sheet.part("THE OTHER LINES THAT HAVE COUNTED ONE OF THESE CASES SINCE ITS GUESS, IN FULL", [in_full(i) for i in counting],
+                       60_000, counts=True)
     seen = sheet.part("THE MOMENTS (id, day, conversation, project: their words | what was going on | a first reader's reading, which "
                       "may be wrong)", [_clip(distil._moment_line(m), 3000) for m in told.values()], counts=True)  # noqa: SLF001
-    parts = [opening, cases_, behind, titles, *off, waits, argue, seen, closing, again, form]
+    parts = [opening, cases_, behind, later, titles, *off, waits, argue, seen, closing, again, form]
     return "\n\n".join(p for p in parts if p), sheet.cut
 
 
@@ -441,9 +468,11 @@ def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: P
     row = rows.get(a["id"])
     if row is None or outcome(row, by_id(containers)):
         raise Refused("this prediction is no longer waiting")
-    found: dict[str, Any] = {"kind": a["kind"], "at": chrono.now_iso(), "text": a["text"], "touched": []}
-    kept: list[dict] = []
     theirs, entries = _theirs(containers, hold), by_id(containers)
+    # What the session was told had counted the case already, before anything it changes itself.
+    found: dict[str, Any] = {"kind": a["kind"], "at": chrono.now_iso(), "text": a["text"], "touched": [],
+                             "counted": sorted({i for ids in counted(row, entries).values() for i in ids})}
+    kept: list[dict] = []
     if a["kind"] == "changed":
         found["touched"] = _make(containers, a["changes"], known, hold, strict=True).did
         for new in [t["id"] for t in found["touched"] if t["did"] == "wrote"]:
@@ -800,13 +829,17 @@ class Told:
                 "dropped_because": self.say(entry.get("changed_condition")) if standing == "dropped" else None,
                 "now": {"id": last["id"], "title": last["title"], "standing": self._standing(last)} if last is not entry else None}
 
+    def _learned(self, row: dict) -> list[dict]:
+        """The conclusions that count what the person did in *row* as evidence today."""
+        return [{**self._where(i), "side": side} for side, ids in counted(row, self._entries).items() for i in ids]
+
     def _right(self, row: dict) -> dict:
         """A right prediction counts for what it went by; one that went by
         nothing shows that something is not written down."""
         went_by = [i for i in foresight.went_by(row) or [] if i in self._entries]
         return {"kind": "right", "at": row.get("guessed_at"), "question": None, "case": None,
                 "text": COUNTS if went_by else UNWRITTEN_YET if row.get("from") == [] else NOT_KNOWN,
-                "conclusions": [{**self._where(i), "did": "right"} for i in went_by]}
+                "conclusions": [{**self._where(i), "did": "right"} for i in went_by], "learned_from": self._learned(row)}
 
     def _touched(self, found: dict) -> list[dict]:
         """With what a won case went on to do."""
@@ -826,12 +859,14 @@ class Told:
             return self._right(row)
         found = outcome(row, self._entries)
         if found is None:
-            return {"kind": "waiting", "at": None, "text": NOT_YET, "conclusions": [], "question": None, "case": None}
+            return {"kind": "waiting", "at": None, "text": LOOKING_AGAIN if isinstance(row.get("outcome"), dict) else NOT_YET,
+                    "conclusions": [], "question": None, "case": None, "learned_from": self._learned(row)}
         case = self._cases.get(str(found.get("case")))
         asked = found.get("question")
         return {
             "kind": found["kind"], "at": found["at"], "text": self.say(found["text"]),
             "conclusions": [{**self._where(t["id"]), "did": t["did"]} for t in self._touched(found)],
+            "learned_from": self._learned(row),
             "question": {"text": self.say(asked["text"]), "answer": self._answers.get(asked["id"]),
                          "state": "open" if asked["id"] in self._open else "answered" if asked["id"] in self._answers else "closed"
                          } if asked else None,
