@@ -14,6 +14,9 @@ lifespan task) lives here against the real app factory.
 from __future__ import annotations
 
 import asyncio
+import json
+import subprocess
+import sys
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import cast
@@ -412,3 +415,45 @@ def test_create_app_starts_idle_task_only_when_window_positive(tmp_path, monkeyp
     )
     with TestClient(app2, base_url="http://127.0.0.1:7357"):
         assert getattr(app2.state, "idle_task", None) is None
+
+
+def test_the_idle_exit_waits_for_a_mining_run_this_server_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no host up, "Run now" starts a detached run inside this server's
+    systemd unit; the server's exit would end it. Asked through the leg the
+    real app hands its idle monitor."""
+    from fastapi.testclient import TestClient
+
+    from self_learn_ui import app as app_module
+    from self_learn_ui.env import load_env
+    from self_learn_ui.runner import FakeRunner, RunResult
+    from support import make_env
+
+    legs: list[Callable[[], bool]] = []
+
+    class RecordingMonitor(IdleMonitor):
+        def __init__(self, *, runner_busy: Callable[[], bool], **kwargs) -> None:
+            legs.append(runner_busy)
+            super().__init__(runner_busy=runner_busy, **kwargs)
+
+    monkeypatch.setattr(app_module, "IdleMonitor", RecordingMonitor)
+    runner = FakeRunner()
+    app = app_module.create_app(
+        env=load_env(make_env(tmp_path).env), token="t", runner=runner,
+        start_watcher=False, idle_exit_seconds=600, idle_exit_callback=lambda: None,
+    )
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:7357") as client:
+            client.cookies.set("slu_token", "t")
+            (busy,) = legs
+            assert busy() is False
+            runner.queue_result(RunResult(0, stdout=json.dumps({"outcome": "spawned", "pid": child.pid})))
+            assert client.post("/mine/run", headers={"HX-Request": "true"}).status_code == 200
+            assert busy() is True
+            child.communicate(b"\n")
+            assert busy() is False
+    finally:
+        child.kill()
+        child.wait()

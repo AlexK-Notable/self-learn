@@ -19,6 +19,7 @@ from jinja2 import Environment, FileSystemLoader
 from starlette.staticfiles import StaticFiles
 
 from self_learn import verbs
+from self_learn.primitives import procs
 
 from . import _package_data, charts, ledger, models, pane, rendering
 from . import decision_routes, health_routes, inbox_routes, library_routes
@@ -106,6 +107,16 @@ def _build_templates() -> Jinja2Templates:
     return Jinja2Templates(env=env)
 
 
+def _detached_mine_alive(app: FastAPI) -> bool:
+    """Whether the mining run this server's "Run now" started detached (no
+    host was up) still goes. It lives in this server's systemd unit, and the
+    unit's end ends it, so the idle exit waits for it."""
+    pid = app.state.detached_mine_pid
+    if pid is not None and not procs.pid_alive(pid):
+        pid = app.state.detached_mine_pid = None
+    return pid is not None
+
+
 def create_app(
     *,
     env: EnvConfig,
@@ -166,7 +177,7 @@ def create_app(
                 subscriber_count=lambda: (
                     refresh_hub.subscriber_count + app_hub.subscriber_count
                 ),
-                runner_busy=lambda: runner.busy,
+                runner_busy=lambda: runner.busy or _detached_mine_alive(app),
                 pane_manager=app.state.pane_manager,
                 window_seconds=idle_exit_seconds,
                 exit_callback=idle_exit_callback,
@@ -197,6 +208,7 @@ def create_app(
     app = FastAPI(lifespan=lifespan)
     app.state.env = env
     app.state.runner = runner
+    app.state.detached_mine_pid = None  # routes.mine_run
     app.state.refresh_hub = refresh_hub
     app.state.app_hub = app_hub
     app.state.ask_runner = ask_runner

@@ -61,6 +61,7 @@ SUBFORMS = {
     "attention fix": {L, B, V, D},
     "attention check-login": {L, S, D},
     "steward run": {L, S},
+    "mine kick": {L, S, B},
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"), {L, S}),
     "canary plant": {L},
     **dict.fromkeys(("case record", "case show", "case list", "case observe", "case receipt", "case index",
@@ -351,6 +352,7 @@ summarise: --again --json --show --stream
 steward:
 steward run: --dry-run --json
 mine:
+mine kick: --json
 mine run: --engine --json --preview --session --since --trigger
 mine status: --json
 mine tasks: --all --json

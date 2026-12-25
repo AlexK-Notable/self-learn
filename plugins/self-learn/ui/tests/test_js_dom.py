@@ -998,6 +998,29 @@ class TestErrorStripSurvivesInFlightRefresh:
         _assert_reloaded(page)
 
 
+class TestRedirectOutranksTheRefresh:
+    """The verb behind an action pushes a refresh of its own; the reload it
+    starts 1.5 s later must not cancel the page the action sent the person
+    to while that page is still loading (Home takes seconds on a large
+    ledger), or what the address says is lost."""
+
+    def test_a_slow_page_named_by_hx_redirect_still_arrives(
+        self, page: "Page", server: ServerHandle
+    ) -> None:
+        _open(page, server, "/")
+        page.route("**/mine/run", lambda route: route.fulfill(
+            status=200, headers={"HX-Redirect": "/?notice=mine-requested"}, body=""))
+
+        def slow(route) -> None:
+            time.sleep(_DEFER_QUIET_S)  # past app.js's RELOAD_QUIET_MS
+            route.continue_()
+
+        page.route("**/?notice=mine-requested", slow)
+        server.push_refresh("front")
+        page.locator('button[hx-post="/mine/run"]').click()
+        expect(page.get_by_text("You asked for a read of your sessions.")).to_be_visible(timeout=15000)
+
+
 class TestReloadDeferLegD:
     """Leg (d), U-C3 (09 §11 Y-8): a [data-contradicts-offer] element
     defers — the post-route contradicts offer renders every edge UNARMED

@@ -21,9 +21,11 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -901,6 +903,162 @@ def test_hp9_a_stale_poke_whose_conditions_have_since_resolved_does_not_force_a_
 
     assert records == [], f"a stale poke whose conditions have since resolved must not force a mine, got {records}"
     assert calls == [], "miner.run must not have been called"
+
+
+# ===================================================================== #
+# A person's request to mine now (`mine kick`): a command, taken once
+# ===================================================================== #
+
+
+@pytest.fixture
+def asked(tmp_path, monkeypatch):
+    """A host cache whose mine is due by no rule at all (it just ran), with a
+    recording `miner.run`; `tick()` runs one scheduler tick, mine job only."""
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    just_now = datetime.now(timezone.utc).isoformat()
+    monkeypatch.delenv("SELF_LEARN_MINER", raising=False)
+    monkeypatch.setattr(miner, "last_run_iso", lambda: just_now)
+    monkeypatch.setattr(miner, "last_attempt_iso", lambda: just_now)
+    monkeypatch.setattr(serve, "_seen_request", None)
+    monkeypatch.setattr(serve, "_stuck_request", None)
+    runs, statuses = [], []
+
+    def fake_run(home, *, trigger):
+        runs.append(trigger)  # first: the scheduler swallows a failed assertion
+        assert serve.read_heartbeat(cache_dir)["running"] == "mine"
+        if trigger == "manual":
+            assert not serve.mine_request_waiting(cache_dir), "taken before the run, so a crash cannot repeat it"
+        return miner.MineResult(status=statuses.pop() if statuses else "ok")
+
+    monkeypatch.setattr(miner, "run", fake_run)
+    real_due = serve._due_or_hold
+    monkeypatch.setattr(serve, "_due_or_hold", lambda job, *a: job == "mine" and real_due(job, *a))
+
+    def tick():
+        records = serve._run_tick(tmp_path / "home", cache_dir, now=time.time(), pid=os.getpid(), tick_secs=60.0)
+        assert all(record.ok for record in records), records
+        return records
+
+    def dropped():
+        path = cache_dir / serve.SERVE_JOURNAL_FILENAME
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+        return [row["why"] for row in rows if row["status"] == "mine-request-dropped"]
+
+    return SimpleNamespace(home=tmp_path / "home", cache=cache_dir, runs=runs, statuses=statuses, tick=tick, dropped=dropped)
+
+
+def test_a_request_mines_once_whatever_the_last_run_and_the_cooldown_say(asked):
+    assert asked.tick() == [] and asked.runs == []  # control: nothing is due
+    serve.request_mine(asked.cache)
+    assert [record.name for record in asked.tick()] == ["mine"]
+    assert asked.runs == ["manual"]
+    assert asked.tick() == [] and asked.runs == ["manual"]
+
+
+def test_the_nightly_mine_answers_a_waiting_request(asked, monkeypatch):
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: True)
+    asked.tick()
+    serve.request_mine(asked.cache)
+    asked.tick()
+    assert asked.runs == ["serve", "manual"]
+    assert not serve.mine_request_waiting(asked.cache)
+
+
+def test_a_request_the_host_may_not_run_is_dropped_and_says_why(asked, monkeypatch):
+    serve._write_holds(asked.cache, {"mine": {"at": time.time(), "cause": "git wedged"}})
+    serve.request_mine(asked.cache)
+    assert asked.tick() == []
+    serve._write_holds(asked.cache, {})
+    monkeypatch.setenv("SELF_LEARN_MINER", "0")
+    serve.request_mine(asked.cache)
+    assert asked.tick() == []
+    held, off = asked.dropped()
+    assert "on hold" in held and "git wedged" in held and "switched off" in off
+    monkeypatch.delenv("SELF_LEARN_MINER")
+    assert asked.tick() == [] and asked.runs == []
+
+
+@pytest.mark.parametrize("status, why", [("busy", "already running"), ("disabled", "switched off")])
+def test_an_accepted_request_whose_run_did_nothing_is_recorded(asked, status, why):
+    asked.statuses.append(status)
+    serve.request_mine(asked.cache)
+    assert [record.result.status for record in asked.tick()] == [status]
+    (told,) = asked.dropped()
+    assert why in told
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_a_request_another_host_took_first_starts_only_a_mine_that_was_due(asked, monkeypatch, scheduled):
+    """The file goes between this host's due check and its claim."""
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: scheduled)
+    ours = serve._mine_as_asked
+
+    def beaten(*a, **k):
+        assert serve.take_mine_request(asked.cache)
+        return ours(*a, **k)
+
+    monkeypatch.setattr(serve, "_mine_as_asked", beaten)
+    serve.request_mine(asked.cache)
+    assert [record.name for record in asked.tick()] == ["mine"]
+    assert asked.runs == (["serve"] if scheduled else [])
+
+
+@pytest.mark.parametrize("readable", [False, True])
+def test_a_request_file_that_cannot_be_removed_runs_nothing_and_stops_no_nightly_mine(
+    asked, monkeypatch, capsys, readable
+):
+    path, real_unlink = serve._mine_request_path(asked.cache), Path.unlink
+    if readable:
+        serve.request_mine(asked.cache)
+    else:
+        path.mkdir()
+
+    def refuse(self, *a, **k):
+        if self == path:
+            raise PermissionError("not permitted")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    asked.tick()
+    asked.tick()
+    assert asked.runs == []
+    assert capsys.readouterr().err.count("could not be removed") == 1
+    assert asked.dropped() == ["the request itself could not be cleared away"]
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: True)
+    assert [record.name for record in asked.tick()] == ["mine"]
+    assert asked.runs == ["serve"]
+
+
+def test_a_request_left_by_a_host_long_gone_starts_nothing(asked, monkeypatch):
+    real_time = time.time
+    monkeypatch.setattr(serve.time, "time", lambda: real_time() - serve.MINE_REQUEST_MAX_AGE_SECS - 60)
+    serve.request_mine(asked.cache)
+    monkeypatch.setattr(serve.time, "time", real_time)
+    assert asked.tick() == [] and asked.runs == []
+    (told,) = asked.dropped()
+    assert "over 12 hours old" in told
+
+
+def test_a_request_the_last_tick_did_not_see_ends_the_wait_and_no_other_does(asked, monkeypatch):
+    def wait(secs):
+        began = time.monotonic()
+        serve._wait_between_ticks(threading.Event(), secs, asked.home, asked.cache, None, pid=1)
+        return time.monotonic() - began
+
+    timer = threading.Timer(0.2, serve.request_mine, [asked.cache])
+    timer.start()
+    try:
+        assert wait(20) < 5
+    finally:
+        timer.join()
+    # left while a tick's later jobs ran: the tick had not seen it
+    assert wait(20) < 1
+    # a file the tick saw and could not get rid of does not make ticks spin
+    monkeypatch.setattr(serve, "take_mine_request", lambda cache_dir: (_ for _ in ()).throw(OSError("busy")))
+    asked.tick()
+    assert serve.mine_request_waiting(asked.cache)
+    assert wait(1.5) >= 1.5
 
 
 # ===================================================================== #

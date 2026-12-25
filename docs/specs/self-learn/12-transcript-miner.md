@@ -366,7 +366,8 @@ on its account.
   which topology (or watchdog leg) tried to start it.
   `SELF_LEARN_MINER_AUTOKICK=0` disables only the watchdog's fallback
   spawn leg, exactly as before — it has no poke leg to disable, since a
-  poke is not a spawn. **E-11 stands: nothing may depend on the miner
+  poke is not a spawn. It never stops `mine kick` (§8 R2), which is a
+  person's command. **E-11 stands: nothing may depend on the miner
   running.** It is additive supply; teach and import remain complete
   without it.
 
@@ -617,6 +618,31 @@ old §4).
   and the secret scan are never bypassable. `--since <date>` performs a
   deliberate historical sweep (first-run cursor is otherwise *now*:
   forward-only, no backlog flood).
+  **`self-learn mine kick`** *(added 2026-12-24)* asks for a run now and
+  returns at once; it is what the web UI's button runs. With the host
+  alive (a heartbeat at most two ticks old and its process still there)
+  it leaves one request, `serve.mine-request` in the cache, and the host
+  runs it as its own mine job: same job slot, lock, journal, heartbeat
+  and worker follow-up. An idle host notices it within about a second; a
+  busy one takes it as soon as the jobs of its current tick are all done,
+  not after the one running now. With no host it
+  starts a detached `mine run`, as the watchdog does. Either way the run
+  is journaled `trigger: manual`. It is a command where the watchdog's
+  poke is a hint: staleness and the 2 h attempt cooldown do not apply.
+  `miner.enabled`, an unexpired hold on the mine job (with or without a
+  host up) and the run lock do. Outcomes:
+  `requested` | `spawned` (exit 0), `waiting` | `running` | `held` |
+  `disabled` (exit 10, nothing added), as `outcome` under `--json`. One
+  click gives at most one run: a request already waiting or a run under
+  way adds none, and the host removes the request before the run starts,
+  so a host that dies in it does not mine again from it. A request comes
+  to nothing when it is held, older than 12 hours, switched off, finds
+  another run holding the lock, or its file cannot be removed. Each of
+  those writes one `mine-request-dropped` row to `serve.journal.jsonl`;
+  `mine status` carries the newest as `refused_request` (`{at, why}`)
+  until a later run begins or a later request waits, and Home shows it at
+  the overnight read. A request file that cannot be read or removed never
+  stops the nightly mine, and nothing ever runs from it.
 - **R3 · Web-UI rider (binds 09/10 when G-3 builds):** the miner pane
   is a pure reader of the run journal plus exactly one action endpoint
   (force-run). All insight questions — last run, caught, skipped,
