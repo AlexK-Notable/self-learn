@@ -110,18 +110,27 @@ def _system_machine_id() -> str:
     return ""
 
 
+def _signature(machine: str, account: str) -> str:
+    return hashlib.sha256(f"self-learn:{machine}:{account}".encode()).hexdigest()[:16]
+
+
 def this_installation() -> str | None:
     """What tells this machine's hook entries from another's in a shared
-    ledger: a digest of the system's own identifier and the user, whose
-    Claude settings hold the registrations. It outlives a new host name or a
-    new ``ledger.actor``. A digest, because the ledger may be shared. ``None``
-    when the system has none (macOS): then no entry is known to be this
-    machine's or another's, and nothing is excused on that ground."""
+    ledger: a digest of the system's own identifier and the account (the uid,
+    or on Windows its SID), whose Claude settings hold the registrations. It
+    outlives a new host name or a new ``ledger.actor``. A digest, because the
+    ledger may be shared. ``None`` when either cannot be read (macOS has no
+    such identifier): then no entry is known to be this machine's or
+    another's, and nothing is excused on that ground."""
     found = _system_machine_id()
     if not found:
         return None
-    user = os.getuid() if sys.platform != "win32" else ""
-    return hashlib.sha256(f"self-learn:{found}:{user}".encode()).hexdigest()[:16]
+    from .primitives import fsops
+
+    try:
+        return _signature(found, fsops.current_account())
+    except OSError:
+        return None
 
 
 def _family(platform: str) -> str:
@@ -160,14 +169,17 @@ def _known_here(entry: dict) -> bool:
 
 
 def _known_elsewhere(entry: dict) -> bool:
-    """Whether *entry* is certainly another machine's: it names the other
-    system, or another installation. An older entry, which says neither, is
-    not known to be anyone's."""
+    """Whether *entry* is certainly another machine's or another account's:
+    it names the other system, or another installation. An older entry, which
+    says neither, is not known to be anyone's; nor is one that names this
+    machine and no account."""
     platform, written = entry.get(PLATFORM_KEY), entry.get(INSTALLATION_KEY)
     if isinstance(platform, str) and platform and _family(platform) != _family(this_platform()):
         return True
     here = this_installation()
-    return isinstance(written, str) and bool(written) and here is not None and written != here
+    if not isinstance(written, str) or not written or here is None:
+        return False
+    return written not in (here, _signature(_system_machine_id(), ""))
 
 
 def guard_history_reason(record) -> str | None:

@@ -267,6 +267,10 @@ def owned_by_current_user(path: Path) -> bool:
     return path.stat().st_uid == os.getuid()
 
 
+def current_account() -> str:
+    return str(os.getuid())
+
+
 def is_link(path: Path) -> bool:
     return path.is_symlink()
 

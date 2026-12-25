@@ -12,11 +12,15 @@ switched on keep their verdict: unreachable."""
 
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from self_learn import cli, os_fit, premise_sweep, report, selfcheck
+from self_learn.primitives import fsops
 from self_learn.reachability import reachability_rows
 from self_learn.records import Record
 from support import commit_all
@@ -364,3 +368,97 @@ def test_a_lesson_whose_skills_root_is_a_windows_path_is_inactive_not_a_drift_fa
     assert "register the host" not in message
     assert _surface(env)[0] is selfcheck.Verdict.PASS
     assert [(i.id, i.kind) for i in os_fit.inactive_here(env.home)] == [(rid, "other")]
+
+
+# ------------------------------------------------- two accounts on one Windows PC
+
+
+GUID = "0f0f0f0f-1111-2222-3333-444444444444"
+
+
+def _digest(account: str) -> str:
+    return hashlib.sha256(f"self-learn:{GUID}:{account}".encode()).hexdigest()[:16]
+
+
+@pytest.fixture
+def windows_pc(monkeypatch):
+    """This process as a Windows account; the returned call switches to
+    another. Every account of the PC reads the same machine identifier."""
+    monkeypatch.setattr(os_fit, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(os_fit, "_system_machine_id", lambda: GUID)
+
+    def sign_in(account: str | None) -> None:
+        def current() -> str:
+            if account is None:
+                raise OSError("no account")
+            return account
+
+        monkeypatch.setattr(fsops, "current_account", current, raising=False)
+
+    return sign_in
+
+
+@pytest.mark.parametrize("who_switched_it_off", ["the other account", "this account"])
+def test_one_account_switching_its_guard_off_does_not_excuse_anothers(
+    env, monkeypatch, tmp_path, windows_pc, who_switched_it_off
+):
+    """Two people on one PC with one ledger, each with their own Claude
+    settings. B switches its own copy off; A's copy is then lost."""
+    _route(env)
+    other = tmp_path / "claude-dir-b"
+    (other / "hooks").mkdir(parents=True)
+    (other / "settings.json").write_text("{}\n", encoding="utf-8")
+
+    def as_account(sid: str, claude: Path, verb: str) -> None:
+        windows_pc(sid)
+        monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(claude))
+        assert cli.main(["hook", verb, RID, "--no-push"]) == 0
+
+    as_account("S-1-5-21-1-2-3-1001", env.claude, "activate")
+    as_account("S-1-5-21-1-2-3-1002", other, "activate")
+    as_account("S-1-5-21-1-2-3-1002", other, "deactivate")
+    if who_switched_it_off == "this account":
+        as_account("S-1-5-21-1-2-3-1001", env.claude, "deactivate")
+    windows_pc("S-1-5-21-1-2-3-1001")
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(env.claude))
+    if who_switched_it_off == "this account":  # control
+        verdict, message = _surface(env)
+        assert verdict is selfcheck.Verdict.PASS, message
+        assert "switched off on " in message
+        return
+    assert _surface(env)[0] is selfcheck.Verdict.PASS  # still registered
+    (env.claude / "settings.json").write_text("{}\n", encoding="utf-8")
+    assert _surface(env)[0] is selfcheck.Verdict.FAIL
+
+
+@pytest.mark.parametrize(
+    "entries, excused",
+    [
+        (lambda me, pc: [_on(installation=me), _off(installation=pc)], False),
+        (lambda me, pc: [_on(installation=pc)], False),
+        (lambda me, pc: [_on(installation=pc), _off(installation=me)], True),
+    ],
+    ids=["off-by-someone-here", "on-by-someone-here", "off-by-me"],
+)
+def test_an_entry_that_names_only_the_machine_is_nobodys(env, windows_pc, entries, excused):
+    """Some account of this PC wrote it: not known to be this one's, so it
+    answers nothing, and not known to be another's, so it excuses nothing."""
+    windows_pc("S-1-5-21-1-2-3-1001")
+    path = _route(env)
+    me = os_fit.this_installation()
+    assert me == _digest("S-1-5-21-1-2-3-1001")
+    _with_history(env, path, [{"platform": "linux", **e} for e in entries(me, _digest(""))])
+    assert (_surface(env)[0] is selfcheck.Verdict.PASS) is excused
+
+
+def test_an_account_that_cannot_be_read_signs_nothing(windows_pc):
+    windows_pc(None)
+    assert os_fit.this_installation() is None
+
+
+def test_an_entry_written_on_linux_keeps_its_signature(monkeypatch, tmp_path):
+    """Entries already in a ledger carry this digest and must stay known."""
+    machine_id = tmp_path / "machine-id"
+    machine_id.write_text(GUID + "\n", encoding="utf-8")
+    monkeypatch.setattr(os_fit, "MACHINE_ID_FILES", (str(machine_id),))
+    assert os_fit.this_installation() == _digest(str(os.getuid()))

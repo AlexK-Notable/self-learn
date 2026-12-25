@@ -408,8 +408,8 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   nothing changed. Each entry also records where it was written: `platform`
   (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
   read) and `installation` (a digest of the system's own identifier and the
-  user, which tells two machines apart, S-NEXT-op-cli); an older entry lacks
-  them. `reconsidered` is the
+  account, which tells two machines, and two accounts of one, apart,
+  S-NEXT-op-cli); an older entry lacks them. `reconsidered` is the
   successor-case pointer a dependency-moved observation queues
   (`02-schema.md` §3a.2) — a decision, made once, here. *(S-109.)*
    A `reconsidered` entry also carries `by`, who decided the

@@ -247,7 +247,8 @@ Nothing below is known to be broken; it is simply unseen.
   `self-learn doctor` counts them in one `inactive-here` row,
   `self-learn report --json` lists them (`inactive_here`), and the web UI's
   Health page shows the list. A guard that was switched off, or activated
-  only on another machine of the same system, is listed there too. The
+  only on another machine of the same system or by another account of this
+  one, is listed there too. The
   ledger can tell another system's or machine's entry from this machine's
   only since the entries record them; a guard with older entries and nothing
   registered here still fails (S-203), and `self-learn hook deactivate`
