@@ -16,7 +16,7 @@ linux = pytest.mark.skipif(os.name == "nt", reason="Linux capture contract")
 BASIC = {"init", "list", "show", "teach", "host"}
 LEDGER = set("""
 bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
-followup grant index link note notice proposal provenance push read reclassify reconcile reconsider rehome
+followup grant index link note notice occasions proposal provenance push read reclassify reconcile reconsider rehome
 reject reopen report rescope revise select sentinel statement status supersede telemetry title undefer user-model
 """.split())
 CANON = set("batch import prune-memory recompile replace reroute retire route skill".split())
@@ -70,6 +70,7 @@ SUBFORMS = {
     **dict.fromkeys(("user-model show", "user-model add", "user-model lapse", "user-model tell",
                      "user-model answer", "user-model restore"), {L}),
     **dict.fromkeys(("user-model learn", "user-model ask", "user-model discuss"), {L, S}),
+    "occasions status": {L}, **dict.fromkeys(("occasions read", "occasions search"), {L, S}),
     "doctor settings": {L},
     **dict.fromkeys(("doctor invocation", "doctor miner", "doctor premises"), {S}),
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
@@ -383,6 +384,10 @@ user-model answer: --json --verdict --words
 user-model restore: --json
 user-model ask: --about --json --question
 user-model discuss: --about --draft --json --ref --stream --words
+occasions:
+occasions status: --json
+occasions read: --calls --json
+occasions search: --calls --json
 push:
 serve: --max-ticks --restart
 doctor:

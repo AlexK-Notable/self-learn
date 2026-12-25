@@ -395,6 +395,10 @@ def _flags(
     records: Mapping[str, tuple[Any, Record]],
     provider: Any,
 ) -> tuple[tuple[SpineFlag, ...], str, str]:
+    if settings.resolve_setting(home, settings.by_name("occasions.reader_enabled"))[0]:
+        # Nothing is picked and nothing embedded: the reader judges every
+        # lesson against this work (12 §15), and no moment is counted twice.
+        return (), "reader", "the nightly reader checks lessons against this work"
     if index is None:
         return (), "unavailable", "the lesson index could not be built"
     entries = list(session.entries[:last])

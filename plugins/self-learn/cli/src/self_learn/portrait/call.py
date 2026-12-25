@@ -15,11 +15,13 @@ from ..primitives import chrono, locks, names
 
 class CallFailed(Exception):
     """``environment``: nothing was wrong with the request (no login, no
-    quota left), so it should not count against the text that was sent."""
+    quota left), so it should not count against the text that was sent.
+    ``transient``: an overload or a lost connection, worth one more try."""
 
-    def __init__(self, why: str, *, environment: bool = False) -> None:
+    def __init__(self, why: str, *, environment: bool = False, transient: bool = False) -> None:
         super().__init__(why)
         self.environment = environment
+        self.transient = transient
 
 
 def cache_dir(home: Path) -> Path:

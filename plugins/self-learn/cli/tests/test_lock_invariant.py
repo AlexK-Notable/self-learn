@@ -1069,6 +1069,8 @@ _ARGV_FOR = {
          "--because", "held lock because", "--source", "own-words",
          "--by", "human", "--ref", "stmt-11112222"],
     ],  # U2
+    # The transcripts folder is empty here, so nothing asks a model.
+    "_cmd_occasions": [["occasions", "status"], ["occasions", "read"]],
     "_cmd_config": [
         # U-settings Phase 2: `get` never mutates (ungated, like `doctor`);
         # `set`/`unset` ARE ledger-mutating and must take the lock -- the

@@ -1,0 +1,269 @@
+"""The nightly reader: which lessons' moments came up in the day's work.
+
+Code decides what is due to be read and checks every answer. An answer is
+saved before anything is made of it, so a run cut off in between finishes from
+the saved one and never pays for the same reading twice.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from collections import Counter
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+from functools import cached_property
+from pathlib import Path
+from typing import Any
+
+from .. import domain, hosts, settings, worker
+from ..index import fts5
+from ..index.store import _sections
+from ..ledger import Bucket
+from ..mining import flags, tools
+from ..mining.engine import _VERSION_RE
+from ..portrait.call import CallFailed, as_json
+from ..primitives import chrono
+from ..records import Record
+from ..scan import redact
+from . import READER_OPENING, call
+from .answers import ask_all, check_items, label, occasion
+from .pieces import Piece
+from .store import Store
+
+#: Work this old is not read any more; it counts as due and missed.
+KEPT = timedelta(days=7)
+#: A piece's keyword score is the mean of its best few lessons'.
+BEST = 5
+SITUATION_MAX = 330
+ASKS_MAX = 250
+METHOD = "occasions-method.md"
+_LONG_AGO = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _when(piece: Piece) -> datetime:
+    return chrono.to_dt(piece.at) or _LONG_AGO
+
+
+def _newest_first(pieces: Sequence[Piece]) -> list[Piece]:
+    return sorted(pieces, key=lambda p: (_when(p), p.id), reverse=True)
+
+
+# ------------------------------------------------------------------ lessons
+
+
+class Lessons:
+    """The lessons in use, and which of them speak to a piece of work."""
+
+    def __init__(self, home: Path) -> None:
+        self.records: dict[str, Record] = {}
+        self.buckets: dict[str, Bucket] = {}
+        for rid, (bucket, record) in sorted(tools.load_records(home).items()):
+            if domain.is_canon_live(record):
+                self.records[rid], self.buckets[rid] = record, bucket
+        self.projects = hosts.load_hosts(home).projects
+        self._scopes: dict[str | None, frozenset[str]] = {}
+        self._placed = {rid: chrono.to_dt((r.routing or {}).get("routed_at")) for rid, r in self.records.items()}
+
+    @cached_property
+    def shared(self) -> tuple[str, ...]:
+        """The lessons that can come up in any project."""
+        return tuple(rid for rid, bucket in self.buckets.items() if bucket.scope != "project")
+
+    @cached_property
+    def of_project(self) -> dict[str, list[str]]:
+        """A registered project's own lessons, by its bucket. Of one that is
+        no longer registered nobody can say where it applies."""
+        known = {hosts.slug_for(path) for path in self.projects}
+        out: dict[str, list[str]] = {}
+        for rid, bucket in self.buckets.items():
+            if bucket.scope == "project" and bucket.name in known:
+                out.setdefault(bucket.name, []).append(rid)
+        return out
+
+    def scope(self, cwd: str | None) -> frozenset[str]:
+        """The projects, by bucket, that work done in *cwd* belongs to."""
+        if cwd not in self._scopes:
+            place = Path(cwd or "/nonexistent")
+            self._scopes[cwd] = frozenset(
+                name for name, ids in self.of_project.items()
+                if flags._in_scope(self.buckets[ids[0]], place, self.projects, ()))
+        return self._scopes[cwd]
+
+    def for_piece(self, piece: Piece) -> frozenset[str]:
+        """What could have come up in it: a lesson placed later could not."""
+        ids = [*self.shared, *(rid for name in self.scope(piece.cwd) for rid in self.of_project[name])]
+        at = _when(piece)
+        return frozenset(rid for rid in ids if (placed := self._placed[rid]) is None or placed <= at)
+
+    def situation(self, rid: str) -> str:
+        record = self.records[rid]
+        sections = _sections(record.body)
+        names = ("Trigger",) if record.type == "behavior" else ("Fact", "Context")
+        return "\n".join(filter(None, (sections.get(name, "") for name in names)))
+
+    def row(self, rid: str) -> str:
+        """One lesson as a call lists it: its situation and what it asks for."""
+        record = self.records[rid]
+        sections = _sections(record.body)
+        first, second = ("Trigger", "Instruction") if record.type == "behavior" else ("Fact", "Context")
+        bucket = self.buckets[rid]
+        about = f" (skill {bucket.name})" if bucket.scope == "skill" else ""
+        parts = [f"[{rid}]{about} {first}: {tools.clip(sections.get(first, ''), SITUATION_MAX)}"]
+        if sections.get(second):
+            parts.append(f"{second}: {tools.clip(sections[second], ASKS_MAX)}")
+        return " | ".join(parts)
+
+
+# --------------------------------------------------------- what is due to read
+
+
+def _scores(lessons: Lessons, pieces: Sequence[Piece], corpus: Sequence[Piece]) -> dict[str, float]:
+    """How much each piece sounds like the lessons it could be about: word
+    scores as `mining.flags` makes them (a lesson against itself is 1), the
+    mean of the best few. All the month's work gives the words their weight."""
+    best: dict[str, list[float]] = {piece.id: [] for piece in pieces}
+    can = {piece.id: lessons.scope(piece.cwd) for piece in pieces}
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute(fts5.FTS_DDL)
+        conn.executemany("INSERT INTO lessons_fts VALUES (?, ?)", ((p.id, p.text) for p in corpus))
+        for rid in lessons.records:
+            query = redact(lessons.situation(rid))[0]
+            conn.execute("INSERT INTO lessons_fts VALUES ('query', ?)", (query,))
+            found = dict(fts5.search(conn, query))
+            conn.execute("DELETE FROM lessons_fts WHERE id = 'query'")
+            own = found.pop("query", 0)
+            if own >= 0:
+                continue
+            bucket = lessons.buckets[rid]
+            for key, score in found.items():
+                if key in best and (bucket.scope != "project" or bucket.name in can[key]):
+                    best[key].append(min(1.0, score / own))
+    finally:
+        conn.close()
+    return {key: sum(sorted(found, reverse=True)[:BEST]) / BEST for key, found in best.items()}
+
+
+def rank(home: Path, store: Store, now: datetime) -> dict[str, int]:
+    """Settle what is due to be read, with code only: all the work of sessions
+    a person typed in, and of the rest the half that sounds most like a
+    lesson. What nobody read within a week is given up."""
+    fresh = store.pieces(states=["new"])
+    rest = _newest_first([p for p in fresh if p.kind != "typed"])
+    due = [p.id for p in fresh if p.kind == "typed"]
+    skipped: list[str] = []
+    if rest:
+        scores = _scores(Lessons(home), rest, store.pieces())
+        rest.sort(key=lambda p: -scores[p.id])
+        half = (len(rest) + 1) // 2
+        due += [p.id for p in rest[:half]]
+        skipped = [p.id for p in rest[half:]]
+    # In one step: a half already settled must not be halved again.
+    with store.db:
+        store.db.executemany("UPDATE pieces SET state=?, changed=? WHERE id=? AND state='new'",
+                             [(state, chrono.now_iso(now), key)
+                              for state, ids in (("waiting", due), ("skipped", skipped)) for key in ids])
+    old = [p.id for p in store.pieces(states=["waiting", "failed"]) if _when(p) < now - KEPT]
+    store.set_state(old, "expired", now=now)
+    return {"due": len(due), "skipped": len(skipped), "expired": len(old)}
+
+
+# ------------------------------------------------------------------ the calls
+
+
+def doctrine(lessons: Lessons) -> tuple[str, str]:
+    """``(text, method version)``: what every call of a night is told, the
+    same bytes for all of them, so that one call's cache serves the others."""
+    method = (worker.package_skill_refs() / METHOD).read_text(encoding="utf-8")
+    found = _VERSION_RE.search(method)
+    text = _VERSION_RE.sub("", method).strip()
+    rows = "\n".join(map(lessons.row, lessons.shared))
+    return f"{text}\n\n## The lessons\n\n{rows}\n", found.group(1) if found else "unversioned"
+
+
+def _prompt(pieces: Sequence[Piece], lessons: Lessons) -> str:
+    parts = [READER_OPENING, "Read the pieces below and answer with the JSON object your instructions describe."]
+    for name in sorted({name for piece in pieces for name in lessons.scope(piece.cwd)}):
+        where = ", ".join(label(n) for n, piece in enumerate(pieces) if name in lessons.scope(piece.cwd))
+        parts += [f"\n=== LESSONS OF ONE PROJECT, only for {where}", *map(lessons.row, lessons.of_project[name])]
+    for n, piece in enumerate(pieces):
+        who = {"typed": "", "worker": ", an agent working alone", "subagent": ", a subagent"}[piece.kind]
+        folder = tools.clip(Path(piece.cwd or "").name, 80) or "an unknown folder"
+        parts.append(f"\n=== PIECE {label(n)} (in {folder}{who})\n{piece.text}")
+    return "\n".join(parts) + "\n\n=== END OF THE PIECES\nAnswer with the JSON object now."
+
+
+def _calls(waiting: Sequence[Piece], lessons: Lessons, size: int) -> list[list[Piece]]:
+    """Calls of *size* pieces, one project's work together, the project with
+    the newest work first."""
+    groups: dict[frozenset[str], list[Piece]] = {}
+    for piece in waiting:
+        groups.setdefault(lessons.scope(piece.cwd), []).append(piece)
+    ordered = [piece for group in groups.values() for piece in group]
+    return [ordered[i:i + size] for i in range(0, len(ordered), size)]
+
+
+def _land(home: Path, store: Store, saved: dict[str, Any], records: dict[str, Record], now: datetime) -> int:
+    """Everything that follows from one saved answer. Safe to do twice."""
+    pieces = {p.id: p for p in store.pieces(ids=saved["piece_ids"])}
+    rows = [occasion(home, pieces[item["piece_id"]], records[item["lesson"]], item, "reader")
+            for item in saved["answer"]["items"] if item["piece_id"] in pieces and item["lesson"] in records]
+    added = store.add_occasions(rows, now=now)
+    store.set_state(saved["piece_ids"], "read", now=now)
+    store.mark_answer_landed(saved["call"])
+    return added
+
+
+def finish(home: Path, store: Store, now: datetime) -> int:
+    """Land the answers an earlier run saved and did not get to."""
+    left = [row for row in store.answers(landed=False) if row["answer"].get("part") == "reader"]
+    if not left:
+        return 0
+    records = Lessons(home).records
+    return sum(_land(home, store, row, records, now) for row in left)
+
+
+def run(home: Path, store: Store, now: datetime, calls: int | None = None) -> dict[str, Any]:
+    """Read what waits, newest first, in at most *calls* calls (default
+    ``occasions.calls_per_night``)."""
+    done: dict[str, Any] = {"calls": 0, "failed_calls": 0, "read": 0, "found": finish(home, store, now), "dropped": {},
+                            "unusable": 0, "stopped": None, "usage": {}, "cost_usd": 0.0}
+    size = max(1, settings.resolve_int(home, "occasions.pieces_per_call"))
+    limit = settings.resolve_int(home, "occasions.calls_per_night") if calls is None else calls
+    # One whose answer could not be used comes after the ones never tried.
+    waiting = [p for state in ("waiting", "failed") for p in _newest_first(store.pieces(states=[state]))]
+    lessons = Lessons(home)
+    if waiting and limit > 0 and lessons.records:
+        shared, done["method"] = doctrine(lessons)
+        run_id, dropped = uuid.uuid4().hex[:8], Counter()
+        batches = _calls(waiting[:limit * size], lessons, size)
+
+        def ask(n: int) -> call.Answer:
+            return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
+                               prompt=_prompt(batches[n], lessons))
+
+        def take(n: int, answer: call.Answer) -> None:
+            pieces = batches[n]
+            ids = [p.id for p in pieces]
+            try:
+                items = as_json(answer.text).get("occasions")
+            except (CallFailed, RecursionError):
+                items = None
+            if not isinstance(items, list):
+                store.set_state(ids, "failed", now=now)
+                done["unusable"] += len(ids)
+                return
+            good, bad = check_items(items, pieces, {p.id: lessons.for_piece(p) for p in pieces})
+            saved = {"call": f"reader-{run_id}-{n}", "piece_ids": ids,
+                     "answer": {"part": "reader", "method": done["method"], "items": good, "dropped": bad}}
+            store.save_answer(saved["call"], ids, saved["answer"], now=now)
+            done["found"] += _land(home, store, saved, lessons.records, now)
+            done["read"] += len(ids)
+            dropped.update(bad)
+
+        tally = ask_all(range(len(batches)), ask, take, parallel=settings.resolve_int(home, "occasions.parallel"))
+        done.update(calls=tally.calls, failed_calls=tally.failed_calls, stopped=tally.stopped, dropped=dict(dropped),
+                    usage=dict(tally.usage), cost_usd=round(tally.cost_usd, 6))
+    done["waiting"] = len(store.pieces(states=["waiting", "failed"]))
+    return done
