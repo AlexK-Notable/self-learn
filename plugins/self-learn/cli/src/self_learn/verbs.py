@@ -11798,6 +11798,9 @@ def followup_done(
 #: which carries an outcome and no basis of its own -- the same label the
 #: miner's legacy backfill gives a violated fire (`miner._FIRE_VIOLATED_BASIS`).
 FIRE_SUSPECT_BASIS = "fire-suspected-violation"
+#: The basis for an occasion a hook said nothing about: the agent may have
+#: done exactly what the lesson wants, so it is no suspected violation.
+HOOK_SILENT_BASIS = "hook-silent"
 
 
 def _suspect_event(home: Path, event_ref: str) -> dict | None:
@@ -11807,13 +11810,16 @@ def _suspect_event(home: Path, event_ref: str) -> dict | None:
     steward receives unhandled suspected-violation fires as inputs and
     decides them with `confirm-recurrence` / `dismiss-suspect`; no new
     verb, and no `recurrence-suspect` is spooled for them (the miner's
-    crossover stays removed)."""
+    crossover stays removed). An occasion a hook said nothing about is
+    also a steward input, whatever its outcome, so it can be dismissed."""
     for e in telemetry.read_events(home):
         if e.get("nonce") != event_ref:
             continue
         if e.get("kind") == "recurrence-suspect":
             return e
-        if e.get("kind") == "fire" and e.get("outcome") == "suspected-violation":
+        if e.get("kind") == "fire" and (
+            e.get("outcome") == "suspected-violation" or e.get("hook_silent") is True
+        ):
             return e
     return None
 
@@ -11846,6 +11852,11 @@ def _preflight_confirm_recurrence(
         raise SheetLineError(
             f"event {event_ref} was raised against {event.get('record')!r}, "
             f"not {record_id!r} — confirm it against the record it names"
+        )
+    if event.get("kind") == "fire" and event.get("outcome") != "suspected-violation":
+        raise SheetLineError(
+            f"event {event_ref} shows a hook that said nothing, not a broken rule: there is no "
+            "recurrence to confirm — correct the hook, or set the event aside with dismiss-suspect"
         )
     path = find_record_path(home, record_id)
     _scan_or_refuse([path], note)
@@ -12824,7 +12835,9 @@ def dismiss_suspect(
             "why": why,
             "origin": event.get("origin"),
             "basis": event.get("basis")
-            or (FIRE_SUSPECT_BASIS if event.get("kind") == "fire" else None),
+            or (None if event.get("kind") != "fire"
+                else FIRE_SUSPECT_BASIS if event.get("outcome") == "suspected-violation"
+                else HOOK_SILENT_BASIS),
             "dismissed_at": _now_iso()[:10],
         }
         if note is not None:
