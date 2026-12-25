@@ -574,7 +574,7 @@ def _add_record(job: str, runs: list[_Run], record: dict) -> None:
             return _day(began) in (_day(run.start), run.day)
         # Only its last rows are left: the earlier start is its own, unless
         # the run was taken up again in between.
-        return run.at - began < _LONGEST and (not again or run.at < resumed)
+        return run.at - began < _LONGEST and (not again or resumed is None or run.at < resumed)
 
     own = [r for r in runs if r.id == ident]
     first = next(filter(opened, own), None)
