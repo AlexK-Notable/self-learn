@@ -28,7 +28,7 @@ TITLE_MAX = 160
 
 NOBODY_IS_THEY = """\
 The person is "you" and "your" throughout. Do not use "they", "them" or "their" for anyone or anything: name
-who or what is meant, "the agent", "the files". Not every "they" in the old text is the person, so read it with
+who or what is meant, in one word, "the agent", "the files". Not every "they" in the old text is the person, so read it with
 the words beside it. Call self-learn "self-learn", never "it"."""
 
 #: The same for what a session writes afresh, as :func:`faults` checks it.
@@ -159,36 +159,35 @@ _FORMS = {"are": "is", "am": "is", "were": "was", "has": "have", "does": "do"}
 _WHOLE = {"cannot": ("can", "not"), "can't": ("can", "not"), "won't": ("will", "not"), "shan't": ("shall", "not")}
 _ENDS = {"n't": "not", "'re": "is", "'ve": "have", "'ll": "will", "'m": "is", "'d": "'d"}
 _IS = {"it's", "that's", "there's", "what's", "who's", "here's"}
-#: After one of these a line may have left "you" unsaid: "Minds the noise and wants it gone".
-_JOINS = {"and", "but", "or", "when", "if", "that", "what", "because", "who", "while", "so", "then", "until", "than",
-          "before", "after", "where", "how", "why", "which", "as"}
-#: Never part of the name that takes the place of a "they".
-_NOT_A_NAME = _JOINS | {"not", "no", "never", "none", "nor", "without", "only", "except", "is", "was", "have", "do", "user", "owner"}
+#: The verbs that may lose or gain their "s" with a subject that changed: "the user wants", "you want". No word that
+#: may be several things ("logs", "asks", "uses"): "the user logs were deleted" is not "you log were deleted".
+_VERBS = {"accepts", "approves", "believes", "comes", "decides", "distrusts", "enjoys", "expects", "gets", "gives", "goes", "keeps",
+          "knows", "lets", "makes", "owns", "prefers", "remembers", "says", "secures", "sees", "tells", "thinks", "trusts", "wants",
+          "works", "writes"}
+#: Never the name that takes the place of a "they".
+_NOT_A_NAME = {"and", "but", "or", "when", "if", "that", "what", "because", "who", "while", "so", "then", "until", "than", "before",
+               "after", "where", "how", "why", "which", "as", "not", "no", "never", "none", "nor", "without", "only", "except", "is",
+               "was", "have", "do", "user", "owner"}
 
 
 class _Word(NamedTuple):
     text: str
     raw: str
-    opens: bool     #: nothing stands before it in its part of the sentence
 
 
 def _words(text: str) -> list[_Word]:
     """*text* as the words that have to stay: without the articles, with
     contractions written out, and one form for each way to name the person."""
-    raw: list[tuple[str, bool]] = []
-    end = 0
-    for m in _TOKEN.finditer(text):
-        raw.append((m[0], not raw or bool(re.search(r"[.,;:!?()\n—–]| - ", text[end:m.start()]))))
-        end = m.end()
+    raw = _TOKEN.findall(text)
     out: list[_Word] = []
-    before, n = "", 0
+    n = 0
     while n < len(raw):
-        said, opens = raw[n]
+        said = raw[n]
         word = said if _LITERAL.fullmatch(said) else said.lower().replace("’", "'")
         person = word in ("the", "this") and n + 1 < len(raw) and re.fullmatch(
-            r"(?:user|person|owner)('s)?", raw[n + 1][0].lower().replace("’", "'"))
+            r"(?:user|person|owner)('s)?", raw[n + 1].lower().replace("’", "'"))
         if person:
-            n, said, parts = n + 1, f"{said} {raw[n + 1][0]}", ("<their>" if person[1] else "<they>",)
+            n, said, parts = n + 1, f"{said} {raw[n + 1]}", ("<their>" if person[1] else "<they>",)
         elif word in _WHOLE:
             parts = _WHOLE[word]
         elif word in _IS:
@@ -202,9 +201,7 @@ def _words(text: str) -> list[_Word]:
         for part in parts:
             part = _FORMS.get(part, _WHO.get(part, part))
             if part not in ("a", "an", "the"):
-                out.append(_Word(part, said, opens or before in _JOINS))
-                opens = False
-            before = part
+                out.append(_Word(part, said))
         n += 1
     return out
 
@@ -223,12 +220,17 @@ def _to_you(old: _Word, new: _Word) -> bool:
     return new.text == _TO_YOU.get(old.text) and (old.text != "<themselves>" or new.raw.lower() == "yourself")
 
 
+def _agree(old: str, new: str) -> bool:
+    """"wants" as "want", where the subject before it changed."""
+    return old in _VERBS and old in _with_s(new)
+
+
 def drift(old: str, new: str, context: str = "") -> str | None:
     """How *new* says something else than *old*. It has to be the same words in
-    the same order, but for the person becoming "you", the "s" of a verb right
-    after a subject that changed, and a "they" or "it" that becomes a name found
-    in *old* or in *context*. Whether that is the right name only a reader
-    can tell."""
+    the same order, but for the person becoming "you", also before the verb
+    *old* begins with; a "they" or "it" that becomes one word, a
+    name found in *old* or in *context*; and one of :data:`_VERBS` right after
+    either. Whether that is the right name only a reader can tell."""
     if lost := [q for q in _QUOTED.findall(old) if q not in new]:
         return f"changes quoted words: {lost[0]}"
     was, now = _words(old), _words(new)
@@ -238,39 +240,30 @@ def drift(old: str, new: str, context: str = "") -> str | None:
     names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[]"}
     # How much of *now* the first words of *was* can account for, and whether a verb there may lose or gain its "s".
     here: set[tuple[int, str]] = {(0, "")}
-    furthest = 0
-    for at in range(len(was) + 1):
-        word = was[at] if at < len(was) else None
-        for n, _ in sorted(here):
-            if word and word.opens and n < len(now) and now[n].text == "<you>":
-                here.add((n + 1, "loses"))
-                if n == at == 0 and now[1:] and now[1].text in ("is", "was"):
-                    here.add((2, ""))  # "Careful with glue" is "You are careful with glue"
-            if word and word.text == "own" and n < len(now) and now[n].text == "<your>":
-                here.add((n + 1, ""))
-        if word is None:
-            break
+    if was and now and now[0].text == "<you>" and was[0].text in _VERBS | {"do", "have", "is", "was"}:
+        here.add((1, "loses"))  # "Wants glue"
+    for at, word in enumerate(was):
         after: set[tuple[int, str]] = set()
         said = word.raw.lower()
         for n, verb in here:
-            if n < len(now):
-                if _to_you(word, now[n]):
-                    after.add((n + 1, "loses" if said in ("the user", "the person", "the owner") else ""))
-                elif _same(word, now[n]) or verb and word.text in _with_s(now[n].text) or verb == "either" and now[n].text in _with_s(word.text):
-                    after.add((n + 1, ""))
-            if word.text in ("<they>", "<their>", "it", "its"):
-                for m in range(n, min(n + 4, len(now))):
-                    if now[m].text not in names:
-                        break
-                    after.add((m + 1, "either" if said in ("they", "it") else ""))
+            if n == len(now):
+                continue
+            if _to_you(word, now[n]):
+                after.add((n + 1, "loses" if said in ("the user", "the person", "the owner") else ""))
+            elif _same(word, now[n]) or verb and _agree(word.text, now[n].text) or verb == "either" and _agree(now[n].text, word.text):
+                after.add((n + 1, ""))
+            if word.text in ("<they>", "<their>", "it", "its") and now[n].text in names:
+                after.add((n + 1, "either" if said in ("they", "it") else ""))
         if not after:
+            where = f'from "{" ".join(w.raw for w in was[at:at + 4])}" on'
             break
-        here, furthest = after, at + 1
-    if furthest == len(was) and any(n == len(now) for n, _ in here):
-        return None
-    where = f'from "{" ".join(w.raw for w in was[furthest:furthest + 4])}" on' if furthest < len(was) else "by adding to the end"
-    return (f"changes the words {where}. Keep every word, in the same order; only who it speaks to, the verb that goes "
-            'with it, and a "they" or "it" that needs a name may change')
+        here = after
+    else:
+        if any(n == len(now) for n, _ in here):
+            return None
+        where = "by adding to the end"
+    return (f"changes the words {where}. Keep every word, in the same order; only who it speaks to, the verb right "
+            'after it, and a "they" or "it" that needs a name, of one word, may change')
 
 
 def _faults(what: str, old: str, new: str, context: str = "") -> list[str]:

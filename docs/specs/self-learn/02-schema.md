@@ -6633,17 +6633,17 @@ from and the times it did not hold.
     later, in a new row.
   - *The check* on every such rewrite: it must hold the same words, numbers and
     quoted words in the same order. Only four things may differ: the person
-    becomes "you", also where a line left that unsaid; a verb takes the form that goes with
-    it; "they" or "it" becomes a name that stands in the text itself or beside
+    becomes "you", also before the verb a text begins with ("Wants glue"), and nowhere else; a verb
+    of a fixed list, right after a subject that changed, takes the form that goes with
+    it; "they" or "it" becomes one word, a name that stands in the text itself or beside
     it ("the agent", "the books"); an article or a contraction. So a lost "not", two swapped
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
   - *What is compared letter by letter* (S-NEXT-op-words). The product's own names "the user
     model", "the user-scope ..." and "the user scope" are names of things and stay; any other "the
-    user" is the person. What stands in square brackets, and every id, stays as it was. The "s" of a
-    verb may change only right after a subject that changed ("the user wants", "you want"); a
-    noun never loses or gains one. "Themselves" is always taken for the person,
+    user" is the person. What stands in square brackets, and every id, stays as it was. A noun never
+    loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" is always taken for the person,
     also in "skills that change themselves": such a text keeps failing, is given up on after three runs,
     and the page shows it as it was. A rewrite may not call self-learn "it", whenever it
     is made; what is stored already is not checked for that again.

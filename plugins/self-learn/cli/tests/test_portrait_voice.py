@@ -87,7 +87,7 @@ def test_an_older_telling_that_breaks_the_rules_is_done_again(home, monkeypatch)
 @pytest.mark.parametrize("old, new", [
     (THEIRS, YOURS),
     ("Steps were held for their approval, and they were away.", "Steps were held for your approval, and you were away."),
-    ("The user has two printers, and wants them idle.", "You have two printers, and you want the printers idle."),
+    ("The user has two printers, and wanted them idle.", "You have two printers, and wanted the printers idle."),
     ("Offered five styles, they said the page's words, such as \"You did.\", made no sense to them.",
      "Offered five styles, you said the page's words, such as \"You did.\", made no sense to you."),
     ("They were stepping away while the build ran, and lined up fixes for when it finished.",
@@ -129,10 +129,10 @@ def test_a_rewrite_never_says_the_opposite_or_something_else(old, new):
 @pytest.mark.parametrize("old, new", [
     ("They don't want it, and doesn't matter why.", "You do not want it, and don't matter why."),
     ("Does not want automatic updates", "You do not want automatic updates"),
-    ("Careful with glue, hates waiting", "You are careful with glue, you hate waiting"),
+    ("Is careful with glue", "You are careful with glue"),
     ("They've asked the agents, but they hadn't finished.", "You have asked the agents, but the agents had not finished."),
     ("Asked how it went, they said the owner's printer was idle.", "Asked how it went, you said your printer was idle."),
-    ("Minds the phrasing: wants what is at stake, never the user's fault", "You mind the phrasing: you want what is at stake, never your fault")])
+    ("Wants what is at stake, never the user's fault", "You want what is at stake, never your fault")])
 def test_a_rewrite_may_change_who_it_speaks_to_and_the_verb_with_it(old, new):
     assert voice.told({"told": new}, old) == (new, [])
 
@@ -172,6 +172,23 @@ def test_what_the_review_tried(old, new, fine):
         assert voice.guess_part(guess, "because") == new and voice.unretold(guess) == []
 
 
+@pytest.mark.parametrize("old, new", [  # each let a word in that nobody said
+    ("The agent checked the jars and deleted them. They left.", "The agent checked the jars and you deleted the jars. You left."),
+    ("They kept notes and logs.", "You kept notes and you log."),
+    ("They won't delete the file. They let agents read it.", "You won't delete the file. You let agents read the file delete it."),
+    ("The user logs were deleted.", "You log were deleted."),
+    ("The agent stopped, checked it and left. They left.", "The agent stopped, you checked it and left. You left."),
+    ("The agent left. Deleted the jars. They left.", "The agent left. You deleted the jars. You left."),
+    ("The agent waited when asked. They left.", "The agent waited when you asked. You left."), ("The agent had a plan: delete it. They left.", "The agent had a plan: you delete it. You left."),
+    ("The agent used own keys. They left.", "The agent used your own keys. You left."), ("Logs were deleted. They left.", "You log were deleted. You left."),
+    ("The agent deleted the jars. They left.", "You the agent deleted the jars. You left."), ("Agents left. They left.", "You agents left. You left."),
+    ("Asked, the agent left. They left.", "You asked, the agent left. You left."),
+    ("They gave it logs.", "You gave the agents log."), ("They sent the file and the jar. The agent opened it.", "You sent the file and the jar. The agent opened the file jar."),
+    ("They told the research agents that they had keys.", "You told the research agents that the research agents had keys.")])
+def test_no_word_is_added_and_nobody_gets_the_act_of_another(old, new):
+    assert verdicts(old, new) == {False}
+
+
 @pytest.mark.parametrize("old, new", [
     ("They fixed it themselves.", "You fixed it themself."), ("They fixed it themselves.", "You fixed it the agents."),
     ("They fixed it themselves.", "You fixed it."), ("They fixed it themselves.", "You fixed it themselves [the agents]."),
@@ -202,7 +219,9 @@ def test_nothing_else_changes_beside_what_is_kept(old, new):
 @pytest.mark.parametrize("old, new", [
     ("They changed the user model.", "You changed the user model."), ("They wanted the user-scope note.", "You wanted the user-scope note."),
     ("They asked for user scope.", "You asked for user scope."), ("They read the user scope.", "You read the user scope."),
-    ("The user wants jars.", "You want jars."), ("They think it runs.", "You think the agents run."), ("They say they run.", "You say the agent runs."),
+    ("The user wants jars.", "You want jars."), ("They think it works.", "You think the agents work."), ("They say they work.", "You say the agent works."),
+    ("They had a guide for every agent the user works with.", "You had a guide for every agent you work with."), ("Wants their jars.", "You want your jars."),
+    ("They told the agents that they had keys.", "You told the agents that the agents had keys."),
     ("They read note [A] in 'box [the red]'.", "You read note [A] in 'box [the red]'.")])
 def test_the_names_of_things_and_a_verb_beside_a_changed_subject(old, new):
     assert verdicts(old, new) == {True}
@@ -607,8 +626,7 @@ def test_what_was_given_up_on_or_paid_for_before_an_update_is_still_known(home, 
     known = moments.load(home).moments
     # Their instructions are the first ones, so what failed under them is known. When one of these is reworded, take its line
     # out of `fit._FIRST` and out of here.
-    assert {n for n, x in steps.items() if fit._counted(x, "x") == before(n, "x")} == {"phrases", "fit", "told", "sort", "retell"}
-    monkeypatch.setattr(fit, "_STEPS", tuple(x._replace(doctrine=x.doctrine + " New.") if x.name == "told" else x for x in fit._STEPS))
+    assert {n for n, x in steps.items() if fit._counted(x, "x") == before(n, "x")} == {"phrases", "fit", "sort"}
     texts = {"sort": fit._to_sort(by_moment(home)[guess], known), "phrases": fit._to_phrase(held(home, unphrased), known),
              **{i: fit._to_tell(known[i], known) for i in (given_up, paid, stale)}}
     (folder / "answers").mkdir(parents=True)

@@ -374,8 +374,7 @@ def _mark(step: _Step, text: str) -> str:
 
 #: The instructions that are still those of the first release, when a failure was counted under the
 #: :func:`_mark` alone. When one is reworded, its line goes.
-_FIRST = {"phrases": "606f8700d7c64478", "fit": "413c630a92ea7e64", "told": "7c68260ee97dce19", "sort": "f0f10dbb60fd70cd",
-          "retell": "69dd225fbc7c005c"}
+_FIRST = {"phrases": "606f8700d7c64478", "fit": "413c630a92ea7e64", "sort": "f0f10dbb60fd70cd"}
 
 
 def _counted(step: _Step, text: str) -> str:
