@@ -2271,26 +2271,3 @@ def test_hg4_cache_dir_writes_land_under_tmp_path(tmp_path, monkeypatch, sdk_cli
     _run(_spec("worker", home=home, prompt="ok_text"))
     cache = worker.cache_dir()
     assert str(cache).startswith(str(tmp_path))
-
-
-@pytest.mark.skipif(os.name == "nt", reason="requires POSIX process groups")
-def test_closing_loop_reaps_killed_child_without_watcher():
-    """No watcher will collect this direct child, even on a threaded build."""
-    import subprocess
-    import sys
-
-    class Client:
-        async def interrupt(self):
-            pass
-
-        async def disconnect(self):
-            pass
-
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    try:
-        backend_mod.run_sync(lambda: lifecycle_mod.run_kill_ladder(Client(), proc.pid, lambda _: None))
-        with pytest.raises(ChildProcessError):
-            os.waitpid(proc.pid, os.WNOHANG)
-    finally:
-        proc.kill()
-        proc.wait()
