@@ -149,6 +149,15 @@ class TestTheOtherWaysIn:
         fenced_row = history[("lrn-0000d001", "p1")][-1]
         assert fenced_row["state"] == premises.OBS_UNAVAILABLE
         assert "may not read" in fenced_row["reason"]
+        # S-259: `self-learn premises check` asks the same probes.
+        checked = {
+            row.premise_id: row
+            for row in premise_sweep.check(
+                e.ledger, cache_dir=cache, env=no_command_env(tmp_path), claude_dir=tmp_path / "no-claude", now=T0,
+            )
+        }
+        assert checked["p2"].current_shown == "dir"  # control
+        assert "may not read" in checked["p1"].reason
 
     def test_the_premises_verbs_probes_are_fenced(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))

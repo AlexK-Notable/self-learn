@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -365,6 +366,11 @@ class TestPaths:
             "~/.config/google-chrome/Default/Cookies",
             "/etc/NetworkManager/system-connections/home.nmconnection",
             "~/.config/op/config",
+            "~/.authinfo",
+            "~/.msmtprc",
+            "~/.s3cfg",
+            "~/.my.cnf",
+            "~/.boto",
         ],
     )
     def test_credential_locations_are_refused_at_validation(self, path):
@@ -559,6 +565,26 @@ class TestSystemd:
         assert time.monotonic() - start < 5
         assert obs.state == OBS_UNAVAILABLE
         assert "timed out" in obs.reason
+
+    @requires.systemd
+    def test_a_program_that_keeps_timing_out_is_not_asked_again(self, fakes):
+        # S-259: one env serves a whole sweep, and the steward waits for it.
+        asked: list[str] = []
+
+        def runner(argv, env, timeout):
+            asked.append(argv[0])
+            if argv[0] == "systemctl":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return premises.CommandResult(0, b"x 1-1\n", b"")
+
+        env = fakes.env(runner=runner)
+        unit = {"kind": "systemd-show", "scope": "user", "unit": "x.service", "property": "BindsTo"}
+        for _ in range(5):
+            assert premises.run_probe(unit, env).state == OBS_UNAVAILABLE
+        assert asked == ["systemctl"] * premises.GIVE_UP_AFTER
+        assert "not asked again" in premises.run_probe(unit, env).reason
+        other = premises.run_probe({"kind": "package", "name": "x"}, env)
+        assert other.shown == "1-1", other  # other programs still are
 
     @requires.systemd
     def test_the_timeout_is_capped_at_five_seconds(self, fakes):
@@ -904,6 +930,42 @@ class TestKeys:
             {"kind": "yaml-key", "path": "~/bomb.yaml", "key": "a8"}, fakes.env()
         )
         assert obs.state == OBS_UNAVAILABLE and "too large" in obs.reason
+
+    @pytest.mark.parametrize("name", ["bomb.yaml", "bomb.toml"])
+    def test_a_file_that_never_finishes_parsing_leaves_nothing_running(self, fakes, name):
+        # S-259: a kilobyte of nested merge keys kept a thread of the host
+        # process computing for good; one long dotted key eats its memory.
+        merges = [f"a{n}: &a{n} {{<<: [{', '.join([f'*a{n - 1}'] * 9)}], k{n}: 1}}" for n in range(1, 16)]
+        text = {"bomb.yaml": "a0: &a0 {k: v}\n" + "\n".join(merges) + "\n", "bomb.toml": "a" + ".a" * 125_000 + "=1"}[name]
+        (fakes.home / name).write_text(text, encoding="utf-8")
+        obs = premises.run_probe(
+            {"kind": f"{name[-4:]}-key", "path": f"~/{name}", "key": "k"}, fakes.env(timeout=1)
+        )
+        assert obs.state == OBS_UNAVAILABLE and ("parsed" in obs.reason or "memory" in obs.reason), obs
+        assert premises.blocked_probe_count() == 0
+
+    def test_a_section_is_compared_but_never_shown(self, fakes):
+        # S-259: `db.pass` is refused, so asking for `db` may not answer it.
+        config = {"db": {"host": "x", "pass": "hunter2"}, "args": ["--pin", "4711", "plain"], "paths": ["a", "plain"],
+                  "env": ["SMTP_PASS=correct horse"], "empty": {}, "login": "bob:hunter2", "address": "bob:8080",
+                  "pairs": [{"name": "SMTP_PASS", "value": "hunter2"}, {"name": "SMTP_HOST", "value": "mail"},
+                            {"name": "SMTP_PASS", "value": {"raw": "hunter2"}}, {"name": "SMTP_PASS", "values": ["hunter2"]}],
+                  "command": ["mysql", "-u", "bob", "-p", "hunter2"], "fetch": ["--user", "bob:hunter2"], "sep": ["--pin", "=", "hunter2"]}
+        (fakes.home / "a.json").write_text(json.dumps(config), encoding="utf-8")
+        (fakes.home / "a.yaml").write_text(json.dumps(config), encoding="utf-8")
+
+        def shown(kind: str, key: str) -> str:
+            obs = premises.run_probe({"kind": f"{kind}-key", "path": f"~/a.{kind}", "key": key}, fakes.env())
+            assert obs.state == OBS_OK and obs.value_sha, obs
+            return obs.shown
+
+        assert (shown("json", "db.host"), shown("json", "paths.1"), shown("yaml", "db.host")) == ('"x"', '"plain"', '"x"')  # control
+        assert shown("json", "empty") == "{}"
+        for kind in ("json", "yaml"):
+            assert (shown(kind, "pairs.1.value"), shown(kind, "address")) == ('"mail"', '"bob:8080"')  # control
+            for key in ("db", "args", "args.1", "args.2", "env", "env.0", "pairs.0.value", "login", "pairs.2.value.raw",
+                        "pairs.3.values.0", "command.4", "fetch.1", "sep.2"):
+                assert shown(kind, key) == "", (kind, key)
 
     def test_long_or_risky_values_are_hashed_but_not_shown(self, fakes):
         long_value = "v" * 200
@@ -1359,7 +1421,10 @@ def test_a_short_password_inline_in_a_value_is_never_shown():
     screens and was stored in baseline.shown. The hash still records it."""
     control = premises.observation_from_value("host=db user=app")
     assert control.shown == "host=db user=app"  # control: an ordinary value shows
-    for value in ("host=db user=app password=abc", "username=x,PASSWD=y", "api_key: q1"):
+    assert premises.observation_from_value("run -u bob --verbose").shown == "run -u bob --verbose"  # control
+    for value in ("host=db user=app password=abc", "username=x,PASSWD=y", "api_key: q1",
+                  "--pin 4711", "SMTP_PASS hunter2", "mysql -phunter2", "login -p hunter2", "fetch -u bob:hunter2 host",
+                  '"fetch --user=bob:hunter2 host"'):
         obs = premises.observation_from_value(value)
         assert obs.state == OBS_OK and obs.value_sha, value
         assert obs.shown == "", value

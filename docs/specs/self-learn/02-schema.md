@@ -4506,7 +4506,7 @@ refused when the premise is written (`bad-line` for an agent). One module,
 |---|---|---|---|
 | `path` | `path` | `os.lstat` | exists, type, symlink target |
 | `file-match` | `path`, and one of `contains` or `line` (a literal) or `lines: "<a>-<b>"` | reads at most 256 KiB | `present`/`absent` for a literal; the sha256 of the line range |
-| `json-key`, `yaml-key`, `toml-key` | `path`, `key` (dotted) | parses the file, reads one key | the value when short and secret-scan clean, else its sha256 |
+| `json-key`, `yaml-key`, `toml-key` | `path`, `key` (dotted) | parses the file (YAML and TOML in a separate process, rule 2), reads one key | a single value when short and secret-scan clean, else its sha256; a section or list is its sha256 only (rule 5) |
 | `systemd-show` | `scope: user\|system`, `unit`, `property` | `systemctl [--user] show -p <property> --value <unit>` | the value |
 | `package` | `name` | `pacman -Q <name>` | the version |
 | `which` | `name` | `shutil.which` on the probe's PATH | the resolved path, or `not-found` |
@@ -4522,16 +4522,27 @@ Every probe obeys these rules, enforced by the runner, not by the writer:
 2. Commands are argv lists built from validated fields, never a shell string.
    stdin is `/dev/null`, the environment is scrubbed, `LC_ALL=C`, and each
    probe has 5 seconds. A probe that blocks fails; it never hangs the sweep.
+   *(S-259:)* A YAML or TOML file is parsed by self-learn's own Python in a
+   second process, given the bytes on stdin, that may use 1 GiB and is killed at
+   the bound: about a kilobyte of nested YAML merge keys kept a thread of
+   `serve` computing until a restart, and one long dotted TOML key took over
+   3 GB. A program that times out three times in a row is not asked again in
+   that sweep (each probe was bounded, the sweep was not: a hung `systemctl`
+   cost up to 15 s a lesson with the steward waiting), and neither is a file
+   whose parse did.
 3. **Credential paths are refused** when the premise is written: a basename of
    `.env` or `token.env`, `.credentials.json`, `hosts.yml`, an `id_*` key, and
    anything under `~/.ssh`. A path is absolute or starts with `~/`; a path
-   with a `..` part is refused. *(S-113:)* **No probe reads
+   with a `..` part is refused. *(S-259:)* So are the files that only hold a
+   login (`.authinfo`, `.msmtprc`, `.s3cfg`, `.my.cnf`, `.boto` and their
+   kind); shell files are not. *(S-113:)* **No probe reads
    the kept copies of model sessions** (`<cache>/sessions/`, the steward's
    own read fence, `Containment.read_denied`): the runner refuses a path
    whose resolved form lies there, a link into it included, as
    `unavailable` ("the path lies in a directory this caller may not
    read"), in the steward's `premise_probe` tool, the nightly sweep and
-   the `premises` verb's apply-time probes alike. Otherwise a `file-match`
+   the `premises` verb's apply-time probes alike (S-259: and in
+   `self-learn premises check`, which had been missed). Otherwise a `file-match`
    would answer yes or no about another run's session.
 4. **`unavailable` is its own answer.** A probe that cannot read its target
    (file gone, unit unknown, `systemctl`/`pacman`/`git` missing, timeout,
@@ -4562,8 +4573,21 @@ Every probe obeys these rules, enforced by the runner, not by the writer:
    PATH directory lies on an absent mount (`unavailable`, not
    `not-found`). The cause is kept on the sweep's observation row
    (`cause`, `mount`, and `absent_since`, carried from row to row while
-   the same mount stays absent).
+   the same mount stays absent). *(S-259:)* A probe never walks below an
+   automount point that is not mounted, a link into one included: that would
+   mount it, over the network for a share (rule 1); `which` asks this of the
+   program's own path too, which may be such a link. It answers
+   `mount-absent` without looking. `/run/media` is exempt from the rule that
+   refuses `/run`, so a removable drive can be asked about at all.
 5. Every stored value passes the secret scan or is stored as a hash only.
+   *(S-259:)* A key probe shows a single value only. A section or list is
+   compared by hash and never shown: `db` would answer what `db.pass` is
+   refused for. Neither is a value that has a secret's name beside it or beside
+   anything above it: a later list item (`--pin`, `4711`) or another value of the
+   same mapping (`{"name": "SMTP_PASS", "value": {"raw": …}}`), nor the list item
+   after a login option (`-p`, `-a`, `-u`, `--user`), nor any value holding `name=value`, `name: value` or `name
+   value` where a key probe would refuse the name, nor one with a login option
+   (`-p…`, `-u name:value`), nor `name:value` under a login key.
 
 The steward still has no Bash tool. It runs probes through a read-only MCP
 tool, `premise_probe`, on its session (`SessionSpec.mcp_toolset`, the way the
@@ -6566,48 +6590,9 @@ approved in the live ledger. **This raises the bar; it is not proof against
 someone who controls the machine and can forge all local records.**
 Cost is reported when available; count/time/turn bounds do not promise a dollar price or dollar ceiling.
 
-S-160 path derivation (2026-11-16): read checks track bindings separately in
-functions and comprehensions. Elements retain their provenance through `sorted`,
-`reversed`, `list`, `tuple`, `set`, `filter` with a lambda or named predicate,
-comprehensions and generator expressions. A collection variable must qualify at
-every assignment; mixed unsafe elements, unknown sources and mutation through an
-alias invalidate its provenance. Relative literals retain the existing read-only
-path policy; they do not become caller-derived paths for helper parameters.
-A named helper parameter qualifies only when every direct call supplies a
-caller-derived argument in that position (including keyword calls), and any
-default is caller-derived. Rebinding the parameter is checked as another source.
-Functions used as values, decorated functions, and calls using unpacked arguments
-do not supply parameter evidence. A named filter predicate is a function used as
-a value: filtering preserves the collection's elements, but does not certify the
-predicate's parameters. Ordinary recursion may qualify if every call edge does;
-recursive generators are refused as unbounded. These facts only satisfy the path
-screen; all module, command, credential, effect and approval gates still apply.
-
-Collection escape (D1): placing a derived collection inside a display, an
-attribute/subscript store, a lambda body, return/yield, or a global/nonlocal
-binding invalidates it and its plain-name aliases. Unbound methods and call
-arguments also invalidate it, except qualifying helper parameters and the
-read-only builtins `sorted`, `len`, `print`, `reversed`, `enumerate`, `zip`, `str`,
-`any`, `all`. `min` and `max` may return an argument itself, so they count as
-escapes. Boolean operands and conditional-expression branches also escape unless
-the expression is directly the test of an `if` or `while` (the independent
-unbounded-loop refusal still applies to `while`). A helper parameter may carry collection elements only
-while every call/default qualifies and the helper does not let it escape. These
-checks repeat until helper calls and aliases agree; class-body stores count as
-escapes, including a store shadowing the outer name. An alias with mixed
-assignments still counts as a possible reference to the original collection
-when it escapes, even though the alias itself does not qualify for reads.
-Pattern matching may bind an alias; binary operators and comparisons may call
-user code implicitly. Those uses also invalidate collection derivation.
-
-Upward path navigation (`parent`, `parents`, `anchor`, `root`, `drive`, and
-`os.path.dirname`) never carries derivation. `resolve()` and `absolute()` retain
-it until upward navigation follows. Appended path components must be known
-relative values without `..` or an initial `dev`, `proc`, or `sys` segment
-(including leading `./`). This applies to `/`, `joinpath`, path constructors,
-`os.path.join`, and filename-changing methods. A second caller argument cannot
-be assumed to be a relative component. The caller's original path remains
-permitted, including the local device-state inputs used by the trial control.
+*(S-259, 2026-12-24: the path derivation the screen kept for Python scripts,
+written here on 2026-11-16, went with the rest of its Python analysis. The screen
+accepts Bash only; see 13 "S-259".)*
 
 Activation reruns the current screen against the exact reviewed bytes and refuses
 with named rules even if the approval is otherwise corroborated. It takes ledger then host lock,
