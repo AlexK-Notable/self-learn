@@ -55,7 +55,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-from self_learn import analyst, attention, brief_file, cli, settings, worker
+from self_learn import analyst, attention, brief_file, cli, prompt_platform, prompts_windows, settings, worker
 from self_learn.invocation.contract import Containment
 from self_learn.invocation_sdk import backend
 from self_learn.invocation_sdk import charter as charter_mod
@@ -322,9 +322,11 @@ def test_teach_route_places_a_lesson_through_the_analyst(ledger, capsys):
     # The whole routing doctrine reaches Claude Code, in a file: it is twice
     # as long as a Windows command line may be.
     command, = Actor.commands
-    sent = Path(command[command.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
-    assert len(sent) > WINDOWS_COMMAND_MAX and "--append-system-prompt" not in command
-    assert sent.rstrip().endswith(analyst.doctrine_path().read_text(encoding="utf-8").rstrip()[-200:])
+    doctrine = analyst.doctrine_path().read_text(encoding="utf-8")
+    if prompt_platform.windows():
+        doctrine = prompts_windows.routing_doctrine(doctrine)
+    assert Path(command[command.index("--append-system-prompt-file") + 1]).read_bytes() == doctrine.encode()
+    assert len(doctrine) > WINDOWS_COMMAND_MAX and "--append-system-prompt" not in command
 
 
 def test_overseer_dry_run_then_a_full_run(ledger, capsys):
