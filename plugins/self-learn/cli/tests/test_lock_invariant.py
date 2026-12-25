@@ -213,6 +213,7 @@ NOT_REPO_TRUTH = {
     "worker._stage_discard": "XDG cache: unlinking a staged (never-landed) proposal",
     "worker.append_event": "XDG cache: the worker's event spool",
     "worker._cache_clear": "XDG cache: the worker's flag files",
+    "worker._save_resume": "XDG cache: worker.resume.json holds scheduled retry counts for unfinished lessons",
     # U-repair §3.10: worker.failures — the consecutive-failed-run
     # counter the follow-on backoff reads/resets. Same cache namespace as
     # worker.dirty/worker.last-run (already implicitly untracked — those
