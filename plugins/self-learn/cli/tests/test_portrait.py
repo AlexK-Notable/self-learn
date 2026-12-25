@@ -103,7 +103,7 @@ def predicting(monkeypatch, *, frames=("Glue or sew?",), guesses=(), verdicts=()
             reply = (frames if kind == "frame" else guesses)[(int(n) - 1) % len(frames if kind == "frame" else guesses)]
             if isinstance(reply, SimpleNamespace):
                 return reply
-            reply = {"decision": reply} if kind == "frame" else {"guesses": [{"n": 1, **reply}]}
+            reply = (reply if isinstance(reply, dict) else {"decision": reply}) if kind == "frame" else {"guesses": [{"n": 1, **reply}]}
         return SimpleNamespace(ok=True, stdout=json.dumps(reply), cost_usd=0)
 
     monkeypatch.setattr(ask, "summary_session", session)

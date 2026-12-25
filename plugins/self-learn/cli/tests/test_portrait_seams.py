@@ -13,7 +13,8 @@ import re
 import pytest
 
 from self_learn import cases, user_model
-from self_learn.portrait import discuss, distil, foresight, framing, job, misses, moments, outcomes, page, view
+from self_learn.overseer import run
+from self_learn.portrait import discuss, distil, fit, foresight, framing, job, misses, moments, outcomes, page, view, voice
 from test_cases import _record
 from test_portrait import ACTS, home, model, predicting, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case as argue
@@ -102,7 +103,84 @@ def test_a_prediction_that_holds_a_secret_is_counted_and_not_kept(home, monkeypa
     assert foresight.rows(home) == [] and "hunter2222" not in foresight.path(home).read_text() and left(home) == []
 
 
+ABOUT = {"situation": "They had a cracked spine and could glue or sew it.", "guess": "They would glue it.",
+         "because": "They like it quick.", "did": "They sewed it themselves."}
+TO_YOU = {"situation": "You had a cracked spine and could glue or sew it.", "guess": "You would glue it.",
+          "because": "You like it quick.", "did": "You sewed it yourself."}
+
+
+def predicted(home, monkeypatch, **bad):  # noqa: F811
+    """One night's prediction, worded about them, and what each session says to
+    them, but for *bad*."""
+    learned(home, monkeypatch)
+    decisions(home, 10)
+    file = moments.path(home)
+    file.write_text(file.read_text().replace("Chose to sew.", ABOUT["did"]))
+    said = TO_YOU | bad
+    sent = predicting(monkeypatch, frames=[{"decision": ABOUT["situation"], "told": said["situation"]}],
+                      guesses=[{"guess": ABOUT["guess"], "because": ABOUT["because"], "from": [],
+                                "told": {k: said[k] for k in ("guess", "because")}}],
+                      verdicts=[{"verdict": "different", "why": "You wanted it to last.", "topic": "a cracked spine", "did": said["did"]}])
+    assert foresight.guess(home, limit=5) == 1
+    return sent, foresight.rows(home)[0]
+
+
+def test_a_new_prediction_is_told_to_the_person_without_a_call_of_the_night(home, monkeypatch):  # noqa: F811
+    sent, row = predicted(home, monkeypatch)
+    names = {"situation": "situation", "guessed": "guess", "because": "because", "did": "did"}
+    assert {k: row[k] for k in names} == {k: ABOUT[v] for k, v in names.items()}
+    told = page.data(home)["foresight"]["all"][0]
+    assert {k: told[k] for k in names} == {k: TO_YOU[v] for k, v in names.items()}
+    assert ABOUT["situation"] in sent["guess"][1] and ABOUT["situation"] in sent["compare"][1]  # the agents' words are what is used
+    assert TO_YOU["situation"] not in sent["guess"][1] + sent["compare"][1]
+    assert not any(x in sent["frame"][1] + sent["guess"][1] for x in (ABOUT["did"], TO_YOU["did"], "bind it properly 10"))
+    model(monkeypatch)  # any call but the fit check would fail
+    assert fit.refresh(home)["retold"] == 0
+
+
+@pytest.mark.parametrize("part, bad", [
+    ("situation", "They had a cracked spine and could glue or sew it."), ("situation", "You had a cracked spine and could only sew it."),
+    ("guess", "You would glue it, says um-0a0a."), ("because", None), ("because", 7), ("did", "You sewed it yourself, password: hunter2222"),
+    ("did", "")])
+def test_only_what_fails_the_check_is_left_for_the_night(home, monkeypatch, part, bad):  # noqa: F811
+    _sent, row = predicted(home, monkeypatch, **{part: bad})
+    key = "guessed" if part == "guess" else part
+    assert voice.unretold(row) == [key] and key not in row["told"] and len(row["told"]) == 3
+    prompts = model(monkeypatch, {"predictions": [{"id": row["moment"], key: TO_YOU[part]}]})
+    assert fit.refresh(home)["retold"] == 1 and len(prompts) == 1
+    assert page.data(home)["foresight"]["all"][0][key] == TO_YOU[part]
+
+
 # ------------------------------------------------- a decision that was reversed
+
+
+def test_the_latest_agents_word_counts_until_the_owner_speaks(home, tmp_path, line):  # noqa: F811
+    case = decide(home, tmp_path, line)
+
+    def examined(n, holds):
+        name = f"week{n}"
+        (home / "cases" / "runs").mkdir(exist_ok=True)
+        (home / "cases" / "runs" / f"{name}.json").write_text(json.dumps(
+            {"actor": "overseer", "findings": [{"case": case, "kind": "examined", "holds": holds}]}))
+        cases.observe(home, case, "examined", by="overseer", text="Checked", reserved_id=run._observation_id(name, 1))
+
+    def result():
+        (told,) = lines(home)[line]["used"]["decisions"]
+        assert bool(left(home)) == (told["result"] == "reversed")
+        return told["result"], told["answer"]["by"]
+
+    correct(home, case, by="steward")
+    assert result() == ("reversed", "steward")
+    examined(1, True)
+    assert result() == ("stood", "overseer")
+    examined(2, False)
+    assert result() == ("reversed", "overseer")
+    agree(home, case)
+    examined(3, False)
+    assert result() == ("stood", "human")
+    correct(home, case)
+    examined(4, True)
+    assert result() == ("reversed", "human")
 
 
 def test_a_reversed_decision_is_one_case_however_many_conclusions_it_leaned_on(home, monkeypatch, tmp_path, three):  # noqa: F811

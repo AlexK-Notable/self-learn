@@ -38,7 +38,8 @@ a vague answer that would fit anything is worth nothing. You do not know what th
 Answer with one JSON object and nothing else:
 {"guesses": [{"n": 1, "guess": "what they decided, one sentence, specific",
   "because": "what about them makes you think so, one sentence, without ids",
-  "from": ["the um-... ids of the lines you went by, at most three; an empty list when you went by none"]}]}"""
+  "from": ["the um-... ids of the lines you went by, at most three; an empty list when you went by none"],
+  "told": {"guess": "the same guess, said to them", "because": "the same reason, said to them"}}]}"""
 
 COMPARE = f"""\
 For each decision below you have what was being decided, one guess at what a person would do, and what
@@ -52,7 +53,8 @@ Be strict and plain. In "why", say in one sentence what the guess got right or m
 person, speaking to them as "you".
 {SORTING}
 Answer with one JSON object and nothing else:
-{{"verdicts": [{{"n": 1, "verdict": "same | partly | different", "why": "...", "topic": "..."}}]}}"""
+{{"verdicts": [{{"n": 1, "verdict": "same | partly | different", "why": "...", "topic": "...",
+  "did": "what they did as the summary says it, said to them"}}]}}"""
 
 
 def path(home: Path) -> Path:
@@ -151,8 +153,6 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
     gets that count as ``guessed`` and, as ``not_guessed``, how many were not
     tested, by reason; it has both also when this raises, which it does when no
     model could be asked, or none of the calls came to anything."""
-    from . import voice  # it builds on this module
-
     done = {} if done is None else done
     done.update(guessed=0, not_guessed={})
     framing.settle(home)
@@ -167,6 +167,11 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
     due = [m for m in due if m["id"] not in why]
     why |= dict.fromkeys((m["id"] for m in due[:-limit]), framing.CROWDED)
     stamp = f"{int(time.time()):x}"
+    from . import voice  # it builds on this module
+
+    # Each session also says what it writes, or is the first that may see, to the person: no later call is needed for it.
+    guessing = f'{GUESS}\n"told" says what "guess" and "because" say, {voice.SAID_TO_THEM}'
+    comparing = f'{COMPARE}\n"did" says what the summary says, {voice.SAID_TO_THEM}'
     framed, passed, trouble = framing.frame(home, due[-limit:], stamp)
     why |= passed
     due = [m for m in due if m["id"] in framed]
@@ -174,8 +179,8 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
     def ask(n: int, m: dict) -> dict:
         # One decision a call: what came later in a day often tells what was decided earlier in it.
         found = _numbered(as_json(answer(
-            home, task="user_distiller", name=f"guess-{stamp}-{n}", doctrine=GUESS, timeout=TIMEOUT,
-            prompt=f"WHAT IS KNOWN ABOUT THEM\n\n{known}\n\nTHE DECISION\n\n1. ({m['project']}) {framed[m['id']]}\n\n{GUESS}",
+            home, task="user_distiller", name=f"guess-{stamp}-{n}", doctrine=guessing, timeout=TIMEOUT,
+            prompt=f"WHAT IS KNOWN ABOUT THEM\n\n{known}\n\nTHE DECISION\n\n1. ({m['project']}) {framed[m['id']].text}\n\n{guessing}",
         )).get("guesses"), "guess")
         if 1 not in found:
             raise CallFailed("The answer held no guess.")
@@ -194,15 +199,15 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
                 + (f"\n   They clicked: {m['picked']}" if m.get("picked") else ""))
 
     both = "\n\n".join(
-        f"{n}. Being decided: {framed[m['id']]}\n   The guess: {guesses[n]['guess']}\n"
+        f"{n}. Being decided: {framed[m['id']].text}\n   The guess: {guesses[n]['guess']}\n"
         f"   What they did, summed up: {did(m)}" for n, m in enumerate(due, 1) if n in guesses)
     verdicts: dict[int, dict] = {}
     compared = framing.UNCOMPARED
     if guesses:
         try:
             verdicts = _numbered(as_json(answer(
-                home, task="user_reader", name=f"compare-{stamp}", doctrine=COMPARE, timeout=TIMEOUT,
-                prompt=f"{both}\n\n{COMPARE}")).get("verdicts"), "verdict")
+                home, task="user_reader", name=f"compare-{stamp}", doctrine=comparing, timeout=TIMEOUT,
+                prompt=f"{both}\n\n{comparing}")).get("verdicts"), "verdict")
         except CallFailed as exc:
             trouble.append(exc)
             compared = framing.failed(exc, compared)
@@ -215,9 +220,14 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
             why[m["id"]] = compared
             continue
         row = {"at": m["at"], "guessed_at": chrono.now_iso(), "moment": m["id"],
-               "situation": framed[m["id"]], "blind": True, "guessed": guesses[n]["guess"],
+               "situation": framed[m["id"]].text, "blind": True, "guessed": guesses[n]["guess"],
                "because": str(guesses[n].get("because") or ""), "did": m["call"]["did"],
                "verdict": verdict["verdict"], "why": str(verdict.get("why") or "")}
+        said = guesses[n].get("told")
+        said = said if isinstance(said, dict) else {}
+        if told := voice.told_at_once(row, {"situation": framed[m["id"]].told, "guessed": said.get("guess"),
+                                            "because": said.get("because"), "did": verdict.get("did")}):
+            row["told"] = told
         given = guesses[n].get("from")
         lines = [i for i in given if isinstance(i, str) and i in entries][:3] if isinstance(given, list) else []
         if lines or given == []:  # nothing said, or nothing that exists, is not the same as none

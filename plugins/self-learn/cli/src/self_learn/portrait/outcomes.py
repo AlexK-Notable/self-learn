@@ -381,11 +381,11 @@ def decisions(home: Path) -> list[dict]:
     for key, row in rows.items():
         _observations(row, files[key], verdicts, answers, items[key])
         row["events"].sort(key=lambda e: e["at"])
-        # An explicit owner decision, including a redo, outweighs an agent's
-        # review. Replies and other context never settle the question.
+        # The owner's latest act, including a redo, outweighs any agent's.
+        # Without one, the latest agent's does. Replies and other context
+        # never settle the question.
         judged = [e for e in row["events"] if e["result"]]
         answer = (next((e for e in reversed(judged) if e["by"] == "human"), None)
-                  or next((e for e in judged if e["result"] == "reversed"), None)
                   or next(reversed(judged), None))
         row["result"] = answer["result"] if answer else "not known"
         row["answer"] = answer

@@ -6504,7 +6504,10 @@ from and the times it did not hold.
   rewound, or of what came later is in it. Where the rows do not say what the reply follows, it is
   not tested. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
   has `blind: true`; a row without `blind` is from before this, was worded by the reader,
-  and counts as not blind.
+  and counts as not blind. Each session also says its part to the person: the wording one the decision, the guessing
+  one the guess and its reason, and the comparing one, the first that may see it, what the person did. Those that speak about
+  the person in the row are kept so in its `told`, under the checks of a rewrite (below) and of everything a session writes for the
+  person; only one that fails is left for the night's rewording. The guesser and the comparison are given the words for agents.
 - **Not tested** *(S-264, `portrait/framing.py`)*. A decision that gets no verdict gets a row
   `{moment, at, skipped: <why>, tries?}`, which no count of predictions reads. Without
   `tries` it is closed for good: the transcript is gone, or does not say what the
@@ -6641,7 +6644,8 @@ from and the times it did not hold.
     row with nothing to go by is not asked about.
   - *A prediction's* `situation`, `guessed`, `did` and `because`, where they may speak about the
     person, are told to them under the same names in its `told`, and so is `why`. The agents, and the
-    guess and its comparison, go on using the row's own.
+    guess and its comparison, go on using the row's own. A new prediction is told to them when it is made, above; this is for
+    older ones and for what failed the check then.
 - **When.** Each distil checks the links it added, right after its own commit.
   Before it, the night looks at the misses in line, in at most three model calls, the hearings of cases it argues included,
   so that one of its four is left. Without a login or quota it stops there, and what was answered before that is kept.
@@ -6680,8 +6684,9 @@ from and the times it did not hold.
     says nothing about whether a replacement was carried out.
   - The owner's last explicit verdict or action wins. If the owner put the
     decision back or upheld it, the decision stood and stays out of the
-    reversal queue. Keep earlier events visible. Without an owner verdict,
-    keep a reversal for review even if an agent later upheld the decision.
+    reversal queue. Keep earlier events visible. When only agents have acted,
+    the latest verdict or action with a result wins, so a decision that one agent
+    reversed and another later upheld stood, and is no case.
   - Follow the case on the ledger commit to the next change on that lesson.
     A merge breaks the chain. When a commit or its actor stamp is missing,
     use the linked successor's receipt or an unambiguous next receipt. Only
@@ -6705,7 +6710,8 @@ from and the times it did not hold.
     long ago self-learn acted. No model call or new ledger file is needed.
   - **A reversed decision is a case** in the same line as a missed prediction
     ("What comes of a prediction", above), once however many conclusions it
-    leaned on, and under every rule there: written whole or not at all, the
+    leaned on, and under every rule there (one limit is known: it is not a moment, so no conclusion can cite it, or the
+    person's words in it, as evidence; a change rests on moments that show the same): written whole or not at all, the
     person's own lines, the wording and secret check, the tries, the night's
     calls and hearings, the length of the prompt. The session gets the question,
     action, reason, conclusions, response and any later verdicts, under the

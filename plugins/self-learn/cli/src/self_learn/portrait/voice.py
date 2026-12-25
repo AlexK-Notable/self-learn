@@ -36,11 +36,13 @@ it: name who is meant, "the agent", "the files". Call self-learn "self-learn", n
 self-learn do not begin a sentence with "It". No ids, and never the words "ruled", "ratified", "stated" or
 "contradicted"."""
 
-TOLD = f"""\
-"told" says what the situation says, to the person instead of about them: "They shut the machine down
+SAID_TO_THEM = f"""\
+to the person instead of about them: "They shut the machine down
 themselves" becomes "You shut the machine down yourself".
 {NOBODY_IS_THEY}
 Change nothing else. Every other word stays, in the same order, and nothing is added or left out."""
+
+TOLD = f'"told" says what the situation says, {SAID_TO_THEM}'
 
 TELL = f"""\
 A person will read what was going on at certain moments in their conversations with agents, under their own
@@ -367,6 +369,16 @@ def guess_part(guess: dict, key: str) -> str | None:
     said = guess.get("told")
     text = said.get(key) if isinstance(said, dict) else None
     return text if text and not about_them(text) else guess.get(key)
+
+
+def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
+    """The parts of a new *guess* that speak about the person, as the sessions
+    that wrote them also *given* them to the person. One that will not do is left
+    out, and written again later (`fit.py`)."""
+    context = " ".join(str(guess.get(key) or "") for key in PARTS)
+    found = {key: _line(given, key) for key in PARTS if about_them(guess.get(key))}
+    return {key: text for key, text in found.items()
+            if text and not _faults(key, guess[key], text, context) and not faults(key, text)}
 
 
 def unretold(guess: dict) -> list[str]:
