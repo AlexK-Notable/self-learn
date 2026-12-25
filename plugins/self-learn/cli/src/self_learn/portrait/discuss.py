@@ -347,7 +347,7 @@ def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[s
     if about["kind"] == "entry":
         _letter, entry = user_model._find(containers, about["ref"])  # noqa: SLF001
         if entry is not None:
-            lead = view.entry_text(entry, known, show=0)
+            lead = view.entry_text(entry, known, view.standing(containers), show=0)
             ids = (entry.get("moments") or []) + (entry.get("against") or [])
             for row in page._used(home).get(entry["id"], [])[:3]:  # noqa: SLF001
                 for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):

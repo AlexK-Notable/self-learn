@@ -301,7 +301,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     from . import distil
     from .discuss import _near
 
-    entries, theirs, doc = by_id(containers), _theirs(containers, hold), view.portrait(home)
+    entries, theirs, doc, stands = by_id(containers), _theirs(containers, hold), view.portrait(home), view.standing(containers)
     predictions, decisions = foresight.rows(home), outcomes.decisions(home)
     rows = outcomes.with_decisions(home, predictions, decisions)
     guessed_by, used = by_line(predictions), outcomes.by_line(home, decisions)
@@ -351,7 +351,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     def in_full(i: str) -> str:
         e = entries[i]
         fared = f"{record(guessed_by.get(i, []))} {outcomes.record(used.get(i, []))}".strip()
-        lines = [_clip(view.entry_text(e, known, show=0, record=fared), 4000)]
+        lines = [_clip(view.entry_text(e, known, stands, show=0, record=fared), 4000)]
         if e["status"] != "CURRENT":
             lines.append(f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
         elif i in theirs:

@@ -6621,7 +6621,8 @@ from and the times it did not hold.
 - **Links follow** *(S-NEXT-op-model-size)*. An id in `yields_to` whose entry ended in favour of another
   means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
   followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names
-  another once. A link to a dropped entry is left as it is, for when that is put back.
+  another once. A link to a dropped entry is left as it is, for when that is put back; neither
+  the page nor any agent is shown it until then. A put-back turns the links of dropped entries back too.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
   `judged`, `unfit_kept` and `addressed`, below; `joined_because` on an ended entry, and `gathered` on the one it went into, below. Adding evidence does not bump `r`. How strong an

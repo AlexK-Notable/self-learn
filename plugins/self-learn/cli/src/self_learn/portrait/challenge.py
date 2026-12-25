@@ -290,7 +290,7 @@ def hear(home: Path, proposed: dict, containers: dict[str, list[dict]], known: d
         parts = [
             "WHAT THEY SETTLED" + (", by saying it is NOT them" if target["kind"] == "not them" else "")
             + f", on {target['since']}\n"
-            + (view.entry_text(entry, known, show=0) if entry else target["text"]),
+            + (view.entry_text(entry, known, view.standing(containers), show=0) if entry else target["text"]),
             "WHAT THE OTHER AGENT WANTS INSTEAD\n" + (json.dumps(new, ensure_ascii=False) if new else "(to let it go)"),
             "ITS ARGUMENT\n" + _line(case["argument"], 4000),
             "WHAT IT SAYS FOR KEEPING IT\n" + _line(case["for_keeping"], 2000),
@@ -369,13 +369,13 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
 
 def swap(containers: dict[str, list[dict]], doc: dict, old: str, new: str) -> None:
     """Give *new* the place *old* had: in the order, and wherever an entry
-    gives way to it."""
+    gives way to it, also one that was dropped and may be put back."""
     for key in ("order", "order_kept"):
         if old in (doc.get(key) or []):
             doc[key] = list(dict.fromkeys(new if i == old else i for i in doc[key]))
     for entries in containers.values():
         for e in entries:
-            if e["status"] == "CURRENT" and old in (e.get("yields_to") or []):
+            if old in (e.get("yields_to") or []):
                 e["yields_to"] = list(dict.fromkeys(new if i == old else i for i in e["yields_to"] if i != e["id"]))
 
 

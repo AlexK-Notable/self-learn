@@ -470,8 +470,9 @@ def ask(home: Path, question: str, about: str | None = None) -> str:
     known = moments.load(home).moments
     parts = ["THE MODEL, AS THE AGENTS READ IT\n" + view.for_agents(home)]
     if about:
-        _letter, entry = _entry(user_model.show(home)["containers"], about)
-        parts.append("THEY ASK ABOUT THIS ENTRY, with everything behind it\n" + view.entry_text(entry, known, show=40))
+        containers = user_model.show(home)["containers"]
+        _letter, entry = _entry(containers, about)
+        parts.append("THEY ASK ABOUT THIS ENTRY, with everything behind it\n" + view.entry_text(entry, known, view.standing(containers), show=40))
         for row in _used(home).get(about, [])[:4]:
             for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):
                 parts.append(f"A DECISION THAT LEANED ON IT, {row['date']}\n" + path.read_text(encoding="utf-8")[:3000])

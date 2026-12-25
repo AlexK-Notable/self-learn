@@ -512,6 +512,36 @@ def test_a_link_follows_what_one_write_ended_together(home, dropped):  # noqa: F
         assert held(home, points)["yields_to"] == [a]
 
 
+@pytest.mark.parametrize("first", ["the line", "the one it gives way to"])
+def test_a_link_of_a_dropped_line_is_right_when_all_is_put_back(home, first):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    points = add(home, ids[2], title="You wax the thread", yields_to=[a])
+    page.answer(home, points, verdict="not-me")
+    user_model.lapse_entry(home, a, consolidated_into=b, by="overseer")
+    for i in (points, a) if first == "the line" else (a, points):
+        page.restore(home, i)
+    assert held(home, b)["status"] == "LAPSED" and gives_way(home, points) == ([a], a)
+
+
+def test_no_agent_is_told_to_give_way_to_a_line_that_was_dropped(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    a = add(home, ids[0], title="You sew")
+    points = add(home, ids[2], title="You wax the thread", yields_to=[a], **ACTS)
+    page.answer(home, a, verdict="not-me")
+    assert held(home, points)["yields_to"] == [a]  # kept, for when it is put back
+    assert gives_way(home, points) == ([], None)
+    (i,) = missed(home, went_by=[points])
+    prompts = model(monkeypatch, ruling(ruled(i)), "Because you said so.")
+    misses.look(home)
+    page.ask(home, "why?", about=points)
+    behind, _ids = discuss._behind(home, {"kind": "entry", "ref": points}, state(home)[1])
+    assert "You wax the thread" in behind and all("You wax the thread" in p for p in prompts)
+    assert not any("gives way to: " in text for text in (*prompts, behind))
+    page.restore(home, a)
+    assert gives_way(home, points) == ([a], a)
+
+
 def test_a_new_line_may_give_way_to_one_that_went_into_another_in_the_same_answer(home, monkeypatch):  # noqa: F811
     ids = seed(home)
     a, b = add(home, *ids[:2], title="You sew"), add(home, *ids[2:], title="You stitch", **ACTS)
