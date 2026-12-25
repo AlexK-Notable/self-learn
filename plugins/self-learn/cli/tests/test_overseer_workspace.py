@@ -89,21 +89,23 @@ def test_formats_scan_clean(formats_dir):
 
 def test_selection_example_validates(formats_dir):
     data = _load(formats_dir / "selection.yaml")
-    assert overseer_run._selected_ids(data, {formats.EXAMPLE_CASE}) == (formats.EXAMPLE_CASE,)
+    _, ids, drops = overseer_run._kept_selection(data, {formats.EXAMPLE_CASE})
+    assert ids == (formats.EXAMPLE_CASE,) and not drops
     broken = {**data, "cases": [{"id": formats.EXAMPLE_CASE, "note": "x"}]}
-    with pytest.raises(Exception):
-        overseer_run._selected_ids(broken, {formats.EXAMPLE_CASE})
+    _, ids, drops = overseer_run._kept_selection(broken, {formats.EXAMPLE_CASE})
+    assert not ids and "only id" in drops[0]
 
 
 def test_initial_views_example_validates(formats_dir, tmp_path):
     path = formats_dir / "initial-views.yaml"
-    overseer_run._validate_initial(path, (formats.EXAMPLE_CASE,))
+    _, ids, drops = overseer_run._kept_initial_views(path, (formats.EXAMPLE_CASE,))
+    assert ids == (formats.EXAMPLE_CASE,) and not drops
     broken = _load(path)
     broken["cases"][0]["confidence"] = "high"
     bad = tmp_path / "initial-views.yaml"
     _dump(bad, broken)
-    with pytest.raises(overseer_run.OverseerError):
-        overseer_run._validate_initial(bad, (formats.EXAMPLE_CASE,))
+    _, ids, drops = overseer_run._kept_initial_views(bad, (formats.EXAMPLE_CASE,))
+    assert not ids and "confidence" in drops[0]
 
 
 def test_findings_example_validates(formats_dir):
@@ -118,14 +120,14 @@ def test_findings_example_validates(formats_dir):
 
 def test_questions_example_validates(formats_dir, tmp_path):
     path = formats_dir / "questions.yaml"
-    index, dropped = overseer_run._questions(path, {}, {formats.EXAMPLE_CASE})
+    index, dropped = overseer_run._questions(path, {formats.EXAMPLE_CASE})
     # S-122: a stead ask and a needs-user ask with a plan.
     assert dropped == [] and len(index["questions"]) == 2
     broken = _load(path)
     broken["questions"][0]["id"] = "Not A Slug"
     bad = tmp_path / "questions.yaml"
     _dump(bad, broken)
-    index, dropped = overseer_run._questions(bad, {}, {formats.EXAMPLE_CASE})
+    index, dropped = overseer_run._questions(bad, {formats.EXAMPLE_CASE})
     assert [row["id"] for row in index["questions"]] == ["q-example-system-change"]
     assert len(dropped) == 1
 
@@ -294,6 +296,29 @@ def _fake_phases(monkeypatch, seen: dict):
         })()
 
     monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
+
+
+def test_a_second_run_cannot_clear_the_first_runs_workspace(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    seen = {}
+    _fake_phases(monkeypatch, seen)
+    invoke = overseer_run.invocation.write_session
+    nested = []
+
+    def overlap(spec):
+        if spec.label == "phase-a" and not nested:
+            marker = spec.cwd / "first-run"
+            marker.touch()
+            nested.append(True)
+            other = overseer_run.run(home, dry_run=True, no_push=True)
+            assert marker.exists()
+            assert other.code != 0 and "overseer run is in progress" in other.status_text
+        return invoke(spec)
+
+    monkeypatch.setattr(overseer_run.invocation, "write_session", overlap)
+    assert overseer_run.run(home, dry_run=True, no_push=True).status == "dry-run"
+    assert nested and len(seen["cwd"]) == 3
+    assert overseer_run.run(home, dry_run=True, no_push=True).status == "dry-run"
 
 
 def test_the_run_works_in_its_own_workspace_with_formats(tmp_path, monkeypatch):

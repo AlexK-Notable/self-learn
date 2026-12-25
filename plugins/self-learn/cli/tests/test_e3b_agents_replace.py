@@ -503,12 +503,16 @@ def test_fold_r3_a_refused_also_leg_says_the_new_lesson_exists(env, tmp_path, mo
     sheet = _sheet(tmp_path, [{"id": a, "verb": "replace", "also": [b], "trigger": NEW_TRIGGER,
                                "instruction": NEW_INSTRUCTION, "because": "merge"}], case=case_id)
     result = batch.run(env.home, sheet, no_push=True, actor="steward")
+    retry = batch.run(env.home, sheet, no_push=True, actor="steward")
     monkeypatch.setattr(verbs, "supersede", real)
 
     (item,) = result.items
     new = _rec(env.home, a).superseded_by
     assert new and _rec(env.home, b).status == "routed"  # control: the half-applied shape
     assert item.state == "refused"
+    assert result.process_code == 8
+    assert retry.items[0].state == "refused" and retry.process_code == 1
+    assert "simulated refusal of the also leg" in (retry.items[0].detail or "")
     said = f"made {new} (placed: skill-md) before this refusal; not superseded by it: {b}"
     assert said in (item.detail or ""), item.detail
     assert "simulated refusal of the also leg" in (item.detail or "")

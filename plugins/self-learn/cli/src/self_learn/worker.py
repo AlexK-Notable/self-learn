@@ -1601,31 +1601,42 @@ def _recent_refusals(home: Path) -> dict[str, dict]:
     }
 
 
-def _same_attempt(entry, row: dict) -> bool:
-    return (row.get("body") == sha_anchor(entry.record.body)
-            and row.get("draft") == _dest_state(entry.proposal_path)[0])
+def _same_attempt(entry, row: dict, draft: str | None) -> bool:
+    return row.get("body") == sha_anchor(entry.record.body) and row.get("draft") == draft
 
 
 def _last_repeated_refusal(entry, attempts: dict[str, dict]) -> float | None:
     row = attempts.get(entry.record.id)
-    if row and row["count"] >= _REFUSAL_LIMIT and _same_attempt(entry, row):
-        return row["last"]
+    if row and row["count"] >= _REFUSAL_LIMIT:
+        state = _dest_state(entry.proposal_path)
+        if state is not None and _same_attempt(entry, row, state[0]):
+            return row["last"]
     return None
 
 
-def _record_refusals(home: Path, batch: list, result: RunResult) -> None:
+def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set[Path]) -> set[str]:
     """Only a per-record refusal counts. A failed transport gets its own retry."""
     rows = _recent_refusals(home)
+    counted: set[str] = set()
     refused = set(result.invalid_deleted + result.not_installed)
     for entry in batch:
         rid = entry.record.id
-        previous = rows.pop(rid, {})
+        if entry.proposal_path in unreadable:
+            continue
         if entry.proposal_path.name in refused:
-            count = previous["count"] + 1 if _same_attempt(entry, previous) else 1
-            rows[rid] = {"body": sha_anchor(entry.record.body), "draft": _dest_state(entry.proposal_path)[0],
+            state = _dest_state(entry.proposal_path)
+            if state is None:
+                log(f"run: unreadable {entry.proposal_path.name} — refusal count unchanged")
+                continue
+            previous = rows.get(rid, {})
+            count = previous["count"] + 1 if _same_attempt(entry, previous, state[0]) else 1
+            rows[rid] = {"body": sha_anchor(entry.record.body), "draft": state[0],
                          "count": count, "last": time.time()}
+            counted.add(rid)
             if count == _REFUSAL_LIMIT:
                 log(f"run: {rid} refused {count} times — retry in 24 hours or when the input changes")
+        else:
+            rows.pop(rid, None)
     path = cache_dir(home) / "worker.attempts.json"
     try:
         if rows:
@@ -1634,14 +1645,20 @@ def _record_refusals(home: Path, batch: list, result: RunResult) -> None:
             path.unlink(missing_ok=True)
     except OSError as exc:
         log(f"run: could not save proposal retry counts ({exc})")
+        return set()
+    return counted
 
 
-def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
+def _enumerate(
+    home: Path, *, resume: dict[str, int] | None = None, scheduled: bool = False,
+) -> tuple[list, int, int, list[dict]]:
     """(batch, leftovers, total pending, per-bucket counts). Same queue
     computation as `list` — deferred hidden; oldest first with the SAME
     sort key as `list` (audit 2026-07-15: str-sort diverged on mixed
     timestamp representations); batch cap 15 — leftovers keep
-    ``worker.dirty`` set for a follow-on window (pinned)."""
+    ``worker.dirty`` set for a follow-on window (pinned). When supplied,
+    refresh resume counts for the whole eligible queue before applying
+    the scheduled retry limit and batch cap. New work starts at zero."""
     from .ledger_ops import _sort_key  # THE shared ordering
 
     attempts = _recent_refusals(home)
@@ -1665,19 +1682,88 @@ def _enumerate(home: Path) -> tuple[list, int, int, list[dict]]:
             # expire between runs. Already-waiting work still goes first.
             priority = max(created.timestamp(), last) if last is not None else created.timestamp()
             needing.append(((priority, rid), entry))
+    if resume is not None:
+        eligible = {_resume_key(entry) for _, entry in needing}
+        for key in resume.keys() - eligible:
+            del resume[key]
+        for key in eligible:
+            resume.setdefault(key, 0)
+        if scheduled:
+            needing = [(order, entry) for order, entry in needing
+                       if resume.get(_resume_key(entry), 0) < _RESUME_LIMIT]
     needing.sort(key=lambda item: item[0])
     batch = [entry for _, entry in needing[: batch_cap(home)]]
     return batch, len(needing) - len(batch), total_pending, per_bucket
+
+
+_RESUME_FILE = "worker.resume.json"
+_RESUME_LIMIT = 2  # original run plus one scheduled retry
+
+
+def _resume_key(entry) -> str:
+    return f"{entry.record.id}:{sha_anchor(entry.record.body)}"
+
+
+def _resume_attempts(home: Path, *, interrupted: set[str] | None = None) -> dict[str, int]:
+    try:
+        rows = json.loads((cache_dir(home) / _RESUME_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log(f"run: could not read {_RESUME_FILE} ({exc})")
+        return {}
+    if not isinstance(rows, dict):
+        return {}
+    pending = rows.pop("_final_attempts", None)
+    if interrupted is not None and isinstance(pending, list):
+        interrupted.update(key for key in pending if isinstance(key, str))
+    return {key: n for key, n in rows.items() if isinstance(n, int) and n >= 0}
+
+
+def _save_resume(home: Path, attempts: dict[str, int], *, final_attempts: set[str] | None = None) -> None:
+    try:
+        path = cache_dir(home) / _RESUME_FILE
+        if attempts:
+            # A provisional last charge can be refunded. If the process
+            # dies, the next lock holder reports the hold after enumeration.
+            rows: dict[str, Any] = dict(attempts)
+            if final_attempts:
+                rows["_final_attempts"] = sorted(final_attempts)
+            fsops.atomic_write(path, json.dumps(rows), fsync=False)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log(f"run: could not save {_RESUME_FILE} ({exc})")
+
+
+def _report_resume_limit(attempts: dict[str, int], final_attempts: set[str]) -> None:
+    for key in sorted(final_attempts):
+        if attempts.get(key, 0) >= _RESUME_LIMIT:
+            rid = key.partition(":")[0]
+            log(f"run: {rid} reached the scheduled retry limit — edit the lesson or run 'self-learn worker kick'")
 
 
 def retry_due(home: Path) -> bool:
     """A scheduled mine is also a chance to resume outstanding worker work."""
     root = cache_dir(home)
     if not any((root / name).is_file() for name in
-               ("worker.failures", "worker.dirty", "worker.attempts.json")):
+               ("worker.failures", "worker.dirty", "worker.attempts.json", _RESUME_FILE)):
         return False
-    batch, _, _, _ = _enumerate(home)
-    return bool(batch)
+    # An in-flight worker owns the marker until it finishes harvesting.
+    lock = root / "worker.lock"
+    with locks.open_lock(lock, purpose="truncate") as fh:
+        try:
+            lease = locks.acquire(fh.fileno(), path=lock, wait=0)
+        except BlockingIOError:
+            return False
+        with lease:
+            interrupted: set[str] = set()
+            attempts = _resume_attempts(home, interrupted=interrupted)
+            batch, _, _, _ = _enumerate(home, resume=attempts, scheduled=True)
+            if interrupted or (not attempts and (root / _RESUME_FILE).is_file()):
+                _report_resume_limit(attempts, interrupted)
+                _save_resume(home, attempts)
+            return bool(batch)
 
 
 def _digest(home: Path, limit: int = 20) -> str:
@@ -2885,10 +2971,12 @@ def _harvest(
     snap0: dict[Path, str] | None = None,
     stage_on: bool = True,
     metadata: dict[str, str] | None = None,
-) -> RunResult:
+) -> tuple[RunResult, set[str] | None]:
     """Validate + sweep + commit, as ONE locked section (audit 2026-07-16
     round 7 — the invariant: no ledger mutation may precede its lock).
     Still the only locked section, still the only mutation site (§3.3 S8).
+    Return this run's counted refusals alongside the result. None means
+    validation never ran, so even a successful call needs another chance.
 
     A lock failure is LOGGED, never raised: this runs in a Popen-detached
     process where an escaping exception is a stack dump into worker.log and
@@ -2930,6 +3018,7 @@ def _harvest(
                 )
             for intent_id in recovered.restored:
                 log(f"run: recovered {intent_id} (restored: its mutation was undone)")
+            unreadable: set[Path] = set()
             if stage_on:
                 result = _validate_written(
                     home,
@@ -2938,16 +3027,16 @@ def _harvest(
                     roster,
                     refuse=refuse,
                     foreign=foreign,
-                    snap0=snap0, metadata=metadata,
+                    snap0=snap0, metadata=metadata, unreadable=unreadable,
                 )
             else:
                 result = _validate_written_legacy(
                     home, staged_or_written, roster, batch=batch, refuse=refuse, metadata=metadata
                 )
-            _record_refusals(home, batch, result)
-            _still_pending(home, result)
+            counted = _record_refusals(home, batch, result, unreadable)
+            _still_pending(home, result, unreadable)
             result.committed = _commit_locked(home, result)
-            return result
+            return result, counted
     except intents.LedgerStoppedError as exc:
         # Gate r2 MINOR-B: same reasoning as `_commit_locked`'s own arm
         # above -- a live STOP found at THIS acquisition is not "could
@@ -2956,10 +3045,10 @@ def _harvest(
         # as `status="stopped"`. Ahead of the generic `GitOpsError` arm
         # for the same subclass reason.
         log(f"run: refused — a live intent STOP froze this run before it swept anything ({exc})")
-        return RunResult(status="stopped", stopped=exc.result.stopped)
+        return RunResult(status="stopped", stopped=exc.result.stopped), None
     except gitops.GitOpsError as exc:
         log(f"run: could not take the ledger lock ({exc}) — nothing swept")
-        return RunResult(status="failed")
+        return RunResult(status="failed"), None
 
 
 def _bucket_name(home: Path, path: Path) -> str | None:
@@ -3312,14 +3401,19 @@ def _write_install_journal(entries: dict[Path, str]) -> None:
     fsops.atomic_write(path, text, fsync=False)
 
 
-def _dest_state(dest: Path) -> tuple[str | None, bool]:
+def _dest_state(dest: Path) -> tuple[str | None, bool] | None:
     """Install-1's raw inputs for one destination, read fresh under the
     lock: ``(current sha-anchor digest, or None if dest is absent;
-    whether dest carries a non-null record_sha key)``."""
+    whether dest carries a non-null record_sha key)``. An unreadable
+    destination has no comparable state at all."""
     try:
         text = dest.read_text(encoding="utf-8")
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError:
+        if dest.is_symlink():  # a missing target still leaves a directory entry
+            return None
         return None, False
+    except (OSError, UnicodeDecodeError):
+        return None
     from ruamel.yaml import YAML
 
     try:
@@ -3410,6 +3504,7 @@ def _validate_written(
     foreign: list[Path] | None = None,
     snap0: dict[Path, str] | None = None,
     metadata: dict[str, str] | None = None,
+    unreadable: set[Path] | None = None,
 ) -> RunResult:
     """Run-sequence step 8 (§3.3), U-attrib shape: TWO passes, in order.
 
@@ -3432,6 +3527,8 @@ def _validate_written(
     refuse = refuse or {}
     foreign = foreign or []
     snap0 = snap0 or {}
+    if unreadable is None:
+        unreadable = set()
     result = RunResult(status="failed")
     result.staged_written = len(staged)
     batch_by_id = _batch_by_id(batch)
@@ -3444,7 +3541,14 @@ def _validate_written(
     # the error in stamp_proposal. The journal proves which bytes we own.
     for entry in batch:
         dest = entry.proposal_path
-        if dest not in journal or _dest_state(dest)[0] != journal[dest]:
+        if dest not in journal:
+            continue
+        state = _dest_state(dest)
+        if state is None:
+            log(f"run: unreadable {dest.name} — leaving interrupted install alone")
+            unreadable.add(dest)
+            continue
+        if state[0] != journal[dest]:
             continue
         try:
             data = read_proposal(dest)
@@ -3476,7 +3580,14 @@ def _validate_written(
             result.not_installed.append(dest.name)
             _stage_discard(path)
             continue
-        current_digest, has_record_sha = _dest_state(dest)
+        state = None if dest in unreadable else _dest_state(dest)
+        if state is None:
+            log(f"run: {path.name} not installed — unreadable destination")
+            unreadable.add(dest)
+            result.not_installed.append(dest.name)
+            _stage_discard(path)
+            continue
+        current_digest, has_record_sha = state
         present = current_digest is not None
         i_a = not present
         i_b = (
@@ -3631,7 +3742,7 @@ def _validate_written_legacy(
     return result
 
 
-def _still_pending(home: Path, result: RunResult) -> None:
+def _still_pending(home: Path, result: RunResult, unreadable: set[Path]) -> None:
     """Run-sequence step 5: drop resolved-mid-run ids from the event and
     sweep orphan proposals (no matching pending record → git rm)."""
     result.proposed = [
@@ -3647,14 +3758,24 @@ def _still_pending(home: Path, result: RunResult) -> None:
         if not pdir.is_dir():
             continue
         for path in sorted(pdir.glob("lrn-*.yaml")):
+            if path in unreadable:
+                continue
             if not (bucket.path / "pending" / f"{path.stem}.md").is_file():
                 log(f"run: orphan proposal {path.name} swept")
                 result.orphans_swept.append(path.name)
                 _git_rm_or_unlink(home, path, result)
         for path in sorted(pdir.glob("merge-*.yaml")):
+            if path in unreadable:
+                continue
             try:
                 members = read_proposal(path).get("records", [])
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                # read_proposal wraps file and decoding errors in ProposalError.
+                if isinstance(exc, (OSError, UnicodeDecodeError)) or isinstance(
+                    exc.__cause__, (OSError, UnicodeDecodeError)
+                ):
+                    log(f"run: unreadable merge proposal {path.name} — left untouched")
+                    continue
                 members = []
             if not members or not all(
                 (bucket.path / "pending" / f"{rid}.md").is_file()
@@ -4079,9 +4200,26 @@ def _run_job(
         if manage_window:
             _cache_clear("worker.window")
         hold = sentinel.hold()
-        sentinel.heartbeat()
         try:
-            batch, leftovers, total_pending, per_bucket = _enumerate(home)
+            sentinel.heartbeat()
+            # Charge before consuming dirty, even if the process dies inside
+            # the call. Only host runs respect the cap. An explicit kick or
+            # a detached follow-on still uses the ordinary eligible queue.
+            interrupted: set[str] = set()
+            resume = _resume_attempts(home, interrupted=interrupted)
+            batch, leftovers, total_pending, per_bucket = _enumerate(
+                home, resume=resume, scheduled=not manage_window
+            )
+            _report_resume_limit(resume, interrupted)
+            previous: dict[str, int] = {}
+            final_attempts: set[str] = set()
+            for entry in batch:
+                key = _resume_key(entry)
+                previous[key] = resume[key]
+                resume[key] = resume[key] + 1 if not manage_window else 1
+                if resume[key] == _RESUME_LIMIT:
+                    final_attempts.add(key)
+            _save_resume(home, resume, final_attempts=final_attempts)
             if leftovers == 0:
                 _cache_clear("worker.dirty")  # AFTER enumeration
             else:
@@ -4391,7 +4529,7 @@ def _run_job(
                 # so the section is CONTINUOUS; `_commit_run` takes it
                 # again re-entrantly, which is why it can still be called
                 # on its own (the miner's and the tests' path).
-                result = _harvest(  # S8
+                result, refused = _harvest(  # S8
                     home,
                     staged,
                     batch,
@@ -4402,6 +4540,19 @@ def _run_job(
                     stage_on=stage_on,
                     metadata={"model": model, "analyzed_at": _now_iso()},
                 )
+                # Only a completed call and harvest can establish an
+                # omission. A cut-off call may still have landed proposals.
+                _enumerate(home, resume=resume)  # keep only the work still eligible after harvest
+                for entry in batch:
+                    key = _resume_key(entry)
+                    if key not in resume:
+                        continue
+                    if refused is not None and entry.record.id in refused:
+                        del resume[key]  # this output has its own refusal backoff
+                    elif refused is None or not outcomes or not outcomes[-1].ok:
+                        resume[key] = previous[key]
+                _report_resume_limit(resume, final_attempts)
+                _save_resume(home, resume)
                 if outcomes and not outcomes[-1].ok and result.valid_landed:
                     _p("worker.dirty").touch()  # partial output landed; recheck remaining supply
                 result.eligible = len(batch)

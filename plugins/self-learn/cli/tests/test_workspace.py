@@ -128,6 +128,35 @@ def test_a_stopped_ledger_keeps_rows_pending_and_the_next_append_seals_them_firs
     assert not pending.exists()
 
 
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_pending_flush_keeps_each_turn_once(tmp_path, monkeypatch, committed):
+    home = make_home(tmp_path)
+    row = {"role": "user", "origin": "typed", "kind": "reply", "text": "again"}
+    workspace._keep_pending(home, ITEM, [row, row])
+    pending = workspace.pending_path(home, ITEM)
+    commit = workspace.gitops.stage_and_commit
+
+    def interrupt(*args, **kwargs):
+        if committed:
+            commit(*args, **kwargs)
+        raise InterruptedError("before cache removal")
+
+    before = _count(home)
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace.gitops, "stage_and_commit", interrupt)
+        with pytest.raises(InterruptedError):
+            workspace.append(home, ITEM, [], header=HEADER)
+    assert _count(home) == before + int(committed)
+    assert pending.is_file() and len(_rows(home)) == 3
+    assert [r["t"] for r in workspace.rows(home, ITEM)] == [0, 1, 2]
+    assert workspace.append(home, ITEM, []) == []
+    assert [r["t"] for r in _rows(home)] == [0, 1, 2]
+    assert _count(home) == before + 1
+    assert not pending.exists()
+    assert workspace.append(home, ITEM, [row]) == [3]
+    assert [r["text"] for r in _rows(home)[1:]] == ["again"] * 3
+
+
 # ------------------------------------------------------------------ 11
 
 

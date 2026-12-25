@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import ask, attention_packet, gitops, intents, invocation, ledger_ops, report_titles, settings
+from . import ask, attention_packet, gitops, intents, invocation, job_days, ledger_ops, report_titles, settings
 from .lesson_titles import Rejection, model_title, source_digest, source_fields
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
@@ -217,6 +217,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
         last_rule = None
         started = time.monotonic()
         cost = None
+        outcome: Any = None
         try:
             outcome = ask.summary_session(spec)
             amount = getattr(outcome, "cost_usd", None)
@@ -244,6 +245,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
             _journal(folder, {"at": chrono.now_iso(), "id": candidate.id,
                               "model": model, "attempt": attempt, "outcome": label,
                               **({"rule": last_rule} if last_rule else {}),
+                              **job_days.models(model, outcome),
                               "cost_usd": cost, "duration_secs": round(time.monotonic() - started, 3)})
     return None, f"The model returned an invalid title twice ({last_rule})."
 

@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from collections import Counter
 from pathlib import Path
 
-from . import attention, attention_packet as packet, cases, grant_uses, hosts, page_slice
+from . import attention, attention_packet as packet, cases, grant_uses, hosts, page_slice, series
 
 
 def manifest(home: Path, run_id: str) -> dict:
@@ -19,7 +19,8 @@ def manifest(home: Path, run_id: str) -> dict:
     return data
 
 
-def nightly_run(home: Path, run_id: str, *, case_id: str | None, offset: int, limit: int) -> dict:
+def nightly_run(home: Path, run_id: str, *, case_id: str | None, offset: int, limit: int,
+                reasons: bool = False) -> dict:
     data = manifest(home, run_id)
     if data.get("actor") != "steward" or not data.get("completed_at"):
         raise ValueError("no completed nightly review for this run")
@@ -33,20 +34,27 @@ def nightly_run(home: Path, run_id: str, *, case_id: str | None, offset: int, li
         offset = index // limit * limit
     visible = rows[offset:offset + limit]
     packet.title_run_rows(home, visible, metadata=True)
+    # The whole reason means reading each visible case again, so a page asks for it.
+    words = {r["case"]: _decision_words(home, r["case"])[1] for r in visible} if reasons else {}
     return {"run_id": run_id, "day": attention._local_day(data["completed_at"]), "total": len(rows),
             "outcomes": {**counts, "unknown": other}, "offset": offset,
             "next": offset + limit if offset + limit < len(rows) else None,
             "rows": [dict(case_id=r["case"], lesson_ids=r["lesson_ids"], display_title=r["title"],
                           title_revision=r.get("title_revision"), title_origin=r.get("title_origin"),
                           verb=r["verb"], group=r["group"] or "unknown", not_done=r["not_done"],
-                          reason_excerpt=r["reason"]) for r in visible]}
+                          reason_excerpt=r["reason"],
+                          **({key: words[r["case"]].get(key) for key in ("question", "confidence", "because")}
+                             if reasons else {}))
+                     for r in visible]}
 
 
-def case_reason(home: Path, case_id: str) -> dict:
+def _decision_words(home: Path, case_id: str) -> tuple[cases.CaseView | None, dict]:
+    """The freeze-checked case and what it says was decided, or no case and
+    why it could not be read."""
     try:
         view = cases.show(home, case_id, evidence_only=False)
     except Exception as exc:
-        return {"id": case_id, "error": packet.redact_text(str(exc))}
+        return None, {"error": packet.redact_text(str(exc))}
     decision = view.sections.get("Decision")
     def line(section, key):
         value = packet._line_value(section, key)
@@ -56,10 +64,17 @@ def case_reason(home: Path, case_id: str) -> dict:
     because = re.search(r"^- because: (.*?)(?=^- confidence:|\Z)", decision or "", re.M | re.S)
     reason = packet.redact_text(because[1].strip()) if because else None
     outcome = view.frontmatter.get("outcome")
-    return {"id": case_id, "outcome": outcome if isinstance(outcome, str) and outcome else None,
-            "question": line(view.sections.get("Identity and scope"), "question"),
-            "verb": line(decision, "verb"), "confidence": line(decision, "confidence"),
-            "because": packet.plain_reason(reason),
+    return view, {"outcome": outcome if isinstance(outcome, str) and outcome else None,
+                  "question": line(view.sections.get("Identity and scope"), "question"),
+                  "verb": line(decision, "verb"), "confidence": line(decision, "confidence"),
+                  "because": packet.plain_reason(reason)}
+
+
+def case_reason(home: Path, case_id: str) -> dict:
+    view, words = _decision_words(home, case_id)
+    if view is None:
+        return {"id": case_id, **words}
+    return {"id": case_id, **words,
             "excerpt": packet.redact_text("\n\n".join(f"## {k}\n{v}" for k, v in view.sections.items()))}
 
 
@@ -142,7 +157,7 @@ def _history_items(home, start):
 
 
 def decisions(home: Path, *, start: str, end: str, day: str | None, kind: str | None,
-              cursor: str | None, limit: int) -> dict:
+              cursor: str | None, limit: int, outcomes: bool = False) -> dict:
     from .inbox_page import archive_headers
     rows = {}
     runs = set()
@@ -174,10 +189,16 @@ def decisions(home: Path, *, start: str, end: str, day: str | None, kind: str | 
     filtered = [r for r in ordered if (selected_day == "all" or r["day"] == selected_day)
                 and (not kind or r["kind"] == kind)]
     selection = {"from": start, "to": end, "day": selected_day, "kind": kind}
+    counted = {}
+    if outcomes:  # reads every case file
+        counted["by_outcome"] = dict(Counter(
+            series._GROUP_OF.get(outcome, "unknown") for opened, _, outcome in series._cases(home)
+            if start <= opened.astimezone().date().isoformat() <= end))
     visible, after, restarted = page_slice.page(home, filtered, selection, cursor, limit,
                                                 keys=[(r["kind"], r["item_id"] or r["subject"]) for r in filtered])
     return {"range": {"from": start, "to": end}, "day": selected_day, "kinds": kinds,
             "days": [dict(date=d, total=n) for d, n in days.items()], "rows": visible,
+            "by_kind": dict(Counter(r["kind"] for r in ordered)), **counted,
             "matching": len(filtered), "next_cursor": after, "restarted": restarted}
 
 

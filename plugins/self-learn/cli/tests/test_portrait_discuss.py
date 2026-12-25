@@ -194,6 +194,40 @@ def test_the_night_leaves_an_unapplied_draft_to_them(learned, monkeypatch):
     assert job.worth_distilling(home, 0) and "toys are another matter" in discuss.for_distiller(home)
 
 
+def test_an_old_draft_stays_listed_and_applicable_after_its_hold_ends(learned, monkeypatch):
+    home, entry, ids = learned
+    opened = "2099-01-01T12:00:00Z"
+    now = opened
+    monkeypatch.setattr(discuss.chrono, "now_iso", lambda: now)
+    disc = discuss.start(home, "entry", entry)["discussion"]
+    model(monkeypatch, drafted("Split.", **split(entry, ids)))
+    discuss.say(home, disc, "toys are another matter")
+
+    now = "2099-01-15T12:00:00Z"
+    for i in range(13):
+        path = discuss.folder(home) / f"disc-{i:08x}.jsonl"
+        path.write_text(json.dumps({"op": "start", "about": {"kind": "all"}, "at": now})
+                        + "\n" + json.dumps({"op": "said", "who": "agent", "at": now}) + "\n")
+    shown = page.data(home)
+    assert len(shown["discussions"]) == 13
+    assert shown["discussions"][-1]["id"] == disc and shown["discussions"][-1]["state"] == "draft"
+    assert shown["principles"][0]["draft_hold"] == {"held": True, "since": opened}
+    assert discuss.in_hand(home) == ({entry}, ["You like linen."], {"Does it hold for toys?"})
+    assert not discuss.talked_since(home, "2099-01-02T00:00:00Z")
+
+    now = "2099-01-15T12:00:01Z"
+    shown = page.data(home)
+    assert shown["principles"][0]["draft_hold"] == {"held": False, "since": None}
+    assert discuss.in_hand(home) == (set(), [], set())
+    assert discuss.talked_since(home, "2099-01-02T00:00:00Z")
+    assert not discuss.talked_since(home, now)
+    assert "toys are another matter" in discuss.for_distiller(home)
+    draft = discuss.data(home, disc)["draft"]
+    assert draft["fits"]
+    discuss.apply(home, disc, draft["n"])
+    assert standing(home) == ["You rebind books", "You patch toys"]
+
+
 def test_a_reworded_principle_still_gives_way_to_the_same_one(learned, monkeypatch):
     home, entry, _ids = learned
     disc = discuss.start(home, "all")["discussion"]

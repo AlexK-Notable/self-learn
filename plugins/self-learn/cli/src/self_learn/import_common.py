@@ -53,6 +53,7 @@ class ImportReport:
     #: CLI turns this into a non-zero exit (BLOCKER B: 'wrote something,
     #: then reported success' is the class of bug being closed).
     committed: bool = True
+    unreadable: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         """Human-readable run summary (visible confirmation; CLI prints it)."""
@@ -76,6 +77,8 @@ class ImportReport:
             )
         for origin in self.skipped_dup:
             lines.append(f"  = skipped dup  {origin}")
+        for filename in self.unreadable:
+            lines.append(f"  ! unreadable {filename}")
         for origin in self.scan_refused:
             lines.append(f"  ! scan-refused {origin}")
         return "\n".join(lines)

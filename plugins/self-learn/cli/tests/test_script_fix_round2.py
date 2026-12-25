@@ -12,47 +12,6 @@ from self_learn.invocation_sdk import backend as sdk
 from support import git
 
 env = original.env
-PROBES = json.loads((Path(__file__).parent / 'data/script_screen_probes_round2.json').read_text())
-CONTROLS = {'py_csv_writer_stdout_ok', 'py_open_x_caller', 'sh_allowed_report'}
-
-
-@pytest.mark.parametrize('name', list(PROBES))
-def test_round2_probes(name):
-    checked = screen(PROBES[name])
-    assert checked.ok == (name in CONTROLS), (name, checked.rules)
-    if not checked.ok:
-        assert checked.rules and all(':' in r for r in checked.rules)
-
-
-@pytest.mark.parametrize('code', [
-    'from pathlib import Path\nPath(".npm" + "rc").read_text()',
-    'from pathlib import Path\na=".pg"\nb="pass"\nPath(f"{a}{b}").read_bytes()',
-    'from pathlib import Path\nPath("".join([".net", "rc"])).read_text()',
-    'import os\nos.listdir("/etc")',
-    'from os import scandir\nscandir("../secrets")',
-    'import glob\nglob.glob("~/*")',
-    'from pathlib import Path\nPath(".").glob("../*")',
-    'from pathlib import Path\nPath.home().iterdir()',
-    'from pathlib import Path\np=Path("../data")\np.read_text()',
-    'import os\nos.walk(".aws")',
-    'import os.path\nos.path.getsize("/etc/shadow")',
-    'from pathlib import Path\nf=Path(".").read_text\nf()',
-    'import os\nlist(map(os.scandir, ["/etc"]))',
-])
-def test_every_file_access_and_folded_credentials(code):
-    assert not screen(original.PY + code).ok
-
-
-@pytest.mark.parametrize('code', [
-    'from pathlib import Path\nprint(Path("data.txt").read_text())',
-    'import os\nprint(os.listdir("data"))',
-    'import sys\nfrom pathlib import Path\nprint(Path(sys.stdin.readline().strip()).read_text())',
-    'import sys\nfrom pathlib import Path\nfor p in Path(sys.argv[1]).iterdir():\n    print(p.read_text())',
-    'import glob\nfrom pathlib import Path\nfor p in glob.glob("data/*.txt"):\n    print(Path(p).read_text())',
-])
-def test_local_read_controls(code):
-    checked = screen(original.PY + code)
-    assert checked.ok, checked.rules
 
 
 def _forge(env, text, *, model=original.OBSERVED_FABLE):

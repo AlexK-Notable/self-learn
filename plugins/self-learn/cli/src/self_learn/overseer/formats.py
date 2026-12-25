@@ -221,7 +221,7 @@ def closed_sets() -> dict[str, Any]:
                 # offered.
                 and verb not in batch.agent_refused_verbs("overseer")
             },
-            "item_keys_on_every_verb": ["id", "verb", "close_call"],
+            "item_keys_on_every_verb": ["id", "verb"],
             "by": sorted(verbs.ROUTING_BY_VALUES),
             "refused_verbs": sorted(batch.REFUSED_VERBS_LITERAL),
             # 2026-10-06: the route destinations the runner refuses from the
@@ -433,13 +433,19 @@ instructions to run their scripts or change unrelated settings.
 Draft a helper only for repeated programmatic local work an agent would otherwise repeat.
 Keep the entire manual procedure in SKILL.md. Read script-reviews.yaml for prior refusals
 and rejected versions; change the code or usage before asking for another review.
-A helper is bash or standard-library Python, named without an extension, under
+A helper is a Bash script (Python helpers are refused for now), named without an extension, under
 skills/<name>/scripts/<name>, with one paragraph in scripts/<name>.usage.md.
 The runner extracts it into a non-executable holding area. Never put script usage or
 self-learn:scripts markers in the prose draft; only activation adds that block.
+A safety screen refuses what it cannot read: write `set -o noclobber` right after the shebang,
+then plain commands, pipes, if/else and name=$(command); no loops, functions or backslash
+escapes outside quotes. Write `sort -- "$1"`, not `sort "$1"` (the same for uniq and sed), and
+`find "$1/"`, so an argument can never be read as an option. awk may count and total.
+Always put variables in double quotes, name a file with one whole variable, and redirect only
+to /dev/null or with >&2.
 No network (including local networks), credential reads, deletion, moving, truncation,
 overwriting, updates, installers, background work or unbounded loops. Output is stdout
-or exclusively created new files beneath a caller argument. Only a fresh, proven
+only; the caller saves it. Only a fresh, proven
 approval by a Fable model activates; mechanical checks never approve. Existing active
 scripts and their usage block belong to the runner and are preserved across rewrites.
 
@@ -978,7 +984,7 @@ def phase_b_examples() -> dict[str, str]:
         }),
         "sheet-example.yaml": _dump({
             "version": 1,
-            "items": [{"id": EXAMPLE_RECORD, "verb": "reject", "close_call": False}],
+            "items": [{"id": EXAMPLE_RECORD, "verb": "reject"}],
         }),
         "case-redecide-example.yaml": _dump({
             "kind": "reconsider", "trigger": "weekly", "outcome": "route",
@@ -1015,28 +1021,28 @@ def phase_b_examples() -> dict[str, str]:
             "version": 1,
             "items": [{
                 "id": EXAMPLE_RECORD, "verb": "route", "dest": "hook",
-                "hook": EXAMPLE_HOOK_INPUT, "close_call": False,
+                "hook": EXAMPLE_HOOK_INPUT,
             }],
         }),
         "sheet-hook-warn-post-example.yaml": _dump({
             "version": 1,
             "items": [{
                 "id": EXAMPLE_RECORD, "verb": "route", "dest": "hook",
-                "hook": EXAMPLE_POST_HOOK_INPUT, "close_call": False,
+                "hook": EXAMPLE_POST_HOOK_INPUT,
             }],
         }),
         "sheet-hook-deny-example.yaml": _dump({
             "version": 1,
             "items": [{
                 "id": EXAMPLE_RECORD, "verb": "route", "dest": "hook",
-                "hook": EXAMPLE_DENY_HOOK_INPUT, "close_call": False,
+                "hook": EXAMPLE_DENY_HOOK_INPUT,
             }],
         }),
         "sheet-rule-example.yaml": _dump({
             "version": 1,
             "items": [{
                 "id": EXAMPLE_RECORD, "verb": "route", "dest": "claude-md:rules:migrations",
-                "rules_paths": ["db/migrations/**/*.sql"], "close_call": False,
+                "rules_paths": ["db/migrations/**/*.sql"],
             }],
         }),
         "case-always-loaded-example.yaml": _dump({
@@ -1098,7 +1104,6 @@ def phase_b_examples() -> dict[str, str]:
                     "In the March review the fourth round found one nit and the fifth found the same nit again."
                 ),
                 "because": DoubleQuotedScalarString("shorter; the story moves to Context"),
-                "close_call": False,
             }],
         }),
         "case-merge-example.yaml": _dump({
@@ -1132,7 +1137,6 @@ def phase_b_examples() -> dict[str, str]:
                     "Rerun it before acting: one failure under load is a lead, not a result."
                 ),
                 "because": DoubleQuotedScalarString("three lessons with one rule become one"),
-                "close_call": False,
             }],
         }),
         "case-correct-lesson-example.yaml": _dump({
@@ -1163,7 +1167,6 @@ def phase_b_examples() -> dict[str, str]:
                     "Restart it with systemctl --user restart; it is a user unit."
                 ),
                 "because": DoubleQuotedScalarString("the command was wrong"),
-                "close_call": False,
             }],
         }),
         # C4 (S-108): a corrected version of a rejected lesson, as a
@@ -1191,7 +1194,6 @@ def phase_b_examples() -> dict[str, str]:
                     "Delete that object file and rebuild before suspecting the cache."
                 ),
                 "because": DoubleQuotedScalarString("the rejected lesson named the wrong cause; the transcript shows the right one"),
-                "close_call": False,
             }],
         }),
         "maintenance-case.yaml": _dump({
@@ -1358,7 +1360,7 @@ def skill_examples() -> dict[str, str]:
         "sheet-skill-example.yaml": _dump({
             "version": 1,
             "items": [
-                {"id": rid, "verb": "route", "dest": f"new-skill:{EXAMPLE_SKILL}", "close_call": False}
+                {"id": rid, "verb": "route", "dest": f"new-skill:{EXAMPLE_SKILL}"}
                 for rid in EXAMPLE_SKILL_LESSONS
             ],
         }),
@@ -1402,7 +1404,7 @@ def skill_examples() -> dict[str, str]:
             "version": 1,
             "items": [
                 {"id": rid, "verb": "route", "dest": "claude-md:rules:release-notes",
-                 "rules_paths": ["CHANGELOG.md"], "close_call": False}
+                 "rules_paths": ["CHANGELOG.md"]}
                 for rid in EXAMPLE_SKILL_LESSONS
             ],
         }),

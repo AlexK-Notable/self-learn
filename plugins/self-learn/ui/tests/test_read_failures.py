@@ -164,8 +164,8 @@ def test_a_verb_that_ran_is_not_reported_as_a_clear_bucket_when_the_read_after_f
 
 def test_a_lesson_list_that_could_not_be_read_after_a_verb_is_not_a_clear_bucket(tmp_path, monkeypatch):
     """gate 7 N-2: the read after the verb worked but the service could
-    not read the lesson list (`queue_error`): the redirect, and
-    `next_record_url`, go to the lesson itself, never "bucket clear".
+    not read the lesson list (`queue_error`): the redirect
+    goes to the lesson itself, never "bucket clear".
     Mutation: ignore `queue_error` -> the bucket-clear notice, red.
     Control: with the list read and nothing waiting, it IS bucket clear."""
     sb, (rec,) = _seed(tmp_path)
@@ -181,10 +181,8 @@ def test_a_lesson_list_that_could_not_be_read_after_a_verb_is_not_a_clear_bucket
     resp = c.post(f"/record/{rec.id}/action/confirm", data={"verb": "followup-done"}, headers=HX)
     assert runner.calls  # control: the verb ran
     assert resp.headers.get("HX-Redirect") == f"/record/{rec.id}"
-    assert routes.next_record_url(sb.ledger, "skill", "s", rec.id) == f"/record/{rec.id}"
     answer.pop("queue_error")
     answer["next_id"] = None
-    assert routes.next_record_url(sb.ledger, "skill", "s", rec.id) == f"/?notice={routes.NOTICE_BUCKET_CLEAR}"
     resp = c.post(f"/record/{rec.id}/action/confirm", data={"verb": "followup-done"}, headers=HX)
     assert resp.headers.get("HX-Redirect") == f"/?notice={routes.NOTICE_BUCKET_CLEAR}"
 

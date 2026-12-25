@@ -412,10 +412,10 @@ def _routed(home: Path, rid: str) -> None:
 
 
 def _fire(home: Path, rid: str, *, line: int = 2, outcome: str = "suspected-violation",
-          session: str = OTHER) -> str:
+          session: str = OTHER, presence: str | None = None) -> str:
     before = {e.get("nonce") for e in telemetry.read_events(home)}
     telemetry.spool_event("fire", record=rid, origin=f"transcript:{session}#L{line}",
-                          outcome=outcome)
+                          outcome=outcome, presence=presence)
     telemetry.flush(home)
     return next(e["nonce"] for e in telemetry.read_events(home)
                 if e.get("kind") == "fire" and e.get("nonce") not in before)
@@ -459,7 +459,7 @@ def test_a_suspected_violation_fire_is_an_input_once_and_never_after_its_case(le
     rid = "lrn-f0000001"
     _routed(home, rid)
     compliance = _fire(home, rid, outcome="suspected-compliance")
-    nonce = _fire(home, rid)
+    nonce = _fire(home, rid, presence="absent")
     _configure_steward(home)
 
     rows = steward._suspected_violation_inputs(home)
@@ -478,6 +478,7 @@ def test_a_suspected_violation_fire_is_an_input_once_and_never_after_its_case(le
     assert result.status == "applied", result
     # the brief showed the event, its resolved pointer and an excerpt
     assert f"  event {nonce}: " in seen[0]
+    assert "rule presence: absent" in seen[0]
     assert f"ref: session {OTHER}" in seen[0]
     assert "L2 assistant:  <- this line the kill command matched its own shell" in seen[0]
     record = Record.from_path(ledger_ops.find_record_path(home, rid))

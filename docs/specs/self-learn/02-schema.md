@@ -907,11 +907,32 @@ skills:
                  authored_sha256: <hex>, reference_pack: anthropic-2026-11-15}
     retired: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent}  # only when retired
     renamed_from: [<old name>, ...]                                 # optional
+    renamed: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent, from: <old name>}
+                            # the latest rename (2026-12-24)
     retire_requested: {at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}  # optional, live rows only
 vetoed:
   - {name: <name>, at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}  # S-110
   - {name: <name>, at: <iso>, statement: stmt-xxxxxxxx}              # written before it
 ```
+
+*(Added 2026-12-24.)* A rename writes `renamed` (when, by whom, answering which
+case, from which name; `from` is one of `renamed_from`), and later updates of that
+skill keep it. A skill written after a retirement under the same name does not
+inherit it. The inbox shows a rename from that stamp, as one event, and offers to
+undo it only while the skill is live. A row renamed before then has none: its
+rename is shown only while the newest skills-root write of the skill is the rename
+itself.
+
+**Rollback note for `renamed` (2026-12-24).** A registry parser from before this key
+rejects the unknown row key, and with it the WHOLE file: every owned and registered
+skill, their routes and their inbox events are refused after the first rename that
+wrote a stamp. Before running such code, a reviewed ledger migration must remove
+`renamed` from every row of `skills`, keep all rows and every other field
+(`renamed_from` included), and be committed while the newer parser still runs; or
+keep the newer parser when reverting the rest. Code from before S-159 also needs the
+`reference_pack` step below: each removal alone leaves the file unreadable to it.
+The registry then no longer holds the rename's own date, actor and case; after a
+later edit `last_write` does not say them either, and `renamed_from` has names only.
 
 **S-159: authoring reference provenance.** Every successful full write and newly
 owned route scaffold records `reference_pack` in `last_write` and the nested
@@ -1179,7 +1200,9 @@ cited cases exist — and DROPS an entry that fails, naming it in the report's
 "Refused / could not do" section; nothing about questions refuses a run. A
 reply to an ask is a statement with `answers.kind: question` and `answers.ref`
 the ask's id; phase B receives every such answer, newest first, as the staged
-`answers.yaml`.
+`answers.yaml`. *(2026-12-24)* A value of an answer (its scope's included) the
+secret scan matches, as stored or as YAML writes it, is withheld there and the rest
+of its row is staged unchanged, so a stored answer never refuses a run.
 
 *(Added 2026-10-31, S-103.)* **A question that registers a host.** An
 ask may carry `register: {path, mode, kind?}`: a plain yes to it registers that
@@ -1484,7 +1507,8 @@ not recorded.
 always-loaded lines fire.** Two more rows in `catalogue_health`, built by code from the
 report's `skill_loads` block and the tracked `skill-load` and `fire` events (11 §4.3),
 never a model. **`skill-not-loaded`**: `value` is `[{skill, placed, owner, last_loaded}]`,
-each skill bucket holding placed lessons that no observed session loaded in `window_days`
+one entry per skill file with lessons compiled from any bucket and no observed
+loads in `window_days`
 (30, or the days observed when observation began later; `observation_start` says when).
 `owner` is `self-learn` (a live `owned-skills.yaml` row), `registered`, or null. Before any
 observation the row is `state: not-observed` and lists nothing. *(Added 2026-12-08, S-252.)*
@@ -1494,7 +1518,7 @@ Each entry also carries `text_last_written` (the skill's `last_write.at` in
 window: the overseer leaves a settling skill's description alone and reports the day its
 window ends, and treats a skill whose rewritten text had a full window and still reached no
 session as one a further rewrite will not fix. **`fired-lines-skill-loads`**:
-for each always-loaded line with a `fire` in the last 30 days (a replaced lesson's fires count
+for each always-loaded line with a qualifying `fire` (11 §4.3) in the last 30 days (a replaced lesson's fires count
 for its successor, as in `no-fire-always-loaded`), `fired_sessions`, `observed_sessions` (those
 whose transcript a sweep read or that have a load on file), `not_observed`,
 `sessions_with_no_skill_load`, and `skills`: `[{skill, sessions}]` for every skill loaded in at
@@ -1502,7 +1526,7 @@ least one of the observed sessions, most first, at most eight (`more_skills` cou
 A fire and a load meet on the session id: a fire's `origin` is `transcript:<session>#L<n>`, or
 `transcript:<session>/subagents/<file>#L<n>` for a subagent's line, and a `skill-load` event
 carries the same `<session>` for a load in the session or in any of its subagents.
-`unjoinable_fires` counts fires in the window whose origin names no transcript. The overseer's
+`unjoinable_fires` counts qualifying fires in the window whose origin names no transcript. The overseer's
 phase-B prompt says what both rows mean (`health.SKILL_LOAD_FACTS_DOCTRINE`): for a skill no
 session loads, it rewrites the description of a skill self-learn owns or has registered, writes
 a notice for the project of a skill it does not own (or names it in the report), and weighs
@@ -1930,11 +1954,29 @@ inbox's two options; refused from an agent's shell, 64). `--keep` writes the
 hash of the edited sections 1-4 into `decided_sha256`, so the edit becomes
 the case's account. `--restore` puts back sections 1-4 from the newest
 commit of the file whose own frozen part matched its own `decided_sha256`
-(a read of the ledger's history), keeping sections 5 and 6 as they are now,
-and that hash. Both run under the ledger lock and commit once (a restore
+(a read of the ledger's history), and that hash. Sections 5 and 6 are
+append-only, so each stays as the file has it now only when the file marks
+it beyond doubt (its heading and the next one are there once, in order) and
+it begins with everything that commit holds there; otherwise that commit's
+section is put back. Both run under the ledger lock and commit once (a restore
 that puts back exactly what HEAD holds writes the file and commits
 nothing). Exit 0; 2 an unknown case, or one that passes its check; 3 no
-commit matches; 10 held.
+commit matches, or `--keep` on a file that no longer reads as a case; 10
+held.
+
+*(2026-12-24.)* The edit may have damaged the file itself: a header that
+is not valid YAML, or a section heading taken out or added. Such a case is
+judged by the header of its newest commit that has a readable one, so it
+keeps its hold and its inbox item. `--keep` refuses it in a sentence that
+says to put the header and headings back first; `--restore` works, by the
+rule above for sections 5 and 6, and takes a header that no longer reads
+from the same commit. Nothing is written unless the result splits into its
+six sections, passes the freeze check and lost no committed line. While git
+cannot say what an unreadable header was, the lessons last known to be held
+stay held; when none are known, every question about holds is refused until
+the next read. A case file with no readable header in the worktree or in
+any commit holds no lesson anyone can name; it is listed with the
+hand-edited parked cases all the same.
 
 ```yaml
 ---
@@ -2653,7 +2695,7 @@ PDT: "fix the rest of 3".)*
   parsing, the case writer or validation); when any was dropped, the
   report's "Decided in the user's stead" gets `- decisions: <kept> of
   <staged> reached the ledger; <dropped> dropped (named under Refused /
-  could not do)`, and `overseer run`'s text line, its notification and
+  could not do)`, and `overseer run`'s text line and
   its `--json` `status_text` read e.g. `applied (0 of 3; 3 dropped)`. The
   machine `status` value (`applied`) and its exit code are unchanged; the
   JSON also carries `decisions_staged` and `decisions_dropped`. The
@@ -2873,7 +2915,11 @@ model parked keeps its own reason.
 `NOT_REPO_TRUTH` disposition): `case, opened_at, actor, kind, trigger,
 outcome, records[], supersedes, superseded_by, parked_for, parked_reason,
 provisional, presented_count, dependency_refs[], last_observation_at`. The
-overseer samples from it and never rereads the catalogue.
+overseer samples from it and never rereads the catalogue. A row also says
+whether the file passes its freeze check (`frozen_ok`) and whether no
+readable header exists for it, in the file or in any commit
+(`unreadable`). A row whose history git could not read is `unsettled`, and
+is built again on the next read.
 
 ### 3a.3 User-statement store
 
@@ -2897,7 +2943,9 @@ a new line naming the line it amends.
 ```
 
 - `verbatim` is the user's words, unedited; secret-scanned on write, refused
-  if it trips.
+  if it trips. `answers.text`, the question, is scanned too, and a match in it is
+  replaced by `[withheld]`: the question is not the user's words, so it never
+  costs them their answer *(2026-12-24)*.
 - `answers.kind` ∈ `proposition | question | instruction`; `answers.ref` is
   the thing it answers (a user-model entry, a case, a record, or null).
 - `source.message_ref` is `transcript:<session-id>#L<n>` (the miner's own
@@ -3196,6 +3244,19 @@ run gets as far as writing a run record; an attempt that fails before that
 has them in its journal lines only (`phase-a-returned`, `phase-b-returned`,
 `transient-retry`). Counts only, never text; no row when
 `sdk.capture_sessions` is off.
+
+**Which model answered.** A model setting names a family, so what was asked
+for no longer says what ran. A record of a model call therefore carries
+`models`: `{asked, answered}`, `asked` the model the request was made with
+and `answered` the distinct ids the replies named, in the order seen. It is
+on each steward `attempts` row (and its `transient_retry`), on the row that
+closes an attempt in the steward's journal (over its calls), on the overseer's
+`phase-a-returned`, `phase-s-returned`, `phase-b-returned` and
+`transient-retry` journal rows, on the mine's journal row (over the run's
+calls) and each `calls/<session>.json` of its run folder (12), and on the
+rows of `<cache>/lesson-titles/journal.jsonl` and
+`<cache>/portrait/journal.jsonl`. There is no field when no reply named a
+model, and none on rows written before it existed.
 
 ### 3a.6 Transcript refs (the checked pointer)
 
@@ -3630,7 +3691,7 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 |---|---|---|
 | `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal** | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
 | `reconsider` | a record a later observation brought back (unchanged) | `observation:<obs-id>` |
-| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `moment`, optional `line_format`) | `fires:<nonce>,<nonce>…`, sorted |
+| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
 entry UUID, emitted by session landing when available. `line_format:
@@ -3800,7 +3861,9 @@ byte-identical across a run's packets). Under `### brief: <id>`:
    entry uuid is marked as one moment and not excerpted again. For a
    `suspected-violation` input the pack is `[suspected violations]`: each
    event's nonce (what a sheet item names as `event`), time, outcome,
-   pointer resolved, and an excerpt.
+   pointer resolved, and an excerpt. The pack also shows the event's
+   `presence` (`present`, `absent` or `unknown`, defaulting to `unknown`)
+   without removing any suspected violation.
 4. `[closest existing lessons]` — §3a.7 `nearest`, 5 lessons, any status,
    each with status, destination when routed, bucket, headline and score,
    and whether the ranking used meaning or word search only.
@@ -4443,7 +4506,7 @@ refused when the premise is written (`bad-line` for an agent). One module,
 |---|---|---|---|
 | `path` | `path` | `os.lstat` | exists, type, symlink target |
 | `file-match` | `path`, and one of `contains` or `line` (a literal) or `lines: "<a>-<b>"` | reads at most 256 KiB | `present`/`absent` for a literal; the sha256 of the line range |
-| `json-key`, `yaml-key`, `toml-key` | `path`, `key` (dotted) | parses the file, reads one key | the value when short and secret-scan clean, else its sha256 |
+| `json-key`, `yaml-key`, `toml-key` | `path`, `key` (dotted) | parses the file (YAML and TOML in a separate process, rule 2), reads one key | a single value when short and secret-scan clean, else its sha256; a section or list is its sha256 only (rule 5) |
 | `systemd-show` | `scope: user\|system`, `unit`, `property` | `systemctl [--user] show -p <property> --value <unit>` | the value |
 | `package` | `name` | `pacman -Q <name>` | the version |
 | `which` | `name` | `shutil.which` on the probe's PATH | the resolved path, or `not-found` |
@@ -4459,16 +4522,27 @@ Every probe obeys these rules, enforced by the runner, not by the writer:
 2. Commands are argv lists built from validated fields, never a shell string.
    stdin is `/dev/null`, the environment is scrubbed, `LC_ALL=C`, and each
    probe has 5 seconds. A probe that blocks fails; it never hangs the sweep.
+   *(S-259:)* A YAML or TOML file is parsed by self-learn's own Python in a
+   second process, given the bytes on stdin, that may use 1 GiB and is killed at
+   the bound: about a kilobyte of nested YAML merge keys kept a thread of
+   `serve` computing until a restart, and one long dotted TOML key took over
+   3 GB. A program that times out three times in a row is not asked again in
+   that sweep (each probe was bounded, the sweep was not: a hung `systemctl`
+   cost up to 15 s a lesson with the steward waiting), and neither is a file
+   whose parse did.
 3. **Credential paths are refused** when the premise is written: a basename of
    `.env` or `token.env`, `.credentials.json`, `hosts.yml`, an `id_*` key, and
    anything under `~/.ssh`. A path is absolute or starts with `~/`; a path
-   with a `..` part is refused. *(S-113:)* **No probe reads
+   with a `..` part is refused. *(S-259:)* So are the files that only hold a
+   login (`.authinfo`, `.msmtprc`, `.s3cfg`, `.my.cnf`, `.boto` and their
+   kind); shell files are not. *(S-113:)* **No probe reads
    the kept copies of model sessions** (`<cache>/sessions/`, the steward's
    own read fence, `Containment.read_denied`): the runner refuses a path
    whose resolved form lies there, a link into it included, as
    `unavailable` ("the path lies in a directory this caller may not
    read"), in the steward's `premise_probe` tool, the nightly sweep and
-   the `premises` verb's apply-time probes alike. Otherwise a `file-match`
+   the `premises` verb's apply-time probes alike (S-259: and in
+   `self-learn premises check`, which had been missed). Otherwise a `file-match`
    would answer yes or no about another run's session.
 4. **`unavailable` is its own answer.** A probe that cannot read its target
    (file gone, unit unknown, `systemctl`/`pacman`/`git` missing, timeout,
@@ -4499,8 +4573,21 @@ Every probe obeys these rules, enforced by the runner, not by the writer:
    PATH directory lies on an absent mount (`unavailable`, not
    `not-found`). The cause is kept on the sweep's observation row
    (`cause`, `mount`, and `absent_since`, carried from row to row while
-   the same mount stays absent).
+   the same mount stays absent). *(S-259:)* A probe never walks below an
+   automount point that is not mounted, a link into one included: that would
+   mount it, over the network for a share (rule 1); `which` asks this of the
+   program's own path too, which may be such a link. It answers
+   `mount-absent` without looking. `/run/media` is exempt from the rule that
+   refuses `/run`, so a removable drive can be asked about at all.
 5. Every stored value passes the secret scan or is stored as a hash only.
+   *(S-259:)* A key probe shows a single value only. A section or list is
+   compared by hash and never shown: `db` would answer what `db.pass` is
+   refused for. Neither is a value that has a secret's name beside it or beside
+   anything above it: a later list item (`--pin`, `4711`) or another value of the
+   same mapping (`{"name": "SMTP_PASS", "value": {"raw": …}}`), nor the list item
+   after a login option (`-p`, `-a`, `-u`, `--user`), nor any value holding `name=value`, `name: value` or `name
+   value` where a key probe would refuse the name, nor one with a login option
+   (`-p…`, `-u name:value`), nor `name:value` under a login key.
 
 The steward still has no Bash tool. It runs probes through a read-only MCP
 tool, `premise_probe`, on its session (`SessionSpec.mcp_toolset`, the way the
@@ -4788,9 +4875,10 @@ whole file's hash; never `host.<path>.head`, which moves on every commit.
   last three per probe and per placement premise (`NOT_REPO_TRUTH`). Losing
   the cache delays a trigger by a day; the baseline is on the record.
 - **`self-learn premises check [--id lrn-…] [--json]`** is a read verb: it
-  runs the probes and the placement checks now and prints, per premise, the
-  claim, the baseline, the current value and the verdict (`holds`, `moved`,
-  `unavailable`, `no-probe`). It writes nothing, not even the cache, so it
+  runs the probes and placement checks now and prints each claim, baseline,
+  current value and verdict (`holds`, `moved`, `unavailable`, `no-probe`), except
+  that `@canon` shows the last sweep's recorded observation and its date.
+  It writes nothing, not even the cache, so it
   is safe on the live ledger under the standing override prefix, and it
   works with `premises.enabled` false.
 - `doctor` and `--selftest` gain one row: probes `unavailable` on three
@@ -5155,11 +5243,36 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   sees them, which is what its jobs run with. A lesson's page reads
   (`locate`, `record`, `lessons`, `buckets`, `bucket`) and an inbox
   item's page reads (`inbox-item`, `packet`, `weekly-report`,
-  `host-state`) are below.
+  `host-state`) are below, and then the remaining pages' reads.
   Nothing that writes to the ledger, takes the commit lock, or starts a
   job or a model call is ever offered. An inbox item's packet is offered
   for ledger-only items and for transcript quotes within the budgets below.
   Named files and larger transcript reads go to a command the UI can stop.
+- **`rule-use`** (2026-12-24). Optional integer `days` (1–36500, default
+  30). Returns `as_of`, `window_days`, earliest inventory `observed_since`,
+  `observed_sessions`, `unobserved_sessions` (dated sessions only),
+  `look_back` (`complete` and `files_left`, null remaining count before
+  initialization or when unavailable) and `rows` for every live rule with its place, routing
+  and compiled word count (null for scripts). In the trailing UTC window
+  `reached` counts distinct observed sessions overall and per way (11 §4.3).
+  `set_off` counts sessions with on-demand rules loads, skill opens or hook
+  messages. An unconditional rules file has no observable trigger. Only
+  hooks have warning and block totals. A silent hook leaves
+  no trace. Unobservable figures have `observable: false` and null counts.
+  `judged` counts the nightly reader's sampled opinions from filed `fire`
+  events with evidence of presence. `judged_absent` and `judged_unknown`
+  give the same figures separately for absence and unknown presence.
+  All three include predecessor checks. For older events without `presence`,
+  consult the session inventory for the original id before following any
+  replacement. A missing hook or reference id leaves presence unknown
+  (11 §4.3). Even a credited check cannot prove compliance.
+  In `came_back`, `open` counts undecided `recurrence-suspect`
+  nonces of any age. All other fields use the original report time within the
+  window, with `reported = accepted + dismissed + open_in_window`.
+  Only judgements follow replacements. `still_holding.last_at` gives the
+  latest manual mark regardless of window (only its date survives).
+  `reach_by_configuration` gives the current static verdict and reason
+  separately, null outside the check's domain.
 - **Refusals.** `unknown-read`, `wrong-home` (the request names another
   ledger than the service serves), `bad-request` (another version, a
   malformed request, an argument the listener does not know), `busy`
@@ -5341,11 +5454,17 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `weekly-report` (`date`, default the latest): `{text, error, dates}`;
     a `date` that is not `YYYY-MM-DD` is "no such report", never a path;
     `dates` are the dated reports, newest first.
-  - `host-state`: `{sentinel_mtime, next_job}`: the autosync-pause
+  - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
     than one tick (a service that stopped leaves its last heartbeat
-    behind).
+    behind). `next` lists `{job, at, why, held}` for mine, steward and
+    overseer in that order, or `[]` without a fresh schedule. `at` is the
+    same local ISO time as in the sentence, or null if the preview failed.
+    `held` is true for an active due-check hold or a failed preview.
+    `why` gives the failure or hold cause, otherwise the scheduling
+    explanation when present, or null.
+    A switched-off job keeps its row with `at: null` and `why: "switched off"`.
 
   **Transcript evidence within a packet budget** *(S-211)*.
   The service builds ledger evidence and quotes it can resolve within its
@@ -5438,6 +5557,144 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   Hermes database opened read-only. Inbox collection can check
   `systemctl --user is-active`, and case history can run `git log` and
   `git show` for a hand-edited case.
+- **The remaining pages' reads.** Every date is a local calendar day, and
+  a value nobody recorded is null, never zero.
+  - `library` (`scope` and `name` together, default the user's own place;
+    `view`, `kind`, `cursor`, `limit` 1 to 50, `overview`, `all`):
+    `{as_of, places, place_count, totals, kind_totals, selection, matching,
+    next_cursor, restarted, rows}`. A lesson is in exactly one state:
+    `active`, `pending`, `postponed`, `retired`, `replaced` or `rejected`;
+    `seen` (active, with a sighting nobody has settled) is counted beside
+    `active` and is part of it. A place's `counts` and the `totals` count
+    the states, the place's `kinds` and `kind_totals` every readable lesson
+    by its kind (its type when it has none), whatever its state. `view` is
+    a state, `seen`, or `place` (default): the active lessons of the chosen
+    place. Every other view takes all places. `overview` gives the user's
+    place and the three fullest others, and no rows.
+    With `all`, every matching row comes in one answer: without a place,
+    of every place, with one, of that place whatever the view; without a
+    `view`, in every state. It takes no `cursor`, `limit` or `overview`.
+    Its rows leave out the lesson's text and quotes and `reason_ref`, and
+    carry `{id, scope, name, status, category, kind, type, source,
+    created_at, destination, variant, placement_class, rules_topic,
+    first_routed_at, routed_at, sightings, seen_open, first_seen,
+    last_seen, confirmed, origin, supersedes, superseded_by,
+    display_title, title_revision, title_origin}`: `sightings` as the
+    lesson counts them, `seen_open` the unsettled later sightings of an
+    active lesson with the first and last of their times, `confirmed` its
+    confirmed repeats, `origin` the `{session, at}` of its first evidence,
+    `first_routed_at` the first placement of a lesson since moved.
+  - `host-add-info` (`scope`, `name`): what registering a project's
+    folder as a host needs.
+  - `decisions` (`from`, `to`, at most 366 dates; `day`, `kind`, `cursor`,
+    `limit` 1 to 50; `outcomes`): the decided inbox items and weekly
+    reports of the range, with `days` and `by_kind` counting them over the
+    whole range. `outcomes` adds `by_outcome`, which reads every case file:
+    the cases opened in the range by outcome group (`use`, `no`, `later`,
+    `kept`; `unknown` for a verb in none), whoever decided them.
+  - `nightly-run` (`run_id`; `case_id` or `cursor`; `limit` 1 to 200,
+    default 8; `reasons`): one completed steward run's cases, `total` and
+    `outcomes` over the whole run. A row's `reason_excerpt` is the opening
+    of the reason. `reasons` reads each case of the page again and adds
+    `because`, the whole reason, with `question` and `confidence`: what
+    `case-reason` says, null for a case that does not read or fails its
+    freeze check.
+  - `case-reason` (`case_id`): that one case's `{id, outcome, question,
+    verb, confidence, because, excerpt}`, or `{id, error}`.
+  - `weekly-archive` (`before`, `limit` 1 to 12): the past weekly reports.
+  - `summary-state` (`kind`, `ref`, `packet`): the state of one written
+    summary.
+  - `nightly-week` (`end`, default today): seven dates ending at `end`,
+    each `{date, state, runs, unfinished, total, outcomes}` counted from
+    the steward runs completed on it, with `case_days`, `metrics` (hours
+    from capture to first decision; the share of the placements of the 90
+    days up to `end` replaced or retired since, each judged by its first
+    removal after the placement counted), `earliest` and `unreadable_runs`.
+    `state` is `recorded`; `unavailable` (a run record of that day has no
+    cases, or some record could not be read and nothing is known of the
+    day); `unfinished` (no run completed that day and `unfinished` runs
+    started on it and never completed, the running one included); or
+    `no-run`.
+  - `job-days` (`from`, `to`, at most 366 dates, default the last 21):
+    `{from, to, earliest, days: [{date, jobs}], unreadable_runs}`, each day
+    with one entry for each of `mine`, `worker`, `hosts`, `premises`,
+    `maintenance`, `user-model`, `steward`, `overseer` and `titles`:
+    `{state, runs, failed_runs, started_at, finished_at, secs, reason}`. A
+    run belongs to the day it finished, or, never finished, the day it
+    began; one started by hand counts, a dry run or a preview does not.
+    `state` is that of the day's last run that started its work: `ran`,
+    `failed` (a steward or overseer run that finished and carried out none
+    of its decisions, all of them refused, included), or `unfinished` (it
+    stopped, is still going, or left work a later run takes up again). A day without such a run is `held` (something
+    outside the job kept it from working: a login, the flood gate, a week
+    already reviewed), `skipped` (it had nothing to do, was off, or was
+    already running), or `no-record`, which has no other field: the sources
+    hold nothing, which is not "did not run", since the journals are cache
+    files. `earliest` gives, for each job, the first day the sources cover;
+    a job they never covered is not in it. `runs` counts the runs that
+    started their work and `failed_runs` the failed ones among them, both
+    null on a day with title or learning calls made by hand, which nobody
+    records the passes of; `secs` is null when a run's length is not known.
+    `reason` is a short category, with an exception's type at most, or a
+    sentence self-learn's own code wrote whole: never what an exception, a
+    failed call or a transcript said.
+    Counts are there only when a source holds them: `sessions`,
+    `new_lessons`, `seen_again` (mine); `proposals` (worker); `calls`,
+    `failed_calls` (steward, overseer, titles, user-model, whose
+    conversations with the person are not the job's); `unfinished`,
+    the lessons still open, and `decided`, the cases of the runs completed
+    that day by outcome group as `nightly-week` names them (steward). A run
+    taken up again on a later day has its calls and models on the day that
+    made them, and none where no source says which day that was. `models` is a list of `{asked, answered}`, one for each model asked for
+    (§3a.5). The sources are `serve.journal.jsonl`, each job's own journal
+    in the cache, and `cases/runs/` as committed at HEAD, which goes back
+    furthest;
+    `unreadable_runs` names the run records that do not read.
+  - `health-detail` (`details`): `metrics`, `budgets`, `jobs`, `checks`
+    and `warnings`. A job's row is its latest journal row; the steward's
+    `notes` name the decisions the ledger refused, from the latest summary
+    of each run, since a run writes its push row after its summary.
+    A row of `checks` is one check of the latest premise sweep:
+    `{lesson_id, label, expected, observed, state}`; `expected` is the
+    claim checked, null when the lesson no longer carries the probe that
+    was run. `details` adds `{lesson_title, scope, bucket, place, kind,
+    observed_at, reason, recent}`: `kind` is `probe`, `ledger` or
+    `placement`, `reason` why the check could not run or what a placement
+    check found, and `recent` that check's last observations, `{at, state,
+    observed}`, newest first, at most the three the sweep keeps.
+  - `user-model` (§3a.14–16) serves the You page. `reading.turns` and
+    `reading.conversations` count successful reading only. `reading.skipped`
+    gives passed-over turns, distinct conversations, and the first and last
+    skipped dates (`from` can be null for an older bookmark that lacks a start).
+    Beliefs keep their `strength` sentence and include `evidence` with counts
+    of supporting and opposing moments, distinct supporting conversations,
+    the first and last supporting dates, and a date per moment on each side.
+    `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
+    with `held` and `since`, the timestamp of its oldest active draft or null.
+    Foresight verdicts are counted by decision week (Monday dates, oldest
+    first), and each recent guess includes its reason and when it was made.
+    Evidence dates, skipped dates, and decision weeks use the owner's local
+    calendar.
+    `argued_past` gives summaries of cases outside the current `argued` list,
+    newest first, including the verdict and the person's answer, if any.
+  - `user-discussion` (`id`): one conversation about the model of the
+    user (§3a.15).
+
+  Two of the older reads carry more than their pages show. `report` has
+  `flow`, `{total, cells: [{source, outcome, placement_class, n}]}`: every
+  readable lesson in exactly one cell, `outcome` its state as `library`
+  names it and `placement_class` null unless it is active, so the cells
+  sum to `total`; and its `deferred` and `suspects_dismissed` rows carry
+  `scope`, `bucket` and the title fields. The conditions feed (§3a.5) carries
+  the deferred row with its lesson id, bucket name, due date and overdue
+  days, and without `scope` and the title fields. A `config` row carries `configured` (what `config.yaml`
+  holds for the key, as written, null for nothing), `active` (false when
+  the provider in use leaves the setting out), `env_var` and `hint` (the
+  values it takes, in words). Its `value` is what is obeyed: an
+  `overseer.skill_writing` the overseer reads as off is `off`, with the
+  reason in `note` and, when `config.yaml` cannot be read, the `source`
+  `unreadable (config.yaml)`. The settings page shows both, so neither
+  names a command (09 §2.7).
 - **The command** *(S-209)*. `self-learn read NAME [--args
   JSON]` prints, as JSON, what the listener answers for any read above,
   made by the same `reads.answer`, so the two cannot differ. The web UI
@@ -5482,7 +5739,7 @@ kind from it, the overseer classifies its own asks with `needs`/`because`):
 | `hold.money` | needs-you | money | no | `money@<episode start>` |
 | `broken.host` | needs-you | broken | no | `host@<episode start>` |
 | `broken.stopped` | needs-you | broken | no | intent id |
-| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner>@<episode start>` |
+| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model>@<episode start>` |
 | `conflict.case-tampered` | needs-you | conflict | no | case id |
 | `ask.<key>` (five) | needs-you | the ask's `because` | no | question id |
 | `approved.pending` | approved | – | no | the ask's (or code item's) subject |
@@ -5514,10 +5771,19 @@ else stead), statements and `attention/choices.jsonl` for answers,
 work, the steward's and overseer's journals and the miner's journal for
 holds (an episode starts at the first held row of its key after the last
 success on any surface, and ends at the next success or a newer
-`<cache>/attention/login-ok.json`), the heartbeat and `.intents/` for
+`<cache>/attention/login-ok.json`; a success is a model call that
+succeeded, so a run that made none, or whose calls all failed, ends
+nothing; the You page's reading opens one too, from the host's row for its
+night, and each of its calls that succeeded, in `<cache>/portrait/journal.jsonl`,
+ends one), the heartbeat and `.intents/` for
 `broken.*` (bounds: heartbeat 15 minutes stale while the unit is not active;
-a STOPPED intent 24 hours old; a job with no completed run for 72 hours and
-failures since, with no hold cause), the case index for tampered parked
+a STOPPED intent 24 hours old, an intent file that recovery cannot read or
+make sense of counting as STOPPED since it was last written, with a plan that
+only inspects it when `reconcile --clear-intent` would not act on that entry
+alone; a job with no
+completed run for 72 hours and failures since that no hold explains; the rules
+for a job's rows are below),
+the case index for tampered parked
 cases, `cases/runs/*.json` for run digests and their `attention_effects`
 (whichever runner wrote them: answer 5; a digest's refs lead with the
 run's case ids, then its decided lessons; *S-245:* a row that changed a
@@ -5535,7 +5801,43 @@ under an authority shows as its `decided.grant-use` item instead), the skill
 registry (writes, retirements and renames by the overseer or an agent), live
 project notices, the steward's latest unexplained-ledger-paths refusal, and
 `overseer/withdrawn.yaml`. Each source has a 0.5 s budget; a slower one
-keeps its items, marked `partial: true`.
+keeps its items, marked `partial: true`. One case that changed several
+instruction lines in a run is one item that names every line.
+
+**A job's completed and failed runs** (`attention._job_rows`). *Steward:* its
+closing row (the one with `decided`) is a completed run when nothing is
+unfinished and nothing held or stopped it; it is a failure when a commit
+stopped the run, when a close-out could not be written, or when every model
+call failed for a reason that is not a hold, even if the run then parked every
+lesson and closed. A run that only waits on a decision the ledger refused, or
+that made no call and only parked what earlier runs gave up on, is neither.
+The `steward.last-run` marker is written when the paperwork is closed, not
+when the work succeeded, so it dates a completed run only when no closing row
+with its time is in the part of the journal read; the row wins. *Overseer:*
+the row with `code` and `model_calls` is a completed run, except a week
+`closed` at the attempt cap (a failure when nothing landed, else neither). A
+run that ends `timed-out`, `refused`, `a-incomplete` or `runaway` without that
+row, or held for a cause that is neither login nor credit, is a failure; a
+failed phase S is not. A rehearsal's rows all carry `dry_run: true` and are
+not read.
+*Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
+page's reading* (`user-model`): the host's `job-finished` row, completed when
+its `result` is `ok`, a failure when it is `failed`; any other result, such as
+a night skipped because another reading was going on, says nothing. A
+`crashed` row in the job's own journal or in `serve.journal.jsonl` is a
+failure of its job.
+
+A hold explains a failure that names a login or credit cause, and a miner run
+whose calls all failed (its row names no cause) while a hold was open: one met
+by then, with no successful call since. A hold met later does not explain a
+failure that came before it. It explains nothing else: a crash, an
+approval an agent has claimed and a recorded outcome stay visible while a hold
+is open. An agent's `done` on a
+`broken.job` item does not outlive the job's next failure: the item is open
+again, under the same id, and says what the agent reported and when. Once the
+cause of a `broken.job` or `broken.stopped` item is gone, its *Done by an
+agent* item stays, and so does its approved item while a session holds a live
+claim on it.
 
 **Seen and the state.** `<cache>/attention/seen.json` maps an item id to the
 `updated_at` seen (a lost or corrupt file only shows items once more).
@@ -5633,6 +5935,9 @@ lock, secret-scans each (a hit stores `text: null` and the rule in
 `redacted`), and commits. When the ledger is STOPPED it keeps the rows in
 `<cache>/workspace/<item-id>/pending.jsonl` (`t: null`); the next append
 that gets the lock seals them first, in order, and removes the file.
+The first flush saves a separate `pending_id` for each queued row before
+numbering it and carries that id into the transcript so a retry skips
+rows whose ids are already there.
 
 **The other inbox files** (each append-only and committed):
 `attention/choices.jsonl` (`{id: chc-…, at, item, item_kind, subject, how,
@@ -5894,7 +6199,7 @@ its `args` (`skill write` from its recorded `--from` folder, refused, 3,
 when that folder is gone; `skill veto` too); `decided.withdrawn` → `overseer.conversation.reopen`. Every
 other kind has none (3). Person-only inverses run under
 `grants.authorize` from an agent's shell. Each undo or redo seals a
-workspace row `kind: undo|redo`; `redo_offered` reads the last one.
+workspace row `kind: undo|redo`; the item's `undo.redo` reads the last one.
 
 **The steward re-decides** (§3.4.5). `_ASK_ANSWER_OBSERVATION_RE` and
 `_ASK_OVERTURN_OBSERVATION_RE` accept the observers `overseer|human|agent`
@@ -6018,9 +6323,13 @@ from and the times it did not hold.
   picked, situation, shows, mood, call}`. A quote that is not in the turn, or a
   row that trips the secret scan, is dropped. `call: {before, did}` is a
   decision as it stood before they made it, and what they did. A
-  `{op: read, through, turns, sessions, refused, passed_over?}` row committed
+  `{op: read, through, turns, sessions, refused, passed_over?, from?, turn_ids?}` row committed
   with each stretch is the bookmark. A stretch that fails three times for its
-  own sake is passed over; a missing login or quota never counts.
+  own sake is passed over and records its start in `from`; a missing login or
+  quota never counts. An unreadable transcript keeps its earlier bookmark in
+  the cache until its waiting turns are handled or the transcript disappears.
+  While a retry is pending, committed reading rows record `turn_ids` to avoid
+  replaying resumed or forked copies.
 - **Foresight.** Decisions newer than what the model learned are guessed from
   the model first; a second session compares (`same | partly | different`).
 - **Distilling.** Runs when eight moments are new, when the person answered
@@ -6046,7 +6355,9 @@ from and the times it did not hold.
   principles in order, then the beliefs, each with its limits, its evidence and
   whether they have seen it. Nothing waits for them to look.
 - **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
-  a night before the steward, at most four stretches. `self-learn user-model
+  a night before the steward, at most four stretches. A night that fails, for
+  any reason, says why on the page, and its result is `failed` or a crash (`ok`
+  otherwise), which the inbox reads (§3a.11). `self-learn user-model
   learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
   on), `models.user_reader`, `models.user_distiller`.
 
@@ -6083,9 +6394,12 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. While a conversation holds an unapplied draft, the change is the
-  person's to make: the distiller does not read it, and may not touch the
-  entries, paragraphs and questions the draft would change.
+  new one. For 14 days after the open draft was written, the distiller leaves
+  its proposed entry, paragraph and question changes to the person and
+  defers reading the conversation. After that, those holds end and the
+  conversation becomes eligible for the next nightly reading. The draft
+  remains open and can still be applied if it fits. The You page's read
+  always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. Once a line it made has been changed again, there
   is nothing to undo.
@@ -6099,7 +6413,8 @@ What the person confirmed, wrote, applied, put back or turned down ("not me"),
 and the paragraphs they settled, stands against ordinary changes, but not for
 ever. The distiller may make a case against one (`portrait/challenge.py`), at
 most three a night. The kept order and the answered questions are not open to
-this; an unapplied draft's lines are not either.
+this. An open draft's lines are also protected while its 14-day hold lasts
+(§3a.15).
 
 - **The bar, checked in code:** at least five moments holding their own typed
   words, all from after the day they settled it, from three conversations on
@@ -6275,48 +6590,9 @@ approved in the live ledger. **This raises the bar; it is not proof against
 someone who controls the machine and can forge all local records.**
 Cost is reported when available; count/time/turn bounds do not promise a dollar price or dollar ceiling.
 
-S-160 path derivation (2026-11-16): read checks track bindings separately in
-functions and comprehensions. Elements retain their provenance through `sorted`,
-`reversed`, `list`, `tuple`, `set`, `filter` with a lambda or named predicate,
-comprehensions and generator expressions. A collection variable must qualify at
-every assignment; mixed unsafe elements, unknown sources and mutation through an
-alias invalidate its provenance. Relative literals retain the existing read-only
-path policy; they do not become caller-derived paths for helper parameters.
-A named helper parameter qualifies only when every direct call supplies a
-caller-derived argument in that position (including keyword calls), and any
-default is caller-derived. Rebinding the parameter is checked as another source.
-Functions used as values, decorated functions, and calls using unpacked arguments
-do not supply parameter evidence. A named filter predicate is a function used as
-a value: filtering preserves the collection's elements, but does not certify the
-predicate's parameters. Ordinary recursion may qualify if every call edge does;
-recursive generators are refused as unbounded. These facts only satisfy the path
-screen; all module, command, credential, effect and approval gates still apply.
-
-Collection escape (D1): placing a derived collection inside a display, an
-attribute/subscript store, a lambda body, return/yield, or a global/nonlocal
-binding invalidates it and its plain-name aliases. Unbound methods and call
-arguments also invalidate it, except qualifying helper parameters and the
-read-only builtins `sorted`, `len`, `print`, `reversed`, `enumerate`, `zip`, `str`,
-`any`, `all`. `min` and `max` may return an argument itself, so they count as
-escapes. Boolean operands and conditional-expression branches also escape unless
-the expression is directly the test of an `if` or `while` (the independent
-unbounded-loop refusal still applies to `while`). A helper parameter may carry collection elements only
-while every call/default qualifies and the helper does not let it escape. These
-checks repeat until helper calls and aliases agree; class-body stores count as
-escapes, including a store shadowing the outer name. An alias with mixed
-assignments still counts as a possible reference to the original collection
-when it escapes, even though the alias itself does not qualify for reads.
-Pattern matching may bind an alias; binary operators and comparisons may call
-user code implicitly. Those uses also invalidate collection derivation.
-
-Upward path navigation (`parent`, `parents`, `anchor`, `root`, `drive`, and
-`os.path.dirname`) never carries derivation. `resolve()` and `absolute()` retain
-it until upward navigation follows. Appended path components must be known
-relative values without `..` or an initial `dev`, `proc`, or `sys` segment
-(including leading `./`). This applies to `/`, `joinpath`, path constructors,
-`os.path.join`, and filename-changing methods. A second caller argument cannot
-be assumed to be a relative component. The caller's original path remains
-permitted, including the local device-state inputs used by the trial control.
+*(S-259, 2026-12-24: the path derivation the screen kept for Python scripts,
+written here on 2026-11-16, went with the rest of its Python analysis. The screen
+accepts Bash only; see 13 "S-259".)*
 
 Activation reruns the current screen against the exact reviewed bytes and refuses
 with named rules even if the approval is otherwise corroborated. It takes ledger then host lock,

@@ -63,7 +63,7 @@ class TestCreateApp:
 
     def test_default_runner_is_the_real_serialized_runner(self, tmp_path: Path) -> None:
         # U4 note: this assertion was updated from U3's seam-stub
-        # expectation (NotWiredRunner as the default) to U4's pinned
+        # expectation (a stub as the default) to U4's pinned
         # replacement (10 §3 task U4: "wire the real runner as the
         # default" in app.py) — U4's task brief names app.py as its own
         # file and this is the one test in this file that directly
@@ -190,7 +190,7 @@ def test_host_add_rechecks_adapter_before_running(tmp_path, monkeypatch):
     def read(home, scope, name):
         calls.append((scope, name))
         return info
-    monkeypatch.setattr(ledger, "host_add_info", read, raising=False)
+    monkeypatch.setattr(ledger, "host_add_info", read)
     uri = "/bucket/project/example/host-add"
     headers = {"HX-Request": "true", "HX-Target": "host-add-bar"}
     armed = client.post(uri + "/arm", headers=headers)

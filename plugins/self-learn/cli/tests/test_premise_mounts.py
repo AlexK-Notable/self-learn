@@ -139,6 +139,43 @@ class TestPathProbe:
         assert "automount" in obs.reason
 
     @requires.mount_table
+    def test_no_probe_walks_into_an_automount_that_is_not_mounted(self, tmp_path, disk):
+        # S-259: walking below such a point mounts it, over the network for a
+        # share. The files here exist, so an answer about them means the probe
+        # walked in; through a link counts too.
+        point, target = disk
+        target.parent.mkdir(parents=True)
+        target.write_text("x")
+        (tmp_path / "link").symlink_to(point)
+        trapped = penv(tmp_path, table(current={str(point): "autofs"}), path_env=str(point / "data"))
+        mounted = penv(tmp_path, table(current={str(point): "nfs4"}))
+        for path in (target, tmp_path / "link" / "data" / "notes.txt"):
+            for probe in ({"kind": "path", "path": str(path)}, {"kind": "file-match", "path": str(path), "contains": "x"}):
+                assert premises.run_probe(probe, mounted).state == premises.OBS_OK, probe  # control
+                obs = premises.run_probe(probe, trapped)
+                assert obs.cause == premises.CAUSE_MOUNT_ABSENT and obs.mount == str(point), obs
+        repo = premises.run_probe({"kind": "git-file", "repo": str(point), "path": "a", "contains": "x"}, trapped)
+        assert repo.cause == premises.CAUSE_MOUNT_ABSENT, repo
+        assert premises.run_probe({"kind": "which", "name": "notes.txt"}, trapped).cause == premises.CAUSE_MOUNT_ABSENT
+        # A program that is itself a link into the automount.
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin" / "tool").symlink_to(target)
+        target.chmod(0o755)
+        which = {"kind": "which", "name": "tool"}
+        assert premises.run_probe(which, penv(tmp_path, mounted.mount_table(), path_env=str(tmp_path / "bin"))).state == premises.OBS_OK  # control
+        obs = premises.run_probe(which, penv(tmp_path, trapped.mount_table(), path_env=str(tmp_path / "bin")))
+        assert obs.cause == premises.CAUSE_MOUNT_ABSENT and obs.mount == str(point), obs
+        # Looking at the point itself does not mount it.
+        assert path_obs(point, trapped).shown == "dir"
+
+    @requires.mount_table
+    def test_a_removable_drive_that_is_away_can_be_asked_about(self, tmp_path):
+        obs = path_obs("/run/media/nobody-self-learn-test/LABEL/notes.txt", penv(tmp_path, table()))
+        assert obs.cause == premises.CAUSE_MOUNT_ABSENT, obs
+        with pytest.raises(premises.PremiseError, match="never probed"):
+            path_obs("/run/user/1000/bus", penv(tmp_path, table()))
+
+    @requires.mount_table
     def test_the_longest_covering_mount_decides(self, tmp_path, disk):
         point, target = disk
         outer = tmp_path

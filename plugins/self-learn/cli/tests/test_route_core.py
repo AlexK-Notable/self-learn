@@ -878,3 +878,32 @@ class TestSequenceOrder:
         assert landed.status == "routed"
         after = spool_lines()
         assert len(after) > before
+
+
+@pytest.mark.parametrize("surface", ["teach", "route", "preview", "add"])
+@pytest.mark.parametrize("field", ["action", "unblocks_on", "note"])
+def test_follow_up_secret_refused(env, capsys, surface, field):
+    secret = "example -----BEGIN " + "PRIVATE KEY-----"
+    values = {"action": "check", "unblocks_on": "release", "note": "details", field: secret}
+    rid = "lrn-00011003"
+    if surface == "teach":
+        args = TestTeachRouteNewFlags.TEACH_ARGS + ["--route", "--dest", "skill-md"]
+    else:
+        seed_pending(env, rid)
+        args = ["route", rid, "--dest", "skill-md"]
+        if surface == "preview":
+            args.append("--dry-run")
+        elif surface == "add":
+            verbs.route(env.home, rid, dest="skill-md", no_push=True)
+            args = ["followup", "add", rid]
+    before = verb_subject(env.home)
+    args += ["--action" if surface == "add" else "--follow-up", values["action"],
+             "--unblocks-on", values["unblocks_on"],
+             "--note" if surface == "add" else "--follow-up-note", values["note"]]
+    assert cli.main(args) == (3 if surface == "teach" else 1)
+    err = capsys.readouterr().err
+    assert "private-key" in err
+    if surface == "preview":
+        assert secret not in err
+    assert verb_subject(env.home) == before
+    assert all(secret not in p.read_text() for p in env.home.rglob("lrn-*.md"))

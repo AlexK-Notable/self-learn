@@ -1166,6 +1166,14 @@ class TestCheck:
         rows = {r.premise_id: r for r in self._check(env, sw, record_id=A)}
         assert rows["p1"].confirmed == "yes"
 
+    def test_check_lists_the_last_canon_observation_without_counting_it_twice(self, env, sw, monkeypatch):
+        seed(env, A)
+        fact = premise_sweep._Fact(A, "@canon", "failing", "canon:abcd", "match", "similar")
+        monkeypatch.setattr(premise_sweep, "_canon_facts", lambda *args: [fact])
+        sw.sweep()
+        (row,) = [r for r in self._check(env, sw, record_id=A) if r.premise_id == "@canon"]
+        assert (row.verdict, row.confirmed, row.current_shown) == ("moved", "first-sight", "match")
+
     def test_it_writes_nothing_at_all(self, env, sw):
         """Not the ledger, and not even the cache: running it twice must not
         make a value that flaps look stable."""

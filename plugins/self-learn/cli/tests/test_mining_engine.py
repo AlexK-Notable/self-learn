@@ -158,6 +158,7 @@ class FakeOutcome:
     denials: tuple = ()
     failure_class: str | None = None
     transcript: dict | None = None
+    assistant_models: tuple = ()
 
 
 @dataclass
@@ -437,6 +438,18 @@ def test_e5_a_lesson_lands_as_a_pending_record_with_refs_and_steps(home, root, b
     assert items[0].verdict == "exact"
 
 
+def test_no_push_keeps_the_flush_local_and_reaches_the_worker(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1nopush-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()])
+    pushes, kicks = [], []
+    monkeypatch.setattr(miner.gitops, "push_pending", pushes.append)
+    monkeypatch.setattr(miner.worker, "kick", lambda home, *, no_push=False: kicks.append(no_push))
+    assert run(home).landed
+    assert "telemetry flush" in git(home, "log", "-1", "--format=%s").stdout
+    assert (pushes, kicks) == ([], [True])
+
+
 def test_e5_a_withheld_quote_lands_without_a_quote(home, root, backend, tmp_path):
     sid = "s2ffffff-0000"
     token = "ghp_" + "Ab12" * 10
@@ -500,6 +513,43 @@ def _flagged(monkeypatch, rid: str, turn: int = 2) -> None:
     def fake(index, stretches, *, cwd, entries=(), provider=None, records=None):
         return flags_mod.FlagResult((flags_mod.Flag(rid, turn, 4, 5, 0.9, None, 1.0, "rule"),), "lexical-only", "")
     monkeypatch.setattr(engine.flags_mod, "flag_rules", fake)
+
+
+def test_session_inventory_limits_flags_and_marks_fires(home, root, backend, tmp_path):
+    from test_mining_tools import put
+
+    present, absent, skill = "lrn-0000aaa1", "lrn-0000aaa2", "lrn-0000aaa3"
+    trigger = "The check failed on the export path."
+    put(home, skill, status="routed", scope="skill:inspect", bucket="skills/inspect", trigger=trigger)
+    hook, shelf = "lrn-0000aaa4", "lrn-0000aaa5"
+    for rid, dest, scope, bucket in ((hook, "hook", "user", "user"),
+                                     (shelf, "reference", "skill:inspect", "skills/inspect")):
+        record = put(home, rid, status="routed", scope=scope, bucket=bucket, trigger=trigger)
+        record.set_routing({**record.routing, "destination": dest})
+        record.write(home / bucket / "resolved" / f"{rid}.md")
+    for rid in (present, absent):
+        put_record(home, rid, status="routed", trigger=trigger)
+    # A delivered skill rule need not have a matching Skill call on the main log.
+    for sid, ids in (("known-0001", [present, skill]), ("empty-0002", []), ("older-0003", None)):
+        rows = session_rows(sid, host(tmp_path))
+        if sid == "empty-0002":
+            rows[-1] = asst(sid, 7, "I checked skills/inspect/ for examples.", host(tmp_path))
+        if ids is not None:
+            rows.append({"type": "attachment", "timestamp": _ts(sid, 8), "attachment": {
+                "type": "instructions", "files": [{"content": f"- Test. *({rid})*"} for rid in ids]}})
+        write_session(root, sid, rows)
+        checks = {"known-0001": [present, hook], "empty-0002": [shelf], "older-0003": [present]}[sid]
+        backend.answers[sid] = output(rule_checks=[{
+            "record": rid, "outcome": "suspected-compliance", "situation": {"line": 4}, "action": None,
+        } for rid in checks])
+    result = run(home)
+    plans = [json.loads(p.read_text()) for p in (run_dir(result) / "plans").glob("*.json")]
+    assert {p["session"]: {f["record"] for f in p["flags"]} for p in plans} == {
+        "known-0001": {present, skill, hook}, "empty-0002": {hook, shelf}, "older-0003": {present, absent, hook}}
+    assert result.fires == 4
+    assert {(e["origin"], e["record"]): e["presence"] for e in telemetry.read_events(home) if e["kind"] == "fire"} == {
+        ("transcript:known-0001#L4", present): "present", ("transcript:known-0001#L4", hook): "unknown",
+        ("transcript:empty-0002#L4", shelf): "unknown", ("transcript:older-0003#L4", present): "unknown"}
 
 
 def test_e5_a_rule_check_spools_a_fire_the_steward_reads(home, root, backend, tmp_path, monkeypatch):
@@ -610,6 +660,20 @@ def test_e8_the_journal_row_keeps_every_old_key_and_adds_the_new(home, root, bac
     assert {"origin": f"transcript:{sid}", "outcome": "dropped-check", "reason": "quote-not-found",
             "item": "L1.evidence[0]"} in row["outcomes"]
     assert row["model"] == miner.provider.model_for("miner-session", home=home)
+    assert "models" not in row  # the backend named none
+
+
+def test_the_journal_and_the_call_record_name_the_models_that_answered(home, root, backend, tmp_path):
+    for sid, seen in (("s1mmmmmm-0000", ("m-1", "m-1")), ("s1nnnnnn-0000", ("m-2",))):
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+        backend.answers[sid] = [FakeOutcome(ok=True, stdout=output(), assistant_models=seen)]
+    result = run(home)
+    asked = journal_last()["model"]
+    assert journal_last()["models"]["asked"] == asked
+    assert {spec.model for spec in backend.specs} == {asked}
+    assert sorted(journal_last()["models"]["answered"]) == ["m-1", "m-2"]
+    call = json.loads((run_dir(result) / "calls" / "s1mmmmmm-0000.json").read_text())
+    assert call["models"] == {"asked": asked, "answered": ["m-1"]}
 
 
 # ===================================================================== E9
@@ -913,7 +977,7 @@ def test_the_landing_lands_one_lesson_per_moment_even_past_the_plan(home):
         a.learned = True  # what it teaches the store is there
     with intents.ledger_write(home):
         report = miner._drain_waiting(home, answers, result, 10, "this-run")  # pyright: ignore[reportPrivateUsage]
-        miner._commit_landing(home, result, "this-run", no_push=True, folds_alone=True)  # pyright: ignore[reportPrivateUsage]
+        miner._commit_landing(home, result, "this-run", no_push=True)  # pyright: ignore[reportPrivateUsage]
         miner._finish_drain(home, answers, report, committed=True)  # pyright: ignore[reportPrivateUsage]
     assert len(result.landed) == 1 and report.landed_this_run == 1
     assert [o["outcome"] for o in result.outcomes] == ["landed", "skipped-duplicate-moment"]
@@ -1111,9 +1175,14 @@ def test_a_failed_fire_spool_waits_and_spools_once_next_run(home, root, backend,
         first = run(home)
     assert len(backend.specs) == 1 and first.fires == 0 and cursor(path)["lines"] == 7
     assert not [e for e in telemetry.read_events(home) if e.get("kind") == "fire"]
+    # The next sweep can establish absence before the earlier answer lands.
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"type": "attachment", "timestamp": _ts(sid, 8),
+                                 "attachment": {"type": "instructions", "files": []}}) + "\n")
     again = run(home)
     assert len(backend.specs) == 1 and again.fires == 1
-    assert len([e for e in telemetry.read_events(home) if e.get("kind") == "fire"]) == 1
+    event, = [e for e in telemetry.read_events(home) if e.get("kind") == "fire"]
+    assert event["presence"] == "absent"
 
 
 def test_a_failed_recurrence_spool_waits_and_spools_once_next_run(home, root, backend, tmp_path, monkeypatch):

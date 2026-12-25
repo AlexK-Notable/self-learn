@@ -127,6 +127,20 @@ def test_the_last_30_days_count_placements_and_what_left_the_always_loaded_file(
     assert left == {"total": 3, "moved": {"hook": 1}, "retired": 1, "rejected": 1}
 
 
+def test_the_flow_counts_every_lesson_once_from_source_to_outcome(home):
+    placed = {"destination": "claude-md", "routed_at": OLD}
+    _lesson(home, "lrn-f1000001", "user", routing=placed)
+    _lesson(home, "lrn-f1000002", "user", routing=placed)
+    _lesson(home, "lrn-f1000003", "user", status="superseded", routing=placed, superseded_by="canon")
+    _lesson(home, "lrn-f1000004", "user", status="superseded", routing=placed, superseded_by="lrn-f1000001")
+    _lesson(home, "lrn-f1000005", "user", status="pending")
+    flow = report.gather(home, today=TODAY)["flow"]
+    assert flow["total"] == 5 == sum(cell["n"] for cell in flow["cells"])
+    assert {(c["source"], c["outcome"], c["placement_class"]): c["n"] for c in flow["cells"]} == {
+        ("teach", "active", "always"): 2, ("teach", "retired", None): 1,
+        ("teach", "replaced", None): 1, ("teach", "pending", None): 1}
+
+
 def test_the_text_report_prints_the_split_not_the_lumped_line(ledger, tmp_path):
     text = report.render_text(report.gather(ledger, today=TODAY, claude_dir=tmp_path / "no-claude"))
     assert "live routed rules by destination" not in text

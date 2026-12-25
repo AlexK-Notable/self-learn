@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import markupsafe
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
 from starlette.staticfiles import StaticFiles
@@ -226,12 +226,7 @@ def create_app(
     for pages in (today_routes, library_routes, decision_routes, weekly_routes,
                   health_routes, settings_routes, you_routes, you_talk_routes):
         app.include_router(pages.router)
-    # The legacy functions remain importable by the old workspaces. Their
-    # URL registrations now belong to the page modules above.
-    delegated = {inbox_routes.overseer_report}
-    app.include_router(APIRouter(routes=[
-        route for route in inbox_routes.router.routes if getattr(route, "endpoint", None) not in delegated
-    ]))
+    app.include_router(inbox_routes.router)
     app.include_router(title_routes.router)
     app.include_router(summary_routes.router)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

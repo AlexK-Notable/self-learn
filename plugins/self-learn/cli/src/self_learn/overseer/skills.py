@@ -565,13 +565,6 @@ def _skills_root(home: Path) -> Path | None:
         return None
 
 
-def _files_at_last_write(home: Path, name: str, row: dict) -> dict[str, str] | None:
-    """The skill's files as self-learn's last write (or its last rename)
-    committed them to the skills root (one definition:
-    ``skill_writer.files_at_last_write``)."""
-    return skill_writer.files_at_last_write(home, name, row)
-
-
 def _diff_lines(old: str, new: str, rel: str) -> list[str]:
     lines = []
     for line in difflib.unified_diff(
@@ -595,7 +588,7 @@ def _changed_since_last_write(
         return (
             f"# Unchanged: {name}'s text is as self-learn last wrote it ({case}).\n"
         )
-    old = _files_at_last_write(home, name, row)
+    old = skill_writer.files_at_last_write(home, name, row)
     if old is None:
         return (
             f"# Changed: {name}'s text is not as self-learn last wrote it ({case}), and that "
@@ -1055,6 +1048,7 @@ def _preview_once_written(
         dr = verbs.route_dry_run(
             home, item.id, dest=line.fields.get("dest"),
             note=line.fields.get("note"),
+            follow_up=batch._sheet_follow_up(line.fields),  # noqa: SLF001 -- the real run's own mapping
             hook_input=line.fields.get("hook"),
             rules_paths=line.fields.get("rules_paths"),
             allow_empty_glob=bool(line.fields.get("allow_empty_glob", False)),
@@ -1247,10 +1241,9 @@ def apply_write(home: Path | str, case_id: str, step: SkillStep, *, case_name: s
         return StepOutcome("applied", _done_line(step, case_id), warning="; ".join(warnings) or None)
     if result.authored_sha256 is not None and (result.ledger_sha or result.host_sha):
         # The files and the row landed; only the link could not be made.
-        return StepOutcome(
-            "applied", _done_line(step, case_id),
-            warning=short_hashes(f"{step.name}: " + "; ".join(result.problems)),
-        )
+        warnings = [short_hashes(f"{step.name}: " + "; ".join(result.problems))]
+        warnings.extend(hold_scripts(home, step))
+        return StepOutcome("applied", _done_line(step, case_id), warning="; ".join(warnings))
     if result.kind == skill_writer.KIND_GIT:
         # Fix round 2 (gate r2 NIT): git trouble says nothing about the
         # skill and often clears, as for a sheet line of that kind (Q19).

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from .. import ask, attention_packet, gitops, invocation, settings
+from .. import ask, attention_packet, gitops, invocation, job_days, settings
 from ..primitives import chrono, locks, names
 
 
@@ -67,6 +67,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
     outcome: Any = ask.summary_session(spec)
     ok = bool(getattr(outcome, "ok", False))
     row = {"at": chrono.now_iso(), "name": name, "model": chosen, "ok": ok,
+           **job_days.models(chosen, outcome),
            "cost_usd": getattr(outcome, "cost_usd", None),
            "duration_secs": round(time.monotonic() - started, 1)}
     _journal(home, row)

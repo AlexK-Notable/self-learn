@@ -54,6 +54,7 @@ __all__ = [
     "RETENTION_AGE_DAYS",
     "RETENTION_BYTE_BOUND",
     "SCHEMA_VERSION",
+    "SDK_SESSIONS_DIR",
     "SIZE_CAP_BYTES",
     "StoredBlock",
     "StoredResult",
@@ -73,6 +74,9 @@ SIZE_CAP_BYTES = 2 * 1024 * 1024
 #: manager construction + every close/teardown flush).
 RETENTION_AGE_DAYS = 30
 RETENTION_BYTE_BOUND = 64 * 1024 * 1024
+
+#: Where the SDK's copies of the pane sessions live, under the panes dir.
+SDK_SESSIONS_DIR = "sdk-sessions"
 
 _BUCKET_KEY_PREFIX = "bucket:"
 
@@ -177,6 +181,9 @@ class PaneTranscriptStore:
         self._panes_dir_source = panes_dir
         self._resolved_dir: Path | None = None
         self._dir_ready = False
+        #: Session keys whose conversation is not saved: the previous one
+        #: could not be moved out of the way (see :meth:`start_new`).
+        self._unsaved: set[str] = set()
         #: Optimistic until the first real filesystem touch proves
         #: otherwise (mirrors the lazy-resolution posture above — there
         #: is no meaningful "enabled" answer before anything was tried).
@@ -220,11 +227,18 @@ class PaneTranscriptStore:
     def start_new(self, session_key: str, *, record_id_or_bucket: str, bucket_dir: str) -> None:
         """Begin a fresh transcript for *session_key* — Y-28 §6
         start-fresh: any existing file is archived first (never silently
-        destroyed), then a new header line is written."""
+        destroyed), then a new header line is written. One that cannot be
+        moved keeps its place, untouched: the new conversation then lives
+        in memory only, so Resume can only continue the old one, whole."""
         if not self._ensure_dir():
             return
         try:
-            self._archive_existing(session_key)
+            if not self._archive_existing(session_key):
+                self._unsaved.add(session_key)
+                uilog.log(f"pane transcript store: the new conversation on {session_key!r} is not "
+                          "saved: the previous one could not be moved out of its way")
+                return
+            self._unsaved.discard(session_key)
             path = self._path(session_key)
             with path.open("w", encoding="utf-8") as f:
                 f.write(
@@ -264,9 +278,11 @@ class PaneTranscriptStore:
         defensive ``start_new`` fallback if it somehow does not (a
         resume attempted against a store with no meta yet should still
         produce a valid, if empty-history, transcript rather than
-        silently writing nothing)."""
+        silently writing nothing). What is resumed is the saved
+        conversation, so its lines are saved again."""
         if not self._ensure_dir():
             return
+        self._unsaved.discard(session_key)
         if not self._path(session_key).is_file():
             self.start_new(session_key, record_id_or_bucket=session_key, bucket_dir="")
 
@@ -324,7 +340,7 @@ class PaneTranscriptStore:
         sdk_session_id: str | None = None,
         terminal_status: Any = _UNSET,
     ) -> None:
-        if not self._ensure_dir():
+        if session_key in self._unsaved or not self._ensure_dir():
             return
         path = self._path(session_key)
         if not path.is_file():
@@ -484,23 +500,31 @@ class PaneTranscriptStore:
 
     # --------------------------------------------------------- archiving
 
-    def _archive_existing(self, session_key: str) -> None:
+    def _archive_existing(self, session_key: str) -> bool:
+        """Move the session's transcript out of the way: into ``archive/``,
+        or, when that fails, to a dated name beside it (retention covers
+        both). ``False`` when it could not be moved at all."""
         path = self._path(session_key)
         if not path.is_file():
-            return
-        try:
-            self._archive_dir.mkdir(parents=True, exist_ok=True)
-            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-            dest = self._archive_dir / f"{slug_for_session_key(session_key)}.{ts}.jsonl"
-            fsops.replace_staged(path, dest, method="path")
-        except OSError as exc:
-            uilog.log(f"pane transcript store: archive failed for {session_key!r}: {exc}")
+            return True
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        for folder in (self._archive_dir, self._dir):
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = folder / f"{slug_for_session_key(session_key)}.{ts}.jsonl"
+                fsops.replace_staged(path, dest, method="path")
+                break
+            except OSError as exc:
+                uilog.log(f"pane transcript store: archive failed for {session_key!r}: {exc}")
+        else:
+            return False
         meta_path = self._meta_path(session_key)
         if meta_path.is_file():
             try:
                 meta_path.unlink()
             except OSError:
                 pass
+        return True
 
     # --------------------------------------------------------- retention
 
@@ -524,6 +548,14 @@ class PaneTranscriptStore:
     def _archive_files(self) -> list[Path]:
         return list(self._archive_dir.glob("*.jsonl")) if self._archive_dir.is_dir() else []
 
+    def _sdk_files(self) -> list[Path]:
+        """:class:`CacheSdkSessionStore`'s copies. A resume whose copy is
+        gone goes on from Claude Code's own transcript of the session."""
+        return list((self._dir / SDK_SESSIONS_DIR).glob("*/*.jsonl"))
+
+    def _kept_files(self) -> list[Path]:
+        return self._live_files() + self._archive_files() + self._sdk_files()
+
     def _unlink_with_meta(self, path: Path) -> None:
         try:
             path.unlink(missing_ok=True)
@@ -538,7 +570,7 @@ class PaneTranscriptStore:
 
     def _prune_by_age(self) -> None:
         cutoff = time.time() - RETENTION_AGE_DAYS * 86400
-        for f in self._live_files() + self._archive_files():
+        for f in self._kept_files():
             try:
                 if f.stat().st_mtime < cutoff:
                     self._unlink_with_meta(f)
@@ -546,7 +578,7 @@ class PaneTranscriptStore:
                 continue
 
     def _prune_by_bytes(self) -> None:
-        files = [f for f in self._live_files() + self._archive_files() if f.is_file()]
+        files = [f for f in self._kept_files() if f.is_file()]
         try:
             total = sum(f.stat().st_size for f in files)
         except OSError:

@@ -218,7 +218,6 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "overseer.hook_activation",  # L6 (2026-10-31)
         "hosts.extra_roots",  # host-roots (2026-11-12)
         "always_loaded.user_word_budget",  # S-147 (2026-11-12)
-        "overseer.broad_removal_threshold",  # O-6
         "premises.enabled",  # S-104, tier C switch, default true
         "premises.backfill_per_night",  # S-104, tier C, default 10
         "premises.rotation_days",  # S-114, tier C, default 90
@@ -285,6 +284,22 @@ _LITERAL_ENABLED_WHEN_NAMES = frozenset(
 def test_major2_env_first_literal_names_match_the_registry_exactly():
     actual = frozenset(s.name for s in settings.REGISTRY if s.direction == "env-first")
     assert actual == _LITERAL_ENV_FIRST_NAMES
+
+
+def test_retired_removal_threshold_is_diagnosed_and_can_be_unset(tmp_path):
+    from support import commit_all, make_home
+
+    home = make_home(tmp_path)
+    _write_config(home, "overseer", "broad_removal_threshold", 7)
+    _write_config(home, "overseer", "max_model_calls", 17)
+    commit_all(home, "legacy config")
+    key = "overseer.broad_removal_threshold"
+    assert settings.resolve_setting(home, settings.by_name("overseer.max_model_calls"))[0] == 17
+    assert any(row.name == "retired" and key in row.detail for row in settings.preflight(home))
+    with pytest.raises(KeyError):
+        settings.by_name(key)
+    assert settings.config_unset(home, key)[1]
+    assert not any(key in row.detail for row in settings.preflight(home))
 
 
 def test_major2_config_first_literal_complement_names_match_the_registry_exactly():

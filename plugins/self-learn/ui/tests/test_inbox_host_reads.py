@@ -259,6 +259,26 @@ def test_an_undo_recorded_then_unreadable_is_still_done(tmp_path, monkeypatch):
     assert "data-answer-error" not in resp.text
 
 
+def test_run_fix_and_the_login_check_never_call_an_unread_item_gone(tmp_path, monkeypatch):
+    """UI-B12: an item missing from an inbox that was not read is not gone,
+    and nothing runs on it."""
+    runner = FakeRunner()
+    client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()), runner=runner)
+    posts = [(f"/inbox/{ID_OO7}/run", {}), (f"/inbox/{ID_OO7}/fix", {"option": "opt-x"})]
+    for path, data in posts:  # control: read, and really not there
+        gone = client.post(path, data=data, headers=HX)
+        assert gone.status_code == 404 and "data-item-gone" in gone.text
+    monkeypatch.setattr(ledger, "attention", lambda home, env=None: ledger.CliRead(data=None, error="boom"))
+    for path, data in posts:
+        unread = client.post(path, data=data, headers=HX)
+        assert unread.status_code == 503 and "data-item-unread" in unread.text
+        assert "data-item-gone" not in unread.text
+    assert runner.calls == []
+    login = client.post(f"/inbox/{ID_OO7}/check-login", headers=HX).text
+    assert "The login works." in login and "could not be read" in login
+    assert "This item is closed" not in login and "Nothing else needs you" not in login
+
+
 def test_a_weekly_report_that_could_not_be_read_is_503(tmp_path, monkeypatch):
     """Mutation: answer 200/404 for a read that was never made -> red."""
     client, *_ = make_client(tmp_path, monkeypatch, Reads(_doc()))

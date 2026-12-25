@@ -4,8 +4,9 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from typing import Any
 
-from . import decision_page, domain, hosts, page_slice, places, record_page
+from . import decision_page, domain, hosts, page_slice, placement_counts, places, record_page
 from .ledger import Bucket, discover_buckets
 from .ledger_ops import record_title
 from .records import is_retirement
@@ -61,13 +62,37 @@ def _directory(home: Path):
                               parent=str(Path(full_path).parent) if full_path else None,
                               registered=registered_here, folder_state=(
                                   "present" if exists else "missing" if exists is False and (full_path or b.scope == "skill")
-                                  else "unknown"), counts=dict.fromkeys(CATEGORIES, 0))
+                                  else "unknown"), counts=dict.fromkeys(CATEGORIES, 0), kinds={})
     return buckets, directory
 
 
-def library(home: Path, *, scope: str = "user", name: str = "user", view: str = "place",
+def _whole_row(record, bucket: Bucket, group: str, row_kind: str, seen: list[dict]) -> dict:
+    """One lesson in an answer that carries a whole set: the facts a page
+    groups, plots or filters by, without the lesson's own text or quotes."""
+    routing = record.routing or {}
+    placed = [e["routing"]["routed_at"] for e in record.history
+              if e.get("event") == "routing" and isinstance(e.get("routing"), dict) and e["routing"].get("routed_at")]
+    placed += [routing["routed_at"]] if routing.get("routed_at") else []
+    times = sorted(str(r["ts"]) for r in seen if r.get("ts"))
+    first = next(iter(record.evidence), {})
+    return record_page.plain(dict(
+        id=record.id, scope=bucket.scope, name=bucket.name, status=record.status, category=group,
+        kind=row_kind, type=record.type, source=record.source, created_at=record.created_at,
+        destination=routing.get("destination"), variant=routing.get("variant"),
+        placement_class=placement_counts._class_of(record, routing), rules_topic=routing.get("rules_topic"),
+        first_routed_at=next(iter(placed), None), routed_at=routing.get("routed_at"),
+        sightings=record.sightings, seen_open=len(seen), first_seen=next(iter(times), None),
+        last_seen=next(reversed(times), None), confirmed=len(record.recurrences),
+        origin=dict(session=first.get("session"), at=first.get("ts")),
+        supersedes=record.supersedes, superseded_by=record.superseded_by, **record_page.title_fields(record)))
+
+
+def library(home: Path, *, scope: str | None = "user", name: str | None = "user", view: str | None = "place",
             kind: str | None = None, cursor: str | None = None, limit: int = 50,
-            overview: bool = False) -> dict:
+            overview: bool = False, whole: bool = False) -> dict:
+    """The directory of places and one page of lesson rows. With *whole*,
+    every matching row (:func:`_whole_row`) in one answer: *scope* and *name*
+    ``None`` take every place, *view* ``None`` every state."""
     buckets, directory = _directory(home)
     sightings: dict[str, list[dict]] = {}
     for event in read_events(home):
@@ -76,7 +101,7 @@ def library(home: Path, *, scope: str = "user", name: str = "user", view: str = 
             sightings.setdefault(event["record"], []).append(event)
     rows = []
     for key, bucket in buckets.items():
-        counts = directory[key]["counts"]
+        counts, kinds = directory[key]["counts"], directory[key]["kinds"]
         for sub in ("pending", "resolved"):
             for path in (bucket.path / sub).glob("lrn-*.md"):
                 record = record_page._read_record(path)
@@ -85,6 +110,8 @@ def library(home: Path, *, scope: str = "user", name: str = "user", view: str = 
                     continue
                 group = category(record)
                 counts[group] = counts.get(group, 0) + 1
+                row_kind = record.kind or record.type
+                kinds[row_kind] = kinds.get(row_kind, 0) + 1
                 seen = []
                 if group == "active" and record.id in sightings:
                     settled = {r.get("ref") for r in (*record.recurrences, *record.dismissed_suspects)}
@@ -92,8 +119,13 @@ def library(home: Path, *, scope: str = "user", name: str = "user", view: str = 
                     counts["seen"] += int(bool(seen))
                 selected = ((key == (scope, name) and group == "active") if view == "place"
                             else bool(seen) if view == "seen" else group == view)
-                row_kind = record.kind or record.type
+                if whole:
+                    selected = ((scope is None or key == (scope, name))
+                                and (view is None or selected or (view == "place" and group == "active")))
                 if overview or not selected or (kind and row_kind != kind):
+                    continue
+                if whole:
+                    rows.append(_whole_row(record, bucket, group, row_kind, seen))
                     continue
                 rows.append(dict(id=record.id, scope=bucket.scope, name=bucket.name,
                                  status=record.status, kind=row_kind, category=group,
@@ -104,17 +136,25 @@ def library(home: Path, *, scope: str = "user", name: str = "user", view: str = 
                                  reason_ref=None))
     ordered = sorted(directory.values(), key=lambda p: (p["scope"] != "user", p["scope"], p["label"], p["name"]))
     totals = Counter()
+    kind_totals = Counter()
     for place in ordered:
         totals.update(place["counts"])
+        kind_totals.update(place["kinds"])
     if overview:
         ordered = ordered[:1] + sorted(ordered[1:], key=lambda p: -p["counts"]["active"])[:3]
     rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
-    selection = dict(scope=scope, name=name, view=view, kind=kind)
-    visible, after, restarted = page_slice.page(home, rows, selection, cursor, limit, keys=[r["id"] for r in rows])
-    links = decision_page.lesson_links(home, {r["id"] for r in visible if r["destination"]})
-    for row in visible:
-        row["reason_ref"] = links.get(row["id"], {}).get("placement")
+    selection: dict[str, Any] = dict(scope=scope, name=name, view=view, kind=kind)
+    if whole:
+        visible, after, restarted = rows, None, False
+        selection["all"] = True
+    else:
+        visible, after, restarted = page_slice.page(home, rows, selection, cursor, limit,
+                                                    keys=[r["id"] for r in rows])
+        links = decision_page.lesson_links(home, {r["id"] for r in visible if r["destination"]})
+        for row in visible:
+            row["reason_ref"] = links.get(row["id"], {}).get("placement")
     return dict(as_of=date.today().isoformat(), places=ordered, place_count=len(directory), totals=dict(totals),
+                kind_totals=dict(kind_totals),
                 selection=selection, matching=len(rows), next_cursor=after, restarted=restarted, rows=visible)
 
 

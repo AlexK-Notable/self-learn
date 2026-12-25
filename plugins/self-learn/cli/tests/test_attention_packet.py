@@ -180,7 +180,8 @@ def test_a_hook_activation_shows_the_hook_script_and_its_registration(tmp_path, 
 LESSON = "lrn-0000aaaa"
 
 
-def _case_with_links(tmp_path: Path, monkeypatch) -> tuple[Path, str, str]:
+def _case_with_links(tmp_path: Path, monkeypatch,
+                     because: str = "it changes the user's desktop") -> tuple[Path, str, str]:
     """A ledger holding a lesson, a statement the user typed, and a case
     (actor overseer) whose frontmatter names the lesson and whose section 4
     names the statement. Returns ``(ledger, case id, statement id)``."""
@@ -205,7 +206,7 @@ def _case_with_links(tmp_path: Path, monkeypatch) -> tuple[Path, str, str]:
             "records": [LESSON], "scope": "user",
             "question": "Should oo7-daemon be bound to the session bus?",
             "evidence": [{"ref": "transcript:conversation#L1", "quote": "the user's words"}],
-            "decision": {"verb": "park", "because": "it changes the user's desktop",
+            "decision": {"verb": "park", "because": because,
                          "confidence": "settled"},
             "dependencies": {"statements": [stmt], "user_model": [], "conditions": [],
                              "capabilities": []},
@@ -235,6 +236,26 @@ def test_an_asks_packet_shows_the_lesson_and_statements_its_case_names(tmp_path,
     item["refs"] = ["q-oo7-binding", case_id, LESSON, stmt]
     again = attention_packet.build(ledger, item["id"])
     assert [(e["kind"], e.get("id")) for e in again["evidence"]] == kinds
+
+
+def test_a_case_entry_carries_every_paragraph_of_the_reason(tmp_path, monkeypatch):
+    """SA-B9: only the first line was read, and nothing said it was cut."""
+    from self_learn import cases
+
+    reason = "It fits this repository.\n\nIt has not been tried on the other one."
+    ledger, case_id, _stmt = _case_with_links(tmp_path, monkeypatch, because=reason)
+    limits = attention_packet._Limits()  # noqa: SLF001
+    entry, _links = attention_packet._case(ledger, case_id, limits, "evidence[0]")  # noqa: SLF001
+    assert entry is not None and entry["because"] == reason
+    assert entry["confidence"] == "settled"
+    (row,), _counts, _other = attention_packet.run_case_rows(ledger, {"cases": {case_id: {}}})
+    assert row["reason"] == " ".join(reason.split())
+    # A reason that is cut says so.
+    long_entry = attention_packet._case_entry(  # noqa: SLF001
+        case_id, {"Decision": f"- because: short.\n{'x ' * 700}\n- confidence: settled\n"},
+        "", limits, "evidence[1]")
+    assert len(long_entry["because"]) < 1400
+    assert any("evidence[1].because" in note for note in limits.truncated)
 
 
 def test_a_run_digest_packet_shows_the_cases_behind_its_decisions(tmp_path, monkeypatch):

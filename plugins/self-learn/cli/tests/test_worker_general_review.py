@@ -1,8 +1,174 @@
 """Regression cases from the general review of the worker run path."""
 
+import pytest
+
 from self_learn import worker
 from test_worker import MERGE_NO_SHAS, env, sdk_fake_worker, seed_pending, shim_writes
 from test_repair import _write_script
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_unreadable_draft_preserves_bytes_and_journal(env, sdk_fake_worker, monkeypatch, merge):
+    from pathlib import Path
+
+    rid = seed_pending(env)
+    if merge:
+        seed_pending(env, "lrn-0000bbbb")
+    dest = env.proposals / ("merge-0000cccc.yaml" if merge else f"{rid}.yaml")
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text("draft: still being edited\n")
+    journal = {dest: "previous install"}
+    worker._write_install_journal(journal)
+    script = _write_script(worker.stage_dir() / dest.name, MERGE_NO_SHAS) if merge else shim_writes(env, rid)
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", script)
+    read_text = Path.read_text
+
+    def unreadable(path, *args, **kwargs):
+        if path == dest:
+            raise PermissionError("cannot read draft")
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", unreadable)
+        result = worker.run(env.home)
+    assert dest.read_text() == "draft: still being edited\n"
+    assert result.not_installed == [dest.name]
+    assert worker._read_install_journal() == journal
+    assert rid not in worker._recent_refusals(env.home)
+    assert "unreadable" in worker._p("worker.log").read_text()
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_scheduled_retry_after_interruption_or_omission_is_bounded(env, monkeypatch, interrupted):
+    from test_repair import _dump, _valid_trace
+
+    first = seed_pending(env)
+    omitted = seed_pending(env, "lrn-0000bbbb")
+    worker._p("worker.dirty").touch()
+
+    def session(spec):
+        if interrupted:
+            raise SystemExit("interrupted")
+        (worker.stage_dir() / f"{first}.yaml").write_text(_dump(_valid_trace(env)))
+        return worker.invocation.Outcome(True, 0, "", "", None)
+
+    monkeypatch.setattr(worker.invocation, "write_session", session)
+    if interrupted:
+        with pytest.raises(SystemExit, match="interrupted"):
+            worker.run(env.home)
+    else:
+        result = worker.run(env.home)
+        assert result.status == "ok" and result.proposed == [first]
+    assert not worker._p("worker.dirty").exists()
+    assert worker.retry_due(env.home)
+    assert worker.retry_due(env.home)  # polling alone spends nothing
+    if interrupted:
+        with pytest.raises(SystemExit, match="interrupted"):
+            worker.run(env.home, manage_window=False)
+    else:
+        monkeypatch.setattr(worker.invocation, "write_session",
+                            lambda spec: worker.invocation.Outcome(True, 0, "", "", None))
+        assert worker.run(env.home, manage_window=False).status == "failed"
+    for _ in range(2):  # polling again must not repeat the hold message
+        assert not worker.retry_due(env.home)
+    assert worker._p("worker.log").read_text().count(f"{omitted} reached the scheduled retry limit") == 1
+    assert worker._resume_attempts(env.home)
+    remaining = worker._enumerate(env.home)[0]
+    assert omitted in {entry.record.id for entry in remaining}
+    for entry in remaining:
+        entry.path.unlink()
+    assert not worker.retry_due(env.home)
+    assert not worker._resume_attempts(env.home)
+
+
+@pytest.mark.parametrize("failure", ["call", "partial", "lock"])
+def test_scheduled_retry_refunds_unfinished_work(env, monkeypatch, failure):
+    from self_learn import gitops
+    from test_repair import _dump, _valid_trace
+
+    first = seed_pending(env)
+    seed_pending(env, "lrn-0000bbbb")
+    ok = worker.invocation.Outcome(True, 0, "", "", None)
+    monkeypatch.setattr(worker.invocation, "write_session", lambda spec: ok)
+    worker.run(env.home)
+    before = worker._resume_attempts(env.home)
+    assert list(before.values()) == [1, 1]
+    ledger_write = worker.intents.ledger_write
+
+    def busy(home):
+        monkeypatch.setattr(worker.intents, "ledger_write", ledger_write)
+        raise gitops.GitOpsError("ledger busy")
+
+    def session(spec):
+        if failure != "call":
+            (worker.stage_dir() / f"{first}.yaml").write_text(_dump(_valid_trace(env)))
+        if failure == "lock":
+            monkeypatch.setattr(worker.intents, "ledger_write", busy)
+            return ok
+        return worker.invocation.Outcome(False, 1, "", "login required", "exit")
+
+    monkeypatch.setattr(worker.invocation, "write_session", session)
+    result = worker.run(env.home, manage_window=False)
+    if failure == "partial":
+        assert result.status == "ok" and result.proposed == [first]
+        assert worker._p("worker.dirty").is_file()
+        before = {key: n for key, n in before.items() if not key.startswith(first)}
+    else:
+        assert result.status == "failed"
+    assert worker.retry_due(env.home)
+    assert worker._resume_attempts(env.home) == before
+    assert "reached the scheduled retry limit" not in worker._p("worker.log").read_text()
+
+
+def test_old_refusal_cannot_reset_unreadable_draft_retries(env, sdk_fake_worker, monkeypatch):
+    rid = seed_pending(env)
+    dest = env.proposals / f"{rid}.yaml"
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text("draft: unfinished\n")
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    worker.run(env.home)
+    previous = worker._recent_refusals(env.home)
+    assert previous[rid]["count"] == 1
+    dest.write_bytes(b"\xff")
+    for _ in range(2):
+        assert worker.run(env.home, manage_window=False).not_installed == [dest.name]
+    assert worker._recent_refusals(env.home) == previous
+    assert not worker.retry_due(env.home)
+
+
+def test_unrelated_merge_sweep_preserves_unreadable_draft(env, sdk_fake_worker, monkeypatch):
+    rid = seed_pending(env)
+    env.proposals.mkdir(exist_ok=True)
+    draft = env.proposals / "merge-0000cccc.yaml"
+    draft.write_bytes(b"\xff")
+    invalid = env.proposals / "merge-0000dddd.yaml"
+    invalid.write_text("records: [")
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    result = worker.run(env.home)
+    assert result.proposed == [rid] and not invalid.exists()
+    assert draft.read_bytes() == b"\xff"
+    assert draft.name in worker._p("worker.log").read_text()
+
+
+def test_resume_cache_errors_do_not_stop_worker(env, sdk_fake_worker, monkeypatch):
+    rid = seed_pending(env)
+    worker._p("worker.resume.json").mkdir()
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    assert worker.run(env.home).proposed == [rid]
+    log = worker._p("worker.log").read_text()
+    assert "could not read worker.resume.json" in log
+    assert "could not save worker.resume.json" in log
+
+
+def test_first_heartbeat_error_releases_pause(env, monkeypatch):
+    def fail():
+        assert worker.sentinel.is_live()
+        raise OSError("heartbeat failed")
+
+    monkeypatch.setattr(worker.sentinel, "heartbeat", fail)
+    with pytest.raises(OSError, match="heartbeat failed"):
+        worker.run(env.home)
+    assert not worker.sentinel.sentinel_path().exists()
 
 
 def test_edit_during_session_declines_plain_and_merge(env, sdk_fake_worker, monkeypatch):

@@ -27,7 +27,7 @@ INDEX = "skill-scripts.json"
 BEGIN = "<!-- self-learn:scripts:begin -->"
 END = "<!-- self-learn:scripts:end -->"
 LIMITS = 'let the self-learn skills write scripts with a couple of exeptions: no curl, nothing that connects to outside networks, nothing that can delete data from my computer or my backups, and nothing that starts long running processes. that basically means scripts that takes programmatic, repeatable work out of the hands of agents is okay, not scripts that update things automatically, download things, delete things, etc. also, scripts can only be \'activated\' once reviewed and approved explicitly by a fable agent.'
-POLICY = "No network, including local networks; no deleting, moving, truncating or overwriting existing files; no background/detached/long-running work or unbounded loops; no updates/downloads/installations; no credential reads. Output is stdout or new files exclusively created beneath a caller-provided path. Manual skill instructions must remain complete. Inspect aliases, indirect calls, embedded languages, symlinks, options and hidden effects. A screen pass proves nothing."
+POLICY = "No network, including local networks; no deleting, moving, truncating or overwriting existing files; no background/detached/long-running work or unbounded loops; no updates/downloads/installations; no credential reads. Output is stdout only. Manual skill instructions must remain complete. Inspect aliases, indirect calls, embedded languages, symlinks, options and hidden effects. A screen pass proves nothing."
 
 
 def version(text: str, usage: str) -> str:
@@ -219,6 +219,11 @@ def review(home: Path | str, ident: str, *, note: str, run: str | None = None) -
             raise ValueError("one review per version, ever")
         check = screen(text)
         if not check.ok:
+            if row["screen"] != check.record():
+                # The stored screen is from older rules. Kept as "ok", it would
+                # bring this draft back for review, and refuse it, every week.
+                row["screen"] = check.record()
+                _save(home, records, f"script screen refused {ident}")
             raise ValueError("screen refused: " + "; ".join(check.rules))
         configured_model = _setting(home, "models.script_review")
         if not script_proof.is_fable_model(configured_model):
@@ -419,6 +424,10 @@ def _deactivate_locked(home: Path, records: list[dict], row: dict, note: str) ->
         owned = _managed_file(target, row, records)
         quarantine = (_quarantine(home, target, row, records) if owned else None) or row.get("quarantine")
         row.update(state="drafted", active_version=None, activation_pending=False, deactivated_at=chrono.now_iso(), deactivation_note=note, quarantine=quarantine)
+        if "screen refused: " in note:
+            # The stored screen says "ok"; the next writer reads this one.
+            with contextlib.suppress(OSError, ValueError):
+                row["screen"] = screen(_held(home, row).read_bytes().decode("utf-8")).record()
         if md.exists():
             _write_block(md, records, row["skill"], recovering=True)
         touched = [p for p in ((target, md) if owned else (md,)) if p.exists() or skill_writer._head_text(root, p) is not None]
@@ -471,27 +480,27 @@ def _live_problem(home: Path, row: dict, root: Path, *, notices: list[str] | Non
     return script_proof.verify(home, row, notices=notices)
 
 
-def _integrity(home: Path, *, enforce: bool) -> list[str]:
+def _integrity(home: Path) -> list[str]:
     notices: list[str] = []
     try:
         records = rows(home)
     except Exception as exc:
         notices.append(f"script index unreadable: {type(exc).__name__}; unverified managed files require quarantine")
         try:
-            records = _recover_rows(home, enforce=enforce)
+            records = _recover_rows(home)
         except Exception as recovery_error:
             notices.append(f"script index recovery incomplete: {type(recovery_error).__name__}; checking committed identities")
             records = _recovery_identities(home)
     if not records and (home / "skill-scripts").exists():
-        records = _recover_rows(home, enforce=enforce)
+        records = _recover_rows(home)
     if not records:
         return notices
     root = skill_writer._skills_root(home)
     for name in sorted({r["skill"] for r in records}):
         group = [r for r in records if r["skill"] == name]
         folder = skill_writer.skill_dir(root, name)
+        md = folder / "SKILL.md"
         try:
-            md = folder / "SKILL.md"
             broken = (os.name == "nt" and _redirected(root, md) is not None) or links.is_any_link(folder) or not md.is_file() or _usage_changed(md, records, name)
         except Exception as exc:
             broken = True
@@ -503,7 +512,7 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                 evidence_notices: list[str] = []
                 if os.name == "nt" and (problem := _windows_row_problem(root, row, path)) is not None:
                     if row["state"] == "active" or row.get("activation_pending"):
-                        notices.append(_deactivate_locked(home, records, row, problem) if enforce else f"script {name}/{row['name']}: {problem}; run self-learn recompile")
+                        notices.append(_deactivate_locked(home, records, row, problem))
                     elif row.get("owns_target") or row.get("deactivated_at"):
                         notices.append(f"script {name}/{row['name']}: {problem}; left in place")
                     continue
@@ -520,27 +529,28 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                             fingerprint = hashlib.sha256(path.read_bytes()).hexdigest() if not links.is_any_link(path) and path.is_file() else "foreign-link"
                             if row.get("foreign_notice") != fingerprint:
                                 notices.append(f"script {name}/{row['name']}: not managed by self-learn; left in place")
-                                if enforce:
-                                    row["foreign_notice"] = fingerprint
-                                    _save(home, records, f"script foreign file noticed {row['id']}")
-                            if broken and enforce and not links.is_any_link(folder) and not links.is_any_link(path.parent):
+                                row["foreign_notice"] = fingerprint
+                                _save(home, records, f"script foreign file noticed {row['id']}")
+                            if broken and not links.is_any_link(folder) and not links.is_any_link(path.parent):
                                 notices.append(_deactivate_locked(home, records, row, "remove stale managed usage; foreign file left in place"))
                             continue
                 if row.get("activation_pending") and row.get("target_created", True):
                     reason = reason or "interrupted activation"
-                if broken and row.get("owns_target"):
+                # An inactive row keeps ownership to catch restored files.
+                # After rename or retire there is no usage block to repair.
+                if broken and row.get("owns_target") and (row.get("activation_pending") or md.is_file()):
                     reason = reason or "usage block changed or missing"
                 if reason:
-                    if enforce:
-                        notices.append(_deactivate_locked(home, records, row, reason))
-                    else:
-                        notices.append(f"script {name}/{row['name']}: {reason}; run self-learn recompile")
+                    notices.append(_deactivate_locked(home, records, row, reason))
                 elif row["state"] == "approved" and row is [r for r in group if r["name"] == row["name"]][-1]:
                     from . import script_proof
                     error = script_proof.verify(home, row, notices=evidence_notices)
-                    if error:
+                    if error and "screen refused: " in error:
+                        # Approved under older rules, never installed: withdraw the approval.
+                        notices.append(_deactivate_locked(home, records, row, error))
+                    elif error:
                         notices.append(f"script {name}/{row['name']}: {error}")
-                    elif enforce:
+                    else:
                         try:
                             _activate_locked(home, records, row)
                             notices.append(f"script {name}/{row['name']}: activation applied")
@@ -550,12 +560,11 @@ def _integrity(home: Path, *, enforce: bool) -> list[str]:
                             notices.append(f"script {name}/{row['name']}: activation held: {exc}")
                 if evidence_notices and not row.get("transcript_missing_noticed"):
                     notices.extend(f"script {name}/{row['name']}: {notice}" for notice in evidence_notices)
-                    if enforce:
-                        row["transcript_missing_noticed"] = True
-                        _save(home, records, f"script transcript absence noticed {row['id']}")
+                    row["transcript_missing_noticed"] = True
+                    _save(home, records, f"script transcript absence noticed {row['id']}")
             except Exception as exc:
                 notices.append(f"script {name}/{row['name']}: integrity failure ({type(exc).__name__}: {exc})")
-                if enforce and (row["state"] == "active" or row.get("owns_target")):
+                if row["state"] == "active" or row.get("owns_target"):
                     notices.extend(_emergency_revoke(home, root, records, row))
     return notices
 
@@ -575,7 +584,7 @@ def audit(home: Path | str, *, enforce: bool = True) -> list[str]:
             return []
         with intents.ledger_write(home):
             with gitops.host_lock(skill_writer._skills_root(home), "git"):
-                return _integrity(home, enforce=True)
+                return _integrity(home)
     except Exception as exc:
         return [f"script integrity could not finish: {type(exc).__name__}: {exc}; retry self-learn recompile"]
 
@@ -819,8 +828,8 @@ def interpreter(row: dict) -> dict:
         _windows_names(row["skill"], row["name"])
     except ValueError as exc:
         return {"language": language, "available": False, "detail": str(exc), "copy": contract}
-    if language == "python":
-        return {"language": language, "available": True, "program": sys.executable, "copy": contract}
+    if language == "python":  # an old row: the screen refuses these since S-259
+        return {"language": language, "available": False, "detail": "not runnable: Python helper scripts are not accepted yet", "copy": contract}
     if language == "bash":
         bash = _git_bash()
         if bash is None:
@@ -882,9 +891,8 @@ def run(home: Path | str, ref: str, argv: list[str], *, timeout: float = RUN_TIM
     file in a private folder (an access-control list for this user only) under
     the runtime root and run from there; the folder is removed afterwards. The
     child keeps the caller's working folder, so relative operands resolve as
-    they do on Linux. The screen refuses every way a script could locate files
-    beside itself and every import outside a standard-library allow-list, so a
-    script's own location carries no meaning. Returns the finished child.
+    they do on Linux. The screen refuses every way a script could open files
+    beside itself, so a script's own location carries no meaning. Returns the finished child.
     """
     from .primitives import procs
     if os.name != "nt":
@@ -897,21 +905,15 @@ def run(home: Path | str, ref: str, argv: list[str], *, timeout: float = RUN_TIM
     _windows_names(skill, name)
     with intents.ledger_write(home):
         program, data = _authorize(home, skill, name)
-    files = {name: data}
-    if program["language"] == "bash":
-        # Bash parses a native command line by its own rules (a quote after a
-        # backslash opens a quoted run). The words travel NUL-separated in a
-        # file instead, and a fixed bootstrap hands them to the script.
-        files[name + ".args"] = b"".join(word.encode("utf-8") + b"\0" for word in argv)
-        files[name + ".boot"] = BASH_BOOTSTRAP
+    # Bash parses a native command line by its own rules (a quote after a
+    # backslash opens a quoted run). The words travel NUL-separated in a
+    # file instead, and a fixed bootstrap hands them to the script.
+    files = {name: data, name + ".args": b"".join(word.encode("utf-8") + b"\0" for word in argv),
+             name + ".boot": BASH_BOOTSTRAP}
     with _private_snapshot(home, files) as folder:
         copy = folder / name
-        if program["language"] == "python":
-            # -I: no PYTHON* variables, no user site, no script folder on sys.path.
-            command = [program["program"], "-I", str(copy), *argv]
-        else:
-            command = [program["program"], "--noprofile", "--norc", (folder / (name + ".boot")).as_posix(),
-                       copy.as_posix(), (folder / (name + ".args")).as_posix()]
+        command = [program["program"], "--noprofile", "--norc", (folder / (name + ".boot")).as_posix(),
+                   copy.as_posix(), (folder / (name + ".args")).as_posix()]
         env = {k: v for k, v in os.environ.items() if k.upper() not in SCRUBBED_ENV}
         limit = None if stdin is not None else RUN_OUTPUT_LIMIT
         try:
@@ -988,11 +990,9 @@ def _recovery_identities(home: Path) -> list[dict]:
     return records
 
 
-def _recover_rows(home: Path, *, enforce: bool) -> list[dict]:
+def _recover_rows(home: Path) -> list[dict]:
     """Preserve damaged bytes and restore verified approvals from git history."""
     records = _recovery_identities(home)
-    if not enforce:
-        return records
     extra = []
     original = home / INDEX
     if original.exists():
@@ -1119,7 +1119,11 @@ def review_pending(
     this run reports on; with no *since* it is always said), and then left
     alone until a changed version is drafted. Those lines go to *held* when
     given (the report's "Refused / could not do"), else among the outcomes.
-    A draft whose text now passes the screen (its rules changed) is sent."""
+    A draft whose text now passes the screen (its rules changed) is sent.
+
+    S-259: a script the integrity check withdrew since *since* is said here
+    too, with the reason. The check runs in the background, and its own
+    notices reach only the host log."""
     notes: list[str] = []
     refused = held if held is not None else notes
     try:
@@ -1127,6 +1131,13 @@ def review_pending(
     except Exception as exc:
         return [f"script reviews unavailable: index unreadable ({type(exc).__name__}); drafts left unchanged"]
     for row in pending:
+        reason = str(row.get("deactivation_note") or "")
+        if row["state"] == "drafted" and reason.startswith("unverified: ") and (since is None or str(row.get("deactivated_at") or "") >= since):
+            refused.append(
+                f"script {row['skill']}/{row['name']}: taken out of use: it no longer passes "
+                f"self-learn's checks ({reason.removeprefix('unverified: ').removeprefix('ValueError: ')}); "
+                "the skill's manual steps still apply, and a changed version is screened and reviewed afresh"
+            )
         if row["state"] != "drafted" or row["review"] is not None:
             continue
         label = f"script {row['skill']}/{row['name']}"

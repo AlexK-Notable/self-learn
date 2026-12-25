@@ -53,17 +53,12 @@ class _Wire:
 def children(monkeypatch):
     """Every command this server starts for a read."""
     calls: list[list[str]] = []
-    real_json, real_cli = ledger._invoke_json, ledger._run_cli  # noqa: SLF001
-
-    def invoke(args, **kw):
-        calls.append(list(args))
-        return real_json(args, **kw)
+    real_cli = ledger._run_cli  # noqa: SLF001
 
     def run_cli(args, **kw):
         calls.append(list(args))
         return real_cli(args, **kw)
 
-    monkeypatch.setattr(ledger, "_invoke_json", invoke)
     monkeypatch.setattr(ledger, "_run_cli", run_cli)
     return calls
 

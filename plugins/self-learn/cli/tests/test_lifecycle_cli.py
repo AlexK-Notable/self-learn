@@ -17,6 +17,7 @@ from self_learn.records import Record
 from support import (
     SKILL_MD_SEED,
     commit_all,
+    failing_git_shim,
     git,
     make_behavior,
     make_env,
@@ -382,3 +383,17 @@ def test_selftest_ignores_telemetry_files(env):
     assert cli.main(["--selftest"]) == 9
     # and the queue/status paths never mistake telemetry lines for records
     assert cli.main(["list", "--json"]) == 0
+
+
+@pytest.mark.parametrize("surface", ["followup add", "link contradicts"])
+def test_post_write_failure_prints_repair(env, tmp_path, monkeypatch, capsys, surface):
+    rid = seed_pending(env)
+    assert cli.main(["route", rid, "--no-push"]) == 0
+    capsys.readouterr()
+    failing_git_shim(tmp_path, monkeypatch).touch()
+    args = ["--action", "check"] if surface == "followup add" else ["guide.md#check"]
+    rc = cli.main([*surface.split(), rid, *args, "--no-push"])
+    assert rid in git(env.home, "diff", "--cached", "--name-only").stdout
+    assert rc == 7
+    err = capsys.readouterr().err
+    assert f"{surface}: WRITE NOT COMMITTED" in err and "Repair: git" in err

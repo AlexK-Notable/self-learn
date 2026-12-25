@@ -294,6 +294,29 @@ def test_the_miner_run_calls_the_sweep(tmp_path, monkeypatch):
 # ----------------------------------------------------------------- the report
 
 
+def test_skill_loads_count_the_compiled_destination_across_buckets(tmp_path):
+    home = make_home(tmp_path)
+    for n, (folder, scope, destination) in enumerate([
+        ("user", "user", "new-skill"), ("projects/example", "project", "new-skill"),
+        ("skills/s", "skill:s", "new-skill"), ("skills/s", "skill:s", "reference"),
+        ("skills/s", "skill:s", "hook"),
+    ]):
+        record = Record.create(
+            type="behavior", scope=scope, source="teach", kind="anti-pattern",
+            trigger="Before writing.", instruction="Check first.", record_id=f"lrn-aaaaaaa{n}",
+        )
+        routing = {"routed_at": days_ago(40), "destination": destination, "by": "human"}
+        if destination == "new-skill":
+            routing["new_skill"] = "alpha"
+        record.set_routing(routing)
+        record.set_status("routed")
+        resolved = home / folder / "resolved"
+        resolved.mkdir(parents=True, exist_ok=True)
+        record.write(resolved / f"{record.id}.md")
+
+    assert skill_loads._placed_by_skill(home) == {"alpha": 3, "s": 1}
+
+
 def test_report_says_not_observed_before_any_sweep(tmp_path):
     home = make_home(tmp_path)
     _write_skill_lesson(home, "alpha", "lrn-aaaaaaa1")
@@ -336,6 +359,24 @@ def test_report_counts_sessions_per_skill_and_names_the_unloaded_one(tmp_path):
     text = report.render_text(facts)
     assert "alpha: 2 placed -- 0 session(s)/30d, 1 ever, last loaded" in text
     assert "beta: 1 placed -- 2 session(s)/30d" in text
+
+
+def test_skill_report_defers_zero_until_initial_look_back_finishes(tmp_path, root, monkeypatch):
+    home = make_home(tmp_path)
+    _write_skill_lesson(home, "omega", "lrn-aaaaaac2")
+    _write(root / "project" / f"{SESSION_A}.jsonl", [_first_turn("one")])
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_loads, "LOOK_BACK_SECONDS", 0)
+        assert skill_loads.sweep(home, root=root).files_left == 1
+    events = [{"kind": "skill-load", "skill": "other", "session": SESSION_B, "ts": days_ago(1)}]
+    block = skill_loads.section(home, today=date.today(), events=events)
+    assert block["skills"][0]["sessions_window"] is None
+    text = "\n".join(skill_loads.render_lines(block))
+    assert "history is still being read" in text and "1 file left" in text
+    assert "not loaded since" not in text
+    skill_loads.sweep(home, root=root)
+    block = skill_loads.section(home, today=date.today(), events=events)
+    assert block["skills"][0]["sessions_window"] == 0
 
 
 def test_a_skill_never_loaded_says_since_when_it_was_watched(tmp_path, root):
@@ -398,7 +439,10 @@ def test_fires_join_the_skills_loaded_in_the_same_sessions(tmp_path):
         {"ts": now, "kind": "skill-load", "skill": "sweeps", "session": SESSION_B, "loaded_at": now},
         {"ts": now, "kind": "skill-load", "skill": "other", "session": SESSION_B, "loaded_at": now},
         {"ts": now, "kind": "skill-load", "skill": "other", "session": s3, "loaded_at": now},
-        {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1", "origin": f"transcript:{SESSION_A}#L10"},
+        {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1", "origin": f"transcript:{SESSION_A}#L10",
+         "presence": "unknown"},
+        {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf2", "origin": f"transcript:{s3}#L2",
+         "presence": "absent"},
         {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1",
          "origin": f"transcript:{SESSION_B}/subagents/agent-x.jsonl#L4"},  # a subagent's line
         {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1", "origin": f"transcript:{s4}#L2"},

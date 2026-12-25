@@ -92,7 +92,6 @@ class AskTurn:
     text: str = ""
     tool: str | None = None
     drafts: list[dict] = field(default_factory=list)
-    events: list[dict] = field(default_factory=list)
     finished: bool = False
     #: Humane UI lane 5: the SSE envelope type this turn's events go out
     #: under -- ``ask`` for a question, ``summary`` for "Summarise this".
@@ -109,7 +108,6 @@ class AskTurn:
                 "tool": self.tool, "drafts": list(self.drafts)}
 
     def absorb(self, event: dict) -> None:
-        self.events.append(event)
         ev = event.get("ev")
         if ev in ("done", "error"):
             self.result = dict(event)
@@ -137,6 +135,22 @@ def _tool_words(name: str) -> str:
     if short in ("Read", "Glob", "list_dir", "search"):
         return "looking at"
     return f"reading {short}"
+
+
+async def _read_line(stream: asyncio.StreamReader) -> bytes:
+    """One line of any length (``b""`` at the end). ``readline`` refuses a
+    line longer than the stream's limit (64 KiB unless the child is started
+    with another), and a ``done`` event carries a whole answer in one."""
+    parts: list[bytes] = []
+    while True:
+        try:
+            parts.append(await stream.readuntil(b"\n"))
+        except asyncio.IncompleteReadError as exc:
+            parts.append(exc.partial)
+        except asyncio.LimitOverrunError as exc:
+            parts.append(await stream.readexactly(exc.consumed))
+            continue
+        return b"".join(parts)
 
 
 @dataclass(frozen=True)
@@ -327,13 +341,23 @@ class RealAskRunner(AskRunner):
         self._procs[item_id] = proc
         if os.name == "nt":
             return await self._feed_windows(turn, proc, message)
-        assert proc.stdin is not None
-        proc.stdin.write(message.encode("utf-8"))
         try:
-            await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        proc.stdin.close()
+            assert proc.stdin is not None
+            proc.stdin.write(message.encode("utf-8"))
+            try:
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            proc.stdin.close()
+        except BaseException:
+            # Cancelled, or the write failed: the child stops and the turn
+            # ends, so no child runs without a driver.
+            try:
+                await self._terminate(proc)
+            finally:
+                self._procs.pop(item_id, None)
+                self._end(turn, None)
+            raise
         self._tasks[item_id] = asyncio.ensure_future(self._drive(turn, proc))
         return None
 
@@ -422,6 +446,8 @@ class RealAskRunner(AskRunner):
             await self._terminate(proc)
             self._end(turn, None)
             raise
+        except Exception as exc:  # noqa: BLE001 - whatever broke, the turn ends and the child stops
+            await self._broke_off(turn, proc, exc)
         finally:
             self._procs.pop(turn.item, None)
             self._tasks.pop(turn.item, None)
@@ -485,6 +511,8 @@ class RealAskRunner(AskRunner):
             await self._terminate(proc)
             self._end(turn, None)
             raise
+        except Exception as exc:  # noqa: BLE001 - whatever broke, the turn ends and the child stops
+            await self._broke_off(turn, proc, exc)
         finally:
             self._procs.pop(turn.item, None)
             self._tasks.pop(turn.item, None)
@@ -494,6 +522,26 @@ class RealAskRunner(AskRunner):
                 except Exception as exc:  # noqa: BLE001 - never replaces how the turn ended
                     uilog.log(f"ask {turn.item}: releasing the job of PID {proc.pid}: {exc!r}")
 
+    async def _broke_off(self, turn: AskTurn, proc: asyncio_subprocess.Process,
+                         exc: Exception) -> None:
+        """An error of this runner's own while a turn was read: stop the
+        child, say so on the page (unless the turn already gave its answer
+        or its error), and always end the turn: an unended one refuses every
+        later question on its item and holds a place of the cap."""
+        uilog.log(f"ask {turn.item}: reading it failed: {exc!r}")
+        try:
+            await self._terminate(proc)
+            if turn.result is None:
+                self._relay(turn, {
+                    "ev": "error", "code": "failed",
+                    "message": f"the {_WHO.get(turn.channel, 'ask agent')}'s answer could not be"
+                               f" read: {exc}", "fix": None})
+        except Exception as again:  # noqa: BLE001 - the turn still ends
+            uilog.log(f"ask {turn.item}: stopping it failed: {again!r}")
+        finally:
+            if not turn.finished:
+                self._end(turn, None)
+
     async def _pump(self, turn: AskTurn, proc: asyncio_subprocess.Process, *,
                     drain_only: bool = False) -> bool:
         """Relay stdout lines until EOF; ``True`` once a ``done`` or
@@ -502,8 +550,8 @@ class RealAskRunner(AskRunner):
         assert proc.stdout is not None
         while True:
             try:
-                line = (await asyncio.wait_for(proc.stdout.readline(), timeout=self._kill_grace * 2)
-                        if drain_only else await proc.stdout.readline())
+                line = (await asyncio.wait_for(_read_line(proc.stdout), timeout=self._kill_grace * 2)
+                        if drain_only else await _read_line(proc.stdout))
             except TimeoutError:
                 return terminal
             if not line:

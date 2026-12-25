@@ -1,4 +1,4 @@
-"""O-6: code-classified, coalesced overseer notification guards."""
+"""Only a login hold can open a popup."""
 
 from __future__ import annotations
 
@@ -24,20 +24,6 @@ _REQUIRED_REAL_BINS = (
 )
 
 
-@pytest.mark.parametrize(
-    ("outcomes", "threshold", "expected"),
-    [
-        ([{"hook_activated": True}, {"always_loaded_user_scope": True}], 3, "hook-activated"),
-        ([{"always_loaded_user_scope": True}, {"verb": "retire"}] * 3, 1, "always-loaded-user-scope"),
-        ([{"verb": "reject"}, {"verb": "replace"}, {"verb": "retire"}, {"verb": "reject"}], 3, "broad-removal"),
-        ([{"close_call": True}], 3, "close-call"),
-        ([{"verb": "route"}], 3, "routine"),
-    ],
-)
-def test_o6_cue_precedence_is_code_owned(outcomes, threshold, expected):
-    assert notify.classify(outcomes, broad_removal_threshold=threshold) == expected
-
-
 def _spawns(monkeypatch):
     calls = []
     monkeypatch.delenv("SELF_LEARN_NO_NOTIFY", raising=False)
@@ -45,26 +31,6 @@ def _spawns(monkeypatch):
     monkeypatch.setattr(notify.shutil, "which", lambda name: "/shim/self-learn-notify")
     monkeypatch.setattr(notify.subprocess, "Popen", lambda argv, **kwargs: calls.append((argv, kwargs)))
     return calls
-
-
-@requires.notification
-def test_o6_hook_cue_message_names_record_and_deactivate_command(monkeypatch, tmp_path):
-    """The cue wording survives; since the attention round only a
-    credentials hold spawns, so the cue is exercised under that kind."""
-    home = tmp_path / "ledger"
-    home.mkdir()
-    calls = _spawns(monkeypatch)
-
-    notify.send(home, "hook-activated", "overseer applied: 1 examined", ["lrn-0123abcd"],
-                kind="hold.credentials")
-
-    assert len(calls) == 1
-    argv, kwargs = calls[0]
-    assert argv[:2] == ["/shim/self-learn-notify", "--line"]
-    assert "critical" in argv[2].lower()
-    assert "self-learn hook deactivate lrn-0123abcd" in argv[2]
-    assert argv[3:] == ["--page", "/inbox"]
-    assert kwargs["start_new_session"] is True
 
 
 @requires.notification
@@ -80,6 +46,7 @@ def test_only_a_credentials_hold_pops_up_and_it_opens_the_inbox(monkeypatch, tmp
     assert len(calls) == 1
     assert calls[0][0] == ["/shim/self-learn-notify", "--line", "the steward is held — log in",
                            "--page", "/inbox"]
+    assert calls[0][1]["start_new_session"] is True
     for kind in ("hold.money", "broken.host", "decided.hook-activated", "silent"):
         notify.send(home, "hook-activated", "x", ["lrn-0123abcd"], kind=kind)
     notify.send(home, "routine", "no kind given", ["run-2"])

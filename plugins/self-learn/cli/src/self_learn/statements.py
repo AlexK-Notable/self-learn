@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import gitops, intents, provenance, refs, sentinel
 from .primitives import chrono, fsops
-from .scan import attach_hits, format_refusal
+from .scan import WITHHELD, attach_hits, format_refusal, withhold_spans
 from .scan import scan as secret_scan
 
 __all__ = [
@@ -535,6 +535,11 @@ def add(
         )
     answers.setdefault("ref", None)
     answers.setdefault("text", None)
+    # The question is not the person's words (an agent may supply it), so a
+    # secret in it is withheld instead of refusing their answer.
+    if isinstance(answers["text"], str) and secret_scan(answers["text"]):
+        kept = withhold_spans(answers["text"])
+        answers["text"] = WITHHELD if secret_scan(kept) else kept
 
     scope = dict(scope) if scope else {"level": "user", "host": None}
     scope.setdefault("host", None)

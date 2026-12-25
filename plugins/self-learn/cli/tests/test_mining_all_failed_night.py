@@ -16,7 +16,7 @@ import json
 import time
 
 from self_learn import miner, serve
-from self_learn.mining import engine
+from self_learn.mining import contract, engine
 from test_mining_engine import (  # noqa: F401 -- fixtures
     FakeOutcome, backend, home, host, lesson, output, root, run, session_rows, write_session,
 )
@@ -57,6 +57,28 @@ def test_an_all_failed_night_retries_once_then_waits_for_the_next_night(home, ro
     failing = json.loads((miner.miner_dir() / engine.FAILURES_NAME).read_text())
     assert all(failing[str(p)]["failures"] == 2 for p in paths)
     assert not _due_after(cache_dir, time.time(), home)  # no third attempt tonight
+
+
+def test_unsaved_checked_answers_have_their_own_reason_and_bounded_retry(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1nosave-0000"
+    path = write_session(root, sid, session_rows(sid, host(tmp_path)))
+    backend.answers[sid] = output([lesson()])
+
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(miner.mining_waiting, "save", full)
+    marker = miner.miner_dir() / "miner.last-run"
+    for attempt in (1, 2):
+        result = run(home)
+        assert result.status == "failed" and len(backend.specs) == attempt
+        row = miner.read_journal(1)[-1]
+        assert row["sessions_failed"] == 0 and row["sessions_saved"] == 0
+        assert "save" in row["reason"] and "every model call failed" not in row["reason"]
+        assert row["save_failures"] == result.engine["counts"]["save_failures"] == 1
+        contract.load_run(miner.miner_dir() / "runs" / result.run_id)
+        assert str(path) not in miner._load_cursors()
+        assert marker.exists() == (attempt == 2)
 
 
 def test_a_good_run_resets_the_night_count(home, root, backend, tmp_path, monkeypatch):

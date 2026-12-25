@@ -40,8 +40,10 @@ from . import (
     gitops,
     intents,
     invocation,
+    job_days,
     ledger_ops,
     premise_tool,
+    provider,
     settings,
     statements,
     steward_inputs,
@@ -1631,7 +1633,7 @@ def _suspected_violation_inputs(home: Path, exclude: set[str] | None = None) -> 
             "kind": steward_inputs.INPUT_SUSPECTED_VIOLATION,
             "record_status": "routed",
             "events": [
-                {key: event.get(key) for key in ("nonce", "ts", "outcome", "origin", "record")
+                {key: event.get(key) for key in ("nonce", "ts", "outcome", "origin", "record", "presence")
                  if key in event} | ({"fire_nonce": event["fire_nonce"]} if event.get("fire_nonce") else {})
                 for event in events
             ],
@@ -2683,7 +2685,7 @@ def _pair_problem(
     """What is wrong with ONE case/sheet pair, judged on its own, or `None`
     (2026-09-27, audit finding 3): the case's parked-reason rules, the
     sheet's own schema, and one sheet item for every lesson the case
-    covers. The messages are the ones the whole-stage check always gave.
+    covers.
 
     U3b (2026-09-28): a decided case that routes a lesson to an
     always-loaded line must evidence all three tests of the combined test
@@ -3465,28 +3467,6 @@ def _steward_move_problem(
     return None
 
 
-def _validate_declared_stage(stage: Path) -> None:
-    """The whole-stage check in its STRICT form: every file declared and
-    readable, every case/sheet pair valid. The brief's own examples are
-    held to it; the runner itself applies :func:`_check_stage`, which
-    judges each pair on its own (2026-09-27)."""
-    for path in sorted(p for p in stage.rglob("*") if p.is_file()):
-        rel = path.relative_to(stage).as_posix()
-        if not _declared_stage_file(rel):
-            raise ValueError(f"undeclared stage file: {rel}")
-        _read_yaml(path)
-    case_files = sorted((stage / "cases").glob("*.yaml")) if (stage / "cases").is_dir() else []
-    sheet_files = sorted((stage / "sheets").glob("*.yaml")) if (stage / "sheets").is_dir() else []
-    if not case_files:
-        raise ValueError("cases/*.yaml: at least one decision case is required")
-    if {p.stem for p in case_files} != {p.stem for p in sheet_files}:
-        raise ValueError("cases/*.yaml and sheets/*.yaml must have matching stems")
-    for case_path in case_files:
-        problem = _pair_problem(stage, case_path)
-        if problem is not None:
-            raise ValueError(problem)
-
-
 @dataclass
 class _StageCheck:
     """What :func:`_check_stage` found (2026-09-27, audit finding 3)."""
@@ -3716,7 +3696,7 @@ def _placement_reader(home: Path) -> premise_tool.PlacementReader:
 
 def _session_spec(
     home: Path, run_dir: Path, prompt: str, *, label: str, lessons: int = 1,
-    run_id: str | None = None, shared_brief: Path | None = None,
+    run_id: str | None = None, shared_brief: Path | None = None, model: str | None = None,
 ) -> invocation.SessionSpec:
     timeout_value, _source = settings.resolve_setting(
         home, settings.by_name("steward.timeout_secs")
@@ -3774,6 +3754,7 @@ def _session_spec(
         # 2026-09-28: every session of one run keeps its transcript copy in
         # one folder, `<cache>/sessions/steward/<run id>/`.
         transcript_group=run_id,
+        model=model,
         # 2026-10-31 (U5): the read-only `premise_probe` tool, served beside
         # the built-in tools; `containment.allowed_tools` names it, and the
         # seam refuses the session when the two disagree. It reads the
@@ -3813,40 +3794,17 @@ def _attempt_usage(outcome: object) -> dict:
 
 
 def _repair_spec(spec: invocation.SessionSpec, error: str) -> invocation.SessionSpec:
-    return invocation.SessionSpec(
-        surface=spec.surface,
+    """The same session again, with what failed added to its prompt. Every
+    other setting is copied, so the repair round runs as its first call did."""
+    return dataclass_replace(
+        spec,
         prompt=(
             spec.prompt
             + "\n\n=== repair ===\nA check of the stage files you wrote failed. "
             + "Repair them in place and do nothing else. What failed:\n"
             + error
         ),
-        cwd=spec.cwd,
-        timeout=spec.timeout,
-        containment=spec.containment,
-        log=spec.log,
         label=f"{spec.label}-repair",
-        # Carried, not re-derived: a field-by-field rebuild that dropped
-        # this would send the repair round -- the SECOND call of the
-        # same packet -- back to the SDK's bundled binary (U4b).
-        ledger_home=spec.ledger_home,
-        # Carried for the same reason: dropped, the repair round would
-        # fall back to the per-surface limit instead of the batch's own.
-        max_turns=spec.max_turns,
-        # Carried: the repair round runs with auto-memory off too.
-        extra_env=spec.extra_env,
-        # Carried (2026-09-26): the repair round is a NEW session. Without
-        # the file it would run with no method, no output contract and no
-        # conditions; with it, it reads them from the cache as well.
-        append_system_prompt_file=spec.append_system_prompt_file,
-        exclude_dynamic_sections=spec.exclude_dynamic_sections,
-        # Carried (2026-09-28): the repair turn's transcript copy sits
-        # beside its decision call's.
-        transcript_group=spec.transcript_group,
-        # Carried (2026-10-31): the repair round is a NEW session on the
-        # same containment, which names the probe tool; dropped, the seam
-        # would refuse it for allowing a tool it does not serve.
-        mcp_toolset=spec.mcp_toolset,
     )
 
 
@@ -4615,22 +4573,6 @@ def _incorporate_revisions(stage: Path) -> None:
         _dump_yaml(sheet_path, raw)
 
 
-def _validate_and_prepare_stage(stage: Path, selected_ids: set[str] | None = None) -> None:
-    _incorporate_revisions(stage)
-    _validate_declared_stage(stage)
-    if selected_ids is not None:
-        covered: list[str] = []
-        for case_path in sorted((stage / "cases").glob("*.yaml")):
-            data = _read_yaml(case_path)
-            if isinstance(data, dict):
-                covered.extend(str(rid) for rid in (data.get("records") or []))
-        if sorted(covered) != sorted(selected_ids):
-            raise ValueError(
-                "decision cases must cover every selected record exactly once: "
-                f"selected={sorted(selected_ids)}, covered={sorted(covered)}"
-            )
-
-
 def _new_case_id() -> str:
     return "case-" + uuid.uuid4().hex[:8]
 
@@ -4786,7 +4728,7 @@ def _prepared_recipe(
             # `parked`, nothing is dispatched, and the lesson stays
             # pending for the overseer. The sheet is the model's
             # tentative answer, on record and not acted on. The reason
-            # was checked by `_validate_declared_stage`. When the runner's
+            # was checked by `_check_stage`. When the runner's
             # own check fires too (a plain host's committed file), its
             # reason wins, except for a `skill-proposal`, which keeps its own
             # (the block above). (Until U3b a hook route was one of the
@@ -7112,7 +7054,7 @@ def _apply_packet(
                 current["cases"][case_id].pop("unrecorded_refusal", None),
                 current["cases"][case_id].pop("error", None),
                 current["packets"][packet_index - 1]["dispositions"].update(rows),
-                current.setdefault("attention_effects", []).extend(effect_rows),
+                effects.add_new_rows(current.setdefault("attention_effects", []), effect_rows),
             ))
         except gitops.GitOpsError as exc:
             _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": "dirty-refused",
@@ -7197,13 +7139,6 @@ def _hold_from_journal(resolved_cache_dir: Path) -> str | None:
     return None
 
 
-def hold_fix(cause: str) -> str | None:
-    """The next step for an environment-hold *cause*, or `None` when the
-    cause is not one the classifier knows. One map for every surface:
-    `failure_class.hold_fix` (also behind :func:`hold_notice_text`)."""
-    return failure_class.hold_fix(cause)
-
-
 #: S-115: where the last census of stranded queued lessons is kept,
 #: under ``<cache>/steward/`` (`NOT_REPO_TRUTH`): the session-start status
 #: reads its count without walking the ledger. `serve` writes it
@@ -7283,7 +7218,7 @@ def nudge_fields(
     hold = _hold_from_journal(resolved_cache_dir)
     if hold is not None:
         out["steward_hold"] = hold
-        fix = hold_fix(hold)
+        fix = failure_class.hold_fix(hold)
         if fix is not None:
             out["steward_hold_fix"] = fix
     stranded = _stranded_count(resolved_cache_dir)
@@ -7629,6 +7564,9 @@ def _drive_run(
     )
     packet_size = cast(int | str, packet_size_value)
     attempt_cap = int(cast(int | str, attempt_cap_value))
+    # Read once: what every call of this attempt asks for is what is recorded.
+    model = provider.model_for("steward", home=home)
+    outcomes: list[invocation.Outcome] = []
     feed_items: list[conditions.Item] | None = None  # built once, on the first model call
     if resume is not None:
         manifest = resume
@@ -7842,10 +7780,11 @@ def _drive_run(
             spec = _session_spec(
                 home, run_dir, prompt.per_packet,
                 label=f"steward-{run_id}-{packet_index}", lessons=len(inputs),
-                run_id=run_id, shared_brief=shared_brief,
+                run_id=run_id, shared_brief=shared_brief, model=model,
             )
             started = time.monotonic()
             outcome = invocation.write_session(spec)
+            outcomes.append(outcome)
             result.calls += 1
             # 2026-09-27 (fail-state audit finding 4): a transient
             # failure (overloaded, 5xx, rate limit, network) is retried
@@ -7856,6 +7795,7 @@ def _drive_run(
                 transient_retry = {"failure": outcome.failure,
                     "detail": _failure_detail(outcome.detail),
                     **model_failures.failure_fields(outcome),
+                    **job_days.models(model, outcome),
                     **_attempt_transcript(outcome)}
                 _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
                     "status": "transient-retry", "packet": packet_index,
@@ -7864,6 +7804,7 @@ def _drive_run(
                 stage.mkdir(parents=True, exist_ok=True)
                 model_failures.backoff()
                 outcome = invocation.write_session(spec)
+                outcomes.append(outcome)
                 result.calls += 1
             duration = float(time.monotonic() - started)
             if not outcome.ok:
@@ -7873,6 +7814,7 @@ def _drive_run(
                 "failure": outcome.failure, "duration_secs": duration,
                 **model_failures.failure_fields(outcome),
                 **({"transient_retry": transient_retry} if transient_retry else {}),
+                **job_days.models(model, outcome),
                 **_attempt_usage(outcome),
                 **_attempt_transcript(outcome),
                 # U3a data points: what the brief carried, and how much
@@ -8022,6 +7964,7 @@ def _drive_run(
                 repair_started = time.monotonic()
                 fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
                 repair = invocation.write_session(_repair_spec(spec, repair_message))
+                outcomes.append(repair)
                 result.calls += 1
                 # 2026-09-27 (fail-state audit finding 4): one retry of
                 # a transient failure here too; the repair works on the
@@ -8032,12 +7975,14 @@ def _drive_run(
                     repair_retry = {"failure": repair.failure,
                         "detail": _failure_detail(repair.detail),
                         **model_failures.failure_fields(repair),
+                        **job_days.models(model, repair),
                         **_attempt_transcript(repair)}
                     _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
                         "status": "transient-retry", "packet": packet_index,
                         "call": "repair", **repair_retry})
                     model_failures.backoff()
                     repair = invocation.write_session(_repair_spec(spec, repair_message))
+                    outcomes.append(repair)
                     result.calls += 1
                 if not repair.ok:
                     result.failed_calls += 1
@@ -8045,6 +7990,7 @@ def _drive_run(
                     "duration_secs": float(time.monotonic() - repair_started),
                     **model_failures.failure_fields(repair),
                     **({"transient_retry": repair_retry} if repair_retry else {}),
+                    **job_days.models(model, repair),
                     **_attempt_usage(repair),
                     **_attempt_transcript(repair),
                     "reads": steward_inputs.tool_reads(repair, home)})
@@ -8359,7 +8305,8 @@ def _drive_run(
     if halt_code == gitops.EXIT_GIT_FAILED:
         _project_manifest(home, manifest)
         _journal(home, {"ts": finished, "run_id": run_id, "status": result.status,
-            "stopped": True, "decided": len(result.decided), "unfinished": result.unfinished})
+            "stopped": True, "decided": len(result.decided), "unfinished": result.unfinished,
+            **job_days.models(model, *outcomes)})
         return result
     _update_manifest(home, run_id, reason="run complete" if complete else "run partial", update=lambda current: current.update(
         status="complete" if complete else "unfinished", outcome=result.status,
@@ -8386,6 +8333,7 @@ def _drive_run(
             "abandoned_units": result.abandoned_units,
             "close_out_error": result.close_out_error,
             "coverage": result.coverage,
+            **job_days.models(model, *outcomes),
             **({"held": result.held} if result.held else {}),
             **({"ledger_held": result.ledger_held} if result.ledger_held else {}),
         },

@@ -60,6 +60,8 @@ def test_serve_formats_epoch_timestamps_via_utc(tmp_path, monkeypatch):
     monkeypatch.setattr(serve, "_write_stranded", lambda _, rows, at: written.append((rows, at)))
 
     home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("steward:\n  enabled: true\noverseer:\n  enabled: true\n")
     cache = tmp_path / "cache"
     def local(epoch):
         return datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()
@@ -77,16 +79,15 @@ def test_serve_formats_epoch_timestamps_via_utc(tmp_path, monkeypatch):
 
 def test_both_surfaces_give_the_same_fix_for_a_login_and_for_a_non_login_hold():
     for cause in (LOGIN, CREDIT):
-        fix = steward.hold_fix(cause)
+        fix = failure_class.hold_fix(cause)
         assert fix is not None  # positive control: the cause has a fix
         notice = steward.hold_notice_text("run-x", cause, now=1.0)
         assert fix in notice
         assert _fix_sentence(notice) == fix
-        assert failure_class.hold_fix(cause) == fix
     # the two are different causes with different fixes (the control)
-    assert steward.hold_fix(LOGIN) != steward.hold_fix(CREDIT)
+    assert failure_class.hold_fix(LOGIN) != failure_class.hold_fix(CREDIT)
     # no fix, no fix line, on either surface
-    assert steward.hold_fix("something odd") is None
+    assert failure_class.hold_fix("something odd") is None
     assert "To fix it" not in steward.hold_notice_text("run-x", "something odd", now=1.0)
 
 
@@ -104,7 +105,6 @@ def test_a_rejected_api_key_and_a_403_keep_the_login_step(tmp_path: Path):
     assert "ANTHROPIC_API_KEY" in key_fix
     assert failure_class.hold_fix(forbidden) == failure_class.LOGIN_FIX
     for cause, fix in ((key, key_fix), (forbidden, failure_class.LOGIN_FIX)):
-        assert steward.hold_fix(cause) == fix
         assert steward.hold_notice_text("run-x", cause, now=1.0).endswith(f"To fix it: {fix}.")
     # The API's own wording is a login failure too: the key hint still shows.
     api_words = 'authentication_error: {"message":"invalid x-api-key"}'

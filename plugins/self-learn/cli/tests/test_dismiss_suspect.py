@@ -499,6 +499,9 @@ def test_dismissals_survive_supersession(env):
     rows = [r for r in facts["suspects_dismissed"] if r["id"] == rid]
     assert len(rows) == 1
     assert rows[0]["ref"] == nonce
+    # The rule is out of use, so no other row of the report names it.
+    assert rows[0]["display_title"] and rows[0]["title_origin"] == "fallback"
+    assert (rows[0]["scope"], rows[0]["bucket"]) == ("skill", "s")
 
 
 # -------------------------------------------------------- T-REPORT-JSON

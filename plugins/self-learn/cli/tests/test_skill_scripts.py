@@ -16,38 +16,7 @@ from support import git
 
 PY = "#!/usr/bin/env python3\n"
 SH = "#!/usr/bin/env bash\nset -o noclobber\n"
-GOOD = PY + 'import sys\nprint(len(sys.argv))\n'
-
-
-@pytest.mark.parametrize("code,rule", [
-    ("from os import remove", "effects"), ("io.FileIO('x', 'w')", "effects"), ("import socket", "imports"), ("import ssl", "imports"), ("import http", "imports"),
-    ("import urllib", "imports"), ("import ftplib", "imports"), ("import smtplib", "imports"),
-    ("import imaplib", "imports"), ("import poplib", "imports"), ("import telnetlib", "imports"),
-    ("import xmlrpc", "imports"), ("import asyncio", "imports"), ("import requests", "imports"),
-    ("import subprocess", "imports"), ("import shutil", "imports"), ("import importlib", "imports"),
-    ("import json as j", "indirection"), ("eval('1')", "indirection"),
-    ("exec('1')", "indirection"), ("getattr(x, 'run')()", "indirection"),
-    ("open('out', 'w')", "open-mode"), ("open('out', 'a')", "open-mode"),
-    ("open('out', 'r+')", "open-mode"), ("open('out', mode)", "open-mode"),
-    ("open('out', 'x')", "output-path"), ("open(sys.argv[1], 'x', opener=f)", "open-mode"),
-    ("os.remove('x')", "effects"), ("os.unlink('x')", "effects"), ("os.rmdir('x')", "effects"),
-    ("os.rename('x','y')", "effects"), ("os.replace('x','y')", "effects"),
-    ("os.truncate('x',0)", "effects"), ("os.system('ls')", "effects"), ("os.fork()", "effects"),
-    ("os.putenv('x','y')", "os-effects"), ("os.popen('ls')", "effects"), ("os.execv('x',[])", "effects"),
-    ("p.write_text('x')", "effects"), ("p.write_bytes(b'x')", "effects"),
-    ("p.unlink()", "effects"), ("p.rename('x')", "effects"), ("p.replace('x')", "effects"),
-    ("while True: pass", "bounded"), ("while x: pass", "bounded"),
-    ("import itertools\nitertools.count()", "bounded"),
-    ("open('.ssh/id_rsa')", "credentials"), ("open('.env')", "credentials"),
-    ("open('credentials')", "credentials"), ("open('token')", "credentials"),
-    ("open('hosts.yml')", "credentials"), ("open('.aws/config')", "credentials"),
-    ("open('.gnupg/x')", "credentials"), ("open('x.key')", "credentials"),
-    ("base64.b64decode('x')", "payload"), ("x.__class__", "effects"),
-])
-def test_python_refusals(code, rule):
-    checked = screen(PY + code + "\n")
-    assert not checked.ok
-    assert any(r.startswith(rule + ":") for r in checked.rules), checked
+GOOD = SH + 'wc -l "$1"\n'
 
 
 @pytest.mark.parametrize("code,rule", [
@@ -55,7 +24,7 @@ def test_python_refusals(code, rule):
     ("git status", "git"), ("git fetch", "git"), ("git push", "git"), ("git clone x", "git"),
     ("git cat-file --filters x", "git"), ("date --set=today", "command-effects"), ("sort --compress-program=bad x", "command-effects"), ("git remote", "git"), ("git diff --output=x", "git"),
     ('echo hi >| "$1"', "shell-effects"), ('echo hi >> "$1"', "shell-effects"),
-    ('echo hi > out', "output-path"), ('echo hi &', "shell-effects"),
+    ('echo hi > out', "output-path"), ('printf report > "$1"', "output-path"), ('echo hi &', "shell-effects"),
     ('source "$1"', "shell-syntax"), ('eval "$1"', "shell-syntax"),
     ('exec cat "$1"', "shell-syntax"), ('while true; do echo x; done', "shell-syntax"),
     ('echo $(curl x)', "shell-syntax"), ("sed -i s/a/b/ x", "sed-effects"),
@@ -69,19 +38,16 @@ def test_bash_refusals(code, rule):
     assert any(r.startswith(rule + ":") for r in checked.rules), checked
 
 
-@pytest.mark.parametrize("code", [GOOD, PY + 'import json\nprint(json.loads("[]"))\n',
-    PY + 'import sys\nwith open(sys.argv[1], "x") as f:\n    f.write("report")\n',
-    PY + 'import sys\nfrom pathlib import Path\nout = Path(sys.argv[1]) / "report.txt"\nwith out.open("x") as f:\n    f.write("new")\n',
-    SH + 'wc -l "$1"\n', SH + 'cat "$1" | sort | uniq\n',
-    SH + 'printf report > "$1"\n', SH + 'git --no-pager --no-optional-locks -c core.fsmonitor=false -c log.showSignature=false log --no-ext-diff --no-textconv --oneline\n',
-    SH + "sed 's/a/b/g' \"$1\"\n",
+@pytest.mark.parametrize("code", [GOOD, SH + 'wc -l "$1"\n', SH + 'cat "$1" | sort | uniq\n',
+    SH + 'git --no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short log --no-ext-diff --no-textconv --oneline\n',
+    SH + "sed 's/a/b/g' -- \"$1\"\n",
 ])
 def test_allowed(code):
     assert screen(code).ok, screen(code).rules
 
 
 def test_language_syntax_and_noclobber():
-    for code, rule in [("print(1)", "language"), (PY + "(", "syntax"), (SH + 'echo "', "syntax"), ("#!/bin/bash\necho x", "noclobber"), (PY + "#" * 64001, "size")]:
+    for code, rule in [("echo 1", "language"), (PY + "print(1)", "language"), (SH + 'echo "', "syntax"), ("#!/bin/bash\necho x", "noclobber"), (SH + "#" * 64001, "size")]:
         assert any(r.startswith(rule + ":") for r in screen(code).rules)
 
 
@@ -250,7 +216,7 @@ def test_caps_screen_and_new_versions(env, monkeypatch):
     with pytest.raises(ValueError, match="cap"):
         scripts.review(env.home, c["id"], note="run second", run="r1")
     assert any("cap" in line for line in scripts.review_pending(env.home, "r1"))
-    newer = held(env, text=GOOD + 'print("new")\n')
+    newer = held(env, text=GOOD + 'echo new\n')
     assert newer["state"] == "drafted" and scripts.get(env.home, a["id"])["state"] == "active"
     with pytest.raises(ValueError, match="superseded"):
         scripts.review(env.home, a["id"], note="old")
@@ -272,7 +238,7 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     assert outcomes == [] and len(held_now) == 1, (outcomes, held_now)
     line = held_now[0]
     assert line.startswith(f"script {sk1.NAME}/fetcher: not sent for review: the safety screen refused")
-    assert "ValueError" not in line and "imports" in line
+    assert "ValueError" not in line and "Python helper scripts are not accepted yet" in line
 
     # The next run's window starts after the draft: nothing is said again.
     held_later: list[str] = []
@@ -285,6 +251,65 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     outcomes = scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z", held=[])
     assert len(calls) == 1 and any(line.startswith(f"script {sk1.NAME}/fetcher: active") for line in outcomes), outcomes
     assert scripts.get(env.home, good["id"])["state"] == "active"
+
+
+def test_an_active_script_the_screen_now_refuses_is_withdrawn_and_reported(env, monkeypatch):
+    """S-259: a stricter screen reaches scripts approved before it. The daily
+    check takes one out of use, and the weekly report says so once, with why."""
+    fake(monkeypatch)
+    row = scripts.review(env.home, held(env)["id"], note="test")
+    target = env.skill_dir() / "scripts/count"
+    assert row["state"] == "active" and target.exists()
+    assert scripts.review_pending(env.home, "r1") == []  # nothing to say while it is in use
+    from self_learn import script_screen
+    stricter = script_screen.Screen("python", ("bounded: a new rule",))
+    monkeypatch.setattr(script_screen, "screen", lambda _text: stricter)
+    monkeypatch.setattr(scripts, "screen", lambda _text: stricter)
+    assert any("bounded: a new rule" in notice for notice in scripts.audit(env.home))
+    after = scripts.get(env.home, row["id"])
+    assert after["state"] == "drafted" and after["screen"]["rules"] == ["bounded: a new rule"]
+    assert not target.exists() and "scripts/count" not in env.skill_md().read_text()
+    line, = scripts.review_pending(env.home, "r2", since=after["deactivated_at"])
+    assert line.startswith(f"script {sk1.NAME}/count: taken out of use") and "bounded: a new rule" in line and "ValueError" not in line
+    assert scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z") == []
+
+
+@pytest.mark.parametrize("state", ["drafted", "approved", "active"])
+def test_a_python_script_from_before_the_refusal_loses_its_place(env, monkeypatch, state):
+    """S-259: drafts, approvals and installed scripts made while Python was
+    accepted all meet the refusal: nothing is sent for review, nothing is
+    installed or stays installed, and the report says why once."""
+    from self_learn import script_screen
+    calls = fake(monkeypatch)
+    text = PY + "print(1)\n"
+    if state == "approved":  # a dirty SKILL.md holds the installation back
+        clean = env.skill_md().read_text()
+        env.skill_md().write_text(clean + "\nlocal edit\n")
+    with monkeypatch.context() as before:
+        older = lambda _text: script_screen.Screen("python", ())
+        before.setattr(script_screen, "screen", older)
+        before.setattr(scripts, "screen", older)
+        row = held(env, text=text)
+        if state != "drafted":
+            row = scripts.review(env.home, row["id"], note="older rules")
+    if state == "approved":
+        env.skill_md().write_text(clean)
+    assert (row["state"], row["screen"]["ok"]) == (state, True)
+    spent, target = len(calls), env.skill_dir() / "scripts/count"
+    assert target.exists() == (state == "active")
+
+    if state == "approved":
+        assert script_screen.PYTHON in scripts.activate(env.home, row["id"])["activation_error"]
+    if state != "drafted":
+        assert any(script_screen.PYTHON in notice for notice in scripts.audit(env.home))
+        assert scripts.audit(env.home) == []
+    line, = scripts.review_pending(env.home, "r1", since=row["at"])
+    assert script_screen.PYTHON in line and "ValueError" not in line
+    after = scripts.get(env.home, row["id"])
+    assert (after["state"], after["screen"]["rules"]) == ("drafted", [script_screen.PYTHON])
+    assert not target.exists() and "scripts/count" not in env.skill_md().read_text()
+    assert scripts.review_pending(env.home, "r2", since="2999-01-01T00:00:00Z") == []
+    assert len(calls) == spent
 
 
 def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
@@ -303,7 +328,7 @@ def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
 def test_tampering_and_collision(env, monkeypatch):
     fake(monkeypatch)
     row = held(env)
-    scripts._held(env.home, row).write_text(GOOD + "print(1)\n")
+    scripts._held(env.home, row).write_text(GOOD + "echo 1\n")
     with pytest.raises(ValueError, match="changed"):
         scripts.review(env.home, row["id"], note="changed")
     row = held(env, name="other")
@@ -459,6 +484,22 @@ def test_activation_failure_and_recovery(env, monkeypatch):
     assert scripts.get(env.home, row["id"])["state"] == "active"
 
 
+@pytest.mark.parametrize("action", ["retire", "rename"])
+def test_audit_leaves_an_inactive_script_alone_after_its_skill_moves(env, monkeypatch, action):
+    fake(monkeypatch)
+    row = scripts.review(env.home, held(env)["id"], note="test")
+    assert row["state"] == "active"
+    scripts.deactivate(env.home, row["id"], note="safe")
+    if action == "rename":
+        result = skill_writer.rename(env.home, sk1.NAME, "new-name", case=None, by="human", no_push=True)
+    else:
+        result = skill_writer.retire(env.home, sk1.NAME, case=None, by="human", no_push=True)
+    assert result.ok and not env.skill_md().exists()
+    head = git(env.home, "rev-parse", "HEAD").stdout
+    assert scripts.audit(env.home) == []
+    assert git(env.home, "rev-parse", "HEAD").stdout == head
+
+
 def test_external_files_and_lifecycle_boundaries(env, monkeypatch):
     from support import commit_all
     fake(monkeypatch)
@@ -524,10 +565,10 @@ def test_quarantine_cross_filesystem(env, monkeypatch):
 
 
 def test_allowed_git_commands_are_read_only(env):
-    prefix = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
+    prefix = "--no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short".split()
     index = env.root / ".git/index"
     before = (index.read_bytes(), index.stat().st_mtime_ns)
-    for args in [["log", "--no-ext-diff", "--no-textconv", "--oneline"], ["status", "--porcelain"]]:
+    for args in [["log", "--no-ext-diff", "--no-textconv", "--oneline"], ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--stat"], ["ls-files", "-s"]]:
         assert screen(SH + "git " + " ".join(prefix + args)).ok
         result = git(env.root, *prefix, *args)
         assert result.returncode == 0

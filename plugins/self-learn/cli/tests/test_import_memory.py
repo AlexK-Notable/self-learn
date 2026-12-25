@@ -25,7 +25,7 @@ from self_learn.normalize import sha_anchor
 from self_learn.primitives import fsops
 from self_learn.records import Record
 
-from support import init_repo, make_env
+from support import git, init_repo, make_env
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "memory"
 TOPIC_FILES = ("beacon-host.md", "research-archive.md", "review-doctrine.md")
@@ -420,3 +420,35 @@ def test_drop_index_line_returns_true_false_exactly_as_before(tmp_path):
     no_index_dir = tmp_path / "no-index"
     no_index_dir.mkdir()
     assert _drop_index_line(no_index_dir, "a.md") is False
+
+
+@pytest.mark.parametrize("bad_bytes", [True, False])
+def test_import_commits_readable_topics_around_unreadable_file(tmp_path, bad_bytes):
+    home, memory_dir, project = setup(tmp_path)
+    bad = memory_dir / "middle.md"
+    if bad_bytes:
+        bad.write_bytes(bytes([255]))
+    else:
+        bad.mkdir()
+    report = _import(home, memory_dir, project)
+    assert report.committed and len(report.created) == len(TOPIC_FILES)
+    assert report.unreadable == [bad.name]
+    assert f"unreadable {bad.name}" in report.summary()
+    assert git(home, "status", "--porcelain").stdout == ""
+    assert all(rid in git(home, "show", "--name-only", "HEAD").stdout for rid in report.created)
+
+
+def test_prune_skips_unreadable_topic_and_keeps_its_index_line(tmp_path):
+    home, memory_dir, project = setup(tmp_path)
+    report = _import(home, memory_dir, project)
+    for name in ("beacon-host.md", "review-doctrine.md"):
+        resolve_record(home, id_for(report, name), "rejected")
+    bad = memory_dir / "beacon-host.md"
+    bad.write_bytes(bytes([255]))
+
+    prune = prune_memory(home, memory_dir)
+    assert "unreadable beacon-host.md" in prune.summary()
+    assert bad.read_bytes() == bytes([255])
+    index = (memory_dir / "MEMORY.md").read_text(encoding="utf-8")
+    assert bad.name in index and "review-doctrine.md" not in index
+    assert [name for _, name, _ in prune.pruned] == ["review-doctrine.md"]

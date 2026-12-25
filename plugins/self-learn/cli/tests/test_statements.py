@@ -132,6 +132,23 @@ def test_c_bearer_token_shaped_verbatim_is_refused(tmp_path):
     assert not (home / "user-statements.jsonl").exists()
 
 
+def test_c_a_secret_in_the_question_is_withheld_and_the_answer_kept(tmp_path):
+    from self_learn.scan import scan as secret_scan
+
+    home = make_home(tmp_path)
+    token = "ghp_" + "Ab1" * 12
+    chained = "password = token = abcdefghij"  # what is left once the token goes matches again
+    for n, asked in enumerate((f"Rotate {token} now?", chained), 1):
+        assert secret_scan(asked)  # positive control
+        statements.add(
+            home, verbatim="Yes.", source={"message_ref": f"transcript:s#L{n}"}, recorded_by="human",
+            answers={"kind": "question", "ref": "q-rotate", "text": asked},
+        )
+    first, second = statements.list_statements(home)
+    assert first["verbatim"] == "Yes." and first["answers"]["text"] == "Rotate [withheld] now?"
+    assert second["answers"]["text"] == "[withheld]"
+
+
 # --------------------------------------------------- (dc) message_ref grammar
 
 

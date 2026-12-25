@@ -119,9 +119,9 @@ def _tries_path(home: Path) -> Path:
     return cache_dir(home) / "tries.json"
 
 
-def _failed_before(home: Path) -> dict[str, int]:
+def _cached_map(file: Path) -> dict[str, Any]:
     try:
-        found = json.loads(_tries_path(home).read_text(encoding="utf-8"))
+        found = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -129,17 +129,38 @@ def _failed_before(home: Path) -> dict[str, int]:
 
 def read(home: Path, *, limit: int | None = None, say: Any = lambda _line: None) -> dict[str, Any]:
     """Read what is new, at most *limit* chunks. Chunks are read side by
-    side and saved in order; the first failure ends the run and the next
-    run starts there."""
-    known = moments.load(home)
+    side and saved in order. A retryable failure ends the run and the
+    next run starts there."""
+    retry_path = cache_dir(home) / "unreadable.json"
+    pending = {k: v for k, v in _cached_map(retry_path).items() if isinstance(v, str)}
+    known = moments.load(home, retry_after=min(pending.values(), default=None))
     until = (datetime.now(timezone.utc) - SETTLE).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    waiting = words.chunks(words.turns(home, after=known.through, until=until), CHUNK_CHARS)
+    still_unreadable = pending.copy()
+    reopened: dict[str, str] = {}
+    found_turns = words.turns(home, after=known.through, until=until, retry=still_unreadable, reopened=reopened)
+    waiting = words.chunks((t for t in found_turns if t.uuid not in known.read_ids), CHUNK_CHARS)
+    retrying = still_unreadable | reopened
+    if retrying != pending:
+        retry_path.parent.mkdir(parents=True, exist_ok=True)
+        # Save the updated retry list before the ledger bookmark can move past a new gap.
+        fsops.private_write(retry_path, json.dumps(retrying))
     todo = waiting[:limit] if limit else waiting
-    done = {"chunks": 0, "left": len(waiting), "turns": 0, "moments": 0, "refused": 0, "problem": None}
-    if not todo:
-        return done
-    cache_dir(home).mkdir(parents=True, exist_ok=True)
-    tries = _failed_before(home)
+    done = {"chunks": 0, "left": len(waiting), "turns": 0, "skipped": 0, "moments": 0, "refused": 0, "problem": None}
+    if todo:
+        _read_chunks(home, todo, done, say, track_ids=bool(retrying))
+    finished = done["chunks"]
+    past_old = finished == len(waiting) or waiting[finished][0].at > known.through
+    if retrying != still_unreadable and past_old:
+        # Everything behind the old bookmark in the recovered files was handled.
+        fsops.private_write(retry_path, json.dumps(still_unreadable))
+    return done
+
+
+def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
+                 say: Any, *, track_ids: bool) -> None:
+    tries_path = _tries_path(home)
+    tries_path.parent.mkdir(parents=True, exist_ok=True)
+    tries = _cached_map(tries_path)
     stamp = f"{int(time.time()):x}"
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         futures = [pool.submit(read_chunk, home, chunk, f"read-{stamp}-{n}") for n, chunk in enumerate(todo)]
@@ -151,7 +172,7 @@ def read(home: Path, *, limit: int | None = None, say: Any = lambda _line: None)
             except CallFailed as exc:
                 tries[key] = tries.get(key, 0) + (0 if exc.environment else 1)
                 if tries[key] < TRIES:
-                    fsops.private_write(_tries_path(home), json.dumps(tries))
+                    fsops.private_write(tries_path, json.dumps(tries))
                     done["problem"] = str(exc)
                     for other in futures:
                         other.cancel()
@@ -160,15 +181,16 @@ def read(home: Path, *, limit: int | None = None, say: Any = lambda _line: None)
             tries.pop(key, None)
             row = {"op": "read", "at": chrono.now_iso(), "through": chunk[-1].at, "turns": len(chunk),
                    "sessions": sorted({t.session for t in chunk}), "refused": refused,
-                   **({"passed_over": True} if skipped else {})}
+                   **({"passed_over": True, "from": chunk[0].at} if skipped else {}),
+                   **({"turn_ids": [t.uuid for t in chunk]} if track_ids else {})}
+            action = "passed over" if skipped else "read"
             moments.append(home, moments.path(home), [*found, row],
-                           subject=f"self-learn: user-model read {len(chunk)} turns, {len(found)} moments")
+                           subject=f"self-learn: user-model {action} {len(chunk)} turns, {len(found)} moments")
             done["chunks"] += 1
             done["left"] -= 1
-            done["turns"] += len(chunk)
+            done["skipped" if skipped else "turns"] += len(chunk)
             done["moments"] += len(found)
             done["refused"] += refused
-            say(f"read through {chunk[-1].at[:10]}: {len(chunk)} turns, {len(found)} moments"
-                + (f", {refused} refused" if refused else "") + (" (passed over)" if skipped else ""))
-    fsops.private_write(_tries_path(home), json.dumps(tries))
-    return done
+            say(f"{action} through {chunk[-1].at[:10]}: {len(chunk)} turns, {len(found)} moments"
+                + (f", {refused} refused" if refused else ""))
+    fsops.private_write(tries_path, json.dumps(tries))

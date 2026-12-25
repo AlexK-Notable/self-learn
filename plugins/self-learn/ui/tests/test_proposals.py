@@ -11,12 +11,13 @@ the established T-A pattern (test_routes.py / test_iterate_routes.py).
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
-from self_learn_ui import pane, proposals
+from self_learn_ui import ledger, pane, proposals
 from self_learn_ui.app import create_app
 from self_learn_ui.engine.base import BlockStart, FakeEngine, Result, TextDelta
 from self_learn_ui.engine.charter import build_can_use_tool
@@ -1060,7 +1061,7 @@ class TestBucketContext:
              "deferred_until": "2026-09-01", "source": "session"},
         ]
         msg = pane.compose_bucket_message(
-            "skill", "s", items, [{"cluster_id": "merge-deadbeef", "members": ["a", "b"], "suggested_survivor": "a"}],
+            "skill", "s", items, [{"cluster_id": "merge-deadbeef", "records": ["a", "b"], "suggested_survivor": "a"}],
             host_registered=False,
         )
         assert "id=lrn-aa000001" in msg
@@ -1068,7 +1069,36 @@ class TestBucketContext:
         assert "deferred until 2026-09-01" in msg
         assert "mined" in msg
         assert "host NOT registered" in msg
-        assert "merge-deadbeef" in msg
+        assert "merge-deadbeef: 2 similar records" in msg
+
+    def test_bucket_context_lists_this_buckets_own_lessons_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A skill and a project can share a name: a bucket is (scope, name)."""
+        sb, (rec,) = _seed(tmp_path)
+        real = ledger.bucket_page
+
+        def with_a_namesakes_row(*args, **kw):
+            found = real(*args, **kw)
+            other = {**found.queue.rows.data[0], "id": "lrn-0bad0bad"}
+            return replace(found, queue=replace(
+                found.queue, rows=ledger.CliRead(data=[*found.queue.rows.data, other])))
+
+        monkeypatch.setattr(ledger, "bucket_page", with_a_namesakes_row)
+        ctx = pane.build_bucket_pane_context(sb.ledger, "skill", "s", read_doctrine_fn=lambda: "D")
+        assert rec.id in ctx.first_message and "pending records: 1\n" in ctx.first_message
+        assert "lrn-0bad0bad" not in ctx.first_message
+
+    def test_bucket_context_says_the_list_could_not_be_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sb, _recs = _seed(tmp_path)
+        real = ledger.bucket_page
+        monkeypatch.setattr(ledger, "bucket_page", lambda *a, **kw: replace(
+            real(*a, **kw), queue=ledger.BucketQueue(rows=ledger.CliRead(data=None, error="boom"))))
+        ctx = pane.build_bucket_pane_context(sb.ledger, "skill", "s", read_doctrine_fn=lambda: "D")
+        assert "the lesson list could not be read" in ctx.first_message
+        assert "pending records: 0" not in ctx.first_message
 
     def test_bucket_context_is_bucket_kind_with_handler(self, tmp_path: Path) -> None:
         sb, (rec,) = _seed(tmp_path)
@@ -1313,6 +1343,43 @@ class TestRehomeProposalRoutes:
         ] in runner.calls
         assert manager.proposal_slot.current is None
         assert "HX-Redirect" in resp.headers
+
+    @pytest.mark.parametrize("case", ["one-left", "none-left", "list-unread"])
+    def test_after_a_move_the_review_stays_in_the_queue_it_was_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        """UI-B7: the next lesson is the old project's, never the first one
+        of the project the lesson moved to."""
+        sb, host_b, rec = _seed_two_projects(tmp_path)
+        left = make_behavior(scope="project")
+        if case == "one-left":
+            seed_record(sb.ledger, left, project_path=sb.host)
+        there = make_behavior(scope="project")
+        seed_record(sb.ledger, there, project_path=host_b)
+        if case == "list-unread":
+            real = ledger.lesson
+            monkeypatch.setattr(ledger, "lesson", lambda *a, **kw: replace(
+                real(*a, **kw), next_id=None, queue_error="boom"))
+
+        class Move(FakeRunner):
+            async def run(self, argv):
+                if argv[0] == "rehome":
+                    _move_record_cli_side(sb, rec, host_b)
+                return await super().run(argv)
+
+        c, _runner, manager = make_client(sb, runner=Move())
+        self._occupy_rehome(manager, sb, host_b, rec)
+        armed = manager.proposal_slot.arm(rec.id)
+        resp = c.post(
+            "/proposal/confirm",
+            data={"record_id": rec.id, "kind": "detail", "nonce": armed.nonce},
+            headers={**HX, "HX-Current-URL": f"http://127.0.0.1:7357/record/{rec.id}?queue=1"},
+        )
+        assert resp.headers["HX-Redirect"] == {
+            "one-left": f"/record/{left.id}?queue=1",
+            "none-left": "/?notice=bucket-clear",
+            "list-unread": f"/bucket/project/{slug_for(sb.host)}?queue=1",
+        }[case]
 
     def test_human_action_bar_has_no_rehome_path(self, tmp_path: Path) -> None:
         """Y-18 decision 3: no human-side re-home key or control in M1 —

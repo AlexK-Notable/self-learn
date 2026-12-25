@@ -15,6 +15,9 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
+import self_learn_ui.store as store_mod
 from self_learn_ui.store import (
     RETENTION_AGE_DAYS,
     RETENTION_BYTE_BOUND,
@@ -126,6 +129,54 @@ def test_start_new_archives_prior_transcript(tmp_path: Path) -> None:
     archived = list((tmp_path / "panes" / "archive").glob("*.jsonl"))
     assert len(archived) == 1
     assert "first life" in archived[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("beside", [True, False])
+def test_a_failed_archive_never_erases_the_previous_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    """UI-B11: moved beside it when `archive/` refuses it. When it cannot
+    be moved at all it is left as it is, and the new conversation is not
+    saved: the two never share a file, so Resume continues the old one."""
+    s = _store(tmp_path)
+    s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
+    s.append_block("lrn-a", kind="text", html="first life")
+    s.append_result("lrn-a", status="success", cost_usd=None, turns=1, error=None,
+                    cap_hit=False, session_id="sess-1")
+    before = s.read_snapshot("lrn-a")
+    real = store_mod.fsops.replace_staged
+
+    def refuse(src, dest, **kw):
+        if not beside or dest.parent.name == "archive":
+            raise OSError("read-only")
+        return real(src, dest, **kw)
+
+    monkeypatch.setattr(store_mod.fsops, "replace_staged", refuse)
+    s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
+    s.append_block("lrn-a", kind="text", html="second life")
+    s.append_result("lrn-a", status="success", cost_usd=None, turns=1, error=None,
+                    cap_hit=False, session_id="sess-2")
+    kept = "".join(f.read_text(encoding="utf-8") for f in (tmp_path / "panes").glob("lrn-a*.jsonl"))
+    assert "first life" in kept
+    snap = s.read_snapshot("lrn-a")
+    assert snap is not None and before is not None
+    if beside:
+        assert [b.html for b in snap.blocks] == ["second life"]
+        assert snap.sdk_session_id == "sess-2"
+        return
+    assert snap == before and "second life" not in kept
+    # Resuming the old conversation saves again, into its own file.
+    s.continue_existing("lrn-a")
+    s.append_block("lrn-a", kind="text", html="resumed")
+    snap = s.read_snapshot("lrn-a")
+    assert snap is not None and [b.html for b in snap.blocks] == ["first life", "resumed"]
+    # So does a later fresh start whose predecessor could be moved.
+    s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
+    monkeypatch.setattr(store_mod.fsops, "replace_staged", real)
+    s.start_new("lrn-a", record_id_or_bucket="lrn-a", bucket_dir="/x")
+    s.append_block("lrn-a", kind="text", html="third life")
+    snap = s.read_snapshot("lrn-a")
+    assert snap is not None and [b.html for b in snap.blocks] == ["third life"]
 
 
 def test_continue_existing_never_archives(tmp_path: Path) -> None:
@@ -290,6 +341,17 @@ def test_prune_by_age_evicts_stale_files(tmp_path: Path) -> None:
     assert not path.is_file()
 
 
+async def test_prune_covers_the_sdks_session_copies(tmp_path: Path) -> None:
+    root = tmp_path / "panes" / store_mod.SDK_SESSIONS_DIR
+    adapter = CacheSdkSessionStore(root)
+    for session in ("old", "fresh"):
+        await adapter.append({"project_key": "p", "session_id": session}, [{"type": "user"}])
+    old_time = time.time() - (RETENTION_AGE_DAYS + 1) * 86400
+    os.utime(root / "p" / "old.jsonl", (old_time, old_time))
+    _store(tmp_path).prune()
+    assert [f.name for f in (root / "p").iterdir()] == ["fresh.jsonl"]
+
+
 def test_prune_by_age_keeps_fresh_files(tmp_path: Path) -> None:
     s = _store(tmp_path)
     s.start_new("lrn-fresh", record_id_or_bucket="lrn-fresh", bucket_dir="/x")
@@ -309,8 +371,6 @@ def test_prune_by_bytes_evicts_oldest_first(tmp_path: Path) -> None:
     # Force the total over the byte bound artificially by monkeypatching
     # the constant would require importing module internals; instead
     # shrink the effective bound by writing enough data directly.
-    import self_learn_ui.store as store_mod
-
     original_bound = store_mod.RETENTION_BYTE_BOUND
     try:
         store_mod.RETENTION_BYTE_BOUND = 400 * 1024  # smaller than all 3 files combined

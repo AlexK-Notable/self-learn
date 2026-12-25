@@ -15,6 +15,7 @@ import _test_platform as requires
 from support import make_env
 
 from self_learn import steward, worker
+from self_learn.invocation import failure_class
 from self_learn.overseer import notify as overseer_notify
 
 from test_pending_hook import _base_payload, _run_hook
@@ -179,9 +180,9 @@ def test_an_abandoned_row_is_not_a_hold_cause(led, tmp_path):
 
 
 def test_hold_fix_names_the_step_for_the_known_environment_causes():
-    assert steward.hold_fix("Failed to authenticate: OAuth session expired") == "run `claude`, then `/login`"
-    assert "claude update" in steward.hold_fix("Please update Claude Code")
-    assert steward.hold_fix("something odd") is None
+    assert failure_class.hold_fix("Failed to authenticate: OAuth session expired") == "run `claude`, then `/login`"
+    assert "claude update" in failure_class.hold_fix("Please update Claude Code")
+    assert failure_class.hold_fix("something odd") is None
 
 
 def test_stranded_count_is_absent_unless_known(led, tmp_path):
@@ -264,8 +265,8 @@ def test_status_fast_cli_hands_the_queued_ids_to_the_stale_check(ledger, tmp_pat
 
 
 def test_hold_fix_prefers_model_not_found_over_a_trailing_update_hint():
-    assert steward.hold_fix("model not found; please update your model setting") == "check the configured model name"
-    assert steward.hold_fix("this CLI version is unsupported") == "update Claude Code (`claude update`)"
+    assert failure_class.hold_fix("model not found; please update your model setting") == "check the configured model name"
+    assert failure_class.hold_fix("this CLI version is unsupported") == "update Claude Code (`claude update`)"
 
 
 # ------------------------------------------------------------------ worker

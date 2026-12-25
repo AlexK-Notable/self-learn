@@ -37,7 +37,8 @@ def _date(value: object) -> str | None:
 def places(
     library: dict | None, home: models.HomeModel, report: ledger.CliRead, status_ok: bool,
 ) -> dict:
-    """Adapt library places or the old joined status/report rows."""
+    """The library's places, or (*library* ``None``: it could not be read)
+    the ones the status and report reads name."""
     found: list[dict[str, Any]]
     if library is None:
         old = (*home.places_waiting, *home.places_quiet, *home.places_gone)
@@ -123,34 +124,29 @@ def weekly(archive: dict | None, legacy: ledger.WeeklyReport | None = None) -> d
     ))
 
 
-def overnight(decisions: dict | None, attention: dict) -> list[dict]:
-    """Use the dated decisions read, or preserve the old full-item permalinks."""
+def overnight(decisions: dict) -> list[dict]:
+    """The three newest decisions the nightly jobs made, from the decisions read."""
     recent = []
-    for row in rows(attention.get("items") if decisions is None else decisions.get("rows")):
-        if decisions is None and row.get("class") != "decided":
+    for row in rows(decisions.get("rows")):
+        if row.get("actor") not in ("steward", "miner") and row.get("kind") != "decided.steward-run":
             continue
-        actor = fields(row.get("source")).get("by") if decisions is None else row.get("actor")
-        if actor not in ("steward", "miner") and row.get("kind") != "decided.steward-run":
-            continue
-        at = row.get("updated_at" if decisions is None else "at")
+        at = row.get("at")
         instant = models._parse_dt(at) if isinstance(at, str) else None
-        item = row.get("id" if decisions is None else "item_id")
+        item = row.get("item_id")
         if instant is None or not isinstance(item, str) or not item:
             continue
         local = instant.astimezone()
-        href = f"/inbox/{quote(item, safe='')}"
-        if decisions is not None:
-            target = {"day": local.date().isoformat()}
-            run, case = row.get("run_id"), row.get("case_id")
-            if run:
-                target["run"] = run
-            if run and case:
-                target["case"] = case
-            href = "/decisions?" + urlencode(target)
-            if run and case:
-                href += "#case-" + quote(case, safe="")
-            elif not run:
-                href = f"/inbox/{quote(item, safe='')}"
+        target = {"day": local.date().isoformat()}
+        run, case = row.get("run_id"), row.get("case_id")
+        if run:
+            target["run"] = run
+        if run and case:
+            target["case"] = case
+        href = "/decisions?" + urlencode(target)
+        if run and case:
+            href += "#case-" + quote(case, safe="")
+        elif not run:
+            href = f"/inbox/{quote(item, safe='')}"
         recent.append(dict(
             href=href, id=item, title=display_title(row, row.get("title") or item),
             day=local.date().isoformat(), time=calendar_words(local.isoformat(), "clock"), instant=local,

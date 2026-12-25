@@ -533,6 +533,18 @@ def test_a_routed_lesson_with_superseded_by_set_is_not_listed(world: World) -> N
     assert keep in rows
 
 
+def test_catalogue_credits_unknown_presence_but_excludes_absent_rules(world: World) -> None:
+    from test_skill_loads import _tracked
+
+    absent, unknown = world.lesson(1), world.lesson(2)
+    _tracked(world.home, [
+        {"kind": "fire", "ts": _ago(1), "record": absent, "presence": "absent"},
+        {"kind": "fire", "ts": _ago(1), "record": unknown, "presence": "unknown"},
+    ])
+    rows = _rows(world.placed())
+    assert (rows[unknown].fires, rows[absent].fires) == (1, 0)
+
+
 def test_a_fire_dated_after_now_does_not_count(world: World) -> None:
     u1 = world.lesson(1)
     world.fire(u1, 5)  # inside the window: counts (the CONTROL)
@@ -1064,13 +1076,12 @@ def test_building_the_catalogue_writes_nothing(world: World) -> None:
 
     # Every public entry point, including both renderers.
     placed = catalogue.placed_lessons(world.home, claude_dir=world.claude, now=NOW)
-    catalogue.render_surfaces(placed)
+    surfaces = catalogue.render_surfaces(placed)
     machine = catalogue.skills_on_machine(world.home, claude_dir=world.claude, placed=placed)
-    catalogue.render_skills_index(machine)
-    built = catalogue.build_catalogue(world.home, claude_dir=world.claude, now=NOW)
+    skills_index = catalogue.render_skills_index(machine)
     # CONTROL: the calls did real work, through every kind of place.
-    assert built.surfaces
-    assert {row["name"] for row in built.skills_index["skills"]} >= {
+    assert surfaces
+    assert {row["name"] for row in skills_index["skills"]} >= {
         "s", "demo:drawing", "demo:hello", "anthropic-skills:pdf", "data:viz", "grp:act",
     }
 

@@ -273,7 +273,7 @@ def _commit_allow_empty(target: Path) -> None:
         raise InitError(identity_missing_message())
     by = attribution.stamp(None)
     proc = gitops._git(
-        target, "commit", "--allow-empty", "-m", INIT_COMMIT_SUBJECT,
+        target, "commit", "--allow-empty", "--only", "-m", INIT_COMMIT_SUBJECT,
         *(("-m", by) if by else ()),
     )
     if proc.returncode != 0:
@@ -525,9 +525,9 @@ def init_home(path: Path | str) -> InitResult:
             return InitResult(resolved, False, (), False, True)
         # MAJOR 2 (code gate): step 6 is the ONLY init path that mutates a
         # repo self-learn did not just create, so it is the only one exposed
-        # to a racing producer. `git commit --allow-empty` commits whatever
-        # is STAGED, so without this lock a concurrent producer's staged
-        # index lands under INIT_COMMIT_SUBJECT.
+        # to a racing producer. Recheck HEAD inside the lock. Even there,
+        # use --only with --allow-empty to leave pre-existing staged files
+        # out of the root commit.
         #
         # MAJOR (delta code gate) + its own follow-on: the acquisition must be
         # GUARDED (commit_lock does a raw mkdir + open(), so a read-only .git
@@ -551,7 +551,7 @@ def init_home(path: Path | str) -> InitResult:
                             f"{exc.strerror or exc} — the ledger home is not "
                             "writable; fix its permissions, then re-run"
                         ) from exc
-                if not had_head_before:
+                if not _has_head(resolved):
                     _commit_allow_empty(resolved)
                     made_head = True
         except OSError as exc:

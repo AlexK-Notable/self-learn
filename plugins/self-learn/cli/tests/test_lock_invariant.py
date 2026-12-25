@@ -194,6 +194,7 @@ NOT_REPO_TRUTH = {
     # 2026-11-12 (S-144, S-148): three cache-only writers, none of them repo truth.
     "steward._note_crash": "XDG cache: <cache>/steward/crashes.jsonl, the causes of crashed steward jobs",
     "canon_watch._write": "XDG cache: <cache>/premises/canon-watch/, snapshots of the user's hand-written text and the changes seen",
+    "rule_evidence._discard_broken": "XDG cache: <cache>/skill-loads/rule-evidence.sqlite3, rebuilt from transcripts only on confirmed damage",
     "skill_loads._save_state": "XDG cache: <cache>/skill-loads/state.json, the skill-load sweep's per-transcript byte offsets and observed_since (S-248); never ledger truth",
     "premise_sweep._canon_semantic": "XDG cache: <cache>/premises/canon-watch/semantic-<sha>.json, one change's embedding neighbours",
     # U-cleanup-B (§8.1): worker.write_settings_file is DELETED — the batch
@@ -212,6 +213,7 @@ NOT_REPO_TRUTH = {
     "worker._stage_discard": "XDG cache: unlinking a staged (never-landed) proposal",
     "worker.append_event": "XDG cache: the worker's event spool",
     "worker._cache_clear": "XDG cache: the worker's flag files",
+    "worker._save_resume": "XDG cache: worker.resume.json holds scheduled retry counts for unfinished lessons",
     # U-repair §3.10: worker.failures — the consecutive-failed-run
     # counter the follow-on backoff reads/resets. Same cache namespace as
     # worker.dirty/worker.last-run (already implicitly untracked — those

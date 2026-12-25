@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +133,14 @@ def _keep_pending(home: Path, item_id: str, rows_: list[dict]) -> None:
     fsops.atomic_write(target, prior + lines, fsync=False)
 
 
+def _unsealed(existing: list[dict], pending: list[dict]) -> list[dict]:
+    """A crash after writing the transcript can leave both copies on disk."""
+    if not pending:
+        return []
+    seen = {r["pending_id"] for r in existing if isinstance(r.get("pending_id"), str)}
+    return [r for r in pending if not isinstance(r.get("pending_id"), str) or r["pending_id"] not in seen]
+
+
 def append(
     home: Path | str, item_id: str, rows_: list[dict], *, header: dict | None = None
 ) -> list[int]:
@@ -147,6 +156,7 @@ def append(
     now = chrono.now_iso()
     fresh = [redact({"at": now, **row}) for row in rows_]
     for row in fresh:
+        row.pop("pending_id", None)
         if row.get("kind") == "header":
             raise WorkspaceError("workspace: a header row is written by append itself")
     try:
@@ -156,6 +166,14 @@ def append(
             existing = _read_jsonl(target)
             pending_file = pending_path(home, item_id)
             pending = _read_jsonl(pending_file)
+            # Assign identities on first flush, including for queues written
+            # by older versions. Persist them before publishing any numbers.
+            unnumbered = [row for row in pending if not isinstance(row.get("pending_id"), str)]
+            if unnumbered:
+                for row in unnumbered:
+                    row["pending_id"] = uuid.uuid4().hex
+                lines = "".join(json.dumps(row, sort_keys=True) + "\n" for row in pending)
+                fsops.atomic_write(pending_file, lines, fsync=True)
             out_rows: list[dict] = []
             next_t = max((int(r["t"]) for r in existing if isinstance(r.get("t"), int)), default=-1) + 1
             if not existing:
@@ -167,7 +185,7 @@ def append(
                     "at": now,
                 })
                 next_t = 1
-            for row in pending:
+            for row in _unsealed(existing, pending):
                 out_rows.append({**{k: v for k, v in row.items() if k != "t"}, "t": next_t})
                 next_t += 1
             sealed: list[int] = []
@@ -175,6 +193,16 @@ def append(
                 out_rows.append({**{k: v for k, v in row.items() if k != "t"}, "t": next_t})
                 sealed.append(next_t)
                 next_t += 1
+            if not out_rows:
+                if pending:
+                    # The transcript write landed, but its commit may not
+                    # have. Confirm it even when there are no fresh turns.
+                    gitops.stage_and_commit(
+                        home, [target], f"self-learn: workspace {item_id} through T{next_t - 1}",
+                        allow_empty=True,
+                    )
+                    pending_file.unlink(missing_ok=True)
+                return sealed
             prior = target.read_text(encoding="utf-8") if target.exists() else ""
             if prior and not prior.endswith("\n"):
                 prior += "\n"
@@ -201,7 +229,8 @@ def rows(home: Path | str, item_id: str, *, pending: bool = True) -> list[dict]:
     _check_id(item_id)
     out = _read_jsonl(transcript_path(home, item_id))
     if pending:
-        out += [{**row, "t": None} for row in _read_jsonl(pending_path(home, item_id))]
+        kept = _unsealed(out, _read_jsonl(pending_path(home, item_id)))
+        out += [{**row, "t": None} for row in kept]
     return out
 
 

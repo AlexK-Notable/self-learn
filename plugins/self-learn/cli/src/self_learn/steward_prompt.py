@@ -159,7 +159,7 @@ class Packet:
 
 
 #: The six stage files a steward session may write. The KEYS are the
-#: runner's whitelist (`steward._validate_declared_stage` refuses any other
+#: runner's whitelist (`steward._check_stage` refuses any other
 #: file); the values are one line each on what the file is for. The
 #: FORMATS are not written here by hand: `_render_output_contract` builds
 #: them from the constants the checkers themselves read (`cases.KINDS`,
@@ -183,7 +183,7 @@ OUTPUT_CONTRACT: dict[str, str] = {
 }
 
 #: `parked_reason` values a RUNNER writes and a model never chooses
-#: (02-schema §3a; `steward._validate_declared_stage` refuses them in a
+#: (02-schema §3a; `steward._check_stage` refuses them in a
 #: staged case). Lives here so the brief and the checker share one set.
 RUNNER_ONLY_PARKED_REASONS = frozenset(
     {"attempts-exhausted", "ledger-refused", "plain-host-committed-file"}

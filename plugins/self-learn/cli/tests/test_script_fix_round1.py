@@ -16,40 +16,11 @@ from support import git
 
 env = original.env
 GOOD = original.GOOD
-PROBES = json.loads((Path(__file__).parent / 'data/script_screen_probes.json').read_text())
-
-
-@pytest.mark.parametrize('name', list(PROBES))
-def test_reviewer_screen_probes(name):
-    checked = screen(PROBES[name])
-    assert checked.ok == name.endswith('allowed_report'), (name, checked.rules)
-    if not checked.ok:
-        assert checked.rules and all(':' in rule for rule in checked.rules)
-
-
-@pytest.mark.parametrize('code', [
-    'import os\nprint(os.getenv("X"))',
-    'from os import environb\nprint(environb)',
-    'import argparse\nf = argparse.FileType\nf("w")("existing")',
-    'import os.path\np = os.path\nprint(p.expanduser("~"))',
-    'import os\n[m] = [os]\nprint(m.getcwd())',
-    'import os\ndef f(m=os): return m.getcwd()\nprint(f())',
-    'import os\ndef f(m=os.path): return m.abspath(".")\nprint(f())',
-    'import sys\nlist(map(open, [sys.argv[1]], ["w"]))',
-    'import sys\nfrom functools import partial\nf = partial(open, mode="w")\nlist(map(f, [sys.argv[1]]))',
-    'import sys\nfrom pathlib import Path\np = Path(sys.argv[1])\nlist(map(p.open, ["w"]))',
-    'import argparse\nprint("{0.__init__.__globals__[_os].environ}".format(argparse.ArgumentParser))',
-    'import sys, argparse\nprint(sys.argv[1].format(argparse.ArgumentParser))',
-    'from pathlib import Path\nprint(Path("/proc/self/environ").read_text())',
-    'from pathlib import Path\nprint(Path(".netrc").read_text())',
-])
-def test_additional_member_indirection(code):
-    assert not screen(original.PY + code + '\n').ok
 
 
 @pytest.mark.parametrize('name', ['PATH', 'IFS', 'BASH_ENV', 'LD_PRELOAD'])
 def test_shell_control_variables_refused(name):
-    assert not screen(original.SH + name + '="$1"\ncat "$2"\n').ok
+    assert 'variables: shell control variables cannot be assigned' in screen(original.SH + name + '="$1"\ncat "$2"\n').rules
 
 
 def active(env, monkeypatch, name='count'):
@@ -84,14 +55,14 @@ def test_approved_activation_retries_without_spending(env, monkeypatch, route, c
 def test_new_draft_preserves_active_until_approved_swap(env, monkeypatch):
     old = active(env, monkeypatch)
     target = env.skill_dir() / 'scripts/count'
-    new = original.held(env, text=GOOD + 'print("next")\n')
+    new = original.held(env, text=GOOD + 'echo next\n')
     assert scripts.get(env.home, old['id'])['state'] == 'active'
     assert target.read_text() == GOOD
     assert scripts.review(env.home, new['id'], note='upgrade')['state'] == 'active'
     assert scripts.get(env.home, old['id'])['state'] == 'drafted'
-    assert target.read_text() == GOOD + 'print("next")\n'
+    assert target.read_text() == GOOD + 'echo next\n'
     assert scripts.audit(env.home) == []
-    rejected = original.held(env, text=GOOD + 'print("rejected")\n')
+    rejected = original.held(env, text=GOOD + 'echo rejected\n')
     original.fake(monkeypatch, verdict='reject')
     scripts.review(env.home, rejected['id'], note='reject')
     assert scripts.get(env.home, new['id'])['state'] == 'active'
@@ -386,21 +357,6 @@ def test_verdict_cannot_overwrite_session_metadata(env, monkeypatch, field, valu
 
 
 def test_shell_control_variables_printf_refused():
-    assert not screen(original.SH + 'printf %n PATH\ncat "$1"\n').ok
+    rules = screen(original.SH + 'printf %n PATH\ncat "$1"\n').rules
+    assert any(r.startswith('printf-format:') for r in rules), rules
     assert screen(original.SH + 'printf "%s" "$1"\n').ok
-
-
-@pytest.mark.parametrize('code', [
-    'print("Count: {:04d}".format(3))',
-    'print("{name}".format_map({"name": "report"}))',
-])
-def test_literal_format_reports_allowed(code):
-    assert screen(original.PY + code + '\n').ok
-
-
-@pytest.mark.parametrize('code', [
-    'import os\nprint(os.getcwd())',
-    'import os, sys\nprint([entry.name for entry in os.scandir(sys.argv[1])])',
-])
-def test_additional_read_reports_allowed(code):
-    assert screen(original.PY + code + '\n').ok

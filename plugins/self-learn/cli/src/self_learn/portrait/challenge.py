@@ -330,12 +330,12 @@ def swap(containers: dict[str, list[dict]], doc: dict, old: str, new: str) -> No
                 e["yields_to"] = list(dict.fromkeys(new if i == old else i for i in e["yields_to"] if i != e["id"]))
 
 
-def waiting(home: Path, containers: dict[str, list[dict]], doc: dict) -> list[dict]:
+def waiting(home: Path, containers: dict[str, list[dict]], doc: dict, *, cases: list[dict] | None = None) -> list[dict]:
     """The cases that changed something of theirs and that they have not
     answered, in any way, newest first."""
     held = {e["id"]: e for c in containers.values() for e in c}
     out = []
-    for row in rows(home):
+    for row in rows(home) if cases is None else cases:
         if not row["upheld"] or row["answered"]:
             continue
         if row["kind"] == "paragraph":

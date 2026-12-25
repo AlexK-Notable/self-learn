@@ -1,7 +1,7 @@
 """U2 · The model of the user (`02-schema.md` §3a.4, S-65).
 
 Mutation checks pinned here (each recorded red-then-green in the U2
-report): (g) `mark_seen` flips the stored flag and nothing else, and a
+report): (g) a presentation flips the stored flag and nothing else, and a
 `presented` observation with `entries: []` flips nothing; (h)
 `lapse_entry` refuses without a named changed condition, and no code
 path here lapses on age.
@@ -15,8 +15,9 @@ import re
 
 import pytest
 
-from self_learn import user_model
+from self_learn import cases, user_model
 from support import make_home
+from test_cases import _record
 
 
 def test_add_entry_creates_container_a_own_words(tmp_path):
@@ -97,7 +98,19 @@ def test_add_entry_secret_scan_refuses(tmp_path):
         )
 
 
-# ------------------------------------------------------------- (g) mark_seen
+# ------------------------------------------------------------- (g) seen by the user
+
+
+def _present(home, case_id: str, entry_id: str) -> None:
+    cases.observe(
+        home, case_id, "presented", text="shown with the reading", by="steward",
+        to="human", covering="all", entries=[entry_id], outcome="agreed", via="cli",
+    )
+
+
+def _mark_seen(home, entry_id: str) -> None:
+    """Show the entry to the user the way the product does."""
+    _present(home, _record(home.parent, home), entry_id)
 
 
 def _seed_provisional_entry(home, *, container="C") -> str:
@@ -117,7 +130,7 @@ def test_g_mark_seen_flips_only_provisional_and_moves_c_to_b(tmp_path):
         e for e in user_model.show(home)["containers"]["C"] if e["id"] == entry_id
     )
 
-    user_model.mark_seen(home, entry_id)
+    _mark_seen(home, entry_id)
 
     doc = user_model.show(home)
     assert not any(e["id"] == entry_id for e in doc["containers"]["C"])
@@ -131,9 +144,9 @@ def test_g_mark_seen_flips_only_provisional_and_moves_c_to_b(tmp_path):
 def test_g_mark_seen_is_idempotent_on_an_already_seen_entry(tmp_path):
     home = make_home(tmp_path)
     entry_id = _seed_provisional_entry(home)
-    user_model.mark_seen(home, entry_id)
+    _mark_seen(home, entry_id)
     rev_after_first = user_model.show(home)["frontmatter"]["revision"]
-    user_model.mark_seen(home, entry_id)  # no-op, must not error
+    _mark_seen(home, entry_id)  # no-op, must not error
     doc = user_model.show(home)
     after = next(e for e in doc["containers"]["B"] if e["id"] == entry_id)
     assert after["provisional"] is False
@@ -147,7 +160,7 @@ def test_g_mark_seen_refuses_an_own_words_entry(tmp_path):
         source="own-words", by="human", ref="stmt-11112222",
     )
     with pytest.raises(user_model.UserModelError):
-        user_model.mark_seen(home, entry_id)
+        _mark_seen(home, entry_id)
 
 
 # ----------------------------------------------------------- (h) lapse_entry
@@ -208,7 +221,7 @@ def test_da_mark_seen_keeps_a_container_d_entry_in_d(tmp_path):
         home, container="D", title="observed regularity", because="because text",
         source="system-reading", by="overseer", ref="telemetry:e1",
     )
-    user_model.mark_seen(home, entry_id)
+    _mark_seen(home, entry_id)
     doc = user_model.show(home)
     after = next(e for e in doc["containers"]["D"] if e["id"] == entry_id)
     assert after["provisional"] is False
@@ -394,12 +407,14 @@ def test_6_mark_seen_reads_current_state_under_the_lock(tmp_path, monkeypatch):
         with real_ledger_write(home_arg, **kwargs) as recovered:
             if not state["injected"]:
                 state["injected"] = True
-                user_model.mark_seen(home_arg, id_b)
+                _present(home_arg, case_b, id_b)
             yield recovered
 
+    case_a, case_b = _record(tmp_path, home), _record(tmp_path, home)
     monkeypatch.setattr(user_model.intents, "ledger_write", hook)
 
-    user_model.mark_seen(home, id_a)
+    _present(home, case_a, id_a)
+    assert state["injected"]
 
     doc = user_model.show(home)
     seen_ids = {e["id"] for e in doc["containers"]["B"]}
@@ -438,7 +453,7 @@ def test_r2_b1_forged_container_b_entry_via_because_is_refused(tmp_path):
 def test_r2_b1_multiline_because_refused_at_add_time_round_trip_unaffected(tmp_path):
     """Gate r2 B1 / Astra 12: the gate's own probe UM2 — a multi-line
     `because` used to be written to disk in full then reparsed as its
-    first line only, and a LATER unrelated write (here: `mark_seen`)
+    first line only, and a LATER unrelated write (here: a presentation)
     would commit that truncation. Fixed: the multi-line text is refused
     at `add_entry` time, so there is nothing to truncate later — proven
     by doing the unrelated write AFTER the refusal and confirming the
@@ -462,9 +477,9 @@ def test_r2_b1_multiline_because_refused_at_add_time_round_trip_unaffected(tmp_p
 
     assert _no_leaked_second_line(user_model.show(home))
 
-    # an unrelated write (mark_seen, not another add_entry) must not
+    # an unrelated write (a presentation, not another add_entry) must not
     # somehow commit the refused multi-line text either.
-    user_model.mark_seen(home, seed_id)
+    _mark_seen(home, seed_id)
     assert _no_leaked_second_line(user_model.show(home))
 
 

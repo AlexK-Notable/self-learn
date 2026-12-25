@@ -371,7 +371,7 @@ def _completed_run_journal(cache: Path, start: float) -> float:
 
 def _steward_preview(home: Path, cache: Path) -> tuple[float, str]:
     preview = serve._describe_next(home, cache, NOW)
-    part = preview.split("steward at ", 1)[1].split("; overseer at ", 1)[0]
+    part = preview.split("steward at ", 1)[1].split("; overseer ", 1)[0]
     when, why = part.split(" ", 1)
     return datetime.fromisoformat(when).timestamp(), why
 

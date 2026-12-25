@@ -8,8 +8,7 @@ replace that makes a placed fact a hook.
   line's wrapper and the same mistake was `unclassified` or `needs-person`.
 * MAJOR-2: a hook a replace line switched on is announced as one a route
   line switched on: the effect row says `hook_activated` and names the new
-  lesson, so the inbox's "turned on a hook" item, the overseer's
-  `hook-activated` cue and its count see it.
+  lesson, so the inbox's "turned on a hook" item sees it.
 * MAJOR-3: with hook activation off, a hook placed now runs in no session,
   so a replace (or a reroute) that takes a PLACED lesson off its file onto a
   hook is refused as `destination-unavailable`, the same in the preview and
@@ -29,7 +28,6 @@ import pytest
 
 from self_learn import batch, cases, config, effects, steward_inputs, telemetry, verbs
 from self_learn.ledger_ops import create_record
-from self_learn.overseer import notify
 from self_learn.overseer import run as overseer_run
 from support import commit_all, git, make_behavior, make_env, make_knowledge
 from test_failstate_overseer import _dump, _ok, _phase_a, _phase_b_common
@@ -185,7 +183,13 @@ def test_a_hook_switched_on_by_a_replace_is_announced(env, claude_dir):
     assert (claude_dir / "settings.json").exists()  # registered
     (row,) = effects.rows_for_sheet(env.home, sheet, result.items, hook_activation=True)
     assert (row["lesson"], row["verb"], row["hook_activated"]) == (new_id, "replace", True)
-    assert notify.classify([row], broad_removal_threshold=99) == "hook-activated"
+    # SA-B8: a resumed line has lost its receipt detail; the row still names
+    # the new lesson, so the attempt's rows are recognised as recorded
+    item.detail = None
+    recorded = [row]
+    effects.add_new_rows(
+        recorded, effects.rows_for_sheet(env.home, sheet, result.items, hook_activation=True))
+    assert recorded == [row]
     # control: the same row with activation off is no activation
     (quiet,) = effects.rows_for_sheet(env.home, sheet, result.items, hook_activation=False)
     assert quiet["hook_activated"] is False
@@ -197,7 +201,7 @@ def test_the_overseer_announces_a_hook_its_replace_switched_on(tmp_path, monkeyp
     CLAUDE.md, parked as `hook`, decided by an overseer resolution whose
     sheet is the one replace line into a hook. The run's effect row names the
     new lesson and says the hook was switched on, which is what the inbox's
-    "turned on a hook" item and the overseer's notice read."""
+    "turned on a hook" item reads."""
     home_dir = tmp_path / "fake-home"
     claude = home_dir / ".claude"
     (claude / "hooks").mkdir(parents=True)

@@ -821,7 +821,7 @@ ANTHROPIC_API_KEY is exported, it may be the wrong key", and for `API Error:
 MINOR 1)*; for credit, a model name or an old Claude Code (including the
 classifier's own "is too old"), its own step ("To fix it: …"); a cause with no
 known step keeps only its cause line. The session-start status's
-`steward_hold_fix` (`steward.hold_fix`) reads the same map, so the notification
+`steward_hold_fix` (`steward.nudge_fields`) reads the same map, so the notification
 and the hook never name different fixes for one cause. The preview also knows
 the rotation, and stays cache-only *(gate r1 MAJOR 1)*: the due check's rotation
 clause and the daily premise sweep, which ask "is a premise review overdue
@@ -854,7 +854,8 @@ its traceback to stderr (the service log, journald under the unit) and one
 `crashed` row to the job's own journal — the steward's or the overseer's,
 where the cooldown reader finds its attempts — or, for a job with no journal
 of its own (mine, worker), to `serve.journal.jsonl` in `cache_dir()`
-(`NOT_REPO_TRUTH`, a fourth cache file beside those named above). Before, the
+(`NOT_REPO_TRUTH`, a fourth cache file beside those named above), where the
+inbox reads it (`02-schema.md` §3a.11). Before, the
 exception reached only the job record, which nothing read.
 
 **A raise inside either due-check is a HOLD, not an attempt** *(Added
@@ -1213,6 +1214,9 @@ it, and a stray directory after a crash is a visible diagnostic. The
                                    # present only after a failed recovery attempt, §7.2a.3
 ```
 
+- **`commit_body`** appears only on a `restate` intent once both lessons
+  are written and `complete` records their final state, so a roll-forward
+  can use the original commit body.
 - **One step per PATH the transaction touches**, not per mutation of
   that path: only a path's state at the two endpoints matters for
   recovery. The step list covers EVERY ledger path the span touches —
@@ -1399,9 +1403,9 @@ self-learn just created, or an existing EMPTY non-repo directory) — no
 intent can exist there, and each site is pinned to a literal `with
 gitops.commit_lock(…)` form the walker can see (`ledger.py`, the
 manual-`__enter__` note). `init_home`'s step-6 take is NOT exempt: that
-step mutates an EXISTING home — layout top-up, and an initial
-`--allow-empty` commit of whatever is staged when `HEAD` is absent,
-which under a STOP could be the stuck intent's own staged rename — so
+step tops up an EXISTING home and, when `HEAD` is absent, makes an
+empty initial commit with `--only --allow-empty`. Files already staged
+stay staged and out of the commit. Since this step changes the home,
 that one take converts to the wrapper, keeping its guard widened to the
 refusal type so `init` still refuses cleanly instead of leaking a
 traceback (the site's own comment names that signature) (re-read
@@ -1597,7 +1601,11 @@ deletion from the file's bytes and that attempt (an unmarked intent
 that recovers is recovered and reported, not cleared; a live writer's
 intent is refused with a named reason; a `status` snapshot is not
 authorisation), record the clearing in the
-envelope, then proceed with the ordinary scan (§7.2a.4). The clear leg belongs to the recovery module —
+envelope, then proceed with the ordinary scan (§7.2a.4). Regardless of the
+marker, if the entry is not a regular file, its inner id differs from the
+filename stem or it fails the platform's checks, the command names the
+entry and exits 6 without changing anything or running the ordinary scan.
+The clear leg belongs to the recovery module —
 `intents.clear_stopped(home, id)`, a named entry of §7.2a.5(1)'s exempt
 list and of H-8's census: it takes the lock the way `intents.recover`
 does and is exempt from the wrapper's check for the same reason — and
@@ -1667,7 +1675,7 @@ reports "N stopped intent(s) — last recovery failure at <at, or
 'unknown' for an unreadable file>; ledger writes refuse; run …"
 (REQUIRED). Recording the last failed job and its reason in the
 heartbeat is RECOMMENDED — `serve.write_heartbeat` carries
-`next_job` (and, since 2026-09-26, `running` and `running_since` while a
+`next_job` and the `next` schedule (and, since 2026-09-26, `running` and `running_since` while a
 job runs, rewritten every half tick so the heartbeat no longer reads stale
 during a run) and no failure field, so that is a new field on its
 contract, not a restatement — and the `doctor` row reads it when present. A refusal
@@ -2101,7 +2109,9 @@ enables a hook, same as it never
 enables a systemd unit. `hook deactivate <record-id>` reverses the symlink
 and the `settings.json` merge from the recorded backup and is
 unattended-callable under the same §7.2a.5 contract as every other
-ledger-write verb.
+ledger-write verb. When `settings.json` does not parse it refuses and
+changes nothing, on every platform: the registration could not be removed,
+and it would be left calling a script that is gone.
 
 **What this section does not do.** It does not widen the hook *destination
 grammar* itself (advisory PreToolUse, PostToolUse, bounded-command hooks) —
@@ -2568,15 +2578,18 @@ payloads refuse. Bash requires noclobber as its first effective line and checks
 all pipeline commands against the local read/report allow-list. It refuses command
 substitution, functions, loops, eval/exec/source, background work, append/clobber
 redirects, non-argument redirects, unsafe git subcommands/options, sed effects,
-find execution/deletion/output and command-specific output flags. Embedded awk
+find execution/deletion/output and command-specific output flags. *(Amended
+2026-12-24, S-259: what the screen reads and refuses is now stated under "S-259"
+below, which wins over this paragraph and the two fix rounds where they differ:
+Python scripts are refused, so what these say about Python no longer applies.)* Embedded awk
 programs are conservatively refused because this token scanner cannot prove their
-effects. Unsupported constructs can be rewritten as simple Python. Fable must
+effects. Unsupported constructs cannot be rewritten as Python (S-259). Fable must
 inspect indirect effects and caller-input validation; passing this filter is never
 approval. The policy forbids all networking, existing-data replacement/removal,
 credential reads, updates/installers and persistent/unbounded work, regardless of
 which language/API expresses them. See 02 §S-160 for stamps and recovery.
 
-Git read commands require `--no-pager --no-optional-locks -c core.fsmonitor=false
+*(Superseded 2026-12-24 by S-259 below.)* Git read commands require `--no-pager --no-optional-locks -c core.fsmonitor=false
 -c log.showSignature=false`. Diff/show/log additionally require `--no-ext-diff
 --no-textconv`, and blame requires `--no-textconv`. Filters, signature requests and
 external/output options refuse. This prevents ordinary read helpers from refreshing
@@ -2634,7 +2647,8 @@ age, GitHub, Claude and id_* keys. Exclusive outputs still require caller paths.
 Bash input operands cannot combine variables with other variables or literal
 suffixes; unquoted path globs, parent traversal, recursive grep and device paths
 other than /dev/null refuse. Redirects retain a single caller output directory
-plus one simple filename, under noclobber, for the report-writing control.
+plus one simple filename, under noclobber, for the report-writing control (S-259: no
+longer; a script prints its result).
 Oversized constant ranges and iteration that grows the iterated collection refuse.
 
 Index recovery restores the last good committed rows and rechecks approvals;
@@ -2642,3 +2656,85 @@ unverifiable reviews are superseded with their history preserved. An inactive
 name does not confer ownership of new bytes a person writes there. Only known
 managed bytes restored at that name are quarantined; foreign replacements are
 left in place and noticed once, outside the managed scripts block.
+
+#### S-259 (2026-12-24): Bash only, and the screen lists what it allows
+
+A review found scripts that break the owner's rule and pass the screen, most of
+them because the screen listed what is forbidden and a route was missing from the
+list. It now names what a script may contain and refuses the rest; a construct it
+does not read is a refusal, never a pass. **The screen is only a first filter: what
+enforces the owner's rule is run-time containment, which is still to be built.**
+
+**Python helpers are refused.** `screen()` answers every Python script, before any
+other rule, with one reason: "Python helper scripts are not accepted yet: self-learn
+cannot yet run them in a way that enforces the limits. Write this helper in Bash."
+The first screen had four ways past it. A rewrite that listed the Python it allowed
+and followed paths, lists and loops had four other ways past it (a new file could
+overwrite an old one or land anywhere), ten endless loops its loop analysis missed,
+and refused half of twenty ordinary scripts. Reading Python does not converge on a
+boundary to rely on, so that analysis is removed (it stays in git history at
+`dc971326`). Python helpers return when a script can be run inside limits that hold
+at run time: no network, no writes outside an output folder, a time limit.
+
+What counts as Python: a first line that names it, or a text that parses as Python
+and imports, calls or defines something. The second test only chooses the wording: a
+Bash script must run `set -o noclobber` first, which no Python parser accepts, so no
+text that is also Python can pass. A Bash script cannot start Python either; it is
+not on the command list. Drafting, review, activation and the daily check all ask the
+same function. A draft or approval recorded while Python was accepted goes back to
+a refused draft at its next review or check, and the report says so once.
+
+**What the Bash reader accepts.** Only a line feed ends a line; other control
+characters, Windows line endings included, refuse. Credential names are looked for in
+words and paths, not in comments; names that are ordinary words elsewhere (`token`,
+`credentials`, `age`, `*.key`, `id_*`) count only in a path. The reader knows words,
+quotes, comments, `;` `|` `&&` `||` (also at a line end), `if`/`elif`/`else`/`fi`, `!`,
+`test` and `[ … ]`, redirects to `/dev/null` and between the two open
+streams, and the variables `$1`-`$9`, `$name`, `$0`, `$#` and `$?`. `set` may turn on
+errexit, nounset and pipefail after noclobber; `exit`, `true` and `false` are allowed.
+Everything else with a meaning to Bash refuses, every form of loop included.
+
+- `name=$(command)` or `name="$(command)"`, alone on its line and not nested, is read
+  like any other command. The text it holds, and `$0`, may only be printed or compared:
+  it is never a file, an option or part of a command.
+- Every variable stands in double quotes, in every command and in `[ … ]`. Outside them Bash
+  splits the value into words the screen never read: a new program for `awk`, or a
+  condition that runs a command.
+- A script prints its result and the caller redirects it. A redirect to or from an argument
+  refuses: `/dev/tcp/…` would open a connection, and a disk device is not protected by
+  noclobber.
+- A file is named by one literal or one whole variable (`"$1"`, or `"$1/"` for a folder), not
+  by pieces joined together, which can spell a name the credential check never sees.
+- An assigned value may not start with `-`. The first assignment of a name stands on a line of its own (in a branch or a list it
+  might not run, and the name would show the caller's environment). Names that Bash or its
+  programs treat specially cannot be assigned.
+- For a program with an option that deletes, overwrites or runs a program (`find`,
+  `sed`, `sort`, `uniq`, `git`, `date`) a variable must
+  stand where it cannot be an option: after `--`, for `find` as `"$1/"`, for a git revision
+  after `--end-of-options`. The refusal says which, and the overseer's writing instructions
+  give the spellings. This holds for the script's own arguments too: `find "$1"` given
+  `-delete` empties the folder it runs in.
+- `awk` takes `-F`, `-v name=value` and one literal program. The program's raw text is
+  checked, not a parse of it: no loops, functions, pipes, `getline`, `system`, `@`, argument
+  or environment arrays, and no `>` after the first `{`, where it would write a file.
+- `grep -r` reads a folder only from an argument. `date` takes only a `+format`.
+- Every option list is per command, and for git per subcommand, because an option wrongly
+  thought to take a value hides the word after it (`blame -n`, `stat -t`).
+- Git requires `--no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false
+  -c log.showSignature=false -c diff.submodule=short` and one of: `log`/`show` with
+  `--no-ext-diff --no-textconv` and `--oneline` or a literal `--format`; `diff` with the
+  same two flags and `--cached` or two revisions before `--`; `blame --no-textconv
+  <revision> -- <file>`; `rev-parse`; `ls-files`; `cat-file`. `status`, and every comparison with
+  working files, can run a clean filter the repository configures; a named or default log
+  format can run the configured signature program; a submodule diff can run the
+  submodule's own external diff. Each was observed on git 2.98.
+
+**The screen does not bound how long a script may run.** No loop passes, but a command
+can still wait or grow: `tail` given `-f` by its caller, a read from a pipe that never
+ends, or a search of a very large folder. On Linux nothing
+stops these except the tool that runs the script.
+
+A script approved earlier that a stricter screen refuses is taken out of use by the next
+integrity check (daily, or any recompile): the file is moved to quarantine, its usage lines
+leave SKILL.md, its row returns to `drafted` with the new screen result, and the next
+overseer report that sends scripts for review says so once, with the reason, under "Refused / could not do".

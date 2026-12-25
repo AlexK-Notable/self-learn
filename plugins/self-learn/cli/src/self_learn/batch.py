@@ -695,6 +695,8 @@ class ItemResult:
     #: :func:`refusal_kind`), set only when the item failed; ``None`` for an
     #: applied, already-applied or not-attempted item.
     kind: str | None = None
+    # Only this dispatch counts. A continuation can carry an older SHA.
+    committed_before_refusal: bool = False
 
 
 @dataclass(frozen=True)
@@ -941,6 +943,9 @@ def parse_sheet(text: str, *, source: Path | str, home: Path | str | None = None
                 f"batch {path}: item {n} ({verb}) is missing required "
                 f"key(s): {sorted(missing)}"
             )
+        for flag in ("allow_empty_glob", "tolerate"):
+            if raw.get(flag) is not None and not isinstance(raw[flag], bool):
+                raise BatchError(f"batch {path}: item {n} ({verb}): {flag} must be a boolean")
         # Fold r1 (F3): `by`, where permitted, is validated against the
         # SAME closed set `route`/`revise` already enforce at dispatch --
         # a sheet naming `by: bogus` on ANY resolution verb is refused
@@ -1660,6 +1665,7 @@ def _dispatch_hook_activation(
         return ItemResult(
             n=item.n, id=item.id, verb=verb, rc=1, state="refused",
             sha=route_result.commit_sha if route_result is not None else None,
+            committed_before_refusal=route_result is not None,
             detail=detail,
             warnings=(list(route_result.warnings) if route_result is not None else []),
             kind=refusal_kind(exc, rc=1, state="refused"),
@@ -1722,7 +1728,7 @@ def _dispatch_reroute(
     result = verbs.reroute(
         home, item.id, dest=_reroute_dest(item), by=by, note=f.get("note"),
         no_push=True, hook_input=f.get("hook"), rules_paths=f.get("rules_paths"),
-        allow_empty_glob=bool(f.get("allow_empty_glob", False)),
+        allow_empty_glob=f.get("allow_empty_glob") is True,
         execution=execution,
     )
     if is_hook_dest and actor in HOOK_ROUTING_ACTORS:
@@ -1856,6 +1862,7 @@ def _dispatch_replace(
         return ItemResult(
             n=item.n, id=item.id, verb=item.verb, rc=rc, state="refused",
             detail=f"{refusal_text(exc)} -- {made}", evidence=made,
+            committed_before_refusal=getattr(exc, "committed_before_refusal", False),
             kind=refusal_kind(exc, rc=rc, state="refused"),
         )
     if f.get("dest") == REFUSED_HOOK_DESTINATION and result.new_record_id:
@@ -2130,7 +2137,7 @@ def _dispatch_route(
         by=(f.get("by") or (actor if actor != "human" else None)),
         note=f.get("note"), no_push=True, follow_up=follow_up,
         collapse=f.get("collapse"),
-        allow_empty_glob=bool(f.get("allow_empty_glob", False)),
+        allow_empty_glob=f.get("allow_empty_glob") is True,
         execution=execution,
         hook_input=f.get("hook"),
         rules_paths=f.get("rules_paths"),
@@ -2304,7 +2311,7 @@ def _dispatch(
         elif verb == "confirm-recurrence":
             result = verbs.confirm_recurrence(
                 home, item.id, event_ref=f["event"],
-                tolerate=bool(f.get("tolerate", False)), note=f.get("note"),
+                tolerate=f.get("tolerate") is True, note=f.get("note"),
                 no_push=True,
                 execution=execution,
             )
@@ -2553,7 +2560,7 @@ def decision_code(results: list[ItemResult]) -> int:
     4. ≥1 refusal AND ≥1 commit landed → 8 (EXIT_BATCH_PARTIAL);
     5. ≥1 refusal, ZERO commits → 1 — `1`'s ratified meaning (refused,
        nothing written) is never emitted after a write."""
-    landed = any(r.state == "applied" for r in results)
+    landed = any(r.state == "applied" or r.committed_before_refusal for r in results)
     ledger_level_high = [r.rc for r in results if r.rc in (3, 4, 7)]
     if ledger_level_high:
         for code in (7, 4, 3):
@@ -2669,7 +2676,7 @@ def _preview_confirm_recurrence(
 ) -> None:
     verbs._preflight_confirm_recurrence(
         home, item.id, event_ref=item.fields["event"],
-        tolerate=bool(item.fields.get("tolerate", False)),
+        tolerate=item.fields.get("tolerate") is True,
         note=item.fields.get("note"),
     )
 
@@ -2899,7 +2906,7 @@ def _preview_reroute(
             by=f.get("by") or (actor if actor != "human" else None),
             note=f.get("note"), user_claude_md=None, hook_input=f.get("hook"),
             rules_paths=f.get("rules_paths"),
-            allow_empty_glob=bool(f.get("allow_empty_glob", False)),
+            allow_empty_glob=f.get("allow_empty_glob") is True,
         )
     except _PREVIEW_REFUSALS as exc:
         return DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-refuse",
@@ -3131,52 +3138,23 @@ def _dry_run_items(
                         )
                     )
                     continue
-                # actor == "overseer": preview the SAME two-tier outcome
-                # `_dispatch` would apply — "placed only" (gate false)
-                # or "activated" (gate true) — after route's own
-                # preflight (`route_dry_run`) still clears, and without
-                # ever calling `hook_activation.activate` (BAT9: a dry
-                # run writes nothing at all, ledger AND hosts).
-                dr = verbs.route_dry_run(
-                    home, item.id, dest=item.fields.get("dest"),
-                    note=item.fields.get("note"),
-                    hook_input=item.fields.get("hook"),
-                    rules_paths=item.fields.get("rules_paths"),
-                    allow_empty_glob=bool(item.fields.get("allow_empty_glob", False)),
-                    record_override=overlay.get(item.id),
-                )
-                if dr.would_refuse:
-                    result.items.append(
-                        DryRunItem(
-                            n=item.n, id=item.id, verb=item.verb,
-                            state="would-refuse",
-                            detail="; ".join(dr.would_refuse),
-                            route_preview=dr.to_json(),
-                            kind=_preview_kind(dr.refusal_errors),
-                        )
-                    )
-                    continue
-                label = "activated" if hook_activation else "placed only"
-                result.items.append(
-                    DryRunItem(
-                        n=item.n, id=item.id, verb=item.verb, state="would-apply",
-                        detail=f"{actor} path: route, then hook {label}",
-                        route_preview=dr.to_json(),
-                    )
-                )
-                continue
             dr = verbs.route_dry_run(
                 home, item.id, dest=item.fields.get("dest"),
                 note=item.fields.get("note"),
+                follow_up=_sheet_follow_up(item.fields),
                 hook_input=item.fields.get("hook"),
                 rules_paths=item.fields.get("rules_paths"),
-                allow_empty_glob=bool(item.fields.get("allow_empty_glob", False)),
+                allow_empty_glob=item.fields.get("allow_empty_glob") is True,
                 record_override=overlay.get(item.id),
             )
             state = "would-refuse" if dr.would_refuse else "would-apply"
+            detail = "; ".join(dr.would_refuse) or None
+            if is_hook_dest and not dr.would_refuse:
+                label = "activated" if hook_activation else "placed only"
+                detail = f"{actor} path: route, then hook {label}"
             result.items.append(
                 DryRunItem(n=item.n, id=item.id, verb=item.verb, state=state,
-                           detail="; ".join(dr.would_refuse) or None,
+                           detail=detail,
                            route_preview=dr.to_json(),
                            kind=(_preview_kind(dr.refusal_errors)
                                  if dr.would_refuse else None))
@@ -3227,6 +3205,25 @@ def run(
             home, items, no_push=no_push, actor=actor,
             hook_activation=hook_activation, continuation=continuation,
             checkpoint=checkpoint,
+        )
+
+
+def _check_continuation_record(
+    home: Path, items: list[SheetItem], idx: int, result: BatchResult
+) -> None:
+    """Look up the path afresh in both the classification and dispatch spans."""
+    item = items[idx]
+    try:
+        path = find_record_path(home, item.id)
+    except LedgerOpsError:
+        return
+    dirty = gitops.dirty_paths(home, path)
+    if dirty:
+        raise BookkeepingHalt(
+            "batch continuation refuses uncommitted record "
+            f"state before item {item.n}: {dirty}",
+            result,
+            list(items[idx:]),
         )
 
 
@@ -3386,22 +3383,7 @@ def _run_items(
                             item_recovered.rolled_forward
                         )
                         result.recovered_restored.extend(item_recovered.restored)
-                        try:
-                            item_path = find_record_path(home, item.id)
-                        except LedgerOpsError:
-                            item_path = None
-                        dirty = (
-                            gitops.dirty_paths(home, item_path)
-                            if item_path is not None
-                            else []
-                        )
-                        if dirty:
-                            raise BookkeepingHalt(
-                                "batch continuation refuses uncommitted record "
-                                f"state before item {item.n}: {dirty}",
-                                result,
-                                list(items[idx:]),
-                            )
+                        _check_continuation_record(home, items, idx, result)
                         already_applied, unreadable = _classify_or_refuse(
                             home,
                             item,
@@ -3466,22 +3448,7 @@ def _run_items(
                         result.recovered_restored.extend(
                             dispatch_recovered.restored
                         )
-                        try:
-                            item_path = find_record_path(home, item.id)
-                        except LedgerOpsError:
-                            item_path = None
-                        dirty = (
-                            gitops.dirty_paths(home, item_path)
-                            if item_path is not None
-                            else []
-                        )
-                        if dirty:
-                            raise BookkeepingHalt(
-                                "batch continuation refuses uncommitted record "
-                                f"state before item {item.n}: {dirty}",
-                                result,
-                                list(items[idx:]),
-                            )
+                        _check_continuation_record(home, items, idx, result)
                     head_before = (
                         gitops.head_sha(home) if continuation is not None else None
                     )

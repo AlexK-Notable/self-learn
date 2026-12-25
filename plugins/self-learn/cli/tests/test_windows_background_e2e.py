@@ -218,12 +218,14 @@ def test_a_waiting_windows_host_keeps_its_heartbeat_fresh(tmp_path):
     cache = worker.cache_dir(home)
     stop = threading.Event()
     serve.write_heartbeat(cache, pid=os.getpid(), next_job="mine at 03:30", tick_secs=4.0)
-    old = _age_heartbeat(cache, 3.9)  # nearly a tick old
+    runs = [{"job": "mine", "at": "2026-12-25T03:30:00", "why": None, "held": False}]
+    old = _age_heartbeat(cache, 3.9, next=runs)  # nearly a tick old
     host, sw._host = sw._host, sw.WindowsHost(home, cache, stop, tick_secs=4.0)
     try:
         assert sw.stop_wanted(cache, stop) is False
         beat = serve.read_heartbeat(cache)
         assert beat["ts"] > old + 3 and beat["next_job"] == "mine at 03:30" and beat["tick_secs"] == 4.0
+        assert beat["next"] == runs
         assert "running" not in beat and serve.heartbeat_is_fresh(cache)
         # A young heartbeat is left as it is.
         sw.stop_wanted(cache, stop)

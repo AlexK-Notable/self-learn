@@ -362,6 +362,7 @@ def reachability_rows(
     claude_dir: Path,
     *,
     user_claude_md: Path | None = None,
+    configuration_only: bool = False,
 ) -> list[Verdict]: ...
 ```
 
@@ -369,6 +370,9 @@ def reachability_rows(
   `tuple[bool, str]`.
 - `report._surface_reach(home, claude_dir)` calls it and renders the facts
   dict.
+- The `rule-use` read requests `configuration_only=True` because it
+  supplies observations from its own selectable window. The default
+  includes delivery in the last 30 days (11 §5).
 
 **`user_claude_md` — NORMATIVE, and it is BLOCKER-grade (r1 B1).**
 `managed_target_for` takes a `user_claude_md` override (`verbs.py:803`,
@@ -443,12 +447,14 @@ ruling requires and which nothing in r1 asserted. The row's `reason`
 string is built from exactly these three parts, in this order:
 
 ```
-<R> of <N> verified reachable; <U> UNMEASURABLE; <X> UNREACHABLE
+<R> of <N> verified reachable by configuration; <U> UNMEASURABLE; <X> UNREACHABLE
   (unmeasurable: <reason>[, <reason>…][ — <resolved claude_dir>])
 ```
 
-- The head `<R> of <N> verified reachable` is present on **every** run,
-  including all-blind ones, where it reads `0 of 44 verified reachable`.
+- The head `<R> of <N> verified reachable by configuration` is present on
+  **every** nonempty run, including all-blind ones. Follow the configuration
+  result with the delivery summary and ids of rules with gaps (11 §5).
+  Delivery never changes the configuration verdict or health status.
 - `; <U> UNMEASURABLE` is present iff `U > 0`; `; <X> UNREACHABLE` iff
   `X > 0`.
 - **The parenthetical names the DISTINCT `unmeasurable` reasons actually
@@ -530,13 +536,15 @@ class Verdict:
     state: str              # the enum below
     reason: str             # a stable machine token from the tables in §5.1-5.4
     detail: str             # one line of human text, may name paths
+    observed_sessions: int | None = None
+    delivery_gap: bool = False
 ```
 
 `state` is exactly one of:
 
 | `state` | Means | Row effect |
 |---|---|---|
-| `reachable` | a session that opens this scope loads this file | — |
+| `reachable` | configuration allows a session in this scope to load the file | — |
 | `unreachable` | a session **cannot** load this file, and the cause is determined | FAIL |
 | `unmeasurable` | the predicate **could not tell** — the instrument was absent, unreadable, or the route is undecidable | PASS + count (except `settings-unparseable`, §4.4) |
 
@@ -1060,6 +1068,11 @@ the exact fail-open shape. The test asserts the row's count is 1.
 ---
 
 ## 6. Report fields — the `surface_reach` facts block
+
+The configuration example below omits the additive delivery fields
+specified in 11 §5 (2026-12-24). Include `observation` on the block and
+`observed_sessions` and `delivery_gap` on each row, even when a
+configuration facet cannot be measured.
 
 `report.py::gather` gains one top-level key beside `reference_shelf`
 (`:668`):

@@ -509,3 +509,28 @@ def test_documented_exit_codes_cover_parse_and_explicit_route_failure(home, monk
     assert "- **2**" in contract
     fallback = contract.split("- **4**", 1)[1].split("- **5**", 1)[0]
     assert "explicit" in fallback and "--dest" in fallback
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_route_lock_failure_preserves_lesson(home, monkeypatch, capsys, stopped):
+    from self_learn import gitops, intents, verbs
+
+    def busy(*args, **kwargs):
+        if stopped:
+            result = intents.RecoverResult()
+            result._stop("example", "needs repair")
+            raise intents.LedgerStoppedError(result)
+        raise gitops.GitOpsError("host lock busy")
+
+    monkeypatch.setattr(verbs, "route_direct", busy)
+    if stopped:
+        monkeypatch.setattr(intents, "ledger_write", busy)
+    rc = run_cli(DOD_ARGS + ["--route", "--dest", "skill-md", "--no-push"])
+    err = capsys.readouterr().err
+    if stopped:
+        assert rc == 6
+        assert "needs repair" in err and DOD_ARGS[-1] in err and DOD_ARGS[-3] in err
+        assert not all_pending(home)
+    else:
+        assert rc == 4
+        assert DOD_ARGS[-1] in sole_record(home)[1].body

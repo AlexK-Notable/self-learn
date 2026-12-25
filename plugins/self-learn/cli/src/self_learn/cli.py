@@ -2114,6 +2114,7 @@ def _cmd_mine_backfill_tasks(home: Path, args: argparse.Namespace) -> int:
             f"from {report['days']} day(s) (${report['read_cost_usd']:.2f}); found {report['found']}; "
             f"checked {check['checked']} (${check['cost_usd']:.2f}); approved {check['approved']}; "
             f"filed {len(check['filed'])}" + (" (dry run: nothing filed)" if report["dry_run"] else "")
+            + f"; session reads: {report['sessions_failed']} failed" + (f"; {report['reason']}" if report.get("reason") else "")
         )
         for item in report["items"]:
             print(_task_line(item))
@@ -3452,6 +3453,19 @@ def _agent_chooser(args: argparse.Namespace, surface: str) -> int | None:
     return EXIT_USAGE
 
 
+def _route_follow_up(args: argparse.Namespace) -> dict | None:
+    follow_up = None
+    if args.follow_up is not None:
+        follow_up = {"action": args.follow_up}
+        if args.unblocks_on is not None:
+            follow_up["unblocks_on"] = args.unblocks_on
+        if args.follow_up_note is not None:
+            follow_up["note"] = args.follow_up_note
+    elif args.unblocks_on is not None or args.follow_up_note is not None:
+        raise LedgerOpsError("--unblocks-on/--follow-up-note need --follow-up")
+    return follow_up
+
+
 def _route_verb_dry_run(home: Path, args: argparse.Namespace) -> int:
     """``route --dry-run``, the preview leg of :func:`_cmd_verb`. Factored
     out at the 2026-10-31 integration: with cures-a's agent-shell
@@ -3462,6 +3476,8 @@ def _route_verb_dry_run(home: Path, args: argparse.Namespace) -> int:
         home,
         args.id,
         dest=args.dest,
+        note=args.note,
+        follow_up=_route_follow_up(args),
         allow_empty_glob=args.allow_empty_glob,
         rules_paths=args.rules_paths,
         allow_unpathed=args.allow_unpathed,
@@ -3488,20 +3504,6 @@ def _route_verb(home: Path, args: argparse.Namespace, runner: str | None) -> int
     """``route``, the applying leg of :func:`_cmd_verb` (factored out with
     :func:`_route_verb_dry_run`, for the same reason). Its errors are
     :func:`_cmd_verb`'s, raised to it."""
-    follow_up = None
-    if args.follow_up is not None:
-        follow_up = {"action": args.follow_up}
-        if args.unblocks_on is not None:
-            follow_up["unblocks_on"] = args.unblocks_on
-        if args.follow_up_note is not None:
-            follow_up["note"] = args.follow_up_note
-    elif args.unblocks_on is not None or args.follow_up_note is not None:
-        print(
-            "self-learn route: --unblocks-on/--follow-up-note need "
-            "--follow-up",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
     result = verbs.route(
         home,
         args.id,
@@ -3511,7 +3513,7 @@ def _route_verb(home: Path, args: argparse.Namespace, runner: str | None) -> int
         by=args.by,
         note=args.note,
         no_push=args.no_push,
-        follow_up=follow_up,
+        follow_up=_route_follow_up(args),
         collapse=args.collapse,
         allow_empty_glob=args.allow_empty_glob,
         rules_paths=args.rules_paths,
@@ -4206,6 +4208,8 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
         # already committed -- 8, never 6's "wrote nothing".
         print(str(exc), file=sys.stderr)
         return EXIT_BATCH_PARTIAL if exc.earlier_commits else EXIT_GIT_FAILED
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written("recompile", exc)
     except gitops.GitOpsError as exc:  # BLOCKER B: never a traceback
         print(f"self-learn recompile: {exc}", file=sys.stderr)
         return EXIT_GIT_FAILED
@@ -4400,6 +4404,13 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
             return result.push.exit_code
         return EXIT_OK
     for line in result.blocked:
+        if line[:2] in reconcile_mod.UNMERGED:
+            print(
+                f"reconcile: NOT touched — {line}\n"
+                "  unresolved Git conflict. Resolve it in Git before running reconcile again.",
+                file=sys.stderr,
+            )
+            continue
         print(
             f"reconcile: NOT touched — {line}\n"
             "  a staged rename/deletion is a half-committed resolution; "
@@ -4667,6 +4678,8 @@ def _cmd_followup(args: argparse.Namespace) -> int:
         # existing "partial, read what landed" code, reused here rather
         # than minting a tenth.
         return EXIT_BATCH_PARTIAL if exc.earlier_commits else EXIT_GIT_FAILED
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written(surface, exc)
     except gitops.GitOpsError as exc:  # BLOCKER B: never a traceback
         print(f"self-learn {surface}: {exc}", file=sys.stderr)
         return EXIT_GIT_FAILED
@@ -5512,6 +5525,8 @@ def _cmd_link(args: argparse.Namespace) -> int:
     except LedgerOpsError as exc:
         print(f"self-learn link contradicts: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    except gitops.HalfWrittenError as exc:
+        return _report_half_written("link contradicts", exc)
     except gitops.GitOpsError as exc:  # BLOCKER B: never a traceback
         print(f"self-learn link contradicts: {exc}", file=sys.stderr)
         return EXIT_GIT_FAILED

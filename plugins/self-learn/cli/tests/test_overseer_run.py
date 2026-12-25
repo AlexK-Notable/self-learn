@@ -530,14 +530,6 @@ def test_hook_route_obeys_current_gate_and_writes_case_receipt(tmp_path, monkeyp
     settings_path = claude_dir / "settings.json"
     original_settings = b'{"existing": true}\n'
     settings_path.write_bytes(original_settings)
-    notices = []
-    monkeypatch.setattr(
-        overseer_run.notify,
-        "send",
-        lambda actual_home, cue, summary, ids: notices.append(
-            (actual_home, cue, summary, ids)
-        ),
-    )
     if gate:
         (home / "config.yaml").write_text("overseer:\n  hook_activation: true\n", encoding="utf-8")
         commit_all(home, "enable hook activation")
@@ -546,9 +538,6 @@ def test_hook_route_obeys_current_gate_and_writes_case_receipt(tmp_path, monkeyp
 
     assert result.status == "applied"
     assert result.applied == 1
-    assert len(notices) == 1
-    assert notices[0][1] == ("hook-activated" if gate else "routine")
-    assert notices[0][3][0] == rid
     if not gate:
         assert settings_path.read_bytes() == original_settings
     else:
@@ -574,20 +563,14 @@ def test_hook_route_obeys_current_gate_and_writes_case_receipt(tmp_path, monkeyp
     ).stdout
 
 
-def test_close_call_sheet_metadata_raises_the_coalesced_cue(tmp_path, monkeypatch):
+def test_legacy_close_call_sheet_metadata_is_accepted(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     rid, parked = _seed_parked_hook(home, tmp_path)
     _enabled(monkeypatch)
     _fake_hook_phases(monkeypatch, rid, parked, close_call=True)
-    notices = []
-    monkeypatch.setattr(
-        overseer_run.notify,
-        "send",
-        lambda actual_home, cue, summary, ids: notices.append((cue, ids)),
-    )
     result = overseer_run.run(home, dry_run=False, no_push=True)
     assert result.status == "applied"
-    assert notices == [("close-call", [rid])]
+    assert result.applied == 1
 
 
 def test_dry_run_preview_reports_sheet_apply_and_refusal_counts(tmp_path, monkeypatch):
@@ -608,15 +591,8 @@ def test_secret_scan_names_files_and_applies_nothing(tmp_path, monkeypatch):
     _enabled(monkeypatch)
     _fake_two_phase(monkeypatch, secret_file="notes.md")
     applied = []
-    notices = []
-    notice_lock_states = []
     monkeypatch.setattr(overseer_run.batch, "run", lambda *a, **kw: applied.append((a, kw)))
 
-    def notified(actual_home, cue, summary, ids):
-        notices.append((actual_home, cue, summary, ids))
-        notice_lock_states.append(str(gitops.commit_lock_path(home)) in gitops._held_locks)
-
-    monkeypatch.setattr(overseer_run.notify, "send", notified)
     result = overseer_run.run(home, dry_run=False, no_push=True)
     assert result.status == "refused"
     assert result.code == 1
@@ -625,33 +601,16 @@ def test_secret_scan_names_files_and_applies_nothing(tmp_path, monkeypatch):
     report = Path(result.report).read_text(encoding="utf-8")
     assert "notes.md" in report
     assert "ghp_" not in report
-    assert notices == [
-        (home, "routine", "overseer refused: secret-hit notes.md", [result.run])
-    ]
-    assert notice_lock_states == [False]
     assert overseer_run.read_journal(home)[-1]["reason"] == "secret-hit notes.md"
 
 
-def test_report_is_written_before_notification(tmp_path, monkeypatch):
+def test_report_is_written_and_queued_for_a_title(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     _enabled(monkeypatch)
     _fake_two_phase(monkeypatch)
-    observed = []
-
-    def send(actual_home, cue, summary, ids):
-        observed.append(
-            (
-                actual_home == home,
-                cue,
-                (home / "overseer" / "latest-report.md").is_file(),
-                str(gitops.commit_lock_path(home)) in gitops._held_locks,
-            )
-        )
-
-    monkeypatch.setattr(overseer_run.notify, "send", send)
     result = overseer_run.run(home, dry_run=False, no_push=True)
     assert result.status == "applied"
-    assert observed == [(True, "routine", True, False)]
+    assert (home / "overseer" / "latest-report.md").is_file()
     pending, damaged = report_titles.inventory(home, automatic=True)
     assert not damaged and [edition.run for edition in pending] == [result.run]
     assert not os.path.islink(home / "overseer" / "latest-report.md")
@@ -1091,7 +1050,7 @@ def test_committed_recipe_precedes_reserved_successor_and_binds_exact_sheet(
             assert recipe["sheet_sha"] == digest[:8]
             assert recipe["sheet_digest"] == digest
             assert recipe["items"] == [
-                {"n": 1, "id": rid, "verb": "route", "close_call": False}
+                {"n": 1, "id": rid, "verb": "route"}
             ]
             observed.append((run_id, reserved_id))
         return real_record(
@@ -1436,13 +1395,11 @@ def test_one_transient_exit_6_is_retried_and_the_next_run_completes(tmp_path, mo
 def test_a_permanent_failure_reaches_the_cap_and_closes_the_week(tmp_path, monkeypatch):
     """S-68 ruling 2, for the overseer: after `runs.attempt_cap` failed
     attempts the run CLOSES so a new run can start, the decision it could not
-    settle becomes a question put to the user in its report, and one
-    notification fires.  Before this the run stayed unfinished for ever."""
+    settle becomes a question put to the user in its report."""
     home = make_home(tmp_path)
     rid, parked = _seed_parked_hook(home, tmp_path)
     _enabled(monkeypatch)
     _fake_hook_phases(monkeypatch, rid, parked)
-    notices = _silence_notifications(monkeypatch)
     dispatched = _dispatch_returning(monkeypatch, 6)
 
     first = overseer_run.run(home, dry_run=False, no_push=True)
@@ -1455,7 +1412,6 @@ def test_a_permanent_failure_reaches_the_cap_and_closes_the_week(tmp_path, monke
     assert second.status == "partial", "positive control: attempt 2 ran and failed"
     assert execution_evidence.read_manifest(home, first.run)["status"] == "unfinished"
 
-    notices.clear()
     overseer_run.run(home, dry_run=False, no_push=True)
 
     assert dispatched == [1, 1, 1], "every attempt really re-drove the item"
@@ -1468,12 +1424,11 @@ def test_a_permanent_failure_reaches_the_cap_and_closes_the_week(tmp_path, monke
     block = report.split("## Questions for you\n", 1)[1].split("\n## ", 1)[0]
     assert "was closed after 3 failed attempts" in block, block
     assert "- none" not in block
-    # The committed close-out note, and the notification.
+    # The committed close-out note.
     week = _this_week()
     assert f"overseer/failures/{week}/closed.md" in _git(
         home, "ls-tree", "-r", "--name-only", "HEAD", "--", "overseer/failures"
     )
-    assert any("was closed after 3 failed attempts" in summary for _cue, summary, _ids in notices), notices
     # A NEW run can start: nothing committed is unfinished any more, and the
     # next week is not done.
     assert overseer_run._unfinished_manifest(home) is None
@@ -1826,11 +1781,10 @@ def test_three_failed_phase_b_attempts_close_the_week_with_a_published_question(
     committed evidence ... never from the cache alone").  The attempt that
     reaches the cap publishes its report, because the close-out's question
     has to land in `latest-report.md` -- the only file `overseer open` reads
-    it from -- and the user is notified once."""
+    it from."""
     home = make_home(tmp_path)
     _enabled(monkeypatch)
     _fake_phases_by_label(monkeypatch, b_limit=True)
-    notices = _silence_notifications(monkeypatch)
     week = _this_week()
 
     first = overseer_run.run(home, dry_run=False, no_push=True)
@@ -1841,7 +1795,6 @@ def test_three_failed_phase_b_attempts_close_the_week_with_a_published_question(
     second = overseer_run.run(home, dry_run=False, no_push=True)
     assert second.status == "refused"
     assert overseer_run.week_attempts(home, week) == 2
-    notices.clear()
 
     third = overseer_run.run(home, dry_run=False, no_push=True)
 
@@ -1853,14 +1806,11 @@ def test_three_failed_phase_b_attempts_close_the_week_with_a_published_question(
     assert f"overseer/failures/{week}/closed.md" in _git(
         home, "ls-tree", "-r", "--name-only", "HEAD", "--", "overseer/failures"
     )
-    assert any("was closed after 3 failed attempts" in summary for _c, summary, _i in notices), notices
 
     # The week is now DONE, so the next tick holds instead of attempting --
     # and it does not close the week a second time.
-    notices.clear()
     fourth = overseer_run.run(home, dry_run=False, no_push=True)
     assert fourth.status == "held-week-done"
-    assert notices == []
     assert overseer_run.week_attempts(home, week) == 3
 
 
@@ -1871,7 +1821,6 @@ def test_a_close_out_the_cap_earned_but_no_run_wrote_is_written_before_the_hold(
     home = make_home(tmp_path)
     _enabled(monkeypatch)
     _fake_phases_by_label(monkeypatch, b_limit=True)
-    notices = _silence_notifications(monkeypatch)
     week = _this_week()
     real_close_out = overseer_run._close_out_if_exhausted
     monkeypatch.setattr(
@@ -1894,7 +1843,6 @@ def test_a_close_out_the_cap_earned_but_no_run_wrote_is_written_before_the_hold(
         overseer_run.invocation, "write_session",
         lambda spec: pytest.fail("a pending close-out makes no model call"),
     )
-    notices.clear()
 
     result = overseer_run.run(home, dry_run=False, no_push=True)
 
@@ -1908,7 +1856,6 @@ def test_a_close_out_the_cap_earned_but_no_run_wrote_is_written_before_the_hold(
     report = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
     block = report.split("## Questions for you\n", 1)[1].split("\n## ", 1)[0]
     assert "was closed after 3 failed attempts" in block, block
-    assert any("was closed after 3 failed attempts" in summary for _c, summary, _i in notices), notices
     # It counted nothing of its own, and the next tick simply holds.
     assert overseer_run.week_attempts(home, week) == 3
     assert overseer_run.run(home, dry_run=False, no_push=True).status == "held-week-done"
@@ -2004,7 +1951,6 @@ def test_a_close_out_never_claims_nothing_was_decided_when_a_sheet_applied(
     _fake_two_sheet_phases(
         monkeypatch, first_rid, first_parked, second_rid, second_parked
     )
-    notices = _silence_notifications(monkeypatch)
     # sheet-a applies; sheet-b's only item stops with a retryable exit 6
     real_dispatch = batch._dispatch
     applied_ids = []
@@ -2027,7 +1973,6 @@ def test_a_close_out_never_claims_nothing_was_decided_when_a_sheet_applied(
         lambda spec: pytest.fail("a resume must not invoke the model"),
     )
     overseer_run.run(home, dry_run=False, no_push=True)
-    notices.clear()
     third = overseer_run.run(home, dry_run=False, no_push=True)
 
     week = _this_week()
@@ -2051,19 +1996,14 @@ def test_a_close_out_never_claims_nothing_was_decided_when_a_sheet_applied(
     assert applied_ids == [first_rid], applied_ids
 
 
-def test_a_closing_run_sends_exactly_one_notification(tmp_path, monkeypatch):
-    """Fold r1 item 4.  Ruling 2 says the user is notified; once.  The
-    closing run used to send the close-out notice AND `_execute_manifest`'s
-    ordinary per-run cue, which is two notifications for one event."""
+def test_a_closing_run_keeps_the_numeric_halt_code(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     rid, parked = _seed_parked_hook(home, tmp_path)
     _enabled(monkeypatch)
     _fake_hook_phases(monkeypatch, rid, parked)
-    notices = _silence_notifications(monkeypatch)
     _dispatch_returning(monkeypatch, 6)
 
     first = overseer_run.run(home, dry_run=False, no_push=True)
-    assert len(notices) == 1, "positive control: an ordinary run notifies once"
     # Fold r1 item 2, in situ.  Run 1 is a ledger stop that DID move
     # something (the item reached `refused`), so 02-schema §3a's `failure`
     # stays null instead of carrying the invented literal `halted`, and the
@@ -2078,13 +2018,10 @@ def test_a_closing_run_sends_exactly_one_notification(tmp_path, monkeypatch):
         lambda spec: pytest.fail("a resume must not invoke the model"),
     )
     overseer_run.run(home, dry_run=False, no_push=True)
-    notices.clear()
 
     closing = overseer_run.run(home, dry_run=False, no_push=True)
 
     assert overseer_run.week_closed(home, _this_week())
-    assert len(notices) == 1, notices
-    assert "was closed after 3 failed attempts" in notices[0][1]
     # FW-85: nothing of this run landed, so "refused, nothing written".
     assert closing.code == 1, closing.code
 
@@ -2912,7 +2849,6 @@ def test_a_scheduled_note_and_a_legacy_note_still_count(tmp_path, monkeypatch):
 def test_three_manual_failures_do_not_close_the_week(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     _enabled(monkeypatch)
-    notices = _silence_notifications(monkeypatch)
     _fake_phases_by_label(monkeypatch, b_limit=True)
     week = _this_week()
     for _ in range(4):
@@ -2921,7 +2857,6 @@ def test_three_manual_failures_do_not_close_the_week(tmp_path, monkeypatch):
     assert overseer_run.week_attempts(home, week) == 0
     assert not overseer_run.week_closed(home, week)
     assert not overseer_run.week_done(home, overseer_run.week_boundary(time.time()))
-    assert not any("was closed" in summary for _c, summary, _i in notices)
 
 
 def test_a_manual_run_is_not_held_by_a_done_or_closed_week(tmp_path, monkeypatch):

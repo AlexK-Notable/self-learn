@@ -14,9 +14,8 @@ proof list.
      "placement": {"class": "rules", "topic": "…", …},   # S-245
      "at": "…"}
 
-:func:`always_loaded_user_scope` is the predicate the overseer's runner
-computes for its cue (``overseer/run.py``'s local copy moves here; the
-overseer lane switches its import).
+:func:`always_loaded_user_scope` is the predicate behind a row's
+``always_loaded``; :func:`effect_row` calls it.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from typing import Callable
 
 from .ledger_ops import LedgerOpsError, find_record_path
 from .primitives import chrono
-from .records import Record
+from .records import Record, RecordError
 
 __all__ = [
     "ALWAYS_LOADED_VERBS",
@@ -36,6 +35,7 @@ __all__ = [
     "placed_lesson",
     "SOME_SESSIONS_CLASSES",
     "always_loaded_user_scope",
+    "add_new_rows",
     "Lookup",
     "effect_row",
     "file_lookup",
@@ -364,12 +364,23 @@ def effect_row(
     }
 
 
+def _successor(home: Path | str, lesson: str) -> str:
+    """The lesson that superseded *lesson*, or *lesson* when none did or it
+    cannot be read."""
+    try:
+        record = Record.from_path(find_record_path(Path(home), lesson))
+    except (LedgerOpsError, RecordError, OSError, ValueError):
+        return lesson
+    return record.superseded_by or lesson
+
+
 def rows_for_sheet(
     home: Path | str, sheet_items, results, *, hook_activation: bool
 ) -> list[dict]:
-    """The rows for one applied sheet: one per result in state ``applied``
-    (a line already applied by an earlier attempt wrote its row then), with
-    the sheet line's ``dest`` field."""
+    """The rows for one applied sheet: one per result in state ``applied``,
+    with the sheet line's ``dest`` field. A resumed sheet lists the lines an
+    earlier attempt applied as ``applied`` again, so a caller adds these
+    rows with :func:`add_new_rows`."""
     by_n = {getattr(item, "n", None): item for item in sheet_items}
     out: list[dict] = []
     for result in results:
@@ -378,12 +389,27 @@ def rows_for_sheet(
         item = by_n.get(result.n)
         fields = getattr(item, "fields", None) or {}
         dest = fields.get("dest") if isinstance(fields, dict) else None
+        placed = placed_lesson(result.verb, dest, result.id, getattr(result, "detail", None))
+        if placed == result.id and result.verb == "replace" and dest == "hook":
+            placed = _successor(home, result.id)  # a resumed line carries no detail
         out.append(effect_row(
             home,
-            lesson=placed_lesson(result.verb, dest, result.id, getattr(result, "detail", None)),
+            lesson=placed,
             verb=result.verb,
             destination=dest if isinstance(dest, str) else None,
             hook_activation=hook_activation, case=getattr(sheet_items, "case", None),
             retired=result.id,
         ))
     return out
+
+
+def _row_identity(row: dict) -> tuple:
+    return (row.get("case"), row.get("lesson"), row.get("verb"), row.get("destination"))
+
+
+def add_new_rows(recorded: list[dict], rows: list[dict]) -> None:
+    """Add to a manifest's *recorded* rows those of *rows* that no earlier
+    attempt recorded: the same case, lesson, verb and destination is the
+    same change, however many attempts its sheet took."""
+    known = {_row_identity(row) for row in recorded}
+    recorded.extend(row for row in rows if _row_identity(row) not in known)

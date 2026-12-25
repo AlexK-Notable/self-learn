@@ -51,6 +51,11 @@ def _write_examples(stage: Path, *, replace: dict[str, str] | None = None) -> Pa
     return stage
 
 
+def _check(stage: Path, tmp_path: Path, lessons: set[str] = _EXAMPLE_LESSONS):
+    """The stage check the steward runs on what a session wrote."""
+    return steward._check_stage(stage, set(lessons), tmp_path / "quarantine")
+
+
 # ------------------------------------------------ 1. read from the checkers
 
 
@@ -126,8 +131,7 @@ def test_the_files_the_brief_names_are_the_files_the_checker_allows(tmp_path):
         assert name in text
     stage = _write_examples(tmp_path / "contract-stage" / "packet")
     (stage / "notes.txt").write_text("not a declared file", encoding="utf-8")
-    with pytest.raises(ValueError, match="undeclared stage file: notes.txt"):
-        steward._validate_declared_stage(stage)
+    assert _check(stage, tmp_path).quarantined == ["notes.txt"]
 
 
 def test_the_brief_says_what_the_runner_fills_in_and_the_model_must_not():
@@ -144,8 +148,10 @@ def test_the_brief_says_what_the_runner_fills_in_and_the_model_must_not():
 def test_the_examples_pass_the_runners_stage_check_as_a_whole(tmp_path):
     stage = _write_examples(tmp_path / "contract-stage" / "packet")
 
-    steward._validate_and_prepare_stage(stage, set(_EXAMPLE_LESSONS))
+    check = _check(stage, tmp_path)
 
+    assert (check.problems, check.uncovered, check.quarantined) == ({}, [], [])
+    assert check.valid == [Path(name).stem for name in _EXAMPLE_CASES]
     # ... and the revision was folded into its case's sheet, before the route.
     sheet = YAML(typ="safe").load((stage / "sheets" / "shell-quoting.yaml").read_text(encoding="utf-8"))
     assert [item["verb"] for item in sheet["items"]] == ["revise", "route"]
@@ -156,14 +162,14 @@ def test_the_stage_check_is_live_a_broken_example_is_refused(tmp_path):
     stage = _write_examples(
         tmp_path / "contract-stage" / "packet", replace={"sheets/two-duplicates.yaml": broken}
     )
-    with pytest.raises(ValueError, match="forget"):
-        steward._validate_and_prepare_stage(stage, set(_EXAMPLE_LESSONS))
+    check = _check(stage, tmp_path)
+    assert list(check.problems) == ["two-duplicates"] and "forget" in check.problems["two-duplicates"]
 
 
 def test_the_examples_cover_their_lessons_exactly_once(tmp_path):
     stage = _write_examples(tmp_path / "contract-stage" / "packet")
-    with pytest.raises(ValueError, match="cover every selected record exactly once"):
-        steward._validate_and_prepare_stage(stage, set(_EXAMPLE_LESSONS) | {"lrn-9f9f9f9f"})
+    check = _check(stage, tmp_path, _EXAMPLE_LESSONS | {"lrn-9f9f9f9f"})
+    assert (check.problems, check.uncovered) == ({}, ["lrn-9f9f9f9f"])
 
 
 def test_every_example_lesson_has_its_own_sheet_item():

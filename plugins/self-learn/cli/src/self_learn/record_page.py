@@ -26,7 +26,6 @@ Reads only: nothing here writes a file, takes a lock or starts a process.
 
 from __future__ import annotations
 
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -131,24 +130,10 @@ def _read_record(path: Path):
         return None
 
 
-def optional_producer(module: str):
-    """An adjacent release lane may be absent in a mixed installation."""
-    try:
-        return import_module("." + module, __package__)
-    except ModuleNotFoundError as exc:
-        if exc.name != f"{__package__}.{module}":
-            raise
-        return None
-
-
 def title_fields(record: Any) -> dict:
-    from .ledger_ops import record_title
-    producer = optional_producer("lesson_titles")
-    if producer:
-        return producer.resolve_title(record)
-    original = record_title(record)
-    label = original if len(original) <= 120 else original[:120].rsplit(" ", 1)[0] + "…"
-    return {"display_title": label or None, "title_revision": 0, "title_origin": "fallback"}
+    from . import lesson_titles
+
+    return lesson_titles.resolve_title(record)
 
 
 def fields(record: Any) -> dict:

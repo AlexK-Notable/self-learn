@@ -1068,8 +1068,17 @@ credentials or private input, even when it matches no secret-scan pattern.
 `mining.tools.stretches(entries, sent)` creates work-only documents from
 assistant text, tool names/string inputs and result edges, excluding the
 person's turns, agent-written briefs and relays. `mining.flags.flag_rules`
-compares those documents with routed records: Trigger for behavior,
-Fact plus Context for knowledge. User scope always qualifies; project
+compares those documents with live routed records, using Trigger for behavior
+and Fact plus Context for knowledge. Before ranking, the nightly reader
+checks the parent session's inventory, including its subagents (11 §4.3).
+Recorded delivery qualifies the rule regardless of inferred scope. Missing
+ids in a readable inventory are excluded except for hooks and references.
+A silent hook leaves no trace, and the sweep cannot see a reference read.
+Their missing ids therefore have unknown presence, even in an empty
+inventory, and remain candidates under the usual scope test.
+
+When the inventory is unavailable the same scope test applies to every
+candidate. User scope always qualifies. Project
 scope requires the cwd to be inside the registered host when resolvable;
 unknown project buckets remain eligible. Skill scope requires a matching
 Skill call or `skills/<name>/` in the session. Superseded rules are excluded.
@@ -1345,15 +1354,16 @@ suppresses it), routed spools a `recurrence-suspect` (basis `miner-match`),
 rejected bumps the resurface counter and, at three, lands the rejected
 lesson's own text again as a new pending record, anything else is
 `skipped-resolved`. A rule check spools a `fire` `{record, origin, outcome,
-action?, moment?}` against a routed record only, once per `(record,
-origin)`; a recurrence-suspect is `{record, origin, basis, moment?}`
+presence, action?, moment?}` against a routed record only, once per `(record,
+origin)`. At spooling, including replay, `presence` records what the sweep
+knows about that id in the situation's parent session (`present`, `absent`
+or `unknown`). A recurrence-suspect is `{record, origin, basis, moment?}`
 (`moment`: the moment's uuid, fix round 7). Fires
 and recurrence-suspects are the miner's output, not usage telemetry: a spool
 that fails raises. Within one run a sighting or rule check of one record at
 one moment (a fork and its parent) lands once (`skipped-duplicate-moment`).
 Each check drop becomes a `dropped-check` outcome at the answer's save. A run
-that only folds commits too (`_commit_landing(..., folds_alone=True)`; the
-digest engine's rule is unchanged).
+that only folds commits too.
 
 *Stale items.* Each item is checked against the ledger as it is when it
 lands, not as it was when it was saved. An item that can no longer land is
@@ -1383,7 +1393,9 @@ file that does not read writes `run.json` and journals it even when it
 called no one. The journal row keeps every
 digest-engine key and adds `engine: "session"`, `method_version`,
 `sessions_called`, `sessions_failed`, `sessions_saved`, `not_run`, `drops`
-by reason and `waiting` (the counts below, stuck items counted);
+by reason, `waiting` (the counts below, stuck items counted) and, when a
+reply named a model, `models` (`{asked, answered}`, 02 §3a.5), which each
+called session's `calls/<session>.json` has too;
 `cursors_held` counts the called sessions whose answer was not saved. A run
 that called no one and found no waiting answer journals `idle` as before; a
 flood-gate run journals `held-gate`, with its `waiting` counts. `run.json` is
@@ -1491,7 +1503,15 @@ they typed. A title the project already has is not filed again: when that item i
 self-learn's own idea (a create whose reply was lost) the item is recorded as
 filed under its id, otherwise it is skipped `already-tracked`. A refusal skips
 that one item (the third refusal gives it up, `refused`); a tracker that does
-not answer leaves every item where it was. A check answer of any shape never
+not answer leaves every item where it was. So does a title list that is not
+complete (a page without a usable total or items, an item without an id or a
+title, an id that comes twice, a total that shrank, a count that does not end
+exactly at the total): nothing is filed from it, because a lost create could then
+be made twice. znote's list cuts a long title short (80 characters, ending "…"),
+and the words shown cannot tell a lost create from another idea: a cut title that
+begins the item's own is read whole (`zk_work action=get`, once per filing pass)
+and the full titles are compared. When that read fails, the filing stops the same
+way until the next night. A check answer of any shape never
 stops the step, and the store is saved whatever happens. An agent
 cannot drop or park an idea it filed; that stays the owner's.
 

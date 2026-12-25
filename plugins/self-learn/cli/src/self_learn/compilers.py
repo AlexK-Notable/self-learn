@@ -159,7 +159,6 @@ __all__ = [
     "SHELF_HEADERS",
     "EmptyShelf",
     "ShelfRetirement",
-    "shelf_has_entries",
     "shelf_is_header_only",
     "plan_empty_shelf",
     "plan_shelf_retirement",
@@ -208,11 +207,6 @@ _LEGACY_LEARNINGS_HEADER = (
     "this file is append-only.\n"
 )
 SHELF_HEADERS = (_LEARNINGS_HEADER, _LEGACY_LEARNINGS_HEADER)
-
-#: One shelf entry's heading, as :func:`_reference_block` writes it
-#: (``## <day> — <record id>``); the record-id shape is
-#: ``records.RECORD_ID_RE``'s.
-_SHELF_ENTRY_RE = re.compile(r"^## \S+ — lrn-[0-9a-f]{8}\s*$", re.MULTILINE)
 
 #: Aliases the shared pattern (Sprint 1 M-J fold r1, plan v2 §2 --
 #: missed in the original M-J commit; records.py/ledger_ops.py/UI
@@ -1544,12 +1538,6 @@ def retire_reference(
 
 
 # ------------------------------------------------------- an emptied shelf
-
-
-def shelf_has_entries(text: str) -> bool:
-    """Whether a shelf's *text* still holds at least one entry (a
-    ``## <day> — <record id>`` heading, :func:`_reference_block`'s)."""
-    return _SHELF_ENTRY_RE.search(text) is not None
 
 
 def shelf_is_header_only(text: str) -> bool:

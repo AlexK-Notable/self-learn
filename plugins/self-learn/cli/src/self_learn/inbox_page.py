@@ -578,25 +578,20 @@ def summary_state(home: Path, kind: str, ref: str, *, text: str | None = None,
 
 
 def _report_questions(home: Path, report_id: str, prompts: dict, *, manifest: dict | None = None) -> list:
-    from . import attention, record_page
+    from . import attention, report_answers
     if not prompts:
         return []
     published = [{"subject_id": q, "prompt": prompt} for q, prompt in prompts.items()]
     items = attention.question_items(home)
-    answers = record_page.optional_producer("report_answers")
-    if answers:
-        snapshots = (manifest or {}).get("questions")
-        snapshots = snapshots.get("questions") if isinstance(snapshots, dict) else None
-        extra = {"published": [r for r in snapshots if isinstance(r, dict)]} if isinstance(snapshots, list) else {}
-        instant = (manifest or {}).get("published_at") or (manifest or {}).get("completed_at")
-        if instant:
-            extra["published_at"] = instant
-        return answers.project_questions(home, report_id, published, items=items, **extra)
-    bindings = {row["subject"]: row for row in items if row["kind"].startswith("ask.")}
-    states = _question_states(home, list(prompts))
-    return [{**row, "report_id": report_id, "item_id": bindings.get(row["subject_id"], {}).get("id"),
-             "kind": None, "options": [], "can_change": False, "receipt": None, "successor_id": None,
-             **states.get(row["subject_id"], {"state": "unknown"})} for row in published]
+    snapshots = (manifest or {}).get("questions")
+    snapshots = snapshots.get("questions") if isinstance(snapshots, dict) else None
+    extra: dict[str, Any] = (
+        {"published": [r for r in snapshots if isinstance(r, dict)]} if isinstance(snapshots, list) else {}
+    )
+    instant = (manifest or {}).get("published_at") or (manifest or {}).get("completed_at")
+    if instant:
+        extra["published_at"] = instant
+    return report_answers.project_questions(home, report_id, published, items=items, **extra)
 
 
 def item_report_question(home: Path, item: dict | None, day: str | None = None) -> dict | None:

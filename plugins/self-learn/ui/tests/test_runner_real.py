@@ -12,7 +12,7 @@ subprocess spawns), the exact argv shapes for every pinned verb
 contradicts/followup done/route --collapse — P3-2), the bulk-retire
 (S-67: was bulk-graduate) loop end-to-end through the REAL routes.py endpoint with a REAL runner
 (--no-push sequence + terminal push on success AND on abort-at-item-N +
-halt-with-failing-id), the interrupt-first dispatch race (P1-4), non-zero
+halt-with-failing-id), non-zero
 exit -> stderr surfaced verbatim, and the forced refresh push after every
 verb. PATH resolution itself (vs. direct argv_prefix injection) gets one
 dedicated test.
@@ -39,7 +39,6 @@ from self_learn_ui.runner import (
     DEFAULT_MINE_RUN_TIMEOUT_SECS,
     MINE_RUN_TIMEOUT_ENV,
     RealRunner,
-    RunResult,
     SELF_LEARN_BIN_ENV,
     communicate_bounded,
     extract_record_id,
@@ -203,74 +202,6 @@ class TestRealRunnerSpawn:
         await runner.run(["route", "lrn-aa000001"])
         await runner.run(["push"])
         assert scopes == ["record:lrn-aa000001", "front"]
-
-    async def test_interrupt_hook_awaited_before_spawn_when_record_id_present(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """The dispatch-order race test (P1-4): the interrupt hook must
-        be fully awaited BEFORE the subprocess spawn call, never
-        concurrently with it — proven by recording ordering into a
-        shared in-process list rather than trusting the source order."""
-        order: list[tuple[str, object]] = []
-
-        async def fake_interrupt(record_id: str) -> None:
-            order.append(("interrupt", record_id))
-
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(
-            home=home,
-            argv_prefix=_direct_prefix(),
-            interrupt_active_session=fake_interrupt,
-        )
-
-        async def fake_spawn(argv: list[str]) -> RunResult:
-            order.append(("spawn", tuple(argv)))
-            return RunResult(0)
-
-        monkeypatch.setattr(runner, "_spawn", fake_spawn)
-        await runner.run(["route", "lrn-aa000001"])
-        assert order == [
-            ("interrupt", "lrn-aa000001"),
-            ("spawn", ("route", "lrn-aa000001")),
-        ]
-
-    async def test_interrupt_hook_not_called_for_id_less_verbs(
-        self, tmp_path: Path
-    ) -> None:
-        calls: list[str] = []
-
-        async def fake_interrupt(record_id: str) -> None:
-            calls.append(record_id)
-
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(
-            home=home,
-            argv_prefix=_direct_prefix(),
-            interrupt_active_session=fake_interrupt,
-        )
-        await runner.run(["push"])
-        assert calls == []
-
-    async def test_set_interrupt_hook_replaces_the_hook_post_construction(
-        self, tmp_path: Path
-    ) -> None:
-        """Task brief point 4: the pane track (U6) must be able to plug
-        its session manager in without editing runner.py — a setter is
-        the documented mechanism."""
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(home=home, argv_prefix=_direct_prefix())
-        calls: list[str] = []
-
-        async def later_hook(record_id: str) -> None:
-            calls.append(record_id)
-
-        runner.set_interrupt_hook(later_hook)
-        await runner.run(["reject", "lrn-aa000001"])
-        assert calls == ["lrn-aa000001"]
-
-        runner.set_interrupt_hook(None)  # restores the no-op default
-        await runner.run(["reject", "lrn-bb000002"])
-        assert calls == ["lrn-aa000001"]  # unchanged — no-op this time
 
     async def test_serialization_two_concurrent_submissions_never_overlap(
         self, tmp_path: Path
@@ -604,35 +535,6 @@ class TestSignalGroupRequiresGroupLeadership:
                 await proc.wait()
 
 
-class TestInterruptHookOwnTimeoutErrorNotSwallowed:
-    """Fold n-1 (gate-flagged NIT): a bare `except TimeoutError` around
-    the interrupt hook's bound cannot tell OUR bound firing from the
-    hook's OWN code raising an unrelated `TimeoutError` -- both looked
-    identical at that catch site. Only the former is ours to swallow."""
-
-    async def test_hook_raising_its_own_timeouterror_propagates(
-        self, tmp_path: Path
-    ) -> None:
-        """The verb never even spawns here (`argv_prefix` points nowhere
-        real) -- if this raises, it raised BEFORE `_spawn`, proving the
-        distinction is made at the hook-await site itself, not by
-        accident downstream."""
-
-        async def raises_its_own_timeout(record_id: str) -> None:
-            raise TimeoutError("hook's own unrelated timeout")
-
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(
-            home=home,
-            argv_prefix=["/definitely/not/a/real/binary"],
-            interrupt_active_session=raises_its_own_timeout,
-            interrupt_timeout=5.0,  # generous -- proves this ISN'T the bound firing
-        )
-        with pytest.raises(TimeoutError, match="hook's own unrelated timeout"):
-            await runner.run(["route", "lrn-aa000001"])
-        assert runner.busy is False  # the lock still released
-
-
 class TestRealRunnerBoundedTimeoutAndLockRelease:
     async def test_hung_verb_no_longer_blocks_a_later_verb_forever(
         self, tmp_path: Path
@@ -686,31 +588,6 @@ class TestRealRunnerBoundedTimeoutAndLockRelease:
 
         second = await runner.run(["true"])
         assert second.ok is True
-
-    async def test_interrupt_hook_bounded_verb_still_runs(self, tmp_path: Path) -> None:
-        """Task brief point 4: the injected interrupt hook is bounded
-        too -- a wedged pane engine must not hold the lock (and every
-        OTHER tab's dispatch behind it) forever. Proven against a REAL
-        fake-self-learn subprocess so the verb's actual execution is
-        also confirmed, not just that `run()` returns."""
-
-        async def hangs_forever(record_id: str) -> None:
-            await asyncio.Event().wait()
-
-        log = tmp_path / "calls.jsonl"
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(
-            home=home,
-            argv_prefix=_direct_prefix(),
-            env={"FAKE_SELF_LEARN_LOG": str(log)},
-            interrupt_active_session=hangs_forever,
-            interrupt_timeout=0.05,
-        )
-        result = await asyncio.wait_for(runner.run(["route", "lrn-aa000001"]), timeout=5.0)
-        assert result.ok is True
-        entries = _read_log(log)
-        assert entries[0]["argv"] == ["route", "lrn-aa000001"]
-        assert runner.busy is False
 
     async def test_fast_verb_unaffected_by_the_bounded_communicate_change(
         self, tmp_path: Path

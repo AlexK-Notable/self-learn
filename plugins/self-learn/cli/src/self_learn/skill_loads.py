@@ -21,9 +21,9 @@ nightly miner calls :func:`nightly` under its own lock, before it mines.
 A hook on the ``Skill`` tool was the alternative and was not taken: it
 never sees a skill the user types, it needs a ``settings.json`` entry on
 every machine, and it could not look back, while the transcripts on disk
-let the first sweep cover every session they still hold. Each transcript
-file is read once, from where the last sweep stopped (a byte offset kept in
-the cache), so a night reads only what was appended. Main session files
+let the initial look-back cover every session they still hold. Appends
+are read before the time-limited look-back, with separate byte offsets
+so that a resumed session need not wait for its earlier history. Main session files
 (``<project>/<session>.jsonl``) and subagent files
 (``<project>/<session>/subagents/**/agent-*.jsonl``, counted for their
 parent session) are both read. A session self-learn's own agents ran (its
@@ -44,6 +44,9 @@ reader takes the earlier of that and the oldest ``skill-load`` event, so a
 skill with no load is said to be "not loaded since <date>", never "never
 loaded", and nothing is claimed about a time nobody was watching.
 
+The same pass collects individual lesson deliveries and hook messages
+for :mod:`rule_evidence`, with its own cursor for backfill and retries.
+
 The cache file (``<cache>/skill-loads/state.json``) is not ledger truth:
 losing it costs one full re-read and a later ``observed_since``.
 """
@@ -52,13 +55,15 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic as _monotonic
 from typing import Any
 
-from . import telemetry
+from . import rule_evidence, telemetry
 from .primitives import chrono, fsops
 
 __all__ = [
@@ -82,12 +87,13 @@ EVENT_KIND = "skill-load"
 #: The lookback for "sessions that loaded it", the same 30 days as the
 #: always-loaded no-fire row (`overseer/health.py`).
 WINDOW_DAYS = 30
+LOOK_BACK_SECONDS = 300
+_BATCH_FILES = 32
 STATE_VERSION = 1
 CACHE_SUBDIR = "skill-loads"
 STATE_FILENAME = "state.json"
 
 _MARKER = "Base directory for this skill:"
-_MARKER_BYTES = _MARKER.encode("utf-8")
 #: A skill name or a session key as it may appear in an event: ids only
 #: (11 §4.4), never a path or free text.
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
@@ -181,6 +187,14 @@ class SweepResult:
     self-learn's own, files that could not be read, and the coverage."""
 
     files_read: int = 0
+    evidence_unavailable: bool = False
+    rebuilt: bool = False
+    files_left: int | None = None
+    guard_errors: int = 0
+    evidence_rows: int = 0
+    inventories: int = 0
+    unobserved: int = 0
+    bad_rows: int = 0
     events: int = 0
     skipped_self: int = 0
     unreadable: int = 0
@@ -246,34 +260,52 @@ def _first_timestamp(path: Path) -> str | None:
     return None
 
 
-def _scan(path: Path, offset: int) -> tuple[list[tuple[str, str, str | None]], int]:
-    """The loads in *path* after byte *offset*, in complete lines only, and
-    the offset after the last complete line. A torn last line is left for
-    the next sweep."""
+def _scan(
+    path: Path, offset: int, scan: rule_evidence.Scan, *, deadline: float | None = None,
+) -> list[tuple[str, str, str | None]]:
+    """Read either the new tail or the older range, never charging newly
+    appended bytes to the look-back. Leave a torn line for the next sweep."""
     loads: list[tuple[str, str, str | None]] = []
+    end = scan.history_end if deadline is not None else None
     with path.open("rb") as fh:
-        fh.seek(offset)
-        position = offset
-        for raw in fh:
+        position = scan.offset if scan.history_end is not None else min(offset, scan.offset)
+        if end is None and scan.history_end == position and position:
+            # The initial snapshot may have ended mid-line. Give the whole
+            # completed line to the tail, moving the history boundary back.
+            while position:
+                begin = max(0, position - 8192)
+                fh.seek(begin)
+                newline = fh.read(position - begin).rfind(b"\n")
+                position = begin + newline + 1
+                if newline >= 0:
+                    break
+            scan.history_end = scan.offset = position
+        fh.seek(position)
+        while end is None or position < end:
+            if deadline is not None and _monotonic() >= deadline:
+                scan.history_at = position
+                return loads
+            raw = fh.readline()
             if not raw.endswith(b"\n"):
                 break
             position += len(raw)
-            if _MARKER_BYTES not in raw:
-                continue
-            # S-248 fix round (blind review MINOR-3): a row that does not
-            # parse or read back as a load -- malformed JSON, or nested deep
-            # enough to raise RecursionError, which the miner guards against
-            # too -- is skipped, and the offset still moves past it, so the
-            # same row never stops every later sweep.
             try:
                 row = json.loads(raw)
                 found = load_of(row)
-                loaded_at = _row_time(row) if found is not None else None
-            except Exception:  # noqa: BLE001 -- skip the row, never the sweep
-                continue
-            if found is not None:
-                loads.append((found[0], found[1], loaded_at))
-    return loads, position
+                stamp = _row_time(row)
+                if found is not None and position > offset:
+                    loads.append((found[0], found[1], stamp))
+                if position > scan.offset:
+                    scan.observe(row, stamp, skill=found is not None)
+            except Exception:  # noqa: BLE001 -- malformed or too deep, never retry a bad row
+                if position > scan.offset:
+                    scan.bad_rows += 1
+    if end is not None:
+        scan.history_end = None
+        scan.history_at = 0
+    if end is None or scan.position <= end:
+        scan.position = position
+    return loads
 
 
 def _entry(value: object) -> dict:
@@ -296,6 +328,48 @@ def _entry(value: object) -> dict:
     return entry
 
 
+def _spool_loads(
+    entry: dict, loads: list[tuple[str, str, str | None]], session: str, subagent: bool,
+    names: set[str], result: SweepResult, scan: rule_evidence.Scan,
+) -> None:
+    emitted = set(entry.get("skills") or [])
+    for name, how, loaded_at in loads:
+        if name in emitted:
+            continue
+        try:
+            telemetry.spool_event(
+                EVENT_KIND, skill=name, session=session, loaded_at=loaded_at,
+                how=how, subagent=subagent,
+            )
+        except (telemetry.TelemetryError, OSError):
+            result.spool_failures += 1
+            if scan.history_end is not None:
+                entry["retry"] = True
+            break
+        emitted.add(name)
+        names.add(name)
+        result.events += 1
+    else:
+        if scan.history_end is None:
+            # A failed load in a tail or earlier batch needs one retry
+            # from the old skill offset after the history gap closes.
+            if not entry.pop("retry", False):
+                entry["offset"] = scan.position
+    entry["skills"] = sorted(emitted)
+
+
+def _checkpoint(
+    cache: Path, state: dict, scans: dict[str, rule_evidence.Scan],
+    excluded: set[str], result: SweepResult,
+) -> None:
+    if not result.evidence_unavailable:
+        try:
+            result.evidence_rows += rule_evidence.save(cache, scans, excluded)
+        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+            result.evidence_unavailable = True
+    _save_state(cache, state)
+
+
 def sweep(
     home: Path | str,
     *,
@@ -308,7 +382,7 @@ def sweep(
     per skill per file (module docstring). *root* defaults to the miner's
     transcripts directory, *skip* to ``miner.skip_sessions``. A file whose
     events could not all be spooled keeps its old offset, so the next sweep
-    reads it again. Writes only the spool and the cache file."""
+    reads it again. Writes only the spool and the local caches."""
     from . import miner  # deferred: miner imports this module
 
     home = Path(home)
@@ -330,72 +404,139 @@ def sweep(
         return result
 
     found = _transcript_files(root)
-    present = {str(path) for path, _session, _sub in found}
-    earliest: str | None = None
-    names: set[str] = set()
-    for path, session, subagent in found:
-        if session in skipped or not _SESSION_RE.match(session):
-            continue
-        key = str(path)
-        entry = _entry(files.get(key))
-        try:
-            size = path.stat().st_size
-        except OSError:
-            result.unreadable += 1
-            continue
-        offset = int(entry.get("offset", 0))
-        if size < offset:  # rewritten or truncated: read it again
-            offset = 0
-        if first:
-            stamp = _first_timestamp(path)
-            if stamp is not None and (earliest is None or stamp < earliest):
-                earliest = stamp
-        if size == offset:
-            continue
-        if "self" not in entry or entry.get("self") is None:
-            owner = root / path.relative_to(root).parts[0] / f"{session}.jsonl" if subagent else path
-            known = _entry(files.get(str(owner))).get("self") if subagent else None
-            entry["self"] = known if known is not None else _is_self_session(owner)
-        if entry.get("self"):
-            result.skipped_self += 1
-            entry["offset"] = size
-            files[key] = entry
-            continue
-        try:
-            loads, position = _scan(path, offset)
-        except OSError:
-            result.unreadable += 1
-            continue
-        result.files_read += 1
-        emitted = set(entry.get("skills") or [])
-        ok = True
-        for name, how, loaded_at in loads:
-            if name in emitted:
-                continue
-            try:
-                telemetry.spool_event(
-                    EVENT_KIND, skill=name, session=session, loaded_at=loaded_at,
-                    how=how, subagent=subagent,
-                )
-            except (telemetry.TelemetryError, OSError):
-                result.spool_failures += 1
-                ok = False
-                break
-            emitted.add(name)
-            names.add(name)
-            result.events += 1
-        entry["skills"] = sorted(emitted)
-        if ok:
-            entry["offset"] = position
-        files[key] = entry
-    # A file that is gone cannot be read again; its entry goes too.
+    present = {str(path) for path, _, _ in found}
     files = {key: entry for key, entry in files.items() if key in present}
     if first:
         state = {"version": STATE_VERSION, "first_sweep_at": chrono.now_iso(now),
-                 "observed_since": earliest or chrono.now_iso(now)}
+                 "initial_look_back": True}
     state["files"] = files
     state["last_sweep_at"] = chrono.now_iso(now)
-    _save_state(cache, state)
+
+    candidates: dict[str, tuple[str, int, int]] = {}
+    paths: dict[str, tuple[Path, bool, int]] = {}
+    excluded = set(skipped)
+    for path, session, subagent in found:
+        if session in skipped or not _SESSION_RE.match(session):
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            result.unreadable += 1
+            continue
+        entry = _entry(files.get(str(path)))
+        if entry.get("self"):
+            excluded.add(session)
+            continue
+        offset = entry.get("offset", 0)
+        if offset > stat.st_size:
+            offset = 0
+        source = rule_evidence.source_key(path)
+        candidates[source] = session, stat.st_size, offset
+        paths[source] = path, subagent, stat.st_mtime_ns
+
+    try:
+        cursors, result.rebuilt = rule_evidence.prepare(cache, candidates)
+    except (OSError, sqlite3.Error):
+        # A busy store must not stop skill spooling or reset any evidence.
+        result.evidence_unavailable = True
+        cursors = {}
+    current: list[str] = []
+    history: list[str] = []
+    for source, (session, size, offset) in candidates.items():
+        if result.evidence_unavailable and state.get("initial_look_back") and not offset:
+            # With no cursor for either stream we cannot tell new bytes
+            # from pending history. Never replay that history unbounded.
+            cursors[source] = rule_evidence.Cursor(size, 0, size)
+        cursor = cursors.setdefault(source, rule_evidence.Cursor(offset if result.evidence_unavailable else 0))
+        if cursor.history_end is not None and size >= cursor.position:
+            history.append(source)
+            if size > cursor.position:
+                current.append(source)
+        elif size != offset or size != cursor.position:
+            current.append(source)
+    history.sort(key=lambda key: paths[key][2], reverse=True)
+
+    removals = excluded.copy()
+    names: set[str] = set()
+    touched: set[str] = set()
+    read: set[str] = set()
+    skills_only = result.evidence_unavailable
+    for work in (current, history):
+        deadline = _monotonic() + LOOK_BACK_SECONDS if work is history else None
+        for start in range(0, len(work), _BATCH_FILES):
+            if deadline is not None and (_monotonic() >= deadline or (result.evidence_unavailable and not skills_only)):
+                break
+            scans: dict[str, rule_evidence.Scan] = {}
+            for source in work[start:start + _BATCH_FILES]:
+                if deadline is not None and _monotonic() >= deadline:
+                    break
+                session, size, offset = candidates[source]
+                if session in excluded:
+                    continue
+                path, subagent, _ = paths[source]
+                entry = _entry(files.get(str(path)))
+                entry["offset"] = offset
+                if entry.get("self") is None:
+                    owner = root / path.relative_to(root).parts[0] / f"{session}.jsonl" if subagent else path
+                    known = _entry(files.get(str(owner))).get("self") if subagent else None
+                    entry["self"] = known if known is not None else _is_self_session(owner)
+                if entry["self"]:
+                    excluded.add(session)
+                    removals.add(session)
+                    result.skipped_self += 1
+                    entry["offset"] = size
+                    files[str(path)] = entry
+                    continue
+                cursor = cursors[source]
+                # The tail pass can read past the size measured before the sweep.
+                reset = work is current and size < cursor.position
+                if reset:
+                    cursor = rule_evidence.Cursor()
+                previous = cursor.history_at if deadline is not None else cursor.position
+                scan = rule_evidence.Scan(session, previous, cursor.position, cursor.history_at,
+                                          cursor.history_end, reset)
+                try:
+                    loads = _scan(path, entry["offset"], scan, deadline=deadline)
+                except OSError:
+                    result.unreadable += 1
+                    if work is history:
+                        # As for a vanished file, close history without claiming coverage.
+                        scans[source] = rule_evidence.Scan(session, previous, cursor.position, bad_rows=1)
+                        touched.add(session)
+                    continue
+                files[str(path)] = entry
+                scans[source] = scan
+                cursors[source] = rule_evidence.Cursor(scan.position, scan.history_at, scan.history_end)
+                read.add(source)
+                touched.add(session)
+                result.bad_rows += scan.bad_rows
+                result.guard_errors += scan.guard_errors
+                result.inventories += int(scan.first_load is not None)
+                if state.get("initial_look_back") and previous == 0 and (stamp := _first_timestamp(path)):
+                    state["observed_since"] = min(state.get("observed_since") or stamp, stamp)
+                _spool_loads(entry, loads, session, subagent, names, result, scan)
+
+            _checkpoint(cache, state, scans, removals, result)
+            removals.clear()
+
+    if removals:
+        _checkpoint(cache, state, {}, removals, result)
+    result.files_read = len(read)
+    if not result.evidence_unavailable:
+        try:
+            result.files_left, result.unobserved = rule_evidence.coverage(cache, touched - excluded)
+        except (OSError, sqlite3.Error):
+            result.evidence_unavailable = True
+    if state.get("initial_look_back"):
+        if result.files_left == 0:
+            state.pop("initial_look_back")
+            state.pop("files_left", None)
+            state.setdefault("observed_since", chrono.now_iso(now))
+        else:
+            state["files_left"] = result.files_left
+        _save_state(cache, state)
+    elif not read:
+        _save_state(cache, state)
     result.observed_since = state.get("observed_since")
     result.skills = sorted(names)
     return result
@@ -415,10 +556,17 @@ def nightly(home: Path | str, *, log: Callable[[str], None], no_push: bool = Fal
         return None
     log(
         f"skill loads: {result.events} new load(s) from {result.files_read} transcript file(s)"
+        + f", {result.evidence_rows} lesson/session row(s), {result.inventories} file(s) with instructions"
+        + f", {result.bad_rows} malformed row(s), {result.unobserved} session(s) not observed"
+        + f", {result.guard_errors} guard error(s)"
+        + (", rule evidence cache rebuilt" if result.rebuilt else "")
+        + (", look-back unknown" if result.files_left is None else
+           f", look-back {'complete' if result.files_left == 0 else 'incomplete'}, {result.files_left} file(s) left")
+        + (", rule evidence cache unavailable" if result.evidence_unavailable else "")
         + (f", {result.skipped_self} self-learn session file(s) skipped" if result.skipped_self else "")
         + (f", {result.unreadable} unreadable" if result.unreadable else "")
         + (f", {result.spool_failures} not spooled (read again next run)" if result.spool_failures else "")
-        + (f"; first sweep, observed since {result.observed_since}" if result.first_sweep else "")
+        + (f"; first sweep, observed since {result.observed_since}" if result.first_sweep and result.observed_since else "")
     )
     if result.events:
         try:
@@ -466,26 +614,30 @@ def swept_sessions(cache_dir: Path) -> set[str]:
 
 
 def _placed_by_skill(home: Path) -> dict[str, int]:
-    """Placed (routed, current) lessons per skill bucket."""
+    """Count live routes by the skill whose files receive the lesson."""
     from . import domain  # deferred: same-family reuse
     from .ledger import discover_buckets
     from .records import Record, RecordError
 
     placed: dict[str, int] = {}
     for bucket in discover_buckets(home):
-        if bucket.scope != "skill":
-            continue
-        directory = bucket.path / "resolved"
-        count = 0
-        if directory.is_dir():
-            for path in sorted(directory.glob("lrn-*.md")):
-                try:
-                    record = Record.from_path(path)
-                except (RecordError, OSError, UnicodeDecodeError, ValueError):
-                    continue
-                if domain.is_canon_live(record):
-                    count += 1
-        placed[bucket.name] = count
+        for path in (bucket.path / "resolved").glob("lrn-*.md"):
+            try:
+                record = Record.from_path(path)
+            except (RecordError, OSError, UnicodeDecodeError, ValueError):
+                continue
+            if not domain.is_canon_live(record):
+                continue
+            routing = record.routing or {}
+            destination = routing.get("destination")
+            if destination == "new-skill":
+                name = routing.get("new_skill")
+            elif bucket.scope == "skill" and destination in ("skill-md", "reference"):
+                name = bucket.name
+            else:
+                continue
+            if isinstance(name, str) and name:
+                placed[name] = placed.get(name, 0) + 1
     return placed
 
 
@@ -539,8 +691,8 @@ def section(
     cache_dir: Path | None = None,
     window_days: int = WINDOW_DAYS,
 ) -> dict:
-    """The ``skill_loads`` block of ``report --json``: per skill bucket that
-    holds placed lessons, how many sessions loaded the skill in the last
+    """The ``skill_loads`` block of ``report --json``: for each skill that
+    lessons compile into, how many sessions loaded the skill in the last
     *window_days* (or over the days observed, when fewer), how many ever,
     and when it was last loaded. ``state`` is ``not-observed`` when no
     sweep has run here and no load is on file: every load count is then
@@ -601,9 +753,15 @@ def section(
                 "settling": bool(since_days is not None and since_days < window_days),
             }
         )
+    if state.get("initial_look_back"):
+        for row in rows:
+            for key in ("sessions_window", "sessions_all_time", "sessions_since_text_written"):
+                if row[key] == 0:
+                    row[key] = None
     rows.sort(key=lambda r: (r["sessions_window"] or 0, -r["placed"], r["skill"]))
     return {
         "state": "ok" if observed else "not-observed",
+        **({"files_left": state.get("files_left")} if state.get("initial_look_back") else {}),
         "observation_start": observation_start,
         "first_sweep_at": state.get("first_sweep_at"),
         "last_sweep_at": state.get("last_sweep_at"),
@@ -622,7 +780,11 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
     rows = block.get("skills") or []
     window = block.get("window_days")
     lines = ["", f"Skill loads (sessions that loaded each skill holding placed lessons, {window}d window):"]
-    if block.get("state") != "ok":
+    if "files_left" in block:
+        left = block["files_left"]
+        remaining = f" ({left} file{'s' if left != 1 else ''} left)" if left is not None else ""
+        lines.append(f"  Skill history is still being read{remaining}")
+    elif block.get("state") != "ok":
         lines.append(
             "  NOT OBSERVED YET -- no sweep of the transcripts has run on this machine and no "
             "skill-load event is on file; the nightly mine starts it. Every load count below is "
@@ -641,11 +803,11 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
     if block.get("flush_state") not in (None, "ok"):
         lines.append(f"  flush_state: {block.get('flush_state')} -- the counts below are a LOWER BOUND")
     if not rows:
-        lines.append("  no skill bucket holds a placed lesson")
+        lines.append("  no lessons are placed in skills")
     for row in rows:
         owner = {"self-learn": ", self-learn's", "registered": ", registered"}.get(str(row.get("owner")), "")
         if row.get("sessions_window") is None:
-            loads = "loads: ABSENT (not observed)"
+            loads = "load count pending" if "files_left" in block else "loads: ABSENT (not observed)"
         elif row.get("last_loaded") is None:
             loads = f"0 sessions/{window}d, not loaded since {str(block.get('observation_start'))[:10]}"
         else:
@@ -653,7 +815,7 @@ def render_lines(block: Mapping[str, Any] | None) -> list[str]:
                 f"{row['sessions_window']} session(s)/{window}d, "
                 f"{row['sessions_all_time']} ever, last loaded {str(row['last_loaded'])[:10]}"
             )
-        if row.get("text_last_written") and row.get("sessions_window") is not None:
+        if row.get("text_last_written") and row.get("sessions_since_text_written") is not None:
             # S-252: a recent rewrite is still on trial
             loads += (
                 f"; text written {str(row['text_last_written'])[:10]}, "
@@ -709,7 +871,7 @@ def fire_skill_join(
     fired: dict[str, set[str]] = {}
     unjoinable = 0
     for event in events:
-        if event.get("kind") != "fire" or not isinstance(event.get("record"), str):
+        if not rule_evidence.credits_fire(event) or not isinstance(event.get("record"), str):
             continue
         if str(event.get("ts", "")) < since:
             continue

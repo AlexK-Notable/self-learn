@@ -157,26 +157,55 @@ class Tracker:
             out.append(Project(cur["id"], cur.get("name", cur["id"]), cur.get("description", "")))
         return [p for p in out if p.id]
 
-    def items(self, project: str, *, include_closed: bool = True, limit: int = 5000) -> list[dict[str, Any]]:
-        """A project's tracker items, newest first (znote lists them oldest
-        first, by id, so every page is read and the order turned round)."""
+    def items(self, project: str, *, include_closed: bool = True) -> list[dict[str, Any]]:
+        """Every tracker item of a project, newest first (znote lists them
+        oldest first, by id, so every page is read and the order turned
+        round). The filer looks titles up in this list to recognise an idea
+        whose create lost its reply, so a list that may be incomplete raises
+        :class:`TrackerError` and is never returned: every page has a total
+        and items with an id and a title, no id comes twice, the total never
+        shrinks (an item that left may have made a later page skip one), and
+        the items count up to the last total exactly."""
         out: list[dict[str, Any]] = []
-        offset = 0
+        seen: set[str] = set()
+        known = 0
         while True:
             s = self.structured(
                 self.call(
                     "zk_work",
-                    {"action": "list", "project": project, "include_closed": include_closed, "limit": 100, "offset": offset},
+                    {"action": "list", "project": project, "include_closed": include_closed, "limit": 100, "offset": len(out)},
                 )
             )
             if s.get("ok") is False:
                 raise _refusal("the list", s.get("error"))
-            page = s.get("items") or []
-            out.extend(i for i in page if isinstance(i, dict))
-            total = s.get("total") or 0
-            offset += len(page)
-            if not page or offset >= total or len(out) >= limit:
-                return list(reversed(out))[:limit]
+            page, total = s.get("items"), s.get("total")
+            if type(total) is not int or total < known or not isinstance(page, list):  # `True` is an int
+                raise TrackerError("znote's list of the project's items has no usable total or items")
+            for i in page:
+                ident, title = (i.get("id"), i.get("title")) if isinstance(i, dict) else (None, None)
+                if (
+                    not isinstance(ident, str) or not _ITEM_ID_RE.fullmatch(ident) or ident in seen
+                    or not isinstance(title, str) or not title.strip()
+                ):
+                    raise TrackerError("znote's list of the project's items has a malformed or repeated item")
+                seen.add(ident)
+                out.append(i)
+            known = total
+            if len(out) > total or (not page and len(out) < total):
+                raise TrackerError(f"znote's list of the project's items is inconsistent ({len(out)} of {total})")
+            if len(out) == total:
+                return list(reversed(out))
+
+    def full_title(self, ident: str) -> str:
+        """The whole title of one item: the list cuts a long one short. Any
+        reply that does not give it raises a plain :class:`TrackerError`: a
+        refusal here says nothing about the item being filed."""
+        s = self.structured(self.call("zk_work", {"action": "get", "id": ident}))
+        item = s.get("item")
+        title = item.get("title") if isinstance(item, dict) and item.get("id") == ident else None
+        if s.get("ok") is False or not isinstance(title, str) or not title.strip():
+            raise TrackerError(f"znote did not give the full title of {ident}")
+        return title
 
     def search_notes(self, query: str, project: str | None = None, limit: int = 5) -> str:
         args: dict[str, Any] = {"query": query, "limit": limit, "sources": "notes", "output": "full"}

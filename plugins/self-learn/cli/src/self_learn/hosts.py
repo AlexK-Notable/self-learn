@@ -166,10 +166,6 @@ class HostModeAgentRefusal(HostsError):
     refusals, which are usage mistakes (64)."""
 
 
-#: The same refusal under the name that says what it covers now.
-HostAgentRefusal = HostModeAgentRefusal
-
-
 @dataclass(frozen=True)
 class Hosts:
     """The parsed registry: one optional skills root + registered

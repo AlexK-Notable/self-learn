@@ -152,7 +152,7 @@ from .ledger_ops import (
     stamp_proposal,
     validate_proposal,
 )
-from .reachability import reachability_rows
+from .reachability import observation_summary, observation_text, reachability_rows
 from .records import Record, RecordError
 from .skill_scaffold import SKILL_ENTRY_FILE, SKILL_RUNNER_METADATA_KEY, _read_frontmatter
 from .verbs import DEFAULT_USER_CLAUDE_MD, _user_reachability_roots, managed_target_for
@@ -1718,7 +1718,7 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     # the canon broken).
     fails_on_settings = any(r.reason == "settings-unparseable" for r in unmeasurable)
 
-    msg = f"{len(reachable)} of {total} verified reachable"
+    msg = f"{len(reachable)} of {total} verified reachable by configuration"
     if unmeasurable:
         msg += f"; {len(unmeasurable)} UNMEASURABLE"
     if unreachable:
@@ -1730,13 +1730,18 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
             note += f" — {claude_dir}"
         msg += f" (unmeasurable: {note})"
 
+    msg += ". " + observation_text(observation_summary(rows))
+    gaps = [r.record_id for r in rows if r.delivery_gap]
+    if gaps:
+        msg += " " + ", ".join(gaps)
+    msg += inactive_note
+
     # M-K: FAIL wins outright (unreachable rows, or the settings-broken
     # override); otherwise PASS requires at least one row to have been
     # POSITIVELY measured reachable — a row set that is every bit as
     # `unmeasurable` (total > 0, reachable == 0, unreachable == 0) is a
     # row that never certified anything, so it is UNMEASURED, never a
     # free PASS by virtue of "nothing failed".
-    msg += inactive_note
     if unreachable or fails_on_settings:
         return Verdict.FAIL, msg
     if not reachable:
