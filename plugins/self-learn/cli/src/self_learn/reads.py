@@ -460,10 +460,9 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
     if detail:
         page = inbox_page.weekly_detail(home, date, base)
         if base.get("text") is not None:
-            from importlib import import_module
-
             try:
-                states = import_module(".occasions.states", __package__)
+                from .occasions import states
+
                 # Coverage comes from the store, independently of lesson fires.
                 coverage = states.summary(home, events=[]).coverage
                 sentence = coverage.get("sentence") if coverage else None
@@ -1181,6 +1180,7 @@ def _load_readers() -> None:
         report_answers,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
+    from .occasions import spend, states, store  # noqa: F401
     from .overseer import conversation  # noqa: F401
     from .portrait import discuss  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401

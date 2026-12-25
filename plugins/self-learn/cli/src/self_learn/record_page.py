@@ -26,7 +26,6 @@ Reads only: nothing here writes a file, takes a lock or starts a process.
 
 from __future__ import annotations
 
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -496,7 +495,8 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
         from .telemetry import read_events
 
         try:
-            states = import_module(".occasions.states", __package__)
+            from .occasions import states
+
             events = read_events(home, occasion_record=record.id)
             occasions = states.summary(home, events=events).lesson(record)
             sentence = occasions.get("sentence")

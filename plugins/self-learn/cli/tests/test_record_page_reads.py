@@ -20,6 +20,7 @@ import pytest
 import _test_platform as requires
 from self_learn import cli, miner, reads, record_page
 from self_learn import reads_wire as wire
+from self_learn.occasions import states
 from self_learn.ledger_ops import create_record, resolve_record
 
 from support import make_behavior, make_env, make_knowledge, merge_proposal_text
@@ -78,8 +79,7 @@ def test_record_occasions_are_optional_and_only_for_a_lesson_in_use(home, monkey
         return SimpleNamespace(lesson=lambda record: {"sentence": sentence, "came_up": 6}
                                if record.id == A else pytest.fail("Read occasions for a pending lesson"))
 
-    module = "self_learn.occasions.states"
-    monkeypatch.setitem(sys.modules, module, SimpleNamespace(summary=summary))
+    monkeypatch.setattr(states, "summary", summary)
     resolve_record(home, A, "routed", destination="skill-md")
     page = _answered(home, "record", {"record_id": A})
     assert page["record"]["status"] == "routed"
@@ -92,10 +92,8 @@ def test_record_occasions_are_optional_and_only_for_a_lesson_in_use(home, monkey
     def failed(*args, **kwargs):
         raise RuntimeError("summary unavailable")
 
-    for states in (SimpleNamespace(summary=failed),
-                   SimpleNamespace(summary=lambda *a, **kw: SimpleNamespace(lesson=lambda record: {})),
-                   None):
-        monkeypatch.setitem(sys.modules, module, states)
+    for broken in (failed, lambda *a, **kw: SimpleNamespace(lesson=lambda record: {})):
+        monkeypatch.setattr(states, "summary", broken)
         page = _answered(home, "record", {"record_id": A})
         assert page["record"]["id"] == A
         assert "occasions" not in page

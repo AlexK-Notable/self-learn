@@ -67,7 +67,23 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
+def _read(path):
+    """The rows and the stat they were read at, tried once more when the file
+    grew meanwhile; no rows when it grew again."""
+    for _ in range(2):
+        stat = path.stat()
+        with path.open("rb") as stream:
+            lines = transcript_lines.split(stream.read().decode("utf-8", "replace"), complete=True)
+        after = path.stat()
+        if provenance._stat_fingerprint(after) == provenance._stat_fingerprint(stat):
+            return lines, stat
+    return None, after
+
+
 def _cut(db, path, session, agent, source, entries, sent, settled, now):
+    cutoff, until = (now - timedelta(days=30)).timestamp(), now.timestamp()
+    # Who sent what was written after this run began may not be known yet.
+    entries = [None if e and (spine.epoch(e.get("timestamp")) or 0) > until else e for e in entries]
     kind = "subagent"
     if agent is None:
         if not sent.complete and any(e and refs.needs_sender_retry(e, sent) for e in entries):
@@ -92,7 +108,6 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
     copied = False
     size = added = 0
     cwd = None
-    cutoff, until = (now - timedelta(days=30)).timestamp(), now.timestamp()
 
     def flush():
         nonlocal added, size
@@ -121,7 +136,7 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
             continue
         stamp = entry.get("timestamp")
         when = spine.epoch(stamp)
-        if when is None or when < cutoff or when > until:
+        if when is None or when < cutoff:
             continue
         typed = refs.role_of(entry, in_subagent_file=bool(agent), sent=sent) == "user"
         if entry["type"] == "attachment" and not typed:
@@ -171,6 +186,11 @@ def refresh(home, store, now) -> int:
     own_sessions = {s for (s,) in db.execute("SELECT session FROM files WHERE own")}
     skipped = set(miner.skip_sessions(home))
     headers = miner._headers_fingerprint()
+
+    def stamped(stat):
+        """Its stamp, and whether nobody has written to it for a while."""
+        return str((headers, provenance._stat_fingerprint(stat))), now.timestamp() - stat.st_mtime >= _SETTLE_SECONDS
+
     tolerated = sources.tolerated(names.home_cache(home) / "miner")
     held = 0
     changed = []
@@ -187,8 +207,7 @@ def refresh(home, store, now) -> int:
                 stat = path.stat()
                 if not filemode.S_ISREG(stat.st_mode):
                     continue
-                stamp = str((headers, provenance._stat_fingerprint(stat)))
-                settled = now.timestamp() - stat.st_mtime >= _SETTLE_SECONDS
+                stamp, settled = stamped(stat)
                 old = files.get(source)
                 if old and old[0] == stamp and (old[1] or not settled):
                     if old[2]:
@@ -200,7 +219,7 @@ def refresh(home, store, now) -> int:
                     db.execute("INSERT INTO files VALUES (?,?,?,?,1)", (source, session, stamp, True))
                     continue
                 agent = Path(*path.relative_to(root).parts[2:]).as_posix() if sub else None
-                changed.append((path, session, agent, source, stamp, settled))
+                changed.append((path, session, agent, source))
             except FileNotFoundError:
                 continue
             except OSError:
@@ -214,14 +233,15 @@ def refresh(home, store, now) -> int:
     sent.tolerate(tolerated)
     added = 0
     with db:
-        for path, session, agent, source, stamp, settled in changed:
+        for path, session, agent, source in changed:
             if session in skipped:
                 continue
             try:
-                with path.open("rb") as stream:
-                    lines = transcript_lines.split(stream.read().decode("utf-8", "replace"), complete=True)
-                if str((headers, provenance._stat_fingerprint(path.stat()))) != stamp:
-                    held += int(str(path) not in tolerated)
+                lines, stat = _read(path)
+                stamp, settled = stamped(stat)
+                if lines is None:
+                    # One still being written waits, like any unfinished tail.
+                    held += int(settled and str(path) not in tolerated)
                     continue
                 if os.name == "nt" and not discovery.proof(lines, session)[0]:
                     continue

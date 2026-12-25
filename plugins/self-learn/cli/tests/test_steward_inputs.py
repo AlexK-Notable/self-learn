@@ -494,6 +494,22 @@ def test_a_suspected_violation_fire_is_an_input_once_and_never_after_its_case(le
     assert [e["nonce"] for e in rows[0]["events"]] == [later]
 
 
+@pytest.mark.parametrize("extra", [{"line_format": "newline-v1"}, {"moment": "a-2"}])
+def test_the_steward_is_shown_the_line_the_miner_pointed_at(ledger, roots, extra):
+    """The first row holds a separator that the old way of counting lines took
+    for a line end, so the same number means another row to it."""
+    rows = [_user("before\u2028after", 1), _asst("the line that was meant", 2), _asst("another line", 3)]
+    (roots / PROJ / f"{SID}.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    _routed(ledger, "lrn-f0000003")
+    telemetry.spool_event("fire", record="lrn-f0000003", origin=f"transcript:{SID}#L2",
+                          outcome="suspected-violation", **extra)
+    telemetry.flush(ledger)
+    (row,) = steward._suspected_violation_inputs(ledger)
+    text, _stats = steward_inputs.fire_pack(row["events"], roots=[roots], budget=10000)
+    assert "<- this line the line that was meant" in text
+
+
 def test_a_parked_suspected_violation_is_not_offered_again(ledger, monkeypatch):
     home = ledger
     rid = "lrn-f0000002"

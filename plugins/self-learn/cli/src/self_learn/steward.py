@@ -1605,11 +1605,10 @@ def _find_record(home: Path, record_id: str) -> Record | None:
         return None
 
 
-#: What an occasion's row carries beside a miner fire's: the second reader's
-#: view of it, and what finds its line again (``moment``, ``line_format``).
-_OCCASION_KEYS = (
-    "result", "found_by", "checked", "hook_silent", "occurred_at", "moment", "line_format",
-)
+#: What every row carries; ``moment`` and ``line_format`` find its line again.
+_FIRE_KEYS = ("nonce", "ts", "outcome", "origin", "record", "presence", "moment", "line_format")
+#: What an occasion's row carries beside that: the second reader's view of it.
+_OCCASION_KEYS = ("result", "found_by", "checked", "hook_silent", "occurred_at")
 
 
 def _suspected_violation_inputs(home: Path, exclude: set[str] | None = None) -> list[dict]:
@@ -1664,8 +1663,7 @@ def _suspected_violation_inputs(home: Path, exclude: set[str] | None = None) -> 
             "record_status": "routed",
             "events": [
                 {key: event.get(key) for key in (
-                    "nonce", "ts", "outcome", "origin", "record", "presence",
-                    *(_OCCASION_KEYS if occasion_states.is_occasion(event) else ()),
+                    *_FIRE_KEYS, *(_OCCASION_KEYS if occasion_states.is_occasion(event) else ()),
                 ) if key in event} | ({"fire_nonce": event["fire_nonce"]} if event.get("fire_nonce") else {})
                 for event in events
             ],
