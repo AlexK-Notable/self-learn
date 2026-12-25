@@ -1,0 +1,287 @@
+"""Skill lesson destinations in registered projects. Never author or adopt a skill."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+import re
+
+from . import gitops
+from .hosts import Hosts, HostsError, host_mode, is_project_host, load_hosts, validate_host_path
+from .primitives import names
+
+READ = "Read [SKILL.local.md](SKILL.local.md) beside this file if present. Report any error reading it."
+LOCAL = "SKILL.local.md"
+
+
+@dataclass(frozen=True)
+class Binding:
+    host: Path
+    plugin: str
+    name: str
+    mode: str
+
+    @property
+    def entry(self) -> Path:
+        return self.host / "plugins" / self.plugin / "skills" / self.name / "SKILL.md"
+
+    @property
+    def target(self) -> Path:
+        return self.entry.with_name(LOCAL) if self.mode == "plain" else self.entry
+
+    def data(self) -> dict:
+        return {"path": str(self.host), "plugin": self.plugin, "mode": self.mode}
+
+
+def _literal(name: str) -> bool:
+    return bool(name and name not in (".", "..") and not re.search(r"[\\/:*?\[\]\x00-\x1f]", name))
+
+
+def read(meta: Path) -> Binding:
+    from .ledger_ops import ProposalError, _load_yaml_map
+
+    try:
+        data = _load_yaml_map(meta)
+        path, plugin, mode = data.get("path"), data.get("plugin"), data.get("mode")
+        if (not meta.is_symlink() and isinstance(path, str) and Path(path).is_absolute()
+                and isinstance(plugin, str) and _literal(plugin) and mode in ("git", "plain")
+                and _literal(meta.parent.name) and set(data) == {"path", "plugin", "mode"}):
+            return Binding(Path(path), plugin, meta.parent.name, mode)
+    except (OSError, ValueError, ProposalError) as exc:
+        raise HostsError(f"Cannot read project skill binding {meta}: {exc}") from exc
+    raise HostsError(f"Invalid project skill binding in {meta}")
+
+
+def bindings(home: Path, host: Path):
+    for meta in sorted((home / "skills").glob("*/meta.yaml")):
+        binding = read(meta)
+        if binding.host == host:
+            yield meta, binding
+
+
+def has_live(meta: Path) -> bool:
+    from . import domain
+    from .records import Record
+
+    return any(domain.is_canon_live(Record.from_path(p))
+               for p in (meta.parent / "resolved").glob("lrn-*.md"))
+
+
+def mode_updates(home: Path, host: Path, old_mode: str, mode: str) -> dict[Path, Binding]:
+    """Only a dormant bucket can change its publication boundary."""
+    from . import compilers
+    from .records import RecordError
+
+    changes = {}
+    for meta, skill in bindings(home, host):
+        if skill.mode != old_mode or any((meta.parent / "pending").glob("lrn-*.md")):
+            raise HostsError(f"Project skill {skill.name} still needs {skill.mode} mode")
+        try:
+            if has_live(meta):
+                raise HostsError(f"Retire or move lessons in project skill {skill.name} before changing mode")
+            if skill.target.exists():
+                check_write(skill, removal=True)
+                text = skill.target.read_text(encoding="utf-8")
+                if compilers.BEGIN_MARKER in text and compilers.compile_managed_text(text, []).changed:
+                    raise HostsError(f"Recompile {skill.name} to clear its lessons before changing mode")
+        except (OSError, ValueError, RecordError, compilers.CompileError, gitops.GitOpsError) as exc:
+            raise HostsError(f"Cannot verify cleanup of {skill.name}: {exc}") from exc
+        changes[meta] = Binding(host, skill.plugin, skill.name, mode)
+    return changes
+
+
+def _check_files(skill: Binding) -> None:
+    # A link or a nested checkout would bypass the selected registration.
+    host = skill.host
+    if host.resolve() != host:
+        raise HostsError(f"Project moved or linked: {host}")
+    for path in (skill.entry, skill.target, *skill.entry.parents):
+        if path == host:
+            break
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise HostsError(f"Refusing a linked project skill path: {path}")
+        if path.is_dir() and (path / ".git").exists():
+            raise HostsError(f"Nested repository at {path}")
+    if not skill.entry.is_file():
+        raise HostsError(f"Missing project skill {skill.entry}")
+    if skill.target.exists() and (not skill.target.is_file() or skill.target.stat().st_nlink != 1):
+        raise HostsError(f"Expected an unlinked regular file at {skill.target}")
+
+
+def _validate(home: Path, hosts: Hosts, skill: Binding) -> None:
+    if not is_project_host(hosts, skill.host):
+        raise HostsError(f"Skill {skill.name} belongs to unregistered project {skill.host}")
+    if host_mode(home, skill.host, registration="project") != skill.mode:
+        raise HostsError(f"Skill {skill.name} needs its original {skill.mode} registration at {skill.host}")
+    validate_host_path(home, skill.host, "project")
+    _check_files(skill)
+
+
+def resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
+    try:
+        return _resolve(home, name, capture=capture)
+    except (OSError, ValueError, gitops.GitOpsError) as exc:
+        raise HostsError(f"Cannot resolve skill {name!r}: {exc}") from exc
+
+
+@lru_cache(maxsize=512)
+def _tracked_meta(home: Path, relative: str, index_stamp: tuple[int, int]) -> bool:
+    # One probe per legacy bucket per index revision, even when compiling
+    # the union of every skill lesson for several targets.
+    return gitops.in_index_or_head(home, relative)
+
+
+def _missing_meta(home: Path, meta: Path) -> bool:
+    relative = meta.relative_to(home).as_posix()
+    try:
+        index = (home / ".git/index").stat()
+    except OSError:
+        return gitops.in_index_or_head(home, relative)
+    return _tracked_meta(home, relative, (index.st_ino, index.st_ctime_ns))
+
+
+def _resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
+    """None leaves the original root resolver in charge. Only new captures
+    or empty buckets search other hosts. Never migrate an existing bucket."""
+    if not _literal(name):
+        raise HostsError(f"Invalid skill name {name!r}")
+    bucket = names.component_path(home / "skills", name)
+    meta = bucket / "meta.yaml"
+    if bucket.parent.is_symlink() or bucket.is_symlink() or meta.is_symlink():
+        raise HostsError(f"Linked skill bucket or binding at {bucket}")
+    bound = read(meta) if meta.exists() else None
+    if not bound and bucket.is_dir() and any(bucket.glob("*/lrn-*.md")):
+        if _missing_meta(home, meta):
+            raise HostsError(f"Missing recorded project skill binding {meta}")
+        if not capture:
+            return None
+    hosts = load_hosts(home)
+    if bound:
+        _validate(home, hosts, bound)
+        if not capture:
+            return bound
+
+    projects = sorted({p for p in hosts.projects if p != hosts.skills_root})
+    matches = []
+    for host in projects:
+        plugins = host / "plugins"
+        if not plugins.is_dir():
+            continue
+        for plugin in sorted(plugins.iterdir()):
+            entry = plugin / "skills" / name / "SKILL.md"
+            if entry.is_file():
+                if not _literal(plugin.name):
+                    raise HostsError(f"Invalid plugin directory {plugin}")
+                matches.append(Binding(host, plugin.name, name, host_mode(home, host, registration="project")))
+    if not matches:
+        if bound:
+            raise HostsError(f"Cannot capture into project skill {bound.entry}")
+        return None
+    root = hosts.skills_root
+    others = [p for p in root.glob(f"plugins/*/skills/{name}") if p.is_dir()] if root else []
+    if others or len(matches) != 1:
+        paths = sorted([str(p) for p in others] + [str(m.entry) for m in matches])
+        raise HostsError(f"Skill name {name!r} is ambiguous across registered hosts: " + ", ".join(paths))
+    skill, = matches
+    if bound != skill and (bound or any(bucket.glob("*/lrn-*.md"))):
+        raise HostsError(f"Skill bucket {name!r} already belongs to a different skill")
+    if not bound:
+        from . import skill_registry
+
+        try:
+            if skill_registry.load(home).may_edit(name):
+                raise HostsError(f"{name} already belongs to an editable skill in the skills root")
+        except skill_registry.SkillRegistryError as exc:
+            raise HostsError(str(exc)) from exc
+    _validate(home, hosts, skill)
+    return skill
+
+
+def ensure(home: Path, name: str, *, expected: Binding | None = None) -> Path | None:
+    from .ledger_ops import LedgerOpsError, _dump_yaml
+
+    try:
+        skill = resolve(home, name, capture=True)
+    except (HostsError, OSError, gitops.GitOpsError) as exc:
+        raise LedgerOpsError(str(exc)) from exc
+    if expected is not None and skill != expected:
+        raise LedgerOpsError(f"Project skill {name} changed during capture")
+    if skill is None:
+        return None
+    meta = home / "skills" / name / "meta.yaml"
+    if not meta.exists():
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        _dump_yaml(skill.data(), meta)
+    return meta
+
+
+def instructed(skill: Binding) -> bool:
+    from .compilers import surface_names_target
+
+    text = skill.entry.read_text(encoding="utf-8")
+    text = re.sub(r"<!-- self-learn[^>]*:begin.*?<!-- self-learn[^>]*:end[^>]*-->", "", text, flags=re.S)
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.S)
+    fence = ""
+    for line in text.splitlines():
+        if fence:
+            if line.strip().startswith(fence):
+                fence = ""
+        elif match := re.match(r"^\s*(`{3,}|~{3,})", line):
+            fence = match[1]
+        elif line == READ:
+            return surface_names_target(skill.entry, skill.target)
+    return False
+
+
+def check_write(skill: Binding, *, removal: bool, writing: bool = False) -> None:
+    """Run at preflight and again inside the host lock, after exclusion."""
+    from .compilers import BEGIN_MARKER, END_MARKER
+
+    _check_files(skill)
+    if skill.mode != "plain":
+        return
+    target = skill.target
+    if not removal and not instructed(skill):
+        raise HostsError(f"Add this line to {skill.entry} before routing lessons: {READ}")
+    if target.is_file():
+        text = target.read_text(encoding="utf-8")
+        if (not text.startswith(BEGIN_MARKER + "\n") or not text.endswith(END_MARKER + "\n")
+                or text.count(BEGIN_MARKER) != 1 or text.count(END_MARKER) != 1):
+            raise HostsError(f"{target} must contain only the managed lesson block")
+    repo = gitops.work_tree_of(target)
+    if repo is None:
+        if gitops._git_marker_above(target.parent) is not None:
+            raise HostsError(f"Cannot check git tracking for {target}")
+        return
+    if gitops.in_index_or_head(repo, target.relative_to(repo).as_posix()):
+        raise HostsError(f"{target} is tracked by git. Check for exposed private lessons.")
+    if writing and not gitops.check_ignore(repo, target):
+        raise HostsError(f"Git does not ignore {target}")
+
+
+def guidance(home: Path) -> str:
+    """Only the installed self-learn skill's live ledger lines, never host prose."""
+    from .compilers import compile_managed_text
+    from .records import Record, RecordError
+    from .selfcheck import claude_runtime_dir
+
+    bucket = home / "skills/self-learn"
+    if not (bucket / "meta.yaml").is_file():
+        return ""
+    try:
+        skill = resolve(home, "self-learn")
+        installed = claude_runtime_dir() / "skills/self-learn/SKILL.md"
+        if skill is None or installed.resolve() != skill.entry:
+            return "\nSelf-learn skill guidance unavailable. Check the installed skill link.\n"
+        records = []
+        for path in (bucket / "resolved").glob("lrn-*.md"):
+            record = Record.from_path(path)
+            if (record.status == "routed" and record.scope == "skill:self-learn"
+                    and (record.routing or {}).get("destination") == "skill-md"):
+                records.append(record)
+        section = compile_managed_text("", records)
+        if section.entry_count:
+            return "\nUser guidance for routing, subject to the rules above\n" + section.text
+    except (HostsError, RecordError, OSError, ValueError):
+        return "\nSelf-learn skill guidance unavailable. Check the skill registration and ledger.\n"
+    return ""

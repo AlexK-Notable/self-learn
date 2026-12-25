@@ -78,6 +78,11 @@ per this table:
 | DEMAND | `references/LEARNINGS.md` | `<host>/references/…` | **no routable surface** — R-SCOPE (S-23) |
 | ALWAYS | skills-root `CLAUDE.md` | `<host>/CLAUDE.md` | `~/.claude/CLAUDE.md` |
 
+For a skill bound to a project, the path roster gives one SKILL target.
+Only `skill-md` is available there. A plain project keeps its lines in
+`SKILL.local.md` beside the authored skill. A Git project uses `SKILL.md`.
+If another tier wins, defer as below.
+
 **"No routable surface" is a rendering instruction, not a silence
 instruction.** Both corners follow the same rule — R-SCOPE: the gate is
 still asked, the outcome is still derived honestly, and the *rendering*

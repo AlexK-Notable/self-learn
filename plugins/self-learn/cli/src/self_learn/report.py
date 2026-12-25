@@ -1770,7 +1770,10 @@ def _current_skill_description_words(home: Path, name: str) -> int | None:
 
     try:
         hosts = load_hosts(home)
-        skill_dir = skill_dir_for(hosts, name)
+        from . import project_skills
+
+        skill = project_skills.resolve(home, name)
+        skill_dir = skill.entry.parent if skill else skill_dir_for(hosts, name)
     except HostsError:
         return None
     skill_md = skill_dir / "SKILL.md"

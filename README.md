@@ -294,6 +294,36 @@ Adjust the rule type/size to taste — the only pinned contract is the
 window class, `self-learn-ui`, which the launcher's presence-detection
 also relies on.
 
+## Teach a lesson to a plugin skill
+
+A skill can live in the skills root or in a registered project's
+`plugins/<plugin>/skills/<name>/SKILL.md`. For example, from the checkout
+you installed self-learn from, register this project once in plain mode.
+Then teach from any directory.
+
+```bash
+self-learn host add "$PWD" --mode plain
+self-learn teach --skill self-learn --type knowledge --fact "Example routing fact" --route --dest skill-md
+```
+
+Omit `--route --dest skill-md` to leave the lesson pending. Move a pending
+lesson with `self-learn rescope <id> --to skill:self-learn`. The name must
+identify just one skill across registrations.
+
+Plain projects keep lessons in an ignored file beside the skill. Self-learn
+ships the following instruction. Other plain projects need it in their
+authored `SKILL.md` before placement.
+
+```markdown
+Read [SKILL.local.md](SKILL.local.md) beside this file if present. Report any error reading it.
+```
+
+Keep a live link to the skill directory, as installed by `install.sh`.
+A copied plugin won't see updates. Distribute tracked sources only.
+In a Git-mode project, placement **commits lesson text to SKILL.md**.
+Keep this public checkout in plain mode. Upgrade all writers sharing a
+ledger before using project skills.
+
 ## Lessons for another task runner
 
 ```bash

@@ -5,6 +5,8 @@ description: Capture, triage, and route durable session lessons into canon. Use 
 
 # self-learn
 
+Read [SKILL.local.md](SKILL.local.md) beside this file if present. Report any error reading it.
+
 A git-backed lesson ledger that decides its own queue. Lessons are captured
 as one-record-per-file markdown under the ledger home (`~/.self-learn`, its
 own git repo, independent of any code repo — doc 13) in `skills/<name>/`,

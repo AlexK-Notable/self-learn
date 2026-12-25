@@ -63,6 +63,7 @@ from . import attribution, cache_gc, domain, intents, invocation, model_failures
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
+from . import project_skills
 from .hosts import Hosts, HostsError, ancestors_of, load_hosts, skill_dir_for, unregistered_ancestor_dirs
 from .ledger import discover_buckets, resolve_home
 from .ledger_ops import bucket_project_path
@@ -323,6 +324,17 @@ def skill_roster(home: Path) -> Roster:
                 except OSError:
                     continue
 
+    for project in hosts.projects:
+        if project == hosts.skills_root:
+            continue
+        for entry in project.glob("plugins/*/skills/*/SKILL.md"):
+            try:
+                skill = project_skills.resolve(home, entry.parent.name, capture=True)
+                if skill and skill.entry == entry and (skill.mode == "git" or project_skills.instructed(skill)):
+                    routable_paths.add(entry)
+            except (HostsError, OSError, ValueError):
+                continue
+
     claude_dir = claude_runtime_dir()
     try:
         visible_candidates = list(claude_dir.glob("skills/*/SKILL.md"))
@@ -563,6 +575,16 @@ def path_roster(home: Path, entry) -> str:
             else f"host repo          : {host_repo_sentinel}"
         ),
     ]
+
+    if scope.startswith("skill:"):
+        try:
+            skill = project_skills.resolve(home, scope.partition(":")[2])
+        except HostsError as exc:
+            return "\n".join([*lines, f"Skill unavailable: {exc}"])
+        if skill:
+            lines[-1] = f"host repo          : {skill.host}"
+            return "\n".join([*lines, f"SKILL target only  : {skill.target} ({skill.mode}, skill-md)",
+                              "Other destinations unavailable. Defer if another tier is needed."])
 
     # ALWAYS target (D1's table: skill-root CLAUDE.md | host CLAUDE.md |
     # ~/.claude/CLAUDE.md — the SAME literal :func:`canon_excerpt` already
@@ -2114,7 +2136,9 @@ def canon_blocks(
 
     if scope.startswith("skill:"):
         try:
-            skill_dir = skill_dir_for(hosts, scope.partition(":")[2])
+            name = scope.partition(":")[2]
+            skill = project_skills.resolve(home, name)
+            skill_dir = skill.entry.parent if skill else skill_dir_for(hosts, name)
         except HostsError as exc:
             if bytes_sink is not None:
                 bytes_sink.append(0)
@@ -2122,8 +2146,11 @@ def canon_blocks(
                 return "(skill target unresolvable — no registered skills root)"
             return f"(skill target unresolvable — {exc})"
         add(skill_dir / "SKILL.md")
-        for ref in sorted((skill_dir / "references").glob("**/*.md")):
-            add(ref, label=_REFERENCE_LABEL, droppable=True)
+        if skill is None:
+            for ref in sorted((skill_dir / "references").glob("**/*.md")):
+                add(ref, label=_REFERENCE_LABEL, droppable=True)
+        elif skill.mode == "plain" and skill.name != "self-learn":
+            add(skill.target)
     elif scope == "project":
         host_raw = bucket_project_path(bucket_dir)
         if host_raw is None:
@@ -2514,7 +2541,7 @@ def compose_batch_prompt(home: Path, batch: list) -> tuple[str, Roster]:
         f"canon_bytes batch records={len(batch)} "
         f"bytes_total={sent_bytes}"
     )
-    return prompt, roster
+    return prompt + project_skills.guidance(home), roster
 
 
 def compose_single_prompt(home: Path, entry) -> tuple[str, Roster]:
@@ -2541,7 +2568,7 @@ def compose_single_prompt(home: Path, entry) -> tuple[str, Roster]:
         trace_conditionals=TRACE_CONDITIONALS,
         record_block=block,
     )
-    return prompt, roster
+    return prompt + project_skills.guidance(home), roster
 
 
 def _compose_repair_prompt(home: Path, eligible: dict[Path, str]) -> str:

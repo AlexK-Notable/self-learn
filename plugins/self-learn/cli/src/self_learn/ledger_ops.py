@@ -43,7 +43,7 @@ from typing import cast
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from . import hosts as hosts_mod
+from . import hosts as hosts_mod, project_skills
 from . import attribution, cache_gc, gitops, intents, lesson_titles
 from . import settings
 from . import domain
@@ -586,7 +586,7 @@ def bucket_dir_for_scope(
 ) -> Path:
     """Map a record scope to its bucket dir (doc 13 §3 layout):
     ``skill:<name>`` → ``<home>/skills/<name>`` — but the name is
-    validity-gated against the registered skills-root HOST first (H-3:
+    validity-gated against registered projects and the skills root first (H-3:
     capture may be open, but a skill bucket that no host skill backs is a
     typo, not a bucket); ``user`` → ``<home>/user``; ``project`` →
     ``<home>/projects/<slug_for(project_path)>`` (the path is REQUIRED —
@@ -605,7 +605,8 @@ def bucket_dir_for_scope(
     if isinstance(scope, str) and scope.startswith("skill:"):
         name = scope[len("skill:") :]
         try:
-            skill_dir_for(load_hosts(home), name)  # validity gate only
+            if project_skills.resolve(home, name, capture=True) is None:
+                skill_dir_for(load_hosts(home), name)  # root skill
         except HostsError as exc:
             raise LedgerOpsError(str(exc)) from exc
         return names.component_path(home / "skills", name)
@@ -703,6 +704,8 @@ def create_record(
             raise LedgerOpsError(str(exc)) from exc
     if record.scope == "project":
         ensure_project_meta(bucket_dir, project_path)
+    elif record.scope.startswith("skill:"):
+        project_skills.ensure(home, bucket_dir.name)
     pending = bucket_dir / "pending"
     pending.mkdir(parents=True, exist_ok=True)
     path = pending / f"{record.id}.md"
@@ -3138,6 +3141,8 @@ def move_record(
     meta_path: Path | None = None
     if project_path is not None:
         meta_path = ensure_project_meta(target_bucket, project_path)
+    elif target_scope.startswith("skill:"):
+        meta_path = project_skills.ensure(home, target_bucket.name)
     for sub in ("pending", "resolved", "proposals"):
         (target_bucket / sub).mkdir(parents=True, exist_ok=True)
     record = Record.from_path(path)
@@ -3857,9 +3862,9 @@ def _sort_key(entry: QueueEntry):
 def _bucket_host_registered(hosts: hosts_mod.Hosts, bucket: Bucket) -> bool:
     """09 §11 Y-2/Y-11 predicate (built at 10 U0): project scope is
     registered iff the bucket's OWN recorded path (its ``meta.yaml``) is a
-    registered project host; skill/user scope is registered iff a skills
-    root is registered at all (both compile through it — doc 13 §2)."""
-    if bucket.scope == "project":
+    registered project host. Bound skills use their project. Other skills
+    and user scope follow the existing skills-root check."""
+    if bucket.scope == "project" or (bucket.scope == "skill" and (bucket.path / "meta.yaml").exists()):
         recorded = bucket_project_path(bucket.path)
         if recorded is None:
             return False

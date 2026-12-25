@@ -753,8 +753,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   project move, "rescope" as a scope-literal move — but the widened
   grammar means either name now reaches every destination the other
   does.)* `--to` accepts `user` or `skill:<name>`, resolved
-  against the registered `skills_root` (a typo or an unregistered root
-  refuses, never silently creates a bucket). **Same as `rehome` now**
+  against the skills root and registered projects (13 §4). An unknown or ambiguous name is refused. **Same as `rehome` now**
   *(amended 2026-08-28, see the byte-untouched-apart-from-`scope:`
   amendment above)*: the scope literal lives in frontmatter and
   `bucket_dir_for_scope` maps `scope → bucket`, so a record whose
@@ -891,6 +890,17 @@ older home):*
   overseer/skills/{<week>.yaml,    # candidates + dispositions (S-107)
     <week>/drafts/<name>/}         # skills kept as drafts (writing off)
 ```
+
+**Skill lessons in registered projects (2026-12-25).** The first record in a
+project skill bucket commits `skills/<name>/meta.yaml` with exactly `path`
+(the canonical project directory), `plugin` (one directory name) and
+`mode` (`plain` or `git`). The scope stays `skill:<name>`. Only `skill-md`
+is available. The compiler derives both filenames from this binding (13 §4).
+It grants no permission to edit authored prose or to install helpers.
+A bucket with records and no metadata belongs to the original skills root.
+Older clients ignore this binding and may route to a same-named root skill.
+Upgrade all writers before capture. Keep the resolver when rolling back
+while any bound buckets remain.
 
 *(Added 2026-10-30, S-107.)* **Skills self-learn owns.** One
 registry file at the top of the ledger, `owned-skills.yaml`, committed under

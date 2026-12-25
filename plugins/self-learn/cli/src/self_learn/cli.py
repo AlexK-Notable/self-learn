@@ -4151,7 +4151,7 @@ def _cmd_host_inner(args: argparse.Namespace, home) -> int:
         if bypassed:
             print(
                 f"  --gate-only: {len(bypassed)} routed record(s) still "
-                "compiled into this host — that canon is now UNMANAGED; "
+                "compiled into this host — that canon is now UNMANAGED and may still be read; "
                 "`recompile` will WARN and skip it"
             )
         return EXIT_OK

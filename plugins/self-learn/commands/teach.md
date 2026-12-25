@@ -20,6 +20,10 @@ night; the user sees every decision in the inbox and can overturn it.
 $ARGUMENTS may name the lesson to capture, or a scope flag to pass
 through. If it is empty, find the lesson yourself in step 1.
 
+Before capture, read `~/.claude/skills/self-learn/SKILL.local.md` if present.
+On Windows use the deployed skill under `$env:CLAUDE_CONFIG_DIR` when set.
+Report any error reading an existing file.
+
 ## 1. Identify the durable lesson
 
 Scan the recent conversation for the thing worth keeping: a **correction**

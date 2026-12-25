@@ -1,0 +1,282 @@
+"""A skill in a project registration has its own publication boundary."""
+from pathlib import Path
+
+import pytest
+
+from self_learn import cli, hosts, verbs
+from self_learn.compilers import BEGIN_MARKER, END_MARKER
+from support import commit_all, git, init_repo, make_env
+
+READ = "Read [SKILL.local.md](SKILL.local.md) beside this file if present. Report any error reading it."
+FACT = "Check the outlet before plugging in the blue cable."
+
+
+def setup_project(tmp_path, monkeypatch, mode="plain", *, root=True, name="self-learn"):
+    env = make_env(tmp_path)
+    project = tmp_path / "public"
+    init_repo(project)
+    entry = project / "plugins" / "demo" / "skills" / name / "SKILL.md"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("# Plugin\n\n" + READ + "\n")
+    commit_all(project)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    if not root:
+        hosts.host_remove(env.ledger, env.host, registration="skills-root")
+    hosts.host_add(env.ledger, project, "project", mode=mode)
+    return env, project, entry
+
+
+def teach(*extra, name="self-learn"):
+    return cli.main(["teach", "--skill", name, "--type", "knowledge", "--fact", FACT, "--no-push", *extra])
+
+
+def snapshot(repo):
+    tracked = git(repo, "ls-files").stdout.splitlines()
+    assert tracked
+    return (git(repo, "rev-parse", "HEAD").stdout, git(repo, "ls-files", "-s").stdout,
+            {path: (repo / path).read_bytes() for path in tracked})
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_private_skill_lifecycle(tmp_path, monkeypatch, root):
+    env, project, entry = setup_project(tmp_path, monkeypatch, root=root)
+    local = entry.with_name("SKILL.local.md")
+    before = snapshot(project), snapshot(env.host)
+    assert teach("--route", "--dest", "skill-md") == 0
+    bucket = env.ledger / "skills/self-learn"
+    lesson, = (bucket / "resolved").glob("*.md")
+    assert str(project) in git(env.ledger, "show", "HEAD:skills/self-learn/meta.yaml").stdout
+    assert hosts.records_targeting(env.ledger, project, registration="project") == [lesson.stem]
+    assert hosts.records_targeting(env.ledger, env.host, registration="skills-root") == []
+    with pytest.raises(hosts.HostsError, match=lesson.stem):
+        hosts.host_remove(env.ledger, project)
+    with pytest.raises(hosts.HostsError, match="self-learn"):
+        hosts.host_set_mode(env.ledger, project, "git")
+    text = local.read_text()
+    assert FACT in text and lesson.stem in text
+    assert git(project, "check-ignore", "-v", str(local)).stdout
+    assert (snapshot(project), snapshot(env.host)) == before
+    local.unlink()
+    verbs.recompile(env.ledger, no_push=True)
+    assert local.read_text() == text
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    assert local.read_text() == f"{BEGIN_MARKER}\n{END_MARKER}\n"
+    assert (snapshot(project), snapshot(env.host)) == before
+    hosts.host_remove(env.ledger, project)
+
+
+def test_rescope_into_git_plugin(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch, "git", name="paint")
+    before = snapshot(env.host)
+    assert cli.main(["teach", "--user", "--type", "knowledge", "--fact", FACT, "--no-push"]) == 0
+    lesson, = (env.ledger / "user/pending").glob("*.md")
+    verbs.rescope(env.ledger, lesson.stem, to="skill:paint", no_push=True)
+    assert str(project) in git(env.ledger, "show", "HEAD:skills/paint/meta.yaml").stdout
+    verbs.route(env.ledger, lesson.stem, dest="skill-md", no_push=True)
+    assert FACT in git(project, "show", f"HEAD:{entry.relative_to(project)}").stdout
+    assert entry.read_text().startswith("# Plugin")
+    assert snapshot(env.host) == before
+
+
+@pytest.mark.parametrize("damage", ["instruction", "tracked", "link", "prose", "nested", "ignored", "host", "mode"])
+def test_refuse_unsafe_placement(tmp_path, monkeypatch, damage):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach() == 0
+    lesson, = (env.ledger / "skills/self-learn/pending").glob("*.md")
+    local = entry.with_name("SKILL.local.md")
+    if damage == "instruction":
+        entry.write_text(f"# Example\n```\n{READ}\n```\n")
+    elif damage == "tracked":
+        local.write_text("")
+        git(project, "add", "-f", str(local))
+    elif damage == "link":
+        local.symlink_to(entry)
+    elif damage == "prose":
+        local.write_text("unrelated prose\n")
+    elif damage == "nested":
+        init_repo(entry.parent)
+    elif damage == "ignored":
+        (project / ".gitignore").write_text("!SKILL.local.md\n")
+    elif damage == "host":
+        hosts.host_remove(env.ledger, project)
+    elif damage == "mode":
+        registry = env.ledger / "hosts.yaml"
+        registry.write_text(registry.read_text().replace("mode: plain", "mode: git"))
+        commit_all(env.ledger)
+    before = snapshot(project)
+    with pytest.raises(verbs.VerbError):
+        verbs.route(env.ledger, lesson.stem, dest="skill-md", no_push=True)
+    assert lesson.is_file() and snapshot(project) == before
+    if local.exists():
+        assert FACT not in local.read_text()
+
+
+def test_duplicate_blocks_capture_but_does_not_retarget(tmp_path, monkeypatch, capsys):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach() == 0
+    lesson, = (env.ledger / "skills/self-learn/pending").glob("*.md")
+    other = env.host / "plugins/other/skills/self-learn/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("# Another skill\n")
+    commit_all(env.host)
+    assert teach() != 0
+    assert "ambiguous" in capsys.readouterr().err
+    for dest in ["claude-md", "reference", "new-skill:other", "hook"]:
+        with pytest.raises(verbs.VerbError, match="skill-md"):
+            verbs.route(env.ledger, lesson.stem, dest=dest, no_push=True)
+    verbs.route(env.ledger, lesson.stem, dest="skill-md", no_push=True)
+    assert FACT in entry.with_name("SKILL.local.md").read_text()
+    assert other.read_text() == "# Another skill\n"
+
+
+def test_private_skill_follows_rebind_without_project_bucket(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    target = tmp_path / "moved"
+    project.rename(target)
+    local = (target / entry.relative_to(project)).with_name("SKILL.local.md")
+    local.unlink()
+    hosts.host_rebind(env.ledger, str(project), target)
+    assert FACT in local.read_text()
+    assert hosts.records_targeting(env.ledger, target) == [lesson.stem]
+    assert str(target) in git(env.ledger, "show", "HEAD:skills/self-learn/meta.yaml").stdout
+
+
+def test_installed_routing_guidance_is_live_and_ledger_only(tmp_path, monkeypatch):
+    from self_learn import selfcheck, worker
+    from self_learn.ledger_ops import QueueEntry
+    from self_learn.records import Record
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    runtime = tmp_path / "runtime"
+    (runtime / "skills").mkdir(parents=True)
+    (runtime / "skills/self-learn").symlink_to(entry.parent, target_is_directory=True)
+    monkeypatch.setattr(selfcheck, "claude_runtime_dir", lambda: runtime)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    assert cli.main(["teach", "--user", "--type", "knowledge", "--fact", "Other lesson.", "--no-push"]) == 0
+    pending, = (env.ledger / "user/pending").glob("*.md")
+    item = QueueEntry(path=pending, record=Record.from_path(pending))
+    local = entry.with_name("SKILL.local.md")
+    text = local.read_text()
+    local.write_text(text.replace(FACT, "Host-only text."))
+    for prompt, roster in [worker.compose_batch_prompt(env.ledger, [item]), worker.compose_single_prompt(env.ledger, item)]:
+        assert prompt.count(FACT) == 1 and lesson.stem in prompt
+        assert "Host-only text." not in prompt
+    local.write_text(text)
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    prompt, _ = worker.compose_single_prompt(env.ledger, item)
+    assert "Other lesson." in prompt and FACT not in prompt
+
+
+def test_shipped_skill_and_commands_read_the_ignored_sibling():
+    plugin = Path(__file__).resolve().parents[2]
+    assert READ in (plugin / "skills/self-learn/SKILL.md").read_text().splitlines()
+    for command in ("teach", "review"):
+        assert "SKILL.local.md" in (plugin / f"commands/{command}.md").read_text()
+    assert "/plugins/*/skills/*/SKILL.local.md" in (plugin.parents[1] / ".gitignore").read_text()
+
+
+def test_recompile_never_recreates_absent_retired_sibling(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    local = entry.with_name("SKILL.local.md")
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    assert local.read_text() == f"{BEGIN_MARKER}\n{END_MARKER}\n"
+    local.unlink()
+    result = verbs.recompile(env.ledger, no_push=True)
+    assert entry.is_file() and not local.exists(), result
+
+
+def test_late_tracking_refuses_even_cleanup(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    local = entry.with_name("SKILL.local.md")
+    before = local.read_bytes()
+    assert FACT.encode() in before
+    git(project, "add", "-f", str(local))
+    with pytest.raises(verbs.VerbError, match="tracked"):
+        verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    assert local.read_bytes() == before
+
+
+def test_legacy_root_bucket_never_follows_a_project(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach(name="s") == 0
+    lesson, = (env.ledger / "skills/s/pending").glob("*.md")
+    env.skill_dir.rename(tmp_path / "former-root-skill")
+    entry.parent.rename(entry.parent.with_name("s"))
+    with pytest.raises(verbs.VerbError):
+        verbs.route(env.ledger, lesson.stem, dest="skill-md", no_push=True)
+    assert teach(name="s") != 0
+    assert lesson.is_file() and not (entry.parent.with_name("s") / "SKILL.local.md").exists()
+
+
+def test_discovery_uses_entry_and_checks_local_delivery(tmp_path, monkeypatch):
+    from self_learn import reachability, library_page
+
+    env, project, entry = setup_project(tmp_path, monkeypatch, root=False)
+    runtime = tmp_path / "runtime"
+    (runtime / "skills").mkdir(parents=True)
+    (runtime / "skills/self-learn").symlink_to(entry.parent, target_is_directory=True)
+    (runtime / "settings.json").write_text("{}")
+    assert teach("--route", "--dest", "skill-md") == 0
+    local = entry.with_name("SKILL.local.md")
+    verdict, = reachability.reachability_rows(env.ledger, runtime, configuration_only=True)
+    assert verdict.state == "reachable" and verdict.target == str(local)
+    row = library_page._directory(env.ledger)[1]["skill", "self-learn"]
+    assert row["registered"] and row["full_path"].endswith("plugins/demo/skills/self-learn")
+    entry.write_text("# No reader\n")
+    verdict, = reachability.reachability_rows(env.ledger, runtime, configuration_only=True)
+    assert verdict.state == "unreachable" and "SKILL.local.md" in verdict.detail
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    assert local.read_text() == f"{BEGIN_MARKER}\n{END_MARKER}\n"
+
+
+def test_mode_change_after_cleanup_cannot_republish_history(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    before = snapshot(project)
+    hosts.host_set_mode(env.ledger, project, "git")
+    assert "mode: git" in git(env.ledger, "show", "HEAD:skills/self-learn/meta.yaml").stdout
+    verbs.recompile(env.ledger, no_push=True)
+    assert snapshot(project) == before
+    assert git(project, "check-ignore", "-v", str(entry.with_name("SKILL.local.md"))).stdout
+
+
+def test_gate_only_keeps_the_private_binding(tmp_path, monkeypatch, capsys):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    capsys.readouterr()
+    assert cli.main(["host", "remove", str(project), "--gate-only"]) == 0
+    assert "still be read" in capsys.readouterr().out
+    with pytest.raises(hosts.HostsError, match="plain"):
+        hosts.host_add(env.ledger, project, "project", mode="git")
+    assert FACT in entry.with_name("SKILL.local.md").read_text()
+    hosts.host_add(env.ledger, project, "project", mode="plain")
+    assert teach() == 0
+
+
+def test_cleaned_project_skill_does_not_owe_a_section_or_registration(tmp_path, monkeypatch):
+    from self_learn import selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    local = entry.with_name("SKILL.local.md")
+    assert local in selfcheck._section_targets(env.ledger)
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    local.unlink()
+    assert local not in selfcheck._section_targets(env.ledger)
+    hosts.host_remove(env.ledger, project)
+    assert selfcheck._check_hosts(env.ledger)[0] == selfcheck.Verdict.PASS
+    result = verbs.recompile(env.ledger, no_push=True)
+    assert lesson.stem in result.gone and not result.warnings

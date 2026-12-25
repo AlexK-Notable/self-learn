@@ -1516,19 +1516,22 @@ def _rejected_mark_landed(rid: str, home: Path | None = None) -> None:
 
 
 def _valid_skill_scope(home: Path, scope: str) -> bool:
-    """The SKILL directory must exist in the registered skills-root HOST
+    """The skill directory must exist on a registered host
     (doc 13 H-3) — not the bucket (which only exists after a first
     capture; create_record creates it on demand). The name is regex-gated
     BEFORE it reaches any glob (audit: `skill:s*` would otherwise
     validate against a real skill and land with a nonsense scope
-    string). No skills root registered → no skill scope is valid."""
+    string). A project skill needs no separate skills root."""
     name = scope.partition(":")[2]
     if not _SKILL_NAME_RE.match(name):
         return False
-    root = load_hosts(home).skills_root
-    if root is None:
+    from .ledger_ops import bucket_dir_for_scope, LedgerOpsError
+
+    try:
+        bucket_dir_for_scope(home, scope)
+    except (LedgerOpsError, ValueError):
         return False
-    return any(p.is_dir() for p in root.glob(f"plugins/*/skills/{name}"))
+    return True
 
 
 

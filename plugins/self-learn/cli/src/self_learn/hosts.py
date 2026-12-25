@@ -1078,6 +1078,12 @@ def _add_locked(
         # already registered, same mode — nothing else to do
         return HostAddResult(hosts=hosts, marker_restored=marker_restored)
 
+    if kind == "project":
+        from . import project_skills
+        for _, skill in project_skills.bindings(home, target):
+            if mode != skill.mode:
+                raise HostsError(f"Project skill {skill.name} requires its original {skill.mode} mode")
+
     if mode == "plain":
         _write_host_marker(home, target)
 
@@ -1240,6 +1246,10 @@ def _set_mode_locked(
     problem = host_path_problem(home, target, kind, mode=mode, check_marker=False)
     if problem is not None:
         raise HostsError(problem)
+    updates = {}
+    if kind == "project" and old_mode != mode:
+        from . import project_skills
+        updates = project_skills.mode_updates(home, target, old_mode, mode)
     routed = tuple(records_targeting(home, target, registration=kind))
 
     if old_mode == mode:
@@ -1278,10 +1288,14 @@ def _set_mode_locked(
         )
 
     message = f"self-learn: host set-mode {kind} {target} {old_mode} → {mode}{subject_suffix}"
-    intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
+    from .ledger_ops import _dump_yaml
+
+    intent = intents.begin(home, "host_set_mode", [hosts_path(home), *updates], message)
     yaml_path = save_hosts(home, hosts)
+    for meta, skill in updates.items():
+        _dump_yaml(skill.data(), meta)
     intents.complete(intent)
-    _commit_or_half_written(home, [yaml_path], message, note)
+    _commit_or_half_written(home, [yaml_path, *updates], message, note)
     intents.finish(intent)
     unexcluded: tuple[str, ...] = ()
     unexclude_error: str | None = None
@@ -1302,7 +1316,7 @@ def _set_mode_locked(
 
 #: Files a git-mode host still keeps out of git: the private
 #: ``CLAUDE.local.md`` (claude-md:local is never committed) and the marker.
-_KEEP_EXCLUDED = ("CLAUDE.local.md", MARKER_FILENAME)
+_KEEP_EXCLUDED = ("CLAUDE.local.md", "SKILL.local.md", MARKER_FILENAME)
 
 
 def _unexclude_for_git(hosts: Hosts, target: Path) -> tuple[str, ...]:
@@ -1857,7 +1871,10 @@ def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
         record = Record.from_path(path)
         routing = record.routing or {}
         dest = routing.get("destination")
-        if dest not in ("claude-md", "reference") or record.scope != "project":
+        if dest == "skill-md" and record.scope == f"skill:{bucket.name}":
+            if not domain.is_canon_live(record):
+                continue
+        elif dest not in ("claude-md", "reference") or record.scope != "project":
             continue
         ref_name = routing.get("reference_file")
         if dest == "reference" and ref_name and old_path is not None:
@@ -2062,8 +2079,22 @@ def _rebind_locked(
     from . import compiled, verbs
     from .ledger_ops import UNREADABLE_RECORD_ERRORS
 
+    from . import project_skills
+    from .ledger_ops import _dump_yaml
+
+    rebound = {}
+    if old_path is not None:
+        for meta, skill in project_skills.bindings(home, old_path.resolve()):
+            if skill.entry.exists() or skill.target.exists():
+                raise HostsError(f"Project skill {skill.name} is still at {skill.entry}. Move the checkout first.")
+            if skill.mode != old_mode:
+                raise HostsError(f"Project skill {skill.name} must stay in {skill.mode} mode")
+            moved = project_skills.Binding(target, skill.plugin, skill.name, old_mode)
+            project_skills.check_write(moved, removal=False)
+            rebound[meta] = moved
+    intent_paths.extend(rebound)
     receipts: list[Path] = []
-    if old_path is not None and bucket != new_bucket:
+    if old_path is not None and (bucket != new_bucket or rebound):
         receipts = [compiled.compiled_record_path(home, slug_for(p)) for p in (old_path, target)]
         intent_paths.extend(receipts)
     intent_paths = list(dict.fromkeys(intent_paths))
@@ -2123,12 +2154,16 @@ def _rebind_locked(
             ),
         )
         try:
+            for meta, moved in rebound.items():
+                _dump_yaml(moved.data(), meta)
             if receipts and old_path is not None:
                 _rebind_receipts(home, old_path, target, old_mode)
             skipped: list[str] = []
             work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path,
                                          skipped)
                     if new_bucket is not None and bucket != new_bucket else [])
+            for meta in rebound:
+                work.extend(_rebind_compile_plan(home, meta.parent, target, old_mode, intent, old_path, skipped))
         except (HostsError, verbs.VerbError, compiled.CompiledRecordError, OSError, ValueError,
                 verbs.CompileError, *UNREADABLE_RECORD_ERRORS) as exc:
             # No host writes yet. Restore the intent's pre-images now so a
@@ -2191,11 +2226,12 @@ def records_targeting(
     )
     ids: list[str] = []
     for bucket in discover_buckets(home):
-        if registration is not None and bucket.scope != (
-            "skill" if registration == "skills-root" else "project"
-        ):
+        project_bound = bucket.scope == "project" or (
+            bucket.scope == "skill" and (bucket.path / "meta.yaml").exists()
+        )
+        if registration is not None and project_bound != (registration == "project"):
             continue
-        if bucket.scope == "project":
+        if project_bound:
             project_path = bucket_project_path(bucket.path)
             if project_path is None:
                 continue
