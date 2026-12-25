@@ -12,6 +12,7 @@ Every scenario runs on a sandbox ledger; no model call.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -19,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from self_learn.invocation import Outcome
-from self_learn import cli, ledger_ops, serve, settings, steward, steward_inputs, verbs
+from self_learn import cli, gitops, ledger_ops, serve, settings, steward, steward_inputs, verbs
 from self_learn.records import Record
 from support import commit_all, git, make_env
 from test_steward_deferred_no_case import (
@@ -254,7 +255,7 @@ def test_another_lesson_s_note_that_quotes_this_one_is_not_mistaken_for_it(home,
 
 def test_a_long_note_reaches_the_steward_whole_with_its_last_line(home):
     rid = _lesson(home, "lrn-de000075")
-    words = "build this hook:\n\n    if tool == 'x':\n        warn()\nand" + " detail" * 900 + (
+    words = "    if first:\n        build this hook:\n\n    if tool == 'x':\n        warn()\nand" + " detail" * 900 + (
         "\nwait for my approval before doing this")
     _typed(home, rid, words)
     assert _quoted(_note_part(_brief(home, rid))) == words
@@ -307,6 +308,131 @@ def test_a_run_may_keep_the_person_s_date_with_a_note_alone(home):
     rid = _lesson(home, "lrn-de000060")
     _typed(home, rid)
     assert steward._left_queued_problem(home, rid, [{"id": rid, "verb": "note"}]) is None
+
+
+def _selected_then_stopped(home, monkeypatch, rid: str) -> list[str]:
+    """A run that committed its inputs, *rid* and its note among them, and
+    died before any model call. Answers the prompts later runs send; the
+    model keeps the person's date."""
+    _typed(home, rid)
+    _enable_steward(home)
+    _notifications(monkeypatch)
+    monkeypatch.setattr(steward, "_premise_inputs", lambda *a, **k: [])
+    prompts: list[str] = []
+
+    def session(spec):
+        prompts.append(spec.prompt)
+        stage = _stage_dir(spec)
+        _dump_yaml(stage / "cases" / f"{rid}.yaml", _case([rid], "no-action", "note"))
+        _dump_yaml(stage / "sheets" / f"{rid}.yaml", {
+            "version": 1, "case": "$CASE_ID",
+            "items": [{"id": rid, "verb": "note", "append": "read it; it asks to wait"}],
+        })
+        return Outcome(ok=True, rc=0, stdout="", detail="", failure=None)
+
+    def died(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(steward.invocation, "write_session", session)
+    with monkeypatch.context() as patch:
+        patch.setattr(steward, "_drop_held_inputs", died)
+        with pytest.raises(KeyboardInterrupt):
+            steward.run(home)
+    assert prompts == [] and rid not in _selected(home)  # control: the open run holds it
+    return prompts
+
+
+def _handed(home, run_id: str, rid: str) -> str | None:
+    (row,) = [row for row in _packet(home, run_id)["inputs"] if row["record"] == rid]
+    return row.get("deferral")
+
+
+def test_a_note_changed_after_selection_is_the_one_read_and_the_one_counted(home, monkeypatch):
+    rid = _lesson(home, "lrn-de000090")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    _typed(home, rid, "new words, same date")
+
+    result = steward.run(home)
+
+    line = _note_part(_brief_of(prompts[0], rid))
+    assert _quoted(line) == "new words, same date"
+    newest = git(home, "log", "-1", "--format=%H", f"--grep=^self-learn: defer {rid} ").stdout.strip()
+    assert _handed(home, result.run_id, rid) == newest
+    assert _packet(home, result.run_id)["dispositions"][rid]["state"] == "applied"  # control
+    assert rid not in _selected(home)  # read once
+    assert steward.run(home).status == "idle" and len(prompts) == 1
+
+
+def test_a_note_changed_while_the_brief_is_built_stays_unread(home, monkeypatch):
+    """The run has recorded the note it hands over; the person rewrites it a
+    moment later. The brief shows the recorded one, and the new words wait."""
+    rid = _lesson(home, "lrn-de000093")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    real = steward._packet_briefs
+
+    def rewritten_first(*args, **kwargs):
+        # Their own process: nothing of the running steward's reaches it.
+        contextvars.Context().run(_typed, home, rid, "second thoughts")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(steward, "_packet_briefs", rewritten_first)
+        steward.run(home)
+    assert _quoted(_note_part(_brief_of(prompts[0], rid))) == _WORDS
+    assert rid in _selected(home)
+    steward.run(home)
+    assert _quoted(_note_part(_brief_of(prompts[1], rid))) == "second thoughts"
+    assert rid not in _selected(home)
+
+
+@pytest.mark.parametrize("failures", [2, 99])
+def test_a_note_that_cannot_be_read_is_never_left_out_of_the_brief(home, monkeypatch, failures):
+    """The lookup fails twice and then answers: the brief has the note. It
+    never answers: no steward is called, and the next run has the note."""
+    rid = _lesson(home, "lrn-de000091")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    real, left = gitops._git, [failures]
+
+    def flaky(repo, *args, **kwargs):
+        if args[0] == "log" and any(f"defer {rid}" in arg.replace("\\", "") for arg in args) and left[0]:
+            left[0] -= 1
+            raise gitops.GitOpsError("simulated: git is busy")
+        return real(repo, *args, **kwargs)
+
+    # From the resumed run's own reading on, not at selection.
+    delivering = steward._drop_held_inputs
+
+    def then_flaky(*args, **kwargs):
+        monkeypatch.setattr(gitops, "_git", flaky)
+        return delivering(*args, **kwargs)
+
+    monkeypatch.setattr(steward, "_drop_held_inputs", then_flaky)
+    if failures == 99:
+        with pytest.raises(gitops.GitOpsError):
+            steward.run(home)
+        assert prompts == []
+        left[0] = 0
+    steward.run(home)
+    assert left[0] == 0 and len(prompts) == 1
+    assert _WORDS in _note_part(_brief_of(prompts[0], rid))
+
+
+def test_a_lesson_whose_note_cannot_be_read_waits_for_the_next_look(home, monkeypatch):
+    today = datetime.now(timezone.utc).date().isoformat()
+    rid = _lesson(home, "lrn-de000092")
+    _typed(home, rid, until=today)
+    assert rid in _selected(home)  # control
+    real = gitops._git
+
+    def broken(repo, *args, **kwargs):
+        if args[0] == "log":
+            raise gitops.GitOpsError("simulated: git is busy")
+        return real(repo, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitops, "_git", broken)
+        assert rid not in _selected(home)
+    assert rid in _selected(home)
 
 
 @pytest.mark.parametrize("outcome, item, ends", [

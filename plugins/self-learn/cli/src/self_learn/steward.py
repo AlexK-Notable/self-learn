@@ -1379,7 +1379,7 @@ def unread_note_waits(home: Path, paths: Iterable[Path], manifests: list[dict]) 
     for path in paths:
         try:
             note = steward_inputs.deferral_note(home, Record.from_path(path))
-        except (RecordError, OSError):
+        except (RecordError, OSError, gitops.GitOpsError):
             continue
         if note is not None:
             read = _notes_read(manifests) if read is None else read
@@ -1427,7 +1427,10 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
         for entry in ledger_ops.queue(bucket, include_deferred=True):
             if entry.record.id in held:
                 continue
-            note = steward_inputs.deferral_note(home, entry.record)
+            try:
+                note = steward_inputs.deferral_note(home, entry.record)
+            except gitops.GitOpsError:
+                continue  # it may carry the user's words: left for the next look, never decided without
             if domain.is_queued(entry.record, now) or _unread(note, read):
                 entries.append(entry)
                 if note is not None:
@@ -2637,34 +2640,6 @@ _CORRECTED_OBSERVATION_RE = re.compile(
 )
 
 
-def _typed_correction(home: Path, case_id: str, observation: str) -> bool:
-    """Whether the commit that recorded *observation* shows a person wrote
-    its words (`cases.observe`). The line's own `human` is what its caller
-    claimed, and an old case may hold such a line inside someone's text."""
-    try:
-        out = gitops._git(
-            home, "log", "-z", "--no-merges", "--fixed-strings",
-            f"--grep=Observation: {observation}", "--format=%s%x1f%b",
-        )
-    except (OSError, gitops.GitOpsError):
-        return False
-    if out.returncode != 0:
-        return False
-    from .report import _split_trailers  # late: only a claimed `human` asks
-
-    for entry in out.stdout.split("\0"):
-        subject, _sep, body = entry.partition("\x1f")
-        if subject != f"self-learn: case observe {case_id} (corrected)":
-            continue
-        signed = _split_trailers(body)[1]
-        if (
-            signed.get("Observation") == observation
-            and signed.get("By") == signed.get(attribution.WORDS_BY) == "human"
-        ):
-            return True
-    return False
-
-
 def _correction_notes(
     home: Path, case_id: str, observations: str, read: set[str], decided_by: object
 ) -> list[dict]:
@@ -2672,16 +2647,23 @@ def _correction_notes(
     first, whole: ``{observation, by, text}`` rows for the run's input and
     the brief (:func:`steward_inputs.render_corrections`). None that a run
     has used (:func:`_inputs_read`). The user's own decision comes back only
-    on the user's own correction. One whose writer cannot be shown brings
-    nothing back; it is quoted, as such, beside one that does."""
+    on the user's own correction. One whose writer cannot be shown
+    (:func:`cases.correction_writer`) brings nothing back; it is quoted, as
+    such, beside one that does. While git cannot say, the case waits."""
     rows: list[dict] = []
     wakes = False
     for match in _CORRECTED_OBSERVATION_RE.finditer(observations):
         observation, by = match.group(1), match.group("by")
         if observation in read:
             continue
-        if by == "human" and not _typed_correction(home, case_id, observation):
-            by = "unknown"
+        try:
+            writer = cases.correction_writer(home, case_id, observation)
+        except gitops.GitOpsError:
+            return []
+        if by == "human":
+            by = writer or "unknown"
+        elif writer == "agent":
+            by = writer  # an agent's shell that signed for a job
         if decided_by == "human" and by != "human":
             continue
         wakes = wakes or by != "unknown"
@@ -2867,8 +2849,49 @@ def _brief_input(row: dict) -> dict:
     return out
 
 
+def _deliver_notes(
+    home: Path, manifest: dict, packet_index: int, *, dry_run: bool
+) -> dict[str, steward_inputs.DeferralNote]:
+    """The deferral notes this attempt's briefs will carry, read now, and the
+    run's record made to name exactly those. A note may have changed since the
+    run selected the lesson; the one the steward reads is the one that counts
+    as used (:func:`_inputs_read`), and the other stays unread. Raises
+    :class:`gitops.GitOpsError` when git cannot say: the run stops before any
+    attempt is counted, and a later one resumes it."""
+    notes: dict[str, steward_inputs.DeferralNote] = {}
+    changed: dict[str, str | None] = {}
+    for row in _open_inputs(manifest["packets"][packet_index - 1]):
+        rid = str(row["record"])
+        record = _find_record(home, rid)
+        note = steward_inputs.deferral_note(home, record) if record is not None else None
+        if note is not None:
+            notes[rid] = note
+        commit = note.commit if note is not None else None
+        if commit != row.get("deferral"):
+            changed[rid] = commit
+    if not changed:
+        return notes
+
+    def update(current: dict) -> None:
+        for row in [*current["packets"][packet_index - 1]["inputs"], *(current.get("inputs") or [])]:
+            if row.get("record") in changed:
+                row.pop("deferral", None)
+                if changed[row["record"]] is not None:
+                    row["deferral"] = changed[row["record"]]
+
+    if dry_run:
+        update(manifest)
+    else:
+        _update_manifest(
+            home, str(manifest.get("run_id")),
+            reason=f"packet {packet_index}: the note on {len(changed)} deferral(s) changed", update=update,
+        )
+    return notes
+
+
 def _packet_briefs(
-    home: Path, manifest: dict, packet: dict, inputs: list[dict]
+    home: Path, manifest: dict, packet: dict, inputs: list[dict],
+    notes: Mapping[str, steward_inputs.DeferralNote],
 ) -> dict[str, steward_inputs.LessonBrief]:
     """The packet's briefs, built against the lesson index the run start
     refreshed (opened read-only here; absent, the briefs say so)."""
@@ -2880,6 +2903,7 @@ def _packet_briefs(
             index=index,
             links=list((packet.get("group") or {}).get("links") or []),
             head=str(manifest.get("start_head") or "") or None,
+            deferrals=notes,
         )
     finally:
         if index is not None:
@@ -7588,7 +7612,10 @@ def _run(home: Path, *, dry_run: bool, select_new: bool = True) -> RunResult:
         eligible: list[dict] = []
         for entry, card in reconsider:
             row = _reconsider_row(entry, card)
-            put_off = steward_inputs.deferral_note(home, entry.record)
+            try:
+                put_off = steward_inputs.deferral_note(home, entry.record)
+            except gitops.GitOpsError:
+                continue  # as in `_eligible_lessons`; nothing it carries is used up
             if put_off is not None:  # its brief carries the note, so the run was handed it
                 row["deferral"] = put_off.commit
             eligible.append(row)
@@ -7889,6 +7916,11 @@ def _drive_run(
                         ),
                     )
                 continue
+        # The notes the briefs below will carry, recorded before the attempt.
+        notes = _deliver_notes(home, manifest, packet_index, dry_run=dry_run) if needs_model else {}
+        if not dry_run:
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        packet_record = manifest["packets"][packet_index - 1]
         stage = run_dir / "steward" / f"packet-{packet_index:04d}"
         if needs_model:
             # A24: empty the stage before a fresh session. A re-attempt
@@ -7948,7 +7980,7 @@ def _drive_run(
             # U3a: the per-lesson briefs -- the record, its evidence pack,
             # the closest existing lessons, the packet's links -- built
             # here, where the index and the packet's group are known.
-            briefs = _packet_briefs(home, manifest, packet_record, inputs)
+            briefs = _packet_briefs(home, manifest, packet_record, inputs, notes)
             brief_stats = steward_inputs.packet_stats(
                 briefs.values(), packet_record.get("group")
             )

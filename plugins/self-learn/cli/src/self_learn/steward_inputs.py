@@ -2994,7 +2994,8 @@ class DeferralNote:
 
 def deferral_note(home: Path, record: Record) -> DeferralNote | None:
     """The note left with the deferral *record* stands under, or ``None``:
-    it is not deferred, the deferral carried no note, or git cannot say.
+    it is not deferred, or the deferral carried no note. Raises
+    :class:`gitops.GitOpsError` when git cannot say, which is not ``None``.
     ``verbs.defer`` keeps the note in the ledger commit's body only (02
     section 2), so it is read there: from the newest `defer` commit of this
     lesson, told by its subject (another lesson's note may quote one), and
@@ -3007,14 +3008,9 @@ def deferral_note(home: Path, record: Record) -> DeferralNote | None:
         return None
     day = until.date().isoformat()
     subject = f"self-learn: defer {record.id} until "
-    try:
-        out = gitops._git(
-            home, "log", "-z", "--no-merges", "--extended-regexp",
-            f"--grep=^{re.escape(subject)}", "--format=%H%x1f%s%x1f%b",
-        )
-    except (OSError, gitops.GitOpsError):
-        return None
-    entries = out.stdout.split("\0") if out.returncode == 0 else []
+    entries = gitops.log_entries(
+        home, "--extended-regexp", f"--grep=^{re.escape(subject)}", "--format=%H%x1f%s%x1f%b",
+    )
     newest = next(
         (parts for entry in entries
          if len(parts := entry.split("\x1f", 2)) == 3 and parts[1].startswith(subject)),
@@ -3123,6 +3119,7 @@ def build_briefs(
     head: str | None = None,
     roots: Sequence[Path] | None = None,
     packet_budget: int = PACKET_PACK_CHARS,
+    deferrals: Mapping[str, DeferralNote] | None = None,
 ) -> dict[str, LessonBrief]:
     """One brief per input (``{"id", "kind", ...}``), keyed by record id.
 
@@ -3130,7 +3127,8 @@ def build_briefs(
     there is none). ``links``: the packet's relatedness links
     (:class:`PacketPlan`). Each lesson's pack gets
     ``min(LESSON_PACK_CHARS, packet_budget // len(inputs))`` characters of
-    excerpt."""
+    excerpt. ``deferrals``: the notes the run recorded as handed to it, by
+    record; given, they are shown as they are and none is read again."""
     home = Path(home)
     resolved_roots = list(roots) if roots is not None else refs.transcript_roots(home)
     share = min(LESSON_PACK_CHARS, packet_budget // max(1, len(inputs)))
@@ -3177,7 +3175,7 @@ def build_briefs(
             parts.append(render_occasions(row["occasions"]))
         if row.get("corrections"):
             parts.append(render_corrections(row["corrections"]))
-        deferral = deferral_note(home, record)
+        deferral = deferral_note(home, record) if deferrals is None else deferrals.get(rid)
         if deferral is not None:
             parts.append(render_deferral_note(deferral))
         parts.append(render_record(
