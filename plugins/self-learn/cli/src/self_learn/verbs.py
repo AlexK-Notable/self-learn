@@ -4323,6 +4323,12 @@ def _retirement_preflight(
         return _Retirement()
     routing = record.routing or {}
     destination = routing.get("destination")
+    if destination == "skill-md" and record.scope.startswith("skill:") and (bucket_dir / "meta.yaml").is_file():
+        try:
+            if project_skills.deleted(home, bucket_dir / "meta.yaml", record.id):
+                return _Retirement()
+        except (HostsError, OSError, ValueError) as exc:
+            raise DestinationUnavailable(str(exc)) from exc
     if destination in ("skill-md", "claude-md", "new-skill"):
         retiring = _Retirement(
             spec=_resolve_target(
@@ -13215,7 +13221,7 @@ def _retired_target_gone(
             return not is_project_host(load_hosts(home), path)
         if destination == "skill-md" and (bucket_dir / "meta.yaml").exists():
             skill = project_skills.read(bucket_dir / "meta.yaml")
-            return not is_project_host(load_hosts(home), skill.host) and not skill.target.exists()
+            return not skill.target.exists() and not project_skills.has_live(bucket_dir / "meta.yaml")
         if destination not in ("skill-md", "new-skill"):
             return False
         root = load_hosts(home).skills_root
@@ -13230,7 +13236,7 @@ def _retired_target_gone(
         if not isinstance(name, str) or not name or "/" in name:
             return False
         return not (Path(root) / "plugins" / name).exists()
-    except (HostsError, OSError, ValueError):
+    except (HostsError, OSError, ValueError, RecordError):
         return False
 
 

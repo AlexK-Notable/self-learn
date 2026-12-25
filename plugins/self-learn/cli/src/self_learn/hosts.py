@@ -2035,8 +2035,7 @@ def _rebind_locked(
             )
         old_mode = target_mode  # an unregistered source carries no mode
     target = validate_host_path(home, new_path, "project", mode=old_mode)
-    if old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target):
-        raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
+    same_host = old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target)
     if (
         old_path is not None
         and hosts.skills_root is not None
@@ -2072,8 +2071,8 @@ def _rebind_locked(
     # `bucket.rename` fallback below) has its per-file old bytes
     # captured inline by `intents.begin` itself (untracked content is
     # not in git's object store for `recover()` to fall back to).
-    intent_paths: list[Path] = [hosts_path(home)]
-    if bucket is not None:
+    intent_paths: list[Path] = [] if same_host else [hosts_path(home)]
+    if bucket is not None and not same_host:
         assert new_bucket is not None
         if new_bucket != bucket:
             bucket_files = [p for p in bucket.rglob("*") if p.is_file()]
@@ -2087,15 +2086,30 @@ def _rebind_locked(
     from .ledger_ops import _dump_yaml
 
     rebound = {}
+    renamed = {}
     if old_path is not None:
         for meta, skill in project_skills.bindings(home, old_path.resolve()):
+            if same_host:
+                if not is_project_host(hosts, target) or skill.mode != old_mode:
+                    raise HostsError(f"Project skill {skill.name} needs its original registration")
+                moved = project_skills.renamed_plugin(skill)
+                if moved is not None:
+                    renamed[meta] = skill
+                    rebound[meta] = moved
+                continue
             if skill.entry.exists() or skill.target.exists():
                 raise HostsError(f"Project skill {skill.name} is still at {skill.entry}. Move the checkout first.")
             if skill.mode != old_mode:
                 raise HostsError(f"Project skill {skill.name} must stay in {skill.mode} mode")
             moved = project_skills.Binding(target, skill.plugin, skill.name, old_mode)
-            project_skills.check_write(moved, removal=False)
+            try:
+                if moved.target.exists() or project_skills.has_live(meta):
+                    project_skills.check_write(moved, removal=False)
+            except UNREADABLE_RECORD_ERRORS as exc:
+                raise HostsError(f"Cannot verify lessons for {skill.name}: {exc}") from exc
             rebound[meta] = moved
+    if same_host and not renamed:
+        raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
     intent_paths.extend(rebound)
     receipts: list[Path] = []
     if old_path is not None and (bucket != new_bucket or rebound):
@@ -2105,7 +2119,7 @@ def _rebind_locked(
     with gitops.host_lock(target, old_mode):
         intent = intents.begin(home, "host_rebind", intent_paths, message)
 
-        if bucket is not None:
+        if bucket is not None and not same_host:
             # `new_bucket` was reassigned to a real `Path` above, under
             # this SAME `bucket is not None` condition on the SAME
             # never-reassigned `bucket` — provably not None here, but
@@ -2148,19 +2162,26 @@ def _rebind_locked(
             skills_root = target
         if old_mode != "git" and (old_was_project or not root_moves):
             new_modes[names.registration_key(target.resolve())] = old_mode
-        save_hosts(
-            home,
-            Hosts(
-                skills_root=skills_root,
-                projects=projects,
-                skills_root_mode=skills_root_mode,
-                project_modes=new_modes,
-            ),
-        )
+        if not same_host:
+            save_hosts(
+                home,
+                Hosts(
+                    skills_root=skills_root,
+                    projects=projects,
+                    skills_root_mode=skills_root_mode,
+                    project_modes=new_modes,
+                ),
+            )
         try:
             for meta, moved in rebound.items():
                 _dump_yaml(moved.data(), meta)
-            if receipts and old_path is not None:
+            for meta, previous in renamed.items():
+                compiled.rekey_prefix(
+                    home, slug_for(target),
+                    previous.entry.parent.relative_to(target).as_posix() + "/",
+                    rebound[meta].entry.parent.relative_to(target).as_posix() + "/",
+                )
+            if receipts and old_path is not None and not same_host:
                 _rebind_receipts(home, old_path, target, old_mode)
             skipped: list[str] = []
             work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path,

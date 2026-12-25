@@ -90,7 +90,7 @@ def mode_updates(home: Path, host: Path, old_mode: str, mode: str) -> dict[Path,
     return changes
 
 
-def _check_files(skill: Binding) -> None:
+def _check_files(skill: Binding, *, missing_ok: bool = False) -> None:
     # A link or a nested checkout would bypass the selected registration.
     host = skill.host
     if host.resolve() != host:
@@ -102,19 +102,49 @@ def _check_files(skill: Binding) -> None:
             raise HostsError(f"Refusing a linked project skill path: {path}")
         if path.is_dir() and (path / ".git").exists():
             raise HostsError(f"Nested repository at {path}")
-    if not skill.entry.is_file():
+    if not missing_ok and not skill.entry.is_file():
         raise HostsError(f"Missing project skill {skill.entry}")
     if skill.target.exists() and (not skill.target.is_file() or skill.target.stat().st_nlink != 1):
         raise HostsError(f"Expected an unlinked regular file at {skill.target}")
 
 
-def _validate(home: Path, hosts: Hosts, skill: Binding) -> None:
+def _validate(home: Path, hosts: Hosts, skill: Binding, *, missing_ok: bool = False) -> None:
     if not is_project_host(hosts, skill.host):
         raise HostsError(f"Skill {skill.name} belongs to unregistered project {skill.host}")
     if host_mode(home, skill.host, registration="project") != skill.mode:
         raise HostsError(f"Skill {skill.name} needs its original {skill.mode} registration at {skill.host}")
     validate_host_path(home, skill.host, "project")
-    _check_files(skill)
+    _check_files(skill, missing_ok=missing_ok)
+
+
+def deleted(home: Path, meta: Path, record_id: str) -> bool:
+    """No cleanup if the registered checkout remains but both files are gone.
+    A folder rename can carry the managed line along. Never abandon that line."""
+    skill = read(meta)
+    if skill.entry.exists() or skill.target.exists():
+        return False
+    _validate(home, load_hosts(home), skill, missing_ok=True)
+    for path in skill.host.glob(f"plugins/*/skills/*/{skill.target.name}"):
+        candidate = Binding(skill.host, path.parents[2].name, path.parent.name, skill.mode)
+        _check_files(candidate, missing_ok=True)
+        if record_id in path.read_text(encoding="utf-8"):
+            raise HostsError(f"{record_id} remains at {path}. Rebind the renamed plugin or restore the skill first.")
+    return True
+
+
+def renamed_plugin(skill: Binding) -> Binding | None:
+    """Only an explicit same-project rebind can change the recorded plugin."""
+    old = skill.host / "plugins" / skill.plugin
+    if old.exists() or old.is_symlink():
+        return None
+    matches = list(skill.host.glob(f"plugins/*/skills/{skill.name}/SKILL.md"))
+    if not matches:
+        return None
+    if len(matches) != 1 or not _literal(matches[0].parents[2].name):
+        raise HostsError(f"Cannot identify a unique new plugin for {skill.name}")
+    moved = Binding(skill.host, matches[0].parents[2].name, skill.name, skill.mode)
+    check_write(moved, removal=False)
+    return moved
 
 
 def resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:

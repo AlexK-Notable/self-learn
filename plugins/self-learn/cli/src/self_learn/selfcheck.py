@@ -1787,7 +1787,7 @@ def _check_hosts(home: Path) -> tuple[Verdict, str]:
     for meta in (home / "skills").glob("*/meta.yaml"):
         try:
             bound = project_skills.read(meta)
-            if not is_project_host(hosts, bound.host) and not project_skills.has_live(meta):
+            if (not is_project_host(hosts, bound.host) or not bound.target.exists()) and not project_skills.has_live(meta):
                 continue
             skill = project_skills.resolve(home, meta.parent.name)
             if skill and skill.target.exists():

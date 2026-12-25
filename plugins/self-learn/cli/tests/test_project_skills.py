@@ -357,3 +357,66 @@ def test_miner_skill_landing(tmp_path, monkeypatch, case):
         assert miner._land_lesson(st, lesson, None) == miner.LANDED
         rid, = result.landed
         assert lesson["fact"] in (home / "skills" / name / "pending" / f"{rid}.md").read_text()
+
+
+@pytest.mark.parametrize("mode", ["plain", "git"])
+def test_rebind_renamed_plugin_in_place(tmp_path, monkeypatch, mode):
+    from self_learn import compiled, selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch, mode)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    git(project, "mv", "plugins/demo", "plugins/renamed")
+    commit_all(project)
+    target = project / "plugins/renamed/skills/self-learn" / ("SKILL.local.md" if mode == "plain" else "SKILL.md")
+    before = target.read_bytes()
+    assert lesson.stem.encode() in before
+    warnings = []
+    hosts.host_rebind(env.ledger, str(project), project, warnings=warnings)
+    assert not warnings and before == target.read_bytes()
+    assert "plugin: renamed" in git(env.ledger, "show", "HEAD:skills/self-learn/meta.yaml").stdout
+    keys = compiled.load_record(env.ledger, hosts.slug_for(project))["targets"]
+    assert any("plugins/renamed/" in k for k in keys) and not any("plugins/demo/" in k for k in keys)
+    assert selfcheck._check_hosts(env.ledger)[0] == selfcheck.Verdict.PASS
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    assert FACT not in target.read_text()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_delete_project_skill_and_retire(tmp_path, monkeypatch, when):
+    import shutil
+    from self_learn import selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    if when == "before":
+        shutil.rmtree(entry.parent)
+    verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    if when == "after":
+        shutil.rmtree(entry.parent)
+    result = verbs.recompile(env.ledger, no_push=True)
+    assert lesson.stem in result.gone and not result.warnings
+    assert selfcheck._check_hosts(env.ledger)[0] == selfcheck.Verdict.PASS
+    target = tmp_path / "moved"
+    project.rename(target)
+    hosts.host_rebind(env.ledger, str(project), target)
+    assert str(target) in git(env.ledger, "show", "HEAD:skills/self-learn/meta.yaml").stdout
+    assert not (target / entry.parent.relative_to(project)).exists()
+    hosts.host_remove(env.ledger, target)
+
+
+def test_no_implicit_retirement_or_rebind_if_moved_lesson_survives(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    lesson, = (env.ledger / "skills/self-learn/resolved").glob("*.md")
+    git(project, "mv", "plugins/demo", "plugins/renamed")
+    duplicate = project / "plugins/other/skills/self-learn/SKILL.md"
+    duplicate.parent.mkdir(parents=True)
+    duplicate.write_text(READ + "\n")
+    before = snapshot(env.ledger)
+    with pytest.raises(verbs.VerbError):
+        verbs.retire(env.ledger, lesson.stem, covered_by="reference:manual.md", no_push=True)
+    with pytest.raises(hosts.HostsError):
+        hosts.host_rebind(env.ledger, str(project), project)
+    assert snapshot(env.ledger) == before
