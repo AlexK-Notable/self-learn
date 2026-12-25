@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -684,19 +685,41 @@ def test_sync_diagnostics_say_only_what_the_failure_shows(monkeypatch, tmp_path,
 
 
 def test_the_heartbeat_stays_fresh_during_a_sync_so_stop_still_works(host, monkeypatch):
-    stop = threading.Event()
-    monkeypatch.setattr(sw, "_host", sw.WindowsHost(host.home, host.cache, stop, tick_secs=0.1))
-    serve.write_heartbeat(host.cache, pid=os.getpid(), next_job=None, tick_secs=0.1)
-    seen = []
+    """The real heartbeat thread on a clock the test moves: each time the
+    thread is about to wait, that wait passes on the clock and a stop is asked
+    for just before the thread wakes, when the heartbeat is as old as it ever
+    gets. How fast the machine runs the thread decides nothing. Break: beat
+    only once, or less than once a tick -> red."""
+    clock = SimpleNamespace(now=1_000_000.0)
+    waits: queue.Queue = queue.Queue()  # the thread wrote a beat and will wait this long
+    wake: queue.Queue = queue.Queue()  # that wait is over
+
+    class Stop(threading.Event):
+        def wait(self, timeout=None):
+            waits.put(timeout)
+            wake.get()
+            return self.is_set()
+
+        def set(self):
+            super().set()
+            wake.put(None)
+
+    monkeypatch.setattr(serve, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(serve, "threading", SimpleNamespace(Event=Stop, Thread=threading.Thread))
+    monkeypatch.setattr(sw, "_host", sw.WindowsHost(host.home, host.cache, threading.Event(), tick_secs=60))
+    serve.write_heartbeat(host.cache, pid=os.getpid(), next_job=None, tick_secs=60)
+    began, seen = clock.now, []
 
     def run_bounded(argv, **kwargs):
-        time.sleep(0.5)  # five ticks: a heartbeat written only before this would be stale
-        seen.append(sw.request_stop(host.home, host.cache)["requested"])
+        while clock.now < began + 5 * 60:  # five ticks: a heartbeat written only before this would be stale
+            clock.now += waits.get(timeout=30)
+            seen.append(sw.request_stop(host.home, host.cache)["requested"])
+            wake.put(None)
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(sw.procs, "run_bounded", run_bounded)
     assert sw.sync_venv(host.cache, 5) == (True, "")
-    assert seen == [True]
+    assert seen and all(seen), seen
 
 
 # ================================================ console close (any platform)
