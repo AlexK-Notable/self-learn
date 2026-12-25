@@ -594,7 +594,7 @@ def hand_step_groups(steps: list[dict]) -> list[dict]:
     return groups
 
 
-def ledger_metrics(home: Path | str, *, today: date | None = None, records: list[Record] | None = None) -> dict:
+def ledger_metrics(home: Path | str, *, records: list[Record] | None = None) -> dict:
     """The 04 §Success-metrics counters (T19) — counted, never modeled;
     computed from the ledger + git on demand, no state files:
 
@@ -613,8 +613,7 @@ def ledger_metrics(home: Path | str, *, today: date | None = None, records: list
       are successes (04; blind adjudication 2026-07-12).
 
     *records* are the ledger's readable lessons when the caller has already
-    walked them. The legacy *today* argument is accepted for callers;
-    elapsed time is independent of the reporting date.
+    walked them.
     """
     home = Path(home)
     # One clock for queue membership and age.

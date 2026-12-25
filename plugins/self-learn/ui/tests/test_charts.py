@@ -758,9 +758,13 @@ class TestHealthModelUnits:
         assert line == "By kind: 107 instructions files, 8 warning hooks, 1 skill, 1 new skill."
 
     def test_an_empty_dict_is_a_counter_row_not_nothing(self) -> None:
-        names = dict(health.build_health({"destinations": {}, "telemetry": {"decline_reasons": {}, "captures": 3}}, {}, {}, [])["counters"])
+        report = {"destinations": {}, "telemetry": {"decline_reasons": {}, "captures": 3},
+                  "supersede_rate": 0.00024}
+        metrics = {"time_to_triage_median_days": 0.1 / 24}
+        names = dict(health.build_health(report, metrics, {}, [])["counters"])
         assert names["destinations"] == "empty"
         assert names["telemetry.decline_reasons"] == "empty" and names["telemetry.captures"] == "3"
+        assert (names["metrics.time_to_triage_median_days"], names["supersede_rate"]) == ("0.0042", "0.024%")
 
     def test_deferred_rows_sort_by_real_overdue_days(self) -> None:
         rows = health.build_health(

@@ -170,10 +170,15 @@ def place_words(destination: Any, scope: Any, bucket_label: Any, variant: Any = 
 
 def _fmt_number(name: str, value: float) -> str:
     if name.endswith(("_rate", "_ceiling")):
-        pct = round(value * 100, 1)
-        return f"{int(pct)}%" if pct == int(pct) else f"{pct}%"
+        pct = value * 100
+        rounded = round(pct, 1)
+        if pct and not rounded:
+            return f"{pct:.2g}%"
+        return f"{int(rounded)}%" if rounded == int(rounded) else f"{rounded}%"
     if name.endswith("_pct"):
         return f"{value:g}%"
+    if 0 < abs(value) < 0.01:
+        return f"{value:.2g}"
     return f"{round(value, 2):g}"
 
 
