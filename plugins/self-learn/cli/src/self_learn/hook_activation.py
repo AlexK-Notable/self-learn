@@ -1280,19 +1280,20 @@ def rule_for_record(
     record: Record, meta: dict, script_name: str, examples: dict | None = None
 ) -> tuple[dict, str | None]:
     """The rule artifact for a hook-routed record, and a note when its
-    approved script came from the emitter before decision 180's locale pin.
+    approved script has an earlier emitter's form: no locale pin (decision
+    180), or a deny guard's older blank-input test (UI-B10).
 
     Raises :class:`RuleUnavailable` when the evaluator refuses the pattern
     (or disagrees with an approved example), when the Trigger no longer
     names the placed file, or when the approved script is neither what the
-    current compiler makes from the stored hook block nor exactly that
-    without the locale pin (the previous emitter): only then can the rule
-    vouch for deciding what the approved script decides."""
+    current compiler makes from the stored hook block nor one of those forms
+    of it (:func:`hook_compiler.earlier_emitter_scripts`): only then can the
+    rule vouch for deciding what the approved script decides."""
     from . import hook_rules
     from .hook_compiler import (
         HookCompileError,
+        earlier_emitter_scripts,
         hook_mode,
-        previous_emitter_script,
         rule_artifact_for_hook,
         script_for_hook,
     )
@@ -1313,10 +1314,11 @@ def rule_for_record(
     stored = meta.get("script")
     if stored == current:
         return artifact, None
-    if previous_emitter_script(current, record.id, hook_mode(meta)) == stored:
+    if stored in earlier_emitter_scripts(current, record.id, hook_mode(meta)):
         return artifact, (
-            "its approved script is the previous emitter's (before the locale "
-            "pin, decision 180); the rule decides as the current script does"
+            "its approved script is an earlier emitter's (without the locale pin, "
+            "decision 180, or with the older blank-input test); the rule decides "
+            "as the current script does"
         )
     raise RuleUnavailable(
         "its approved script is not what the current compiler makes from its "

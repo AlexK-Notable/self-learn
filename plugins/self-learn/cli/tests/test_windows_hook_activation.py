@@ -521,6 +521,26 @@ def test_a_deny_guard_from_the_previous_emitter_keeps_its_approved_bytes(route_e
     assert script.read_text(encoding="utf-8") == stored != current
 
 
+def test_the_rule_vouches_for_every_form_a_deny_guard_was_written_in():
+    """The locale pin (decision 180) and the blank-input test (UI-B10) each
+    came or did not come with a stored guard; the rule decides as all four
+    forms do. A script no emitter wrote is still refused."""
+    from support import make_behavior
+
+    current = script_for_hook(RID, TRIGGER, DENY)
+    record = make_behavior(record_id=RID, trigger=TRIGGER)
+    forms = [current, *hook_compiler.earlier_emitter_scripts(current, RID, "deny")]
+    assert len(set(forms)) == 4
+    for script in forms:
+        meta = {**DENY, "script": script}
+        artifact, note = hook_activation.rule_for_record(record, meta, script_name(RID, TRIGGER))
+        assert artifact["record_id"] == RID and (note is None) == (script == current)
+        assert hook_compiler.replay_examples_native(script, DENY_EXAMPLES, DENY, RID) == []
+    with pytest.raises(hook_activation.RuleUnavailable, match="not what the current compiler makes"):
+        hook_activation.rule_for_record(
+            record, {**DENY, "script": current + "# x\n"}, script_name(RID, TRIGGER))
+
+
 # ----------------- B1: a refused regeneration writes nothing to its file (Linux)
 
 
@@ -936,7 +956,7 @@ def test_windows_a_guard_from_the_previous_emitter_activates(win):
     are the previous emitter's) is recognised as such and activates."""
     win.seed(RID, DENY, DENY_EXAMPLES, previous=True)
     out = win.run("hook", "activate", RID, "--no-push")
-    assert "previous emitter's" in out
+    assert "an earlier emitter's" in out
     assert win.doctor()[0] is selfcheck.Verdict.PASS
 
 

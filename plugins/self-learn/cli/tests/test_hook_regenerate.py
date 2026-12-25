@@ -2,7 +2,8 @@
 whose stored bytes the current compiler no longer produces is regenerated
 by self-learn itself -- by ``recompile`` and by the daily ``maintenance``
 job -- never a deny guard, never a file a person edited, and a second run
-changes nothing.
+changes nothing. The one line self-learn does replace in a deny guard, the
+older blank-input test, is at the end (UI-B10).
 
 An "outdated" hook is made the way a compiler change makes one: the lesson
 is routed while the compiler is patched to write different bytes (the
@@ -829,3 +830,208 @@ def test_r1_minor3_a_placement_after_a_lost_pending_entry_is_reported(
     assert results[0].hooks_reapplied == [RID]
     assert results[0].hooks_regenerated == [] and results[0].hooks_placed == []
     assert f"re-applied the stored bytes of hook(s) whose placed file differed: {RID}" in out
+
+
+# ------------------------- UI-B10: a deny guard's one outdated line
+#
+# A deny guard is never regenerated (above). The one line replaced in it is
+# the older blank-input test, in its own approved bytes.
+
+OLDER_TEST = 'if [[ -z "${INPUT//[[:space:]]/}" ]]; then'
+CURRENT_TEST = 'if [[ ! "$INPUT" =~ [^[:space:]] ]]; then'
+
+
+def _older_deny_compiler(m: pytest.MonkeyPatch, *, pinned: bool = True) -> None:
+    m.setattr(hook_compiler, "_DENY_BLANK_TEST", hook_compiler._DENY_BLANK_TEST_BEFORE)
+    if not pinned:
+        m.setattr(hook_compiler, "_locale_pin", lambda record_id, mode: "")
+
+
+def _route_deny(env, monkeypatch, *, rid: str = RID, pinned: bool = True,
+                examples: bool = True) -> tuple[Path, str]:
+    """A placed deny guard with the older test, and its stored script."""
+    with monkeypatch.context() as m:
+        _older_deny_compiler(m, pinned=pinned)
+        seed_hook(env, rid=rid)
+        verbs.route(env.home, rid)
+    if not examples:
+        path = _record_path(env, rid)
+        record = Record.from_path(path)
+        routing = dict(record.routing)
+        routing["hook"] = {k: v for k, v in routing["hook"].items() if k != "examples"}
+        record.set_routing(routing)
+        record.write(path)
+        _git(env.home, "commit", "-qam", "test: a guard routed before examples were stored")
+    script = env.host / "plugins" / "s-plugin" / "hooks" / script_name(rid, TRIGGER)
+    stored = _stored(env, rid)
+    assert OLDER_TEST in stored and ("export LC_ALL" in stored) is pinned  # control
+    assert script.read_text(encoding="utf-8") == stored
+    return script, stored
+
+
+def _stored(env, rid: str = RID) -> str:
+    return Record.from_path(_record_path(env, rid)).routing["hook"]["script"]
+
+
+def _changed_lines(before: str, after: str) -> list[tuple[str, str]]:
+    a, b = before.split("\n"), after.split("\n")
+    assert len(a) == len(b)
+    return [(x, y) for x, y in zip(a, b) if x != y]
+
+
+@pytest.mark.parametrize("examples", [True, False], ids=["examples", "no-examples"])
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+def test_a_deny_guards_older_blank_test_is_the_one_line_replaced(
+        env, monkeypatch, claude_dir, capsys, pinned, examples):
+    from self_learn import cli
+
+    script, old = _route_deny(env, monkeypatch, pinned=pinned, examples=examples)
+    head, host_head = _git(env.home, "rev-parse", "HEAD"), _git(env.host, "rev-parse", "HEAD")
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.home))
+    capsys.readouterr()
+    assert cli.main(["recompile", "--no-push"]) == 0
+    out = capsys.readouterr().out
+    assert f"updated the blank-input test of blocking guard(s): {RID}" in out
+    assert "warning hook" not in out
+
+    new = _stored(env)
+    assert _changed_lines(old, new) == [(OLDER_TEST, CURRENT_TEST)]
+    assert script.read_text(encoding="utf-8") == new and script.stat().st_mode & 0o100
+    log = _git(env.home, "log", "--format=%s%n%b", f"{head}..HEAD")
+    assert "self-learn: update the blank-input test of blocking guard(s) (1)" in log
+    assert f"{RID}: plugins/s-plugin/hooks/{NAME}" in log and "warning hook" not in log
+    assert _git(env.host, "log", "--format=%s", f"{host_head}..HEAD") == (
+        f"self-learn: recompile plugins/s-plugin/hooks/{NAME}")
+    assert _git(env.host, "diff", "--numstat", host_head, "HEAD").split()[:2] == ["1", "1"]
+    assert _check_hooks(env.home, claude_dir)[0] is Verdict.PASS
+
+    heads = (_git(env.home, "rev-parse", "HEAD"), _git(env.host, "rev-parse", "HEAD"))
+    again = verbs.recompile(env.home, no_push=True)
+    assert again.hooks_regenerated == [] and again.warnings == []
+    assert (_git(env.home, "rev-parse", "HEAD"), _git(env.host, "rev-parse", "HEAD")) == heads
+
+
+def test_the_maintenance_job_updates_guards_and_warning_hooks_in_one_commit(
+        env, monkeypatch, cache_dir, capsys):
+    guard, old = _route_deny(env, monkeypatch, pinned=False)
+    warning = _route_id(env, monkeypatch, RID2, old=True)
+    head = _git(env.home, "rev-parse", "HEAD")
+    capsys.readouterr()
+    job = maintenance.run(env.home, cache_dir, now=time.time())
+    assert job.status == "ran" and sorted(job.hooks_regenerated) == [RID, RID2]
+    err = capsys.readouterr().err
+    assert f"updated the blank-input test of 1 blocking guard(s) — {RID}\n" in err
+    assert f"regenerated 1 warning hook(s) from the current compiler — {RID2}\n" in err
+    assert _changed_lines(old, guard.read_text(encoding="utf-8")) == [(OLDER_TEST, CURRENT_TEST)]
+    assert warning.read_text(encoding="utf-8") == _stored(env, RID2)
+    commits = _git(env.home, "log", "--format=%s%n%b%n--", f"{head}..HEAD").split("\n--")
+    mine = [c for c in commits if "blocking guard" in c]
+    assert len(mine) == 1 and "By: maintenance" in mine[0]
+    assert ("self-learn: regenerate warning hook(s) (1), "
+            "update the blank-input test of blocking guard(s) (1)") in mine[0]
+    assert maintenance.run(env.home, cache_dir, now=time.time()).status == "idle"
+
+
+def test_a_deny_guard_renamed_after_the_plan_is_left_for_the_next_run(env, monkeypatch):
+    """The recheck under the lock covers a deny guard: a record another
+    writer changed since the plan is left, without an error."""
+    _, old = _route_deny(env, monkeypatch)
+    real = verbs._plan_warn_hook_refresh
+
+    def plan_then_rename(home, only_records=None):
+        planned = real(home, only_records)
+        assert [r.id for _, r, _ in planned[0]] == [RID]  # control: planned
+        _set_meta(env, script_path="plugins/s-plugin/hooks/self-learn-0000aaaa-other-name.sh")
+        return planned
+
+    monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", plan_then_rename)
+    refresh = verbs.refresh_warn_hooks(env.home)
+    assert refresh.regenerated == [] and refresh.commit_subject is None and _stored(env) == old
+
+
+def test_a_hand_edited_deny_guard_is_left_and_reported(env, monkeypatch, cache_dir):
+    script, old = _route_deny(env, monkeypatch)
+    edited = old + "# a person's own line\n"
+    script.write_text(edited, encoding="utf-8")
+    _git(env.host, "commit", "-qam", "hand edit")
+    result = verbs.recompile(env.home, no_push=True)
+    assert result.hooks_regenerated == []
+    assert [w for w in result.warnings if w.startswith(
+        f"{RID}: blocking guard not updated — hand-edited")]
+    job = maintenance.run(env.home, cache_dir, now=time.time())
+    assert job.status == "idle" and job.hooks_refused[RID].startswith("hand-edited")
+    assert script.read_text(encoding="utf-8") == edited and _stored(env) == old
+
+
+@pytest.mark.parametrize("how,why", [
+    ("test-moved", "not once in the place self-learn writes it"),
+    ("other-record", "is not the deny guard"),
+    ("does-not-parse", "does not parse"),
+    ("blocks-everything", "does not allow a tool it does not watch"),
+    ("example-fails", "allow[0] expected allow but the guard denied"),
+])
+def test_a_deny_guard_that_does_not_fit_is_left(env, monkeypatch, how, why):
+    script, old = _route_deny(env, monkeypatch)
+    assert verbs.stale_warn_hooks(env.home) == ([RID], {})  # control
+    if how == "example-fails":
+        denied = _meta(env)["examples"]["deny"]
+        _set_meta(env, examples={"allow": denied, "deny": denied})
+        text = old
+    else:
+        text = {
+            "test-moved": old.replace("INPUT=$(cat)\n", "INPUT=$(cat)\n\n"),
+            "other-record": old.replace(f"from {RID}.", f"from {RID2}."),
+            "does-not-parse": old + "if\n",
+            "blocks-everything": old.replace("TOOL=$(jq", "TOOL=$(false"),
+        }[how]
+        assert text != old
+        _set_meta(env, script=text)
+        script.write_text(text, encoding="utf-8")
+        _commit_host(env, "the same bytes on the host")
+    todo, refused = verbs.stale_warn_hooks(env.home)
+    assert todo == [] and why in refused[RID], refused
+    assert verbs.recompile(env.home, no_push=True).hooks_regenerated == []
+    assert _stored(env) == text == script.read_text(encoding="utf-8")
+
+
+def test_a_deny_guard_whose_host_write_failed_is_placed_by_the_next_run(
+        env, monkeypatch, cache_dir):
+    script, old = _route_deny(env, monkeypatch)
+    blocker = _fail_host_commits(env)
+    first = maintenance.run(env.home, cache_dir, now=time.time())
+    assert RID in first.hooks_pending and script.read_text(encoding="utf-8") == old
+    assert any(w.startswith(f"{RID}: blocking guard updated in the ledger, host write pending")
+               for w in first.recompile.warnings)
+    blocker.unlink()
+    second = maintenance.run(env.home, cache_dir, now=time.time() + 2 * 86400)
+    assert second.hooks_placed == [RID] and _pending(env) == {}
+    assert _changed_lines(old, script.read_text(encoding="utf-8")) == [(OLDER_TEST, CURRENT_TEST)]
+
+
+def test_a_deleted_deny_guard_is_not_recreated_by_maintenance(env, monkeypatch, cache_dir):
+    script, old = _route_deny(env, monkeypatch)
+    script.unlink()
+    _commit_host(env, "hand delete")
+    job = maintenance.run(env.home, cache_dir, now=time.time())
+    assert job.status == "idle" and "is missing" in job.hooks_refused[RID]
+    assert not script.exists() and _stored(env) == old
+
+
+def test_a_guard_approved_with_the_older_test_routes_as_approved(env, monkeypatch):
+    """M3-2: a proposal stamped before UI-B10 is routed byte for byte as
+    approved, not refused as hand-edited and not changed on the way; its one
+    line is replaced afterwards. Any other difference is still refused."""
+    with monkeypatch.context() as m:
+        _older_deny_compiler(m)
+        seed_hook(env)
+    proposal = env.bucket / "proposals" / f"{RID}.yaml"
+    approved = proposal.read_text(encoding="utf-8")
+    proposal.write_text(approved.replace("trap - ERR", "trap - ERR # mine"), encoding="utf-8")
+    assert proposal.read_text(encoding="utf-8") != approved  # control
+    with pytest.raises(verbs.NeedsPerson, match="does not match its"):
+        verbs.route(env.home, RID)
+    proposal.write_text(approved, encoding="utf-8")
+    verbs.route(env.home, RID)
+    assert OLDER_TEST in _stored(env)
+    assert verbs.recompile(env.home, no_push=True).hooks_regenerated == [RID]
+    assert _stored(env) == _current(env)

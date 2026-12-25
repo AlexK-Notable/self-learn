@@ -310,7 +310,10 @@ class TestReplay:
 #: Re-pinned in fix round 3 (gate3 NIT 2): the pin's probe sends `é` as a
 #: complete line (`printf 'é\n'`), the input `locale_problem()` sends; the
 #: previous-emitter bytes are unchanged. The round-2 pin was 2a6fd06e...b78a9.
-DENY_ORACLE_SHA256 = "e0f94a4a2c9bca482a4fb157d05e469f97c8a84b4da5c7c515e87080e4aab2da"
+#: Re-pinned 2026-12-24 (UI-B10): the blank-input test is a regex match, one
+#: line. The two pins before it stay, as the forms placed guards still hold.
+DENY_ORACLE_SHA256 = "4ad1a40259f16997842d1323905f60ff33d3a6a01dc805521bd09ed022984033"
+DENY_ORACLE_OLDER_TEST_SHA256 = "e0f94a4a2c9bca482a4fb157d05e469f97c8a84b4da5c7c515e87080e4aab2da"
 DENY_ORACLE_PREVIOUS_SHA256 = "540bc41142c528a4dd9bf76b334d82e17820f7317732ea71104f64c44a1651c1"
 DENY_ORACLE_ARGS = (
     "lrn-0a1b2c3d",
@@ -346,16 +349,92 @@ class TestDenyBytesUnchanged:
         assert _sha256(generate_script(*DENY_ORACLE_ARGS, mode="deny",
                                        event="PreToolUse")) == DENY_ORACLE_SHA256
 
-    def test_the_previous_emitter_is_the_current_minus_the_pin(self):
-        """Decision 180: the only change to a deny script is the locale
-        pin, so a guard the previous emitter wrote is recognised exactly."""
-        from self_learn.hook_compiler import previous_emitter_script
+    def test_the_earlier_emitters_forms_are_recognised_exactly(self):
+        """Decision 180 (the locale pin) and UI-B10 (the blank-input test)
+        are the only changes to a deny script, so a guard an earlier emitter
+        wrote is one of three forms, two of them the recorded pins."""
+        from self_learn.hook_compiler import earlier_emitter_scripts, previous_emitter_script
 
+        rid = DENY_ORACLE_ARGS[0]
         current = generate_script(*DENY_ORACLE_ARGS)
-        previous = previous_emitter_script(current, DENY_ORACLE_ARGS[0], "deny")
-        assert previous is not None
-        assert _sha256(previous) == DENY_ORACLE_PREVIOUS_SHA256
-        assert previous_emitter_script(previous, DENY_ORACLE_ARGS[0], "deny") is None
+        older_test, unpinned, both = earlier_emitter_scripts(current, rid, "deny")
+        assert _sha256(older_test) == DENY_ORACLE_OLDER_TEST_SHA256
+        assert _sha256(both) == DENY_ORACLE_PREVIOUS_SHA256
+        assert unpinned == previous_emitter_script(current, rid, "deny")
+        assert len({current, older_test, unpinned, both}) == 4
+        assert previous_emitter_script(unpinned, rid, "deny") is None
+        warn = generate_script(*DENY_ORACLE_ARGS, mode="warn")
+        assert earlier_emitter_scripts(warn, rid, "warn") == [
+            previous_emitter_script(warn, rid, "warn")]
+
+
+class TestUpdatedDenyScript:
+    """UI-B10: the one change self-learn makes to an approved deny guard."""
+
+    RID, TRIGGER = DENY_ORACLE_ARGS[:2]
+    NAME = script_name(*DENY_ORACLE_ARGS[:2])
+    OLD = 'if [[ -z "${INPUT//[[:space:]]/}" ]]; then'
+    NEW = 'if [[ ! "$INPUT" =~ [^[:space:]] ]]; then'
+
+    def _forms(self, *args) -> tuple[str, list[str]]:
+        from self_learn.hook_compiler import earlier_emitter_scripts
+
+        current = generate_script(*(args or DENY_ORACLE_ARGS))
+        return current, earlier_emitter_scripts(current, self.RID, "deny")
+
+    def _updated(self, script: str) -> str:
+        from self_learn.hook_compiler import updated_deny_script
+
+        return updated_deny_script(script, self.RID, self.NAME)
+
+    def test_only_the_one_line_changes_whatever_else_differs(self):
+        current, (older, unpinned, both) = self._forms()
+        assert self._updated(older) == current
+        assert self._updated(both) == unpinned
+        for script in (older, both, both.replace("got", "had")):  # the last: another emitter's words
+            before, after = script.split("\n"), self._updated(script).split("\n")
+            assert len(before) == len(after)
+            assert [(a, b) for a, b in zip(before, after) if a != b] == [(self.OLD, self.NEW)]
+
+    def test_a_guard_without_the_older_test_is_left_whatever_else_differs(self):
+        current, (_, unpinned, _) = self._forms()
+        for script in (current, unpinned, current.replace("got", "had"), "#!/bin/sh\n"):
+            assert self._updated(script) == script
+
+    def test_a_script_that_does_not_fit_is_refused(self):
+        _, (older, _, _) = self._forms()
+        assert self._updated(older) != older  # control
+        for script, why in (
+            (older.replace(self.RID, "lrn-0a1b2c3e"), "not the deny guard"),
+            (older.replace("PreToolUse guard", "PreToolUse warning hook"), "not the deny guard"),
+            (older.replace(self.NAME, "self-learn-0a1b2c3d-other.sh"), "not the deny guard"),
+            (older + self.OLD + "\n", r"2 time\(s\)"),
+            (older.replace("INPUT=$(cat)\n", "INPUT=$(cat)\n\n"), "in the place"),
+        ):
+            with pytest.raises(HookCompileError, match=why):
+                self._updated(script)
+
+    def test_the_older_text_in_a_current_guards_pattern_is_not_the_test(self):
+        current = generate_script(*DENY_ORACLE_ARGS[:3], self.OLD, DENY_ORACLE_ARGS[4])
+        assert self.OLD in current and self._updated(current) == current
+
+    @requires.generated_hook
+    def test_the_check_of_an_updated_guard_sees_each_way_it_could_break(self, tmp_path):
+        from self_learn.hook_compiler import deny_guard_problem
+
+        current, (_, unpinned, _) = self._forms()
+
+        def problem(script: str) -> str | None:
+            return deny_guard_problem(write_guard(tmp_path, script), self.RID)
+
+        assert problem(current) is None and problem(unpinned) is None
+        for broken, why in (
+            (current + "if\n", "does not parse"),
+            (current.replace(self.NEW, "if false; then"), "does not fail closed on an empty"),
+            (current.replace(self.NEW, 'if [[ -z "$INPUT" ]]; then'), "does not fail closed on a blank"),
+            (current.replace(self.NEW, "if true; then"), "does not allow a tool"),
+        ):
+            assert broken != current and why in (problem(broken) or ""), why
 
 
 def _warn(tmp_path: Path, event: str = "PreToolUse", message: str = WARN_MESSAGE,

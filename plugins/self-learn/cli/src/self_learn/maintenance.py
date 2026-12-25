@@ -25,7 +25,9 @@ Outdated warning hooks (S-133, the orchestrator's decision). A
 placed warning hook whose stored script the current hook compiler no longer
 produces (:func:`verbs.stale_warn_hooks`) joins the same narrowed recompile,
 which regenerates it (:func:`verbs.refresh_warn_hooks`: one ledger commit
-stamped ``By: maintenance``, then the host write). Never a deny guard; an
+stamped ``By: maintenance``, then the host write). A deny guard is never
+regenerated, but one that still holds the older blank-input test (UI-B10)
+gets that one line replaced the same way, in the same commit. An
 outdated hook whose file a person edited is left and named in the log and
 the cache file (``hooks_refused``); the hooks that moved are named too
 (``hooks_regenerated``). A hook regenerated in the ledger whose host write
@@ -100,9 +102,10 @@ class MaintenanceResult:
     #: Never set: this job takes no intent of its own. Present so `serve`'s
     #: `_log_stopped_refusal` reads it like the other jobs' results.
     stopped: list[str] = field(default_factory=list)
-    #: S-133: the placed warning hooks this run regenerated (record
-    #: ids), and the outdated ones it left, with why (a hand edit, a replay
-    #: that fails, a Trigger that now names another file).
+    #: S-133: the placed hooks this run brought up to date (record ids: the
+    #: warning hooks it regenerated, the deny guards whose blank-input test
+    #: it replaced), and the outdated ones it left, with why (a hand edit, a
+    #: replay that fails, a Trigger that now names another file).
     hooks_regenerated: list[str] = field(default_factory=list)
     hooks_refused: dict[str, str] = field(default_factory=dict)
     #: Gate r1 F2 / r2 G2: regenerated in the ledger but not placed this run
@@ -177,8 +180,9 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     found = selfcheck.unrecorded_targets(home)
     targets = [str(t) for t in found]
     # S-133: placed warning hooks the current compiler would
-    # write differently ride the same recompile, which regenerates them
-    # (never a deny guard; an outdated hook a person edited is left).
+    # write differently ride the same recompile, which regenerates them, and
+    # so do deny guards with the older blank-input test, of which it replaces
+    # that one line (an outdated hook a person edited is left).
     # Gate r2 G2: so do the hooks an earlier failed host write RECORDED
     # pending, while their placed file is as that write left it; placing
     # them is work, never idle. One a person changed since is left.
@@ -187,12 +191,12 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         unplaced, unplaced_left = verbs.pending_warn_hook_placements(home)
     except Exception as exc:  # noqa: BLE001 -- the managed-target repair still runs
         stale, hooks_left, unplaced, unplaced_left = [], {}, [], {}
-        print(f"serve: maintenance could not check warning hooks — {_clip(str(exc))}",
+        print(f"serve: maintenance could not check the placed hooks — {_clip(str(exc))}",
               file=sys.stderr)
     hooks_left = {rid: _clip(why) for rid, why in {**hooks_left, **unplaced_left}.items()}
     if hooks_left:
         print(
-            f"serve: maintenance left {len(hooks_left)} warning hook(s) — "
+            f"serve: maintenance left {len(hooks_left)} hook(s) — "
             + "; ".join(f"{rid}: {why}" for rid, why in sorted(hooks_left.items())),
             file=sys.stderr,
         )
@@ -246,12 +250,20 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     regenerated = list(result.hooks_regenerated)
     if regenerated:
         state["hooks_regenerated"] = regenerated
-        # S-133: which placed warning hooks moved, once a day.
-        print(
-            f"serve: maintenance regenerated {len(regenerated)} warning hook(s) "
-            "from the current compiler — " + ", ".join(regenerated),
-            file=sys.stderr,
-        )
+        # S-133: which placed hooks moved, once a day.
+        warn, deny = verbs.split_hooks(home, regenerated)
+        if warn:
+            print(
+                f"serve: maintenance regenerated {len(warn)} warning hook(s) "
+                "from the current compiler — " + ", ".join(warn),
+                file=sys.stderr,
+            )
+        if deny:
+            print(
+                "serve: maintenance updated the blank-input test of "
+                f"{len(deny)} blocking guard(s) — " + ", ".join(deny),
+                file=sys.stderr,
+            )
     # Gate r1 MINOR-2: a hook the recompile left at its commit (a record
     # file the secret scan refuses, read after this job's plan) is named
     # like one the plan left, never offered again silently.
@@ -261,7 +273,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     if late_left:
         hooks_left = {**hooks_left, **late_left}
         print(
-            f"serve: maintenance left {len(late_left)} warning hook(s) at its recompile — "
+            f"serve: maintenance left {len(late_left)} hook(s) at its recompile — "
             + "; ".join(f"{rid}: {why}" for rid, why in sorted(late_left.items())),
             file=sys.stderr,
         )
@@ -269,7 +281,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     if pending:
         state["hooks_pending"] = pending
         print(
-            f"serve: maintenance regenerated {len(pending)} warning hook(s) in the ledger "
+            f"serve: maintenance changed {len(pending)} hook(s) in the ledger "
             "but could not place them — "
             + "; ".join(f"{rid}: {why}" for rid, why in sorted(pending.items())),
             file=sys.stderr,
@@ -278,7 +290,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     if placed:
         state["hooks_placed"] = placed
         print(
-            f"serve: maintenance placed {len(placed)} warning hook(s) an earlier failed "
+            f"serve: maintenance placed {len(placed)} hook(s) an earlier failed "
             "write left pending — " + ", ".join(placed),
             file=sys.stderr,
         )
