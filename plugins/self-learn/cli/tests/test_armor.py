@@ -150,7 +150,36 @@ class _Strip(ast.NodeTransformer):
 def _norm_dump(node: ast.AST) -> str:
     n = _Strip().visit(copy.deepcopy(node))
     ast.fix_missing_locations(n)
-    return ast.dump(n, annotate_fields=False, include_attributes=False)
+    return _compact_dump(n)
+
+
+def _compact_dump(value: object) -> str:
+    """Freeze the positional, attribute-free 3.13 dump used by the pins.
+
+    Before 3.13 ast.dump included trailing empty list fields (and 3.11
+    lacks type_params altogether). Keep interior placeholders and name
+    fields after an omitted optional field so positions stay unambiguous.
+    """
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_compact_dump, value)) + "]"
+    if not isinstance(value, ast.AST):
+        return repr(value)
+    fields: list[str] = []
+    empty = 0
+    named = False
+    for name in value._fields:
+        item = getattr(value, name, None)
+        if item is None and getattr(type(value), name, ...) is None:
+            named = True
+            continue
+        if isinstance(item, list) and not item:
+            empty += 1
+            continue
+        if not named:
+            fields.extend(["[]"] * empty)
+        empty = 0
+        fields.append((name + "=" if named else "") + _compact_dump(item))
+    return f"{type(value).__name__}({', '.join(fields)})"
 
 
 def _key(node: ast.AST) -> str:
