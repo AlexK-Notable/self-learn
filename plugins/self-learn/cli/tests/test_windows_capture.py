@@ -257,7 +257,7 @@ teach: --allow-empty-glob --allow-unpathed --context --dest --env --evidence-ses
 init:
 route: --allow-empty-glob --allow-unpathed --by --collapse --dest --dry-run --follow-up --follow-up-note --json --no-push --note --rules-path --unblocks-on
 reject: --json --no-push --note
-defer: --json --no-push --note --until
+defer: --json --no-push --note --note-by --until
 retire: --covered-by --json --no-push --note
 rehome: --no-push --note --to
 rescope: --no-push --note --to
