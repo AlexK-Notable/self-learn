@@ -257,16 +257,19 @@ def _reports(status: Path) -> dict:
     return found
 
 
-def _alive(pid: int, namespace: object) -> bool:
-    """Whether *pid* is still the first process of that container. A number
-    can be reused, so its namespace is compared. A zombie is the end: the
-    kernel makes it one only after every other process in there is gone."""
+def _alive(pid: int) -> bool:
+    """Whether *pid* is still the first process of a container: process 1 of a
+    process namespace below ours (a number can be reused). A zombie is the
+    end: the kernel makes it one only after every other process in there is
+    gone. Read from `status`, which is open to all; the kernel refuses
+    `/proc/<pid>/ns` for a moment while a process ends."""
     try:
-        if os.stat(f"/proc/{pid}/ns/pid").st_ino != namespace:
-            return False
-        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[0] not in "ZX"
+        text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
     except (FileNotFoundError, ProcessLookupError):
         return False
+    fields = dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
+    numbers = fields["NSpid"].split()
+    return len(numbers) > 1 and numbers[-1] == "1" and fields["State"].split()[0] not in "ZX"
 
 
 def _end(status: Path) -> None:
@@ -276,12 +279,11 @@ def _end(status: Path) -> None:
     the runner sees it go. The container's first process is killed here as
     well, so the promise does not rest on a setting inside the container; the
     kernel then ends all the others with it."""
-    report = _reports(status)
-    pid, namespace = report.get("child-pid"), report.get("pid-namespace")
+    pid = _reports(status).get("child-pid")
     if not isinstance(pid, int):
         return
     deadline = time.monotonic() + 10
-    while _alive(pid, namespace):
+    while _alive(pid):
         if time.monotonic() > deadline:
             raise OSError(f"process {pid} of the helper script could not be stopped")
         try:
@@ -305,7 +307,7 @@ def _limit(which: int, wanted: int, unit: int = 1024) -> str:
 
 def _arguments(bwrap: str, mounts: Sequence[tuple[str, str]], output: Path, workdir: str) -> list[str]:
     """The container. Later mounts lie over earlier ones."""
-    argv = [bwrap, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
+    argv = [bwrap, "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session",
             "--clearenv", "--json-status-fd", "8", "--ro-bind", "/usr", "/usr"]
     for path in ("/bin", "/sbin", "/lib", "/lib64"):
         if os.path.islink(path):
