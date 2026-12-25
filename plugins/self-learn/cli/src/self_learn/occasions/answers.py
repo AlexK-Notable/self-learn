@@ -64,7 +64,7 @@ def _number(value: object, letter: str) -> int | None:
     return value if type(value) is int else None
 
 
-def _kept(text: str) -> bool:
+def kept(text: str) -> bool:
     """Can it be written down at all? JSON can hold half a character."""
     try:
         text.encode()
@@ -109,7 +109,7 @@ def check_items(items: Iterable[object], pieces: Sequence[Piece], lessons: Mappi
             dropped.append("quote not on the line")
         elif item.get("result") not in RESULTS:
             dropped.append("no such result")
-        elif isinstance(what, str) and not _kept(what):
+        elif isinstance(what, str) and not kept(what):
             dropped.append("text that cannot be kept")
         elif moment is None or when is None:
             dropped.append("no time for the line")

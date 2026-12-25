@@ -729,13 +729,16 @@ model. Its two cache writes (the marker file and the re-exec rows) are
 
 **The occasions job joins the tick** *(S-NEXT-reader)*. An `occasions` job runs
 after the mine, premises, maintenance and `user-model` jobs and before the
-steward (12 §15). It takes the steward's own nightly slot, which opens once the
-day's mine has finished: at most one attempt a slot, noted in
-`<cache>/occasions/state.json` when the attempt starts. While
+steward (12 §15). It belongs to a day: that of the newest time the mine was due.
+It waits until that mine has finished, or three hours after that time when none
+does (`STEWARD_MINE_GRACE_SECS`), and the day is stored in
+`<cache>/occasions/state.json` when the run starts, so no day is run twice and a
+day missed is caught up until the next mine is due. While
 `occasions.reader_enabled` is on it is due every night; otherwise only when the
-weekly search is, which is asked once a slot. A lock in the same folder keeps a
+weekly search is, or when a saved answer or a finding is still open, which is
+asked once a day. A lock in the same folder keeps a
 run started by hand and the host's apart. Its result reads `ok`, `failed`, or
-`held` when something outside it kept every call from being made. Its only ledger
+`held` when something outside it kept every call from being answered (12 §15). Its only ledger
 write is the telemetry flush.
 
 **The overseer's catch-up rule and the same-week guard** *(Added 2026-09-19,

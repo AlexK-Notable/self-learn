@@ -131,8 +131,8 @@ sighting merely because its old line count differs from its LF count.
 **Loop exclusions (M-5):** skip transcripts whose opening prompt matches
 one of the system's own prompt openings (the system must not mine its
 own machinery): the worker's normal and repair passes, the miner's own
-reader, the steward, the overseer and the occasions job (§15). Each agent's opening is defined
-beside the prompt that makes it (`worker.SESSION_OPENINGS`,
+reader, the steward, the overseer, the occasions job (§15), the You page
+and the lesson titles. Each agent's opening is defined beside the prompt that makes it (`worker.SESSION_OPENINGS`,
 `steward_prompt.SESSION_OPENINGS`, `overseer.run.SESSION_OPENINGS`) and
 `miner.SELF_PROMPT_HEADERS` unpacks them, so an edit to a prompt cannot
 quietly start the miner reading that agent's sessions again
@@ -1562,13 +1562,17 @@ really come up, and how did it go? `occasions/job.py` runs it after the mine,
 whose sweep says what each agent had been shown, and before the steward, which
 acts on the findings.
 
-One run cuts the new work into pieces (`pieces.refresh`), brings the record of
+One run first applies the answers that an earlier run of the reader, the search
+or the second look saved and did not get to, whatever is switched on and
+whether or not a call may be made. Then it cuts the new work into pieces (`pieces.refresh`), brings the record of
 what each agent was shown up to date, settles what is due to be read
 (`reader.rank`), reads it (while `occasions.reader_enabled` is on), searches for
 the quiet lessons (weekly, while `occasions.search_enabled` is on), looks again
 at what went badly (`checker.run`), records the rest as `fire` events
-(`land.run`, 11) and clears out old work. An error in one part is recorded and
-the other parts still run.
+(`land.run`, 11) and clears out old work, except what a saved answer or an
+unchecked finding still speaks of. An error in one part is recorded and
+the other parts still run; standard error gets its type, file and line, never
+its message, which can quote a session.
 
 **What is due.** Code decides, whether or not the reader is on. Every piece of a
 session a person typed in is due. Of the pieces of worker sessions and
@@ -1584,46 +1588,68 @@ shape and the user and skill lessons are the instructions, the same bytes for
 every call of a run, so the prompt cache serves them after the first call, which
 goes alone. The prompt holds the pieces, one project's work together, and the
 lessons of those projects, each list naming the pieces it applies to. Each lesson
-is given by its situation and what it asks for, clipped. A lesson placed after a
-piece's work was done cannot have come up in it. Instructions too long for a
+is given by its situation and what it asks for, clipped. A lesson placed after
+the work on a line was done cannot have come up on it. Instructions too long for a
 command line go to the session in a private file in the cache.
 
 **Checks.** `occasions/answers.py` checks every item, for the weekly search too:
 the piece is in the call, the lesson was asked about for that piece, the line is
 in the piece, and a quote of at most 200 characters is on that line (matched as
-the miner matches quotes, §13.3). An item that fails is dropped and counted. The
-time and the uuid come from the transcript, and presence from the record of what
-that agent was shown (11), never from the model. `followed` and `unclear` are
+the miner matches quotes, §13.3) and is more than the word saying who speaks.
+An item that fails, or whose text cannot be written down, is dropped and counted.
+The time and the uuid are those of the line's own entry, kept with the text when
+it was cut, so a transcript that changes or goes away changes nothing; a uuid
+counts only in the shape Claude Code writes. Presence comes from the record of what
+that agent was shown (11). None of them comes from the model. `followed` and `unclear` are
 ready to record; `ignored` and `problem` wait for the second look.
 
 **What survives a failure.** A checked answer is saved before anything is made of
 it, so a run cut off after that finishes from the saved answer and does not ask
-again. An answer that is not the JSON asked for leaves its pieces `failed`; they
-are read again another night, after the pieces never tried. A passing failure
-is retried once, and a call without an answer changes no piece. A failure of the
-environment (no login, a missing key, a monthly limit reached) starts no further
-call, counts against nothing, and its plain sentence goes into the run record.
+again. Only a crash between the provider's finishing and our saving repeats a
+call. When applying one answer fails, no new call starts, and the replies still
+under way are saved all the same. A saved answer that can never be applied is set
+aside and counted. One that speaks of a lesson whose file cannot be read at the
+moment is applied for the other lessons and kept for that one.
+
+The whole reply must be the JSON asked for, at most with one code fence around
+it: a refusal that repeats the format is not a reading. Anything else leaves its
+pieces `failed`; they are read again another night, after the pieces never tried.
+A passing failure is retried once, unless the run has stopped by then, and a call
+without an answer changes no piece. A failure of the environment (no login, a
+missing key, a monthly limit reached) starts no further call, counts against
+nothing, and its plain sentence goes into the run record.
+
+**What a run says.** The reader, the search and the second look each report
+`calls` (every request sent, a second try too), `usable`, `failed_calls`,
+`stopped`, `note`, `usage` and `cost_usd`, which takes the estimate of
+02 §3a.18 where Claude Code gives no price. The run is `ok` when an answer was usable or
+nothing had to be asked, `held` when something outside stopped it before any was,
+and `failed` otherwise.
 
 **The second look.** `occasions/checker.py` sends every `ignored` or `problem`
 finding, whoever made it, to another agent: the lesson in full, the piece, its
 neighbours in the same file, and the claim. It is not told whether the lesson
-had been shown, nor who found the moment. Confirmed findings are recorded as
-checked; one that went well after all is recorded with the corrected result; one
-it cannot tell becomes `unclear`; one that is not real is never recorded. A
-finding whose check has failed for seven days is recorded as `unclear` and
+had been shown, nor who found the moment. It says first whether the situation
+came up, then how it ended. A finding whose situation came up is recorded as
+checked, with the ending it gives (`unclear` when the log does not show one); one
+whose situation did not come up, or where it cannot tell, is never recorded. Two
+different answers about one finding decide nothing, and it is asked again. The
+oldest findings go first, in at most `occasions.calls_per_night` calls a night,
+apart from the reader's. A finding whose check has failed for seven days is recorded as `unclear` and
 unchecked.
 
 **The miner's rule checks (§13.2)** run exactly while the reader is off. While it
 is on, no rule is picked for a session and nothing is embedded to pick one, and the
 session's row in the run record says so (`flag_mode: reader`). Neither the miner
-nor the reader reads this job's own sessions: `occasions.SESSION_OPENINGS` is
-part of `miner.SELF_PROMPT_HEADERS`.
+nor the reader reads the sessions of this job, of the You page or of the lesson
+titles: their openings are part of `miner.SELF_PROMPT_HEADERS`.
 
 **Commands.** `occasions status` reads only: how much of the work was read, what
 waits, the last runs, both switches, the route and the money spent against its
 limits. `occasions read [--calls N]` and `occasions search [--calls N]` run that
 part now, switched on or not, then check and record what was found. Both make
-real model calls. The last 60 run records are in `<cache>/occasions/runs.jsonl`,
+real model calls. N limits the reading or searching calls and, separately, the
+checking calls; the search's calls for descriptions (§16) come on top. The last 60 run records are in `<cache>/occasions/runs.jsonl`,
 with token usage and estimated cost and no session text.
 
 ## 16. Weekly search for quiet lessons *(S-NEXT-search)*
@@ -1637,6 +1663,7 @@ comes after untried lessons and ahead of successes from the same run.
 
 The first model answer, including a description or an unusable response,
 uses the week. Allow the seventh night to open up to twelve hours earlier.
+Saved answers are applied every night (§15), due or not.
 If there was no work or no call got an answer, the next night can try again.
 A manual search applies any saved answers and continues with the current
 queue. It has the same effect on the schedule.

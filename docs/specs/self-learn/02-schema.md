@@ -6585,7 +6585,8 @@ rebuilding the pieces database. An interrupted write leaves the intended
 monthly totals for the next call to finish. If the totals cannot be verified,
 embedding stops.
 
-The positive tier A settings are `occasions.calls_per_night` (12),
+The positive tier A settings are `occasions.calls_per_night` (12, for the
+reader, and at most as many again for the second look),
 `occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
 `occasions.parallel` (4, used within 1–8) and `occasions.timeout_secs` (900
 seconds per call). They follow the usual sizing precedence. `models.occasions`

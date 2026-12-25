@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from self_learn import ask, hosts, miner
+from self_learn import ask, hosts, miner, occasions
 from self_learn.index import gemini, registry
 from self_learn.index.fake import FakeEmbeddingProvider
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
-from self_learn.occasions import job, presence, search, spend, states, store
+from self_learn.occasions import call, job, presence, search, spend, states, store
 from self_learn.primitives import chrono
 from support import make_home
 from test_mining_tools import put
@@ -38,12 +38,12 @@ def db(home, monkeypatch):
         yield db
 
 
-def _piece(db, key, text="docker", state="new", cwd=None, ago=1):
+def _piece(db, key, text="docker", state="new", cwd=None, ago=1, line_at=None):
     at = chrono.now_iso(NOW - timedelta(hours=ago))
     with db.db:
-        db.db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        db.db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (key, key, "missing", key, None, "worker", 1, 1, at, str(cwd) if cwd else None,
-                       "L1 AGENT " + text, state, at))
+                       "L1 AGENT " + text, json.dumps({"1": [line_at or at, None]}), state, at))
 
 
 def _clues(ids):
@@ -73,10 +73,10 @@ def test_empty_then_scoped_month_with_no_key(home, db, monkeypatch):
     put(home, "lrn-00000002", status="pending")
     result = search.run(home, db, NOW)
     assert result["searched"] == 1 and db.searches()[RID].pieces == 4
-    said = job._say(dict(search=result, landed=0, waiting=0, embedding_usd=0, embedding_stopped=None, errors=[]))
+    said = job._say(dict(search=result, landed=0, waiting=0, errors=[]))
     assert any("key" in line and "keywords alone" in line and "miss" in line for line in said)
     clues, judge = fake.prompts
-    assert clues.startswith(search.CLUE_HEADER) and judge.startswith(search.JUDGE_HEADER)
+    assert clues.startswith(occasions.SEARCH_CLUE_OPENING) and judge.startswith(occasions.SEARCH_JUDGE_OPENING)
     assert all(miner._is_self_prompt(text) for text in fake.prompts + fake.doctrines)
     assert all(word + " docker" in judge for word in ("skipped", "failed", "expired", "read"))
     assert all(word + " docker" not in judge for word in ("duplicate", "before", "stale", "outside"))
@@ -98,7 +98,7 @@ def test_rotation_after_failure_and_rewording(home, db, monkeypatch):
                         _clues([ids[-1]]), _no([ids[-1]] + ids[2:21])])
     monkeypatch.setattr(ask, "_backend", fake)
     result = search.run(home, db, NOW)
-    assert result["stopped"] and result["searched"] == 20 and result["calls"] == 3
+    assert result["stopped"] and result["searched"] == 20 and (result["calls"], result["usable"], result["failed_calls"]) == (4, 3, 1)
     assert not search.is_due(home, db, NOW + timedelta(days=1))
     assert ids[100] in fake.prompts[0] and ids[101] not in fake.prompts[0]
     assert ids[120] in fake.prompts[1] and ids[-1] not in fake.prompts[1]
@@ -139,7 +139,7 @@ def test_bad_evidence_and_missing_pairs_never_finish_a_lesson(home, db, monkeypa
     pending, = db.answers(landed=False)
     assert len(pending["answer"]["hits"]) == 2
     result = search.run(home, db, NOW)
-    assert result["searched"] == 3 and len(fake.prompts) == 3 and result["stopped"] and not db.answers(landed=False)
+    assert result["searched"] == 0 and len(fake.prompts) == 3 and result["stopped"] and not db.answers(landed=False)
     assert set(db.searches()) == {ids[0], ids[1], ids[4]}
     assert {(o.lesson, o.status, o.presence, o.found_by) for o in db.occasions()} == {
         (ids[0], "ready", "present", "search"), (ids[1], "needs-check", "present", "search")}
@@ -221,7 +221,7 @@ def test_a_bad_group_cannot_block_the_next_or_lead_twice(home, db, monkeypatch, 
     monkeypatch.setattr(ask, "_backend", fake)
     result = search.run(home, db, NOW, calls=2)
     assert set(db.searches()) == set(ids[20:40]) and not result["stopped"]
-    assert result["failed_calls"] == int(isinstance(bad, TimesOut))
+    assert (result["calls"], result["usable"], result["failed_calls"]) == (4, 2, 2)
     assert fake.prompts[2] == fake.prompts[3]
     again = search.run(home, db, NOW + WEEK, calls=1)
     assert ids[40] in fake.prompts[4] and again["searched"] == 20
@@ -236,7 +236,7 @@ def test_an_empty_or_held_night_does_not_cost_a_week(home, db, monkeypatch, empt
     fake = FakeBackend([Exits(1, "Not logged in")])
     monkeypatch.setattr(ask, "_backend", fake)
     result = search.run(home, db, NOW)
-    assert result["calls"] == 0 and bool(result["stopped"]) != empty
+    assert result["usable"] == 0 and bool(result["stopped"]) != empty
     assert search.is_due(home, db, NOW + timedelta(days=1))
 
 
@@ -249,7 +249,7 @@ def test_job_distinguishes_a_lost_login_from_a_keyword_search(home, db, monkeypa
     first = search.run(home, db, NOW)
     assert job._ending(dict(search=first, errors=[]))["status"] == "held"
     again = search.run(home, db, NOW + timedelta(days=1))
-    said = job._say(dict(search=again, landed=0, waiting=0, embedding_usd=0, embedding_stopped=None, errors=[]))
+    said = job._say(dict(search=again, landed=0, waiting=0, errors=[]))
     assert any("key" in line and "keywords alone" in line and "miss" in line for line in said)
 
 
@@ -326,9 +326,7 @@ def _yes():
 
 def test_wayward_line_is_judged_but_not_a_hit(home, db, monkeypatch):
     put(home, status="routed")
-    _piece(db, "work")
-    from self_learn.occasions import answers
-    monkeypatch.setattr(answers, "_moment", lambda *a: ("2025-12-31T23:59:00Z", None))
+    _piece(db, "work", line_at="2025-12-31T23:59:00Z")
     monkeypatch.setattr(ask, "_backend", FakeBackend([_clues([RID]), _yes()]))
     done = search.run(home, db, NOW)
     assert done["searched"] == 1 and db.searches()[RID].found == 0 and not db.occasions()
@@ -381,3 +379,73 @@ def test_unregistered_project_is_not_a_reader_miss(home, db, monkeypatch):
     search.run(home, db, NOW)
     assert db.coverage(now=NOW).read == 1
     assert not fake.prompts and not db.coverage(now=NOW).reader_missed
+
+
+def _broken(home):
+    """The lesson's file, unreadable for now, and what puts it right."""
+    path, = home.rglob(f"{RID}.md")
+    text = path.read_text()
+    path.write_text("---\n[broken")
+    return lambda: path.write_text(text)
+
+
+def test_a_lesson_that_cannot_be_read_now_keeps_its_saved_answer(home, db):
+    other = put(home, "lrn-00000002", status="routed").id
+    lesson = put(home, status="routed")
+    _piece(db, "work")
+    at = chrono.now_iso(NOW)
+    db.save_answer("saved", ["work"], {
+        "part": "search", "hits": [dict(piece_id="work", lesson=rid, line=1, at=at, uuid=None, result="followed", what="")
+                                   for rid in (RID, other)],
+        "finished": [dict(lesson=rid, at=at, pieces=1, found=1, text_sha=states.text_sha(lesson)) for rid in (RID, other)],
+    }, now=NOW)
+    repair = _broken(home)
+    assert search.finish(home, db, NOW) == {"found": 1, "set_aside": 0}
+    assert set(db.searches()) == {other} and db.answers(landed=False)
+    repair()
+    assert search.finish(home, db, NOW)["found"] == 1
+    assert set(db.searches()) == {RID, other} and not db.answers(landed=False)
+
+
+def test_a_search_cut_off_is_finished_the_next_night_though_none_is_due(home, monkeypatch, db):
+    put(home, status="routed")
+    _piece(db, "work")
+    fake = FakeBackend([_clues([RID]), _yes()])
+    monkeypatch.setattr(ask, "_backend", fake)
+
+    def crash(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(presence, "judge", crash)
+        assert job.run(home, NOW.timestamp())["status"] == "failed"
+    done = job.run(home, (NOW + timedelta(days=2)).timestamp())
+    assert done["search"] is None and done["left_search"]["found"] == 1 and done["landed"] == 1 and len(fake.prompts) == 2
+    assert "Finished what an earlier run had left: 1 moment when a lesson applied." in done["said"]
+
+
+def test_a_refused_search_is_held_and_still_says_how_it_ranked(home, db, monkeypatch):
+    lesson = put(home, status="routed")
+    db.save_clue(RID, states.text_sha(lesson), "review")
+    _piece(db, "work")
+    (home / "config.yaml").write_text("occasions:\n  embed_monthly_usd: 0.000001\n")
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (FakeEmbeddingProvider(2), ""))
+    monkeypatch.setattr(ask, "_backend", FakeBackend([Exits(1, "Not logged in")]))
+    done = job.run(home, NOW.timestamp())
+    assert done["status"] == "held" and done["search"]["limit_reached"] and done["search"]["usable"] == 0
+    assert any("keywords alone" in line for line in done["said"])
+
+
+@pytest.mark.parametrize("only", [None, "search"])
+def test_the_search_says_whether_a_person_asked(home, db, monkeypatch, only):
+    put(home, status="routed")
+    _piece(db, "work")
+    asked = []
+
+    def answer(*args, by_hand=False, **kwargs):
+        asked.append(by_hand)
+        return call.Answer('Here it is: {"clues": {}, "items": []}', "m", None, 1.0)
+
+    monkeypatch.setattr(call, "answer", answer)
+    done = job.run(home, NOW.timestamp(), only=only)
+    assert asked == [bool(only)] * 2 and done["status"] == "failed" and done["search"]["searched"] == 0

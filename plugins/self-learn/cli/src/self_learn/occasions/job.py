@@ -20,7 +20,7 @@ from typing import Any
 
 from .. import intents, miner, settings, skill_loads
 from ..primitives import chrono, fsops, locks
-from . import billing, checker, land, pieces, reader, spend, store as storing
+from . import billing, checker, land, pieces, reader, search, spend, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -72,11 +72,7 @@ def _sweep(home: Path) -> None:
 
 
 def _search_is_due(home: Path, store: Store, now: datetime) -> bool:
-    if not _on(home, "occasions.search_enabled"):
-        return False
-    from . import search  # pyright: ignore[reportAttributeAccessIssue]
-
-    return bool(search.is_due(home, store, now))
+    return _on(home, "occasions.search_enabled") and bool(search.is_due(home, store, now))
 
 
 def _night(home: Path, now: float) -> str | None:
@@ -151,18 +147,12 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
 
-        def search(store: Store) -> dict[str, Any] | None:
-            if not by_hand and not _search_is_due(home, store, at):
-                return None
-            from . import search as searching  # pyright: ignore[reportAttributeAccessIssue]
-
-            return searching.run(home, store, at, calls, by_hand)
+        def weekly(store: Store) -> dict[str, Any] | None:
+            return search.run(home, store, at, calls, by_hand) if by_hand or _search_is_due(home, store, at) else None
 
         def parts() -> None:
-            from . import search as searching  # pyright: ignore[reportAttributeAccessIssue]
-
             with Store.open(home) as store:
-                left = {"left_reading": reader, "left_search": searching, "left_checks": checker}
+                left = {"left_reading": reader, "left_search": search, "left_checks": checker}
                 for name, module in left.items():
                     part(name, lambda module=module: module.finish(home, store, at))
                 part("cut", lambda: pieces.refresh(home, store, at))
@@ -171,7 +161,7 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
                     part("reader", lambda: reader.run(home, store, at, calls, by_hand))
                 if only != "read":
-                    part("search", lambda: search(store))
+                    part("search", lambda: weekly(store))
                 if not (done.get("reader") or {}).get("stopped"):  # it is paid for the same way
                     part("checker", lambda: checker.run(home, store, at, calls, by_hand))
                 part("landed", lambda: land.run(home, store, at))

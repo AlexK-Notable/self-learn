@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import threading
 import time
 import uuid
@@ -549,8 +548,7 @@ def search(monkeypatch):
         return {"found": 0, "set_aside": 0}
 
     stub.is_due, stub.run, stub.finish = is_due, run, finish
-    monkeypatch.setitem(sys.modules, "self_learn.occasions.search", stub)
-    monkeypatch.setattr(occasions, "search", stub, raising=False)
+    monkeypatch.setattr(job, "search", stub)
     return stub
 
 
