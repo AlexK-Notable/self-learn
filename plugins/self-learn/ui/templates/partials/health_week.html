@@ -20,7 +20,7 @@
   {% if window.metrics %}
   {% set triage = window.metrics.triage %}{% set cohort = window.metrics.replacement %}
   <dl class="health-week-metrics">
-    <dt>Median time from capture to resolution · {{ triage.start }} to {{ triage.end }}</dt>
+    <dt>Median time from capture to first decision · {{ triage.start }} to {{ triage.end }}</dt>
     <dd>{% if triage.hours is not none %}{{ triage.hours }} hours{% else %}{{ triage.reason }}{% endif %}
     · {{ triage.pairs }} dated pairs{% if triage.missing_capture %} · {{ triage.missing_capture }} missing a usable capture time{% endif %}{% if triage.undated %} · {{ triage.undated }} resolved records without a date{% endif %}</dd>
     <dt>Placements replaced or retired by {{ cohort.end }} · placed {{ cohort.start }} to {{ cohort.end }}</dt>

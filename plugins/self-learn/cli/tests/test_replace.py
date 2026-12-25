@@ -939,7 +939,7 @@ def test_the_cli_verb(env, monkeypatch, capsys):
 
 
 def test_the_ledger_metrics_read_a_replace_commit_as_a_resolution(env):
-    """`report._resolution_dates` reads resolution commits by subject; the
+    """`report._resolution_history` reads resolution commits by subject; the
     replace subject is one (E1)."""
     from self_learn import report
 
@@ -947,11 +947,11 @@ def test_the_ledger_metrics_read_a_replace_commit_as_a_resolution(env):
     _place(env.home, old, "skill-md")
     new = verbs.replace_lesson(env.home, old, trigger=NEW_TRIGGER, instruction=NEW_INSTRUCTION,
                                because="b", no_push=True).new_record_id
-    dates = report._resolution_dates(env.home)
-    assert old in dates  # control: its route commit already counted
-    assert new in dates
+    first, _ = report._resolution_history(env.home)
+    assert old in first  # control: its route commit already counted
+    assert new in first
     # Fold item 5, N5: and it is the REPLACE commit that resolves both --
-    # a route subject also names both ids, so the dates alone cannot tell.
+    # a route subject also names both ids, so the instants alone cannot tell.
     subject = _subjects(env.home, 1)[0]
     assert subject == f"self-learn: replace {old} → {new} (skill-md)"
     assert report._RESOLUTION_SUBJECT_RE.match(subject)

@@ -257,8 +257,17 @@ staleness revalidation (G-6). Each arrives with its own blind review
 
 ## Success metrics (honest at n=1 — counted, not modeled)
 
-- **Time-to-triage**: median days a learning sits pending. (Target: the
-  notification thresholds keep it under ~2 weeks.)
+- **Time-to-triage** measures the median elapsed time from capture to the first
+  decision for resolved lessons. Both the weekly and all-time figures use the
+  earlier of the first resolution commit's author timestamp and the earliest
+  dated placement, including placements saved in the record's routing history.
+  A replacement created as pending waits for its own decision. A calendar date
+  alone supplies no time of day. A lesson is excluded if either instant is
+  unavailable or the capture is later than the decision. The weekly figure is
+  in hours, grouped by the decision's local date. The all-time read reports
+  unrounded fractional days and hours rounded to one decimal. The tile shows
+  hours below 24 rounded hours and days otherwise. (Target: the notification
+  thresholds keep it under ~2 weeks.)
 - **Queue health**: % of pending older than 30 days. (The ha-note failure
   signature was 100%; sustained >50% means P3–P5 failed and the design
   needs the standing review, not more capture.)

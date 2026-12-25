@@ -351,6 +351,7 @@ def test_wrapper_runs_through_symlink(tmp_path):
         "supply_mix": {},
         "metrics": {
             "time_to_triage_median_days": None,
+            "time_to_triage_median_hours": None,
             "pending_total": 0,
             "pending_over_30d_pct": None,
             "routed_and_corrected": 0,
