@@ -165,7 +165,6 @@ __all__ = [
     "retire_empty_shelf",
     "compile_rules_text",
     "rules_file_is_markers_only",
-    "without_empty_region",
     "plan_empty_rules_file",
 ]
 
@@ -1714,29 +1713,6 @@ def rules_file_is_markers_only(text: str) -> bool:
     an empty file is not either (self-learn never left one)."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return lines == [BEGIN_MARKER, END_MARKER]
-
-
-def without_empty_region(text: str) -> str | None:
-    """Pure: *text* with self-learn's empty managed region taken out -- the
-    begin and end marker lines, and one blank line beside them so no double
-    gap is left -- or ``None`` when there is no such region to take out: no
-    pair or more than one, anything between the two lines, or nothing but
-    the pair in the file (the file would be left empty). Every other line
-    keeps its bytes and its line ending."""
-    if text.count(BEGIN_MARKER) != 1 or text.count(END_MARKER) != 1:
-        return None
-    lines = text.splitlines(keepends=True)
-    at = next((i for i, line in enumerate(lines) if line.strip() == BEGIN_MARKER), None)
-    if at is None or at + 1 >= len(lines) or lines[at + 1].strip() != END_MARKER:
-        return None
-    before, after = lines[:at], lines[at + 2:]
-    if not after or not after[0].strip():
-        if before and not before[-1].strip():
-            before.pop()
-        elif not before and after:
-            after.pop(0)
-    left = "".join(before + after)
-    return left if left.strip() else None
 
 
 def plan_empty_rules_file(text: str | None, records: Sequence[Record]) -> bool:

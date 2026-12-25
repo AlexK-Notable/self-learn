@@ -151,7 +151,6 @@ from .compilers import (
     retire_empty_shelf,
     retire_reference,
     surface_names_target,
-    without_empty_region,
 )
 # REC7: reference/pointer prediction reuses compilers.py's own private
 # helpers directly (never reimplemented) so this module's prediction and
@@ -14000,6 +13999,23 @@ def _refresh_commit(
             result.commit_subject = subject
 
 
+_EMPTY_REGION = f"{BEGIN_MARKER}\n{END_MARKER}\n"
+#: Every destination whose lessons are entries of a managed region.
+_MANAGED_DESTINATIONS = ("claude-md", "skill-md", "new-skill")
+
+
+def _holds_empty_region(target: Path) -> bool | None:
+    """Whether *target*'s managed region is self-learn's empty marker pair;
+    ``None`` when the file has no region at all. ``False`` for anything
+    else, a broken pair or an unreadable file included: those go to the
+    ordinary guards, which name the file and carry on with the next."""
+    try:
+        region = compiled.region_bytes(target.read_text(encoding="utf-8"), "managed")
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError):
+        return False
+    return None if region is None else region == compiled.region_bytes(_EMPTY_REGION, "managed")
+
+
 def _nothing_to_write(home: Path, spec: TargetSpec) -> bool:
     """Whether a plain host's managed target is a file git tracks that
     self-learn has nothing to write to: no live lesson compiles there and
@@ -14009,118 +14025,52 @@ def _nothing_to_write(home: Path, spec: TargetSpec) -> bool:
     target = spec.target
     if spec.mode != "plain" or target is None or not target.is_file():
         return False
+    if _holds_empty_region(target) is False:
+        return False
     try:
-        text = target.read_text(encoding="utf-8")
-        region = compiled.region_bytes(text, "managed")
-        if region not in (None, compiled.region_bytes(_EMPTY_REGION, "managed")):
-            return False
         return _git_tracked(target) and not _compile_set(home, spec)
-    except (OSError, UnicodeDecodeError, gitops.GitOpsError):
+    except (OSError, gitops.GitOpsError):
         return False
 
 
-_EMPTY_REGION = f"{BEGIN_MARKER}\n{END_MARKER}\n"
-#: Every destination whose lessons are entries of a managed region.
-_MANAGED_DESTINATIONS = ("claude-md", "skill-md", "new-skill")
-
-
-def _empty_tracked_regions(home: Path) -> list[tuple[Path, Path, str]]:
-    """``(host, file, compile-record key)`` for each file a plain project
-    host's owner tracks in git where self-learn's compile record still
-    names a managed region that no live lesson uses and that is empty, or
-    already gone from the file. Read-only. Left out: a region that is not
-    what self-learn last wrote (a person's text in it), a symlink, a file
-    not on disk, a file holding nothing but the pair (self-learn never
-    empties or deletes a tracked file, S-89), a host that is also the
-    skills root, and anything that cannot be read."""
+def leftover_markers(home: Path | str) -> list[Path]:
+    """The files a plain project host's owner tracks in git that still hold
+    self-learn's empty marker pair after their last lesson left. Read-only,
+    and nothing in self-learn takes the pair out: it is two harmless lines
+    in a file of theirs (S-80 keeps every later lesson out of it), so the
+    self-check names the file and its owner may delete them. A file outside
+    the host, through a link included, is never named."""
+    home = Path(home)
     try:
         hosts = load_hosts(home)
     except HostsError:
         return []
-    found: list[tuple[Path, Path, str]] = []
+    found: list[Path] = []
     for host in hosts.projects:
-        if host_mode(home, host) != "plain" or host == hosts.skills_root:
+        if host_mode(home, host, registration="project") != "plain":
             continue
         try:
-            targets = compiled.load_record(home, host_slug(home, host)).get("targets") or {}
+            slug = host_slug(home, host, scope_kind="project")
+            targets = compiled.load_record(home, slug).get("targets") or {}
         except compiled.CompiledRecordError:
             continue
         for key, entry in targets.items():
-            if entry.get("region") != "managed":
-                continue
             target = host / str(key)
             try:
-                if target.is_symlink() or not target.is_file():
-                    continue
-                text = target.read_bytes().decode("utf-8")
-                region = compiled.region_bytes(text, "managed")
-                if region is None:
-                    if BEGIN_MARKER in text or END_MARKER in text:
-                        continue  # half a pair: a person's to put right
-                elif (
-                    without_empty_region(text) is None
-                    or compiled.verdict_for(entry, compiled.sha256_hex(region)) != "clean"
+                if (
+                    entry.get("region") == "managed"
+                    and target.is_file()
+                    and target.resolve().is_relative_to(host.resolve())
+                    and _holds_empty_region(target)
+                    and _git_tracked(target)
+                    and not _target_matched_records(
+                        home, target.resolve(), _MANAGED_DESTINATIONS, user_claude_md=None
+                    )
                 ):
-                    continue
-                if not _git_tracked(target) or _target_matched_records(
-                    home, target.resolve(), _MANAGED_DESTINATIONS, user_claude_md=None
-                ):
-                    continue
-            except (OSError, UnicodeDecodeError, gitops.GitOpsError):
+                    found.append(target)
+            except (OSError, gitops.GitOpsError):
                 continue
-            found.append((host, target, str(key)))
     return found
-
-
-def drop_empty_tracked_regions(
-    home: Path | str, *, commit_note: str | None = None, warnings: list[str] | None = None
-) -> list[Path]:
-    """Take self-learn's empty marker pair out of every tracked file of a
-    plain host that has no live lesson left (:func:`_empty_tracked_regions`),
-    and drop the region's compile-record entry in one ledger commit. A
-    plain host's tracked file never receives a lesson again (S-80), so the
-    pair says self-learn manages a file it can never write. Only those
-    lines leave (S-89: :func:`_settle_tracked_removals` checks the write);
-    the change is left uncommitted, with the project notice that carries
-    the commit line. Answers the files changed."""
-    home = Path(home)
-    warnings = warnings if warnings is not None else []
-    if not _empty_tracked_regions(home):
-        return []
-    changed: list[Path] = []
-    hold = sentinel.hold()
-    sentinel.heartbeat()
-    try:
-        with _ledger_write(home) as recovered:
-            intents.announce_recovered(recovered)
-            records: list[Path] = []
-            for host, target, key in _empty_tracked_regions(home):  # again, under the lock
-                with gitops.host_lock(host, "plain"):
-                    snapshot = _snapshot_tracked_removals([target])
-                    if target not in snapshot:
-                        continue
-                    data, mode = snapshot[target]
-                    left = without_empty_region(data.decode("utf-8"))
-                    if left is not None:
-                        try:
-                            fsops.atomic_write(target, left.encode("utf-8"), mode=mode, fsync=True)
-                            _settle_tracked_removals(snapshot, warnings)
-                        except (OSError, VerbError) as exc:
-                            warnings.append(f"{target}: its empty markers were left — {exc}")
-                            continue
-                        notices.add_uncommitted(home, project=host, file=target, before=data)
-                        changed.append(target)
-                record_path = compiled.delete_entry(home, host_slug(home, host), key)
-                if record_path is not None and record_path not in records:
-                    records.append(record_path)
-            if records:
-                _commit_ledger(
-                    home, records, "self-learn: drop empty region(s) from tracked files",
-                    commit_note,
-                )
-    finally:
-        hold.release()
-    return changed
 
 
 def recompile(

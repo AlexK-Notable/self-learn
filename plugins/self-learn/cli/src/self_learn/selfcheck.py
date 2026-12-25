@@ -753,6 +753,20 @@ def _unrecorded_advice(home: Path, unknown_targets: list[str]) -> str:
     return words
 
 
+def _leftover_note(home: Path) -> str:
+    """The drift row's words for a file git tracks that still holds
+    self-learn's empty marker pair (:func:`verbs.leftover_markers`)."""
+    from . import verbs  # late: verbs is heavy, and most rows never need it
+
+    files = verbs.leftover_markers(home)
+    if not files:
+        return ""
+    return (
+        "; no lesson is left in " + ", ".join(str(path) for path in files)
+        + ": self-learn's two marker lines there do nothing, and you can delete them by hand"
+    )
+
+
 def _check_drift(
     home: Path, *, user_claude_md: Path | str | None = None
 ) -> tuple[Verdict, str]:
@@ -984,14 +998,14 @@ def _check_drift(
                                 "automated repair, the human retargets the "
                                 "pattern"
                             )
-    note = _inactive_note(inactive)
+    note = _inactive_note(inactive) + _leftover_note(home)
     checked -= len(inactive)
     if failures:
         return Verdict.FAIL, "; ".join(failures) + note
     if not checked:
         if inactive:
             return Verdict.PASS, "no other routed managed-destination records" + note
-        return Verdict.PASS, "no routed managed-destination records — no drift possible"
+        return Verdict.PASS, "no routed managed-destination records — no drift possible" + note
     ok_message = f"{checked} routed record(s) present in their compiled targets" + note
     if unknown_targets:
         # S-102 (M2.3): `recompile --adopt` takes a TARGET (the

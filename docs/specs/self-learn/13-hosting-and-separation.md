@@ -724,16 +724,13 @@ recompile`, and names `recompile --adopt <target>` only for a target the last
 run could not record, and says when its last run failed, with the error. The
 job's ledger commit carries `By: maintenance`, so the overseer's hand-step
 census (S-105) counts it as a job's act, not a shell's. The job never calls a
-model. Before the recompile it takes self-learn's empty marker pair out of
-each file git tracks in a plain project host once no live lesson compiles
-there and the region is as self-learn left it *(S-NEXT-op-hosts,
-`verbs.drop_empty_tracked_regions`)*: S-80 keeps every later lesson out of
-such a file, so the pair marks a file self-learn can never write. Only those
-lines leave (S-89's check), the change is left uncommitted with S-106's
-project notice, and the region's compile-record entry goes in one ledger
-commit. A file holding nothing but the pair keeps it, since self-learn never
-empties or deletes a tracked file. A plain `recompile` passes over such a
-target without the S-80 refusal: there is nothing to write. Its two cache writes (the marker file and the re-exec rows) are
+model. A plain
+`recompile`, this job's included, passes over a file git tracks in a plain
+host that holds no lesson and at most self-learn's empty marker pair
+*(S-NEXT-op-hosts)*: there is nothing to write, so the S-80 refusal does not
+speak. Nothing takes the pair out. The drift row of `--selftest` names each
+such file and says its owner can delete the two lines by hand
+(`verbs.leftover_markers`, read-only). Its two cache writes (the marker file and the re-exec rows) are
 `NOT_REPO_TRUTH`.
 
 **The occasions job joins the tick** *(S-263)*. An `occasions` job runs
