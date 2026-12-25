@@ -188,6 +188,8 @@ class Hosts:
     #: registry falls out of that for free — nothing to look up, nothing
     #: to re-serialize).
     project_modes: dict[str, str] = field(default_factory=dict)
+    # The pane also needs the ledger's recorded project skill bindings.
+    ledger_home: Path | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -397,6 +399,7 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
         projects=projects,
         skills_root_mode=skills_root_mode,
         project_modes=project_modes,
+        ledger_home=Path(home),
     )
 
 
@@ -2468,7 +2471,8 @@ def canon_read_roots(hosts: Hosts) -> list[Path]:
       ``reference`` branch resolves against — covers ``LEARNINGS.md`` and
       any other named reference file inside it; the compiler's own
       ``"references"`` literal is reused here rather than re-listing
-      individual filenames).
+      individual filenames). For a loaded registry also include the
+      specific files of recorded project skills, never their directories.
 
     User scope is deliberately absent: its ``~/.claude/CLAUDE.md`` target
     stays excerpt-only in the pane's first message (Y-2), never a read
@@ -2488,6 +2492,19 @@ def canon_read_roots(hosts: Hosts) -> list[Path]:
         host = Path(project).resolve()
         roots.append((host / "CLAUDE.md").resolve())
         roots.append((host / "references").resolve())
+    if hosts.ledger_home is not None:
+        from . import project_skills
+
+        for meta in sorted((hosts.ledger_home / "skills").glob("*/meta.yaml")):
+            try:
+                skill = project_skills.resolve(hosts.ledger_home, meta.parent.name)
+                if skill is None or skill.host not in hosts.projects:
+                    continue
+                roots.append(skill.entry)
+                if skill.mode == "plain" and skill.target.is_file():
+                    roots.append(skill.target)
+            except (HostsError, OSError, ValueError):
+                continue  # No read permission through a broken binding or link.
     return roots
 
 
