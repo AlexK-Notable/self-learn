@@ -277,7 +277,10 @@ def test_a_run_digest_packet_shows_the_cases_behind_its_decisions(tmp_path, monk
 @pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["lf", "crlf"])
 def test_a_tampered_cases_packet_shows_the_file_as_edited(tmp_path, monkeypatch, line_end):
     """Gate r1 MAJOR 2. Mutation: drop the `_edited_case` fallback (the
-    case goes through `cases.show` alone) -> no case entry, red."""
+    case goes through `cases.show` alone) -> no case entry, red.
+    An editor on Windows saves CRLF, so a machine there reads that too."""
+    if line_end == "\r\n":
+        monkeypatch.setattr(attention_packet, "WINDOWS", True)
     from self_learn import cases
 
     ledger, case_id, stmt = _case_with_links(tmp_path, monkeypatch)
