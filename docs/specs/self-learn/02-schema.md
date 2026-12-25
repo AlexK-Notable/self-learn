@@ -5618,7 +5618,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `job-days` (`from`, `to`, at most 366 dates, default the last 21):
     `{from, to, earliest, days: [{date, jobs}], unreadable_runs}`, each day
     with one entry for each of `mine`, `worker`, `hosts`, `premises`,
-    `maintenance`, `user-model`, `steward`, `overseer` and `titles`:
+    `maintenance`, `user-model`, `occasions`, `steward`, `overseer` and
+    `titles`:
     `{state, runs, failed_runs, started_at, finished_at, secs, reason}`. A
     run belongs to the day it finished, or, never finished, the day it
     began; one started by hand counts, a dry run or a preview does not.
@@ -5640,7 +5641,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     failed call or a transcript said.
     Counts are there only when a source holds them: `sessions`,
     `new_lessons`, `seen_again` (mine); `proposals` (worker); `calls`,
-    `failed_calls` (steward, overseer, titles, user-model, whose
+    `failed_calls` (steward, overseer, titles, occasions, user-model, whose
     conversations with the person are not the job's); `unfinished`,
     the lessons still open, and `decided`, the cases of the runs completed
     that day by outcome group as `nightly-week` names them (steward). A run
@@ -5739,7 +5740,7 @@ kind from it, the overseer classifies its own asks with `needs`/`because`):
 | `hold.money` | needs-you | money | no | `money@<episode start>` |
 | `broken.host` | needs-you | broken | no | `host@<episode start>` |
 | `broken.stopped` | needs-you | broken | no | intent id |
-| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model>@<episode start>` |
+| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model\|occasions>@<episode start>` |
 | `host.commit-refused` | needs-you | foreign-history | no | registered project path |
 | `conflict.case-tampered` | needs-you | conflict | no | case id |
 | `ask.<key>` (five) | needs-you | the ask's `because` | no | question id |
@@ -5843,7 +5844,8 @@ row, or held for a cause that is neither login nor credit, is a failure; a
 failed phase S is not. A rehearsal's rows all carry `dry_run: true` and are
 not read.
 *Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
-page's reading* (`user-model`): the host's `job-finished` row, completed when
+page's reading* (`user-model`) and *finding when lessons applied*
+(`occasions`): the host's `job-finished` row, completed when
 its `result` is `ok`, a failure when it is `failed`; any other result, such as
 a night skipped because another reading was going on, says nothing. A
 `crashed` row in the job's own journal or in `serve.journal.jsonl` is a

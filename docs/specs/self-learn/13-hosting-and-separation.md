@@ -727,6 +727,17 @@ census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model. Its two cache writes (the marker file and the re-exec rows) are
 `NOT_REPO_TRUTH`.
 
+**The occasions job joins the tick** *(S-NEXT-reader)*. An `occasions` job runs
+after the mine, premises, maintenance and `user-model` jobs and before the
+steward (12 §15). It takes the steward's own nightly slot, which opens once the
+day's mine has finished: at most one attempt a slot, noted in
+`<cache>/occasions/state.json` when the attempt starts. While
+`occasions.reader_enabled` is on it is due every night; otherwise only when the
+weekly search is, which is asked once a slot. A lock in the same folder keeps a
+run started by hand and the host's apart. Its result reads `ok`, `failed`, or
+`held` when something outside it kept every call from being made. Its only ledger
+write is the telemetry flush.
+
 **The overseer's catch-up rule and the same-week guard** *(Added 2026-09-19,
 `03-decisions.md` S-68)*. The weekly job is due on the first tick at or after
 **Sunday 04:15 local for which that week is not done — whatever the weekday**.
@@ -796,7 +807,7 @@ started about four hours earlier than the one before (live: 10-19 03:04Z,
    eligible lesson is new work when committed or released after the last
    selection), and a lesson whose deferral came due since then is new work too.
    In the same tick the mine job runs first, then the premises job, then the
-   steward, so on a normal night the steward starts right after the mine.
+   occasions job, then the steward, so on a normal night the steward starts right after the mine.
 
 The heartbeat's preview (`next_job`, which `doctor`'s serve row prints) reads
 the cache only, like the overseer's: when the journal's newest `attempt-start`

@@ -134,6 +134,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   learn` and `user-model ask` make real model calls. `user-model answer|tell|restore|discuss`
   are the person's alone and refuse an agent's shell: never work around that. An agent
   relaying their words uses `statement add` with the transcript line.
+- `occasions.reader_enabled` (ships off), `occasions.search_enabled` (ships on),
+  `occasions.route` and `occasions.embed_monthly_usd` (all tier C) steer the nightly
+  `occasions` job, which runs before the steward and finds when lessons applied
+  (12 §15); while the reader is on, the miner checks no rules. `occasions read` and
+  `occasions search` make real model calls, and the search pays for embeddings.
 - The miner has one engine, the session engine (S-91); the digest engine was
   retired on 2026-11-12. `miner.engine` survives only as a key old configs may
   still carry: its one value is `session`, and an old `digest` reads as `session`

@@ -40,7 +40,7 @@ from typing import Any
 from .primitives import chrono
 
 #: The jobs, by the names the host's journal gives them, in a night's order.
-JOBS = ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "steward", "overseer", "titles")
+JOBS = ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "occasions", "steward", "overseer", "titles")
 
 #: What a day, or one run, came to.
 RAN, FAILED, UNFINISHED = "ran", "failed", "unfinished"
@@ -178,8 +178,8 @@ def _reason(job: str, row: dict, word: str | None) -> str | None:
         return _raised("due check failed", reason)
     if status == "held-environment":
         return _hold(row.get("cause"))
-    if job == "user-model" and isinstance(reason, str):
-        return reason  # `serve._run_user_model_job`: one fixed sentence
+    if job in ("user-model", "occasions") and isinstance(reason, str):
+        return reason  # `serve._run_user_model_job`, `occasions.job._ending`: our own sentences
     if job == "mine" and isinstance(reason, str):
         if reason.startswith(_MINE_REASONS):
             return reason.split(" (", 1)[0]
@@ -418,12 +418,12 @@ def _overseer_runs(rows: list[dict]) -> list[_Run]:
 
 
 def _add_calls(job: str, runs: list[_Run], rows: list[dict]) -> None:
-    """The model calls of the title job and of the You page's learning job,
-    counted into the run they were made in. Calls outside every run the host
-    saw were made by hand (``title backfill``, ``user-model learn``): they are
-    kept by the day, and how many passes they were is not known. A title pass
-    whose every call failed failed, though the host saw it return; the learning
-    job can finish well without an answer, so there the host's word stands."""
+    """The model calls of the title job, of the You page's learning job and of
+    the occasions job, counted into the run they were made in. Calls outside
+    every run the host saw were made by hand (``title backfill``, ``user-model
+    learn``, ``occasions read``): they are kept by the day, and how many passes
+    they were is not known. A title pass whose every call failed failed, though
+    the host saw it return; the others say themselves how they ended."""
     spans = _Spans(runs)
     loose: dict[str, _Run] = {}
     wrong: dict[int, str] = {}
@@ -667,6 +667,7 @@ def job_days(home: Path, start: date, end: date) -> dict[str, Any]:
     runs = {job: host.get(job, []) for job in JOBS}
     _add_calls("titles", runs["titles"], rows("lesson-titles/journal.jsonl"))
     _add_calls("user-model", runs["user-model"], rows("portrait/journal.jsonl"))
+    _add_calls("occasions", runs["occasions"], rows("occasions/journal.jsonl"))
     _add_proposals(runs["worker"], rows("events.jsonl"))
     runs["mine"] = _join(runs["mine"], _mine_runs(rows("miner/journal.jsonl")))
     records, unreadable = _run_records(home)

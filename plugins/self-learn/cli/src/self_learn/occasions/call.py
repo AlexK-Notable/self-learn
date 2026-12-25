@@ -18,6 +18,8 @@ from .store import cache_dir
 
 __all__ = ["answer", "Answer", "CallFailed"]
 
+DOCTRINE_ARG_MAX = 16_000
+
 
 @dataclass(frozen=True)
 class Answer:
@@ -57,6 +59,17 @@ def _journal(home, row):
         fh.write((json.dumps(row) + "\n").encode())
 
 
+def _doctrine_file(work: Path, doctrine: str) -> Path:
+    """One file for the same words, so calls beside each other share it."""
+    path = work / f"doctrine-{hashlib.sha256(doctrine.encode()).hexdigest()[:24]}.md"
+    if not path.exists():
+        for old in work.glob("doctrine-*.md"):
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink(missing_ok=True)
+        fsops.private_write(path, doctrine)
+    return path
+
+
 def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str = "reader") -> Answer:
     if locks.held_here(gitops.commit_lock_path(home)):
         raise RuntimeError("a model call must not hold the ledger lock")
@@ -72,6 +85,9 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str = "rea
     work = cache_dir(home) / "work"
     fsops.ensure_private_parent(work.parent)
     fsops.ensure_private_parent(work)
+    # A long one does not fit on a command line (128 KiB for one argument on
+    # Linux, less on Windows), which is how the SDK would hand it over.
+    shared = _doctrine_file(work, doctrine) if len(doctrine.encode()) > DOCTRINE_ARG_MAX else None
     sidecar = "occasions-" + hashlib.sha256(name.encode()).hexdigest()[:24]
     spec = invocation.SessionSpec(
         surface="ask", prompt=prompt, cwd=work, timeout=timeout,
@@ -79,7 +95,8 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str = "rea
             "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
             read_denied_names=attention_packet.SECRET_DENY.names,
         ),
-        log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
+        log=lambda _line: None, ledger_home=home, max_turns=1,
+        doctrine=None if shared else doctrine, append_system_prompt_file=shared,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="occasions",
         sidecar_key=sidecar, skip_orphan_sweep=True,
     )

@@ -131,7 +131,7 @@ sighting merely because its old line count differs from its LF count.
 **Loop exclusions (M-5):** skip transcripts whose opening prompt matches
 one of the system's own prompt openings (the system must not mine its
 own machinery): the worker's normal and repair passes, the miner's own
-reader, the steward and the overseer. Each agent's opening is defined
+reader, the steward, the overseer and the occasions job (§15). Each agent's opening is defined
 beside the prompt that makes it (`worker.SESSION_OPENINGS`,
 `steward_prompt.SESSION_OPENINGS`, `overseer.run.SESSION_OPENINGS`) and
 `miner.SELF_PROMPT_HEADERS` unpacks them, so an edit to a prompt cannot
@@ -1091,6 +1091,8 @@ credentials or private input, even when it matches no secret-scan pattern.
 
 ### 13.2 Rule-situation flags and method
 
+While `occasions.reader_enabled` is on, none of this runs (§15).
+
 `mining.tools.stretches(entries, sent)` creates work-only documents from
 assistant text, tool names/string inputs and result edges, excluding the
 person's turns, agent-written briefs and relays. `mining.flags.flag_rules`
@@ -1551,3 +1553,75 @@ inside the run folder and files nothing; `--file-from RUN` then files exactly
 what that dry run approved, and nothing else waiting in the live store, with
 no model call. An explicit `--max-file` replaces the day's remaining cap. `mine tasks` lists the
 store. `tasks-nights.jsonl` keeps one line of counts and ids per night.
+
+## 15. The nightly reader and the second look (S-NEXT-reader)
+
+The miner looks for new lessons. The occasions job (13 §5) asks the other
+question, about the lessons already in use: where did a lesson's situation
+really come up, and how did it go? `occasions/job.py` runs it after the mine,
+whose sweep says what each agent had been shown, and before the steward, which
+acts on the findings.
+
+One run cuts the new work into pieces (`pieces.refresh`), brings the record of
+what each agent was shown up to date, settles what is due to be read
+(`reader.rank`), reads it (while `occasions.reader_enabled` is on), searches for
+the quiet lessons (weekly, while `occasions.search_enabled` is on), looks again
+at what went badly (`checker.run`), records the rest as `fire` events
+(`land.run`, 11) and clears out old work. An error in one part is recorded and
+the other parts still run.
+
+**What is due.** Code decides, whether or not the reader is on. Every piece of a
+session a person typed in is due. Of the pieces of worker sessions and
+subagents, the better half by keywords is due and the rest is `skipped`: a
+piece's score is the mean of its best five lessons' word scores, normalised as
+in §13.2, with the month's pieces as the corpus. Work older than seven days that
+nobody read is `expired`, and counts as due and unread.
+
+**A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
+most `occasions.calls_per_night` calls. The method
+(`references/occasions-method.md`, versioned like `miner-method.md`), the output
+shape and the user and skill lessons are the instructions, the same bytes for
+every call of a run, so the prompt cache serves them after the first call, which
+goes alone. The prompt holds the pieces, one project's work together, and the
+lessons of those projects, each list naming the pieces it applies to. Each lesson
+is given by its situation and what it asks for, clipped. A lesson placed after a
+piece's work was done cannot have come up in it. Instructions too long for a
+command line go to the session in a private file in the cache.
+
+**Checks.** `occasions/answers.py` checks every item, for the weekly search too:
+the piece is in the call, the lesson was asked about for that piece, the line is
+in the piece, and a quote of at most 200 characters is on that line (matched as
+the miner matches quotes, §13.3). An item that fails is dropped and counted. The
+time and the uuid come from the transcript, and presence from the record of what
+that agent was shown (11), never from the model. `followed` and `unclear` are
+ready to record; `ignored` and `problem` wait for the second look.
+
+**What survives a failure.** A checked answer is saved before anything is made of
+it, so a run cut off after that finishes from the saved answer and does not ask
+again. An answer that is not the JSON asked for leaves its pieces `failed`; they
+are read again another night, after the pieces never tried. A passing failure
+is retried once, and a call without an answer changes no piece. A failure of the
+environment (no login, a missing key, a monthly limit reached) starts no further
+call, counts against nothing, and its plain sentence goes into the run record.
+
+**The second look.** `occasions/checker.py` sends every `ignored` or `problem`
+finding, whoever made it, to another agent: the lesson in full, the piece, its
+neighbours in the same file, and the claim. It is not told whether the lesson
+had been shown, nor who found the moment. Confirmed findings are recorded as
+checked; one that went well after all is recorded with the corrected result; one
+it cannot tell becomes `unclear`; one that is not real is never recorded. A
+finding whose check has failed for seven days is recorded as `unclear` and
+unchecked.
+
+**The miner's rule checks (§13.2)** run exactly while the reader is off. While it
+is on, no rule is picked for a session and nothing is embedded to pick one, and the
+session's row in the run record says so (`flag_mode: reader`). Neither the miner
+nor the reader reads this job's own sessions: `occasions.SESSION_OPENINGS` is
+part of `miner.SELF_PROMPT_HEADERS`.
+
+**Commands.** `occasions status` reads only: how much of the work was read, what
+waits, the last runs, both switches, the route and the money spent against its
+limits. `occasions read [--calls N]` and `occasions search [--calls N]` run that
+part now, switched on or not, then check and record what was found. Both make
+real model calls. The last 60 run records are in `<cache>/occasions/runs.jsonl`,
+with token usage and estimated cost and no session text.
