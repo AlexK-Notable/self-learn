@@ -72,7 +72,7 @@ __all__ = [
 #: the bump is honest bookkeeping, not a migration. v4 → v5 (S-248,
 #: 2026-12-07): `skill-load` joins the set — one event per skill a
 #: session loaded, read from the transcripts by code (`skill_loads.py`).
-#: v5 → v6 (S-NEXT-store): fire can carry a checked occasion, including
+#: v5 → v6 (S-263): fire can carry a checked occasion, including
 #: result, found_by, checked, hook_silent and occurred_at (11 §4.3).
 SCHEMA_VERSION = 6
 

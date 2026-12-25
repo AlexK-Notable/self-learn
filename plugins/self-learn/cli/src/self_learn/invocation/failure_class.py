@@ -50,6 +50,7 @@ __all__ = [
     "hold_fix",
     "is_refused_call",
     "is_spend_refusal",
+    "refused_status",
 ]
 
 FAILURE_CLASSES = ("transient", "safeguard", "environment", "content", "unclassified")
@@ -65,7 +66,7 @@ _QUOTA = re.compile(
     re.I,
 )
 
-#: S-NEXT-billing: Anthropic refuses the API key because the money set aside
+#: S-263: Anthropic refuses the API key because the money set aside
 #: for it is spent: a spend limit a person set (a 400), the account's own monthly
 #: cap (a 429, which must not read as a rate limit: a retry cannot help), or no
 #: credit left. The words are Claude Code 2.1.358's for each, given the API's
@@ -152,16 +153,22 @@ _TOO_LONG = re.compile(
 )
 
 
+def refused_status(outcome: object) -> int | None:
+    """The 4xx the API ended a failed call with, or None. It did no work for
+    such a call and charges nothing."""
+    status = getattr(outcome, "api_status", None)
+    if status is None and (said := _STATUS.search(str(getattr(outcome, "detail", None) or ""))):
+        status = int(said[1] or said[2])
+    return status if status is not None and 400 <= status < 500 else None
+
+
 def is_refused_call(outcome: object) -> bool:
     """Whether the API turned a call away (a 4xx) for something other than the
     work sent or the pace of the calls, whatever words it used: the next call
     would be turned away too."""
     detail = str(getattr(outcome, "detail", None) or "")
-    status = getattr(outcome, "api_status", None)
-    if status is None and (said := _STATUS.search(detail)):
-        status = int(said[1] or said[2])
     return (
-        status is not None and 400 <= status < 500 and status != 413 and not _TOO_LONG.search(detail)
+        refused_status(outcome) not in (None, 413) and not _TOO_LONG.search(detail)
         and outcome_class(outcome) not in ("transient", "safeguard", "content")
     )
 

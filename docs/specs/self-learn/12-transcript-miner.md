@@ -1554,7 +1554,7 @@ what that dry run approved, and nothing else waiting in the live store, with
 no model call. An explicit `--max-file` replaces the day's remaining cap. `mine tasks` lists the
 store. `tasks-nights.jsonl` keeps one line of counts and ids per night.
 
-## 15. The nightly reader and the second look (S-NEXT-reader)
+## 15. The nightly reader and the second look (S-263)
 
 The miner looks for new lessons. The occasions job (13 §5) asks the other
 question, about the lessons already in use: where did a lesson's situation
@@ -1564,8 +1564,8 @@ acts on the findings.
 
 One run first applies the answers that an earlier run of the reader, the search
 or the second look saved and did not get to, whatever is switched on and
-whether or not a call may be made. Then it cuts the new work into pieces (`pieces.refresh`), brings the record of
-what each agent was shown up to date, settles what is due to be read
+whether or not a call may be made. Then it cuts the new work into pieces
+(`pieces.refresh`), brings the record of what each agent was shown up to date, settles what is due to be read
 (`reader.rank`), reads it (while `occasions.reader_enabled` is on), searches for
 the quiet lessons (weekly, while `occasions.search_enabled` is on), looks again
 at what went badly (`checker.run`), records the rest as `fire` events
@@ -1573,6 +1573,12 @@ at what went badly (`checker.run`), records the rest as `fire` events
 unchecked finding still speaks of. An error in one part is recorded and
 the other parts still run; standard error gets its type, file and line, never
 its message, which can quote a session.
+
+**A transcript that cannot be read whole.** Each file is read as it stands, and once
+more when it grew meanwhile. One still being written waits for the next run, like
+any unfinished tail, and so does a line written after the run began, because who
+sent it may not be known yet. Any other file that cannot be read is held: while
+one is, how much was read counts as unknown (02 §3a.10b, `files-held`).
 
 **What is due.** Code decides, whether or not the reader is on. Every piece of a
 session a person typed in is due. Of the pieces of worker sessions and
@@ -1614,10 +1620,11 @@ moment is applied for the other lessons and kept for that one.
 The whole reply must be the JSON asked for, at most with one code fence around
 it: a refusal that repeats the format is not a reading. Anything else leaves its
 pieces `failed`; they are read again another night, after the pieces never tried.
-A passing failure is retried once, unless the run has stopped by then, and a call
-without an answer changes no piece. A failure of the environment (no login, a
+A passing failure is tried once more after five seconds, unless the run stops
+first; nothing below this tries again. A call without an answer changes no piece. A failure of the environment (no login, a
 missing key, a monthly limit reached) starts no further call, counts against
-nothing, and its plain sentence goes into the run record.
+nothing, and its plain sentence goes into the run record. A later part that the
+same payer (the plan login or the key) would pay for is not asked in that run.
 
 **What a run says.** The reader, the search and the second look each report
 `calls` (every request sent, a second try too), `usable`, `failed_calls`,
@@ -1652,7 +1659,7 @@ real model calls. N limits the reading or searching calls and, separately, the
 checking calls; the search's calls for descriptions (§16) come on top. The last 60 run records are in `<cache>/occasions/runs.jsonl`,
 with token usage and estimated cost and no session text.
 
-## 16. Weekly search for quiet lessons *(S-NEXT-search)*
+## 16. Weekly search for lessons not seen lately *(S-263)*
 
 With `occasions.search_enabled` on (the default), try once every seven days,
 even while the nightly reader is off. Look for every lesson in use with no

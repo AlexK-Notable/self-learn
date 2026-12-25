@@ -1223,7 +1223,7 @@ REGISTRY: tuple[Setting, ...] = (
         description="automatically title lessons and weekly reports",
         tier="C",
     ),
-    # Occasions (S-NEXT-store). Billing and unattended work belong to the user.
+    # Occasions (S-263). Billing and unattended work belong to the user.
     Setting(
         "occasions.reader_enabled", None, "occasions", "reader_enabled", "bool", False,
         "read new work each night to find when lessons applied", tier="C", override_channel=False,
@@ -1245,7 +1245,7 @@ REGISTRY: tuple[Setting, ...] = (
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
-    # S-NEXT-billing. Real money: what the nightly reader may spend on the API key.
+    # S-263. Real money: what the nightly reader may spend on the API key.
     Setting(
         "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
         "monthly limit in US dollars for the nightly reader on the API key (0 allows no calls)",
@@ -2932,7 +2932,7 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         # (not hedged as "e.g.") -- `None` unless the answering rung's
         # raw value was actually folded by `validate`, or read as off (above).
         "note": note,
-        # S-NEXT-billing: one plain line on the setting's state today, or null.
+        # S-263: one plain line on the setting's state today, or null.
         "now": _now_line(home, setting),
         # What config.yaml holds for this key, as written: null when it holds
         # none. An environment variable, an override or an inactive setting

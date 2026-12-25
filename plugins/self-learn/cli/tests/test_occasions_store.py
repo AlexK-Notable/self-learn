@@ -15,6 +15,7 @@ from self_learn.invocation_sdk import backend
 from self_learn.mining import sources
 from self_learn.occasions import call, land, pieces, presence, spend, store
 from self_learn.primitives import fsops
+from self_learn.provider import ProviderRefused
 from support import make_home
 from test_skill_loads import _write, _write_always_loaded
 
@@ -230,8 +231,8 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
         backend.options_kwargs(fake.specs[-1])["env"][key] for key in ("ANTHROPIC_API_KEY", "SELF_LEARN_ANTHROPIC_API_KEY"))
     assert call.answer(home, job="checker", **kwargs).text == "paid"
     paid = fake.specs[-1]
-    env = backend.options_kwargs(paid)["env"]
-    assert env["ANTHROPIC_API_KEY"] == "placeholder" and not env["SELF_LEARN_ANTHROPIC_API_KEY"]
+    with pytest.raises(ProviderRefused, match="not booked"):  # it is settled: one booking, one launch
+        backend.options_kwargs(paid)
     assert os.environ["ANTHROPIC_API_KEY"] == "ambient"
     with pytest.raises(call.CallFailed) as exc:
         call.answer(home, job="reader", **kwargs)
@@ -491,6 +492,38 @@ def test_held_work_follows_the_miners_verdict(logs, monkeypatch, unreadable):
         monkeypatch.setattr(Path, "open", original)
         pieces.refresh(home, db, NOW)
         assert db.coverage(now=NOW).share == 1 / 3
+
+
+@pytest.mark.parametrize("grows", ["once", "always", "backdated"])
+def test_a_transcript_that_grows_while_it_is_read_holds_nothing_else(logs, monkeypatch, grows):
+    """Only one that keeps changing without being written to now is held."""
+    home, project = logs
+    path = project / "main.jsonl"
+    _write(path, [_row("one"), _row("two")])
+    _quiet(path)
+    real, reads = Path.open, []
+
+    def growing(file, *args, **kwargs):
+        stream = real(file, *args, **kwargs)
+        if file == path and args == ("rb",) and len(reads) < (1 if grows == "once" else 99):
+            reads.append(1)
+            with real(path, "a") as out:
+                out.write(json.dumps(dict(_row(f"late{len(reads)}"), timestamp="2026-12-25T00:00:05Z")) + "\n")
+            at = NOW.timestamp() - 3600 + len(reads) if grows == "backdated" else NOW.timestamp() + 5
+            os.utime(path, (at, at))
+        return stream
+
+    with store.Store.open(home) as db:
+        monkeypatch.setattr(pieces.refs, "sent_index", lambda *_: monkeypatch.setattr(Path, "open", growing) or
+                            provenance.SentIndex())
+        assert pieces.refresh(home, db, NOW) == (1 if grows == "once" else 0)  # the open tail waits
+        assert db.coverage(now=NOW).held == (grows == "backdated")
+        monkeypatch.setattr(Path, "open", real)
+        monkeypatch.setattr(pieces.refs, "sent_index", lambda *_: provenance.SentIndex())
+        later = NOW + timedelta(hours=1)
+        _quiet(path)
+        pieces.refresh(home, db, later)
+        assert db.coverage(now=later).held == 0 and len(db.pieces()) == 2 + len(reads)
 
 
 @pytest.mark.parametrize("value", ["-1", "wrong", ".nan", "null", "["])

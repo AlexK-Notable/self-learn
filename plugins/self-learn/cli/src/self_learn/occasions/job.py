@@ -147,6 +147,15 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
 
+        stopped: set[str] = set()
+
+        def asking(name: str, step: Callable[[], Any]) -> None:
+            """A part that calls the model, unless whoever pays for it
+            already turned an earlier part away."""
+            payer = billing.route(home, name)
+            if payer not in stopped and (part(name, step) or {}).get("stopped"):
+                stopped.add(payer)
+
         def weekly(store: Store) -> dict[str, Any] | None:
             return search.run(home, store, at, calls, by_hand) if by_hand or _search_is_due(home, store, at) else None
 
@@ -159,11 +168,10 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
-                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                    asking("reader", lambda: reader.run(home, store, at, calls, by_hand))
                 if only != "read":
-                    part("search", lambda: weekly(store))
-                if not (done.get("reader") or {}).get("stopped"):  # it is paid for the same way
-                    part("checker", lambda: checker.run(home, store, at, calls, by_hand))
+                    asking("search", lambda: weekly(store))
+                asking("checker", lambda: checker.run(home, store, at, calls, by_hand))
                 part("landed", lambda: land.run(home, store, at))
                 part("pruned", lambda: store.prune(at))
                 part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
@@ -177,10 +185,10 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 
 
 #: Each part as a sentence about its failure names it.
-_PARTS = {"cut": "Cutting the new work", "shown": "Noting what each agent was shown",
+_PARTS = {"cut": "Splitting up the new work", "shown": "Noting what each agent was shown",
           "left_reading": "Finishing an earlier reading", "left_search": "Finishing an earlier search",
-          "left_checks": "Finishing an earlier second look", "store": "The run", "ranked": "Choosing what to read",
-          "reader": "The reading", "search": "The weekly search", "checker": "The second look",
+          "left_checks": "Finishing an earlier check", "store": "The run", "ranked": "Choosing what to read",
+          "reader": "The reading", "search": "The weekly search", "checker": "Checking what went wrong",
           "landed": "Recording what was found", "pruned": "Clearing out old work", "waiting": "Counting what is left"}
 
 
@@ -202,7 +210,8 @@ def _say(done: dict[str, Any]) -> list[str]:
         if read["stopped"]:
             out.append(f"The reading stopped early. {read['stopped']}")
     if (search := done.get("search")) is not None:
-        out.append(f"Searched for {_n(search['searched'], 'quiet lesson')} and found {_n(search['found'], 'moment')}.")
+        out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and found "
+                   f"{_n(search['found'], 'moment')} when one applied.")
         if search["stopped"]:
             out.append(f"The search stopped early. {search['stopped']}")
         if search["note"]:
@@ -214,7 +223,7 @@ def _say(done: dict[str, Any]) -> list[str]:
             out.append(f"Looked again at {_n(check['checked'], 'finding')} that something went wrong: {check['confirmed']} "
                        f"confirmed, {check['changed']} judged differently, {check['refuted']} mistaken.")
         if check["stopped"]:
-            out.append(f"The second look stopped early. {check['stopped']}")
+            out.append(f"Checking what went wrong stopped early. {check['stopped']}")
         if check["left"]:
             out.append(f"{_n(check['left'], 'finding')} still to be looked at again.")
     if failed := sum(row["failed_calls"] for row in (read, search, check) if row):
@@ -279,14 +288,16 @@ def describe(status: dict[str, Any]) -> str:
     if (seen := status["coverage"]) is None:
         out.append("No work has been looked at yet.")
     else:
-        share = "" if seen["share"] is None else f" ({seen['share']:.0%})"
+        share = "" if seen["share"] is None else f" ({int(seen['share'] * 100)}%)"  # down, as the pages say it
         out.append(f"In 30 days {seen['read']} of {_n(seen['due'], 'piece')} of work due to be read were read{share}. "
                    f"{seen['waiting']} waiting, {seen['failed']} to be tried again, {seen['expired']} never read in time, "
-                   f"{seen['skipped']} set aside as unlikely.")
+                   f"{seen['skipped']} passed over as unlikely to matter.")
+        if seen["held"]:
+            out.append(f"{_n(seen['held'], 'transcript')} could not be read yet, so the real share is not known.")
         if seen["reader_checked"]:
             out.append(f"The search looked where the reader had been and found {_n(seen['reader_checked'], 'moment')}; "
                        f"the reader had missed {seen['reader_missed']} of them.")
-    out.append(money(status["embedding"], "Embeddings"))
+    out.append(money(status["embedding"], "Search embeddings"))
     if status["route"] == "api" or status["api"]["usd"]:
         out.append(money(status["api"], "The API key"))
     for row in status["runs"]:

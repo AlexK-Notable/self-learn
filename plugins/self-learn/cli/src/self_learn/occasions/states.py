@@ -295,7 +295,7 @@ def _coverage_sentence(read: Mapping[str, Any], days: int) -> str:
     if held:
         text += f" {unread[0].upper()}{unread[1:]}, so the real share is not known."
     if read["reader_checked"]:
-        text += (f" A second look at work already read found {_moments(read['reader_checked'])}; "
+        text += (f" The weekly search went over some of that work again and found {_moments(read['reader_checked'])}; "
                  f"the reader had missed {read['reader_missed']}.")
     else:
         text += " How much the reader misses is not measured yet."

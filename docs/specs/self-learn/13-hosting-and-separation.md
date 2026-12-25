@@ -727,7 +727,7 @@ census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model. Its two cache writes (the marker file and the re-exec rows) are
 `NOT_REPO_TRUTH`.
 
-**The occasions job joins the tick** *(S-NEXT-reader)*. An `occasions` job runs
+**The occasions job joins the tick** *(S-263)*. An `occasions` job runs
 after the mine, premises, maintenance and `user-model` jobs and before the
 steward (12 §15). It belongs to a day: that of the newest time the mine was due.
 It waits until that mine has finished, or three hours after that time when none

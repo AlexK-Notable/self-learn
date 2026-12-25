@@ -7,7 +7,9 @@ everything here says only whether there is one.
 
 Real money rules the counting: a call's worst cost is booked before it starts
 and replaced by the estimate when it ends, so whatever goes wrong the month's
-total is too high, never too low.
+total is too high, never too low. The record belongs to one spelling of the
+ledger folder's path: the same ledger reached through a link counts apart.
+Anthropic's own monthly limit on the key covers both.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from .. import settings
 from ..primitives import fsops, locks, names
 
 __all__ = ["KEY_ENV", "child_env", "estimate", "forget_provider_limit", "give_key", "hold_key", "key_present",
-           "note_provider_limit", "refusal", "refused_words", "reserve", "route", "sentence", "settle", "status"]
+           "note_provider_limit", "refusal", "refused_words", "release", "reserve", "route", "sentence", "settle", "status"]
 
 KEY_ENV = "SELF_LEARN_ANTHROPIC_API_KEY"
 _CHILD_KEY = "ANTHROPIC_API_KEY"
@@ -47,6 +49,7 @@ _PRICES = {
 }
 _CURRENT = {"claude-sonnet-5-6": "sonnet", "claude-opus-5-6": "opus", "claude-fable-5-2": "fable",
             "claude-haiku-5-5": "haiku"}
+_IDS = {family: name for name, family in _CURRENT.items()}
 #: Haiku 5.5 costs five times as much once a prompt is over 100,000 tokens.
 _LONG_PROMPT = {"haiku": (100_000, 5)}
 
@@ -56,7 +59,25 @@ _LONG_PROMPT = {"haiku": (100_000, 5)}
 _OWN_PROMPT_TOKENS = 20_000
 _OUTPUT_TOKENS = 60_000
 
+#: What a paid session gets beside the key: no second way to sign in, the
+#: output it was booked for, one request with nothing tried again or sent to
+#: another model, and no transcript or prompt history on disk
+#: (https://code.claude.com/docs/en/env-vars, read 2026-12-24).
+_PAID_CHILD = {
+    "ANTHROPIC_AUTH_TOKEN": "",
+    "CLAUDE_CODE_OAUTH_TOKEN": "",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(_OUTPUT_TOKENS),
+    "CLAUDE_CODE_MAX_RETRIES": "0",
+    "CLAUDE_CODE_RETRY_WATCHDOG": "",
+    "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
+    "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+    "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
+    "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
+}
+
 _held: str | None = None
+#: The paid calls this process has booked and not yet settled.
+_booked: set[str] = set()
 
 
 # ------------------------------------------------------------------ the key
@@ -64,14 +85,19 @@ _held: str | None = None
 
 def hold_key() -> None:
     """Take the key out of this process's environment and keep it in memory,
-    so that nothing the process starts (git, a hook, a detached run) inherits
-    it. Called as every command starts. A standard key beside it goes too:
-    a detached run could no longer tell that it must be taken out."""
+    so that nothing the process starts (git, a hook, a detached run, the SDK's
+    version check) inherits it. Called as every process starts. A standard
+    key goes too when there is one of ours or the route is `api`; otherwise
+    it is how a person signs in to Claude Code, and stays."""
     global _held
     value = os.environ.pop(KEY_ENV, "").strip()
     if value:
         _held = value
-        os.environ.pop(_CHILD_KEY, None)
+    if _CHILD_KEY in os.environ:
+        from ..ledger import resolve_home
+
+        if value or _setting(resolve_home()) == "api":
+            del os.environ[_CHILD_KEY]
 
 
 def give_key(env: dict[str, str]) -> None:
@@ -96,23 +122,23 @@ def route(home: Path | str, job: str | None) -> str:
     return _setting(home) if job in _API_JOBS else "subscription"
 
 
-def child_env(home: Path | str, job: str | None = None) -> dict[str, str]:
-    """The variables to lay over this process's environment for one agent, so
-    that only the reader and its re-checker are ever paid for by the key.
-    Claude Code treats an empty key as none and uses its login (2.1.358,
-    measured 2026-12-24)."""
+def child_env(home: Path | str, token: Token | None = None) -> dict[str, str]:
+    """The variables to lay over this process's environment for one agent.
+    Only a call that :func:`reserve` booked gets the key. *token* is that
+    decision, and no setting is read again. Claude Code treats an empty key
+    as none and uses its login (2.1.358, measured 2026-12-24)."""
     env = {KEY_ENV: ""} if KEY_ENV in os.environ else {}
-    if route(home, job) == "api":
+    if token is not None and token.route == "api":
         key = _key()
-        if key is None:
+        if key is None or token.id not in _booked:
             from ..provider import ProviderRefused
 
             # Without this the agent would quietly run on the plan login.
-            raise ProviderRefused(_NO_KEY)
-        return {**env, _CHILD_KEY: key, "ANTHROPIC_AUTH_TOKEN": "", "CLAUDE_CODE_OAUTH_TOKEN": ""}
+            raise ProviderRefused(_NO_KEY if key is None else "This call was not booked, so it may not use the API key.")
+        return {**env, **_PAID_CHILD, _CHILD_KEY: key}
     # With no key of ours and no API route nothing is taken out: a person who
     # signs in to Claude Code with an exported ANTHROPIC_API_KEY keeps working.
-    if _CHILD_KEY in os.environ and (key_present() or _setting(home) == "api"):
+    if _CHILD_KEY in os.environ and (token is not None or key_present() or _setting(home) == "api"):
         env[_CHILD_KEY] = ""
     return env
 
@@ -123,6 +149,21 @@ def child_env(home: Path | str, job: str | None = None) -> dict[str, str]:
 def _family(model: str) -> str | None:
     name = re.sub(r"\[[^\]]*\]$|-\d{8}$", "", model.strip().lower())
     return name if name in _PRICES else _CURRENT.get(name)
+
+
+def _full_name(model: str) -> str:
+    """The exact model for an alias, so that no setting of Claude Code can
+    turn it into one with another price."""
+    name = model.strip().lower()
+    family = _family(name)
+    return name.replace(family, _IDS[family], 1) if family and name.startswith(family) else name
+
+
+def _worst(model: str, chars: int) -> float:
+    """The most one call may cost."""
+    prompt = chars + _OWN_PROMPT_TOKENS
+    rates = _rates(model, prompt)
+    return (prompt * max(rates[:4]) + _OUTPUT_TOKENS * rates[4]) / 1_000_000
 
 
 def _rates(model: str, prompt_tokens: int) -> tuple[float, ...]:
@@ -161,7 +202,8 @@ def estimate(model: str, usage: Mapping[str, Any]) -> float:
 
 @dataclass(frozen=True)
 class Token:
-    """One started call. Opaque to the caller."""
+    """One call that was let through: who pays, and the model it runs on.
+    The launch uses it as it is."""
 
     month: str
     id: str
@@ -196,15 +238,20 @@ def _read(path: Path) -> dict[str, Any]:
         if path.is_symlink() or (lock.exists() and lock.stat().st_size):
             raise ValueError("the record is missing") from None
         return {}
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not data or not all(_valid(*item) for item in data.items()):
         raise ValueError("not a record")
-    for month, row in data.items():
-        if (not re.fullmatch(r"\d{4}-\d{2}", month) or not isinstance(row, dict)
-                or not isinstance(row.get("open"), dict) or not all(map(_amount, row["open"].values()))
-                or not all(isinstance(row.get(r), dict) and _amount(row[r].get("usd"))
-                           for r in ("api", "subscription"))):
-            raise ValueError("not a record")
     return data
+
+
+def _valid(month: str, row: Any) -> bool:
+    return (
+        re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month) is not None and isinstance(row, dict)
+        and isinstance(row.get("open"), dict) and all(map(_amount, row["open"].values()))
+        and all(isinstance(paid := row.get(name), dict) and _amount(paid.get("usd"))
+                and all(type(n) is int and n >= 0 for key, n in paid.items() if key != "usd")
+                for name in ("api", "subscription"))
+        and re.fullmatch(month + "-[0-3][0-9]", str(row.get("provider_limit", month + "-01"))) is not None
+    )
 
 
 def _row(data: dict[str, Any], month: str) -> dict[str, Any]:
@@ -234,15 +281,17 @@ _UNREADABLE = (OSError, ValueError, RecursionError)
 def reserve(home: Path | str, job: str, model: str, chars: int, now: datetime, *, by_hand: bool = False) -> Token:
     """Book the most one call may cost, before it starts. *chars* is
     everything sent to the model. Raises :class:`CallFailed` with a plain
-    sentence when it may not start, on either route."""
+    sentence when it may not start, on either route. The token carries the
+    whole decision: the call is launched with it and nothing else."""
     from ..portrait.call import CallFailed
 
-    token = Token(_month(now), secrets.token_hex(8), route(home, job), model)
-    why = refusal(home, job, now, by_hand=by_hand)
-    if token.route == "api" and why is None and (why := _no_price(model)) is None:
-        prompt = chars + _OWN_PROMPT_TOKENS
-        rates = _rates(model, prompt)
-        worst = (prompt * max(rates[:4]) + _OUTPUT_TOKENS * rates[4]) / 1_000_000
+    setting = _setting(home)
+    paid = setting == "api" and job in _API_JOBS
+    token = Token(_month(now), secrets.token_hex(8), "api" if paid else "subscription",
+                  _full_name(model) if paid else model)
+    why = _refusal(home, job, now, env=os.environ, present=key_present(), by_hand=by_hand, setting=setting, model=model)
+    if paid and why is None:
+        worst = _worst(model, chars)
         try:
             with _changing(home) as data:
                 row = _row(data, token.month)
@@ -255,6 +304,8 @@ def reserve(home: Path | str, job: str, model: str, chars: int, now: datetime, *
             why = _NO_RECORD
     if why is not None:
         raise CallFailed(why, environment=True)
+    if paid:
+        _booked.add(token.id)
     return token
 
 
@@ -263,12 +314,17 @@ def settle(home: Path | str, token: Token, usage: Mapping[str, Any] | None, now:
     """Replace a call's reservation by its estimated cost and return that.
     *reported_usd* is what Claude Code says the call cost; the larger of the
     two counts, since it includes any other model Claude Code used. With no
-    usage, or when the record cannot be written, the reservation stays."""
+    usage, or when the record cannot be written, the reservation stays. A
+    usage of nothing is no usage: Claude Code reports zeros for a reply that
+    got lost."""
     del now  # a call belongs to the month it started in
+    _booked.discard(token.id)
     if usage is None:
         return None
     try:
         counts = _tokens(usage)
+        if not any(counts):
+            return None
         try:
             usd = estimate(token.model, usage)
         except ValueError:  # an unpriced model, which only the plan login may run
@@ -289,15 +345,34 @@ def settle(home: Path | str, token: Token, usage: Mapping[str, Any] | None, now:
     return usd
 
 
-def note_provider_limit(home: Path | str, now: datetime) -> str:
-    """Anthropic refused the key because its limit is reached or its credit
-    is gone: no more calls this month. Returns the sentence that says so."""
+def release(home: Path | str, token: Token) -> float | None:
+    """The call cost nothing: no session started, or the API refused it."""
+    _booked.discard(token.id)
+    if token.route == "api":
+        try:
+            with _changing(home) as data:
+                _row(data, token.month)["open"].pop(token.id, None)
+        except _UNREADABLE:
+            return None
+    return 0.0
+
+
+def note_provider_limit(home: Path | str, token: Token, now: datetime) -> str:
+    """Anthropic refused this call because the key's limit is reached or its
+    credit is gone: it cost nothing, and there are no more calls in the month
+    of *now*, when the refusal was seen. One write, so that no call can start
+    between the two. Returns the sentence that says so."""
+    _booked.discard(token.id)
     day = now.astimezone(timezone.utc).date().isoformat()
     try:
         with _changing(home) as data:
+            _row(data, token.month)["open"].pop(token.id, None)
             _row(data, _month(now))["provider_limit"] = day
     except _UNREADABLE:
-        pass  # an unreadable record stops the calls too
+        # No later call starts either: each must first be booked in the record.
+        return (f"Anthropic refused the API key on {day}: its monthly limit is reached or its credit is gone. That "
+                "could not be saved, so a later run may ask once more. Check that the disk has room and that the "
+                "occasions folder of self-learn's cache can be written.")
     return _provider_spent(day)
 
 
@@ -316,8 +391,8 @@ def forget_provider_limit(home: Path | str) -> None:
 
 _NO_KEY = (f"The nightly reader is set to pay with an API key, but {KEY_ENV} is not set for self-learn's "
            "background service. Set it there and restart the service, or set occasions.route to subscription.")
-_NO_RECORD = ("Cannot read this month's record of API spending, so nothing may be spent. Check the real spending in "
-              "the Claude Console; to start counting from zero, delete api-spend.json and api-spend.lock in the "
+_NO_RECORD = ("This month's record of API spending cannot be read or saved, so nothing may be spent. Check the real "
+              "spending in the Claude Console; to start counting from zero, delete api-spend.json and api-spend.lock in the "
               "occasions folder of self-learn's cache.")
 
 
@@ -327,14 +402,27 @@ def _provider_spent(day: str) -> str:
             f"set {CAP_SETTING} again.")
 
 
+def _without_key(text: str, key: str) -> str:
+    """*text* with every run of five or more characters of *key* taken out."""
+    out, at = "", 0
+    while at < len(text):
+        end = at + 5
+        while end <= len(text) and text[at:end] in key:
+            end += 1
+        if end - 1 >= at + 5:
+            out, at = out + "[key]", end - 1
+        else:
+            out, at = out + text[at], at + 1
+    return out
+
+
 def refused_words(detail: str) -> str:
     """The sentence for a refusal nobody has described: what Anthropic said,
     short, and with nothing of a key in it."""
     from ..scan import redact
 
     said = " ".join(detail.split())
-    if key := _key():
-        said = said.replace(key, "[key]")
+    said = _without_key(said, _key() or "")
     said = redact(re.sub(r"\bsk-\S+", "[key]", said))[0]
     return ("Anthropic refused a call on the API key, so this run stops here. It said: "
             + (said[:297] + "..." if len(said) > 300 else said or "nothing"))
@@ -356,6 +444,9 @@ def _spent(home: Path | str, row: Mapping[str, Any], *, by_hand: bool = False, m
         return f"{CAP_SETTING} is 0 or cannot be read, so nothing may be spent on the API key."
     if row.get("provider_limit") and not by_hand:
         return _provider_spent(row["provider_limit"])
+    if more > cap:
+        return (f"{CAP_SETTING} is ${cap:.2f} and one call could cost ${more:.2f}, so nothing can run on the API key. "
+                "Raise it, or set occasions.route to subscription.")
     if counted >= cap:
         return (f"This month's limit for the API key is reached: about ${counted:.2f} of ${cap:.2f}. The reader waits "
                 f"for the next month (UTC), or until {CAP_SETTING} is raised.")
@@ -376,28 +467,32 @@ def _elsewhere(home: Path | str, env: Mapping[str, str]) -> str | None:
                 "one of them is switched on.")
     if env.get("ANTHROPIC_BASE_URL"):
         return "Finding when lessons applied needs a direct connection to Anthropic, and ANTHROPIC_BASE_URL is set."
+    if re.search(r"(?im)^\s*(x-api-key|authorization)\s*:", env.get("ANTHROPIC_CUSTOM_HEADERS", "")):
+        return ("ANTHROPIC_CUSTOM_HEADERS signs every call in with a key or token of its own, so these calls would not "
+                "be paid for as set. Take that line out of it.")
     return None
 
 
 def _refusal(home: Path | str, job: str, now: datetime, *, env: Mapping[str, str], present: bool,
-             by_hand: bool = False) -> str | None:
+             by_hand: bool = False, setting: str | None = None, model: str | None = None) -> str | None:
     """*env* is the environment of the process that would make the call."""
     if why := _elsewhere(home, env):
         return why
-    if route(home, job) != "api":
+    setting = setting or _setting(home)
+    if setting != "api" or job not in _API_JOBS:
         from .. import ask
 
         # As the seam leaves it: with a key of ours, an exported one is taken out.
-        left = {**env, _CHILD_KEY: ""} if present or _setting(home) == "api" else env
+        left = {**env, _CHILD_KEY: ""} if present or setting == "api" else env
         why = ask.billing_route(left)
         return f"These calls are set to use the plan login, but {why}." if why else None
     if not present:
         return _NO_KEY
-    why = _no_price(cast(str, settings.resolve_setting(home, settings.by_name("models.occasions"))[0]))
-    if why:
+    model = model or cast(str, settings.resolve_setting(home, settings.by_name("models.occasions"))[0])
+    if why := _no_price(model):
         return why
     try:
-        return _spent(home, _row(_read(_path(home)), _month(now)), by_hand=by_hand)
+        return _spent(home, _row(_read(_path(home)), _month(now)), by_hand=by_hand, more=_worst(model, 0))
     except _UNREADABLE:
         return _NO_RECORD
 
@@ -439,12 +534,8 @@ def status(home: Path | str, now: datetime) -> dict[str, Any]:
 def sentence(home: Path | str, now: datetime) -> str:
     """:func:`status` in plain words."""
     now_ = status(home, now)
-    if now_["route"] == "api":
-        spent = "an unknown amount" if now_["usd"] is None else f"about ${now_['usd']:.2f}"
-        text = (f"In use: the API key. Key present: {'yes' if now_['key_present'] else 'no'}. "
-                f"Spent this month: {spent} of ${now_['cap']:.2f}.")
-    else:
-        text = "In use: the plan login."
-        if now_["usd"]:
-            text += f" The API key was used earlier this month: about ${now_['usd']:.2f} of ${now_['cap']:.2f}."
+    spent = "an unknown amount" if now_["usd"] is None else f"about ${now_['usd']:.2f}"
+    text = (f"In use: {'the API key' if now_['route'] == 'api' else 'the plan login'}. "
+            f"API key present: {'yes' if now_['key_present'] else 'no'}. "
+            f"Spent on the key this month: {spent} of ${now_['cap']:.2f}.")
     return f"{text} {now_['why']}" if now_["why"] else text

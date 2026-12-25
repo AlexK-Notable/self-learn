@@ -399,7 +399,7 @@ DOCTOR_ROWS = (
     # because of the operating system.
     "git-identity",
     "inactive-here",
-    # S-NEXT-billing: how the nightly reader is paid for.
+    # S-263: how the nightly reader is paid for.
     "reader-billing",
     # S-107 amended 2026-10-31: present only when the overseer reads the
     # setting as off although nobody wrote off.
