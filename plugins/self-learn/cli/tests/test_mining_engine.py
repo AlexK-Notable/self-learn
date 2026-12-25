@@ -514,6 +514,33 @@ def _flagged(monkeypatch, rid: str, turn: int = 2) -> None:
     monkeypatch.setattr(engine.flags_mod, "flag_rules", fake)
 
 
+def test_session_inventory_limits_flags_and_marks_fires(home, root, backend, tmp_path):
+    from test_mining_tools import put
+
+    present, absent, skill = "lrn-0000aaa1", "lrn-0000aaa2", "lrn-0000aaa3"
+    trigger = "The check failed on the export path."
+    put(home, skill, status="routed", scope="skill:inspect", bucket="skills/inspect", trigger=trigger)
+    for rid in (present, absent):
+        put_record(home, rid, status="routed", trigger=trigger)
+    # A delivered skill rule need not have a matching Skill call on the main log.
+    for sid, ids in (("known-0001", [present, skill]), ("empty-0002", []), ("older-0003", None)):
+        rows = session_rows(sid, host(tmp_path))
+        if ids is not None:
+            rows.append({"type": "attachment", "timestamp": _ts(sid, 8), "attachment": {
+                "type": "instructions", "files": [{"content": f"- Test. *({rid})*"} for rid in ids]}})
+        write_session(root, sid, rows)
+        backend.answers[sid] = output(rule_checks=[{
+            "record": present, "outcome": "suspected-compliance", "situation": {"line": 4}, "action": None,
+        }])
+    result = run(home)
+    plans = [json.loads(p.read_text()) for p in (run_dir(result) / "plans").glob("*.json")]
+    assert {p["session"]: {f["record"] for f in p["flags"]} for p in plans} == {
+        "known-0001": {present, skill}, "empty-0002": set(), "older-0003": {present, absent}}
+    assert result.fires == 2
+    assert {e["origin"]: e["presence"] for e in telemetry.read_events(home) if e["kind"] == "fire"} == {
+        "transcript:known-0001#L4": "present", "transcript:older-0003#L4": "unknown"}
+
+
 def test_e5_a_rule_check_spools_a_fire_the_steward_reads(home, root, backend, tmp_path, monkeypatch):
     rid = "lrn-0000aaa5"
     put_record(home, rid, status="routed")
@@ -1123,9 +1150,14 @@ def test_a_failed_fire_spool_waits_and_spools_once_next_run(home, root, backend,
         first = run(home)
     assert len(backend.specs) == 1 and first.fires == 0 and cursor(path)["lines"] == 7
     assert not [e for e in telemetry.read_events(home) if e.get("kind") == "fire"]
+    # The next sweep can establish absence before the earlier answer lands.
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"type": "attachment", "timestamp": _ts(sid, 8),
+                                 "attachment": {"type": "instructions", "files": []}}) + "\n")
     again = run(home)
     assert len(backend.specs) == 1 and again.fires == 1
-    assert len([e for e in telemetry.read_events(home) if e.get("kind") == "fire"]) == 1
+    event, = [e for e in telemetry.read_events(home) if e.get("kind") == "fire"]
+    assert event["presence"] == "absent"
 
 
 def test_a_failed_recurrence_spool_waits_and_spools_once_next_run(home, root, backend, tmp_path, monkeypatch):

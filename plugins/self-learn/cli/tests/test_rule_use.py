@@ -122,11 +122,17 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
     record.set_last_confirmed(last[:10])
     record.write(path)
     _tracked(home, [
-        {"kind": "fire", "record": old, "ts": first, "outcome": "complied",
+        {"kind": "fire", "record": old, "ts": first, "outcome": "complied", "presence": "present",
          "origin": f"transcript:{SESSION_A}#L1"},
         {"kind": "fire", "record": live, "ts": last, "outcome": "suspected-violation",
          "origin": f"transcript:{SESSION_A}/subagents/agent-a#L4"},
-        {"kind": "fire", "record": live, "ts": last, "action": f"transcript:{SESSION_B}#L4"},
+        {"kind": "fire", "record": live, "ts": last, "presence": "present", "action": f"transcript:{SESSION_B}#L4"},
+        {"kind": "fire", "record": old, "ts": first, "outcome": "complied",
+         "origin": f"transcript:{SESSION_A}#L2"},
+        {"kind": "fire", "record": live, "ts": last, "outcome": "complied", "presence": "absent"},
+        {"kind": "fire", "record": live, "ts": first, "outcome": "complied", "presence": "unknown",
+         "origin": f"transcript:{SESSION_A}#L3"},
+        {"kind": "fire", "record": live, "ts": first, "outcome": "complied"},
         {"kind": "fire", "record": old, "ts": days_ago(8)},
         {"kind": "recurrence-suspect", "record": live, "ts": first, "nonce": "accepted"},
         {"kind": "recurrence-suspect", "record": live, "ts": last, "nonce": "open"},
@@ -137,6 +143,8 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
     assert before["ok"], before
     assert before["data"]["observed_since"] is None
     assert all(r["reached"]["sessions"] is None for r in before["data"]["rows"])
+    initial = next(r for r in before["data"]["rows"] if r["id"] == live)
+    assert initial["judged"]["checks"] == 2 and initial["judged_unknown"]["checks"] == 4
     root = tmp_path / "transcripts"
     warn = {"type": "attachment", "timestamp": last, "attachment": {
         "type": "hook_additional_context", "content": [f"self-learn {hook.id}: check"]}}
@@ -159,6 +167,8 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
     assert row["set_off"]["observable"] is False and row["set_off"]["sessions"] is None
     assert row["judged"] == {"checks": 3, "kept": 1, "broken": 1, "unsure": 1,
                              "sessions": 2, "first_at": first, "last_at": last}
+    assert row["judged_absent"]["checks"] == row["judged_absent"]["kept"] == 2
+    assert row["judged_unknown"]["checks"] == row["judged_unknown"]["kept"] == 2
     assert row["came_back"] == {"reported": 3, "accepted": 1, "dismissed": 1,
                                 "open": 2, "open_in_window": 1, "last_at": last}
     assert row["still_holding"] == {"last_at": last[:10]}

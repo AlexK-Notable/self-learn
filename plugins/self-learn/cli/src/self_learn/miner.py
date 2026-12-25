@@ -57,7 +57,7 @@ from . import attribution, gitops, intents, invocation, provenance, provider, re
 from .primitives import chrono, fsops, locks
 from . import transcript_lines
 from . import reconcile as reconcile_mod
-from . import skill_loads
+from . import rule_evidence, skill_loads
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
 from .hosts import HostsError, capture_host_path, load_hosts
 from .import_common import existing_origins
@@ -65,6 +65,7 @@ from .ledger import discover_buckets, home_state, home_state_message, resolve_ho
 from .ledger_ops import LedgerOpsError, bucket_dir_for_scope, bucket_project_path, create_record, record_title
 from .mining import check as check_mod
 from .mining import engine as engine_mod
+from .mining import flags as mining_flags
 from .mining import tasks as mining_tasks
 from .mining import tools as mining_tools
 from .mining import uuids as mining_uuids
@@ -2298,16 +2299,19 @@ def _land_rule_check(st: _Landing, check: dict) -> str:
         st.moments.add(moment)
         _outcome(result, origin, "fire-already-known", record=rid, reason="this fire is already spooled or tracked")
         return DROPPED
-    _write_event(st, "fire", rid, origin, uuid, **_fire_payload(check))
+    _write_event(st, "fire", rid, origin, uuid, **_fire_payload(home, check))
     st.moments.add(moment)
     result.fires += 1
     _outcome(result, origin, "fire-spooled", record=rid, check=check["outcome"])
     return LANDED
 
 
-def _fire_payload(check: dict) -> dict:
+def _fire_payload(home: Path, check: dict) -> dict:
+    present = rule_evidence.presence(home, check["situation"]["ref"]["session"])
+    presence = "unknown" if present is None else "present" if check["record"] in present else "absent"
     action = check.get("action")
-    return {"outcome": check["outcome"], "action": _ref_origin(action["ref"]) if action else None}
+    return {"outcome": check["outcome"], "presence": presence,
+            "action": _ref_origin(action["ref"]) if action else None}
 
 
 def _intent_moment(output: str, item: dict, origin: str) -> str | None:
@@ -2418,7 +2422,7 @@ def _finish_intent(st: _Landing, intent: dict, kind: str, item: dict, cwd: str |
         _outcome(result, origin, "dropped-invalid", record=rid, reason=f"the record its {output} names is gone")
         return DROPPED
     if output == "fire":
-        _write_event(st, "fire", str(rid), origin, moment, **_fire_payload(item))
+        _write_event(st, "fire", str(rid), origin, moment, **_fire_payload(st.home, item))
         result.fires += 1
         _outcome(result, origin, "fire-spooled", record=rid, check=item["outcome"])
     else:
@@ -3621,7 +3625,8 @@ def _run_session_engine(
             try:
                 plan = engine_mod.plan_session(
                     s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
-                    spine_tokens=cfg.spine_tokens, index=index, records=records,
+                    spine_tokens=cfg.spine_tokens, index=index,
+                    records=mining_flags.for_session(home, s.session_id, records),
                     # a preview's tools read its own copy of the index, never the live file
                     index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
                     if preview else None,

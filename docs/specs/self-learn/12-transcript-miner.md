@@ -1068,8 +1068,13 @@ credentials or private input, even when it matches no secret-scan pattern.
 `mining.tools.stretches(entries, sent)` creates work-only documents from
 assistant text, tool names/string inputs and result edges, excluding the
 person's turns, agent-written briefs and relays. `mining.flags.flag_rules`
-compares those documents with routed records: Trigger for behavior,
-Fact plus Context for knowledge. User scope always qualifies; project
+compares those documents with live routed records, using Trigger for behavior
+and Fact plus Context for knowledge. Before ranking, the nightly reader limits
+the candidates to ids recorded in the parent session, including its subagents
+(11 §4.3). A readable empty inventory gives no flags. Evidence of delivery
+supersedes guesses about scope, even when a skill was opened by a subagent.
+
+Only when presence is unknown does the reader infer scope. User scope always qualifies; project
 scope requires the cwd to be inside the registered host when resolvable;
 unknown project buckets remain eligible. Skill scope requires a matching
 Skill call or `skills/<name>/` in the session. Superseded rules are excluded.
@@ -1345,8 +1350,10 @@ suppresses it), routed spools a `recurrence-suspect` (basis `miner-match`),
 rejected bumps the resurface counter and, at three, lands the rejected
 lesson's own text again as a new pending record, anything else is
 `skipped-resolved`. A rule check spools a `fire` `{record, origin, outcome,
-action?, moment?}` against a routed record only, once per `(record,
-origin)`; a recurrence-suspect is `{record, origin, basis, moment?}`
+presence, action?, moment?}` against a routed record only, once per `(record,
+origin)`. At spooling, including replay, `presence` records what the sweep
+knows about that id in the situation's parent session (`present`, `absent`
+or `unknown`). A recurrence-suspect is `{record, origin, basis, moment?}`
 (`moment`: the moment's uuid, fix round 7). Fires
 and recurrence-suspects are the miner's output, not usage telemetry: a spool
 that fails raises. Within one run a sighting or rule check of one record at

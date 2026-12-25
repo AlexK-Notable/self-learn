@@ -1,5 +1,5 @@
-"""U-pointer (the reachability emitter): per-destination, per-record
-proof that a compiled canon file would actually be LOADED by a session —
+"""U-pointer (the reachability emitter): per-record configuration checks
+and separate observations of delivery to recent sessions —
 distinct from ``_check_drift`` ("did the write land?") and from
 ``_check_reach`` ("does the `reference` pointer name the target?", wholly
 owned, never touched here).
@@ -45,14 +45,16 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import domain
+from . import domain, rule_evidence
 from .compilers import has_paths_key, read_paths_frontmatter
 from .hook_compiler import hook_event
 from .hosts import HostsError, load_hosts
 from .ledger import Bucket, discover_buckets
 from .ledger_ops import bucket_project_path, glob_reaches
+from .primitives import chrono
 from .records import Record, RecordError
 from .verbs import (
     _project_rules_dir,
@@ -61,7 +63,10 @@ from .verbs import (
     managed_target_for,
 )
 
-__all__ = ["Instrument", "Verdict", "VerdictList", "read_instrument", "reachability_rows"]
+__all__ = ["Instrument", "Verdict", "VerdictList", "read_instrument", "reachability_rows",
+           "REACH_WINDOW_DAYS", "observation_summary", "observation_text"]
+
+REACH_WINDOW_DAYS = 30
 
 #: §5.6: the destinations this unit's domain covers. `reference` is
 #: wholly owned by `_check_reach` + `report._reference_shelf` (§3, §9.1)
@@ -83,6 +88,26 @@ class Verdict:
     state: str
     reason: str
     detail: str
+    observed_sessions: int | None = None
+    delivery_gap: bool = False
+
+
+def observation_summary(rows: list[Verdict]) -> dict[str, int]:
+    unknown = sum(r.observed_sessions is None for r in rows)
+    none = sum(r.observed_sessions == 0 for r in rows)
+    return {"window_days": REACH_WINDOW_DAYS, "seen": len(rows) - unknown - none,
+            "none": none, "unknown": unknown, "gaps": sum(r.delivery_gap for r in rows)}
+
+
+def observation_text(counts: dict[str, int]) -> str:
+    if not counts["seen"] and not counts["none"]:
+        return f"No rule delivery data for the last {counts['window_days']} days."
+    text = (f"In the last {counts['window_days']} days, sessions received {counts['seen']} rule(s). "
+            f"{counts['none']} reached no observed session. Delivery was unknown for {counts['unknown']}.")
+    if counts["gaps"]:
+        text += (f" Of the rules seen in zero sessions, {counts['gaps']} were configured "
+                 "and in place before the window.")
+    return text
 
 
 class VerdictList(list):
@@ -704,6 +729,8 @@ def _verdict_for(
     instrument: Instrument,
     user_claude_md: Path,
     skills_root: Path | None,
+    evidence: rule_evidence.Window,
+    since: datetime,
 ) -> Verdict:
     variant = _variant_for(destination, routing)
 
@@ -733,6 +760,13 @@ def _verdict_for(
         if elsewhere is not None:
             state, reason, detail = INACTIVE, "os", elsewhere
 
+    counts = evidence.for_lesson(record.id)
+    # A silent guard leaves no trace. Its registration cannot tell us
+    # whether it ran, even with a complete instruction inventory.
+    sessions = counts.sessions if counts is not None else None
+    if destination == "hook" and sessions == 0:
+        sessions = None
+    placed = chrono.to_dt(routing.get("routed_at"))
     return Verdict(
         record_id=record.id,
         bucket=bucket.path.relative_to(home).as_posix(),
@@ -743,6 +777,8 @@ def _verdict_for(
         state=state,
         reason=reason,
         detail=detail,
+        observed_sessions=sessions,
+        delivery_gap=state == "reachable" and sessions == 0 and placed is not None and placed < since,
     )
 
 
@@ -751,6 +787,7 @@ def reachability_rows(
     claude_dir: Path,
     *,
     user_claude_md: Path | None = None,
+    configuration_only: bool = False,
 ) -> list[Verdict]:
     """§4.3: the ONE entry point. `user_claude_md` defaults to
     `claude_dir / "CLAUDE.md"` — never `DEFAULT_USER_CLAUDE_MD`, never
@@ -763,7 +800,8 @@ def reachability_rows(
     `status == "routed"`, `superseded_by is None`,
     `destination in ("skill-md", "claude-md", "new-skill", "hook")`.
     `reference` is excluded (§3, §9.1) by construction — it is simply not
-    in that destination set."""
+    in that destination set. A caller with its own observation window
+    can request configuration only, leaving delivery unknown."""
     home = Path(home)
     claude_dir = Path(claude_dir)
     resolved_user_claude_md = (
@@ -771,6 +809,10 @@ def reachability_rows(
     )
 
     instrument = read_instrument(claude_dir)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    since = now - timedelta(days=REACH_WINDOW_DAYS)
+    evidence = (rule_evidence.Window() if configuration_only else
+                rule_evidence.window(home, days=REACH_WINDOW_DAYS, now=now))
     try:
         skills_root = load_hosts(home).skills_root
     except HostsError:
@@ -806,6 +848,8 @@ def reachability_rows(
                     instrument,
                     resolved_user_claude_md,
                     skills_root,
+                    evidence,
+                    since,
                 )
             )
 

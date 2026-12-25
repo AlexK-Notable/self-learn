@@ -5195,9 +5195,13 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   messages. An unconditional rules file has no observable trigger. Only
   hooks have warning and block totals. A silent hook leaves
   no trace. Unobservable figures have `observable: false` and null counts.
-  `judged` is a sample of the nightly reader's opinions from filed `fire`
-  events, including predecessor checks, with no proof of presence or
-  compliance. In `came_back`, `open` counts undecided `recurrence-suspect`
+  `judged` counts the nightly reader's sampled opinions from filed `fire`
+  events with evidence of presence. `judged_absent` and `judged_unknown`
+  give the same figures separately for absence and unknown presence.
+  All three include predecessor checks. For older events without `presence`,
+  consult the session inventory for the original id before following any
+  replacement. Even a credited check cannot prove compliance.
+  In `came_back`, `open` counts undecided `recurrence-suspect`
   nonces of any age. All other fields use the original report time within the
   window, with `reported = accepted + dismissed + open_in_window`.
   Only judgements follow replacements. `still_holding.last_at` gives the

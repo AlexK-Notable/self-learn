@@ -388,6 +388,13 @@ finished look-back and at least one session with complete coverage in the
 window. Otherwise the count is null. A session with unread history cannot
 establish absence.
 
+**Presence at a rule check.** A new `fire` carries `presence` from the
+situation's parent session when the event is spooled. A known inventory
+gives `present` or `absent` for the checked lesson id. Missing or incomplete
+coverage gives `unknown`. This field records session-wide delivery, which
+can occur after the action. The reader's outcome remains a separate opinion.
+The `rule-use` read credits only present checks (02, `rule-use`).
+
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
 writes `moment` when the cited entry has a UUID. All four miner event paths
@@ -501,6 +508,22 @@ prints the split in place of the "by destination" line, and a "last 30
 days" line; `routed_live` rows carry `variant` and `rules_topic`. The web
 UI's Health page shows both lines from these keys and names a rule in a
 rules file as that file, never as "Your instructions".
+
+**Configuration and delivery (2026-12-24).** The `surface_reach` block
+keeps its configuration counts and row states. Each row also gives
+`observed_sessions`, the number of distinct local parent sessions with
+delivery of that id in the last 30 days (`REACH_WINDOW_DAYS`, rolling UTC).
+Use §4.3's coverage rule for zero. Unknown coverage and silent hooks
+give null. A configured, reachable rule has a `delivery_gap` only when
+its current `routing.routed_at` predates the window and the count is zero.
+This can happen simply because no one worked in the relevant project.
+
+`observation` gives `window_days` and counts of rules with positive
+delivery (`seen`), zero delivery (`none`) and unknown delivery (`unknown`).
+`gaps` counts the subset of `none` with a delivery gap. The text report
+and health check distinguish those observations from reach by configuration.
+The health check names the affected ids. Only configuration determines its
+exit status and the placement premise.
 
 **Event ordering (audit v2 — replaces v1's ancestry rule):** "before/
 after routing" is decided by **event `ts` vs `routing.routed_at`**
