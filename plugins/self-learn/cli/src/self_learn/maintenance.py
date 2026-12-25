@@ -38,8 +38,15 @@ is still as the failed write left it (:func:`verbs.pending_warn_hook_placements`
 person changed or deleted since. Nothing is placed because of a file's
 state alone.
 
-What it writes. The ledger only through ``recompile`` (which takes its own
-locks), and one cache file, ``<cache>/maintenance/recompile.json``: when the
+Empty markers in a file git tracks. Before anything else the job takes
+self-learn's empty marker pair out of each plain host's tracked file whose
+last lesson has left (:func:`verbs.drop_empty_tracked_regions`): self-learn
+can never write a lesson there again. The change is left uncommitted, with
+the project notice every such removal leaves; the files are named in
+``regions_removed``.
+
+What it writes. The ledger only through ``recompile`` and that cleanup (each
+takes its own locks), and one cache file, ``<cache>/maintenance/recompile.json``: when the
 last attempt began, the targets it found, the ones it recorded and the ones
 it could not, with why. ``--selftest`` reads that file to say what is left,
 and stops telling a person to run ``recompile`` while the host process runs
@@ -113,6 +120,8 @@ class MaintenanceResult:
     #: placed.
     hooks_pending: dict[str, str] = field(default_factory=dict)
     hooks_placed: list[str] = field(default_factory=list)
+    #: The tracked files whose empty marker pair this run took out.
+    regions_removed: list[str] = field(default_factory=list)
 
 
 def state_path(cache_dir: Path) -> Path:
@@ -164,11 +173,30 @@ def _clip(text: str) -> str:
     return text if len(text) <= _REASON_LIMIT else text[: _REASON_LIMIT - 3] + "..."
 
 
-def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> MaintenanceResult:
-    """One maintenance recompile. The marker is written when the attempt
-    starts, so a run that crashes waits a day instead of looping every tick."""
-    from . import selfcheck, verbs  # late: both are heavy, and serve imports this module
+def _drop_empty_regions(home: Path) -> list[str]:
+    """The empty-marker cleanup, pushed like the recompile's commit. A
+    failure is logged and tomorrow's run tries again; the recompile below
+    never waits on it."""
+    from . import verbs
 
+    warnings: list[str] = []
+    removed: list[str] = []
+    try:
+        head_before = verbs.ledger_head(home)
+        removed = [str(path) for path in verbs.drop_empty_tracked_regions(
+            home, commit_note=COMMIT_NOTE, warnings=warnings)]
+        if verbs.ledger_head(home) != head_before:
+            verbs.publish_after_run(home, head_before)
+    except Exception as exc:  # noqa: BLE001 -- the managed-target repair still runs
+        warnings.append(f"could not clear empty markers — {_clip(str(exc))}")
+    for line in warnings:
+        print(f"serve: maintenance: {line}", file=sys.stderr)
+    return removed
+
+
+def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> MaintenanceResult:
+    """One maintenance run. The marker is written when the attempt
+    starts, so a run that crashes waits a day instead of looping every tick."""
     home = Path(home)
     stamp = chrono.now_iso(
         datetime.fromtimestamp(now, timezone.utc) if now is not None else None
@@ -178,6 +206,16 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     for notice in skill_scripts.audit(home):
         print("serve: maintenance " + notice, file=sys.stderr)
     script_box.prune(cache_dir, now=now)
+    regions_removed = _drop_empty_regions(home)
+    result = _recompile_unrecorded(home, cache_dir, stamp)
+    result.regions_removed = regions_removed
+    return result
+
+
+def _recompile_unrecorded(home: Path, cache_dir: Path, stamp: str) -> MaintenanceResult:
+    """The narrowed recompile and its cache record (module docstring)."""
+    from . import selfcheck, verbs  # late: both are heavy, and serve imports this module
+
     found = selfcheck.unrecorded_targets(home)
     targets = [str(t) for t in found]
     # S-133: placed warning hooks the current compiler would
