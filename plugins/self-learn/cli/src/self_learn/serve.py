@@ -417,15 +417,6 @@ def take_mine_request(cache_dir: Path) -> bool:
     return True
 
 
-def _drop_mine_request(cache_dir: Path, why: str) -> None:
-    """Remove a request nothing will run for, and say why (serve's journal and
-    its error output)."""
-    with contextlib.suppress(OSError):
-        if take_mine_request(cache_dir):
-            _append_serve_journal(cache_dir, {"status": "mine-request-dropped", "why": why})
-            print(f"serve: the request to mine now was dropped: {why}.", file=sys.stderr)
-
-
 def _mine_request_stamp(cache_dir: Path) -> tuple[int, int] | None:
     try:
         found = _mine_request_path(cache_dir).stat()
@@ -434,9 +425,65 @@ def _mine_request_stamp(cache_dir: Path) -> tuple[int, int] | None:
     return found.st_ino, found.st_mtime_ns
 
 
-def mine_on_hold(cache_dir: Path) -> bool:
-    """Whether a failing due check is holding the mine job right now."""
-    return _held_cause(cache_dir, "mine", time.time()) is not None
+#: The request file the last tick looked at (:func:`_mine_request_stamp`): only
+#: a different one ends a wait early, so no file can make the ticks spin.
+_seen_request: tuple[int, int] | None = None
+
+#: A request file that could not be removed. Nothing ever runs from it.
+_stuck_request: tuple[int, int] | None = None
+
+
+def record_refused_mine(cache_dir: Path, why: str) -> None:
+    """One `mine-request-dropped` row in serve's journal: the mine a person
+    asked for did not start, and why. :func:`refused_mine` reads it back."""
+    _append_serve_journal(cache_dir, {"status": "mine-request-dropped", "why": why, "epoch": time.time()})
+
+
+def refused_mine(cache_dir: Path) -> dict[str, str] | None:
+    """``{at, why}`` of the last request to mine that came to nothing (`mine
+    status`, and so Home), or ``None`` once a later request waits or a later
+    run has begun. Read-only."""
+    from .attention import _tail_jsonl  # attention imports serve lazily too
+
+    rows = _tail_jsonl(cache_dir / SERVE_JOURNAL_FILENAME)
+    row = next((r for r in reversed(rows) if r.get("status") == "mine-request-dropped"), None)
+    if row is None or not isinstance(row.get("epoch"), (int, float)):
+        return None
+    if miner._last_attempt_age_secs() <= time.time() - row["epoch"] or mine_request_waiting(cache_dir):
+        return None
+    return {"at": str(row.get("at")), "why": str(row.get("why"))}
+
+
+def _claim_mine_request(cache_dir: Path) -> bool:
+    """:func:`take_mine_request` for the host. A file that cannot be removed
+    is reported once and remembered: it is never run from, not even when a
+    later tick does manage to remove it, and the nightly mine goes on."""
+    global _stuck_request
+    stamp = _mine_request_stamp(cache_dir)
+    if stamp is not None and stamp == _stuck_request:
+        with contextlib.suppress(OSError):
+            take_mine_request(cache_dir)
+        return False
+    try:
+        return take_mine_request(cache_dir)
+    except OSError as exc:
+        _stuck_request = stamp
+        print(f"serve: the request to mine now could not be removed — {_short_cause(exc)}; "
+              "nothing runs from it.", file=sys.stderr)
+        record_refused_mine(cache_dir, "the request itself could not be cleared away")
+        return False
+
+
+def _drop_mine_request(cache_dir: Path, why: str) -> None:
+    """Remove a request nothing will run for, and say why."""
+    if _claim_mine_request(cache_dir):
+        record_refused_mine(cache_dir, why)
+        print(f"serve: the request to mine now was dropped: {why}.", file=sys.stderr)
+
+
+def mine_hold_cause(cache_dir: Path) -> str | None:
+    """The failed check that holds the mine job right now, or ``None``."""
+    return _held_cause(cache_dir, "mine", time.time())
 
 
 # --------------------------------------------------------------- restart
@@ -596,12 +643,10 @@ def _consider_restart(home: Path, cache_dir: Path, watch: _CodeWatch, *,
 def _wait_between_ticks(stop: threading.Event, secs: float, home: Path,
                         cache_dir: Path, watch: _CodeWatch, *, pid: int) -> None:
     """Wait *secs*, or less: a stop, a restart request, and a request to mine
-    now are each noticed within about a second. Only a mine request that
-    arrives during this wait ends it early; one already here was left while
-    the tick's jobs ran, and the next tick takes it at its ordinary time, so a
-    file that cannot be removed never makes the ticks spin."""
+    now are each noticed within about a second. A mine request ends the wait
+    at once when the last tick has not seen it, so one left while that tick's
+    jobs ran is taken as soon as they are done."""
     deadline = time.monotonic() + secs
-    already_here = _mine_request_stamp(cache_dir)
     while not stop.is_set():
         if os.name == "nt":
             from . import _serve_windows
@@ -613,7 +658,7 @@ def _wait_between_ticks(stop: threading.Event, secs: float, home: Path,
                 _consider_restart(home, cache_dir, watch, pid=pid, tick_secs=secs)
             except Exception as exc:  # cache failure must not stop scheduling
                 print(f"serve: restart check failed — {_short_cause(exc)}", file=sys.stderr)
-        if _mine_request_stamp(cache_dir) not in (None, already_here):
+        if _mine_request_stamp(cache_dir) not in (None, _seen_request):
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1959,15 +2004,35 @@ def _run_mine_job(home: Path, *, trigger: str = "serve") -> "miner.MineResult":
     return miner.run(home, trigger=trigger)
 
 
-def _mine_as_asked(home: Path, cache_dir: Path) -> "miner.MineResult":
+def _mine_as_asked(home: Path, cache_dir: Path, *, only_asked: bool) -> "miner.MineResult":
     """The mine job as the tick starts it. A request to mine now is taken
     HERE, once the heartbeat already names the mine as running: a click finds
     either the request still waiting or the mine running, never a moment
     between the two. Any mine takes it, the nightly one too: one run answers
-    both. The run is journaled ``manual`` when a person asked for it."""
-    if take_mine_request(cache_dir):
-        return _run_mine_job(home, trigger="manual")
+    both. The run is journaled ``manual`` when a person asked for it, and one
+    that then finds the run lock taken, or the miner switched off, is recorded
+    as refused, since the miner's own journal has no row for either.
+
+    *only_asked*: the request is the sole reason the mine is due. If it is
+    gone by now, another host answered it, and nothing runs."""
+    if mine_request_waiting(cache_dir) and _claim_mine_request(cache_dir):
+        result = _run_mine_job(home, trigger="manual")
+        if result.status in _REFUSED_WHY:
+            record_refused_mine(cache_dir, _REFUSED_WHY[result.status])
+        return result
+    if only_asked:
+        return miner.MineResult(status="busy")
     return _run_mine_job(home)
+
+
+#: The same for a hold, with the failed check that causes it.
+HELD_WHY = "that job is on hold after a failed check ({})"
+
+#: Why a run a person asked for did nothing, by the status it came back with.
+_REFUSED_WHY = {
+    "busy": "another read of your sessions was already running",
+    "disabled": "reading your sessions is switched off",
+}
 
 
 def _run_worker_job(home: Path) -> "worker.RunResult":
@@ -2259,26 +2324,35 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
 
     A person's request (`mine kick`) IS a command: it skips staleness and
     cooldown too, and only `miner.enabled` and a hold on the job stop it. It
-    is then dropped, with the reason in serve's journal; the heartbeat's
-    `next_job`, which Home shows, names either one."""
+    is then dropped, and `mine status` (so Home) says why."""
+    global _seen_request
+    _seen_request = _mine_request_stamp(cache_dir)  # first: nothing before it can fail
     ran: list[JobRecord] = []
     poked = _consume_poke(cache_dir)
-    request_seen = _mine_request_stamp(cache_dir) is not None
-    requested = request_seen and mine_request_waiting(cache_dir, now=now)
-    if request_seen and not requested:
-        _drop_mine_request(cache_dir, "it was too old")
+    requested = _seen_request not in (None, _stuck_request) and mine_request_waiting(cache_dir, now=now)
+    if _seen_request is not None and not requested:
+        _drop_mine_request(cache_dir, "the request was over 12 hours old, or could not be read")
+    only_asked = False
+
+    def mine_due() -> bool:
+        nonlocal only_asked
+        if (
+            poked and _mine_is_due(cache_dir, now, ignore_schedule=True, home=home)
+        ) or _mine_is_due(cache_dir, now, home=home):
+            return True
+        only_asked = requested and miner.miner_enabled(home)
+        return only_asked
+
     with _worker_autokick_disabled():
         if _due_or_hold(
             "mine",
             home,
             cache_dir,
             now,
-            lambda: (requested and miner.miner_enabled(home))
-            or (poked and _mine_is_due(cache_dir, now, ignore_schedule=True, home=home))
-            or _mine_is_due(cache_dir, now, home=home),
+            mine_due,
         ):
             mine_record = run_one_job(
-                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir)), pid=pid, tick_secs=tick_secs, home=home
+                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir, only_asked=only_asked)), pid=pid, tick_secs=tick_secs, home=home
             )
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
@@ -2296,7 +2370,7 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
         elif requested:
             cause = _held_cause(cache_dir, "mine", now)
             _drop_mine_request(
-                cache_dir, "the miner is switched off" if cause is None else f"the mine job is on hold ({cause})"
+                cache_dir, _REFUSED_WHY["disabled"] if cause is None else HELD_WHY.format(cause)
             )
         # S-112: the host policy, at most once a day and only when
         # a registration does not follow it, before the premise sweep, so a

@@ -490,6 +490,10 @@ the run found nothing due and held — this is NOT a failure, and before
 FW-85 it was indistinguishable from `0`; `6` a STOP intent blocked the
 run before it started — a different cause from the verb table's `6`
 above, with the same consequence: nothing was written; `64` usage.
+The two kicks only start work and return, so their `0` means a run was
+asked for or started, not that it did anything: `mine kick`'s `requested`
+and `spawned`, `worker kick`'s `spawned`. `self-learn mine status` shows
+how the mine ended, or why it never started.
 Before FW-85, a held run and an actually-successful run both returned
 `0`, so a wrapper script or a human glancing at `$?` could not tell
 "nothing to do" from "something happened" — `EXIT_HELD` is the fix, not

@@ -36,6 +36,7 @@ expressed in config or by unsetting the key.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -2798,7 +2799,7 @@ def _spawn_run(home: Path, *, no_push: bool = False, trigger: str = "kick") -> i
             cwd=str(home), env=env, log_path=miner_dir() / "miner.log",
         )
         if child.in_job:
-            log(f"run pid {child.pid} did not break away from an enclosing job; "
+            _log_launch(f"run pid {child.pid} did not break away from an enclosing job; "
                 "it will end with that job")
         return child.pid
     with open(miner_dir() / "miner.log", "a", encoding="utf-8") as out:
@@ -2818,16 +2819,24 @@ def _spawned_path() -> Path:
     return miner_dir() / "miner.spawned"
 
 
-def _note_spawned(pid: int) -> None:
-    """Remember the detached run just started, for the moments before it holds
-    ``miner.lock``. The run is already going: a failed write is only logged."""
+def _log_launch(message: str) -> None:
+    """:func:`log` for a detached run already going: a log that cannot be
+    written must not turn the launch into a failure."""
+    with contextlib.suppress(OSError):
+        log(message)
+
+
+def _note_spawned(pid: int, message: str) -> None:
+    """Log the detached run just started, and remember its process for the
+    moments before it holds ``miner.lock``. Neither can fail the launch."""
+    _log_launch(message)
     try:
         fsops.atomic_write(_spawned_path(), str(pid), fsync=False, preserve_mode=False)
     except OSError as exc:
-        log(f"the detached run's process id was not saved ({exc})")
+        _log_launch(f"the detached run's process id was not saved ({exc})")
 
 
-def spawned_pid() -> int | None:
+def _spawned_pid() -> int | None:
     """The process of the last detached run started from here, whether or not
     it still lives; ``None`` when there is none on record."""
     try:
@@ -2840,7 +2849,7 @@ def spawned_pid() -> int | None:
 def _spawned_run_starting() -> bool:
     """Whether a detached run was started moments ago and still lives: it may
     not have taken ``miner.lock`` yet."""
-    pid = spawned_pid()
+    pid = _spawned_pid()
     if pid is None:
         return False
     try:
@@ -2866,20 +2875,28 @@ def _lock_is_held() -> bool:
     return False
 
 
-def kick(home: Path | str, *, no_push: bool = False) -> str:
+class MineKick(NamedTuple):
+    """What :func:`kick` did; ``pid`` is the detached run's, when it started one."""
+
+    outcome: str
+    pid: int | None = None
+
+
+def kick(home: Path | str, *, no_push: bool = False) -> MineKick:
     """``mine kick``: a person asks for a mining run now and does not wait for
     it (Home's "Run now"). When the host is alive the run is the host's own
     mine job, in its job slot; otherwise it is a detached ``mine run``. Unlike
     :func:`maybe_kick`, which every verb ticks, neither how recently a mine ran
     nor the attempt cooldown nor ``miner.autokick`` (the watchdog's switch)
-    stops it. Returns:
+    stops it. Outcomes:
 
-    - ``requested``: left for the host, which takes it within a tick, or when
-      the job it is running ends;
+    - ``requested``: left for the host, which takes it at once, or as soon as
+      the jobs it is busy with are done;
     - ``spawned``: no host, so a detached run was started;
     - ``waiting``: a request is already waiting; nothing was added;
     - ``running``: a run is under way (or just starting); nothing was added;
-    - ``held``: the host is holding the mine job after a failed due check;
+    - ``held``: the mine job is on hold after a failed due check, whether or
+      not the host is up now; the cause is recorded for `mine status`;
     - ``disabled``: ``miner.enabled`` is off.
 
     ``no_push`` reaches a detached run only, as with :func:`maybe_kick`: the
@@ -2888,9 +2905,9 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
         from .primitives import capabilities
 
         if not capabilities.AVAILABLE["background"]:
-            return "disabled"
+            return MineKick("disabled")
     if not miner_enabled(home):
-        return "disabled"
+        return MineKick("disabled")
     from . import serve as serve_mod  # circular at module level: see maybe_kick
 
     cache_dir = worker.cache_dir(home)
@@ -2903,25 +2920,27 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
             # The host marks the mine as running before it takes the request
             # (serve._mine_as_asked), so in this order one of the two is seen.
             if host and serve_mod.mine_request_waiting(cache_dir):
-                return "waiting"
+                return MineKick("waiting")
             if host and (serve_mod.read_heartbeat(cache_dir) or {}).get("running") == "mine":
-                return "running"
+                return MineKick("running")
             if _spawned_run_starting() or _lock_is_held():
-                return "running"
+                return MineKick("running")
+            cause = serve_mod.mine_hold_cause(cache_dir)
+            if cause is not None:
+                serve_mod.record_refused_mine(cache_dir, serve_mod.HELD_WHY.format(cause))
+                return MineKick("held")
             if host:
-                if serve_mod.mine_on_hold(cache_dir):
-                    return "held"
                 serve_mod.request_mine(cache_dir)
-                return "requested"
+                return MineKick("requested")
             # What a host that is gone never took: this run answers it.
-            serve_mod.take_mine_request(cache_dir)
+            with contextlib.suppress(OSError):
+                serve_mod.take_mine_request(cache_dir)
             # An attempt from here on, so no verb's watchdog and no host that
             # starts meanwhile adds a run of its own before the child marks it.
             (miner_dir() / "miner.last-attempt").touch()
             pid = _spawn_run(Path(home), no_push=no_push, trigger="manual")
-            _note_spawned(pid)
-            log(f"kick: a person asked for a run; no host is up, so it runs detached (pid {pid})")
-            return "spawned"
+            _note_spawned(pid, f"kick: a person asked for a run; no host is up, so it runs detached (pid {pid})")
+            return MineKick("spawned", pid)
 
 
 def _last_attempt_age_secs() -> float:
@@ -2994,8 +3013,7 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
                 serve_mod.request_poke(worker.cache_dir(home))
                 return "poked"
             pid = _spawn_run(Path(home), no_push=no_push)
-            _note_spawned(pid)
-            log(f"watchdog: last run >24h — spawned run (pid {pid})")
+            _note_spawned(pid, f"watchdog: last run >24h — spawned run (pid {pid})")
             return "spawned"
         finally:
             lease.release()

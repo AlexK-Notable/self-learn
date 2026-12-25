@@ -1453,7 +1453,7 @@ async def worker_kick(request: Request) -> Response:
     back to Front.
 
     This does NOT hold the server resident for the whole analysis pass
-    (Y-14; ``mine_run`` below does not either): per 08 §7.1, ``self-learn
+    (Y-14): per 08 §7.1, ``self-learn
     worker kick`` touches ``worker.dirty``, takes ``worker.spawn.lock``,
     and — unless a coalescing window is already open — ``setsid``-spawns
     the real ``worker run --coalesce`` DETACHED before returning. The

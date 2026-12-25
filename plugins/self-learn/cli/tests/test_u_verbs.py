@@ -1541,8 +1541,8 @@ class TestProd:
         unchanged, exit 0 only when this call brought a run about. The web
         UI reads the outcome, and a detached run's pid, from this object."""
         monkeypatch.setenv("SELF_LEARN_HOME", str(env2.home))
-        monkeypatch.setattr(cli.miner, "kick", lambda home, **kw: outcome)
-        monkeypatch.setattr(cli.miner, "spawned_pid", lambda: 4242)
+        pid = 4242 if outcome == "spawned" else None
+        monkeypatch.setattr(cli.miner, "kick", lambda home, **kw: cli.miner.MineKick(outcome, pid))
         assert cli.main(["mine", "kick", "--json"]) == expect_rc
         data = json.loads(capsys.readouterr().out)
         assert data == {"command": "mine kick", "outcome": outcome, "ok": True,

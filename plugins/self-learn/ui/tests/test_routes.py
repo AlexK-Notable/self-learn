@@ -3745,7 +3745,26 @@ class TestMineRunSaysWhatCameOfTheClick:
         sb = make_env(tmp_path)
         c, runner = make_client(sb)
         runner.queue_result(RunResult(0, stdout='{"outcome": "x&y"}'))
-        assert c.post("/mine/run", headers={"HX-Request": "true"}).headers["hx-redirect"] == "/"
+        r = c.post("/mine/run", headers={"HX-Request": "true"})
+        assert runner.calls == [["mine", "kick", "--json"]]
+        assert r.headers["hx-redirect"] == "/"
+
+    def test_home_says_that_an_accepted_read_never_started(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from self_learn_ui import ledger as ledger_mod
+
+        sb = make_env(tmp_path)
+        status = {"last_run": None, "stale": False, "runs": []}
+        monkeypatch.setattr(ledger_mod, "mine_status", lambda home, **kw: ledger_mod.CliRead(data=status))
+        c, _runner = make_client(sb)
+        page = c.get("/").text
+        assert 'formaction="/mine/run"' in page and "did not start" not in page
+        status = {**status, "refused_request": {
+            "at": "2026-12-24T14:02:00+00:00", "why": "another read of your sessions was already running"}}
+        c, _runner = make_client(sb)
+        page = c.get("/").text
+        assert "did not start: another read of your sessions was already running." in page
 
 
 # --------------------------------------------------- Y-24: near-miss promote

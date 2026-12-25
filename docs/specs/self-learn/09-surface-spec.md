@@ -2487,7 +2487,11 @@ removed the last competing workstream — the build gate is open.*
   limit of the server's applies to the run, and Home opens on one line
   saying what came of the click, from the verb's `outcome`: asked for,
   started, already asked for, already running, on hold, or switched
-  off. The run is then followed in the Jobs section and the run list.)* Mined pending records carry a
+  off. The run is then followed in the Jobs section and the run list; an
+  accepted request that never became a run is named there with its reason
+  (`mine status`'s `refused_request`). The refresh watcher also watches the
+  miner's and the host's cache journals, so an open Home shows either end
+  even when the ledger did not change.)* Mined pending records carry a
   "mined" provenance badge on rows and Detail (from `list --json
   .source`, 08 §1 edit) — provenance display, zero behavioral
   difference (12's L0 rung: mined cards adjudicate identically).

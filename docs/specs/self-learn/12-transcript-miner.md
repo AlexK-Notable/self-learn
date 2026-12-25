@@ -624,19 +624,25 @@ old §4).
   it leaves one request, `serve.mine-request` in the cache, and the host
   runs it as its own mine job: same job slot, lock, journal, heartbeat
   and worker follow-up. An idle host notices it within about a second; a
-  busy one after the job it is running, at its next tick. With no host it
+  busy one takes it as soon as the jobs of its current tick are all done,
+  not after the one running now. With no host it
   starts a detached `mine run`, as the watchdog does. Either way the run
   is journaled `trigger: manual`. It is a command where the watchdog's
   poke is a hint: staleness and the 2 h attempt cooldown do not apply.
-  `miner.enabled`, a hold on the mine job and the run lock do. Outcomes:
+  `miner.enabled`, an unexpired hold on the mine job (with or without a
+  host up) and the run lock do. Outcomes:
   `requested` | `spawned` (exit 0), `waiting` | `running` | `held` |
   `disabled` (exit 10, nothing added), as `outcome` under `--json`. One
   click gives at most one run: a request already waiting or a run under
   way adds none, and the host removes the request before the run starts,
-  so a host that dies in it does not mine again from it. A request older
-  than 12 hours is dropped, and so is one the host finds switched off or
-  held when it gets to it; `serve.journal.jsonl` says why, and the
-  heartbeat's `next_job`, which Home shows, names the switch or the hold.
+  so a host that dies in it does not mine again from it. A request comes
+  to nothing when it is held, older than 12 hours, switched off, finds
+  another run holding the lock, or its file cannot be removed. Each of
+  those writes one `mine-request-dropped` row to `serve.journal.jsonl`;
+  `mine status` carries the newest as `refused_request` (`{at, why}`)
+  until a later run begins or a later request waits, and Home shows it at
+  the overnight read. A request file that cannot be read or removed never
+  stops the nightly mine, and nothing ever runs from it.
 - **R3 · Web-UI rider (binds 09/10 when G-3 builds):** the miner pane
   is a pure reader of the run journal plus exactly one action endpoint
   (force-run). All insight questions — last run, caught, skipped,

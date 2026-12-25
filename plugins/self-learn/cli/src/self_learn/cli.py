@@ -2148,16 +2148,21 @@ def mine_status_json() -> dict:
     canaries = miner.read_canaries_summary()
     if canaries is not None:
         payload["canaries"] = canaries
+    # A run a person asked for that never started (`mine kick`), until a later
+    # run or request.
+    refused = serve.refused_mine(serve.cache_dir_readonly())
+    if refused is not None:
+        payload["refused_request"] = refused
     return payload
 
 
 #: `mine kick`'s outcomes (:func:`miner.kick`) in words, for the terminal.
 _MINE_KICK_WORDS = {
-    "requested": "the host process starts it within a minute, or when the job it is running ends",
+    "requested": "the host process starts it within a minute, or once the jobs it is busy with are done",
     "spawned": "no host process is up, so it runs on its own; `self-learn mine status` shows how it ends",
     "waiting": "a run was already asked for and has not started yet; nothing was added",
     "running": "a run is already under way; nothing was added",
-    "held": "the host process holds the mine job after a failed check; `self-learn doctor invocation` names the cause",
+    "held": "the mine job is on hold after a failed check; `self-learn mine status` names the cause",
     "disabled": "the miner is switched off (miner.enabled)",
 }
 
@@ -2167,12 +2172,12 @@ def _cmd_mine_kick(home: Path, args: argparse.Namespace) -> int:
     envelope and exit codes (0 only when this call brought a run about). A
     detached run's process id rides along as `pid`."""
     try:
-        outcome = miner.kick(home, no_push=worker.no_push_requested())
+        outcome, child = miner.kick(home, no_push=worker.no_push_requested())
     except OSError as exc:
         print(f"self-learn mine kick: no run was asked for: {exc}", file=sys.stderr)
         return 1
     if args.as_json:
-        pid = {"pid": miner.spawned_pid()} if outcome == "spawned" else {}
+        pid = {"pid": child} if child is not None else {}
         print(json.dumps({"command": "mine kick", "outcome": outcome, "ok": True, **pid}))
     else:
         print(f"mine kick: {outcome} ({_MINE_KICK_WORDS[outcome]})")
@@ -2292,6 +2297,9 @@ def _cmd_mine(args: argparse.Namespace) -> int:
         entries = miner.read_journal()
         last = miner.last_run_iso() or "never (on this machine)"
         print(f"miner last run: {last}" + ("  ⚠ STALE (>36h)" if miner.stale() else ""))
+        refused = serve.refused_mine(serve.cache_dir_readonly())
+        if refused is not None:
+            print(f"the run asked for at {refused['at']} did not start: {refused['why']}")
         if not entries:
             print("no journaled runs yet")
             return EXIT_OK
