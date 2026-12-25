@@ -941,7 +941,9 @@ class TestKeys:
         obs = premises.run_probe(
             {"kind": f"{name[-4:]}-key", "path": f"~/{name}", "key": "k"}, fakes.env(timeout=1)
         )
-        assert obs.state == OBS_UNAVAILABLE and ("parsed" in obs.reason or "memory" in obs.reason), obs
+        # Which limit trips first is the interpreter's: a time-out, the memory
+        # cap, or (Python 3.13 on CI) the parser's own nesting limit.
+        assert obs.state == OBS_UNAVAILABLE and any(w in obs.reason for w in ("parsed", "memory", "nests too deeply")), obs
         assert premises.blocked_probe_count() == 0
 
     def test_a_section_is_compared_but_never_shown(self, fakes):
