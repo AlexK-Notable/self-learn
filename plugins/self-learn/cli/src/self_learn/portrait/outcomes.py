@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .. import attention, attention_packet, attribution, cases, execution_evidence, gitops, record_page, workspace
+from .. import attention, attention_packet, attribution, cases, execution_evidence, gitops, record_page, user_model, workspace
 from ..primitives import chrono
 from . import decided, foresight, moments, voice
 
@@ -51,7 +51,8 @@ def _rows(value: Any) -> list[dict]:
 
 def _case(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
-    if "um-" not in text and not _APPLIED.search(text):
+    if ("um-" not in text and "supersedes: case-" not in text and "superseded_by: case-" not in text
+            and not _APPLIED.search(text)):
         return {"refs": [], "applied": []}
     try:
         header, body = cases._split_frontmatter(text)
@@ -97,7 +98,7 @@ def _run(path: Path) -> dict:
             matches = origins.get((lesson, verb), set())
             case = effect.get("case") or (next(iter(matches)) if len(matches) == 1 else None)
             if case:
-                hooks.append((str(case), attention.item_id("decided.hook-activated", f"{lesson}@{effect['at']}")))
+                hooks.append((str(case), lesson, attention.item_id("decided.hook-activated", f"{lesson}@{effect['at']}")))
     return {"verdicts": verdicts, "hooks": hooks}
 
 
@@ -109,21 +110,25 @@ def _history(path: Path) -> dict:
 
 def _event(row: dict, at: str, by: str | None, action: str, result: str | None = None, **extra: Any) -> None:
     if isinstance(by, str) and by in _WHO and at and at >= row["at"]:
+        if extra.get("lesson") and len(row["lessons"]) > 1:
+            part = f"one of {len(row['lessons'])} lessons"
+            action = (action.replace("the lesson", part, 1) if "the lesson" in action else f"{action} for {part}")
         row["events"].append({"at": at, "by": by, "result": result, "text": f"{_WHO[by]} {action}.", **extra})
 
 
 def _observations(row: dict, case: dict, verdicts: dict, answers: dict, items: dict) -> None:
-    for p in case["presented"]:
-        # 'overseer respond' updates the outcome of a *reading* shown
-        # alongside the case. Even covering=decision can mean that here.
-        if (p.get("to") == "human" and p.get("covering") in ("decision", "all")
-                and p.get("via") in ("cli", "review-ui", "teach")):
-            if p.get("outcome") == "agreed":
-                _event(row, _at(p.get("at")), "human", "agreed with the decision", "stood", ref=p.get("id"))
-            elif p.get("outcome") == "corrected":
-                _event(row, _at(p.get("at")), "human", "corrected the decision", "reversed", ref=p.get("id"))
+    # Observation order breaks ties within the same second. In particular
+    # an owner can correct a decision and then agree with it.
+    presented = {str(p.get("id")): p for p in case["presented"] if p.get("to") == "human"
+                 and p.get("covering") in ("decision", "all") and p.get("via") in ("cli", "review-ui", "teach")}
     for obs, when, by, kind, text in case["observations"]:
         at = _at(when)
+        # An overseer-conversation presentation can be about a reading alone.
+        if kind == "presented" and (p := presented.get(obs)):
+            if p.get("outcome") == "agreed":
+                _event(row, at, "human", "agreed with the decision", "stood", ref=obs)
+            elif p.get("outcome") == "corrected":
+                _event(row, at, "human", "corrected the decision", "reversed", ref=obs)
         held = verdicts.get((row["case"], obs))
         if kind == "examined" and by == "overseer" and held is not None:
             _event(row, at, by, "upheld the decision" if held else "found the decision wrong",
@@ -138,8 +143,9 @@ def _observations(row: dict, case: dict, verdicts: dict, answers: dict, items: d
             item = re.fullmatch(r"user overturned (att-[0-9a-f]{12}) in the inbox", text[:match.start()])
             if item and item[1] in items:
                 row["events"] = [e for e in row["events"] if e.get("ref") != ref]
-                _event(row, at, "human", "asked self-learn to reconsider the decision in your inbox",
-                       "reversed", ref=ref, **answer)
+                # The writer uses "overturned" even for an approving reply.
+                _event(row, at, "human", "answered self-learn about the decision in your inbox",
+                       ref=ref, reply=True, **answer)
             elif not any(e.get("ref") == ref for e in row["events"]):
                 _event(row, at, "human", "gave an answer linked to the decision", ref=ref, **answer)
 
@@ -159,6 +165,10 @@ def _answers(home: Path, rows: dict) -> dict:
         if not isinstance(ref, str) or not isinstance(words, str) or not words or workspace.secret_rule(words):
             continue
         found[ref] = {"quote": words}
+        # Inbox answers.ref is just the first case, even for a whole run.
+        # Only its observations tell us which current cases received it.
+        if isinstance(s.get("source"), dict) and s["source"].get("surface") == "inbox":
+            continue
         answer = s.get("answers")
         if isinstance(answer, dict) and (row := rows.get(str(answer.get("ref")))):
             _event(row, _at(s.get("at")), "human", "answered self-learn about the decision", ref=ref, quote=words)
@@ -169,24 +179,37 @@ def _answers(home: Path, rows: dict) -> dict:
     return found
 
 
-def _inbox(home: Path, rows: dict, hooks: list) -> dict:
+def _inbox(home: Path, rows: dict, hooks: list, files: dict) -> dict:
     """The inbox also shows entire runs. A reply there reaches every cited
-    case, so only recognise an overturn of an item unique to this case."""
-    items = {key: {attention.item_id(kind, key) for kind in ("decided.instruction-line", "decided.always-loaded")}
-             for key in rows}
-    effects = [(case, item, "the hook") for case, item in hooks]
+    case. Only a reply to an individual item can speak for that decision."""
+    items: dict[str, set[str]] = defaultdict(set)
+    effects = [(case, item, "the hook", lesson) for case, lesson, item in hooks]
     ctx = attention._Ctx(home, home, attention._now(), True, [], [], [], [], [])
     for skill in attention._src_skills(home, ctx):
-        effects.extend((ref, skill["id"], "the skill change") for ref in skill["refs"])
-    for case, item, what in effects:
+        effects.extend((ref, skill["id"], "the skill change", None) for ref in skill["refs"])
+    for case, item, what, lesson in effects:
+        items[case].add(item)
         if case not in rows:
             continue
-        items[case].add(item)
         for turn in _journal(workspace.transcript_path(home, item)):
             if turn.get("kind") in ("undo", "redo") and turn.get("role") in ("user", "agent"):
                 undo = turn["kind"] == "undo"
                 _event(rows[case], _at(turn.get("at")), "human" if turn["role"] == "user" else "agent",
-                       ("undid " if undo else "restored ") + what, "reversed" if undo else "stood", ref=item)
+                       ("undid " if undo else "restored ") + what, "reversed" if undo else "stood", ref=item, lesson=lesson)
+    # An old inbox item keeps its id. Its answer lands on the current
+    # successor, even across cases that cited no conclusion.
+    for key in rows:
+        seen = set()
+        current = key
+        while current not in seen:
+            seen.add(current)
+            items[key].update(attention.item_id(kind, current)
+                              for kind in ("decided.instruction-line", "decided.always-loaded"))
+            items[key].update(items[current])
+            previous = files[current].get("supersedes")
+            if not isinstance(previous, str) or files.get(previous, {}).get("successor") != current:
+                break
+            current = previous
     return items
 
 
@@ -197,39 +220,70 @@ _MUTATION = re.compile(
 
 
 @lru_cache(maxsize=2)
-def _changes(home: Path, head: str) -> dict:
-    """One history walk. Pair a sheet's commit with the *next* change to
-    that lesson. A second rejection, even unattributed, ends the first's
-    claim to a subsequent reopen. A merge also breaks the chain."""
-    result = gitops._git(home, "log", "--first-parent", "-z", "--format=%P%x00%cI%x00%s%x00%b", head)
+def _changes(home: Path, head: str) -> tuple[dict, dict]:
+    """Pair each sheet commit with the next change on the same lesson.
+    Hook switches have their own history within the life of a placement.
+    A merge or a new placement ends the old one's claim to later events."""
+    result = gitops._git(home, "log", "--first-parent", "--reverse", "-z", "--format=%P%x00%cI%x00%s%x00%b", head)
     if result.returncode:
         raise gitops.GitOpsError("Cannot read lesson history")
     fields = iter(result.stdout.split("\0"))
-    changes, following = {}, {}
+    changes, previous = {}, {}
+    switches = defaultdict(list)
     for parents, when, subject, body in zip(fields, fields, fields, fields):
         if " " in parents:
-            following.clear()
+            previous.clear()
             continue
         match = _MUTATION.fullmatch(subject)
-        if not match:
+        if not match or "(skill rename " in subject:
             continue
         verb, lesson = match.groups()
         ref = execution_evidence.parse_trailers(body)
-        if ref and lesson in following:
-            changes[ref.case_id, lesson, "route" if verb == "reroute" else verb] = following[lesson]
         note, trailers = attribution._final_block(body)
-        by = trailers.get("By")
-        words = note.split("\n\nswept: ")[0] if by == "human" and not note.startswith("swept: ") else ""
-        following[lesson] = (verb, _at(when), by, ref.case_id if ref else None,
-                             words if words and not workspace.secret_rule(words) else None)
-    return changes
+        by, at = trailers.get("By"), _at(when)
+        prior = previous.get(lesson)
+        if verb.startswith("hook "):
+            if not prior:
+                continue
+            key, _ = prior
+            if key[2] == "route":
+                history = switches[key]
+                # The initial activation is part of the route. Only turning
+                # a disabled hook back on is evidence of a restoration.
+                if verb == "hook deactivate" or history:
+                    history.append((at, by, verb == "hook deactivate"))
+            continue
+        if prior:
+            key, due = prior
+            words = note.split("\n\nswept: ")[0] if by == "human" and not note.startswith("swept: ") else ""
+            changes[key] = (verb, at, by, ref.case_id if ref else None,
+                            words if words and not workspace.secret_rule(words) else None, due)
+        if ref:
+            key = (ref.case_id, lesson, "route" if verb == "reroute" else verb)
+            due = _at(subject.partition(" until ")[2]) if verb == "defer" else ""
+            previous[lesson] = (key, due)
+        else:
+            previous.pop(lesson, None)
+    return changes, dict(switches)
+
+
+def _hook_events(row: dict, lesson: str, history: list) -> None:
+    """An inbox undo runs the same verb as the terminal, then seals a
+    workspace row. Keep that row, which also names the item, once."""
+    sealed = [e for e in row["events"] if e.get("lesson") == lesson and e.get("ref")]
+    for at, by, off in history:
+        result = "reversed" if off else "stood"
+        if sealed and (sealed[0]["by"], sealed[0]["result"]) == (by, result) and at <= sealed[0]["at"]:
+            sealed.pop(0)
+            continue
+        _event(row, at, by, "turned off the hook" if off else "turned the hook back on", result, lesson=lesson)
 
 
 def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
     try:
-        changes = _changes(home, gitops.head_sha(home)) if (home / ".git").exists() else {}
+        changes, switches = _changes(home, gitops.head_sha(home)) if (home / ".git").exists() else ({}, {})
     except (gitops.GitOpsError, OSError, UnicodeError):
-        changes = {}
+        changes, switches = {}, {}
     timeline = defaultdict(list)
     for key, case in files.items():
         for when, lesson, verb in case["applied"]:
@@ -255,22 +309,28 @@ def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
             later = events[index + 1:index + 3]
             # A direct successor link orders even receipts in the same second.
             # Otherwise require an unambiguous next receipt on the same lesson.
-            change = changes.get((key, lesson, original))
-            if change:
-                verb, when, actor, successor, words = change
+            origin = (key, lesson, original)
+            change = changes.get(origin)
+            if change and change[2] in _WHO:
+                verb, when, actor, successor, words, due = change
             else:
                 direct = [e for e in events if e[0] >= at and e[1] == files[key]["successor"]
                           and files[e[1]]["supersedes"] == key]
                 if len(direct) == 1:
                     when, successor, verb = direct[0]
+                    # A sheet calls a move "route". On older ledgers only
+                    # the commit says reroute and only the receipt names who.
+                    if change and change[0] == "reroute" and original == verb == "route":
+                        verb = "reroute"
                 elif (later and later[0][0] > at and (not index or events[index - 1][0] != at)
                       and (len(later) == 1 or later[0][0] != later[1][0])):
                     when, successor, verb = later[0]
                 else:
                     when, successor, verb = "", None, ""
                 actor = files[successor]["actor"] if successor else None
-                words = None
+                words, due = None, ""
             if original == "route":
+                _hook_events(row, lesson, switches.get(origin, []))
                 if lesson in paths:
                     repeated = decided._stamped(paths[lesson], _LESSONS, _history)
                     for stamp in repeated.get("at", []):
@@ -279,8 +339,15 @@ def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
                                                   "text": "The problem came up again after self-learn put the lesson to use."})
                 if verb == "retire":
                     _event(row, when, actor, _ACTION[verb], lesson=lesson, successor=successor)
-            if verb in _UNDO[original] and successor != key:
-                _event(row, when, actor, _ACTION[verb], "reversed", lesson=lesson, successor=successor, note=words)
+            if verb not in _UNDO[original] or successor == key:
+                continue
+            # A receipt never records the deadline. Once due, a lesson
+            # already belongs to the queue even if still marked deferred.
+            if verb == "undefer" and not (due and when < due):
+                continue
+            strengthened = verb == "reroute" and actor in ("steward", "overseer")
+            _event(row, when, actor, _ACTION[verb], None if strengthened else "reversed",
+                   lesson=lesson, successor=successor, note=words)
 
 
 def _decisions(home: Path) -> list[dict]:
@@ -305,18 +372,17 @@ def _decisions(home: Path) -> list[dict]:
         verdicts.update(run.get("verdicts", {}))
         hooks.extend(run.get("hooks", []))
     answers = _answers(home, rows)
-    items = _inbox(home, rows, hooks)
+    items = _inbox(home, rows, hooks, files)
     _lessons(home, files, rows, paths)
     for key, row in rows.items():
         _observations(row, files[key], verdicts, answers, items[key])
         row["events"].sort(key=lambda e: e["at"])
-        # A decision once reversed did not stand uninterrupted, even after
-        # a redo. Retain every later event, giving the person's reversal
-        # priority over another agent's disagreement for the rethink.
-        reversed_by = [e for e in row["events"] if e["result"] == "reversed"]
-        answer = (next((e for e in reversed(reversed_by) if e["by"] == "human"), None)
-                  or next(iter(reversed_by), None)
-                  or next((e for e in reversed(row["events"]) if e["result"] == "stood"), None))
+        # An explicit owner decision, including a redo, outweighs an agent's
+        # review. Replies and other context never settle the question.
+        judged = [e for e in row["events"] if e["result"]]
+        answer = (next((e for e in reversed(judged) if e["by"] == "human"), None)
+                  or next((e for e in judged if e["result"] == "reversed"), None)
+                  or next(reversed(judged), None))
         row["result"] = answer["result"] if answer else "not known"
         row["answer"] = answer
     return sorted(rows.values(), key=lambda r: (r["at"], r["case"]), reverse=True)
@@ -329,10 +395,11 @@ def by_line(home: Path) -> dict[str, list[dict]]:
         # The original question and reason are for the rethink. The page
         # gets the existing sentence, unless a name would expose an id.
         del row["question"], row["because"]
-        for field in ("about", "decided"):
-            text = row[field] or ""
-            if voice.ID.search(text) or voice.about_them(text):
-                row[field] = None
+        for part in [row, *row["events"]]:
+            for field in ("about", "decided", "note", "choice"):
+                text = part.get(field) or ""
+                if voice.ID.search(text) or voice.about_them(text):
+                    part[field] = None
         for key in row["from"]:
             found.setdefault(key, []).append(row)
     return found
@@ -364,25 +431,52 @@ def record(rows: list[dict]) -> str:
     return " ".join(parts)
 
 
+def _revisions(refs: list[str], entries: dict) -> str:
+    changes = []
+    for ref in dict.fromkeys(refs):
+        key, _, revision = ref.partition("@")
+        entry = entries.get(key)
+        if entry is None:
+            changes.append(f"{ref} is missing from today's model.")
+        elif entry.get("status") != "CURRENT":
+            changes.append(f"{ref} is no longer in force.")
+        elif revision and revision != f"r{entry['r']}":
+            changes.append(f"The case used {ref}. Today's model shows {key}@r{entry['r']}.")
+    return " ".join(changes)
+
+
 def reversals(home: Path) -> list[dict]:
     """One case per reversed decision. Only for the rethink, never in
     prediction statistics. The original question and reason are agent text."""
+    rows = [r for r in _decisions(home) if r["result"] == "reversed"]
+    if not rows:
+        return []
+    entries = {e["id"]: e for group in user_model.show(home)["containers"].values() for e in group}
     out = []
-    for row in _decisions(home):
-        if row["result"] != "reversed":
-            continue
+    for row in rows:
         answer = row["answer"]
         did = answer["text"]
-        for field, label in (("quote", "Your words"), ("choice", "Your choice"), ("note", "Recorded note")):
-            if answer.get(field):
-                did += f" {label}: {answer[field]}"
+        if answer.get("note"):
+            did += f" Recorded note: {answer['note']}"
+        # An individual answer supplies context for an independently
+        # established reversal, never the verdict or the actor.
+        reply = next((e for e in reversed(row["events"]) if e.get("reply")), {})
+        for field, label in (("quote", "Your words"), ("choice", "Your choice")):
+            if reply.get(field):
+                did += f" {label}: {reply[field]}"
+        # Two clicks on the same item in one second can have equal fields.
+        index = next(i for i, event in enumerate(row["events"]) if event is answer)
+        for event in row["events"][index + 1:]:
+            if event["result"]:
+                did += f" Later: {event['text']}"
         out.append({"decision": row["case"], "moment": row["case"], "at": answer["at"], "verdict": "reversed",
                     "basis": [answer["at"], answer["by"], answer.get("ref"), answer.get("lesson")],
                     "topic": row["about"], "situation": row["question"], "guessed": row["decided"],
                     "actor": row["actor"], "because": row["because"], "from": row["from"], "refs": row["refs"],
-                    "by": answer["by"], "did": did, "quote": answer.get("quote"), "successor": answer.get("successor"),
-                    "why": f"The {row['actor']} made a real decision from the cited conclusions. Judge whether those conclusions misled the agent. "
-                           "An agent's objection alone says nothing about what the owner wanted."})
+                    "by": answer["by"], "did": did, "quote": reply.get("quote"), "successor": answer.get("successor"),
+                    "why": (f"The {row['actor']} made a real decision from the cited conclusions. "
+                            "Judge whether those conclusions misled the agent. An agent's objection alone "
+                            "says nothing about what the owner wanted. " + _revisions(row["refs"], entries)).strip()})
     return out
 
 
