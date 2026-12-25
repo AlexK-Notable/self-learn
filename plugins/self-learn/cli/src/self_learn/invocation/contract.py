@@ -486,6 +486,11 @@ class SessionSpec:
     #: defaulted; it sits before `resume_session_id` so the ask lane's
     #: pin on the last two fields still holds.
     model: str | None = None
+    #: S-NEXT-billing: which of the occasions jobs this session is
+    #: ("reader", "checker"), the only ones `occasions.route` may pay for with
+    #: the API key. The seam reads the key itself (`occasions/billing.py`), so
+    #: a spec never holds it. `None` -- every other producer -- is the plan login.
+    billing_job: str | None = None
     #: 2026-10-31 (attention round, design r2 §3.3): continue THIS earlier
     #: Claude Code session (the options carry `resume=<id>`), so one turn
     #: of a conversation is one seam session. `None` -- every producer but

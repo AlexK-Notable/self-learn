@@ -6464,6 +6464,44 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.
 
+### 3a.18 What the nightly reader may spend *(S-NEXT-billing)*
+
+`occasions.route` (§3a.17) decides who pays for the nightly reader and for the
+agent that re-checks its findings: the plan login (`subscription`, the default)
+or an API key (`api`). Every other model call stays on the plan login whatever
+it says. How the key travels is in 17 §1d.
+
+`occasions.api_monthly_usd` (float, default `200.0`, tier C, no environment or
+process override) is the most the key may be charged in one calendar month in
+UTC, by self-learn's own estimate. Zero allows no calls. Negative and
+nonfinite values are refused.
+
+- **The record** is `<cache>/occasions/api-spend.json`, private, one row per
+  month: `api` and `subscription`, each `{usd, calls, input, cache_write_5m,
+  cache_write_1h, cache_read, output}`; `open`, the calls started and not yet
+  settled, each at its worst cost; and `provider_limit`, the day Anthropic
+  refused the key for want of money. Only `api` and `open` count towards the
+  limit. It never holds the key or anything made from it.
+- **Booking.** Before a call starts, the most it may cost is booked under a
+  lock, so parallel calls cannot cross the limit together: every character as
+  one token and 20,000 tokens of Claude Code's own instructions, at the dearest
+  input price, and 60,000 tokens of output. When it ends, the larger of the
+  estimate from its usage and Claude Code's own figure replaces the booking. A
+  call that ends without usage, or never ends, keeps its booking.
+- **Prices** are one table in `occasions/billing.py`, which names its source
+  and date. A model that is not in it may not run on the key.
+- **A record that is missing or cannot be read stops the calls.** It never
+  counts as zero. `api-spend.lock` beside it holds one byte once a record has
+  been written, which is how a missing record is told from a first run.
+- **Anthropic's own refusal** (17 §1d) stops the calls for the rest of the UTC
+  month, or until `config set occasions.api_monthly_usd` is run again, the same
+  figure included. A run started by hand may try once.
+
+A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes to
+today, null for every setting but `occasions.route`, where it says the route in use,
+whether there is a key, the month's estimate against the limit and, when the
+reader may not run, why. `doctor settings` and the settings page show the same line.
+
 ## 4. Managed sections (the compile targets' contract)
 
 Compilers own exactly the region between their markers, and nothing else:

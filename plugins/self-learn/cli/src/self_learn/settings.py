@@ -1190,6 +1190,24 @@ REGISTRY: tuple[Setting, ...] = (
         description="automatically title lessons and weekly reports",
         tier="C",
     ),
+    # Occasions (S-NEXT-store). Billing and unattended work belong to the user.
+    Setting(
+        "occasions.reader_enabled", None, "occasions", "reader_enabled", "bool", False,
+        "read new work each night to find when lessons applied", tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.route", None, "occasions", "route", "str", "subscription",
+        "pay for these model calls with the Claude subscription or Anthropic API credits",
+        validate=lambda v: v if v in ("subscription", "api") else None,
+        validate_hint="must be subscription or api", tier="C", override_channel=False,
+    ),
+    # S-NEXT-billing. Real money: what the nightly reader may spend on the API key.
+    Setting(
+        "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
+        "monthly limit in US dollars for the nightly reader on the API key (0 allows no calls)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
     Setting(
         name="user_model.enabled",
         env_var=None,
@@ -1940,6 +1958,10 @@ REGISTRY: tuple[Setting, ...] = (
         direction="env-first",
     ),
     Setting(
+        "models.occasions", "SELF_LEARN_OCCASIONS_MODEL", "models", "occasions", "str", "sonnet",
+        "model for finding and checking when lessons applied", direction="env-first",
+    ),
+    Setting(
         name="models.title",
         env_var="SELF_LEARN_TITLE_MODEL",
         config_section="models",
@@ -2445,6 +2467,18 @@ def _fold_note(home: Path | str, setting: Setting, source: str) -> str | None:
     return f"{parsed!r} folded to {final!r}"
 
 
+def _now_line(home: Path | str, setting: Setting) -> str | None:
+    """What a setting comes to right now, where its value alone does not say:
+    for `occasions.route`, the route in use and this month's estimate."""
+    if setting.name != "occasions.route":
+        return None
+    from datetime import datetime, timezone
+
+    from .occasions import billing  # deferred: it imports this module
+
+    return billing.sentence(home, datetime.now(timezone.utc))
+
+
 def preflight(home: Path | str) -> list[SettingRow]:
     """`doctor settings`'s single source of truth (mirrors `provider.
     preflight`'s `Doc-0`: computes every row, prints nothing).
@@ -2505,7 +2539,8 @@ def preflight(home: Path | str) -> list[SettingRow]:
                 SettingRow(
                     name=setting.name,
                     verdict="INFO",
-                    detail=f"{setting.name} = {value!r} ({source}){note_suffix}",
+                    detail=f"{setting.name} = {value!r} ({source}){note_suffix}"
+                    + (f" -- {now}" if (now := _now_line(home, setting)) else ""),
                 )
             )
     for key in unknown_keys(home):
@@ -2848,6 +2883,8 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         # (not hedged as "e.g.") -- `None` unless the answering rung's
         # raw value was actually folded by `validate`, or read as off (above).
         "note": note,
+        # S-NEXT-billing: one plain line on the setting's state today, or null.
+        "now": _now_line(home, setting),
         # What config.yaml holds for this key, as written: null when it holds
         # none. An environment variable, an override or an inactive setting
         # can leave it without effect.

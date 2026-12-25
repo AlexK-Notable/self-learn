@@ -731,3 +731,17 @@ class TestSettingsSetMalformedConfigYamlErrorStripTrim:
             "self-learn config set: sdk.max_turns: already a int, not a mapping "
             "-- refusing to write sdk.max_turns.worker over it"
         )
+
+
+def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) -> None:
+    """S-NEXT-billing: the route in use and the month's estimate, in the
+    CLI's own words, and nothing of the key."""
+    sb = make_env(tmp_path)
+    _write_config(sb.ledger, "occasions", "route", "api")
+    monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
+    client, _ = make_client(sb)
+    r = client.get("/settings?group=limits")
+    row = _row_html(r.text, "setting-row-occasions-route")
+    assert "In use: the API key. Key present: yes. Spent this month: about $0.00 of $200.00." in row
+    assert "placeholder-ours" not in r.text
+    assert "data-setting-now" not in _row_html(r.text, "setting-row-occasions-api_monthly_usd")

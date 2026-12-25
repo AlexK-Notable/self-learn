@@ -80,6 +80,7 @@ from . import (
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
+from .occasions import billing
 from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
@@ -250,6 +251,10 @@ def write_heartbeat(
         "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
     }
+    if billing.key_present():
+        # S-NEXT-billing: only that there is one, for `doctor` and the
+        # settings page, which run in processes that do not have it.
+        body["api_key"] = True
     if running is not None:
         # 2026-09-26: the job running right now and since when (epoch
         # seconds). Absent between jobs; every existing key is unchanged.
@@ -2960,6 +2965,7 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
+    billing.give_key(env)
     # S-207: a usage filing the read listener started is a child of this
     # process; let it finish (it is stopped after two minutes at most)
     # before this image is replaced, so no flush is left behind unreaped.

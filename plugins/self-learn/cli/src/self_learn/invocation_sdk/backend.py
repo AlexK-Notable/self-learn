@@ -51,6 +51,7 @@ from ..invocation.contract import (
     SessionSpec,
     ToolReply,
 )
+from ..occasions import billing
 from ..sdksession import policy as sdk_policy
 from ..sdksession import result as sdk_result
 from ..sdksession import session as sdk_session_lib
@@ -213,6 +214,9 @@ class SdkOutcome(Outcome):
     #: ``input_tokens`` when the SDK reports them; ``None`` otherwise.
     usage_first_response: dict[str, int] | None = None
     usage_session: dict[str, int] | None = None
+    #: S-NEXT-billing: the result message's whole ``usage``, output tokens and
+    #: the length of each cache write included, from which a call is priced.
+    usage: dict[str, Any] | None = None
     #: 2026-09-27 (fail-state audit finding 4): what kind of failure a
     #: failed call was -- ``transient``, ``safeguard``, ``environment``,
     #: ``content`` or ``unclassified`` (`invocation.failure_class`); ``None``
@@ -364,8 +368,10 @@ class CliSessionPolicy:
         # The producer's own variables (`SessionSpec.extra_env`, 2026-09-24:
         # the steward's and the overseer's auto-memory switch), then the
         # provider's, which win on a clash. `provider_env` is still called
-        # exactly once (`OP16`).
-        return {**dict(self._spec.extra_env), **provider_env(self._spec)}
+        # exactly once (`OP16`). Last, who pays (S-NEXT-billing): no API key
+        # reaches a session unless it is the reader's or its re-checker's.
+        return {**dict(self._spec.extra_env), **provider_env(self._spec),
+                **billing.child_env(self._spec.settings_home, self._spec.billing_job)}
 
     def cache_dir(self) -> Path:
         return worker.cache_dir()
@@ -723,6 +729,7 @@ def _outcome(
     exc: BaseException | None = None,
     result_subtype: str | None = None,
     usage_session: dict[str, int] | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> SdkOutcome:
     return SdkOutcome(
         failure_class=_failure_class.classify(failure, detail, result_subtype),
@@ -740,6 +747,7 @@ def _outcome(
         result_subtype=result_subtype,
         usage_first_response=events.first_usage,
         usage_session=usage_session,
+        usage=usage,
     )
 
 
@@ -756,7 +764,9 @@ def _map_result_message(
     turns = turns if isinstance(turns, int) else None
     session_id = session_id if isinstance(session_id, str) else None
     cost_usd = cost_usd if isinstance(cost_usd, (int, float)) else None
-    usage_session = _cache_usage(getattr(result_message, "usage", None))
+    usage = getattr(result_message, "usage", None)
+    usage = usage if isinstance(usage, dict) else None
+    usage_session = _cache_usage(usage)
 
     permission_denials = getattr(result_message, "permission_denials", None)
     if permission_denials:
@@ -787,6 +797,7 @@ def _map_result_message(
             session_id=session_id,
             result_subtype=subtype if isinstance(subtype, str) else None,
             usage_session=usage_session,
+            usage=usage,
         )
 
     return _outcome(
@@ -800,6 +811,7 @@ def _map_result_message(
         turns=turns,
         session_id=session_id,
         usage_session=usage_session,
+        usage=usage,
     )
 
 

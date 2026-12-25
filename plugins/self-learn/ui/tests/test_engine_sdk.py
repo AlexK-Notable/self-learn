@@ -9,6 +9,8 @@ anywhere in this file.
 from __future__ import annotations
 
 import asyncio
+import json
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -504,3 +506,31 @@ async def test_hung_interrupt_then_hung_disconnect_still_returns() -> None:
     engine = _wedged_engine(client)
     await asyncio.wait_for(engine.interrupt(), timeout=2.0)
     assert client.disconnect_calls == 1
+
+
+async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """S-NEXT-billing: the reader's key is for the nightly reader alone, and
+    once there is one an exported ANTHROPIC_API_KEY is left out here too."""
+    dump = tmp_path / "child-env.json"
+    shim = tmp_path / "claude"
+    shim.write_text(
+        f"#!{sys.executable}\nimport json, os\n"
+        f"open({str(dump)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
+        f"os.execv({sys.executable!r}, [{sys.executable!r}, {str(FAKE_CLI)!r}])\n"
+    )
+    shim.chmod(0o755)
+
+    async def child_env() -> dict[str, str]:
+        engine = SdkPaneEngine(model="claude-sonnet-5", max_turns=5, max_budget_usd=1.0, cli_path=shim,
+                               canon_read_roots_fn=lambda: [])
+        try:
+            await _drain(engine.start(_ctx(tmp_path, "happy_path")))
+        finally:
+            await engine.close()
+        return json.loads(dump.read_text())
+
+    monkeypatch.delenv("SELF_LEARN_ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-theirs")
+    assert (await child_env())["ANTHROPIC_API_KEY"] == "placeholder-theirs"
+    monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
+    assert not {"placeholder-ours", "placeholder-theirs"} & set((await child_env()).values())

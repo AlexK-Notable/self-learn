@@ -48,6 +48,7 @@ __all__ = [
     "API_KEY_FIX",
     "CREDIT_FIX",
     "hold_fix",
+    "is_spend_refusal",
 ]
 
 FAILURE_CLASSES = ("transient", "safeguard", "environment", "content", "unclassified")
@@ -60,6 +61,21 @@ _QUOTA = re.compile(
     r"\busage limit (?:reached|exceeded)|\binsufficient_quota\b"
     r"|\b(?:hit|reached) your (?:(?:weekly|session|usage) )?limit\b"
     r"|\bquota (?:exceeded|exhausted)\b",
+    re.I,
+)
+
+#: S-NEXT-billing: Anthropic refuses the API key because the money set aside
+#: for it is spent: a spend limit a person set (a 400), the account's own monthly
+#: cap (a 429, which must not read as a rate limit: a retry cannot help), or no
+#: credit left. The words are Claude Code 2.1.358's for each, given the API's
+#: documented errors (2026-12-24; /docs/en/api/rate-limits, /docs/en/api/errors).
+_SPEND = re.compile(
+    r"\breached your (?:specified )?(?:workspace )?api usage limits?\b"
+    r"|\benforced_spend_limit_reached\b"
+    r"|\bcredit balance is too low\b"
+    r"|\binsufficient_quota\b"
+    r"|\bbilling_error\b"
+    r"|api error:? *402\b",
     re.I,
 )
 
@@ -118,6 +134,13 @@ _LOGIN = re.compile(
 _TAG = re.compile(r"\[([a-z][a-z0-9_]{1,63})\]")
 
 
+def is_spend_refusal(detail: str | None) -> bool:
+    """Whether Anthropic refused the call because the API key's monthly limit
+    is reached or its credit is gone: nothing works until a person acts or
+    the month turns."""
+    return bool(_SPEND.search(detail or ""))
+
+
 def is_login_failure(detail: str | None) -> bool:
     """Whether a failure's text says the login no longer works (an expired or
     revoked OAuth session, failed authentication, no login at all). The cure
@@ -141,11 +164,13 @@ API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wro
 #: `insufficient_quota`, or "credit balance is too low". Unlike a usage
 #: window, nothing resets it; only paying does. Still a hold, never a
 #: counted attempt, and the owner is told, with this step.
-_CREDIT_OUT = re.compile(r"\binsufficient_quota\b|credit balance", re.I)
+_CREDIT_OUT = re.compile(r"\binsufficient_quota\b|credit balance|\bbilling_error\b|api error:? *402\b", re.I)
 CREDIT_FIX = (
     "the account is out of credit and needs topping up (add credit to the Anthropic "
     "account); it does not reset on its own"
 )
+
+SPEND_FIX = "wait for the month to turn (UTC), or raise the spend limit in the Claude Console"
 
 #: The other environment causes and their one step, after the key and
 #: the login. First match wins: a model-not-found cause that also says
@@ -153,6 +178,7 @@ CREDIT_FIX = (
 _OTHER_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     # Before the usage window: `insufficient_quota` matches `_QUOTA` too.
     (_CREDIT_OUT, CREDIT_FIX),
+    (_SPEND, SPEND_FIX),
     (_QUOTA, "wait for the account quota to reset"),
     # A 403 is not a login `_LOGIN` names, but its step is the same one it
     # had before the map was unified (gate r1 MINOR 1): log in again.
@@ -191,7 +217,9 @@ def classify(failure: str | None, detail: str | None, result_subtype: str | None
         return "content"
     if _SAFEGUARD.search(text):
         return "safeguard"
-    if failure in ("not-found", "unavailable") or _ENVIRONMENT.search(text) or _QUOTA.search(text):
+    if failure in ("not-found", "unavailable") or any(
+        pattern.search(text) for pattern in (_ENVIRONMENT, _QUOTA, _SPEND)
+    ):
         return "environment"
     if _TRANSIENT.search(text):
         return "transient"

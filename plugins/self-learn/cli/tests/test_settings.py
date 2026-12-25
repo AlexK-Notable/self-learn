@@ -76,6 +76,8 @@ def _valid_override(setting: settings.Setting) -> object:
     `validate` (every numeric `validate` in the registry either clamps
     to >= 0 or rejects only <= 0 — 999/999.0 survives both), and
     guaranteed to differ from the entry's own default."""
+    if setting.name == "occasions.route":
+        return "api"  # one of its two values; anything else reads as the default
     if setting.kind == "bool":
         return not _default_value(setting)
     if setting.kind == "int":
