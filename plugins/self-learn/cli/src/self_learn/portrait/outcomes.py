@@ -117,7 +117,14 @@ def _event(row: dict, at: str, by: str | None, action: str, result: str | None =
         row["events"].append({"at": at, "by": by, "result": result, "text": f"{_WHO[by]} {action}.", **extra})
 
 
-def _observations(row: dict, case: dict, verdicts: dict, answers: dict, items: dict) -> None:
+def _writer(home: Path, case: str, observation: str) -> str | None:
+    try:
+        return cases.correction_writer(home, case, observation)
+    except gitops.GitOpsError:
+        return None
+
+
+def _observations(home: Path, row: dict, case: dict, verdicts: dict, answers: dict, items: dict) -> None:
     # Observation order breaks ties within the same second. In particular
     # an owner can correct a decision and then agree with it.
     presented = {str(p.get("id")): p for p in case["presented"] if p.get("to") == "human"
@@ -135,7 +142,15 @@ def _observations(row: dict, case: dict, verdicts: dict, answers: dict, items: d
             _event(row, at, by, "upheld the decision" if held else "found the decision wrong",
                    "stood" if held else "reversed", ref=obs)
         elif kind == "corrected":
-            _event(row, at, by, "corrected the decision", "reversed", ref=obs, note=attention_packet.redact_text(text))
+            writer = _writer(home, row["case"], obs)
+            note = attention_packet.redact_text(text)
+            if by != "human" or writer == "human":
+                _event(row, at, by, "corrected the decision", "reversed", ref=obs, note=note, note_by=writer or by)
+            elif at and at >= row["at"]:
+                # The line claims the owner and its commit does not bear it
+                # out. A reversal says what the owner did, so this is none.
+                row["events"].append({"at": at, "by": None, "result": None, "ref": obs, "note": note, "note_by": None,
+                                      "text": "A correction was recorded under your name. It is not known who wrote it."})
         elif kind == "statement" and (match := re.search(r" \(ref: ((?:stmt|chc)-[0-9a-f]{8})\)$", text)):
             ref = match[1]
             answer = answers.get(ref)
@@ -257,8 +272,12 @@ def _changes(home: Path, head: str) -> tuple[dict, dict]:
         if prior:
             key, due = prior
             words = note.split("\n\nswept: ")[0] if by == "human" and not note.startswith("swept: ") else ""
+            # Who ran the command is not who wrote its note: a click can
+            # confirm an agent's draft.
+            wrote = trailers.get(attribution.WORDS_BY)
             changes[key] = (verb, at, by, ref.case_id if ref else None,
-                            words if words and not workspace.secret_rule(words) else None, due)
+                            words if words and not workspace.secret_rule(words) else None, due,
+                            wrote if wrote in attribution.SHELL_ACTORS else None)
         if ref:
             key = (ref.case_id, lesson, "route" if verb == "reroute" else verb)
             due = _at(subject.partition(" until ")[2]) if verb == "defer" else ""
@@ -313,7 +332,7 @@ def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
             origin = (key, lesson, original)
             change = changes.get(origin)
             if change and change[2] in _WHO:
-                verb, when, actor, successor, words, due = change
+                verb, when, actor, successor, words, due, wrote = change
             else:
                 direct = [e for e in events if e[0] >= at and e[1] == files[key]["successor"]
                           and files[e[1]]["supersedes"] == key]
@@ -329,7 +348,7 @@ def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
                 else:
                     when, successor, verb = "", None, ""
                 actor = files[successor]["actor"] if successor else None
-                words, due = None, ""
+                words, due, wrote = None, "", None
             if original == "route":
                 _hook_events(row, lesson, switches.get(origin, []))
                 if lesson in paths:
@@ -348,7 +367,7 @@ def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
                 continue
             strengthened = verb == "reroute" and actor in ("steward", "overseer")
             _event(row, when, actor, _ACTION[verb], None if strengthened else "reversed",
-                   lesson=lesson, successor=successor, note=words)
+                   lesson=lesson, successor=successor, note=words, note_by=wrote)
 
 
 def decisions(home: Path) -> list[dict]:
@@ -379,7 +398,7 @@ def decisions(home: Path) -> list[dict]:
     items = _inbox(home, rows, hooks, files)
     _lessons(home, files, rows, paths)
     for key, row in rows.items():
-        _observations(row, files[key], verdicts, answers, items[key])
+        _observations(home, row, files[key], verdicts, answers, items[key])
         row["events"].sort(key=lambda e: e["at"])
         # The owner's latest act, including a redo, outweighs any agent's.
         # Without one, the latest agent's does. Replies and other context
@@ -454,6 +473,9 @@ def _short(words: str) -> str:
     return words if len(words) <= 600 else words[:600].rstrip() + " (cut short)"
 
 
+_NOTE_LABEL = {"human": "Your note", "agent": "An agent's note", None: "Recorded note, writer not known"}
+
+
 def reversals(home: Path, rows: list[dict] | None = None) -> list[dict]:
     """One case per reversed decision. Only for the rethink, never in
     prediction statistics. The original question and reason are agent text."""
@@ -466,7 +488,7 @@ def reversals(home: Path, rows: list[dict] | None = None) -> list[dict]:
         answer = row["answer"]
         did = answer["text"]
         if answer.get("note"):
-            did += f" Recorded note: {_short(answer['note'])}"
+            did += f" {_NOTE_LABEL.get(answer.get('note_by'), 'Recorded note')}: {_short(answer['note'])}"
         # An individual answer supplies context for an independently
         # established reversal, never the verdict or the actor.
         reply = next((e for e in reversed(row["events"]) if e.get("reply")), {})

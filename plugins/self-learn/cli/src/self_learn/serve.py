@@ -1724,6 +1724,9 @@ def _steward_has_work(
     # new work by itself, however old its record.
     if _owed_again(home, input_paths, manifests):
         return True
+    # So are words the user left with a deferral that no run has used.
+    if steward.unread_note_waits(home, input_paths, manifests):
+        return True
     # S-81 (gate S1d R2): an input is new work when no run has SELECTED
     # inputs since its record -- or the overseer's release of it -- was
     # committed. A run selects its inputs when it starts (`started_at`); a

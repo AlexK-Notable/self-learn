@@ -249,8 +249,9 @@ def _split_trailers(body: str) -> tuple[str, dict[str, str]]:
     paragraph's ``Key: value`` lines. A final paragraph is a trailer block
     only when EVERY line of it looks like ``Key: value`` and it holds a
     ``By:`` line (the shape ``verbs._body_with_by_trailer`` and
-    ``execution_evidence`` write); anything else is the verb's own note."""
-    text = body.strip()
+    ``execution_evidence`` write); anything else is the verb's own note,
+    from its first character: a pasted block keeps its indentation."""
+    text = body.rstrip()
     head, sep, tail = text.rpartition("\n\n")
     lines = [line for line in tail.splitlines() if line.strip()]
     if not lines or not all(_TRAILER_LINE_RE.match(line) for line in lines):

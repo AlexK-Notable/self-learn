@@ -128,6 +128,7 @@ from .skill_scaffold import (
 from . import compiled
 from .compilers import (
     BEGIN_MARKER,
+    END_MARKER,
     DEFAULT_REFERENCE_BASENAME,
     FORBIDDEN_REFERENCE_BASENAME,
     CompileError,
@@ -9822,6 +9823,7 @@ def defer(
     *,
     until=None,
     note: str | None = None,
+    note_by: str | None = None,
     by: str | None = None,
     no_push: bool = False,
     reconsider_case: str | None = None,
@@ -9838,7 +9840,10 @@ def defer(
     contract `reject`/`route` pin.
 
     Fold r1 (F3): *by*, when given, rides the commit body as its own
-    trailing ``By:`` paragraph — see :func:`reject`'s docstring.
+    trailing ``By:`` paragraph — see :func:`reject`'s docstring. *note_by*
+    says who WROTE the note (``human``/``agent``, :func:`attribution.
+    words_writer`) in the same block; without it the steward is told the
+    writer is not recorded (:func:`steward_inputs.deferral_note`).
 
     U5 (`reconsider_case`, default ``None``): same widening `reject`
     gains, and the same reasoning — see its docstring. A record admitted
@@ -9847,11 +9852,19 @@ def defer(
     moves it to ``pending/`` as part of the same write (deferred records
     live there — 02 §2), and its compiled entry drops through the SAME
     retirement leg `reject` takes, in the SAME locked section."""
+    from . import attribution  # local: kept off verbs' import-time graph
+
     home = Path(home)
+    if by is None and attribution.current_actor() in attribution.SHELL_ACTORS:
+        # The verb signs for the shell itself, so the final block is never one
+        # the note brought along (`attribution.stamp` would keep that one).
+        by = attribution.current_actor()
     path, body, extra_allowed = _preflight_reject_or_defer(
         home, record_id, verb="defer", note=note, by=by,
         reconsider_case=reconsider_case, execution=execution,
     )
+    if note and note.strip() and by is not None and execution is None and note_by is not None:
+        body = f"{body}\n{attribution.WORDS_BY}: {note_by}"
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
@@ -14182,6 +14195,80 @@ def _refresh_commit(
             result.commit_subject = subject
 
 
+_EMPTY_REGION = f"{BEGIN_MARKER}\n{END_MARKER}\n"
+#: Every destination whose lessons are entries of a managed region.
+_MANAGED_DESTINATIONS = ("claude-md", "skill-md", "new-skill")
+
+
+def _holds_empty_region(target: Path) -> bool | None:
+    """Whether *target*'s managed region is self-learn's empty marker pair;
+    ``None`` when the file has no region at all. ``False`` for anything
+    else, a broken pair or an unreadable file included: those go to the
+    ordinary guards, which name the file and carry on with the next."""
+    try:
+        region = compiled.region_bytes(target.read_text(encoding="utf-8"), "managed")
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError):
+        return False
+    return None if region is None else region == compiled.region_bytes(_EMPTY_REGION, "managed")
+
+
+def _nothing_to_write(home: Path, spec: TargetSpec) -> bool:
+    """Whether a plain host's managed target is a file git tracks that
+    self-learn has nothing to write to: no live lesson compiles there and
+    the file holds no region, or an empty one. ``recompile`` then leaves it
+    without the tracked-file refusal, which would ask for another
+    destination for a lesson that does not exist."""
+    target = spec.target
+    if spec.mode != "plain" or target is None or not target.is_file():
+        return False
+    if _holds_empty_region(target) is False:
+        return False
+    try:
+        return _git_tracked(target) and not _compile_set(home, spec)
+    except (OSError, gitops.GitOpsError):
+        return False
+
+
+def leftover_markers(home: Path | str) -> list[Path]:
+    """The files a plain project host's owner tracks in git that still hold
+    self-learn's empty marker pair after their last lesson left. Read-only,
+    and nothing in self-learn takes the pair out: it is two harmless lines
+    in a file of theirs (S-80 keeps every later lesson out of it), so the
+    self-check names the file and its owner may delete them. A file outside
+    the host, through a link included, is never named."""
+    home = Path(home)
+    try:
+        hosts = load_hosts(home)
+    except HostsError:
+        return []
+    found: list[Path] = []
+    for host in hosts.projects:
+        if host_mode(home, host, registration="project") != "plain":
+            continue
+        try:
+            slug = host_slug(home, host, scope_kind="project")
+            targets = compiled.load_record(home, slug).get("targets") or {}
+        except compiled.CompiledRecordError:
+            continue
+        for key, entry in targets.items():
+            target = host / str(key)
+            try:
+                if (
+                    entry.get("region") == "managed"
+                    and target.is_file()
+                    and target.resolve().is_relative_to(host.resolve())
+                    and _holds_empty_region(target)
+                    and _git_tracked(target)
+                    and not _target_matched_records(
+                        home, target.resolve(), _MANAGED_DESTINATIONS, user_claude_md=None
+                    )
+                ):
+                    found.append(target)
+            except (OSError, gitops.GitOpsError):
+                continue
+    return found
+
+
 def recompile(
     home: Path | str,
     *,
@@ -14839,6 +14926,8 @@ def recompile(
                                 result.warnings.append(f"{target}: {reason}")
                                 continue
                         _record_host_result(home, target)
+                elif region_kind == "managed" and _nothing_to_write(home, spec):
+                    continue
                 else:
                     try:
                         _refuse_unsafe_plain_write(spec)

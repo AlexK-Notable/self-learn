@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from self_learn import cases, user_model
+from self_learn import attribution, cases, user_model
 from self_learn.overseer import run
 from self_learn.portrait import discuss, distil, fit, foresight, framing, job, misses, moments, outcomes, page, view, voice
 from test_cases import _record
@@ -38,7 +38,11 @@ def decide(home, tmp_path, *entries, verb="reject", **kw):  # noqa: F811
 
 
 def correct(home, case, by="human", text="Keep the lesson"):  # noqa: F811
-    cases.observe(home, case, "corrected", by=by, text=text)
+    if by == "human":  # at their own terminal, so the commit says they wrote it
+        with attribution.process("human"):
+            cases.observe(home, case, "corrected", by=by, text=text, words_by="human")
+    else:
+        cases.observe(home, case, "corrected", by=by, text=text)
 
 
 def agree(home, case):  # noqa: F811

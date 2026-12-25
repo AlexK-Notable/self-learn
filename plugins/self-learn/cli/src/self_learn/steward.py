@@ -174,6 +174,7 @@ class _QueuedProposal:
     proposal_path: Path
     predecessor: str | None = None
     observation_id: str | None = None
+    corrections: tuple[dict, ...] = ()
 
 
 _CASE_OUTCOMES = (
@@ -1328,6 +1329,65 @@ def _refiling_reason(home: Path, sheet_path: Path) -> str | None:
     return None
 
 
+#: The states in which a run decided a lesson with what it was handed in
+#: front of it. `abandoned` is not one: every attempt failed, and the lesson
+#: went to the overseer unread.
+_READ_DISPOSITIONS = _DECIDED_DISPOSITIONS - {"abandoned"}
+
+
+def _inputs_read(manifests: Iterable[dict]) -> Iterator[Mapping]:
+    """Every input row whose note or correction (`deferral`, `corrections`)
+    has been used: a committed run decided the lesson with it, or still has
+    the lesson open. A row the run dropped as held, sent back or gave up on
+    decided nothing, so what it carried is offered again."""
+    for manifest in manifests:
+        for packet in manifest.get("packets") or []:
+            if not isinstance(packet, dict):
+                continue
+            still_open = packet.get("phase") not in _TERMINAL_PACKET_PHASES
+            dispositions = packet.get("dispositions") or {}
+            for row in packet.get("inputs") or []:
+                if not isinstance(row, Mapping):
+                    continue
+                ended = dispositions.get(row.get("record"))
+                state = ended.get("state") if isinstance(ended, dict) else None
+                if state in _READ_DISPOSITIONS or (
+                    still_open and state not in _RUN_TERMINAL_DISPOSITIONS
+                ):
+                    yield row
+
+
+def _notes_read(manifests: Iterable[dict]) -> set[str]:
+    """The deferrals (their commits) whose note a run has used."""
+    return {row["deferral"] for row in _inputs_read(manifests) if isinstance(row.get("deferral"), str)}
+
+
+def _unread(note: steward_inputs.DeferralNote | None, read: set[str]) -> bool:
+    """Whether *note* brings its lesson back before its date: the user's own
+    words, and no run has used them. Told by the deferral's commit, never by
+    a clock or the record's version: a run that keeps their date leaves a
+    `note`, which rewrites the record."""
+    return note is not None and note.writer == "human" and note.commit not in read
+
+
+def unread_note_waits(home: Path, paths: Iterable[Path], manifests: list[dict]) -> bool:
+    """Whether one of the selected lessons at *paths* is there for words of
+    the user's that no run has used. That is new work by itself, however old
+    the deferral: the last run may have started after it was written and
+    still never have been handed it."""
+    read: set[str] | None = None
+    for path in paths:
+        try:
+            note = steward_inputs.deferral_note(home, Record.from_path(path))
+        except (RecordError, OSError, gitops.GitOpsError):
+            continue
+        if note is not None:
+            read = _notes_read(manifests) if read is None else read
+            if _unread(note, read):
+                return True
+    return False
+
+
 def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
     """Every queued (pending, not deferred) lesson whose current version no
     committed run has decided, oldest first, with its input row. A filing
@@ -1351,13 +1411,30 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
     is one queue entry, so it is offered once: a reconsider input for the
     same lesson wins (`run`'s ``reconsider_ids``), and a lesson a case
     covers or one no case covers differs only by its card line
-    (:func:`_deferred_unresolved`), never by being selected twice."""
+    (:func:`_deferred_unresolved`), never by being selected twice.
+
+    A lesson the USER put off with a note is selected before its date, once:
+    their words are read the next night, not when the date comes
+    (:func:`_unread`). Its row names the deferral, so the run's record says
+    which note it was handed."""
     held = cases.held_lessons(home)
+    manifests = committed_manifests(home)
     entries: list[ledger_ops.QueueEntry] = []
+    now = ledger_ops._now(None)
+    read = _notes_read(manifests)
+    notes: dict[str, steward_inputs.DeferralNote] = {}
     for bucket in discover_buckets(home):
-        entries.extend(
-            entry for entry in ledger_ops.queue(bucket) if entry.record.id not in held
-        )
+        for entry in ledger_ops.queue(bucket, include_deferred=True):
+            if entry.record.id in held:
+                continue
+            try:
+                note = steward_inputs.deferral_note(home, entry.record)
+            except gitops.GitOpsError:
+                continue  # it may carry the user's words: left for the next look, never decided without
+            if domain.is_queued(entry.record, now) or _unread(note, read):
+                entries.append(entry)
+                if note is not None:
+                    notes[entry.record.id] = note
     entries.sort(
         key=lambda entry: (
             chrono.to_dt(entry.record.created_at)
@@ -1365,7 +1442,6 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
             entry.record.id,
         )
     )
-    manifests = committed_manifests(home)
     terminal = _terminal_versions(home, defers_decide=False, manifests=manifests)
     legacy_terminal = _terminal_versions(
         home, _LEGACY_DECIDED_DISPOSITIONS, defers_decide=False, manifests=manifests
@@ -1384,6 +1460,8 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
         except ValueError:
             continue
         rid = entry.record.id
+        if rid in notes:
+            identity["deferral"] = notes[rid].commit
         if identity["version"] == left_queued.get(rid):
             identity["previously_left_queued"] = True
         # S-110 (SK-C1): a lesson a skill rename carried to the
@@ -2553,6 +2631,61 @@ def _statement_words(home: Path, statement_id: str) -> str | None:
     return None
 
 
+#: A `corrected` later observation (`case observe --kind corrected`): the
+#: decision was wrong, or never took effect. Up to the next observation,
+#: since a note's text may hold more than one line.
+_CORRECTED_OBSERVATION_RE = re.compile(
+    r"^- (obs-[0-9a-f]{8}) \S+ (?P<by>\S+) corrected: (?P<text>.+?)(?=^- obs-[0-9a-f]{8} |\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _correction_notes(
+    home: Path, case_id: str, observations: str, read: set[str], decided_by: object
+) -> list[dict]:
+    """The `corrected` observations of one case that bring it back, oldest
+    first, whole: ``{observation, by, text}`` rows for the run's input and
+    the brief (:func:`steward_inputs.render_corrections`). None that a run
+    has used (:func:`_inputs_read`). The user's own decision comes back only
+    on the user's own correction. One whose writer cannot be shown
+    (:func:`cases.correction_writer`) brings nothing back; it is quoted, as
+    such, beside one that does. While git cannot say, the case waits."""
+    rows: list[dict] = []
+    wakes = False
+    for match in _CORRECTED_OBSERVATION_RE.finditer(observations):
+        observation, by = match.group(1), match.group("by")
+        if observation in read:
+            continue
+        try:
+            writer = cases.correction_writer(home, case_id, observation)
+        except gitops.GitOpsError:
+            return []
+        if by == "human":
+            by = writer or "unknown"
+        elif writer == "agent":
+            by = writer  # an agent's shell that signed for a job
+        if decided_by == "human" and by != "human":
+            continue
+        wakes = wakes or by != "unknown"
+        rows.append({"observation": observation, "by": by, "text": match.group("text").rstrip("\n")})
+    return rows if wakes else []
+
+
+def _correction_context(home: Path, case_id: str, run_id: object) -> str:
+    """The card's words for a case its corrections bring back: where the
+    sheet it recorded is kept, and what is asked. The corrections themselves
+    are the brief's `[correction]` lines."""
+    record = f"cases/runs/{run_id}.json"
+    kept = f" (the sheet it wrote is in {record})" if run_id and (home / record).is_file() else ""
+    return (
+        f"The decision in {case_id} was recorded as wrong or as never having taken effect; the "
+        f"`[correction]` lines say how. Read that case{kept} and check each correction against how "
+        "things are now, then decide the lesson again. If the decision was right and did not land, "
+        "write its line again in full. If nothing needs changing any more, say so with "
+        "`outcome: no-action`."
+    )
+
+
 def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]], dict[str, str]]:
     """Every lesson a case's new statement or dependency observation brings
     back, as a reconsider input. An observation counts when its `ref` is one
@@ -2561,6 +2694,9 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
     the case (S-96): a deferral waits on that answer, and
     the answers to earlier questions on cases that decided something else
     were acted on long ago.
+    A `corrected` observation counts whatever its `ref` (it says the decision
+    was wrong or never took effect), until a run has decided with it, for a
+    lesson that can still be decided again (:func:`_correction_notes`).
     A lesson the overseer holds is not (S-81): its observation stays
     unconsumed.
 
@@ -2577,10 +2713,16 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
     selected: list[tuple[_QueuedProposal, dict]] = []
     predecessors: dict[str, str] = {}
     seen: set[str] = set()
+    manifests = committed_manifests(home)
     consumed_observations = {
         str(observation)
-        for manifest in committed_manifests(home)
+        for manifest in manifests
         for observation in (manifest.get("reconsider_observations") or [])
+    }
+    corrections_read = {
+        str(correction.get("observation"))
+        for given in _inputs_read(manifests)
+        for correction in (given.get("corrections") or [])
     }
     for row in all_cases:
         case_id = row.get("case")
@@ -2609,9 +2751,13 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
                 or _CONFLICT_RULING_OBSERVATION_RE.match(match.group(0)) is not None
             )
         ]
-        if not matches:
+        # The case's own field, not only `superseded`: a successor that fails
+        # its freeze check is missing from the list.
+        corrections = [] if row.get("superseded_by") else _correction_notes(
+            home, case_id, observations, corrections_read, row.get("actor")
+        )
+        if not matches and not corrections:
             continue
-        context = _ask_context(home, matches[-1].group(0))
         if any(rid in held for rid in row.get("records") or []):
             continue
         for rid in row.get("records") or []:
@@ -2622,6 +2768,15 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
                 record = Record.from_path(record_path)
             except (ledger_ops.LedgerOpsError, RecordError, OSError):
                 continue
+            # Replaced or retired since: nothing left to correct.
+            decidable = record.status in ledger_ops.RECONSIDERABLE_STATUSES | {"pending"}
+            corrected = corrections if decidable else []
+            if not matches and not corrected:
+                continue
+            context = " ".join(part for part in (
+                _ask_context(home, matches[-1].group(0)) if matches else None,
+                _correction_context(home, case_id, view.frontmatter.get("run_id")) if corrected else None,
+            ) if part)
             seen.add(rid)
             predecessors[rid] = case_id
             selected.append(
@@ -2630,14 +2785,24 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
                         record,
                         Path("reconsider") / f"{rid}.yaml",
                         predecessor=case_id,
-                        observation_id=matches[-1].group(1),
+                        observation_id=(
+                            matches[-1].group(1) if matches else corrected[-1]["observation"]
+                        ),
+                        corrections=tuple(corrected),
                     ),
                     {
                         "id": rid,
                         "card": {
-                            "headline": "A dependency of the prior decision changed.",
+                            "headline": (
+                                "A dependency of the prior decision changed." if matches
+                                else "The prior decision was corrected."
+                            ),
                             "unresolved": " ".join(
-                                part for part in (_reconsider_unresolved(home, record), context) if part
+                                part for part in (
+                                    _reconsider_unresolved(home, record)
+                                    if matches or record.status == "pending" else None,
+                                    context,
+                                ) if part
                             ),
                         },
                         "recommendation": "reconsider",
@@ -2654,7 +2819,7 @@ def _reconsider_row(entry: _QueuedProposal, card: dict) -> dict:
     raw = card.get("card")
     detail: dict = raw if isinstance(raw, dict) else {}
     reason = " ".join(str(detail.get(key) or "") for key in ("headline", "unresolved")).strip()
-    row = {
+    row: dict = {
         "path": entry.proposal_path.as_posix(), "blob": version, "version": version,
         "record": entry.record.id, "kind": steward_inputs.INPUT_RECONSIDER,
         "record_status": entry.record.status, "reason": reason,
@@ -2663,6 +2828,8 @@ def _reconsider_row(entry: _QueuedProposal, card: dict) -> dict:
         row["predecessor"] = entry.predecessor
     if entry.observation_id:
         row["observation_id"] = entry.observation_id
+    if entry.corrections:
+        row["corrections"] = list(entry.corrections)
     return row
 
 
@@ -2675,14 +2842,61 @@ def _brief_input(row: dict) -> dict:
     # whose own "what would change this" the brief quotes.
     # `review`: a `premise-review` input's facts (S-114).
     # `occasions`: what the lesson's occasions say has to change, and why.
-    for key in ("reason", "events", "occasions", "moved", "predecessor", "review"):
+    # `corrections`: what was recorded against the decision (:func:`_correction_notes`).
+    for key in ("reason", "events", "occasions", "moved", "predecessor", "review", "corrections"):
         if row.get(key):
             out[key] = row[key]
     return out
 
 
+def _deliver_notes(
+    home: Path, manifest: dict, packet_index: int, *, dry_run: bool
+) -> dict[str, steward_inputs.ReadLesson]:
+    """The lessons this attempt's briefs will be made of, each read now
+    together with the note on its deferral, and the run's record made to name
+    exactly those notes. A note may have changed since the run selected the
+    lesson; the one the steward reads is the one that counts as used
+    (:func:`_inputs_read`), and the other stays unread. A lesson that cannot
+    be established is left out, and its row untouched: this attempt does not
+    ask about it (:data:`_NOT_READ`). Raises :class:`gitops.GitOpsError` when
+    git cannot say: the run stops before any attempt is counted, and a later
+    one resumes it."""
+    lessons: dict[str, steward_inputs.ReadLesson] = {}
+    changed: dict[str, str | None] = {}
+    for row in _open_inputs(manifest["packets"][packet_index - 1]):
+        rid = str(row["record"])
+        lesson = steward_inputs.read_lesson(
+            home, rid, find_record_path=ledger_ops.find_record_path, selected=row.get("deferral"),
+        )
+        if lesson is None:
+            continue
+        lessons[rid] = lesson
+        commit = lesson.note.commit if lesson.note is not None else None
+        if commit != row.get("deferral"):
+            changed[rid] = commit
+    if not changed:
+        return lessons
+
+    def update(current: dict) -> None:
+        for row in [*current["packets"][packet_index - 1]["inputs"], *(current.get("inputs") or [])]:
+            if row.get("record") in changed:
+                row.pop("deferral", None)
+                if changed[row["record"]] is not None:
+                    row["deferral"] = changed[row["record"]]
+
+    if dry_run:
+        update(manifest)
+    else:
+        _update_manifest(
+            home, str(manifest.get("run_id")),
+            reason=f"packet {packet_index}: the note on {len(changed)} deferral(s) changed", update=update,
+        )
+    return lessons
+
+
 def _packet_briefs(
-    home: Path, manifest: dict, packet: dict, inputs: list[dict]
+    home: Path, manifest: dict, packet: dict, inputs: list[dict],
+    lessons: Mapping[str, steward_inputs.ReadLesson],
 ) -> dict[str, steward_inputs.LessonBrief]:
     """The packet's briefs, built against the lesson index the run start
     refreshed (opened read-only here; absent, the briefs say so)."""
@@ -2694,6 +2908,7 @@ def _packet_briefs(
             index=index,
             links=list((packet.get("group") or {}).get("links") or []),
             head=str(manifest.get("start_head") or "") or None,
+            lessons=lessons,
         )
     finally:
         if index is not None:
@@ -3640,6 +3855,9 @@ def _set_aside_pairs(stage: Path, check: _StageCheck, quarantine: Path) -> list[
 #: (2026-09-27, audit finding 3). It keeps the lesson open; when nothing
 #: else of the packet is, the packet goes back to a fresh model attempt.
 _NOT_COVERED = "not-covered"
+#: The same for a lesson no attempt could be made on: its file, or the note
+#: on its deferral, could not be read (:func:`_deliver_notes`).
+_NOT_READ = "lesson-not-read"
 
 
 def _open_inputs(packet: dict) -> list[dict]:
@@ -3654,7 +3872,8 @@ def _open_inputs(packet: dict) -> list[dict]:
 
 def _only_uncovered_open(manifest: dict, packet: dict) -> bool:
     """True when every case recipe and maintenance operation of the packet
-    is settled and each lesson still open is one no valid case covered:
+    is settled and each lesson still open is one no valid case covered, or
+    one the attempt could not read:
     the only way forward is another model attempt for those lessons."""
     recipes = manifest.get("cases") or {}
     if any(
@@ -3667,7 +3886,7 @@ def _only_uncovered_open(manifest: dict, packet: dict) -> bool:
     dispositions = packet.get("dispositions") or {}
     still_open = _open_inputs(packet)
     return bool(still_open) and all(
-        (dispositions.get(row["record"]) or {}).get("reason") == _NOT_COVERED
+        (dispositions.get(row["record"]) or {}).get("reason") in {_NOT_COVERED, _NOT_READ}
         for row in still_open
     )
 
@@ -7363,7 +7582,16 @@ def _run(home: Path, *, dry_run: bool, select_new: bool = True) -> RunResult:
         # U3a (2026-09-27): every input is a row carrying its kind --
         # a reconsider input, a pending lesson (no analyst proposal
         # needed), a suspected rule violation about a routed lesson.
-        eligible: list[dict] = [_reconsider_row(entry, card) for entry, card in reconsider]
+        eligible: list[dict] = []
+        for entry, card in reconsider:
+            row = _reconsider_row(entry, card)
+            try:
+                put_off = steward_inputs.deferral_note(home, entry.record)
+            except gitops.GitOpsError:
+                continue  # as in `_eligible_lessons`; nothing it carries is used up
+            if put_off is not None:  # its brief carries the note, so the run was handed it
+                row["deferral"] = put_off.commit
+            eligible.append(row)
         eligible += [
             row for entry, row in _eligible_lessons(home) if entry.record.id not in reconsider_ids
         ]
@@ -7661,6 +7889,12 @@ def _drive_run(
                         ),
                     )
                 continue
+        # The lessons the briefs below are made of, their notes recorded
+        # before the attempt.
+        lessons = _deliver_notes(home, manifest, packet_index, dry_run=dry_run) if needs_model else {}
+        if not dry_run:
+            manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
+        packet_record = manifest["packets"][packet_index - 1]
         stage = run_dir / "steward" / f"packet-{packet_index:04d}"
         if needs_model:
             # A24: empty the stage before a fresh session. A re-attempt
@@ -7688,6 +7922,39 @@ def _drive_run(
         # lessons still open -- a packet re-attempted because some of its
         # lessons had no valid case keeps the ones already decided.
         open_inputs = _open_inputs(packet_record)
+        not_read: dict[str, dict] = {}
+        if needs_model:
+            # A lesson that could not be read stays open, and the steward is
+            # not asked about it. With nothing else to ask, there is no call;
+            # the attempt counts all the same, so a lesson that never can be
+            # read ends at the cap instead of holding the run open for ever.
+            not_read = {
+                row["record"]: {
+                    "state": "unfinished", "input_version": row["version"], "reason": _NOT_READ,
+                }
+                for row in open_inputs if str(row["record"]) not in lessons
+            }
+            open_inputs = [row for row in open_inputs if row["record"] not in not_read]
+            if not_read:
+                _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": _NOT_READ,
+                    "packet": packet_index, "records": sorted(not_read)})
+            if not_read and not open_inputs:
+                not_read_fields = {
+                    "attempts": packet_record.get("attempts") or [],
+                    "phase": "unfinished", "failure": _NOT_READ,
+                    "detail": "the lesson, or the note on its deferral, could not be read",
+                    "duration": None, "dispositions": not_read,
+                }
+                if dry_run:
+                    _record_failure(manifest, packet_index, **not_read_fields)
+                else:
+                    _update_manifest(
+                        home, run_id, reason=f"packet {packet_index} {_NOT_READ}",
+                        update=lambda current: _record_failure(
+                            current, packet_index, **not_read_fields
+                        ),
+                    )
+                continue
         open_records = {row["record"] for row in open_inputs}
         # S-104: the stage check reads each input's kind
         # (the rules of a `premise-moved` input, `_pair_problem`).
@@ -7720,7 +7987,7 @@ def _drive_run(
             # U3a: the per-lesson briefs -- the record, its evidence pack,
             # the closest existing lessons, the packet's links -- built
             # here, where the index and the packet's group are known.
-            briefs = _packet_briefs(home, manifest, packet_record, inputs)
+            briefs = _packet_briefs(home, manifest, packet_record, inputs, lessons)
             brief_stats = steward_inputs.packet_stats(
                 briefs.values(), packet_record.get("group")
             )
@@ -8061,7 +8328,7 @@ def _drive_run(
                     "reason": _NOT_COVERED,
                 }
                 for row in open_inputs if row["record"] in check.uncovered
-            }
+            } | not_read
             if dry_run:
                 packet_record.setdefault("dispositions", {}).update(uncovered_rows)
                 packet_record["phase"] = "complete"

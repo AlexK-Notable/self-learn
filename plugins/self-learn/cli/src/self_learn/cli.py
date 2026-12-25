@@ -693,6 +693,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     defer.add_argument("id", metavar="ID")
     defer.add_argument("--until", metavar="YYYY-MM-DD", help="explicit defer date")
+    defer.add_argument(
+        "--note-by", choices=sorted(attribution.SHELL_ACTORS), dest="note_by",
+        help="who wrote the note, when a program passes it on for them (at a terminal it is "
+        "you; from an agent's shell it is always the agent)",
+    )
 
     retire = _verb(
         "retire",
@@ -3678,7 +3683,7 @@ def _run_verb(args: argparse.Namespace) -> int:
                     return EXIT_USAGE
             result = verbs.defer(
                 home, args.id, until=until, note=args.note, by=runner,
-                no_push=args.no_push,
+                note_by=attribution.words_writer(args.note_by), no_push=args.no_push,
             )
             # pinned subject: "self-learn: defer lrn-… until <date>"
             until_str = result.commit_message.rsplit(" until ", 1)[1]
@@ -5160,6 +5165,15 @@ def _cmd_case(args: argparse.Namespace) -> int:
                     print(f"{row['case']}  {row['actor']}  {row['kind']}  {row['outcome']}  provisional={row['provisional']}{tampered}")
             return EXIT_OK
         if args.case_command == "observe":
+            if args.kind == "corrected" and args.by == "human" and settings.agent_caller():
+                print(
+                    "self-learn case observe: an agent's shell records its own correction -- "
+                    "pass --by agent; the user's own words go in with `statement add` and the "
+                    "transcript line they typed them on (agent shell detected: "
+                    f"{', '.join(settings.agent_caller_markers())})",
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE
             obs_id = cases.observe(
                 home,
                 args.id,
@@ -5172,6 +5186,7 @@ def _cmd_case(args: argparse.Namespace) -> int:
                 entries=_csv(args.entries),
                 outcome=args.outcome,
                 via=args.via,
+                words_by=attribution.words_writer(),
             )
             if args.as_json:
                 print(json.dumps({"obs": obs_id}))
