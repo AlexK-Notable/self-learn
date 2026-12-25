@@ -114,8 +114,8 @@ __all__ = [
 # --------------------------------------------------------------- schedule
 
 #: Q.14 (builder's call, spec): a one-minute tick is frequent enough
-#: that the `doctor` staleness alarm (`SUP2`: "older than one tick
-#: interval") fires within a human-noticeable bound, and cheap enough
+#: that the `doctor` staleness alarm (`SUP2`, :func:`heartbeat_is_fresh`)
+#: fires within a human-noticeable bound, and cheap enough
 #: that a daemon idling between the nightly mine pass costs nothing
 #: measurable. Env-overridable (`SELF_LEARN_SERVE_TICK_SECS`) the same
 #: way every other interval in this codebase is (a value that does not
@@ -339,16 +339,20 @@ def heartbeat_is_fresh(cache_dir: Path, *, now: float | None = None) -> bool:
     row AND `miner.maybe_kick`'s poke leg (§5.3) — one definition, so the
     two can never silently disagree about what "serve is running" means.
     Fresh iff a heartbeat exists and its age is within ONE tick interval
-    of the value THAT heartbeat itself recorded."""
-    record = read_heartbeat(cache_dir)
-    if record is None:
-        return False
+    of the value THAT heartbeat itself recorded, or within two while the
+    process that wrote it still exists (W-454, :func:`host_is_alive`): an
+    idle host beats once a tick, a little late each time, so one tick alone
+    read a healthy host as dead for a moment every minute."""
     age = heartbeat_age_secs(cache_dir, now=now)
     if age is None:
         return False
-    tick = record.get("tick_secs")
-    tick = tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
-    return age <= tick
+    return age <= _recorded_tick(read_heartbeat(cache_dir)) or host_is_alive(cache_dir, now=now)
+
+
+def _recorded_tick(record: dict[str, Any] | None) -> float:
+    """The tick interval a heartbeat says its host keeps."""
+    tick = (record or {}).get("tick_secs")
+    return tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
 
 
 # ------------------------------------------------------------------- poke
@@ -376,21 +380,20 @@ def _consume_poke(cache_dir: Path) -> bool:
 # ------------------------------------------------------------ mine request
 
 
-def host_is_alive(cache_dir: Path) -> bool:
+def host_is_alive(cache_dir: Path, *, now: float | None = None) -> bool:
     """Whether a host is there to take a request left in *cache_dir*: its last
     heartbeat is at most two ticks old and its process still exists.
 
-    :func:`heartbeat_is_fresh` allows one tick, and an idle host beats once a
-    tick, a little late each time (the due checks come first), so for a moment
-    every minute a healthy host reads as absent there. The process check is
-    what makes the second tick safe, and it also tells a host stopped a few
-    seconds ago from a live one, which the age alone cannot."""
+    An idle host beats once a tick, a little late each time (the due checks
+    come first), so a beat older than one tick is not a missed one. The
+    process check is what makes the second tick safe, and it also tells a
+    host stopped a few seconds ago from a live one, which
+    :func:`heartbeat_is_fresh` does not: it takes any beat within one tick."""
     record = read_heartbeat(cache_dir) or {}
-    age, pid, tick = heartbeat_age_secs(cache_dir), record.get("pid"), record.get("tick_secs")
+    age, pid = heartbeat_age_secs(cache_dir, now=now), record.get("pid")
     if age is None or not isinstance(pid, int) or pid <= 0:
         return False
-    tick = tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
-    return age <= 2 * tick and procs.pid_alive(pid)
+    return age <= 2 * _recorded_tick(record) and procs.pid_alive(pid)
 
 
 def _mine_request_path(cache_dir: Path) -> Path:

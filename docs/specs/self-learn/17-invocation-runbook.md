@@ -1389,8 +1389,8 @@ heartbeat and never calls `systemctl`; it reports one of four verdicts:
 |---|---|---|
 | No | — (no heartbeat expected) | `SKIP` |
 | Yes | No heartbeat file | `FAIL` |
-| Yes | Fresh (within the tick interval) | `PASS` |
-| Yes | Stale (older than the tick interval) | `FAIL` |
+| Yes | Fresh (within the tick interval, or within two while the host's process exists) | `PASS` |
+| Yes | Stale (older than that) | `FAIL` |
 
 **(AMENDED 2026-08-27, U-servehermetic):** "unit linked" is checked by
 looking for `self-learn-host.service` under `serve.unit_dir()`, resolved

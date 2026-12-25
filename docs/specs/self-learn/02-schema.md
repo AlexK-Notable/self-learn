@@ -5552,8 +5552,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
-    than one tick (a service that stopped leaves its last heartbeat
-    behind). `next` lists `{job, at, why, held}` for mine, steward and
+    than one tick, or two while the host's process exists (a service that
+    stopped leaves its last heartbeat behind). `next` lists `{job, at, why, held}` for mine, steward and
     overseer in that order, or `[]` without a fresh schedule. `at` is the
     same local ISO time as in the sentence, or null if the preview failed.
     `held` is true for an active due-check hold or a failed preview.
