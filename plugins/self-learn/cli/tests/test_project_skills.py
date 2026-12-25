@@ -280,3 +280,31 @@ def test_cleaned_project_skill_does_not_owe_a_section_or_registration(tmp_path, 
     assert selfcheck._check_hosts(env.ledger)[0] == selfcheck.Verdict.PASS
     result = verbs.recompile(env.ledger, no_push=True)
     assert lesson.stem in result.gone and not result.warnings
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_private_lesson_survives_git_renames(tmp_path, monkeypatch, nested):
+    env, repo, entry = setup_project(tmp_path, monkeypatch)
+    project = repo
+    if nested:
+        hosts.host_remove(env.ledger, repo)
+        project = repo / "inside[1]"
+        project.mkdir()
+        (repo / "plugins").rename(project / "plugins")
+        entry = project / entry.relative_to(repo)
+        commit_all(repo)
+        hosts.host_add(env.ledger, project, "project", mode="plain")
+    assert teach("--route", "--dest", "skill-md") == 0
+    assert FACT in entry.with_name("SKILL.local.md").read_text()
+    plugin = project / "plugins/demo"
+    for old, new in [(plugin, plugin.with_name("renamed")),
+                     (project / "plugins/renamed/skills/self-learn", project / "plugins/renamed/skills/other")]:
+        git(repo, "mv", str(old), str(new))
+        entry = new / entry.relative_to(old)
+        local = entry.with_name("SKILL.local.md")
+        assert FACT in local.read_text()
+        commit_all(repo, "rename")
+        tree = git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
+        assert entry.relative_to(repo).as_posix() in tree
+        assert local.relative_to(repo).as_posix() not in tree
+        git(repo, "check-ignore", "-q", str(local))

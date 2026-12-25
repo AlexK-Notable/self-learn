@@ -318,6 +318,11 @@ authored `SKILL.md` before placement.
 Read [SKILL.local.md](SKILL.local.md) beside this file if present. Report any error reading it.
 ```
 
+In a Git checkout, self-learn adds `/plugins/*/skills/*/SKILL.local.md`
+under the project prefix in Git’s private excludes. This covers plugin and
+skill folder renames. Keep private files out of forced adds and check Git’s
+ignore rules again before moving them outside that layout.
+
 Keep a live link to the skill directory, as installed by `install.sh`.
 A copied plugin won't see updates. Distribute tracked sources only.
 In a Git-mode project, placement **commits lesson text to SKILL.md**.
