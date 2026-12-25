@@ -1837,9 +1837,14 @@ def _dispatch_replace(
         item.id, verbs.replace_destination(home, item.id, f.get("dest")), actor
     )
     if f.get("dest") == REFUSED_HOOK_DESTINATION:
-        hooked = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
-        if hooked is not None:
-            return hooked
+        made = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
+        if made is not None:
+            retried = _dispatch_hook_activation(
+                home, item, actor=actor, hook_activation=hook_activation,
+                route_result=None, record_id=made.id,
+            )
+            retried.detail = f"{_replace_detail(made.id, None)}; {retried.detail}"
+            return retried
     try:
         # S-104: a fold (`adopt_region: true`) runs inside
         # `verbs.fold_region`, which checks the block and lets the replace
@@ -1923,16 +1928,16 @@ def _refuse_inert_hook_move(
 
 def _replace_to_hook_gate(
     home: Path, item: SheetItem, *, actor: str, hook_activation: bool,
-) -> "ItemResult | None":
+) -> Record | None:
     """S-243: the gates a ``replace`` line into a hook passes before the
     verb runs, the same a hook ``route`` line passes in
     :func:`_dispatch_route`: refused on a platform where hooks are off,
     refused for any runner but the steward and the overseer (S-29, the one
-    :func:`_hook_refused_detail` sentence), and, when an earlier run of
-    this very line already made the lesson and placed its hook but the
-    activation leg did not match the gate (:func:`classify` said so), the
-    activation alone is re-attempted on the lesson it made. ``None``: go
-    on to the verb."""
+    :func:`_hook_refused_detail` sentence). The run and the preview share
+    it. Returns the lesson an earlier run of this very line already made and
+    placed as its hook, when only the activation leg does not match the gate
+    (:func:`classify` said so): the activation alone is then attempted on
+    that lesson. ``None``: go on to the verb."""
     if sys.platform == "win32":
         from ._windows_integration import refuse_hook
 
@@ -1952,12 +1957,7 @@ def _replace_to_hook_gate(
                 f"another block than the line now carries -- correct it with a reconsider "
                 f"`route` on {made.id} (dest: hook, the whole new `hook` input)"
             )
-        retried = _dispatch_hook_activation(
-            home, item, actor=actor, hook_activation=hook_activation,
-            route_result=None, record_id=made.id,
-        )
-        retried.detail = f"{_replace_detail(made.id, None)}; {retried.detail}"
-        return retried
+        return made
     _refuse_inert_hook_move(
         home, item, [item.id, *(item.fields.get("also") or [])],
         hook_activation=hook_activation,
@@ -2055,6 +2055,30 @@ def _replace_applied_detail(home: Path, item: SheetItem) -> str | None:
     return _replace_detail(made.id, line)
 
 
+def _only_switches_on(home: Path, item: SheetItem, *, is_hook_dest: bool, actor: str) -> bool:
+    """Whether a hook `route` line has nothing left but its activation
+    (fold r1, F4): the lesson is already placed as that hook, and only its
+    activation does not match the current gate -- it failed, or it was
+    placed while the gate was off. :func:`classify` said the line is not
+    applied yet; `verbs.route` would refuse a routed lesson and a move would
+    ask for a new hook block, so the run and the preview both ask this
+    before either.
+
+    W-294: a line carrying a different guard for a placed hook is not an
+    activation retry. It goes on to the reroute (under a reconsider case, or
+    the moves :func:`_resolution_reroute_for` admits), which re-places the
+    hook from the line's compile input; without such a case `verbs.route`
+    refuses it by name."""
+    if not is_hook_dest or actor not in HOOK_ROUTING_ACTORS:
+        return False
+    record = current_record(find_record_path(home, item.id))
+    return (
+        record.status == "routed"
+        and (record.routing or {}).get("destination") == REFUSED_HOOK_DESTINATION
+        and not hook_input_changes_placed(record, item.fields)
+    )
+
+
 def _dispatch_route(
     home: Path,
     item: SheetItem,
@@ -2089,36 +2113,14 @@ def _dispatch_route(
             refuse_hook(item.id)
     if is_hook_dest and actor not in HOOK_ROUTING_ACTORS:
         raise verbs.VerbError(_hook_refused_detail(item.id))
-    if is_hook_dest and actor in HOOK_ROUTING_ACTORS:
-        # Fold r1 (F4): a hook-dest item reaches HERE, under
-        # `actor="overseer"`, in one of two shapes -- a fresh
-        # route (record still `pending`, falls through below)
-        # or a RETRY (`classify` already decided the record is
-        # already routed to `hook` but the activation leg does
-        # not match the current gate: a failed attempt, or one
-        # parked under a gate that has since flipped). The
-        # second shape must never call `verbs.route` again --
-        # it would refuse against an already-routed record --
-        # so it is detected here and only the activation leg
-        # (through the SAME idempotent `verbs.hook_activate` —
-        # a placed symlink is re-verified, not re-placed) runs,
-        # via `_dispatch_hook_activation`.
-        pre_record = Record.from_path(route_path)
-        already_routed_to_hook = (
-            pre_record.status == "routed"
-            and (pre_record.routing or {}).get("destination")
-            == REFUSED_HOOK_DESTINATION
+    if _only_switches_on(home, item, is_hook_dest=is_hook_dest, actor=actor):
+        # Only the activation leg runs, through the SAME idempotent
+        # `verbs.hook_activate`: a placed symlink is re-verified, not
+        # re-placed.
+        return _dispatch_hook_activation(
+            home, item, actor=actor, hook_activation=hook_activation,
+            route_result=None,
         )
-        # W-294: a line carrying a different guard for a placed hook is not
-        # an activation retry. It falls through to the reroute below (under
-        # a reconsider case, or the moves `_resolution_reroute_for`
-        # admits), which re-places the hook from the line's compile input;
-        # without such a case `verbs.route` refuses it by name.
-        if already_routed_to_hook and not hook_input_changes_placed(pre_record, f):
-            return _dispatch_hook_activation(
-                home, item, actor=actor, hook_activation=hook_activation,
-                route_result=None,
-            )
     rerouted = _dispatch_reroute_if_moved(
         home, item, case=case, verb=verb, actor=actor,
         hook_activation=hook_activation, is_hook_dest=is_hook_dest,
@@ -2809,18 +2811,10 @@ def _preview_replace(
     # gets (`_fold_context`), so the preview neither refuses the confirmed
     # hand edit nor lets a newer one through.
     if f.get("dest") == REFUSED_HOOK_DESTINATION:
-        # S-243: the gates `_dispatch_replace` runs before the verb.
-        if sys.platform == "win32":
-            from ._windows_integration import refuse_hook
-
-            refuse_hook(item.id)
-        if actor not in HOOK_ROUTING_ACTORS:
-            raise verbs.VerbError(_hook_refused_detail(item.id))
-        if replace_made(home, item.id, f) is None:
-            # MAJOR-3: what `_replace_to_hook_gate` refuses, refused here.
-            _refuse_inert_hook_move(
-                home, item, [item.id, *(f.get("also") or [])], hook_activation=hook_activation,
-            )
+        made = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
+        if made is not None:
+            _leave_hook_activated(home, made.id, hook_activation)
+            return
     with _fold_context(home, item):
         plan = verbs._preflight_replace(
             home, item.id, also=f.get("also"), trigger=f.get("trigger"),
@@ -2832,10 +2826,15 @@ def _preview_replace(
         )
     if plan.record is not None:
         bucket = verbs._replace_bucket(home, find_record_path(home, item.id), f.get("to"))[1]
-        if plan.destination is not None:
-            plan.record.set_routing(routing_block(plan.destination, by=by or "human"))
+        if plan.spec is not None:
+            fields = verbs._routing_fields(plan.spec, plan.hook_route)
+            plan.record.set_routing(routing_block(
+                fields.pop("destination"), by=by or "human", **fields
+            ))
             plan.record.set_status("routed")
         leave_in_preview(bucket / "pending" / f"{plan.new_id}.md", plan.record, sweeps=False)
+        if f.get("dest") == REFUSED_HOOK_DESTINATION:
+            _leave_hook_activated(home, plan.new_id, hook_activation)
     # Each lesson the new one takes over from is closed for the lines after.
     for rid in ([] if plan.primary_done else [item.id]) + plan.also_todo:
         path = find_record_path(home, rid)
@@ -3251,6 +3250,17 @@ def _dry_run_items(
                 )
                 continue
             is_hook_dest = resolved is not None and resolved[0] == REFUSED_HOOK_DESTINATION
+            if _only_switches_on(home, item, is_hook_dest=is_hook_dest, actor=actor):
+                # Asked where `_dispatch_route` asks it: before the move and
+                # before the fresh route, which would each refuse the line.
+                result.hook_items.append(item.id)
+                _leave_hook_activated(home, item.id, hook_activation)
+                result.items.append(DryRunItem(
+                    n=item.n, id=item.id, verb=item.verb, state="would-apply",
+                    detail=f"{actor} path: already routed; hook "
+                           + ("activated" if hook_activation else "placed only"),
+                ))
+                continue
             if _reconsider_case_for(
                 home, item.id, sheet_case, item.verb, reconsidered
             ) is not None or _resolution_reroute_for(

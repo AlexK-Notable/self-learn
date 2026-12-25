@@ -8015,6 +8015,10 @@ class _ReplacePlan:
     warnings: list[str] = field(default_factory=list)
     #: S-243: the line's hook compile input when ``dest`` is ``hook``.
     hook_input: dict | None = None
+    #: Where the pre-flight resolved ``dest``, and the hook it prepared: what
+    #: a preview gives the new lesson as its routing (W-316).
+    spec: TargetSpec | None = None
+    hook_route: "_HookRoute | None" = None
 
 
 def _replace_text_sections(
@@ -8502,6 +8506,8 @@ def _preflight_replace(
         )
     destination: str | None = None
     ref_name: str | None = None
+    spec: TargetSpec | None = None
+    hook_route: _HookRoute | None = None
     if dest is not None and _parse_dest(dest)[0] == "hook":
         # S-243: a lesson (a fact, say) that becomes a hook-delivered
         # warning in one motion. The composed lesson must be a behavior
@@ -8517,9 +8523,10 @@ def _preflight_replace(
         # `bad-line`, sent back to the deciding agent, exactly as on a route
         # line -- never `unclassified` or a question for a person.
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+        spec = hook_route.spec
         _retirement_preflight(
             home, first, first_path.parent.parent, warnings,
-            user_claude_md=user_claude_md, after_route=(hook_route.spec, record),
+            user_claude_md=user_claude_md, after_route=(spec, record),
         )
     elif dest is not None:
         destination, ref_name = _parse_dest(dest)
@@ -8561,7 +8568,7 @@ def _preflight_replace(
         first_id=record_id, first=first, new_id=new_id, record=record, dest=dest,
         destination=destination, ref_name=ref_name, project_path=project_path,
         follow_up=follow_up, primary_done=False, also_todo=also_todo, warnings=warnings,
-        hook_input=hook_input,
+        hook_input=hook_input, spec=spec, hook_route=hook_route,
     )
 
 
