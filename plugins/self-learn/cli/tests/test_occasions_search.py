@@ -1,0 +1,383 @@
+"""The weekly queue, what the judge actually sees and what survives a stop."""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from self_learn import ask, hosts, miner
+from self_learn.index import gemini, registry
+from self_learn.index.fake import FakeEmbeddingProvider
+from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
+from self_learn.occasions import job, presence, search, spend, states, store
+from self_learn.primitives import chrono
+from support import make_home
+from test_mining_tools import put
+from test_skill_loads import _tracked
+
+NOW = datetime(2026, 1, 20, tzinfo=timezone.utc)
+WEEK = timedelta(days=7)
+RID = "lrn-00000001"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    ledger = make_home(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(ledger))
+    return ledger
+
+
+@pytest.fixture
+def db(home, monkeypatch):
+    for name in ("SELF_LEARN_PROVIDER", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SELF_LEARN_ANTHROPIC_API_KEY",
+                 *gemini.KEY_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SELF_LEARN_EMBED_PROVIDER", "gemini")
+    with store.Store.open(home) as db:
+        yield db
+
+
+def _piece(db, key, text="docker", state="new", cwd=None, ago=1):
+    at = chrono.now_iso(NOW - timedelta(hours=ago))
+    with db.db:
+        db.db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (key, key, "missing", key, None, "worker", 1, 1, at, str(cwd) if cwd else None,
+                       "L1 AGENT " + text, state, at))
+
+
+def _clues(ids):
+    return Text(json.dumps({"clues": {rid: "inspect service logs" for rid in ids}}))
+
+
+def _no(ids, count=5):
+    return Text(json.dumps({"items": [dict(lesson=rid, piece=f"P{i + 1}", real="no")
+                                      for rid in ids for i in range(count)]}))
+
+
+def test_empty_then_scoped_month_with_no_key(home, db, monkeypatch):
+    (home / "config.yaml").write_text("occasions:\n  route: api\n")
+    fake = FakeBackend([_clues([RID]), _no([RID], 4)])
+    monkeypatch.setattr(ask, "_backend", fake)
+    assert search.is_due(home, db, NOW)
+    assert search.run(home, db, NOW)["searched"] == 0
+    project = home.parent / "sample"
+    monkeypatch.setattr(hosts, "load_hosts", lambda home: hosts.Hosts(projects=[project]))
+    for state in ("skipped", "failed", "expired", "read", "duplicate"):
+        _piece(db, state, state + " docker", state, project / "sub")
+    _piece(db, "outside", "outside docker", cwd=home.parent / "sample-extra")
+    _piece(db, "before", "before docker", cwd=project, ago=500)
+    _piece(db, "stale", "stale docker", cwd=project, ago=750)
+    assert search.run(home, db, NOW)["searched"] == 0
+    put(home, scope="project", bucket=f"projects/{hosts.slug_for(project)}", status="routed")
+    put(home, "lrn-00000002", status="pending")
+    result = search.run(home, db, NOW)
+    assert result["searched"] == 1 and db.searches()[RID].pieces == 4
+    said = job._say(dict(search=result, landed=0, waiting=0, embedding_usd=0, embedding_stopped=None, errors=[]))
+    assert any("key" in line and "keywords alone" in line and "miss" in line for line in said)
+    clues, judge = fake.prompts
+    assert clues.startswith(search.CLUE_HEADER) and judge.startswith(search.JUDGE_HEADER)
+    assert all(miner._is_self_prompt(text) for text in fake.prompts + fake.doctrines)
+    assert all(word + " docker" in judge for word in ("skipped", "failed", "expired", "read"))
+    assert all(word + " docker" not in judge for word in ("duplicate", "before", "stale", "outside"))
+    assert not search.is_due(home, db, NOW + timedelta(days=6))
+    assert search.is_due(home, db, NOW + WEEK)
+    (home / "config.yaml").write_text("occasions:\n  search_enabled: false\n")
+    assert not search.is_due(home, db, NOW + WEEK)
+
+
+def test_rotation_after_failure_and_rewording(home, db, monkeypatch):
+    ids = [f"lrn-{i:08x}" for i in range(1, 123)]
+    hashes = {rid: states.text_sha(put(home, rid, status="routed")) for rid in ids}
+    _tracked(home, [dict(kind="fire", record=ids[0], result="followed", occurred_at=chrono.now_iso(NOW))])
+    for i in range(5):
+        _piece(db, str(i))
+    (home / "config.yaml").write_text("occasions:\n  parallel: 1\n")
+    fake = FakeBackend([_clues(ids[1:101]), _clues(ids[101:121]), _no(ids[1:21]), Exits(1, "Not logged in"),
+                        _clues([ids[1]]), _no([ids[1]] + ids[21:40]),
+                        _clues([ids[-1]]), _no([ids[-1]] + ids[2:21])])
+    monkeypatch.setattr(ask, "_backend", fake)
+    result = search.run(home, db, NOW)
+    assert result["stopped"] and result["searched"] == 20 and result["calls"] == 3
+    assert not search.is_due(home, db, NOW + timedelta(days=1))
+    assert ids[100] in fake.prompts[0] and ids[101] not in fake.prompts[0]
+    assert ids[120] in fake.prompts[1] and ids[-1] not in fake.prompts[1]
+    changed = put(home, ids[1], status="routed", trigger="docker reworded")
+    (home / "config.yaml").write_text("occasions:\n  search_calls: 1\n")
+    result = search.run(home, db, NOW + WEEK)
+    assert result["calls"] == 2 and result["searched"] == 20
+    assert ids[1] in fake.prompts[4] and ids[21] not in fake.prompts[4]
+    assert db.searches()[ids[1]].text_sha == states.text_sha(changed)
+    assert {k for k, v in db.searches().items() if v.at == chrono.now_iso(NOW + WEEK)} == {ids[1], *ids[21:40]}
+
+    # Once every lesson has had a turn, the oldest search wins even at the end of the list.
+    for rid in ids[40:]:
+        at = NOW - WEEK if rid == ids[-1] else NOW + WEEK
+        db.save_search(store.Search(rid, chrono.now_iso(at), 5, 0, hashes[rid]))
+    assert search.run(home, db, NOW + 2 * WEEK)["searched"] == 20
+    assert db.searches()[ids[-1]].at == chrono.now_iso(NOW + 2 * WEEK)
+
+
+def test_bad_evidence_and_missing_pairs_never_finish_a_lesson(home, db, monkeypatch):
+    ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, 7)]
+    _piece(db, "read", "docker " * 16, "read")
+    monkeypatch.setattr(presence, "judge", lambda *args: ("present", False))
+    items = [dict(piece="P1", lesson=rid, real="yes", line=1, quote=quote, result=result, what="a restart")
+             for rid, quote, result in zip(ids, ["docker", "docker", "invented", "docker " * 16],
+                                           ["followed", "problem", "followed", "ignored"])]
+    items.append(dict(piece="P1", lesson=ids[4], real="no"))
+    fake = FakeBackend([_clues(ids), Text(json.dumps(dict(items=items))), Exits(1, "Not logged in")])
+    monkeypatch.setattr(ask, "_backend", fake)
+
+    def interrupt(row):
+        raise OSError("simulated stop")
+
+    with monkeypatch.context() as crash:
+        crash.setattr(db, "save_search", interrupt)
+        with pytest.raises(OSError, match="simulated stop"):
+            search.run(home, db, NOW)
+    pending, = db.answers(landed=False)
+    assert len(pending["answer"]["hits"]) == 2
+    result = search.run(home, db, NOW)
+    assert result["searched"] == 3 and len(fake.prompts) == 3 and result["stopped"] and not db.answers(landed=False)
+    assert set(db.searches()) == {ids[0], ids[1], ids[4]}
+    assert {(o.lesson, o.status, o.presence, o.found_by) for o in db.occasions()} == {
+        (ids[0], "ready", "present", "search"), (ids[1], "needs-check", "present", "search")}
+    assert db.coverage(now=NOW).reader_missed == 1
+
+
+def test_partial_embedding_response_charged_and_limit_stops_next_batch(home, db, monkeypatch):
+    put(home, status="routed")
+    for i in range(101):
+        _piece(db, str(i), f"docker work{i} password=" + "placeholder", ago=i + 1)
+    requests = []
+
+    def transport(action, body, **kwargs):
+        texts = [req["content"]["parts"][0]["text"] for req in body["requests"]]
+        requests.append(texts)
+        return dict(embeddings=[dict(values=[1., 0.])], usageMetadata={"promptTokenCount": 10})
+
+    provider = gemini.GeminiEmbedder(dim=2, api_key="test", transport=transport, rpm=0)
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (provider, ""))
+    fake = FakeBackend([_clues([RID]), _no([RID]), _no([RID])])
+    monkeypatch.setattr(ask, "_backend", fake)
+    result = search.run(home, db, NOW)
+    assert result["searched"] == 1 and "keywords alone" in result["note"]
+    assert [len(r) for r in requests] == [1, 1, 100]
+    assert "work0 " in requests[2][0] and "work99 " in requests[2][-1] and "placeholder" not in str(requests)
+    assert spend.status(home, NOW)["usd"] == pytest.approx(30 * 0.20 / 1e6)
+    (home / "config.yaml").write_text("occasions:\n  embed_monthly_usd: 0.000007\n")
+    again = search.run(home, db, NOW + WEEK)
+    assert again["limit_reached"] and again["searched"] == 1 and len(requests) == 3
+
+
+def test_fused_ranks_and_cached_semantic_search_without_key(home, db, monkeypatch):
+    put(home, status="routed")
+    for i in range(6):
+        _piece(db, str(i), "docker" if i < 4 else "unrelated", ago=i + 1)
+    provider = FakeEmbeddingProvider(2)
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (provider, ""))
+    monkeypatch.setattr(provider, "embed_query", lambda texts: [[1., 0.]], raising=False)
+    monkeypatch.setattr(provider, "embed", lambda texts: [[0., 1.]] if len(texts) == 1 else
+                        [[1., 0.], [1., 0.], [0., 1.], [-1., 0.], [-1., 0.], [.8, .6]])
+    fake = FakeBackend([_clues([RID]), _no([RID]), _no([RID]), _no([RID])])
+    monkeypatch.setattr(ask, "_backend", fake)
+    search.run(home, db, NOW)
+    monkeypatch.setattr(provider, "embed", lambda _: pytest.fail("already embedded"))
+    monkeypatch.setattr(provider, "embed_query", lambda _: pytest.fail("already embedded"))
+    assert search.run(home, db, NOW + WEEK)["searched"] == 1
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (None, "no Gemini API key"))
+    again = search.run(home, db, NOW + WEEK * 2)
+    assert "saved embeddings" in again["note"]
+    assert [a["piece_ids"] for a in db.answers() if a["piece_ids"]] == [["0", "2", "1", "5", "3"]] * 3
+
+
+def test_missing_description_only_loses_one_ranking_and_is_asked_for_again(home, db, monkeypatch):
+    other = "lrn-00000002"
+    for rid in (RID, other):
+        put(home, rid, status="routed")
+    _piece(db, "work")
+    provider = FakeEmbeddingProvider(2)
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (provider, ""))
+    fake = FakeBackend([_clues([RID]), _no([RID, other], 1), _clues([other]), _no([RID, other], 1)])
+    monkeypatch.setattr(ask, "_backend", fake)
+    result = search.run(home, db, NOW)
+    assert result["searched"] == 2 and not result["stopped"]
+    assert provider.calls.count("docker restart container") == 2
+    assert provider.calls.count("inspect service logs") == 1
+    assert search.run(home, db, NOW + WEEK)["searched"] == 2
+    assert other in fake.prompts[2] and RID not in fake.prompts[2]
+    assert provider.calls.count("inspect service logs") == 2
+
+
+@pytest.mark.parametrize("bad", [Text("no JSON here"), TimesOut()])
+def test_a_bad_group_cannot_block_the_next_or_lead_twice(home, db, monkeypatch, bad):
+    (home / "config.yaml").write_text("occasions:\n  parallel: 1\n")
+    ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, 42)]
+    for i in range(5):
+        _piece(db, str(i))
+    fake = FakeBackend([_clues(ids[:40]), bad, Exits(1, "API Error: 529 overloaded"), _no(ids[20:40]),
+                        _clues(ids[40:]), _no([ids[40], *ids[:19]])])
+    monkeypatch.setattr(ask, "_backend", fake)
+    result = search.run(home, db, NOW, calls=2)
+    assert set(db.searches()) == set(ids[20:40]) and not result["stopped"]
+    assert result["failed_calls"] == int(isinstance(bad, TimesOut))
+    assert fake.prompts[2] == fake.prompts[3]
+    again = search.run(home, db, NOW + WEEK, calls=1)
+    assert ids[40] in fake.prompts[4] and again["searched"] == 20
+    assert db.searches()[ids[40]].at == chrono.now_iso(NOW + WEEK)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_an_empty_or_held_night_does_not_cost_a_week(home, db, monkeypatch, empty):
+    put(home, status="routed")
+    if not empty:
+        _piece(db, "work")
+    fake = FakeBackend([Exits(1, "Not logged in")])
+    monkeypatch.setattr(ask, "_backend", fake)
+    result = search.run(home, db, NOW)
+    assert result["calls"] == 0 and bool(result["stopped"]) != empty
+    assert search.is_due(home, db, NOW + timedelta(days=1))
+
+
+def test_job_distinguishes_a_lost_login_from_a_keyword_search(home, db, monkeypatch):
+    lesson = put(home, status="routed")
+    db.save_clue(RID, states.text_sha(lesson), "review")
+    _piece(db, "work")
+    fake = FakeBackend([Exits(1, "Not logged in"), _no([RID], 1)])
+    monkeypatch.setattr(ask, "_backend", fake)
+    first = search.run(home, db, NOW)
+    assert job._ending(dict(search=first, errors=[]))["status"] == "held"
+    again = search.run(home, db, NOW + timedelta(days=1))
+    said = job._say(dict(search=again, landed=0, waiting=0, embedding_usd=0, embedding_stopped=None, errors=[]))
+    assert any("key" in line and "keywords alone" in line and "miss" in line for line in said)
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_bulk_query_retries_are_paid_for(home, db, monkeypatch, failures):
+    put(home, status="routed")
+    _piece(db, "work")
+    requests = []
+
+    def transport(action, body, timeout):
+        requests.append((body["requests"][0]["content"]["parts"][0]["text"], timeout))
+        if len(requests) <= failures:
+            raise TimeoutError
+        return dict(embeddings=[dict(values=[1., 0.])], usageMetadata={"promptTokenCount": 10})
+
+    provider = gemini.GeminiEmbedder(dim=2, api_key="test", transport=transport, rpm=0, sleep=lambda _: None)
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (provider, ""))
+    monkeypatch.setattr(ask, "_backend", FakeBackend([_clues([RID]), _no([RID], 1)]))
+    assert search.run(home, db, NOW)["searched"] == 1
+    assert len(requests) == 3 + failures
+    query = gemini.format_query_text("docker restart container")
+    expected = 30 + failures * len(query.encode())
+    assert spend.status(home, NOW)["usd"] == pytest.approx(expected * 0.2 / 1e6)
+    assert requests[0] == (query, provider.bulk.timeout)
+
+
+@pytest.mark.parametrize("stop", ["limit", "write", "crash"])
+def test_each_attempt_requires_a_durable_charge(home, db, monkeypatch, stop):
+    put(home, status="routed")
+    _piece(db, "work")
+    sent = []
+    price = len(gemini.format_query_text("docker restart container").encode()) * 0.2 / 1e6
+    (home / "config.yaml").write_text(f"occasions:\n  embed_monthly_usd: {price * 1.5:.9f}\n")
+
+    def transport(*args, **kwargs):
+        sent.append(spend.status(home, NOW)["usd"])
+        if stop == "crash":
+            raise KeyboardInterrupt
+        raise TimeoutError
+
+    provider = gemini.GeminiEmbedder(dim=2, api_key="test", transport=transport, rpm=0, sleep=lambda _: None)
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (provider, ""))
+    monkeypatch.setattr(ask, "_backend", FakeBackend([_clues([RID]), _no([RID], 1)]))
+    if stop == "write":
+        def broken(*args):
+            raise OSError
+        monkeypatch.setattr(spend, "record", broken)
+    if stop == "crash":
+        with pytest.raises(KeyboardInterrupt):
+            search.run(home, db, NOW)
+    else:
+        result = search.run(home, db, NOW)
+        assert result["searched"] == 1
+    assert sent == ([] if stop == "write" else [pytest.approx(price)])
+    if stop == "limit":
+        assert result["limit_reached"]
+
+
+def test_judge_sees_each_rule_beside_the_work_and_knows_the_line_format(home, db, monkeypatch):
+    put(home, status="routed")
+    _piece(db, "work", cwd=home / "sample")
+    fake = FakeBackend([_clues([RID]), _no([RID], 1)])
+    monkeypatch.setattr(ask, "_backend", fake)
+    assert search.run(home, db, NOW)["searched"] == 1
+    piece = fake.prompts[-1].split("=== PIECE P1")[1]
+    assert "sample" in piece and "docker restart container" in piece.split("CANDIDATES")[1]
+    assert all(word in fake.doctrines[-1] for word in ("left out", "L<n>", "USER", "BRIEF", "FAILED", "RESULT"))
+
+
+def _yes():
+    return Text(json.dumps(dict(items=[dict(piece="P1", lesson=RID, real="yes", line=1,
+                                           quote="docker", result="followed", what="a restart")])))
+
+
+def test_wayward_line_is_judged_but_not_a_hit(home, db, monkeypatch):
+    put(home, status="routed")
+    _piece(db, "work")
+    from self_learn.occasions import answers
+    monkeypatch.setattr(answers, "_moment", lambda *a: ("2025-12-31T23:59:00Z", None))
+    monkeypatch.setattr(ask, "_backend", FakeBackend([_clues([RID]), _yes()]))
+    done = search.run(home, db, NOW)
+    assert done["searched"] == 1 and db.searches()[RID].found == 0 and not db.occasions()
+
+
+def test_a_slightly_earlier_night_is_still_weekly(home, db, monkeypatch):
+    put(home, status="routed")
+    _piece(db, "work")
+    monkeypatch.setattr(ask, "_backend", FakeBackend([_clues([RID]), _no([RID], 1)]))
+    assert search.run(home, db, NOW)["searched"] == 1
+    assert search.is_due(home, db, NOW + WEEK - timedelta(minutes=1))
+
+
+def test_save_before_presence_and_replay_without_a_second_call(home, db, monkeypatch):
+    put(home, status="routed")
+    _piece(db, "work")
+    fake = FakeBackend([_clues([RID]), _yes()])
+    monkeypatch.setattr(ask, "_backend", fake)
+
+    def crash(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(presence, "judge", crash)
+        with pytest.raises(OSError, match="interrupted"):
+            search.run(home, db, NOW)
+    pending, = db.answers(landed=False)
+    assert pending["answer"]["part"] == "search"
+    assert search.run(home, db, NOW)["found"] == 1 and len(fake.prompts) == 2
+    assert not db.answers(landed=False) and db.occasions()[0].found_by == "search"
+
+
+def test_no_clear_answer_cannot_establish_a_lesson_was_not_needed(home, db, monkeypatch):
+    put(home, status="routed")
+    _piece(db, "work")
+    reply = Text(json.dumps({"items": [dict(lesson=RID, piece="P1", real="cannot-tell")]}))
+    monkeypatch.setattr(ask, "_backend", FakeBackend([_clues([RID]), reply]))
+    result = search.run(home, db, NOW)
+    assert result["calls"] and not db.searches()
+
+
+def test_unregistered_project_is_not_a_reader_miss(home, db, monkeypatch):
+    project = home.parent / "former"
+    folder = f"projects/{hosts.slug_for(project)}"
+    put(home, scope="project", bucket=folder, status="routed")
+    (home / folder / "meta.yaml").write_text(json.dumps(dict(path=str(project))))
+    _piece(db, "work", state="read", cwd=project)
+    fake = FakeBackend([_clues([RID]), _yes()])
+    monkeypatch.setattr(ask, "_backend", fake)
+    search.run(home, db, NOW)
+    assert db.coverage(now=NOW).read == 1
+    assert not fake.prompts and not db.coverage(now=NOW).reader_missed

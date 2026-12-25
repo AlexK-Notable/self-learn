@@ -60,9 +60,9 @@ def _read(path, fh=None):
     return data
 
 
-def record(home, tokens, now):
+def record(home, tokens, now, *, replacing=0):
     """Serialize updates, completing an interrupted charge first."""
-    if type(tokens) is not int or tokens < 0:
+    if any(type(n) is not int or n < 0 for n in (tokens, replacing)):
         raise ValueError("Token counts must be nonnegative integers.")
     path = cache_dir(home) / "embedding-spend.json"
     fsops.ensure_private_parent(path.parent)
@@ -70,7 +70,14 @@ def record(home, tokens, now):
     with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
         data = _read(path, fh)
         month = _month(now)
-        data[month] = data.get(month, 0) + tokens
+        if replacing > data.get(month, 0):
+            raise ValueError("No such embedding charge.")
+        data[month] = data.get(month, 0) + tokens - replacing
+        if tokens < replacing:
+            # A refund is safe on either side of the atomic replace. A crash
+            # before it leaves the full estimate on the books.
+            _finish(path, fh, data)
+            return
         # Never mistake yesterday's valid total for a successful update.
         raw = json.dumps(data).encode()
         fh.seek(0)
