@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import hook_compiler, maintenance, verbs
 from self_learn.hook_compiler import script_for_hook, script_name
 from self_learn.records import Record
@@ -879,6 +880,7 @@ def _changed_lines(before: str, after: str) -> list[tuple[str, str]]:
     return [(x, y) for x, y in zip(a, b) if x != y]
 
 
+@requires.generated_hook
 @pytest.mark.parametrize("examples", [True, False], ids=["examples", "no-examples"])
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
 def test_a_deny_guards_older_blank_test_is_the_one_line_replaced(
@@ -911,6 +913,7 @@ def test_a_deny_guards_older_blank_test_is_the_one_line_replaced(
     assert (_git(env.home, "rev-parse", "HEAD"), _git(env.host, "rev-parse", "HEAD")) == heads
 
 
+@requires.generated_hook
 def test_the_maintenance_job_updates_guards_and_warning_hooks_in_one_commit(
         env, monkeypatch, cache_dir, capsys):
     guard, old = _route_deny(env, monkeypatch, pinned=False)
@@ -932,6 +935,7 @@ def test_the_maintenance_job_updates_guards_and_warning_hooks_in_one_commit(
     assert maintenance.run(env.home, cache_dir, now=time.time()).status == "idle"
 
 
+@requires.generated_hook
 def test_a_deny_guard_renamed_after_the_plan_is_left_for_the_next_run(env, monkeypatch):
     """The recheck under the lock covers a deny guard: a record another
     writer changed since the plan is left, without an error."""
@@ -949,6 +953,7 @@ def test_a_deny_guard_renamed_after_the_plan_is_left_for_the_next_run(env, monke
     assert refresh.regenerated == [] and refresh.commit_subject is None and _stored(env) == old
 
 
+@requires.generated_hook
 def test_a_hand_edited_deny_guard_is_left_and_reported(env, monkeypatch, cache_dir):
     script, old = _route_deny(env, monkeypatch)
     edited = old + "# a person's own line\n"
@@ -963,6 +968,7 @@ def test_a_hand_edited_deny_guard_is_left_and_reported(env, monkeypatch, cache_d
     assert script.read_text(encoding="utf-8") == edited and _stored(env) == old
 
 
+@requires.generated_hook
 @pytest.mark.parametrize("how,why", [
     ("test-moved", "not once in the place self-learn writes it"),
     ("other-record", "is not the deny guard"),
@@ -990,10 +996,12 @@ def test_a_deny_guard_that_does_not_fit_is_left(env, monkeypatch, how, why):
         _commit_host(env, "the same bytes on the host")
     todo, refused = verbs.stale_warn_hooks(env.home)
     assert todo == [] and why in refused[RID], refused
+    assert "route" not in refused[RID]  # the lesson is routed; no route is being aborted
     assert verbs.recompile(env.home, no_push=True).hooks_regenerated == []
     assert _stored(env) == text == script.read_text(encoding="utf-8")
 
 
+@requires.generated_hook
 def test_a_deny_guard_whose_host_write_failed_is_placed_by_the_next_run(
         env, monkeypatch, cache_dir):
     script, old = _route_deny(env, monkeypatch)
@@ -1008,6 +1016,7 @@ def test_a_deny_guard_whose_host_write_failed_is_placed_by_the_next_run(
     assert _changed_lines(old, script.read_text(encoding="utf-8")) == [(OLDER_TEST, CURRENT_TEST)]
 
 
+@requires.generated_hook
 def test_a_deleted_deny_guard_is_not_recreated_by_maintenance(env, monkeypatch, cache_dir):
     script, old = _route_deny(env, monkeypatch)
     script.unlink()
@@ -1017,6 +1026,7 @@ def test_a_deleted_deny_guard_is_not_recreated_by_maintenance(env, monkeypatch, 
     assert not script.exists() and _stored(env) == old
 
 
+@requires.generated_hook
 def test_a_guard_approved_with_the_older_test_routes_as_approved(env, monkeypatch):
     """M3-2: a proposal stamped before UI-B10 is routed byte for byte as
     approved, not refused as hand-edited and not changed on the way; its one
@@ -1035,3 +1045,114 @@ def test_a_guard_approved_with_the_older_test_routes_as_approved(env, monkeypatc
     assert OLDER_TEST in _stored(env)
     assert verbs.recompile(env.home, no_push=True).hooks_regenerated == [RID]
     assert _stored(env) == _current(env)
+
+
+@requires.generated_hook
+@pytest.mark.parametrize("how", ["edited", "deleted"])
+@pytest.mark.parametrize("stage", ["refreshed", "pending"])
+def test_a_file_changed_between_the_plan_and_the_write_is_left(
+        env, monkeypatch, cache_dir, stage, how):
+    """The last look is under the host lock, right before the write, for a
+    refreshed hook and for a pending one alike."""
+    script, old = _route_deny(env, monkeypatch)
+    if stage == "pending":
+        blocker = _fail_host_commits(env)
+        maintenance.run(env.home, cache_dir, now=time.time())
+        blocker.unlink()
+        assert verbs.pending_warn_hook_placements(env.home) == ([RID], {})  # control
+    mine = old + "# a person's late edit\n"
+    real = verbs._snapshot_host_files
+    late: list[Path] = []
+
+    def snapshot(paths):
+        if not late and script in paths:
+            late.append(script)
+            script.unlink() if how == "deleted" else script.write_text(mine, encoding="utf-8")
+        return real(paths)
+
+    monkeypatch.setattr(verbs, "_snapshot_host_files", snapshot)
+    job = maintenance.run(env.home, cache_dir, now=time.time() + 2 * 86400)
+    assert late == [script]  # control: it happened after the plan, before the write
+    assert job.hooks_pending == {RID: verbs.HOOK_FILE_CHANGED_LATE} and job.hooks_placed == []
+
+    def untouched() -> bool:
+        return not script.exists() if how == "deleted" else script.read_text(encoding="utf-8") == mine
+
+    assert untouched() and _pending(env)[RID]["missing"] is False
+    _commit_host(env, "the person's change")
+    again = maintenance.run(env.home, cache_dir, now=time.time() + 4 * 86400)
+    assert again.status == "idle" and RID in again.hooks_refused and untouched()
+
+
+@requires.generated_hook
+def test_a_guard_deleted_after_the_job_looked_is_not_recreated(env, monkeypatch, cache_dir):
+    script, old = _route_deny(env, monkeypatch)
+    real = verbs.stale_warn_hooks
+
+    def look_then_delete(home):
+        found = real(home)
+        script.unlink()
+        _commit_host(env, "hand delete")
+        return found
+
+    monkeypatch.setattr(verbs, "stale_warn_hooks", look_then_delete)
+    job = maintenance.run(env.home, cache_dir, now=time.time())
+    assert job.status == "ran" and "is missing" in job.hooks_refused[RID]
+    assert not script.exists() and _stored(env) == old
+
+
+@requires.generated_hook
+def test_one_hook_file_that_cannot_be_written_does_not_stop_the_others(
+        env, monkeypatch, cache_dir):
+    first, old = _route_deny(env, monkeypatch)
+    second, _ = _route_deny(env, monkeypatch, rid=RID2)
+    real = verbs._write_hook_script
+
+    def write(target, script):
+        if target == first:
+            raise PermissionError(13, "Permission denied")
+        return real(target, script)
+
+    with monkeypatch.context() as m:
+        m.setattr(verbs, "_write_hook_script", write)
+        job = maintenance.run(env.home, cache_dir, now=time.time())
+    assert job.hooks_regenerated == [RID2] and "Permission denied" in job.hooks_pending[RID]
+    assert CURRENT_TEST in second.read_text(encoding="utf-8")
+    assert first.read_text(encoding="utf-8") == old and list(_pending(env)) == [RID]
+    assert maintenance.run(env.home, cache_dir, now=time.time() + 2 * 86400).hooks_placed == [RID]
+
+
+@requires.generated_hook
+def test_a_recompile_that_ends_early_records_the_hooks_it_did_not_place(
+        env, monkeypatch, cache_dir):
+    from self_learn import gitops
+
+    scripts = [_route_deny(env, monkeypatch, rid=rid)[0] for rid in (RID, RID2)]
+    real = gitops.paths_dirty
+
+    def dirty(repo, *paths):
+        if scripts[1] in paths:
+            raise gitops.GitOpsError("git status failed")
+        return real(repo, *paths)
+
+    with monkeypatch.context() as m:
+        m.setattr(gitops, "paths_dirty", dirty)
+        with pytest.raises(gitops.GitOpsError, match="git status failed"):
+            verbs.recompile(env.home, no_push=True)
+    assert [CURRENT_TEST in s.read_text(encoding="utf-8") for s in scripts] == [True, False]
+    assert CURRENT_TEST in _stored(env, RID2) and list(_pending(env)) == [RID2]
+    assert maintenance.run(env.home, cache_dir, now=time.time()).hooks_placed == [RID2]
+
+
+@requires.generated_hook
+def test_a_guard_that_cannot_be_started_is_left_and_the_others_are_updated(env, monkeypatch):
+    script, old = _route_deny(env, monkeypatch)
+    _route_deny(env, monkeypatch, rid=RID2)
+    damaged = old.replace("#!/usr/bin/env bash", "#!/no/such/bash", 1)
+    _set_meta(env, script=damaged)
+    script.write_text(damaged, encoding="utf-8")
+    _commit_host(env, "the same bytes on the host")
+    result = verbs.recompile(env.home, no_push=True)
+    assert result.hooks_regenerated == [RID2]
+    assert "could not be run to check it" in result.hooks_refused[RID]
+    assert _stored(env) == damaged

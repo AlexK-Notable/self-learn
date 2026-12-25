@@ -215,7 +215,8 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     head_before = verbs.ledger_head(home)
     try:
         result = verbs.recompile(
-            home, no_push=True, only_records=ids, commit_note=COMMIT_NOTE
+            home, no_push=True, only_records=ids, commit_note=COMMIT_NOTE,
+            recreate_missing_hooks=False,
         )
     except Exception as exc:  # noqa: BLE001 -- recorded; serve's crash row is for the unexpected
         error = _clip(f"{type(exc).__name__}: {exc}")

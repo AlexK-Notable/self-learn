@@ -1367,6 +1367,19 @@ def earlier_matcher(meta: dict) -> str | None:
     return None if old == registered_matcher(meta) else old
 
 
+def _earlier_script_digests(record: Record, meta: dict) -> set[str]:
+    """The ``script_sha256`` a rule for this guard holds when an earlier
+    emitter wrote its script (:func:`hook_compiler.earlier_emitter_scripts`)."""
+    from .hook_compiler import earlier_emitter_scripts, hook_mode, script_for_hook
+    from .ledger_ops import record_title
+
+    current = script_for_hook(record.id, record_title(record), meta)
+    return {
+        hashlib.sha256(form.encode("utf-8")).hexdigest()
+        for form in earlier_emitter_scripts(current, record.id, hook_mode(meta))
+    }
+
+
 def _without_twins(view: dict) -> dict:
     """A rule's comparable view as it was built before the PowerShell twin:
     the same rule with ``PowerShell`` left out of its tools and fields."""
@@ -1863,9 +1876,10 @@ def record_registration(
     """One record's registration state on this machine, read-only (M4):
     ``(state, detail)`` with state one of
 
-    - ``registered``: the rule file is this guard's current rule, byte for
-      byte as self-learn writes it, a regular file, replays clean, and
-      settings.json holds exactly self-learn's entry for it (event, matcher,
+    - ``registered``: the rule file is this guard's current rule (or that
+      rule naming the digest of the script an earlier emitter wrote), laid
+      out byte for byte as self-learn writes it, a regular file, replays
+      clean, and settings.json holds exactly self-learn's entry for it (event, matcher,
       program, every argument, timeout, failure policy) and nothing else
       refers to it;
     - ``outdated`` (S-198): registered as an earlier self-learn
@@ -1912,8 +1926,13 @@ def record_registration(
                           f"(a hand edit) — remove it, then `self-learn hook activate {record.id}`")
     keep = lambda art: {k: v for k, v in art.items() if k not in ("examples", "digest")}  # noqa: E731
     earlier_rule = False
-    if keep(loaded.data) != keep(artifact):
-        if earlier is None or keep(loaded.data) != _without_twins(keep(artifact)):
+    have = keep(loaded.data)
+    if have["script_sha256"] in _earlier_script_digests(record, meta):
+        # Built when the compiler wrote this guard's script an earlier way
+        # (UI-B10's blank-input test): the same rule in everything it decides.
+        have["script_sha256"] = artifact["script_sha256"]
+    if have != keep(artifact):
+        if earlier is None or have != _without_twins(keep(artifact)):
             return "broken", (f"rule file {rule_path} is not this guard's current rule — run "
                               f"`self-learn hook activate {record.id}`, which replaces it")
         earlier_rule = True

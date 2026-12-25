@@ -541,6 +541,40 @@ def test_the_rule_vouches_for_every_form_a_deny_guard_was_written_in():
             record, {**DENY, "script": current + "# x\n"}, script_name(RID, TRIGGER))
 
 
+def test_a_rule_installed_before_the_blank_test_changed_is_still_registered(
+        tmp_path, monkeypatch):
+    """An upgrade must not make the doctor call an intact Windows guard
+    broken: its rule names the digest of the script the older compiler made.
+    A rule that differs in anything else, the digest included, still is."""
+    from support import make_behavior
+
+    program = tmp_path / "self-learn-hook.exe"
+    program.write_bytes(b"")
+    monkeypatch.setattr(hook_activation, "hook_program", lambda: program)
+    record, name = make_behavior(record_id=RID, trigger=TRIGGER), script_name(RID, TRIGGER)
+    with monkeypatch.context() as m:
+        m.setattr(hook_compiler, "_DENY_BLANK_TEST", hook_compiler._DENY_BLANK_TEST_BEFORE)
+        meta = {**DENY, "script": script_for_hook(RID, TRIGGER, DENY), "examples": DENY_EXAMPLES}
+        installed, note = hook_activation.rule_for_record(record, meta, name, DENY_EXAMPLES)
+        assert note is None  # control: the older compiler's own rule
+    rule = tmp_path / "hooks" / hook_activation.rule_file_name(name)
+    rule.parent.mkdir()
+    entry = hook_activation.rule_hook_entry(program, rule, "deny", RID)
+    data = {"hooks": {"PreToolUse": [
+        {"matcher": hook_activation.registered_matcher(meta), "hooks": [entry]}]}}
+
+    def state(artifact: dict) -> str:
+        artifact = {**artifact, "digest": hook_rules.rule_digest(artifact)}
+        rule.write_bytes(hook_rules.dumps_rule(artifact))
+        return hook_activation.record_registration(record, meta, name, tmp_path, data)[0]
+
+    current, _ = hook_activation.rule_for_record(record, meta, name, DENY_EXAMPLES)
+    assert current["script_sha256"] != installed["script_sha256"]  # control
+    assert state(current) == "registered" and state(installed) == "registered"
+    assert state({**installed, "script_sha256": "0" * 64}) == "broken"
+    assert state({**installed, "error_lines": {**installed["error_lines"], "tool": 1}}) == "broken"
+
+
 # ----------------- B1: a refused regeneration writes nothing to its file (Linux)
 
 
