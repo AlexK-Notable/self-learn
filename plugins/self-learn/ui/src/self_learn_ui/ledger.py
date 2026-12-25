@@ -1009,10 +1009,15 @@ class RecordPage:
     #: there is none or the queue was not read.
     next_id: str | None = None
     links: dict = field(default_factory=dict)
+    occasion_sentence: str | None = None
 
 
 def _text_or_none(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def occasion_sentence(value: object) -> str | None:
+    return _text_or_none(value.get("sentence")) if isinstance(value, dict) else None
 
 
 def _queue_read(data: object) -> CliRead | None:
@@ -1047,6 +1052,7 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> RecordPage
     queue_data = data.get("queue")
     return RecordPage(
         location=location, links=_dict_or_none(data.get("links")) or {},
+        occasion_sentence=occasion_sentence(data.get("occasions")),
         place=data.get("place") if isinstance(data.get("place"), dict) else None,
         record=_lesson(data.get("record")),
         salvage=(SalvageRecord.from_plain(salvage, record_id, location.path)

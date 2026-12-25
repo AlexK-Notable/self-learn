@@ -778,7 +778,21 @@ def _mapped_fire_event(event: dict) -> dict:
     return {**event, "outcome": mapped}
 
 
-def read_events(home: Path | str, *, map_legacy_outcome: bool = True) -> list[dict]:
+def _occasion_lines(raw: bytes, record: bytes) -> Iterable[bytes]:
+    """Find candidate lines using the writer's literal ASCII keys and ids."""
+    offset = 0
+    while (key := raw.find(b'"result"', offset)) != -1:
+        start = raw.rfind(b"\n", 0, key) + 1
+        end = raw.find(b"\n", key)
+        if end == -1:
+            end = len(raw)
+        if raw.find(record, start, end) != -1:
+            yield raw[start:end]
+        offset = end + 1
+
+
+def read_events(home: Path | str, *, map_legacy_outcome: bool = True,
+                occasion_record: str | None = None) -> list[dict]:
     """Every event in the tracked plane, ts-ordered (11 §5: ts is the
     order; cross-machine order is partial and callers must say so).
 
@@ -804,10 +818,14 @@ def read_events(home: Path | str, *, map_legacy_outcome: bool = True) -> list[di
     ``False``: its backfill needs the RAW on-disk value, since only a row
     literally never touched by this mapping can be proven to predate the
     acceptance check that now refuses the old enum — the one honest
-    signal that a `violated` fire is legacy, not new."""
+    signal that a `violated` fire is legacy, not new.
+
+    With ``occasion_record``, return only that lesson's fires carrying a
+    result, without decoding unrelated telemetry."""
     tdir = telemetry_dir(home)
     events: list[dict] = []
     seen: set[str] = set()
+    record_bytes = occasion_record.encode() if occasion_record is not None else None
     if not tdir.is_dir():
         return events
     for path in sorted(tdir.glob("*.jsonl")):
@@ -815,7 +833,8 @@ def read_events(home: Path | str, *, map_legacy_outcome: bool = True) -> list[di
             raw = path.read_bytes()
         except OSError:
             continue
-        for raw_line in raw.split(b"\n"):
+        lines = raw.split(b"\n") if record_bytes is None else _occasion_lines(raw, record_bytes)
+        for raw_line in lines:
             try:
                 line = raw_line.decode("utf-8").strip()
             except UnicodeDecodeError:
@@ -827,6 +846,10 @@ def read_events(home: Path | str, *, map_legacy_outcome: bool = True) -> list[di
             except json.JSONDecodeError:
                 continue
             if isinstance(event, dict) and isinstance(event.get("kind"), str):
+                if occasion_record is not None and (
+                    event["kind"] != "fire" or event.get("record") != occasion_record or "result" not in event
+                ):
+                    continue
                 seen.add(line)
                 events.append(event)
     events.sort(key=lambda e: str(e.get("ts", "")))

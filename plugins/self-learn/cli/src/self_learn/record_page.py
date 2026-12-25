@@ -26,6 +26,7 @@ Reads only: nothing here writes a file, takes a lock or starts a process.
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -457,7 +458,8 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
     and folder) always. A lesson that reads: ``record`` (:func:`fields`),
     ``proposal``, ``proposal_error``, ``proposal_text``, ``diff``, the
     bucket's ``project_path``, and with *queue* the ``queue``
-    (:func:`_queue`). A lesson that does not read: ``record`` is ``None``
+    (:func:`_queue`). A lesson in use can include its ``occasions`` row.
+    A lesson that does not read: ``record`` is ``None``
     and ``salvage`` (:func:`salvage`) says what can be shown. No merge
     clusters: a lesson page shows none."""
     home = Path(home)
@@ -476,6 +478,7 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
         out["salvage"] = salvage(Path(where["path"]), record_id)
         return out
     from .decision_page import record_links
+    from .domain import is_canon_live
 
     parsed, error = proposal(bucket_dir, record_id)
     out.update({
@@ -489,6 +492,18 @@ def record_page(home: Path, record_id: str, *, queue: bool = True) -> dict | Non
     })
     if queue:
         out["queue"] = _queue(home, record_id, where["scope"], where["bucket_name"])
+    if is_canon_live(record):
+        from .telemetry import read_events
+
+        try:
+            states = import_module(".occasions.states", __package__)
+            events = read_events(home, occasion_record=record.id)
+            occasions = states.summary(home, events=events).lesson(record)
+            sentence = occasions.get("sentence")
+            if isinstance(sentence, str) and sentence.strip():
+                out["occasions"] = occasions
+        except Exception:  # noqa: BLE001 - optional evidence cannot hide the lesson
+            pass
     return out
 
 

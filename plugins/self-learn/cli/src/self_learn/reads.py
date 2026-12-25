@@ -444,7 +444,8 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
 def _read_weekly_report(home: Path, args: dict) -> Any:
     """The overseer's weekly report (``date``, default the latest):
     ``{text, error, dates}``, ``dates`` the dated reports present, newest
-    first."""
+    first. A successful detail read can include current
+    ``occasion_coverage``."""
     _only(args, "date", "detail", "edition")
     date = _text(args, "date")
     from . import inbox_page
@@ -457,7 +458,20 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
         base = inbox_page.weekly_report(home, date)
     base = {**base, "dates": inbox_page.report_dates(home)}
     if detail:
-        return inbox_page.weekly_detail(home, date, base)
+        page = inbox_page.weekly_detail(home, date, base)
+        if base.get("text") is not None:
+            from importlib import import_module
+
+            try:
+                states = import_module(".occasions.states", __package__)
+                # Coverage comes from the store, independently of lesson fires.
+                coverage = states.summary(home, events=[]).coverage
+                sentence = coverage.get("sentence") if coverage else None
+                if isinstance(sentence, str) and sentence.strip():
+                    page["occasion_coverage"] = {**coverage, "sentence": "Current reader coverage. " + sentence}
+            except Exception:  # noqa: BLE001 - optional coverage cannot hide the report
+                pass
+        return page
     if base.get("text"):
         from . import report_titles, weekly_facts
         heading = weekly_facts.parse_heading(base["text"]) or {}

@@ -914,6 +914,30 @@ class TestDetailPage:
         assert r.status_code == 303
         assert r.headers["location"] == "/?notice=not-found"
 
+    def test_resolved_lesson_shows_the_cli_occasions_sentence(self, tmp_path, monkeypatch):
+        sb = make_env(tmp_path)
+        rec = make_behavior(scope="skill:s")
+        seed_record(sb.ledger, rec)
+        resolve_record_directly(sb.ledger, sb.ledger / "skills" / "s", rec)
+        c, _runner = make_client(sb)
+        answer = ledger._answer
+        sentence = "Came up 6 times in 30 days. In front of the agent 5 times, followed 4."
+        row = {"sentence": sentence}
+
+        def read(home, name, args, what):
+            data = answer(home, name, args, what)
+            return {**data, "occasions": row} if name == "record" else data
+
+        url = f"/record/{rec.id}"
+        monkeypatch.setattr(ledger, "_answer", read)
+        page = c.get(url)
+        assert page.status_code == 200 and "Source and later use" in page.text
+        assert f"<p>{sentence}</p>" in page.text
+        row.clear()
+        page = c.get(url)
+        assert page.status_code == 200 and "Source and later use" in page.text
+        assert sentence not in page.text
+
     def test_hook_destination_shows_full_script_replay_examples_and_m3_caption(
         self, tmp_path: Path
     ) -> None:
