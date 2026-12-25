@@ -21,6 +21,8 @@ _NAMES = r"(?:the user model|the user-scope|the user scope)\b"
 #: Any of these may mean the person. On their page nobody is "they": the
 #: person is "you", and anyone else is named.
 THIRD = re.compile(rf"\b(?!{_NAMES})(?:they|them|their|theirs|themself|themselves|the (?:user|person|owner))\b", re.IGNORECASE)
+#: The one of them that a rewrite may keep where it stood: only the model can tell whom it means.
+_REFLEXIVE = re.compile(r"\bthemsel(?:f|ves)\b", re.IGNORECASE)
 _YOU = re.compile(r"\byou(?:r|rs|rself)?\b", re.IGNORECASE)
 _QUOTED = re.compile(r"`[^`]+`|\"[^\"]+\"|“[^”]+”")
 ID = re.compile(r"\b(?:um-[0-9a-f]{4}|(?:mo|lrn|case|stmt|chal|disc)-[0-9a-f]{8})\b")
@@ -29,7 +31,8 @@ TITLE_MAX = 160
 NOBODY_IS_THEY = """\
 The person is "you" and "your" throughout. Do not use "they", "them" or "their" for anyone or anything: name
 who or what is meant, in one word, "the agent", "the files". Not every "they" in the old text is the person, so read it with
-the words beside it. Call self-learn "self-learn", never "it"."""
+the words beside it. "Themselves" is "yourself" where it is the person, and stays where it is anyone or anything else.
+Call self-learn "self-learn", never "it"."""
 
 #: The same for what a session writes afresh, as :func:`faults` checks it.
 TO_THEM = """\
@@ -103,6 +106,11 @@ def about_them(text: str | None) -> bool:
     """Whether *text* may speak of the person as somebody else. What stands in
     quotation marks is somebody's own wording and is not asked about."""
     return bool(THIRD.search(_QUOTED.sub(" ", text or "")))
+
+
+def _said_about_them(text: str) -> bool:
+    """The same of a rewrite, whose "themselves" :func:`drift` has seen to."""
+    return about_them(_REFLEXIVE.sub(" ", text))
 
 
 _MIND = ("believed|believes|thought|thinks|guessed|guesses|predicted|predicts|assumed|assumes|expected|expects|concluded|concludes|"
@@ -213,6 +221,8 @@ def _with_s(word: str) -> set[str]:
 
 
 def _same(old: _Word, new: _Word) -> bool:
+    if old.text == new.text == "<themselves>":
+        return old.raw.lower() == new.raw.lower()
     return old.text == new.text or {old.text, new.text} in ({"'d", "had"}, {"'d", "would"})
 
 
@@ -230,7 +240,8 @@ def drift(old: str, new: str, context: str = "") -> str | None:
     the same order, but for the person becoming "you", also before the verb
     *old* begins with; a "they" or "it" that becomes one word, a
     name found in *old* or in *context*; and one of :data:`_VERBS` right after
-    either. Whether that is the right name only a reader can tell."""
+    either. Whether that is the right name, and whether a "themselves" is the
+    person, only a reader can tell."""
     if lost := [q for q in _QUOTED.findall(old) if q not in new]:
         return f"changes quoted words: {lost[0]}"
     was, now = _words(old), _words(new)
@@ -268,7 +279,7 @@ def drift(old: str, new: str, context: str = "") -> str | None:
 
 def _faults(what: str, old: str, new: str, context: str = "") -> list[str]:
     wrong = []
-    if about_them(new):
+    if _said_about_them(new):
         wrong.append(f'{what} says "they", "them", "their" or "the user"; the person is "you", and anyone else is named')
     if change := drift(old, new, context):
         wrong.append(f"{what} {change}")
@@ -298,12 +309,16 @@ def told(item: dict, situation: str, said: str | None = None) -> tuple[str, list
 
 def situation(moment: dict) -> str | None:
     """What was going on, as their page says it."""
-    text = moment.get("told")
-    return text if text and not about_them(text) else moment.get("situation")
+    return _usable(moment.get("told")) or moment.get("situation")
+
+
+def _usable(text: Any) -> str | None:
+    """A stored rewrite, unless it breaks the rules of today."""
+    return text if isinstance(text, str) and text and not _said_about_them(text) else None
 
 
 def untold(moment: dict) -> bool:
-    return about_them(situation(moment))
+    return about_them(moment.get("situation")) and not _usable(moment.get("told"))
 
 
 # ------------------------------------------------------------------ a line
@@ -374,9 +389,12 @@ def sorting(item: dict, guess: dict) -> tuple[dict[str, Any], list[str]]:
 
 def guess_part(guess: dict, key: str) -> str | None:
     """One of :data:`PARTS`, as their page says it."""
+    return _retelling(guess, key) or guess.get(key)
+
+
+def _retelling(guess: dict, key: str) -> str | None:
     said = guess.get("told")
-    text = said.get(key) if isinstance(said, dict) else None
-    return text if text and not about_them(text) else guess.get(key)
+    return _usable(said.get(key)) if isinstance(said, dict) else None
 
 
 def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
@@ -386,11 +404,11 @@ def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
     context = " ".join(str(guess.get(key) or "") for key in PARTS)
     found = {key: _line(given, key) for key in PARTS if about_them(guess.get(key))}
     return {key: text for key, text in found.items()
-            if text and not _faults(key, guess[key], text, context) and not faults(key, text)}
+            if text and not _faults(key, guess[key], text, context) and not faults(key, _REFLEXIVE.sub(" ", text))}
 
 
 def unretold(guess: dict) -> list[str]:
-    return [key for key in PARTS if about_them(guess_part(guess, key))]
+    return [key for key in PARTS if about_them(guess.get(key)) and not _retelling(guess, key)]
 
 
 def retold(item: dict, guess: dict) -> tuple[dict[str, str], list[str]]:

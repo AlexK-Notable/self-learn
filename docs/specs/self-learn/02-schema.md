@@ -6643,9 +6643,9 @@ from and the times it did not hold.
   - *What is compared letter by letter* (S-NEXT-op-words). The product's own names "the user
     model", "the user-scope ..." and "the user scope" are names of things and stay; any other "the
     user" is the person. What stands in square brackets, and every id, stays as it was. A noun never
-    loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" is always taken for the person,
-    also in "skills that change themselves": such a text keeps failing, is given up on after three runs,
-    and the page shows it as it was. A rewrite may not call self-learn "it", whenever it
+    loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" may stay
+    where it stood or become "yourself", and nothing else may change on its account: only the model can tell
+    whom it means, and one that is wrong is a clumsy word, never another meaning. A rewrite may not call self-learn "it", whenever it
     is made; what is stored already is not checked for that again.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
