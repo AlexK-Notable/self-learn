@@ -82,12 +82,15 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
-        try:
-            looked = misses.look(home, again=True, say=say)
-        except CallFailed as exc:  # no login or no quota
-            looked = {"calls": 1, "looked_at": 0, "problem": str(exc)}
-        done = fit.refresh(home, again=True, say=say)
-        looked["left"] = len(misses.waiting(home))
+        before = {r["moment"] for r in misses.waiting(home)}
+        looked = misses.look(home, again=True, say=say)
+        # Without a login or quota nothing more is asked; what was answered before is still put away.
+        done = fit.refresh(home, again=True, calls=0 if looked["stopped"] else None, say=say)
+        # Counted when all is done: the fit check may have taken off all that a case had led to.
+        still = {r["moment"] for r in misses.waiting(home)}
+        looked.update(looked_at=len(before - still), left=len(still))
+    if still and not looked["problem"]:
+        looked["problem"] = "What was changed for some of these predictions did not last. Run this again to look at them again."
     done["problem"] = done["problem"] or looked["problem"]
     said = [misses.describe(looked["looked_at"], looked["left"]), fit.describe(done)]
     return {**done, "looked": looked, "message": "\n".join(s for s in said if s)}
@@ -116,6 +119,8 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                     say(f"no guesses this time: {exc}")
                 if distilling is not False:
                     done["looked"] = misses.look(home, calls=min(misses.A_NIGHT, fit.A_NIGHT), say=say)
+                    if done["looked"]["stopped"]:
+                        raise CallFailed(done["looked"]["problem"], environment=True)
                 if worth_distilling(home, now) if distilling is None else distilling:
                     say("rethinking the model")
                     done["distilled"] = distil(home, calls=_calls_left(done))

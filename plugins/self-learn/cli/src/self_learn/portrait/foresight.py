@@ -37,7 +37,7 @@ would fit anything is worth nothing. You do not know what they did and must not 
 Answer with one JSON object and nothing else:
 {"guesses": [{"n": 1, "guess": "what they decided, one sentence, specific",
   "because": "what about them makes you think so, one sentence, without ids",
-  "from": ["the um-... ids of the lines you went by, at most three"]}]}"""
+  "from": ["the um-... ids of the lines you went by, at most three; an empty list when you went by none"]}]}"""
 
 COMPARE = f"""\
 For each decision below you have what was being decided, one guess at what a person would do, and what
@@ -59,19 +59,55 @@ def path(home: Path) -> Path:
 def rows(home: Path) -> list[dict]:
     """The comparisons, oldest first. A later row about the same decision
     takes the place of the earlier one. A row that does not say what it went by
-    (``from``) gets the conclusions its reason names, if any."""
+    (``from``) gets ``inferred_from``, the conclusions its reason plainly names."""
     found: dict[Any, dict] = {}
     for n, row in enumerate(moments.jsonl(path(home))):
         if row.get("verdict") in VERDICTS:
             found[str(row["moment"]) if row.get("moment") else n] = row
-    named = {key: ids for key, row in found.items() if not isinstance(row.get("from"), list)
-             and (ids := list(dict.fromkeys(_LINE.findall(str(row.get("because"))))))}
-    if named:
-        held = {e["id"] for entries in user_model.show(home)["containers"].values() for e in entries}
-        for key, ids in named.items():
-            if real := [i for i in ids if i in held]:
-                found[key]["from"] = real
+    old = {key: row for key, row in found.items() if not isinstance(row.get("from"), list) and _LINE.search(str(row.get("because")))}
+    held = {e["id"] for entries in user_model.show(home)["containers"].values() for e in entries} if old else set()
+    for key, row in found.items():
+        found[key] = as_stored(row)
+        if key in old and (ids := [i for i in _attributed(str(row["because"])) if i in held]):
+            found[key]["inferred_from"] = ids
     return list(found.values())
+
+
+def as_stored(row: dict) -> dict:
+    """*row* without what is worked out each time it is read."""
+    return {k: v for k, v in row.items() if k != "inferred_from"}
+
+
+def went_by(row: dict) -> list[str] | None:
+    """The conclusions the guess went by: as it said, or else as its reason
+    plainly says; None when neither tells."""
+    return row["from"] if isinstance(row.get("from"), list) else row.get("inferred_from")
+
+
+_LIST = r"um-[0-9a-f]{4}(?:'s [\w -]+?)?(?:(?:, | and |, and )um-[0-9a-f]{4})*"
+_CITES = re.compile(
+    rf"^(?:and |as )?(?P<a>{_LIST}) (?:both |each |also |clearly |plainly )?(?:notes?|says?|shows?|holds?|describes?|covers?|records?|"
+    rf"captures?|means?|tells?|explains?|applies|apply)\b"
+    rf"|\b(?:per|from|by|following|followed|follows|follow|based on|matches|applies|applying|using|used) (?P<b>{_LIST})(?![\w-])"
+    rf"|\((?P<c>{_LIST})\)", re.IGNORECASE)
+_DOUBT = re.compile(r"\b(?:unlike|not|no|never|unsure|despite|although|though|rather|instead|against|contrary|contrast|except|but|"
+                    r"whether|might|may|maybe|perhaps|could|if|unclear|doubt|about|seem\w*|without|ignor\w+)\b|n't\b", re.IGNORECASE)
+
+
+def _attributed(reason: str) -> list[str]:
+    """The ids *reason* plainly says the guess went by. One that it also names
+    in doubt or in contrast is left out: a wrong credit misleads more than none."""
+    sure: list[str] = []
+    unsure: set[str] = set()
+    for clause in re.split(r"[.;:!?\n]+|, (?!(?:and )?um-)", reason):
+        clause = clause.strip()
+        cited: list[str] = []
+        for m in _CITES.finditer(clause):
+            if not _DOUBT.search(clause[:m.start()]):
+                cited += _LINE.findall(m["a"] or m["b"] or m["c"])
+        sure += cited
+        unsure.update(i for i in _LINE.findall(clause) if i not in cited)
+    return [i for i in dict.fromkeys(sure) if i not in unsure]
 
 
 def by_week(guesses: list[dict]) -> list[dict]:
@@ -121,6 +157,8 @@ def guess(home: Path, *, limit: int) -> int:
     verdicts = _numbered(as_json(answer(
         home, task="user_reader", name=f"compare-{stamp}", doctrine=COMPARE, timeout=TIMEOUT,
         prompt=f"{both}\n\n{COMPARE}")).get("verdicts"), "verdict")
+    from . import voice  # it builds on this module
+
     out = []
     for n, m in enumerate(due, 1):
         verdict = verdicts.get(n)
@@ -130,9 +168,12 @@ def guess(home: Path, *, limit: int) -> int:
                "situation": m["call"]["before"], "guessed": guesses[n]["guess"],
                "because": str(guesses[n].get("because") or ""), "did": m["call"]["did"],
                "verdict": verdict["verdict"], "why": str(verdict.get("why") or "")}
-        went_by = guesses[n].get("from")
-        row["from"] = [i for i in went_by if isinstance(i, str) and i in entries] if isinstance(went_by, list) else []
-        row["topic"] = user_model.one_line(verdict["topic"])[:TOPIC_MAX] if isinstance(verdict.get("topic"), str) else None
+        given = guesses[n].get("from")
+        lines = [i for i in given if isinstance(i, str) and i in entries][:3] if isinstance(given, list) else []
+        if lines or given == []:  # nothing said, or nothing that exists, is not the same as none
+            row["from"] = lines
+        topic = user_model.one_line(verdict["topic"])[:TOPIC_MAX] if isinstance(verdict.get("topic"), str) else ""
+        row["topic"] = topic if topic and not voice.faults("topic", topic) else None  # it gets one later (`voice.SORT`)
         if not secret_scan(json.dumps(row, ensure_ascii=False)):
             out.append(row)
     if out:

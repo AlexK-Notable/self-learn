@@ -88,15 +88,20 @@ def entry_text(entry: dict, known: dict[str, dict], *, show: int = 1, record: st
     return "\n".join(lines + _evidence(entry, known, show))
 
 
-def for_agents(home: Path) -> str:
+#: Questions shown at most, the newest, and how much of each.
+QUESTIONS, QUESTION_CHARS = 20, 300
+
+
+def for_agents(home: Path, *, predictions: bool = True) -> str:
     """The whole model as one text. Raises when the store cannot be read;
-    the caller says so in the prompt instead of going without silently."""
+    the caller says so in the prompt instead of going without silently.
+    Without *predictions*, nothing that came of testing it."""
     containers = user_model.show(home)["containers"]
     known = moments.load(home).moments
     doc = portrait(home)
     from . import foresight, misses  # they build on this module
 
-    gone_by = misses.by_line(foresight.rows(home))
+    gone_by = misses.by_line(foresight.rows(home)) if predictions else {}
 
     def held(letters: str) -> list[dict]:
         return [e for c in letters for e in containers.get(c, []) if e.get("status") == "CURRENT"]
@@ -112,8 +117,10 @@ def for_agents(home: Path) -> str:
     ):
         if entries:
             parts.append(title + "\n" + "\n\n".join(entry_text(e, known, show=show, record=misses.record(gone_by.get(e["id"], []))) for e in entries))
-    if doc.get("unsure"):
-        parts.append("NOT SURE\n" + "\n".join(f"- {u['text']}" for u in doc["unsure"]))
+    if unsure := [u["text"] for u in doc.get("unsure") or [] if predictions or not u.get("misses")]:
+        parts.append("NOT SURE\n" + "\n".join(
+            f"- {t if len(t) <= QUESTION_CHARS else t[:QUESTION_CHARS].rstrip() + '...'}" for t in unsure[-QUESTIONS:])
+            + (f"\n({len(unsure) - QUESTIONS:,} more are not shown.)" if len(unsure) > QUESTIONS else ""))
     gone = [e for c in containers.values() for e in c if e.get("status") == "LAPSED"
             and not str(e.get("changed_condition")).startswith("consolidated-into:")]
     if gone:
