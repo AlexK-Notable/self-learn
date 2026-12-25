@@ -1328,6 +1328,28 @@ def _refiling_reason(home: Path, sheet_path: Path) -> str | None:
     return None
 
 
+def _unread_deferral_note(home: Path, record: Record, manifests: list[dict]) -> bool:
+    """Whether the user put this lesson off with a note no steward run has
+    read: the standing deferral is theirs and carries one
+    (:func:`steward_inputs.deferral_note`), and no committed run that
+    started after it settled the lesson. Told by time, not by version: a
+    run that keeps their date leaves a `note`, which rewrites the record.
+    A run that sent the lesson back, or never finished with it, has not
+    settled it."""
+    note = steward_inputs.deferral_note(home, record)
+    if note is None or note.by != "human":
+        return False
+    for manifest in manifests:
+        started = chrono.to_dt(manifest.get("started_at"))
+        if started is None or started <= note.at:
+            continue
+        for packet in manifest.get("packets") or []:
+            row = (packet.get("dispositions") or {}).get(record.id) if isinstance(packet, dict) else None
+            if isinstance(row, dict) and row.get("state") in _DECIDED_DISPOSITIONS:
+                return False
+    return True
+
+
 def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
     """Every queued (pending, not deferred) lesson whose current version no
     committed run has decided, oldest first, with its input row. A filing
@@ -1351,12 +1373,21 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
     is one queue entry, so it is offered once: a reconsider input for the
     same lesson wins (`run`'s ``reconsider_ids``), and a lesson a case
     covers or one no case covers differs only by its card line
-    (:func:`_deferred_unresolved`), never by being selected twice."""
+    (:func:`_deferred_unresolved`), never by being selected twice.
+
+    A lesson the USER put off with a note is selected before its date, once:
+    their words are read the next night, not when the date comes
+    (:func:`_unread_deferral_note`)."""
     held = cases.held_lessons(home)
+    manifests = committed_manifests(home)
     entries: list[ledger_ops.QueueEntry] = []
+    now = ledger_ops._now(None)
     for bucket in discover_buckets(home):
         entries.extend(
-            entry for entry in ledger_ops.queue(bucket) if entry.record.id not in held
+            entry for entry in ledger_ops.queue(bucket, include_deferred=True)
+            if entry.record.id not in held
+            and (domain.is_queued(entry.record, now)
+                 or _unread_deferral_note(home, entry.record, manifests))
         )
     entries.sort(
         key=lambda entry: (
@@ -1365,7 +1396,6 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
             entry.record.id,
         )
     )
-    manifests = committed_manifests(home)
     terminal = _terminal_versions(home, defers_decide=False, manifests=manifests)
     legacy_terminal = _terminal_versions(
         home, _LEGACY_DECIDED_DISPOSITIONS, defers_decide=False, manifests=manifests

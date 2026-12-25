@@ -189,6 +189,14 @@ waiting takes a `defer` line with a new `until` after today, never a `note`
 alone: a `note` leaves the deferral due, so the lesson comes back to you
 every night, and the runner flags such a case in the repair turn. A `note`
 keeps a deferred lesson only while its date is still ahead.
+When the user put a lesson off and wrote a note with it, the lesson comes to
+you on the next run, before its date, and its brief carries their words under
+`[note on the deferral]`. Read them as an instruction about this lesson. If
+they ask for something that can be done now — a hook, a skill, another
+wording — decide the lesson that way. If they say to wait, or nothing can be
+done yet, leave their date alone: `outcome: no-action` and one `note` line
+saying what you made of their words. You are asked once; the lesson then
+waits for its date.
 A placed lesson that comes to you because a premise moved, and that no case
 covers, is also decided with a `kind: resolution` case (§17). So is a
 placed lesson that comes to you only for its premises to be written,

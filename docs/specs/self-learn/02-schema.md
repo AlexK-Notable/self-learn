@@ -628,7 +628,12 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   `scope`/`kind` (triage may re-classify — the filing is never frozen).
   `deferred` adds `deferred_until` (default: +30 days — the record is
   excluded from cards and pending counts until then) and `deferred_count`
-  (at 2, the review card suggests reject). All such writes are
+  (at 2, the review card suggests reject). A `defer` note is kept in the
+  ledger commit's body only, and the steward's brief for the lesson carries
+  it, saying whose words it is *(S-NEXT-op-hosts)*. When the user wrote it,
+  the steward reads it on the next nightly run instead of on the date: the
+  lesson is selected once although its date is ahead, and the run either acts
+  on what they asked or leaves a `note` line and their date. All such writes are
   **human-triggered** — the worker writes only proposal files, merges
   included (blind re-review 2026-07-12) — and never per-session; nothing in
   this schema is touched by merely *using* Claude Code (the gen-1
