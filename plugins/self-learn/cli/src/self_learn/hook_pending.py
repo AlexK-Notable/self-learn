@@ -1,94 +1,83 @@
-"""hook_pending.py -- hooks whose new bytes self-learn could
-not place (S-133, gate r2's G2/G4 rule, the orchestrator's decision).
+"""Machine-local hook placement journal beside the ledger commit lock.
 
-When :func:`verbs.refresh_warn_hooks` has committed a hook's new bytes (a
-regenerated warning hook, or a deny guard whose blank-input test it replaced)
-to the ledger and recompile's host write then fails (a refused host
-commit, the dirty gate, a plain-host exclude error), the placed file still
-holds the bytes self-learn had placed before, or is missing. This module
-records that explicitly, one entry per lesson:
-
-    {"lrn-…": {"placed_sha256": <sha256 of the bytes self-learn had placed,
-                                 or null when there were none>,
-               "missing": <the file was missing after the failed write>,
-               "script_path": <host-relative path>, "at": <iso>, "why": <text>}}
-
-The next maintenance run or recompile places exactly these hooks, and only
-when the file is still as that failed write left it: holding
-``placed_sha256``, or missing when ``missing`` is true. Anything else is a
-person's edit or deletion: left alone and reported. Nothing is inferred
-from a file's state alone: a hook that is not recorded here is never
-placed by this rule.
-
-Why a cache file, not the ledger record: the entry is about THIS machine's
-host write, not about the lesson; writing it needs no extra ledger commit
-at the moment a host commit has just failed; and losing it fails safe --
-the doctor's hook check reports the placed file not matching the stored
-bytes, and nothing is overwritten. Writes are taken under the ledger's
-commit lock so two runs never interleave them, through the ledger-write
-wrapper (``intents.ledger_write``, S-62 §7.2a.5(1): every acquisition of
-the LEDGER's lock goes through it, so an outermost one recovers a
-finishable intent or refuses on a STOP before this module writes
-anything). ``NOT_REPO_TRUTH``: a file under the XDG cache, never in a
-repo.
+One entry per (lesson, registered host, relative script). Write the whole
+batch before changing any record. Completion and failure updates compare
+the exact entry, including its nonce, so a late confirmation cannot
+remove another run's work. Never infer permission from repository history.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .primitives import chrono, fsops
+from . import gitops
+from .primitives import fsops
 
-__all__ = ["FILENAME", "SUBDIR", "drop", "path_for", "read", "record"]
-
-SUBDIR = "hooks"
-FILENAME = "pending-placements.json"
+Key = tuple[str, str, str]
+Entry = dict[str, Any]
+Entries = dict[Key, Entry]
 
 
 def path_for(home: Path | str) -> Path:
-    """The file, under the per-home cache namespace (read-only resolution:
-    computing the path never creates the directory)."""
-    from .serve import cache_dir_readonly  # late: serve imports verbs
-
-    return cache_dir_readonly(Path(home)) / SUBDIR / FILENAME
-
-
-def read(home: Path | str) -> dict[str, dict[str, Any]]:
-    """Every recorded entry, ``{}`` when none. Never raises."""
-    try:
-        data = json.loads(path_for(home).read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    """Local to the checkout, outside the tracked ledger and XDG cache."""
+    root = Path(home) / ".git"
+    if root.is_file():  # linked worktrees share a lock but have distinct records
+        root = Path(gitops._git_ok(Path(home), "rev-parse", "--absolute-git-dir").stdout.strip())
+    return root / "self-learn-hook-placements.json"
 
 
-def _store(home: Path, data: dict[str, dict[str, Any]]) -> None:
-    """THE writer (``NOT_REPO_TRUTH``: the XDG cache). Atomic; removes the
-    file when nothing is pending."""
+def read(home: Path | str) -> Entries:
+    """Never treat a damaged journal as an empty one. Legacy entries
+    have no host identity and convey no permission to replace a file."""
     path = path_for(home)
-    if not data:
-        if path.exists():
-            path.unlink()
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fsops.atomic_write(
-        path, json.dumps(data, sort_keys=True, indent=1) + "\n", fsync=False,
-        preserve_mode=False,
-    )
+    try:
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            from .serve import cache_dir_readonly
+
+            old = cache_dir_readonly(Path(home)) / "hooks" / "pending-placements.json"
+            try:
+                legacy = json.loads(old.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return {}
+            return {(rid, "", entry.get("script_path", "")): entry
+                    for rid, entry in legacy.items()}
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            raise ValueError("expected a list")
+        entries: Entries = {}
+        for rid, host, rel, entry in rows:
+            key = rid, host, rel
+            if (key in entries or not all(isinstance(v, str) for v in key)
+                    or not isinstance(entry, dict)):
+                raise ValueError("invalid placement entry")
+            if host and not (
+                isinstance(entry.get("attempt"), str)
+                and all(isinstance(entry.get(name), str) and len(entry[name]) == 64
+                        for name in ("target", "source"))
+                and (entry.get("missing") is True and entry.get("placed_sha256") is None
+                     or entry.get("missing") is False and isinstance(entry.get("placed_sha256"), str))
+            ):
+                raise ValueError("incomplete placement entry")
+            entries[key] = entry
+        return entries
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise OSError(f"cannot read hook placements at {path}: {exc}") from exc
 
 
-def _locked_update(home: Path, change, earlier_commits: list[str] | None) -> None:
-    """Read, change and store the file under the ledger's commit lock,
-    taken through :func:`intents.ledger_write` (a nested take, inside a
-    span the caller already holds, is a pass-through). *earlier_commits*:
-    the calling verb's own commits from earlier spans of the same run
-    (``verbs.recompile``'s), so a STOP refused here reports them, as
-    every later span of that verb does (§7.2a.5(4))."""
-    from . import intents  # late: keeps this module light
+def _store(home: Path, data: Entries) -> None:
+    # Even an empty list is significant. Do not reimport the old cache.
+    rows = [[*key, entry] for key, entry in sorted(data.items())]
+    fsops.atomic_write(path_for(home), json.dumps(rows, sort_keys=True) + "\n",
+                       fsync=True, preserve_mode=False, mode=0o600)
+
+
+def _locked_update(home: Path, change: Callable[[Entries], None],
+                   earlier_commits: list[str] | None) -> None:
+    from . import intents
 
     with intents.ledger_write(home, earlier_commits=earlier_commits) as recovered:
         intents.announce_recovered(recovered)
@@ -97,24 +86,32 @@ def _locked_update(home: Path, change, earlier_commits: list[str] | None) -> Non
         _store(home, data)
 
 
-def record(home: Path | str, rid: str, *, placed_sha256: str | None, missing: bool,
-           script_path: str, why: str, earlier_commits: list[str] | None = None) -> None:
-    """Record one hook whose new bytes could not be placed."""
-    entry = {
-        "placed_sha256": placed_sha256, "missing": bool(missing),
-        "script_path": script_path, "at": chrono.now_iso(), "why": why,
-    }
-    _locked_update(Path(home), lambda data: data.__setitem__(rid, entry), earlier_commits)
+def prepare(home: Path, before: Entries, planned: Entries) -> None:
+    """Called inside the refresh commit lock, before the first record write."""
+    if planned:
+        if read(home) != before:
+            raise OSError("hook placements changed during planning")
+        _store(home, {**before, **planned})
 
 
-def drop(home: Path | str, rids: list[str], *,
-         earlier_commits: list[str] | None = None) -> None:
-    """Forget these entries (placed, or no longer a live hook)."""
-    if not rids:
+def record(home: Path, key: Key, expected: Entry, *, why: str, refused: bool,
+           earlier_commits: list[str] | None = None) -> None:
+    """Update only the diagnostic and refusal state of this exact attempt."""
+    def change(data: Entries) -> None:
+        if data.get(key) == expected:
+            data[key] = dict(expected, why=why, refused=refused)
+
+    _locked_update(home, change, earlier_commits)
+
+
+def drop(home: Path, completed: Entries, *, earlier_commits: list[str] | None = None) -> None:
+    """Compare and remove only the entries this caller verified."""
+    if not completed:
         return
 
-    def change(data: dict) -> None:
-        for rid in rids:
-            data.pop(rid, None)
+    def change(data: Entries) -> None:
+        for key, expected in completed.items():
+            if data.get(key) == expected:
+                data.pop(key)
 
-    _locked_update(Path(home), change, earlier_commits)
+    _locked_update(home, change, earlier_commits)

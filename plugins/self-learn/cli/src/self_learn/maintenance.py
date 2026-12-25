@@ -31,9 +31,9 @@ gets that one line replaced the same way, in the same commit. An
 outdated hook whose file a person edited is left and named in the log and
 the cache file (``hooks_refused``); the hooks that moved are named too
 (``hooks_regenerated``). A hook regenerated in the ledger whose host write
-failed is named ``hooks_pending`` and RECORDED pending (:mod:`hook_pending`,
-gate r2); the next run places exactly the recorded hooks whose placed file
-is still as the failed write left it (:func:`verbs.pending_warn_hook_placements`)
+failed is named ``hooks_pending``. Before the ledger changes, :mod:`hook_pending`
+records the destination and file state in local Git metadata. The next run
+places the recorded hooks whose file still matches that observation
 -- that is work, never idle (``hooks_placed``) -- and leaves and names one a
 person changed or deleted since. Nothing is placed because of a file's
 state alone.
@@ -188,9 +188,16 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     # pending, while their placed file is as that write left it; placing
     # them is work, never idle. One a person changed since is left.
     try:
-        stale, hooks_left = verbs.stale_warn_hooks(home)
-        unplaced, unplaced_left = verbs.pending_warn_hook_placements(home)
+        plan = verbs.plan_hook_placements(home)
+        if plan.error:
+            raise OSError(plan.error)
+        plan.unattended()
+        stale = [record.id for _, record, _ in plan.todo]
+        hooks_left, unplaced, unplaced_left = plan.refused, plan.place, plan.pending_left
+        if not found and not stale and not unplaced:
+            plan.settle(home)
     except Exception as exc:  # noqa: BLE001 -- the managed-target repair still runs
+        plan = verbs.HookPlan(error=str(exc))
         stale, hooks_left, unplaced, unplaced_left = [], {}, [], {}
         print(f"serve: maintenance could not check the placed hooks — {_clip(str(exc))}",
               file=sys.stderr)
@@ -217,7 +224,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     try:
         result = verbs.recompile(
             home, no_push=True, only_records=ids, commit_note=COMMIT_NOTE,
-            recreate_missing_hooks=False,
+            recreate_missing_hooks=False, hook_plan=plan,
         )
     except Exception as exc:  # noqa: BLE001 -- recorded; serve's crash row is for the unexpected
         error = _clip(f"{type(exc).__name__}: {exc}")

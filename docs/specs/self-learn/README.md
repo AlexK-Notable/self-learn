@@ -86,6 +86,12 @@ passes the same compile+commit path this sentence's own paragraph names.
 
 ## Revision log
 
+- **2026-12-25 — S-NEXT-op-windows. Catch-up mining, host shutdown and interrupted hook writes.**
+  - A command can start or request a catch-up mine only for a ledger with a registered host or a prior completed run. Explicit mining and the host's own schedule are unchanged. A detached launch reserves the attempt cooldown while holding the spawn lock on both systems.
+  - A host finishes the running job and checks for a stop before starting another job or replacing itself. On POSIX the SDK shutdown ladder gives the child watcher time to run and polls only the known child for up to 250 ms before its loop closes.
+  - **Hook placement (amends S-133).** Before refreshing the ledger, save the intended script digest and the observed file digest or absence in local Git metadata, keyed by lesson, registered root and relative path. The daily job and recompile share one plan. A retry or a newer regeneration may replace only the file that plan observed. A hand recompile can plan creation of a missing file. A later deletion, edit, link, host change or older cache entry without a host grants no permission to create or replace it. A confirmed placement clears only its own attempt.
+  - The armor census uses the compact positional Python 3.13 AST format on earlier interpreters too. All anchor literals stay unchanged.
+
 - **2026-12-25 — S-264. The model of the user can say what the person did.** (cli: portrait/fit.py, portrait/decided.py, portrait/voice.py and portrait/misses.py (new), portrait/distil, challenge, discuss, foresight, job, page; user_model, cli, primitives/capabilities; 02 §3a.10b, §3a.14; 03 S-253; CLAUDE.md. No UI change.) The owner could not understand the page that shows it: "The wording is completely unintelligible to me. 'You did. You didn't. It was wrong. You go further than it expects.' What did I do? How was it wrong? What is 'it' and what are its expectations?" A conclusion was stored as one sentence and a tally for and against, so no screen could say more than that.
   - **Two phrases.** Every conclusion now says what acting on it looks like and what going against it looks like, each finishing "In 7 conversations you ...". The distiller writes them; a run fills them in for conclusions stored before.
   - **Evidence that fits.** A separate session holds every linked moment against those phrases. One that shows neither is taken off and stays off, one on the wrong side moves, and a conclusion keeps its last moment.

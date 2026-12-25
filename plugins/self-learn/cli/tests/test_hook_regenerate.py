@@ -328,7 +328,7 @@ def _fail_host_commits(env) -> Path:
 def _pending(env) -> dict:
     from self_learn import hook_pending
 
-    return hook_pending.read(env.home)
+    return {key[0]: value for key, value in hook_pending.read(env.home).items()}
 
 
 def _commit_host(env, message: str) -> None:
@@ -444,12 +444,16 @@ def test_h6_the_pending_cache_is_written_under_the_commit_lock(env, monkeypatch)
 
     monkeypatch.setattr(gitops, "commit_lock", spy)
     monkeypatch.setattr(hook_pending, "_store", store)
-    hook_pending.record(env.home, RID, placed_sha256="0" * 64, missing=False,
-                        script_path="x.sh", why="test")
-    assert RID in hook_pending.read(env.home)  # control: it was written
-    hook_pending.drop(env.home, [RID])
+    key = (RID, str(env.host), "x.sh")
+    entry = {"attempt": "test", "source": "0" * 64, "target": "1" * 64,
+             "missing": True, "placed_sha256": None}
+    with gitops.commit_lock(env.home):
+        hook_pending.prepare(env.home, {}, {key: entry})
+    hook_pending.record(env.home, key, entry, why="test", refused=False)
+    assert hook_pending.read(env.home)[key]["why"] == "test"
+    hook_pending.drop(env.home, hook_pending.read(env.home))
     assert hook_pending.read(env.home) == {}
-    assert writes == [True, True]
+    assert writes == [True, True, True]
 
 
 def test_g2_a_pending_entry_for_a_retired_lesson_is_forgotten(env, monkeypatch, cache_dir):
@@ -562,7 +566,7 @@ def test_f5_the_commit_rechecks_under_the_lock(env, monkeypatch):
 
     def plan_then_retire(home, only_records=None):
         planned = real(home, only_records)
-        assert [r.id for _, r, _ in planned[0]] == [RID]  # control: planned
+        assert [r.id for _, r, _ in planned.todo] == [RID]  # control: planned
         _retire(env)
         return planned
 
@@ -688,8 +692,8 @@ def test_r1_minor1_a_stop_at_dropping_done_entries_names_the_regeneration_commit
     from self_learn import hook_pending, intents
 
     _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
-    hook_pending.record(env.home, "lrn-0000dead", placed_sha256=None, missing=True,
-                        script_path="x.sh", why="test")
+    with intents.ledger_write(env.home):
+        hook_pending.prepare(env.home, {}, {("lrn-0000dead", "", "x.sh"): {}})
     planted = _stop_before(monkeypatch, "drop", only_with_rids=True)
     with pytest.raises(intents.LedgerStoppedError) as excinfo:
         verbs.recompile(env.home, no_push=True)
@@ -703,8 +707,7 @@ def test_r1_minor1_a_stop_at_dropping_placed_entries_names_the_regeneration_comm
     from self_learn import hook_pending, intents
 
     script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
-    hook_pending.record(env.home, RID, placed_sha256=compiled_sha(script.read_text("utf-8")),
-                        missing=False, script_path="x.sh", why="test")
+    # The regeneration itself now records the pending work before placement.
     planted = _stop_before(monkeypatch, "drop", only_with_rids=True)
     with pytest.raises(intents.LedgerStoppedError) as excinfo:
         verbs.recompile(env.home, no_push=True)
@@ -756,14 +759,14 @@ def test_r1_minor2_a_record_refused_at_the_commit_is_named_by_the_maintenance_jo
 
     def plan(home, only_records=None):
         out = real_plan(home, only_records)
-        calls.append(len(out[0]))
-        if len(calls) == 2:  # the plan inside the job's recompile: after it, the write lands
+        calls.append(len(out.todo))
+        if len(calls) == 1:  # after selection, before the ledger write
             _plant_secret(env)
         return out
 
     monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", plan)
     job = maintenance.run(env.home, cache_dir, now=time.time())
-    assert calls[:2] == [1, 1]  # control: both plans offered it as work
+    assert calls == [1]  # control: one plan supplies selection and recompile
     assert job.status == "ran", job
     assert job.hooks_refused[RID] == verbs.WARN_HOOK_RECORD_SECRET
     assert maintenance.read_state(cache_dir)["hooks_refused"][RID] == verbs.WARN_HOOK_RECORD_SECRET
@@ -789,12 +792,9 @@ def test_r1_minor2_a_record_the_scan_refuses_is_never_offered_as_work(
     assert _meta(env)["script"] == old and script.read_text(encoding="utf-8") == old
 
 
-def test_r1_minor3_a_placement_after_a_lost_pending_entry_is_reported(
+def test_r1_minor3_a_placement_after_a_stop_at_confirmation_is_reported(
         env, monkeypatch, claude_dir, capsys):
-    """The remaining race (S-133 row): a STOP at the pending-cache write
-    refuses it after the regeneration commit, so the entry is lost. Once the
-    STOP is cleared, a recompile by hand puts the stored bytes in place and
-    SAYS so (`hooks_reapplied`, and the CLI line)."""
+    """A STOP at confirmation leaves the pre-commit placement recoverable."""
     from self_learn import cli, intents
 
     script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
@@ -805,7 +805,7 @@ def test_r1_minor3_a_placement_after_a_lost_pending_entry_is_reported(
         verbs.recompile(env.home, no_push=True)
     new = _current(env)
     assert _meta(env)["script"] == new and script.read_text(encoding="utf-8") == old
-    assert _pending(env) == {}  # the entry was lost
+    assert RID in _pending(env)  # saved before the STOP
     assert intents.clear_stopped(env.home, planted[0].id) == "cleared"
     _git(env.home, "add", "-A")
     _git(env.home, "commit", "-qm", "test: settle the probe file")
@@ -828,9 +828,9 @@ def test_r1_minor3_a_placement_after_a_lost_pending_entry_is_reported(
     out = capsys.readouterr().out
     assert rc == 0 and len(results) == 1
     assert script.read_text(encoding="utf-8") == new
-    assert results[0].hooks_reapplied == [RID]
-    assert results[0].hooks_regenerated == [] and results[0].hooks_placed == []
-    assert f"re-applied the stored bytes of hook(s) whose placed file differed: {RID}" in out
+    assert results[0].hooks_reapplied == []
+    assert results[0].hooks_regenerated == [] and results[0].hooks_placed == [RID]
+    assert f"placed hook(s) an earlier failed write left pending: {RID}" in out
 
 
 # ------------------------- UI-B10: a deny guard's one outdated line
@@ -944,7 +944,7 @@ def test_a_deny_guard_renamed_after_the_plan_is_left_for_the_next_run(env, monke
 
     def plan_then_rename(home, only_records=None):
         planned = real(home, only_records)
-        assert [r.id for _, r, _ in planned[0]] == [RID]  # control: planned
+        assert [r.id for _, r, _ in planned.todo] == [RID]  # control: planned
         _set_meta(env, script_path="plugins/s-plugin/hooks/self-learn-0000aaaa-other-name.sh")
         return planned
 
@@ -1087,15 +1087,15 @@ def test_a_file_changed_between_the_plan_and_the_write_is_left(
 @requires.generated_hook
 def test_a_guard_deleted_after_the_job_looked_is_not_recreated(env, monkeypatch, cache_dir):
     script, old = _route_deny(env, monkeypatch)
-    real = verbs.stale_warn_hooks
+    real = verbs._plan_warn_hook_refresh
 
-    def look_then_delete(home):
+    def look_then_delete(home, only_records=None):
         found = real(home)
         script.unlink()
         _commit_host(env, "hand delete")
         return found
 
-    monkeypatch.setattr(verbs, "stale_warn_hooks", look_then_delete)
+    monkeypatch.setattr(verbs, "_plan_warn_hook_refresh", look_then_delete)
     job = maintenance.run(env.home, cache_dir, now=time.time())
     assert job.status == "ran" and "is missing" in job.hooks_refused[RID]
     assert not script.exists() and _stored(env) == old
@@ -1156,3 +1156,156 @@ def test_a_guard_that_cannot_be_started_is_left_and_the_others_are_updated(env, 
     assert result.hooks_regenerated == [RID2]
     assert "could not be run to check it" in result.hooks_refused[RID]
     assert _stored(env) == damaged
+
+
+def test_interrupted_refresh_survives_cache_change(env, monkeypatch, tmp_path):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    # Only the ledger phase completed. No exception handler or confirmation ran.
+    assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+    assert script.read_bytes() == old != _current(env).encode()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "fresh-cache"))
+    job = maintenance.run(env.home, tmp_path / "maintenance")
+    assert job.hooks_placed == [RID]
+    assert script.read_bytes() == _current(env).encode()
+    assert _pending(env) == {}
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_two_regenerations_keep_the_original_host_observation(env, monkeypatch, cache_dir, deleted):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+    assert script.read_bytes() == old != _current(env).encode()
+    real = hook_compiler.prefixed_message
+    monkeypatch.setattr(hook_compiler, "prefixed_message", lambda rid, msg: real(rid, msg) + " v3")
+    assert _current(env) != _meta(env)["script"]
+    if deleted:
+        script.unlink()
+        _commit_host(env, "removed deliberately")
+    result = verbs.recompile(env.home, no_push=True)
+    if deleted:
+        assert not script.exists() and RID in result.hooks_refused
+    else:
+        assert result.hooks_regenerated == [RID]
+        assert script.read_bytes() == _current(env).encode() and not _pending(env)
+
+
+def test_interrupted_refresh_does_not_follow_a_rebound_host(env, monkeypatch, cache_dir, tmp_path):
+    from self_learn import hosts
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    blocker = _fail_host_commits(env)
+    assert RID in verbs.recompile(env.home, no_push=True).hooks_pending
+    blocker.unlink()
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(env.host), str(other)], check=True)
+    _git(other, "remote", "remove", "origin")
+    registry = hosts.load_hosts(env.home)
+    from dataclasses import replace
+    registry = replace(registry, skills_root=other)
+    hosts.save_hosts(env.home, registry)
+    copy = other / script.relative_to(env.host)
+    assert copy.read_bytes() == old
+    job = maintenance.run(env.home, cache_dir)
+    assert copy.read_bytes() == old and RID in job.hooks_refused
+    registry = replace(registry, skills_root=env.host)
+    hosts.save_hosts(env.home, registry)
+    assert maintenance.run(env.home, cache_dir).hooks_placed == [RID]
+
+
+def test_nightly_selection_cannot_turn_into_unchecked_repair(env, monkeypatch, cache_dir):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    real = verbs.recompile
+
+    def between(*args, **kwargs):
+        assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+        script.write_bytes(b"my deliberate replacement")
+        _commit_host(env, "hand edit")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(verbs, "recompile", between)
+    job = maintenance.run(env.home, cache_dir)
+    assert script.read_bytes() == b"my deliberate replacement"
+    assert RID in job.hooks_refused
+
+
+def test_legacy_missing_placement_cannot_create_a_file(env, monkeypatch, cache_dir):
+    from self_learn import serve
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=False)
+    script.unlink()
+    _commit_host(env, "removed")
+    path = serve.cache_dir_readonly(env.home) / "hooks" / "pending-placements.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({RID: {"missing": True, "script_path": _meta(env)["script_path"]}}))
+    job = maintenance.run(env.home, cache_dir)
+    assert not script.exists() and RID in job.hooks_refused
+
+
+def test_a_pending_missing_file_replaced_by_a_link_stays_refused(env, monkeypatch, cache_dir):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    script.unlink()
+    _commit_host(env, "remove before hand recompile")
+    blocker = _fail_host_commits(env)
+    assert RID in verbs.recompile(env.home, no_push=True).hooks_pending
+    blocker.unlink()
+    script.symlink_to("elsewhere")
+    assert RID in maintenance.run(env.home, cache_dir).hooks_refused
+    script.unlink()
+    job = maintenance.run(env.home, cache_dir)
+    assert not script.exists() and RID in job.hooks_refused
+
+
+def test_pending_directory_reported_and_retirement_pruned_on_idle_night(env, monkeypatch, cache_dir):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    blocker = _fail_host_commits(env)
+    assert RID in verbs.recompile(env.home, no_push=True).hooks_pending
+    blocker.unlink()
+    script.unlink()
+    script.mkdir()
+    assert RID in maintenance.run(env.home, cache_dir).hooks_refused
+    _retire(env)
+    assert maintenance.run(env.home, cache_dir).status == "idle" and not _pending(env)
+
+
+def test_journal_failure_prevents_regeneration(env, monkeypatch):
+    from self_learn import hook_pending
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hook_pending, "_store", fail)
+    result = verbs.recompile(env.home, no_push=True)
+    assert "disk full" in result.hooks_refused[RID]
+    assert script.read_bytes() == old == _meta(env)["script"].encode()
+
+
+def test_placement_through_replaced_parent_is_refused(env, monkeypatch, cache_dir, tmp_path):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+    elsewhere = tmp_path / "elsewhere"
+    script.parent.rename(elsewhere)
+    script.parent.symlink_to(elsewhere, target_is_directory=True)
+    job = maintenance.run(env.home, cache_dir)
+    assert RID in job.hooks_refused and (elsewhere / script.name).read_bytes() == old
+
+
+def test_a_completed_but_unconfirmed_placement_does_not_allow_a_late_edit(env, monkeypatch):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+    script.write_bytes(_current(env).encode())
+    _commit_host(env, "placement landed")
+    real = verbs._snapshot_host_files
+
+    def edit_after_check(paths):
+        if script in paths:
+            script.write_bytes(b"late edit")
+        return real(paths)
+
+    monkeypatch.setattr(verbs, "_snapshot_host_files", edit_after_check)
+    result = verbs.recompile(env.home, no_push=True)
+    assert script.read_bytes() == b"late edit" and not result.hooks_reapplied
+    assert any(e.skipped == verbs.HOOK_FILE_CHANGED_LATE for e in result.entries)
