@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import UNKNOWN_OPTION
 from self_learn import cli
 from self_learn.hosts import slug_for
 from self_learn.ledger_ops import create_record
@@ -417,7 +418,7 @@ def test_unknown_skill_errors_and_writes_nothing(home, capsys):
 
 def test_unrecognized_flag_rejected(home, capsys):
     rc = run_cli(["teach", "a fact", "--bogus"])
-    assert rc == 64
+    assert rc == UNKNOWN_OPTION
     assert "--bogus" in capsys.readouterr().err
     assert all_pending(home) == []
 
@@ -480,7 +481,7 @@ def test_pending_no_push_commits_without_publication(home, monkeypatch):
     path, record = sole_record(home)
     assert record.status == "pending"
     assert gitops.head_sha(home) != previous
-    committed = git(home, "show", f"HEAD:{path.relative_to(home)}").stdout
+    committed = git(home, "show", f"HEAD:{path.relative_to(home).as_posix()}").stdout
     assert Record.from_text(committed).id == record.id
     assert calls == []
 

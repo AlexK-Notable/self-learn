@@ -10,6 +10,7 @@ import sys
 
 import pytest
 
+from _test_platform import KILLED
 from self_learn import (
     batch,
     cases,
@@ -26,7 +27,7 @@ from support import commit_all, make_behavior, make_home, proposal_dict
 
 
 _CASE_PUBLICATION_CHILD = r"""
-import json, os, signal
+import json, os
 from pathlib import Path
 from self_learn import cases
 
@@ -36,7 +37,7 @@ barrier = Path(os.environ["BARRIER"])
 
 def die(point):
     barrier.write_text(point, encoding="utf-8")
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 
 original_write = cases.fsops.atomic_write
 def atomic_write(path, *args, **kwargs):
@@ -445,7 +446,7 @@ def test_compound_proof_is_registered_and_written_into_the_existing_intent(tmp_p
     returned = execution_evidence.write_compound_proof(intent, ref)
 
     assert returned == path
-    assert str(path.relative_to(home)) in {step["path"] for step in intent.steps}
+    assert path.relative_to(home).as_posix() in {step["path"] for step in intent.steps}
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["ledger_effects"] == [ref.to_proof()]
 
@@ -1220,7 +1221,7 @@ def test_case_publications_survive_real_kill_and_retry_repeat_safely(
         text=True,
         timeout=30,
     )
-    assert proc.returncode == -9, (proc.stdout, proc.stderr)
+    assert proc.returncode == KILLED, (proc.stdout, proc.stderr)
     assert barrier.read_text(encoding="utf-8") == kill_after
     shutil.rmtree(cache, ignore_errors=True)
 

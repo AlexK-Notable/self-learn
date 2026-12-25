@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +12,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+from _test_platform import KILLED
 from self_learn import execution_evidence, user_model
 from self_learn.overseer import run as overseer_run
 from support import commit_all, make_home
@@ -159,7 +159,7 @@ def test_o3b_started_add_is_recovered_without_duplicate(tmp_path):
     barrier = tmp_path / "owner-commit-landed"
     child_cache = Path(os.environ["XDG_CACHE_HOME"]) / "o3b-kill-child"
     child_cache.mkdir(parents=True, exist_ok=True)
-    child = r'''import os, signal
+    child = r'''import os
 from pathlib import Path
 from self_learn import user_model
 from self_learn.overseer import run
@@ -169,7 +169,7 @@ original = user_model.add_entry
 def add_then_die(*args, **kwargs):
     result = original(*args, **kwargs)
     Path(os.environ["BARRIER"]).write_text(result, encoding="utf-8")
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 user_model.add_entry = add_then_die
 run._maintain_manifest(home, "deadbeef")
 '''
@@ -185,7 +185,7 @@ run._maintain_manifest(home, "deadbeef")
         [sys.executable, "-c", child], env=env, capture_output=True, text=True,
         timeout=30,
     )
-    assert killed.returncode == -signal.SIGKILL, (killed.stdout, killed.stderr)
+    assert killed.returncode == KILLED, (killed.stdout, killed.stderr)
     first_id = barrier.read_text(encoding="utf-8")
     shutil.rmtree(child_cache)
 

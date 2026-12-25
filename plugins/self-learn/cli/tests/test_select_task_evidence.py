@@ -1,6 +1,7 @@
 """Task retrieval evidence: synthetic context, paraphrases and generic overlap."""
 from pathlib import Path
 
+from _test_platform import set_user_home
 from self_learn import select
 from self_learn.index.related import COSINE_THRESHOLDS
 from self_learn.index.store import LessonIndex
@@ -39,7 +40,7 @@ def test_paraphrase_uses_query_embedding_role(home, monkeypatch):
 def test_absolute_user_gate_is_home_relative_and_supplies_context(home, tmp_path, monkeypatch):
     user = tmp_path / 'person'; user.mkdir()
     project = user / 'workspace'; project.mkdir()
-    monkeypatch.setenv('HOME', str(user))
+    set_user_home(monkeypatch, user)
     monkeypatch.chdir(project)
     path = user / 'notes/amber_registry.ini'
     path.parent.mkdir(); path.touch()

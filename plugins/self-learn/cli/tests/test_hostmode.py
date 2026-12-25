@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from _test_locks import hold_lock
 from self_learn import (
     cli, compiled, compilers, gitops, hosts as hosts_mod, reconcile, selfcheck, teach, verbs,
@@ -1075,6 +1076,7 @@ class TestPlain11HookRetirementUnlinkNoGit:
         (skill_dir / "SKILL.md").write_text("# s skill\n", encoding="utf-8")
         return ledger, skills_root
 
+    @requires.generated_hook
     def test_supersede_retires_hook_by_unlink_no_git_no_commit(
         self, tmp_path, monkeypatch
     ):

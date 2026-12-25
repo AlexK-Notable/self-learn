@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import is_folder_link
 from self_learn import batch, cli, compiled, gitops, ledger_ops, skill_registry, skill_writer, steward, verbs
 from self_learn.ledger_ops import create_record, find_record_path
 from self_learn.records import Record
@@ -137,7 +138,7 @@ def test_a_an_agent_route_into_a_skill_self_learn_does_not_own_is_refused_and_sc
     assert _untouched(env) == before
     assert not env.plugin_dir(FRESH).exists()
     assert FRESH not in _marketplace_names(env)
-    assert not env.link(FRESH).exists() and not env.link(FRESH).is_symlink()
+    assert not env.link(FRESH).exists() and not is_folder_link(env.link(FRESH))
 
     # positive control: a person's same sheet scaffolds the skill (D5)
     applied = batch.run(env.home, sheet, no_push=True)
@@ -334,7 +335,7 @@ def test_e_a_persons_new_skill_route_scaffolds_links_and_prints_no_install_step(
     assert rc == 0, out
     assert env.skill_md(FRESH).is_file()
     assert FRESH in _marketplace_names(env)
-    assert env.link(FRESH).is_symlink()
+    assert is_folder_link(env.link(FRESH))
     assert env.link(FRESH).resolve() == env.skill_dir(FRESH).resolve()
     assert f"new skill scaffolded at plugins/{FRESH}, linked at" in out
     assert "install.sh" not in out
@@ -366,7 +367,7 @@ def test_e_a_link_the_route_may_not_make_is_a_warning_and_the_route_stands(env):
 
     assert _record(env.home, RID).status == "routed"
     assert env.skill_md(FRESH).is_file()
-    assert squatter.is_dir() and not squatter.is_symlink()  # a person's folder, left alone
+    assert squatter.is_dir() and not is_folder_link(squatter)  # a person's folder, left alone
     assert getattr(result.compile_result, "linked", None) is None
     assert getattr(result.compile_result, "link_problem", None)
     assert any(f"new skill {FRESH}:" in w and "was not linked" in w for w in result.warnings)
@@ -389,7 +390,7 @@ def test_e_a_refused_host_commit_leaves_no_link(env, monkeypatch):
 
     assert any("HOST PHASE FAILED" in w for w in result.warnings)
     assert not env.skill_md(FRESH).exists()
-    assert not env.link(FRESH).exists() and not env.link(FRESH).is_symlink()
+    assert not env.link(FRESH).exists() and not is_folder_link(env.link(FRESH))
 
 
 # ============================= an owned skill is never scaffolded over

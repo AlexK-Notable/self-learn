@@ -34,6 +34,8 @@ from self_learn.premise_tool import PlacementReading, PremiseProbeTool
 from self_learn.premises import CommandResult, ProbeEnv
 from support import make_behavior, make_home
 
+pytestmark = pytest.mark.usefixtures("linux_probes")
+
 NAME = "mcp__premises__premise_probe"
 NOW = "2026-10-31T00:00:00Z"
 

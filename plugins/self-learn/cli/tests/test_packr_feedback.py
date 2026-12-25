@@ -1,4 +1,5 @@
 """Machine capture receipts and feedback under real process contention."""
+import os
 from contextlib import contextmanager
 import json
 import multiprocessing
@@ -138,7 +139,7 @@ def _feedback_process(home, rid, kind, key, barrier, results, note_done, own_don
 
 
 def _race(home, rid, operations):
-    ctx = multiprocessing.get_context("fork")
+    ctx = multiprocessing.get_context("spawn" if os.name == "nt" else "fork")
     barrier = ctx.Barrier(len(operations))
     results = ctx.Queue()
     completed = [ctx.Event() for _ in operations]

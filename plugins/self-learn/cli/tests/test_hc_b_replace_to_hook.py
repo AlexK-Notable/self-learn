@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import batch, steward_inputs, steward_prompt, telemetry, verbs, worker
 from self_learn.hook_compiler import script_name
 from self_learn.ledger_ops import create_record, find_record_path
@@ -131,6 +132,7 @@ def _head(repo: Path) -> str:
 
 
 @pytest.mark.parametrize("actor", ["overseer", "steward"])
+@requires.generated_hook
 def test_one_replace_line_makes_a_placed_fact_a_hook(env, claude_dir, actor):
     before = _head(env.home)
     result = batch.run(env.home, _sheet(env.tmp, [_line()]), no_push=True, actor=actor,

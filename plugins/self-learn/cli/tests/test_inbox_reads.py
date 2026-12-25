@@ -64,12 +64,12 @@ def run_home(tmp_path, monkeypatch):
         "actor": "overseer", "run_id": "abcd1234", "status": "complete",
         "last_attempt_at": (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "week": "2026-10-25", "date": "2026-10-25",
-    }), encoding="utf-8")
+    }), encoding="utf-8", newline="\n")
     report = home / "overseer" / "latest-report.md"
     report.parent.mkdir(parents=True)
-    report.write_text("# report\n\n## Hooks\n- none\n", encoding="utf-8")
-    (home / "overseer" / "2026-10-25-report.md").write_text("# the 25th\n", encoding="utf-8")
-    (home / "overseer" / "2026-10-18-report.md").write_text("# the 18th\n", encoding="utf-8")
+    report.write_text("# report\n\n## Hooks\n- none\n", encoding="utf-8", newline="\n")
+    (home / "overseer" / "2026-10-25-report.md").write_text("# the 25th\n", encoding="utf-8", newline="\n")
+    (home / "overseer" / "2026-10-18-report.md").write_text("# the 18th\n", encoding="utf-8", newline="\n")
     return home, attention.item_id("decided.overseer-run", "abcd1234")
 
 
@@ -202,9 +202,9 @@ def test_a_transcript_statement_respects_the_time_budget(tmp_path, monkeypatch):
 def skills_root(tmp_path):
     root = tmp_path / "skills-root"
     (root / "hooks").mkdir(parents=True)
-    (root / "hooks" / "guard.sh").write_text("#!/bin/sh\n# guard\nexit 2\n", encoding="utf-8")
+    (root / "hooks" / "guard.sh").write_text("#!/bin/sh\n# guard\nexit 2\n", encoding="utf-8", newline="\n")
     outside = tmp_path / "outside.sh"
-    outside.write_text("#!/bin/sh\n# not under the skills root\n", encoding="utf-8")
+    outside.write_text("#!/bin/sh\n# not under the skills root\n", encoding="utf-8", newline="\n")
     return root
 
 
@@ -251,7 +251,7 @@ def test_the_service_serves_a_hook_packet_without_reading_outside_the_skills_roo
     env = make_env(tmp_path)
     monkeypatch.setenv("SELF_LEARN_HOME", str(env.ledger))
     outside = tmp_path / "elsewhere.sh"
-    outside.write_text("#!/bin/sh\n# OUTSIDE THE ROOT\n", encoding="utf-8")
+    outside.write_text("#!/bin/sh\n# OUTSIDE THE ROOT\n", encoding="utf-8", newline="\n")
 
     class _Fake:
         body = "## Trigger\nAbout to run it.\n"
@@ -269,7 +269,7 @@ def test_the_service_serves_a_hook_packet_without_reading_outside_the_skills_roo
         "actor": "steward", "run_id": "run-aaaaaaaaaaaa", "completed_at": at, "decided": [],
         "attention_effects": [{"lesson": "lrn-0000aaaa", "verb": "route", "destination": "hook",
                                "always_loaded": False, "hook_activated": True, "at": at}],
-    }), encoding="utf-8")
+    }), encoding="utf-8", newline="\n")
     item_id = attention.item_id("decided.hook-activated", f"lrn-0000aaaa@{at}")
     got = reads.answer(env.ledger, _request(env.ledger, "packet", {"item_id": item_id}))
     assert got["ok"] is True, got
@@ -289,9 +289,9 @@ def test_the_packet_s_report_excerpt_builds_no_path_from_a_bad_date(tmp_path, da
     home = make_home(tmp_path)
     folder = home / "overseer"
     folder.mkdir(parents=True)
-    (folder / "latest-report.md").write_text("# latest\n\n## Hooks\n- latest\n", encoding="utf-8")
-    (home / "secret-report.md").write_text("## Hooks\n- SECRET\n", encoding="utf-8")
-    (tmp_path / "secret-report.md").write_text("## Hooks\n- SECRET\n", encoding="utf-8")
+    (folder / "latest-report.md").write_text("# latest\n\n## Hooks\n- latest\n", encoding="utf-8", newline="\n")
+    (home / "secret-report.md").write_text("## Hooks\n- SECRET\n", encoding="utf-8", newline="\n")
+    (tmp_path / "secret-report.md").write_text("## Hooks\n- SECRET\n", encoding="utf-8", newline="\n")
     entry = attention_packet._report(home, date, attention_packet._Limits(), "evidence[0]")  # noqa: SLF001
     assert entry is not None and "latest" in entry["excerpt"]  # control: the latest was read
     assert "SECRET" not in entry["excerpt"] and entry["date"] == "latest"
@@ -305,7 +305,7 @@ def test_the_packet_s_report_excerpt_reads_only_a_regular_file(tmp_path):
     home = make_home(tmp_path)
     (home / "overseer" / "latest-report.md").mkdir(parents=True)
     assert attention_packet._report(home, None, attention_packet._Limits(), "e") is None  # noqa: SLF001
-    (home / "overseer" / "2026-10-25-report.md").write_text("## Hooks\n- dated\n", encoding="utf-8")
+    (home / "overseer" / "2026-10-25-report.md").write_text("## Hooks\n- dated\n", encoding="utf-8", newline="\n")
     dated = attention_packet._report(home, "2026-10-25", attention_packet._Limits(), "e")  # noqa: SLF001
     assert dated is not None and "dated" in dated["excerpt"]  # control
 
@@ -383,7 +383,7 @@ def test_a_packet_that_names_files_is_left_to_the_command_before_any_is_looked_a
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
     named = tmp_path / "files" / "notes.txt"
     named.parent.mkdir(parents=True)
-    named.write_text("notes\n", encoding="utf-8")
+    named.write_text("notes\n", encoding="utf-8", newline="\n")
     item = _synthetic([str(named)], [])
     monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
     looked: list[list] = []
@@ -645,7 +645,7 @@ def test_the_weekly_report_read(run_home):
                       "dates": ["2026-10-25", "2026-10-18"]}
     dated = reads.answer(home, _request(home, "weekly-report", {"date": "2026-10-18"}))["data"]
     assert dated["text"] == "# the 18th\n"
-    (home / "secret-report.md").write_text("not a report", encoding="utf-8")
+    (home / "secret-report.md").write_text("not a report", encoding="utf-8", newline="\n")
     for wrong in ("../secret", "2026-10-1", "2026-11-01"):
         got = reads.answer(home, _request(home, "weekly-report", {"date": wrong}))["data"]
         assert got["text"] is None and got["error"] == "no such report", wrong
@@ -694,7 +694,7 @@ def test_host_state_returns_the_schedule_behind_the_sentence(tmp_path, monkeypat
     from self_learn import serve
 
     home = make_home(tmp_path)
-    (home / "config.yaml").write_text("steward:\n  enabled: true\noverseer:\n  enabled: true\n")
+    (home / "config.yaml").write_text("steward:\n  enabled: true\noverseer:\n  enabled: true\n", encoding="utf-8", newline="\n")
     cache = attention.cache_dir(home)
     now = time.time()
     monkeypatch.setattr(serve, "_due_or_hold", lambda *args: False)
@@ -743,7 +743,8 @@ def test_host_state_gives_switched_off_jobs_no_time(tmp_path, monkeypatch):
 
     home = make_home(tmp_path)
     (home / "config.yaml").write_text(
-        "miner:\n  enabled: false\nsteward:\n  enabled: false\noverseer:\n  enabled: false\n"
+        "miner:\n  enabled: false\nsteward:\n  enabled: false\noverseer:\n  enabled: false\n",
+        encoding="utf-8", newline="\n",
     )
     monkeypatch.setattr(serve, "_due_or_hold", lambda *args: False)
     cache = attention.cache_dir(home)
@@ -770,16 +771,16 @@ def test_a_stale_heartbeat_names_no_next_run(tmp_path, monkeypatch):
     def beat(age: float) -> None:
         serve.heartbeat_path(cache).write_text(json.dumps(
             {"ts": time.time() - age, "tick_secs": 60, "next_job": "mine at 2026-11-02T03:31:00"}),
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
 
     beat(5)
     got = reads.answer(home, _request(home, "host-state"))
     assert got["ok"] is True and got["data"]["next_job"] == "mine at 2026-11-02T03:31:00"  # control
     assert got["data"]["next"] == []  # old heartbeat
     beat(3600)
-    stale = json.loads(serve.heartbeat_path(cache).read_text())
+    stale = json.loads(serve.heartbeat_path(cache).read_text(encoding="utf-8"))
     stale["next"] = [{"job": "mine", "at": "2026-11-02T03:31:00", "why": None, "held": False}]
-    serve.heartbeat_path(cache).write_text(json.dumps(stale))
+    serve.heartbeat_path(cache).write_text(json.dumps(stale), encoding="utf-8", newline="\n")
     data = reads.answer(home, _request(home, "host-state"))["data"]
     assert data["next_job"] is None and data["next"] == []
 
@@ -792,7 +793,7 @@ def test_the_sentinel_s_time_is_read_from_the_cache(tmp_path, monkeypatch):
     assert reads.answer(home, _request(home, "host-state"))["data"]["sentinel_mtime"] is None
     path = sentinel.sentinel_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(sentinel.sentinel_line(), encoding="utf-8")
+    path.write_text(sentinel.sentinel_line(), encoding="utf-8", newline="\n")
     got = reads.answer(home, _request(home, "host-state"))["data"]["sentinel_mtime"]
     assert got == pytest.approx(path.stat().st_mtime)
     assert reads.answer(home, _request(home, "host-state", {"x": 1}))["kind"] == wire.KIND_BAD_REQUEST

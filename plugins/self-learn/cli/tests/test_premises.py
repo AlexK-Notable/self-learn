@@ -453,6 +453,7 @@ class TestCommandGate:
         with pytest.raises(ProbeRefused):
             premises._check_argv(argv)
 
+    @requires.systemd
     def test_the_catalog_argvs_pass_the_gate(self):
         premises._check_argv(premises._systemctl_argv("user", "x.service", "BindsTo"))
         premises._check_argv(premises._systemctl_argv("system", "x.service", "ActiveState"))
@@ -462,6 +463,7 @@ class TestCommandGate:
         premises._check_argv(premises._git_blob_argv("/repo", GIT_OID))
         premises._check_argv(premises._git_blob_argv("/repo", "cd" * 32))  # sha256 repos
 
+    @requires.systemd
     def test_a_refused_argv_never_reaches_the_runner(self, fakes):
         seen: list = []
 
@@ -477,6 +479,7 @@ class TestCommandGate:
             premises._run_command(["systemctl", "--user", "start", "x.service"], env)
         assert seen == []
 
+    @requires.systemd
     def test_a_probe_whose_builder_goes_wrong_runs_nothing(self, fakes, monkeypatch):
         probe = {"kind": "systemd-show", "scope": "user", "unit": "x.service",
                  "property": "BindsTo"}
@@ -654,6 +657,7 @@ class TestGitFile:
         probe.update(matcher or {"contains": "BindsTo=dbus-broker.service"})
         return probe
 
+    @requires.posix_shell
     def test_reads_head_by_object_id_after_sizing_it(self, fakes):
         (fakes.home / "repo").mkdir()
         fakes.set_git("[Unit]\nBindsTo=dbus-broker.service\n")
@@ -671,6 +675,7 @@ class TestGitFile:
             assert call["stdin_devnull"] is True
         assert not fakes.forbidden()
 
+    @requires.posix_shell
     def test_an_oversized_blob_is_never_read(self, fakes):
         (fakes.home / "repo").mkdir()
         fakes.set_git("x\n")
@@ -684,6 +689,7 @@ class TestGitFile:
         steps = [call["argv"][6:8] for call in fakes.calls()]
         assert steps == [["rev-parse", "--verify"], ["cat-file", "-s"]]  # no blob read
 
+    @requires.posix_shell
     def test_a_path_not_in_head_and_a_broken_repo_are_unavailable(self, fakes):
         # 02 §3a.10.2 rule 4: a file that is gone is `unavailable`, never a
         # value that could read as a moved premise.
@@ -704,6 +710,7 @@ class TestGitFile:
         assert obs.state == OBS_UNAVAILABLE
         assert fakes.calls() == []
 
+    @requires.posix_shell
     def test_a_repo_link_into_a_refused_place_runs_nothing(self, fakes):
         (fakes.home / "repo").mkdir()
         fakes.set_git("x\n")
@@ -1006,6 +1013,7 @@ class TestKeys:
 
 
 class TestWhichAndLedger:
+    @requires.posix_shell
     def test_which_resolves_on_the_probe_path(self, fakes):
         found = premises.run_probe({"kind": "which", "name": "git"}, fakes.env())
         assert found.shown == str(fakes.bindir / "git")

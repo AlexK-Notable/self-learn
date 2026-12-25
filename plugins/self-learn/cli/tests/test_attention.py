@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import (
     attention,
     cases,
@@ -401,6 +402,7 @@ def test_ask_rows_are_classified_with_legacy_inference(home, monkeypatch):
 # ------------------------------------------------------------------ 3. read-only
 
 
+@requires.systemd
 def test_attention_json_reads_only_and_never_ticks_the_miner_watchdog(home, tmp_path, monkeypatch, capsys):
     """No subprocess but the one bounded `systemctl --user is-active`, no
     ledger write, no model call, no watchdog tick. Mutations: a `git log`

@@ -58,7 +58,7 @@ def test_a_directory_under_a_listed_root_is_accepted(tmp_path):
     # the real overseer path registers it, plain
     with attribution.job("overseer"):
         result = hosts.register_plain_project(env.ledger, str(proj), note="n")
-    assert result.hosts.project_modes[str(proj.resolve())] == "plain"
+    assert result.hosts.project_modes[os.path.normcase(proj.resolve())] == "plain"
 
 
 def test_a_root_given_through_a_symlink_compares_real_paths(tmp_path):

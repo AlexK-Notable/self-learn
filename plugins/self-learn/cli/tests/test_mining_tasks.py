@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+import _test_platform as requires
+from _test_platform import PRIVATE_MODE
 from self_learn import miner
 from self_learn.mining import contract, engine
 from self_learn.mining import tasks as mt
@@ -323,7 +325,7 @@ def test_the_store_keeps_one_item_per_line_and_per_title(tmp_path):
     other_line = [{**found[0], "title": "document  the FLAG!", "evidence": {"ref": {**ref, "line": 9}, "quote": "q"}}]
     assert s.add(other_line, session="s1", transcript="/t", cwd="/w", run_id="r2", now=NOW) == 0
     s.save()
-    assert oct(s.path.stat().st_mode & 0o777) == "0o600"
+    assert oct(s.path.stat().st_mode & 0o777) == oct(PRIVATE_MODE)
     assert mt.Store.load(s.path).items.keys() == {"s1#L4"}
 
 
@@ -534,6 +536,7 @@ def _line(kind, ts, text, n, **extra):
     return json.dumps({"type": kind, "uuid": f"u{n}", "timestamp": ts, "message": msg, **extra})
 
 
+@requires.transcript_folders
 def test_later_session_search_identifies_the_agent_who_sent_a_brief(tmp_path, monkeypatch):
     from test_provenance_hc import ORDER, ORCH, bash, typed as delivery, write
     from self_learn import provenance
@@ -547,6 +550,7 @@ def test_later_session_search_identifies_the_agent_who_sent_a_brief(tmp_path, mo
     assert "AGENT-WRITTEN: " + ORDER in tools.search_later_sessions("T1", "lockfile")
 
 
+@requires.transcript_folders
 def test_search_later_sessions_reads_only_after_the_item_and_in_its_folders(tmp_path):
     rootdir = tmp_path / "projects"
     own = rootdir / "-w-repo" / "s1.jsonl"
@@ -771,6 +775,7 @@ def test_file_from_files_only_the_items_of_its_own_run(home, root, cbackend, fak
     assert store().items["other#L9"]["status"] == "approved"
 
 
+@requires.transcript_folders
 def test_the_own_folder_is_searched_even_under_the_skip_prefix_and_others_there_never(tmp_path):
     rootdir = tmp_path / "projects"
     own = rootdir / "-c-self-learn-stage" / "s1.jsonl"

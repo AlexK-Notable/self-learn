@@ -26,7 +26,7 @@ def transcript(home, tmp_path):
         {"type": "user", "isSidechain": True, "message": {"content": "Worker reply."}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "content": "result"}]}},
     ]
-    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8", newline="\n")
     with (home / "config.yaml").open("a") as f:
         f.write(f"\nrefs:\n  transcript_roots: {json.dumps(str(root))}\n")
     commit_all(home, "configure synthetic transcript roots")
@@ -69,7 +69,7 @@ def test_existing_statement_read_dedupe_and_recovery_do_not_recheck(tmp_path, mo
     ref = "transcript:synthetic-stmt#L1"
     sid = add(home, ref)
     assert statements.list_statements(home)[0]["id"] == sid
-    path.write_text(json.dumps({"type": "assistant", "message": {"content": "Changed."}}) + "\n")
+    path.write_text(json.dumps({"type": "assistant", "message": {"content": "Changed."}}) + "\n", encoding="utf-8", newline="\n")
     before = (home / "user-statements.jsonl").read_bytes()
 
     def must_not_resolve(*args, **kwargs):
@@ -106,7 +106,7 @@ def test_steward_apply_refuses_agent_after_user_positive_control(tmp_path, monke
     assert len(rows) == 1 and rows[0]["recorded_by"] == "steward"
     assert rows[0]["source"]["message_ref"] == "transcript:synthetic-stmt#L1"
     assert result.status == "partial" and result.refused == 1
-    assert "found agent" in steward.journal_path(home).read_text()
+    assert "found agent" in steward.journal_path(home).read_text(encoding="utf-8")
 
 
 def test_steward_owner_commit_recovery_survives_changed_role(tmp_path, monkeypatch):
@@ -137,7 +137,7 @@ def test_steward_owner_commit_recovery_survives_changed_role(tmp_path, monkeypat
         steward.run(home)
     assert len(statements.list_statements(home)) == 1
     before = (home / "user-statements.jsonl").read_bytes()
-    path.write_text(json.dumps({"type": "assistant", "message": {"content": "Changed."}}) + "\n")
+    path.write_text(json.dumps({"type": "assistant", "message": {"content": "Changed."}}) + "\n", encoding="utf-8", newline="\n")
     monkeypatch.setattr(steward, "_update_manifest", real_update)
     assert steward.run(home).status == "applied"
     assert (home / "user-statements.jsonl").read_bytes() == before
@@ -172,7 +172,7 @@ def question_exchange(home, tmp_path):
 
 
 def write_question_exchange(path, rows):
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
 
 
 @pytest.mark.parametrize("kind", ["other", "multi-other", "notes", "whitespace", "label-in-note"])
@@ -315,7 +315,7 @@ def test_question_author_must_be_human_after_positive_control(tmp_path, kind):
         sender = {"type": "assistant", "sessionId": "sender", "timestamp": "2026-10-24T12:00:00Z",
                   "message": {"content": [{"type": "tool_use", "id": "send", "name": "Bash",
                       "input": {"command": f'herdr pane send-text pane "{quote}"'}}]}}
-        (path.parent / "sender.jsonl").write_text(json.dumps(sender) + "\n")
+        (path.parent / "sender.jsonl").write_text(json.dumps(sender) + "\n", encoding="utf-8", newline="\n")
     elif kind == "system-result":
         rows[2]["promptSource"] = "system"
     else:
@@ -399,9 +399,9 @@ def test_transcript_damage_is_a_named_refusal_after_positive_control(tmp_path, m
             monkeypatch.setattr(refs, "locate", after_locate)
         cause = "changed between reads" if kind == "changed-role" else "disappeared"
     else:
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         lines[2] = "{broken" if kind == "corrupt-json" else "null"
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         cause = "corrupt target row"
     before = (home / "user-statements.jsonl").read_bytes()
     try:
@@ -461,7 +461,7 @@ def test_question_reader_uses_refs_line_boundaries(tmp_path, separator):
         {"type": "tool_result", "tool_use_id": "read", "content": "New typed words."}]},
         "toolUseResult": {"type": "text"}}
     rows.insert(2 if separator == "\u2028" else 3, read_row)
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).replace("\\r", "\r"), encoding="utf-8")
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).replace("\\r", "\r"), encoding="utf-8", newline="\n")
     # Ask refs which row holds each result rather than implementing line splitting.
     logical = refs._lines(path)
     result_line = next(i for i, raw in enumerate(logical, 1) if '"type": "text"' in raw)

@@ -312,7 +312,7 @@ def test_o16_dangling_symlink_refuses(tmp_path):
     assert os.path.lexists(link)
     assert not link.exists()  # confirms the dangling shape empirically
 
-    with pytest.raises(InitError, match="not a directory"):
+    with pytest.raises(InitError, match="not a directory|link in component path"):
         init_home(link)
 
     # never touched — still the same dangling link, not a directory
@@ -364,6 +364,7 @@ def test_init_refuses_cleanly_when_parent_is_a_regular_file(tmp_path):
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+@requires.posix_permissions
 def test_init_refuses_cleanly_when_parent_is_unwritable(tmp_path):
     """MAJOR 1: an unwritable parent raised a raw PermissionError."""
     parent = tmp_path / "ro"
@@ -378,6 +379,7 @@ def test_init_refuses_cleanly_when_parent_is_unwritable(tmp_path):
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+@requires.posix_permissions
 def test_init_topup_refuses_cleanly_on_readonly_ledger(tmp_path):
     """MAJOR 1, the step-6 leg — P-C1.16 calls this the path a real user
     is most likely to take, and it raised a raw PermissionError."""
@@ -406,6 +408,7 @@ def test_init_topup_refuses_cleanly_on_readonly_ledger(tmp_path):
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+@requires.posix_permissions
 def test_init_refuses_cleanly_on_unreadable_directory(tmp_path):
     """NIT 6: an unreadable dir refused with step 4's message, which names
     foreign files that may not exist. It gets its own words now."""
@@ -442,7 +445,7 @@ def test_init_topup_holds_the_commit_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "commit_lock", _spy)
     result = init_home(home)
 
-    assert taken == [home.resolve()], "step 6 must take the repo's commit_lock"
+    assert set(taken) == {home.resolve()}, "step 6 must take the repo's commit_lock"
     assert set(result.added_dirs) == set(_LAYOUT) - {"user"}
 
 

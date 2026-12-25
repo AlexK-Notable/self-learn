@@ -242,6 +242,7 @@ class TestGuardBehavior:
 
 
 class TestReplay:
+    @requires.generated_hook
     def test_clean_replay_returns_no_mismatches(self, tmp_path):
         guard = write_guard(
             tmp_path,
@@ -262,6 +263,7 @@ class TestReplay:
         )
         assert mismatches == []
 
+    @requires.generated_hook
     def test_mismatch_named_per_example(self, tmp_path):
         guard = write_guard(
             tmp_path,
@@ -608,16 +610,19 @@ class TestWarnReplay:
     def test_clean_warn_replay(self, tmp_path):
         assert replay_examples(_warn_block_guard(tmp_path), WARN_EXAMPLES, WARN_BLOCK, RID) == []
 
+    @requires.generated_hook
     def test_an_allow_example_that_warns_is_named(self, tmp_path):
         examples = {**WARN_EXAMPLES, "allow": [PKILL, LS]}
         mismatches = replay_examples(_warn_block_guard(tmp_path), examples, WARN_BLOCK, RID)
         assert len(mismatches) == 1 and mismatches[0].startswith("allow[0] expected no warning")
 
+    @requires.generated_hook
     def test_a_warn_example_that_stays_silent_is_named(self, tmp_path):
         examples = {**WARN_EXAMPLES, "warn": [PKILL, LS]}
         mismatches = replay_examples(_warn_block_guard(tmp_path), examples, WARN_BLOCK, RID)
         assert len(mismatches) == 1 and mismatches[0].startswith("warn[1] expected a warning")
 
+    @requires.generated_hook
     def test_the_event_and_the_message_must_both_match(self, tmp_path):
         guard = _warn_block_guard(tmp_path)
         assert replay_examples(guard, WARN_EXAMPLES, WARN_BLOCK, RID) == []  # control
@@ -626,11 +631,13 @@ class TestWarnReplay:
         other = {**WARN_BLOCK, "warn_message": "something else"}
         assert len(replay_examples(guard, WARN_EXAMPLES, other, RID)) == 2
 
+    @requires.generated_hook
     def test_a_non_zero_exit_is_a_mismatch(self, tmp_path):
         guard = write_guard(tmp_path, "#!/usr/bin/env bash\ncat >/dev/null\nexit 2\n")
         mismatches = replay_examples(guard, WARN_EXAMPLES, WARN_BLOCK, RID)
         assert len(mismatches) == 4 and all("exited 2" in m for m in mismatches)
 
+    @requires.generated_hook
     def test_a_deny_guard_replays_as_before_with_or_without_its_block(self, tmp_path):
         guard = write_guard(tmp_path, generate_script(RID, "t", ["Edit"], r"\.storage/", "stop"))
         examples = {"allow": [{"tool_name": "Edit", "tool_input": {"file_path": "/ok"}}],
@@ -687,6 +694,7 @@ class TestWarningNamesItsLesson:
         assert json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"] == (
             f"self-learn {RID}: {WARN_MESSAGE}")
 
+    @requires.generated_hook
     def test_the_replay_expects_the_prefix_and_the_right_id(self, tmp_path):
         guard = _warn_block_guard(tmp_path)
         assert replay_examples(guard, WARN_EXAMPLES, WARN_BLOCK, RID) == []  # control

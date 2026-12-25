@@ -1483,7 +1483,7 @@ def _write_sheet(base_dir: Path, items: list[dict]) -> Path:
     import uuid
     lines = ["version: 1", "items:"]
     for it in items:
-        fields = ", ".join(f"{k}: \"{v}\"" if isinstance(v, str) else f"{k}: {v}" for k, v in it.items())
+        fields = ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" if isinstance(v, str) else f"{k}: {v}" for k, v in it.items())
         lines.append(f"  - {{{fields}}}")
     path = base_dir / f"sheet-{uuid.uuid4().hex}.yaml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import UNKNOWN_OPTION
 from self_learn import cli, select
 from self_learn.index.related import COSINE_THRESHOLDS
 from self_learn.index.store import LessonIndex, index_path
@@ -179,7 +180,7 @@ def test_cli_read_only_even_when_autokick_enabled(home, tmp_path, monkeypatch, c
     assert "**When" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("args,code", [(["--query", " "], 64), (["--query", "x", "--limit", "-1"], 64), (["--query", "x", "--unknown"], 64)])
+@pytest.mark.parametrize("args,code", [(["--query", " "], 64), (["--query", "x", "--limit", "-1"], 64), (["--query", "x", "--unknown"], UNKNOWN_OPTION)])
 def test_invalid_cli_args(home, args, code):
     assert cli.main(["select", *args]) == code
 

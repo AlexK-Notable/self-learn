@@ -30,6 +30,6 @@ def test_a_rejected_lesson_resurfaces_beside_an_unreadable_lesson(home, root, ba
         backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
         result = run(home)
     assert [o["outcome"] for o in result.outcomes] == ["landed", "resurfaced"], result.outcomes
-    assert "user/pending/lrn-0badf11e.md" in result.corrupt_records
+    assert str(bad.relative_to(home)) in result.corrupt_records
     copies = [p for p in home.glob("user/pending/lrn-*.md") if p != bad]
     assert len(copies) == 1 and Record.from_path(copies[0]).id != rid  # the resurfaced copy, once

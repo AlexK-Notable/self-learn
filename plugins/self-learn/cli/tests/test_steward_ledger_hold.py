@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import (
     batch,
     cases,
@@ -732,6 +733,7 @@ def test_1b_the_stewards_direct_reconsider_is_refused_for_a_held_lesson(tmp_path
 
 
 @pytest.mark.parametrize("entry", ["recompile", "post_run_recompile"])
+@requires.generated_hook
 def test_1f_the_stewards_recompile_leaves_a_held_lessons_warning_hook(
     tmp_path, monkeypatch, entry
 ):

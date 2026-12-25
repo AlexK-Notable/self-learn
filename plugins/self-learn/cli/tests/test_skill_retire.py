@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import is_folder_link
 from self_learn import cli, gitops, skill_registry, skill_writer, verbs
 from self_learn.ledger_ops import create_record
 from support import commit_all, git, make_behavior
@@ -44,7 +45,7 @@ def test_retire_refuses_while_a_lesson_routes_there_then_passes_once_none_does(e
     assert refused.routed == (RID,)
     assert any(RID in p for p in refused.problems)
     assert env.snapshot() == before
-    assert env.skill_md().is_file() and env.link().is_symlink()
+    assert env.skill_md().is_file() and is_folder_link(env.link())
     assert env.row()["status"] == "live"
 
     # the lesson leaves (replaced by a newer one routed elsewhere)
@@ -64,7 +65,7 @@ def test_retire_refuses_while_a_lesson_routes_there_then_passes_once_none_does(e
     assert env.count(env.root) == root_count + 1
     assert env.count(env.home) == ledger_count + 1
     assert not env.plugin_dir().exists()
-    assert not env.link().exists() and not env.link().is_symlink()
+    assert not env.link().exists() and not is_folder_link(env.link())
     names = [p["name"] for p in json.loads(env.marketplace.read_text())["plugins"]]
     assert NAME not in names and "s-plugin" in names
     assert env.marketplace.read_text(encoding="utf-8") == env.marketplace_seed
@@ -129,7 +130,7 @@ def test_an_uncommitted_change_in_the_plugin_folder_refuses_target_busy(env):
     (env.skill_dir() / "notes.md").write_text("a person's scratch\n", encoding="utf-8")
     result = skill_writer.retire(env.home, NAME, case=CASE2, by="overseer", no_push=True)
     assert not result.ok and result.kind == "target-busy"
-    assert (env.skill_dir() / "notes.md").is_file() and env.link().is_symlink()
+    assert (env.skill_dir() / "notes.md").is_file() and is_folder_link(env.link())
     assert env.row()["status"] == "live"
 
 
@@ -161,7 +162,7 @@ def test_an_interrupted_retire_never_leaves_a_link_to_a_missing_folder(env, monk
     with pytest.raises(_Crash):
         skill_writer.retire(env.home, NAME, case=CASE2, by="overseer", no_push=True)
     # the link went first; the folder and the row are still there
-    assert not env.link().exists() and not env.link().is_symlink()
+    assert not env.link().exists() and not is_folder_link(env.link())
     assert env.skill_md().is_file() and env.row()["status"] == "live"
 
     monkeypatch.setattr(skill_writer, "_remove_plugin", real)

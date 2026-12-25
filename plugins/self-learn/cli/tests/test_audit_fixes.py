@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, telemetry
 from self_learn.ledger_ops import create_record, open_followups, write_proposal
 from self_learn.records import MutationError, Record
@@ -113,10 +114,12 @@ def test_multi_file_flush_holds_back_only_the_flagged_line(env):
     assert tracked.count("offer-made") == 2  # positive control: both clean lines moved
     assert AWS_KEY not in tracked
     assert AWS_KEY not in "".join(report.rejected)
-    assert AWS_KEY in (telemetry.rejected_dir() / "2026-07.testhost.jsonl").read_text()
+    rejected, = telemetry.rejected_dir().glob("*.jsonl")  # Windows names it per batch
+    assert AWS_KEY in rejected.read_text()
     assert not bad.read_text().strip()
 
 
+@requires.linked_cache
 def test_flush_skips_vanished_spool_file(env):
     telemetry.spool_event("offer-made", now=NOW)
     dangling = telemetry.spool_dir() / "2026-05.gone.jsonl"

@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+from _test_platform import is_folder_link
 from self_learn import verbs
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from self_learn.ledger_ops import create_record
@@ -235,7 +236,7 @@ def test_selftest_drift_covers_new_skill(env, tmp_path, monkeypatch, capsys):
     # makes that link itself now; the hand-made link this test used to add
     # is gone, and the test checks the route's link instead.
     link = claude / "skills" / "mouse-firmware"
-    assert link.is_symlink()
+    assert is_folder_link(link)
     assert link.resolve() == (
         env.host / "plugins" / "mouse-firmware" / "skills" / "mouse-firmware"
     ).resolve()

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import _test_platform as requires
+from _test_platform import set_own_times
 from self_learn import cache_gc, gitops, serve, worker
 
 DAY = 86400.0
@@ -31,8 +32,8 @@ def _age(path: Path, days: float) -> None:
     stamp = time.time() - days * DAY
     for dirpath, dirnames, filenames in os.walk(path):
         for name in (*dirnames, *filenames):
-            os.utime(os.path.join(dirpath, name), (stamp, stamp), follow_symlinks=False)
-    os.utime(path, (stamp, stamp), follow_symlinks=False)
+            set_own_times(os.path.join(dirpath, name), stamp)
+    set_own_times(path, stamp)
 
 
 def _cache_for(home: Path, *, age_days: float = 0.0, pointer: bool = True) -> Path:

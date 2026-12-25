@@ -720,7 +720,7 @@ class TestClassifyStatus:
 #: marker rewrite lands, matching `test_intents.py`'s own
 #: barrier-then-kill discipline (`_COLLAPSE_CHILD`/`_REBIND_CHILD`).
 _MARKER_KILL_CHILD = r"""
-import os, signal
+import os
 from self_learn import intents
 
 BARRIER = os.environ["BARRIER"]
@@ -728,7 +728,7 @@ BARRIER = os.environ["BARRIER"]
 def _die(intent):
     with open(BARRIER, "w", encoding="utf-8") as fh:
         fh.write("write-marker")
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 
 intents._write_intent = _die
 intents.recover(os.environ["SELF_LEARN_HOME"])

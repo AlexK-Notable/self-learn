@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+from _test_platform import PRIVATE_MODE
 from self_learn import cli, gitops, intents, miner, telemetry
 from self_learn.mining import check, contract, engine, flags as flags_mod
 from self_learn.mining import waiting as mining_waiting
@@ -140,7 +142,7 @@ def test_an_answer_is_saved_whole_before_anything_of_it_lands(home, root, backen
     assert len(result.landed) == 1 and len(seen) == 1
     (s,) = seen
     # what the write is about to do is on disk before it happens (fix round 5)
-    assert s["items"] == ["writing"] and s["cursor"]["lines"] == 7 and s["mode"] == 0o600
+    assert s["items"] == ["writing"] and s["cursor"]["lines"] == 7 and s["mode"] == PRIVATE_MODE
     assert s["doc"]["items"][0]["intent"] == {"output": "lesson", "record": None, "origin": f"transcript:{sid}#L3"}
     doc = s["doc"]
     assert doc["session"] == sid and doc["transcript"] == str(path) and doc["run_id"] == result.run_id
@@ -871,7 +873,7 @@ def test_a_preview_tool_never_opens_the_live_index(home, root, backend, tmp_path
     backend.text_session = calling
     res = run(home, preview=True)
     assert replies  # control: the tool ran
-    assert opened and not [p for p in opened if f"runs/{res.run_id}" not in p]
+    assert opened and not [p for p in opened if str(Path("runs", res.run_id)) not in p]
 
 
 # ------------------------------------------- round-4 probes (astra4, opus4)
@@ -1517,6 +1519,7 @@ def test_a_resurface_replayed_after_a_stop_before_its_mark_lands_once(home, root
 
 
 @pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
+@requires.directory_fsync
 def test_an_event_spool_is_durable_before_its_item_is_marked(home, root, backend, tmp_path, monkeypatch, kind):
     rid, sid = "lrn-55558805", "s1durable-0000"
     put_record(home, rid, status="routed")
@@ -1830,6 +1833,7 @@ def test_a_fold_is_already_written_only_when_all_its_evidence_is(home, root, bac
 
 
 @pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
+@requires.directory_fsync
 def test_a_replayed_event_is_synced_before_its_item_is_marked(home, root, backend, tmp_path, monkeypatch, kind):
     sid, rid = "s1retryfsync-0000", "lrn-66660004"
     put_record(home, rid, status="routed")
@@ -2526,6 +2530,7 @@ def test_a_tracked_event_left_uncommitted_by_a_silent_commit_keeps_its_item(home
 
 
 @pytest.mark.parametrize("where", ["spool", "tracked"])
+@requires.directory_fsync
 def test_an_event_a_replay_finds_by_its_moment_is_durable_before_the_mark(home, root, backend, tmp_path,
                                                                          monkeypatch, where):
     """The fork case: the parent's append failed, the fork wrote the shared

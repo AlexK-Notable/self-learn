@@ -25,6 +25,7 @@ import pytest
 from ruamel.yaml import YAML
 
 import test_skill_write as sk1
+from _test_platform import is_folder_link
 from self_learn import batch, cases, scan, settings, skill_registry, skill_writer, verbs
 from self_learn.compilers import BEGIN_MARKER
 from self_learn.ledger_ops import create_record, find_record_path
@@ -277,7 +278,7 @@ def test_a_writing_on_a_folder_and_its_pair_deploy_the_skill_and_move_the_lesson
     assert cases.show(env.home, case_id).frontmatter["kind"] == "maintenance"  # the pair's case
     text = env.skill_md().read_text(encoding="utf-8")
     assert BEGIN_MARKER in text and f"({RID})" in text and f"({RID2})" in text
-    assert env.link().is_symlink() and env.link().resolve() == env.skill_dir().resolve()
+    assert is_folder_link(env.link()) and env.link().resolve() == env.skill_dir().resolve()
     assert _status(env, RID) == "routed" and _status(env, RID2) == "routed"
     decided = _section(_report(result), "Decided in the user's stead")
     assert f"[new skill] {NAME}" in decided and case_id in decided
@@ -451,7 +452,7 @@ def test_the_first_completed_run_deploys_its_build_pair(env, monkeypatch, value)
     assert result.status == "applied", _report(result)
     row = env.row()
     assert row is not None and row["status"] == "live"
-    assert env.skill_md().is_file() and env.link().is_symlink()
+    assert env.skill_md().is_file() and is_folder_link(env.link())
     assert _status(env, RID) == "routed"
     decided = _section(_report(result), "Decided in the user's stead")
     assert f"[new skill] {NAME}" in decided
@@ -1490,7 +1491,7 @@ def test_sk_c2_1_a_vetoed_skill_is_renamed_by_the_run(env, monkeypatch):
     row = registry.row(NEW_NAME)
     assert row is not None and row["status"] == "live" and row["renamed_from"] == [NAME]
     assert registry.row(NAME) is None
-    assert env.link(NEW_NAME).is_symlink() and not env.link(NAME).exists()
+    assert is_folder_link(env.link(NEW_NAME)) and not env.link(NAME).exists()
     assert f'"name": "{NEW_NAME}"' in env.marketplace.read_text(encoding="utf-8")
     assert skill_writer.routed_lessons(env.home, NEW_NAME) == [RID]
     report = _report(result)
@@ -1639,8 +1640,8 @@ def test_sk_e_1_a_missing_link_is_made_again_and_a_person_s_folder_is_left(env, 
 
     result = _run(env)
 
-    assert env.link().is_symlink() and env.link().resolve() == env.skill_dir().resolve()
-    assert env.link("other-skill").is_dir() and not env.link("other-skill").is_symlink()
+    assert is_folder_link(env.link()) and env.link().resolve() == env.skill_dir().resolve()
+    assert env.link("other-skill").is_dir() and not is_folder_link(env.link("other-skill"))
     report = _report(result)
     assert f"[skill relinked] {NAME}" in _section(report, "Decided in the user's stead")
     refused = _section(report, "Refused / could not do")

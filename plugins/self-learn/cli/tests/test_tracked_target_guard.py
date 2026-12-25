@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from _test_locks import hold_lock
 from self_learn import batch, cases, cli, compiled, gitops, steward, verbs
 from self_learn.hosts import MARKER_FILENAME, host_add, host_slug
@@ -445,6 +446,7 @@ def test_one_repo_registered_twice_follows_the_registration_each_write_goes_thro
     assert _block(repo) == ["/CLAUDE.local.md"]
 
 
+@requires.generated_hook
 def test_a_plain_skills_root_takes_a_new_hook_script_ignored_and_refuses_a_tracked_skill_md(
     tmp_path,
 ):
@@ -558,6 +560,7 @@ def test_a_hook_script_the_skills_repo_re_admits_is_refused_before_anything_is_w
     assert _block(repo) is None
 
 
+@requires.generated_hook
 def test_recompile_never_deletes_a_retired_hook_script_its_owner_tracks(tmp_path):
     """A retired hook's script is back on disk (an interrupted removal, or
     a restore) and its owner tracks it: recompile's removal repair leaves
@@ -1230,6 +1233,7 @@ def test_deleting_an_untracked_script_needs_no_ignore_line(tmp_path):
     assert (record.status, record.superseded_by) == ("superseded", "covered_by:skill-md:canon")
 
 
+@requires.posix_filename
 def test_a_host_whose_path_holds_glob_characters_gets_a_line_for_exactly_its_file(
     tmp_path,
 ):
