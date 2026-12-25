@@ -213,10 +213,10 @@ def test_a_lesson_decided_by_hand_between_selection_and_apply_is_overtaken(
 def test_a_status_refusal_the_steward_own_earlier_line_caused_is_not_overtaken(
     tmp_path, monkeypatch
 ):
-    """A `reject` line, then a `defer` line for the same lesson: the first
-    applies, the second finds it rejected. The status moved -- but by the
-    steward's own line, so this is the steward's mistake (sent back), never
-    `overtaken`."""
+    """A `reject` line, then a `defer` line for the same lesson, which finds
+    it rejected. The status moved -- but by the steward's own line, so this
+    is the steward's mistake (sent back), never `overtaken`. Since W-316 the
+    preview sees it, so the reject is not applied on its own either."""
     env = make_env(tmp_path)
     home = env.ledger
     rid = _seed(home, "lrn-b0000002")
@@ -234,8 +234,7 @@ def test_a_status_refusal_the_steward_own_earlier_line_caused_is_not_overtaken(
     result = steward.run(home)
 
     row = _dispositions(home, result.run_id)[rid]
-    # positive control: the first line really applied
-    assert ledger_ops.find_record_path(home, rid).parent.name == "resolved"
+    assert ledger_ops.find_record_path(home, rid).parent.name == "pending"
     assert row["state"] == "returned", row
     assert row["kind"] == "status"
 
@@ -931,27 +930,21 @@ def test_a_reconsider_input_is_parked_rather_than_sent_back(tmp_path):
     assert settled.rows[rid]["state"] == "unfinished"
 
 
-def test_held_refusals_leave_out_a_sanctioned_reopen_pair():
-    """The preview does not replay the sheet, so a `[reopen, verb]` pair's
-    second line always previews as refused; the runner treats that pair as
-    clean, and so must the refusals a held case is judged on."""
-    sheet = batch.Sheet([
-        batch.SheetItem(1, "lrn-b0000017", "reopen", {}),
-        batch.SheetItem(2, "lrn-b0000017", "reject", {}),
-        batch.SheetItem(3, "lrn-b0000018", "undefer", {}),
-    ])
+def test_held_refusals_are_every_line_the_preview_refuses():
+    """W-316: the preview sees a reopen earlier in the sheet, so a line it
+    still refuses after one is refused at apply too and is not excused."""
     preview = batch.DryRunResult(items=[
         batch.DryRunItem(1, "lrn-b0000017", "reopen", "would-apply"),
-        batch.DryRunItem(2, "lrn-b0000017", "reject", "would-refuse",
-                         detail="is 'routed'", kind="status"),
+        batch.DryRunItem(2, "lrn-b0000017", "undefer", "would-refuse",
+                         detail="is 'pending'", kind="status"),
         batch.DryRunItem(3, "lrn-b0000018", "undefer", "would-refuse",
                          detail="is 'pending'", kind="status"),
     ])
 
-    held = steward._held_refusals(preview, sheet)
+    held = steward._held_refusals(preview)
 
     assert [(row["n"], row["id"], row["kind"]) for row in held] == [
-        (3, "lrn-b0000018", "status")
+        (2, "lrn-b0000017", "status"), (3, "lrn-b0000018", "status")
     ]
 
 

@@ -193,10 +193,10 @@ def test_the_stewards_sequence_check_passes_case_one_and_holds_case_two(env, tmp
     p_one = batch.dry_run(env.ledger, one, actor="steward")
     p_two = batch.dry_run(env.ledger, two, actor="steward")
 
-    assert steward._preview_is_clean_for_sequence(p_one, one) is True
-    assert steward._held_refusals(p_one, one) == []
-    assert steward._preview_is_clean_for_sequence(p_two, two) is False
-    held = steward._held_refusals(p_two, two)
+    assert p_one.ok is True
+    assert steward._held_refusals(p_one) == []
+    assert p_two.ok is False
+    held = steward._held_refusals(p_two)
     assert [(h["n"], h["id"], h["verb"], h["kind"]) for h in held] == [(2, Y, "route", "bad-line")]
 
 
@@ -362,23 +362,6 @@ def test_a_record_file_naming_another_id_never_crashes_the_preview(env, tmp_path
     preview = batch.dry_run(env.ledger, sheet, actor="steward")
     assert [i.verb for i in preview.items] == ["revise", "route"]
     assert preview.items[1].state == "would-refuse"
-
-
-def test_route_dry_run_refuses_an_override_for_another_lesson(env):
-    _seed(env, X, instruction=ONE)
-    _seed(env, Y, instruction=ONE)
-    other = Record.from_path(find_record_path(env.ledger, Y))
-    with pytest.raises(ValueError):
-        verbs.route_dry_run(env.ledger, X, dest="skill-md", record_override=other)
-
-
-def test_route_dry_run_never_changes_the_override_it_is_given(env):
-    _seed(env, X, instruction=ONE)
-    override = Record.from_path(find_record_path(env.ledger, X))
-    before = override.to_text()
-    preview = verbs.route_dry_run(env.ledger, X, dest="skill-md", record_override=override)
-    assert preview.would_refuse == []  # positive control: a full route preview ran
-    assert override.to_text() == before
 
 
 def test_revise_bad_proposal_leaves_both_files_untouched(env):

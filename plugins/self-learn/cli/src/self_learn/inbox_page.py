@@ -293,7 +293,7 @@ def host_state(home: Path) -> dict:
     (``sentinel.sentinel_path``, one per machine), or ``None``; and
     ``next_job``, the host service's own words for when its jobs next run
     (its heartbeat's ``next_job``), ``None`` when there is no heartbeat,
-    when it is older than one tick (a host that stopped leaves its last
+    when it is no longer fresh (a host that stopped leaves its last
     file behind, and its ``next_job`` is no longer a promise), or when it
     names nothing. Never raises."""
     from . import sentinel

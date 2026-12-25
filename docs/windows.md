@@ -260,10 +260,13 @@ machine using a local administrator account and Claude Code 2.1.332.
   only it can run, and on Windows every active skill script.
   `self-learn doctor` counts them in one `inactive-here` row,
   `self-learn report --json` lists them (`inactive_here`), and the web UI's
-  Health page shows the list. The ledger can tell a guard activated only on
-  the other system from one switched off here only for activations made
-  since S-203, which record the system; an older guard with
-  nothing registered here keeps its earlier verdict (S-203).
+  Health page shows the list. A guard that was switched off, or activated
+  only on another machine of the same system or by another account of this
+  one, is listed there too. The
+  ledger can tell another system's or machine's entry from this machine's
+  only since the entries record them; a guard with older entries and nothing
+  registered here still fails (S-203), and `self-learn hook deactivate`
+  settles one that was switched off.
 - **Task history.** GitHub's Windows runner tested `git-file` probes and
   the ask agent's `probe` with scratch repositories, a temporary task and
   a stand-in log (S-200). The VM run covered the actual host task and its

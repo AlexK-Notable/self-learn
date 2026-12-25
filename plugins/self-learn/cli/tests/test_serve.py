@@ -626,6 +626,36 @@ def test_hp6_fresh_heartbeat_pokes_and_spawns_nothing(monkeypatch, tmp_path):
     assert (cache_dir / "serve.poke").is_file()
 
 
+def _age_the_beat(cache_dir, secs, **changes):
+    path = serve.heartbeat_path(cache_dir)
+    data = {**json.loads(path.read_text()), "ts": time.time() - secs}
+    data = {k: v for k, v in {**data, **changes}.items() if v is not None}
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "started, result",
+    [("same", "poked"), ("other", "spawned"), ("unrecorded", "spawned")],
+)
+def test_a_reused_process_id_does_not_stand_in_for_a_dead_host(monkeypatch, tmp_path, started, result):
+    """W-454, review finding 6: past one tick a heartbeat counts only while
+    its own process lives. The host died and an unrelated process got its id:
+    poking it would leave an overdue ledger unmined. A heartbeat from before
+    the start time was recorded cannot be checked, so one tick is its limit."""
+    monkeypatch.delenv("SELF_LEARN_MINER_AUTOKICK", raising=False)
+    monkeypatch.delenv("SELF_LEARN_MINER", raising=False)
+    monkeypatch.setattr(miner, "_spawn_run", lambda *a, **k: 4242)
+    home = tmp_path / "home"
+    cache_dir = worker.cache_dir(home)
+    serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+    changes = {"same": {}, "other": {"pid_started": 1}, "unrecorded": {"pid_started": None}}[started]
+    _age_the_beat(cache_dir, 90, **changes)
+
+    assert miner.maybe_kick(home) == result
+    assert (cache_dir / "serve.poke").is_file() == (result == "poked")
+    assert serve.host_is_alive(cache_dir) == (result == "poked")
+
+
 def _noon_today_epoch() -> float:
     """A `now` baseline guaranteed past today's mine target (03:30 local
     +/- 15m jitter, `MINE_HOUR`/`MINE_MINUTE`/`MINE_JITTER_SECS`) and
@@ -1223,6 +1253,35 @@ def test_sup2_all_four_verdict_legs(tmp_path, monkeypatch, setup, expected_verdi
     rows = provider.preflight(home)
     row = next(r for r in rows if r.name == "serve")
     assert row.verdict == expected_verdict, row.detail
+
+
+@requires.supervisor
+@pytest.mark.parametrize(
+    "age,pid_is_alive,verdict",
+    [
+        (62, True, "PASS"),    # the next beat is two seconds late: a healthy idle host
+        (62, False, "FAIL"),   # as late, but the process is gone
+        (125, True, "FAIL"),   # a whole beat missed: a stuck host
+    ],
+)
+def test_sup2_a_late_beat_of_a_living_host_is_not_a_dead_one(tmp_path, monkeypatch, age, pid_is_alive, verdict):
+    """W-454: an idle host beats once a tick, a little late each time, so for
+    a moment every minute its heartbeat is older than one tick."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("SELF_LEARN_SERVE_UNIT_DIR", str(tmp_path / "unitdir"))
+    cache_dir = worker.cache_dir()
+    pid = os.getpid() if pid_is_alive else 4194305  # above pid_max
+    serve.write_heartbeat(cache_dir, pid=pid, next_job="idle", tick_secs=60.0)
+    path = serve.heartbeat_path(cache_dir)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "ts": time.time() - age}))
+
+    row = provider._serve_row(home)
+    assert row.verdict == verdict, row.detail
+    assert ("heartbeat is stale" in row.detail) == (verdict == "FAIL")
+    assert serve.heartbeat_is_fresh(cache_dir) == (verdict == "PASS")
 
 
 @requires.supervisor

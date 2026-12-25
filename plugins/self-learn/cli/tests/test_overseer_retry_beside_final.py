@@ -69,9 +69,7 @@ def test_a_stopped_item_beside_a_final_refusal_is_retried_and_the_refusal_is_rep
     rows = {row["n"]: row for row in recipe["dispositions"]}
     assert rows[1]["state"] == "refused" and rows[1]["kind"] == "bad-line", rows
     # Item 2 really ran again: its outcome is the ledger's, not the script's.
-    # Item 1's refusal is simulated and final, so it never routed the lesson:
-    # item 2, a `reject` of a lesson that is still pending, APPLIES for real
-    # (it would refuse only after a landed route, as in the target-busy test).
+    # Item 1's refusal is simulated and final; item 2, a `note`, applies.
     assert rows[2]["state"] == "applied", rows
     assert "simulated" not in rows[2].get("detail", ""), rows
     block = _refused_block(home)
@@ -160,7 +158,7 @@ def test_the_cap_close_out_lists_a_retried_kind_refusal_as_unfinished(tmp_path, 
     report = (home / "overseer" / "latest-report.md").read_text(encoding="utf-8")
     questions = report.split("## Questions for you\n", 1)[1].split("\n## ", 1)[0]
     assert "Unfinished:" in questions, questions
-    assert f"sheet-hook.yaml item 2 (reject {rid})" in questions, questions
+    assert f"sheet-hook.yaml item 2 (note {rid})" in questions, questions
     assert f"sheet-hook.yaml item 1 (route {rid})" in questions, questions
 
 

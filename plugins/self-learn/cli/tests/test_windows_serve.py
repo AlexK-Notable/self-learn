@@ -188,6 +188,18 @@ def test_stop_request_needs_a_live_host_and_goes_to_the_private_control_folder(h
         assert host.stop_file.parent.stat().st_mode & 0o777 == 0o700
 
 
+def test_a_stop_is_not_left_for_a_process_that_took_a_dead_hosts_id(host):
+    """Review finding 6: the request would stop the next host to start."""
+    serve.write_heartbeat(host.cache, pid=os.getpid(), next_job=None, tick_secs=60)
+    path = serve.heartbeat_path(host.cache)
+    late = {**json.loads(path.read_text()), "ts": time.time() - 90}
+    path.write_text(json.dumps({**late, "pid_started": 1}))
+    assert sw.request_stop(host.home, host.cache)["requested"] is False
+    assert not host.stop_file.exists()
+    path.write_text(json.dumps(late))  # control: the host's own process
+    assert sw.request_stop(host.home, host.cache)["requested"] is True
+
+
 def test_cli_stop_prints_a_receipt_and_never_starts_the_loop(host, monkeypatch, capsys):
     monkeypatch.setattr(cli, "os", _NtOs())
     monkeypatch.setattr(serve, "run_forever", lambda *a, **k: pytest.fail("started the loop"))

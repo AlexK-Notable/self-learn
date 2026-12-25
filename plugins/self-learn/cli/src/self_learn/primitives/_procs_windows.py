@@ -1086,6 +1086,11 @@ def contain_self() -> bool:
 _BOOT_MARGIN = 10_000_000  # one second, in FILETIME ticks
 
 
+def process_started(pid: int) -> int | None:
+    found = process_identity(pid)
+    return found.created if found is not None else None
+
+
 def identity_predates_boot(identity: ProcessIdentity) -> bool:
     if identity.created is None:
         return False

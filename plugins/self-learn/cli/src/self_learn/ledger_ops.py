@@ -34,7 +34,7 @@ import re
 import time
 from collections.abc import Iterable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -310,12 +310,109 @@ class UnreadableRecord(LedgerOpsError):
 UNREADABLE_RECORD_ERRORS = (RecordError, OSError, UnicodeDecodeError, YAMLError)
 
 
+@dataclass
+class Preview:
+    """What the earlier lines of a previewed sheet would have changed in the
+    ledger (``batch.dry_run``), kept in memory. The reads below that a verb's
+    checks go through ask it first, so a later line is checked against the
+    ledger the run would find (W-316). Filled by :func:`leave_in_preview`."""
+
+    #: record id -> the lesson as those lines leave it, and the file it is in.
+    records: dict[str, Record] = field(default_factory=dict)
+    paths: dict[str, Path] = field(default_factory=dict)
+    #: The proposal files those lines would have deleted.
+    swept: set[Path] = field(default_factory=set)
+    #: Bucket -> project path, for a bucket a move would have created.
+    projects: dict[Path, Path] = field(default_factory=dict)
+
+
+#: The open preview, ``None`` outside one. A ContextVar for the reasons
+#: :data:`_ACTING` is one.
+_PREVIEW: ContextVar[Preview | None] = ContextVar("self_learn_preview", default=None)
+
+
+@contextlib.contextmanager
+def previewing(preview: Preview) -> Iterator[None]:
+    """While open, a lesson, its file and its proposals are read as *preview*
+    has them (W-316). For a preview only: a write must start from the disk."""
+    token = _PREVIEW.set(preview)
+    try:
+        yield
+    finally:
+        _PREVIEW.reset(token)
+
+
+def in_preview() -> bool:
+    """Whether a sheet's preview is open."""
+    return _PREVIEW.get() is not None
+
+
+def _previewed(record_id: str) -> Record | None:
+    """A copy of the lesson as the open preview has it, else ``None``."""
+    preview = _PREVIEW.get()
+    record = preview.records.get(record_id) if preview is not None else None
+    return None if record is None else Record.from_text(record.to_text())
+
+
+def current_record(path: Path) -> Record:
+    """:meth:`Record.from_path`; in a preview, the lesson as it would be."""
+    return _previewed(path.stem) or Record.from_path(path)
+
+
+def record_file_text(path: Path) -> str:
+    """The text of *path*; in a preview, a lesson's as it would be. A proposal
+    (``<id>.yaml``) is read from the disk."""
+    record = _previewed(path.stem) if path.suffix == ".md" else None
+    return path.read_text(encoding="utf-8") if record is None else record.to_text()
+
+
+def record_file_exists(path: Path) -> bool:
+    """Whether *path* is a lesson's file, or in a preview would be."""
+    preview = _PREVIEW.get()
+    if preview is not None and path.stem in preview.paths:
+        return preview.paths[path.stem] == path
+    return path.exists()
+
+
+def proposal_file_exists(path: Path) -> bool:
+    """Whether the proposal file *path* exists, or in a preview still would."""
+    preview = _PREVIEW.get()
+    return path.is_file() and (preview is None or path not in preview.swept)
+
+
+def leave_in_preview(
+    path: Path, record: Record, *, sweeps: bool = True,
+    bucket_dir: Path | None = None, project_path: Path | None = None,
+) -> None:
+    """Record in the open preview what a verb that would apply leaves behind:
+    *record* is the lesson at *path* after it. *sweeps*: the verb deletes the
+    lesson's proposal files (:func:`remove_proposal_siblings`). *bucket_dir*:
+    the bucket a move takes it to, with the *project_path* it is stamped with.
+    Writes nothing; does nothing outside a preview.
+
+    A file whose frontmatter names another id (hand-corrupted) is left out:
+    its later lines are previewed against the disk (E0b gate F1)."""
+    preview = _PREVIEW.get()
+    if preview is None or record.id != path.stem:
+        return
+    source = path.parent.parent
+    if sweeps:
+        preview.swept.update(proposal_siblings(source, record.id))
+    target = bucket_dir if bucket_dir is not None else source
+    if project_path is not None and not (target / "meta.yaml").is_file():
+        preview.projects[target] = Path(project_path).expanduser().resolve()
+    plane = "pending" if record.status in LIVE_STATUSES else "resolved"
+    preview.records[record.id] = record
+    preview.paths[record.id] = target / plane / path.name
+
+
 def read_record_or_refuse(path: Path) -> Record:
     """:meth:`Record.from_path`, or :class:`UnreadableRecord` naming the file
     when it does not read back (S-71 §8.2 and its fold: the item's own file
-    in ``batch.classify``, and every SECOND record a sheet verb reads)."""
+    in ``batch.classify``, and every SECOND record a sheet verb reads).
+    In a preview, the lesson as :func:`previewing` has it."""
     try:
-        return Record.from_path(path)
+        return current_record(path)
     except UNREADABLE_RECORD_ERRORS as exc:
         raise UnreadableRecord(
             f"record file {path} cannot be read as a record — a person must "
@@ -654,7 +751,8 @@ def bucket_project_path(bucket_dir: Path) -> Path | None:
     ``meta.yaml`` (None when missing/unparseable — callers refuse)."""
     meta = Path(bucket_dir) / "meta.yaml"
     if not meta.is_file():
-        return None
+        preview = _PREVIEW.get()
+        return preview.projects.get(Path(bucket_dir)) if preview is not None else None
     try:
         data = _load_yaml_map(meta)
     except ProposalError:
@@ -718,9 +816,18 @@ def create_record(
 def find_record_path(
     home: Path, record_id: str, statuses: tuple[str, ...] = ("pending", "resolved")
 ) -> Path:
-    """Locate ``lrn-<id>.md`` across every bucket (pending first)."""
+    """Locate ``lrn-<id>.md`` across every bucket (pending first). In a
+    preview, where the earlier lines of the sheet would have put it."""
     if not RECORD_ID_RE.match(record_id or ""):
         raise LedgerOpsError(f"not a record id: {record_id!r}")
+    preview = _PREVIEW.get()
+    if preview is not None and record_id in preview.paths:
+        path = preview.paths[record_id]
+        if path.parent.name in statuses:
+            return path
+        raise RecordNotFound(
+            f"record {record_id} not found under {home}", record_id=record_id
+        )
     for sub in statuses:
         for bucket in discover_buckets(home):
             p = bucket.path / sub / f"{record_id}.md"
@@ -868,10 +975,12 @@ def require_status(
 
     S-81 (2026-10-08): while the steward acts, a lesson the overseer holds
     is refused here first (:func:`refuse_held`), whatever its status --
-    this is one of the two gates the ledger-level hold sits on."""
+    this is one of the two gates the ledger-level hold sits on.
+
+    In a preview the status is the one :func:`previewing` has (W-316)."""
     path = find_record_path(home, record_id)
     refuse_held(home, [record_id])
-    record = Record.from_path(path)
+    record = current_record(path)
     if record.status not in allowed:
         detail = (
             reason
@@ -2822,6 +2931,21 @@ def _generate_hook_script(record: Record, data: dict) -> str:
         raise ProposalError(str(exc)) from exc
 
 
+def proposal_siblings(bucket_dir: Path, record_id: str) -> list[Path]:
+    """The proposal files a resolution of *record_id* deletes: its own
+    ``.yaml`` and ``.diff``, and every ``merge-*.yaml`` naming it."""
+    pdir = bucket_dir / "proposals"
+    found = [p for p in (pdir / f"{record_id}.yaml", pdir / f"{record_id}.diff") if p.exists()]
+    for path in sorted(pdir.glob("merge-*.yaml")) if pdir.is_dir() else ():
+        try:
+            records = _load_yaml_map(path).get("records")
+        except ProposalError:
+            continue  # unparseable → cannot name the id; worker policy owns it
+        if isinstance(records, list) and record_id in records:
+            found.append(path)
+    return found
+
+
 def remove_proposal_siblings(
     home: Path, bucket_dir: Path, record_id: str, *, touched: list[Path] | None = None
 ) -> list[Path]:
@@ -2837,20 +2961,16 @@ def remove_proposal_siblings(
     — the caller's mutations are just as half-written as this sweep's."""
     from . import gitops
 
-    pdir = bucket_dir / "proposals"
     removed: list[Path] = []
     already = list(touched) if touched else []
     message = f"self-learn: remove proposal siblings of {record_id}"
 
-    # M-D fold r3 (MINOR): a local closure here (rather than these two
-    # inline try/excepts, duplicated) tripped test_lock_invariant.py's
-    # walker — it qualifies a nested function as its OWN reachable node
+    # M-D fold r3 (MINOR): `_remove_file` is called directly, never from a
+    # local closure -- test_lock_invariant.py's walker reads a nested
+    # function as its OWN reachable node
     # (`remove_proposal_siblings._remove`) rather than inheriting the
-    # enclosing function's already-verified lock reachability. Direct
-    # calls, matching every other converted call site in this fold
-    # (`bucket_prune`, `route`), keep the walker's call graph the shape
-    # it already verifies.
-    for path in (pdir / f"{record_id}.yaml", pdir / f"{record_id}.diff"):
+    # enclosing function's already-verified lock reachability.
+    for path in proposal_siblings(bucket_dir, record_id):
         try:
             if _remove_file(home, path):
                 removed.append(path)
@@ -2858,25 +2978,127 @@ def remove_proposal_siblings(
             raise gitops.HalfWrittenError.for_commit(
                 home, message, [*already, *removed, path], exc
             ) from exc
-    if pdir.is_dir():
-        for path in sorted(pdir.glob("merge-*.yaml")):
-            try:
-                data = _load_yaml_map(path)
-            except ProposalError:
-                continue  # unparseable → cannot name the id; worker policy owns it
-            records = data.get("records")
-            if isinstance(records, list) and record_id in records:
-                try:
-                    if _remove_file(home, path):
-                        removed.append(path)
-                except gitops.GitOpsError as exc:
-                    raise gitops.HalfWrittenError.for_commit(
-                        home, message, [*already, *removed, path], exc
-                    ) from exc
     return removed
 
 
 # ----------------------------------------------------- mutation operations
+
+
+def routing_block(
+    destination: str,
+    *,
+    by: str,
+    routed_at: str | None = None,
+    follow_up: dict | None = None,
+    reference_file: str | None = None,
+    hook: dict | None = None,
+    new_skill: str | None = None,
+    variant: str | None = None,
+    rules_topic: str | None = None,
+    rules_paths: list[str] | None = None,
+    allow_empty_glob: bool = False,
+    glob_bypass_reason: str | None = None,
+    rules_paths_from: str | None = None,
+) -> dict[str, object]:
+    """The ``routing`` a route or a reroute writes. The one copy
+    :func:`resolve_record`, :func:`reroute_record` and the preview of a
+    sheet share."""
+    # dict[str, object]: the block mixes str/dict/list values below
+    # (follow_up/hook are dicts, rules_paths is a list) — a narrower
+    # inferred type makes every one of those a pyright error.
+    routing: dict[str, object] = {
+        "routed_at": routed_at if routed_at is not None else _now_iso(),
+        "destination": destination,
+        "by": by,
+    }
+    if reference_file is not None:
+        # WHICH references file this landed in (audit 2026-07-16
+        # BLOCKER 2): ``destination: reference`` alone is lossy, and
+        # recompile / the drift check cannot repair a file they cannot
+        # name. Absent on old records ⇒ the default LEARNINGS.md.
+        routing["reference_file"] = reference_file
+    if follow_up is not None:
+        routing["follow_up"] = dict(follow_up)
+    if hook is not None:
+        # The APPROVED compile artifacts (M3-2): the exact script
+        # bytes + their host-relative path, so drift checks and
+        # `recompile` can re-apply what the human saw — never
+        # regenerate from changed inputs.
+        routing["hook"] = dict(hook)
+    if new_skill is not None:
+        routing["new_skill"] = new_skill
+    if variant is not None:
+        # A2 §4.3: the claude-md scope parameterization. Absent ⇒
+        # today's routing block, byte-identical (P-A6).
+        routing["variant"] = variant
+        if rules_topic is not None:
+            routing["rules_topic"] = rules_topic
+        if rules_paths is not None:
+            routing["rules_paths"] = list(rules_paths)
+        if rules_paths_from is not None:
+            # the globs were INHERITED from the record this one
+            # supersedes (same rules topic) -- name where they came
+            # from, so the routing block explains its own paths
+            routing["rules_paths_from"] = rules_paths_from
+        if allow_empty_glob:
+            # A2 §5.1 test obligation §13 item 3: the --allow-empty-
+            # glob bypass, recorded so a later reader knows the rule
+            # was routed unverified.
+            routing["allow_empty_glob"] = True
+        if glob_bypass_reason is not None:
+            # U-glob §6.5: WHAT was bypassed — "zero-match" (a
+            # positive determination of unreachability) vs "budget"
+            # (the probe could not decide). A bare boolean cannot
+            # tell those apart, and §6.6's drift exemption keys on
+            # this field, never on `allow_empty_glob` alone.
+            routing["glob_bypass_reason"] = glob_bypass_reason
+    return routing
+
+
+def resolve_in_memory(
+    record: Record,
+    new_status: str,
+    *,
+    superseded_by: str | None = None,
+    note: str | None = None,
+    reconsidered: bool = False,
+    resolution_by: str | None = None,
+) -> None:
+    """What a resolution changes in the lesson itself, its routing block
+    aside; writes nothing. The one copy :func:`resolve_record` and the
+    preview of a sheet share. *reconsidered*: a reconsider case admitted it
+    (``extra_allowed_source``)."""
+    if superseded_by is not None:
+        record.set_superseded_by(superseded_by)
+    # U5 fold r1 (F2 leg i/ii): a record admitted here only via
+    # `extra_allowed_source` (a validated reconsider case widening
+    # `reject`/`defer` onto an already-`routed` record) may already
+    # carry a resolution note from ITS OWN routing — displace it into
+    # `history` (the SAME writer `reopen_record` uses) BEFORE the
+    # status flip below, so `record.status` in the history entry still
+    # names the status being corrected. Without this: a *note* given
+    # here crashed on the write-once field below (leg i — a
+    # `MutationError` `batch._dispatch` now also catches, see its own
+    # comment); no *note* given here silently kept the STALE note from
+    # the resolution being corrected (leg ii). Every pre-U5 caller
+    # passes `extra_allowed_source=None` and is unaffected.
+    #
+    # 2026-09-23 (the refusal catalogue behind S-71): the SAME displacement
+    # when a later resolution brings a note of its own to a record that
+    # already carries one — a `retire` or `supersede` of a routed record,
+    # written with `note:` as the steward writes every line. Before this,
+    # `set_resolution_note` below refused every such resolution (write-once),
+    # retried three nights for nothing. The old note lands in `history`
+    # (`event: "resolution"`, with the status it was written under); the
+    # field stays write-once per resolution.
+    if record.resolution_note is not None and (
+        reconsidered or note is not None
+    ):
+        _displace_resolution_note(record)
+    record.set_status(new_status)
+    record.set_resolution_by(resolution_by if new_status == "rejected" else None)
+    if note is not None:
+        record.set_resolution_note(note)
 
 
 def resolve_record(
@@ -2967,87 +3189,17 @@ def resolve_record(
         home, record_id, allowed_source, verb=verb or new_status
     )
     if new_status == "routed":
-        # dict[str, object]: the block mixes str/dict/list values below
-        # (follow_up/hook are dicts, rules_paths is a list) — a narrower
-        # inferred type makes every one of those a pyright error.
-        routing: dict[str, object] = {
-            "routed_at": routed_at if routed_at is not None else _now_iso(),
-            "destination": destination,
-            "by": by,
-        }
-        if reference_file is not None:
-            # WHICH references file this landed in (audit 2026-07-16
-            # BLOCKER 2): ``destination: reference`` alone is lossy, and
-            # recompile / the drift check cannot repair a file they cannot
-            # name. Absent on old records ⇒ the default LEARNINGS.md.
-            routing["reference_file"] = reference_file
-        if follow_up is not None:
-            routing["follow_up"] = dict(follow_up)
-        if hook is not None:
-            # The APPROVED compile artifacts (M3-2): the exact script
-            # bytes + their host-relative path, so drift checks and
-            # `recompile` can re-apply what the human saw — never
-            # regenerate from changed inputs.
-            routing["hook"] = dict(hook)
-        if new_skill is not None:
-            routing["new_skill"] = new_skill
-        if variant is not None:
-            # A2 §4.3: the claude-md scope parameterization. Absent ⇒
-            # today's routing block, byte-identical (P-A6).
-            routing["variant"] = variant
-            if rules_topic is not None:
-                routing["rules_topic"] = rules_topic
-            if rules_paths is not None:
-                routing["rules_paths"] = list(rules_paths)
-            if rules_paths_from is not None:
-                # the globs were INHERITED from the record this one
-                # supersedes (same rules topic) -- name where they came
-                # from, so the routing block explains its own paths
-                routing["rules_paths_from"] = rules_paths_from
-            if allow_empty_glob:
-                # A2 §5.1 test obligation §13 item 3: the --allow-empty-
-                # glob bypass, recorded so a later reader knows the rule
-                # was routed unverified.
-                routing["allow_empty_glob"] = True
-            if glob_bypass_reason is not None:
-                # U-glob §6.5: WHAT was bypassed — "zero-match" (a
-                # positive determination of unreachability) vs "budget"
-                # (the probe could not decide). A bare boolean cannot
-                # tell those apart, and §6.6's drift exemption keys on
-                # this field, never on `allow_empty_glob` alone.
-                routing["glob_bypass_reason"] = glob_bypass_reason
-        record.set_routing(routing)
-    if superseded_by is not None:
-        record.set_superseded_by(superseded_by)
-    # U5 fold r1 (F2 leg i/ii): a record admitted here only via
-    # `extra_allowed_source` (a validated reconsider case widening
-    # `reject`/`defer` onto an already-`routed` record) may already
-    # carry a resolution note from ITS OWN routing — displace it into
-    # `history` (the SAME writer `reopen_record` uses) BEFORE the
-    # status flip below, so `record.status` in the history entry still
-    # names the status being corrected. Without this: a *note* given
-    # here crashed on the write-once field below (leg i — a
-    # `MutationError` `batch._dispatch` now also catches, see its own
-    # comment); no *note* given here silently kept the STALE note from
-    # the resolution being corrected (leg ii). Every pre-U5 caller
-    # passes `extra_allowed_source=None` and is unaffected.
-    #
-    # 2026-09-23 (the refusal catalogue behind S-71): the SAME displacement
-    # when a later resolution brings a note of its own to a record that
-    # already carries one — a `retire` or `supersede` of a routed record,
-    # written with `note:` as the steward writes every line. Before this,
-    # `set_resolution_note` below refused every such resolution (write-once),
-    # retried three nights for nothing. The old note lands in `history`
-    # (`event: "resolution"`, with the status it was written under); the
-    # field stays write-once per resolution.
-    if record.resolution_note is not None and (
-        extra_allowed_source or note is not None
-    ):
-        _displace_resolution_note(record)
-    record.set_status(new_status)
-    record.set_resolution_by(resolution_by if new_status == "rejected" else None)
-    if note is not None:
-        record.set_resolution_note(note)
+        assert destination is not None  # refused above
+        record.set_routing(routing_block(
+            destination, by=by, routed_at=routed_at, follow_up=follow_up,
+            reference_file=reference_file, hook=hook, new_skill=new_skill, variant=variant,
+            rules_topic=rules_topic, rules_paths=rules_paths, allow_empty_glob=allow_empty_glob,
+            glob_bypass_reason=glob_bypass_reason, rules_paths_from=rules_paths_from,
+        ))
+    resolve_in_memory(
+        record, new_status, superseded_by=superseded_by, note=note,
+        reconsidered=bool(extra_allowed_source), resolution_by=resolution_by,
+    )
 
     bucket_dir = path.parent.parent
     touched: list[Path] = []
@@ -3075,6 +3227,23 @@ def _ledger_relative(home: Path, path: Path) -> str:
         return path.resolve().relative_to(Path(home).resolve()).as_posix()
     except ValueError:
         return str(path)
+
+
+def move_in_memory(
+    home: Path, record: Record, source_bucket: Path, target_scope: str, target_bucket: Path,
+    *, by: str = "human", case: str | None = None,
+) -> None:
+    """What a move changes in the lesson itself; writes nothing. The one
+    copy :func:`move_record` and the preview of a sheet share."""
+    record.set_scope(target_scope)  # written unconditionally (§3.2a step 5)
+    moved: dict = {
+        "from": _ledger_relative(home, source_bucket),
+        "to": _ledger_relative(home, target_bucket),
+        "by": by,
+    }
+    if case is not None:
+        moved["case"] = case
+    record.append_history("moved", moved)
 
 
 def move_record(
@@ -3146,15 +3315,7 @@ def move_record(
     for sub in ("pending", "resolved", "proposals"):
         (target_bucket / sub).mkdir(parents=True, exist_ok=True)
     record = Record.from_path(path)
-    record.set_scope(target_scope)  # written unconditionally (§3.2a step 5)
-    moved: dict = {
-        "from": _ledger_relative(home, source_bucket),
-        "to": _ledger_relative(home, target_bucket),
-        "by": by,
-    }
-    if case is not None:
-        moved["case"] = case
-    record.append_history("moved", moved)
+    move_in_memory(home, record, source_bucket, target_scope, target_bucket, by=by, case=case)
     dest_path = target_bucket / "pending" / path.name
     if _is_tracked(home, path):
         _git_mv(home, path, dest_path)
@@ -3362,6 +3523,15 @@ def _displace_resolution_note(record: Record) -> None:
     record.set_resolution_by(None)
 
 
+def reopen_in_memory(record: Record) -> None:
+    """What ``reopen`` changes in the lesson itself; writes nothing. The
+    one copy :func:`reopen_record` and the preview of a sheet share."""
+    _displace_resolution_note(record)  # fold r1 (F2): shared writer, see its docstring
+    if record.superseded_by is not None:
+        record.set_superseded_by(None)
+    record.set_status("pending")
+
+
 def reopen_record(home: Path, record_id: str) -> tuple[list[Path], list[Path]]:
     """File-op half of ``reopen`` (U-verbs §4.2): a REJECTED record's old
     resolution is DISPLACED into ``history`` (never destroyed —
@@ -3391,10 +3561,7 @@ def reopen_record(home: Path, record_id: str) -> tuple[list[Path], list[Path]]:
     path = find_record_path(home, record_id, statuses=("resolved",))
     record = Record.from_path(path)
     bucket_dir = path.parent.parent
-    _displace_resolution_note(record)  # fold r1 (F2): shared writer, see its docstring
-    if record.superseded_by is not None:
-        record.set_superseded_by(None)
-    record.set_status("pending")
+    reopen_in_memory(record)
     pending_dir = bucket_dir / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
     dest_path = pending_dir / path.name
@@ -3407,6 +3574,13 @@ def reopen_record(home: Path, record_id: str) -> tuple[list[Path], list[Path]]:
     swept = remove_proposal_siblings(home, bucket_dir, record_id, touched=touched_so_far)
     touched: list[Path] = [*touched_so_far, *swept]
     return touched, swept
+
+
+def reroute_in_memory(record: Record, routing: dict[str, object]) -> None:
+    """What ``reroute`` changes in the lesson itself; writes nothing. The one
+    copy :func:`reroute_record` and the preview of a sheet share."""
+    record.append_history("routing", {"routing": dict(record.routing or {})})
+    record.set_routing(routing)
 
 
 def reroute_record(
@@ -3441,35 +3615,12 @@ def reroute_record(
     theirs; re-reads the record fresh here (the state THIS write is
     based on, never the caller's pre-lock read)."""
     path, record = require_status(home, record_id, ROUTED_ONLY, verb="reroute")
-    record.append_history("routing", {"routing": dict(record.routing or {})})
-    routing: dict[str, object] = {
-        "routed_at": routed_at if routed_at is not None else _now_iso(),
-        "destination": destination,
-        "by": by,
-    }
-    if reference_file is not None:
-        routing["reference_file"] = reference_file
-    if variant is not None:
-        routing["variant"] = variant
-        if rules_topic is not None:
-            routing["rules_topic"] = rules_topic
-        if rules_paths is not None:
-            routing["rules_paths"] = list(rules_paths)
-        if rules_paths_from is not None:
-            routing["rules_paths_from"] = rules_paths_from
-        if allow_empty_glob:
-            routing["allow_empty_glob"] = True
-        if glob_bypass_reason is not None:
-            routing["glob_bypass_reason"] = glob_bypass_reason
-    if hook is not None:
-        # U3b: a reroute INTO a hook carries the generated script and its
-        # examples, exactly as `route`'s routing block does.
-        routing["hook"] = dict(hook)
-    if new_skill is not None:
-        # SK2 (S-107): a reroute INTO a skill self-learn owns
-        # names it, exactly as `route`'s routing block does.
-        routing["new_skill"] = new_skill
-    record.set_routing(routing)
+    reroute_in_memory(record, routing_block(
+        destination, by=by, routed_at=routed_at, reference_file=reference_file,
+        variant=variant, rules_topic=rules_topic, rules_paths=rules_paths,
+        rules_paths_from=rules_paths_from, allow_empty_glob=allow_empty_glob,
+        glob_bypass_reason=glob_bypass_reason, hook=hook, new_skill=new_skill,
+    ))
     record.write(path)
     return [path]
 
@@ -3648,6 +3799,31 @@ def defer_until(record_id: str, until=None, *, now: datetime | None = None) -> s
     return until_date.strftime("%Y-%m-%d")
 
 
+def defer_in_memory(record: Record, until, *, reconsidered: bool = False) -> None:
+    """What ``defer`` changes in the lesson itself; writes nothing. The one
+    copy :func:`defer_record` and the preview of a sheet share. *until* is
+    :func:`defer_until`'s answer."""
+    # U5 fold r1 (F2): same displacement `resolve_in_memory` makes, same
+    # reason — a record admitted here only by a reconsider case may still
+    # carry a resolution note from its own prior routing; BEFORE the status
+    # below, so the record does not sit in a LIVE status with a stale
+    # RESOLUTION-only field. `defer` takes no `note` of its own (the note
+    # rides the commit body only — see its verb docstring), so there is
+    # never a NEW note to set afterward, only the old one to clear.
+    if reconsidered and record.resolution_note is not None:
+        _displace_resolution_note(record)
+    record.set_status("deferred")
+    record.set_deferred_until(until)
+    record.set_deferred_count((record.deferred_count or 0) + 1)
+
+
+def undefer_in_memory(record: Record) -> None:
+    """What ``undefer`` changes in the lesson; writes nothing. Shared by the
+    verb and the preview of a sheet."""
+    record.set_status("pending")
+    record.set_deferred_until(None)
+
+
 def defer_record(
     home: Path,
     record_id: str,
@@ -3690,20 +3866,9 @@ def defer_record(
     if extra_allowed_source:
         allowed_source = allowed_source | extra_allowed_source
     path, record = require_status(home, record_id, allowed_source, verb="defer")
-    # U5 fold r1 (F2): same displacement `resolve_record` gains, same
-    # reason — a record admitted here only via `extra_allowed_source`
-    # may still carry a resolution note from its own prior routing;
-    # BEFORE `record.set_status("deferred")` below, so the record does
-    # not sit in a LIVE status with a stale RESOLUTION-only field.
-    # `defer` takes no `note` of its own (the note rides the commit
-    # body only — see its verb docstring), so there is never a NEW
-    # note to set afterward, only the old one to clear.
-    if extra_allowed_source and record.resolution_note is not None:
-        _displace_resolution_note(record)
-    until = defer_until(record_id, until, now=now)
-    record.set_status("deferred")
-    record.set_deferred_until(until)
-    record.set_deferred_count((record.deferred_count or 0) + 1)
+    defer_in_memory(
+        record, defer_until(record_id, until, now=now), reconsidered=bool(extra_allowed_source)
+    )
     if path.parent.name != "pending":
         # U5: reached only via `extra_allowed_source` (a validated
         # reconsider case) — the record currently lives in `resolved/`

@@ -405,7 +405,11 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   to back up); a `hook-deactivated` entry's `note` instead names the
   removed registration (its matcher and command) and the symlink path,
   or the same truthful "already absent"/"left untouched" string when
-  nothing changed. `reconsidered` is the
+  nothing changed. Each entry also records where it was written: `platform`
+  (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
+  read) and `installation` (a digest of the system's own identifier and the
+  account, which tells two machines, and two accounts of one, apart,
+  S-NEXT-op-cli); an older entry lacks them. `reconsidered` is the
   successor-case pointer a dependency-moved observation queues
   (`02-schema.md` §3a.2) — a decision, made once, here. *(S-109.)*
    A `reconsidered` entry also carries `by`, who decided the
@@ -4720,6 +4724,8 @@ lesson's own premises do not.
 - **One exception to `@reach`:** a `hook` lesson whose reason is
   `not-registered` or `no-registrations` while `overseer.hook_activation` is
   false holds. It waits for a person's switch; its placement is not broken.
+  A guard that was switched off, or that only another machine switched on, is
+  `inactive` (`os_fit.guard_reason`), so its `@reach` is unavailable.
 - **`@intact` is about a person's hand edit inside the managed block.** The
   brief carries the region as it is on disk, the region the compiler renders
   from the ledger now, and the line diff between them. The input goes on each
@@ -5562,8 +5568,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
-    than one tick (a service that stopped leaves its last heartbeat
-    behind). `next` lists `{job, at, why, held}` for mine, steward and
+    than one tick, or two while the host's own process exists (a service that
+    stopped leaves its last heartbeat behind). `next` lists `{job, at, why, held}` for mine, steward and
     overseer in that order, or `[]` without a fresh schedule. `at` is the
     same local ISO time as in the sentence, or null if the preview failed.
     `held` is true for an active due-check hold or a failed preview.

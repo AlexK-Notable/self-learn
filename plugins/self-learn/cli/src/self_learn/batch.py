@@ -51,11 +51,22 @@ from .ledger_ops import (
     RecordNotFound,
     SheetLineRefusal,
     StatusRefusal,
+    Preview,
     UnreadableRecord,
     acting_as,
+    current_record,
+    defer_in_memory,
     defer_until,
     find_record_path,
+    leave_in_preview,
+    move_in_memory,
+    previewing,
     read_record_or_refuse,
+    reopen_in_memory,
+    reroute_in_memory,
+    resolve_in_memory,
+    routing_block,
+    undefer_in_memory,
 )
 from .records import (
     RECORD_ID_RE,
@@ -1143,7 +1154,6 @@ def replace_made(home: Path | str, record_id: str, fields: dict) -> Record | Non
 def classify(
     home: Path, item: SheetItem, *, actor: str = "human",
     hook_activation: bool = False,
-    record_override: Record | None = None,
 ) -> bool:
     """True iff *item* is ALREADY-APPLIED (§3.3b) — a STATE READ, never
     a parse of a refusal message. An unresolvable record id is never
@@ -1157,16 +1167,14 @@ def classify(
     (including the default), is byte-unchanged by these two parameters;
     see the ``route`` branch below for what they change.
 
-    ``record_override`` (E0b, :func:`dry_run` only): the lesson as the
-    earlier lines of the same sheet would leave it, read in place of the
-    file -- so a second ``revise`` of the same text classifies
-    already-applied in the preview exactly as it does in the run.
-    :func:`run` never passes it."""
+    In a preview (E0b, W-316) the lesson read is the one the earlier lines
+    of the sheet would leave, so a second ``revise`` of the same text
+    classifies already-applied there exactly as it does in the run."""
     try:
         path = find_record_path(home, item.id)
     except LedgerOpsError:
         return False
-    record = read_record_or_refuse(path) if record_override is None else record_override
+    record = read_record_or_refuse(path)
     verb = item.verb
     f = item.fields
 
@@ -1395,16 +1403,13 @@ def classify(
 
 def _classify_or_refuse(
     home: Path, item: SheetItem, *, actor: str, hook_activation: bool,
-    record_override: Record | None = None,
 ) -> tuple[bool, ItemResult | None]:
     """:func:`classify`, or -- when the item's record file does not read
     back (S-71 §8.2) -- ``(False, <that item's refused result>)``, so the
-    caller receipts it and moves on to the next item. *record_override*
-    is :func:`dry_run`'s overlay for this item's lesson (E0b), or ``None``."""
+    caller receipts it and moves on to the next item."""
     try:
         applied = classify(
             home, item, actor=actor, hook_activation=hook_activation,
-            record_override=record_override,
         )
     except UnreadableRecord as exc:
         # rc 64: the code `_dispatch` gives every LedgerOpsError refusal.
@@ -1488,7 +1493,7 @@ def _reconsider_case_for(
     if case is None and record_id not in reconsidered:
         return None
     try:
-        record = Record.from_path(find_record_path(home, record_id))
+        record = current_record(find_record_path(home, record_id))
     except (LedgerOpsError, RecordError, OSError):
         return None
     if record.status != "routed":
@@ -1516,7 +1521,7 @@ def uncovered_placed(home: Path, record_id: str) -> bool:
     supersede covers it -- the lessons :func:`_resolution_reroute_for` lets
     the overseer move under a maintenance case. Read only."""
     try:
-        record = Record.from_path(find_record_path(home, record_id))
+        record = current_record(find_record_path(home, record_id))
     except (LedgerOpsError, RecordError, OSError):
         return False
     return record.status == "routed" and not _covered_by_another_case(home, record_id, None)
@@ -1567,7 +1572,7 @@ def _resolution_reroute_for(
     if case is None and record_id not in rerouted:
         return False
     try:
-        record = Record.from_path(find_record_path(home, record_id))
+        record = current_record(find_record_path(home, record_id))
     except (LedgerOpsError, RecordError, OSError):
         return False
     if record.status != "routed":
@@ -1832,9 +1837,14 @@ def _dispatch_replace(
         item.id, verbs.replace_destination(home, item.id, f.get("dest")), actor
     )
     if f.get("dest") == REFUSED_HOOK_DESTINATION:
-        hooked = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
-        if hooked is not None:
-            return hooked
+        made = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
+        if made is not None:
+            retried = _dispatch_hook_activation(
+                home, item, actor=actor, hook_activation=hook_activation,
+                route_result=None, record_id=made.id,
+            )
+            retried.detail = f"{_replace_detail(made.id, None)}; {retried.detail}"
+            return retried
     try:
         # S-104: a fold (`adopt_region: true`) runs inside
         # `verbs.fold_region`, which checks the block and lets the replace
@@ -1918,16 +1928,16 @@ def _refuse_inert_hook_move(
 
 def _replace_to_hook_gate(
     home: Path, item: SheetItem, *, actor: str, hook_activation: bool,
-) -> "ItemResult | None":
+) -> Record | None:
     """S-243: the gates a ``replace`` line into a hook passes before the
     verb runs, the same a hook ``route`` line passes in
     :func:`_dispatch_route`: refused on a platform where hooks are off,
     refused for any runner but the steward and the overseer (S-29, the one
-    :func:`_hook_refused_detail` sentence), and, when an earlier run of
-    this very line already made the lesson and placed its hook but the
-    activation leg did not match the gate (:func:`classify` said so), the
-    activation alone is re-attempted on the lesson it made. ``None``: go
-    on to the verb."""
+    :func:`_hook_refused_detail` sentence). The run and the preview share
+    it. Returns the lesson an earlier run of this very line already made and
+    placed as its hook, when only the activation leg does not match the gate
+    (:func:`classify` said so): the activation alone is then attempted on
+    that lesson. ``None``: go on to the verb."""
     if sys.platform == "win32":
         from ._windows_integration import refuse_hook
 
@@ -1947,12 +1957,7 @@ def _replace_to_hook_gate(
                 f"another block than the line now carries -- correct it with a reconsider "
                 f"`route` on {made.id} (dest: hook, the whole new `hook` input)"
             )
-        retried = _dispatch_hook_activation(
-            home, item, actor=actor, hook_activation=hook_activation,
-            route_result=None, record_id=made.id,
-        )
-        retried.detail = f"{_replace_detail(made.id, None)}; {retried.detail}"
-        return retried
+        return made
     _refuse_inert_hook_move(
         home, item, [item.id, *(item.fields.get("also") or [])],
         hook_activation=hook_activation,
@@ -2050,6 +2055,30 @@ def _replace_applied_detail(home: Path, item: SheetItem) -> str | None:
     return _replace_detail(made.id, line)
 
 
+def _only_switches_on(home: Path, item: SheetItem, *, is_hook_dest: bool, actor: str) -> bool:
+    """Whether a hook `route` line has nothing left but its activation
+    (fold r1, F4): the lesson is already placed as that hook, and only its
+    activation does not match the current gate -- it failed, or it was
+    placed while the gate was off. :func:`classify` said the line is not
+    applied yet; `verbs.route` would refuse a routed lesson and a move would
+    ask for a new hook block, so the run and the preview both ask this
+    before either.
+
+    W-294: a line carrying a different guard for a placed hook is not an
+    activation retry. It goes on to the reroute (under a reconsider case, or
+    the moves :func:`_resolution_reroute_for` admits), which re-places the
+    hook from the line's compile input; without such a case `verbs.route`
+    refuses it by name."""
+    if not is_hook_dest or actor not in HOOK_ROUTING_ACTORS:
+        return False
+    record = current_record(find_record_path(home, item.id))
+    return (
+        record.status == "routed"
+        and (record.routing or {}).get("destination") == REFUSED_HOOK_DESTINATION
+        and not hook_input_changes_placed(record, item.fields)
+    )
+
+
 def _dispatch_route(
     home: Path,
     item: SheetItem,
@@ -2084,36 +2113,14 @@ def _dispatch_route(
             refuse_hook(item.id)
     if is_hook_dest and actor not in HOOK_ROUTING_ACTORS:
         raise verbs.VerbError(_hook_refused_detail(item.id))
-    if is_hook_dest and actor in HOOK_ROUTING_ACTORS:
-        # Fold r1 (F4): a hook-dest item reaches HERE, under
-        # `actor="overseer"`, in one of two shapes -- a fresh
-        # route (record still `pending`, falls through below)
-        # or a RETRY (`classify` already decided the record is
-        # already routed to `hook` but the activation leg does
-        # not match the current gate: a failed attempt, or one
-        # parked under a gate that has since flipped). The
-        # second shape must never call `verbs.route` again --
-        # it would refuse against an already-routed record --
-        # so it is detected here and only the activation leg
-        # (through the SAME idempotent `verbs.hook_activate` —
-        # a placed symlink is re-verified, not re-placed) runs,
-        # via `_dispatch_hook_activation`.
-        pre_record = Record.from_path(route_path)
-        already_routed_to_hook = (
-            pre_record.status == "routed"
-            and (pre_record.routing or {}).get("destination")
-            == REFUSED_HOOK_DESTINATION
+    if _only_switches_on(home, item, is_hook_dest=is_hook_dest, actor=actor):
+        # Only the activation leg runs, through the SAME idempotent
+        # `verbs.hook_activate`: a placed symlink is re-verified, not
+        # re-placed.
+        return _dispatch_hook_activation(
+            home, item, actor=actor, hook_activation=hook_activation,
+            route_result=None,
         )
-        # W-294: a line carrying a different guard for a placed hook is not
-        # an activation retry. It falls through to the reroute below (under
-        # a reconsider case, or the moves `_resolution_reroute_for`
-        # admits), which re-places the hook from the line's compile input;
-        # without such a case `verbs.route` refuses it by name.
-        if already_routed_to_hook and not hook_input_changes_placed(pre_record, f):
-            return _dispatch_hook_activation(
-                home, item, actor=actor, hook_activation=hook_activation,
-                route_result=None,
-            )
     rerouted = _dispatch_reroute_if_moved(
         home, item, case=case, verb=verb, actor=actor,
         hook_activation=hook_activation, is_hook_dest=is_hook_dest,
@@ -2589,10 +2596,14 @@ def decision_code(results: list[ItemResult]) -> int:
 #: changes in the verb changes here too. Each entry takes (home, item,
 #: by, reconsider_case) — computed exactly as `_dispatch` computes them —
 #: and raises the verb's own refusal, or returns.
+#:
+#: A check that passes also leaves in the open preview what the verb would
+#: leave in the ledger (W-316), through the verb's own in-memory half, so the
+#: sheet's next line is checked against it.
 
 
 def _preview_reject(
-    home: Path, item: SheetItem, by: str | None, rc: str | None
+    home: Path, item: SheetItem, by: str | None, rc: str | None, actor: str = "human",
 ) -> None:
     path, _body, extra_allowed = verbs._preflight_reject_or_defer(
         home, item.id, verb="reject", note=item.fields.get("note"), by=by,
@@ -2600,6 +2611,12 @@ def _preview_reject(
     )
     # The verb runs this under its hold (a routed lesson under a reconsider case).
     verbs._reconsider_retirement_if_routed(home, path, extra_allowed, verb="reject")
+    record = current_record(path)
+    resolve_in_memory(
+        record, "rejected", note=item.fields.get("note"), reconsidered=bool(extra_allowed),
+        resolution_by=verbs._rejecter(by, None, actor),
+    )
+    leave_in_preview(path, record)
 
 
 def _preview_defer(
@@ -2611,13 +2628,19 @@ def _preview_defer(
     )
     # The verb runs these under its hold, in this order.
     verbs._reconsider_retirement_if_routed(home, path, extra_allowed, verb="defer")
-    defer_until(item.id, item.fields.get("until"))
+    until = defer_until(item.id, item.fields.get("until"))
+    record = current_record(path)
+    defer_in_memory(record, until, reconsidered=bool(extra_allowed))
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_undefer(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_undefer(home, item.id, note=item.fields.get("note"), by=by)
+    path, _body = verbs._preflight_undefer(home, item.id, note=item.fields.get("note"), by=by)
+    record = current_record(path)
+    undefer_in_memory(record)
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_reopen(
@@ -2627,21 +2650,25 @@ def _preview_reopen(
     """`reopen`'s own pre-lock checks. *actor* as `_dispatch` passes it
     (:func:`_preview_checks` gives it): the overseer is refused a lesson a
     person rejected, in the preview as in the run (S-108)."""
-    verbs._preflight_reopen(
+    record = verbs._preflight_reopen(
         home, item.id, note=item.fields.get("note"), by=by, actor=actor
     )
+    reopen_in_memory(record)
+    leave_in_preview(find_record_path(home, item.id), record)
 
 
 def _preview_retire(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._covered_by_surface(item.fields["covered_by"])
+    surface = verbs._covered_by_surface(item.fields["covered_by"])
     verb_word = "retire"
     path, record, warnings = verbs._preflight_retire(
         home, item.id, verb_word=verb_word, note=item.fields.get("note"),
         by=by, reconsider_case=rc,
     )
     verbs._retirement_preflight(home, record, path.parent.parent, warnings)
+    resolve_in_memory(record, "superseded", superseded_by=surface, note=item.fields.get("note"))
+    leave_in_preview(path, record)
 
 
 def _preview_supersede(
@@ -2654,60 +2681,88 @@ def _preview_supersede(
     # `supersede` resolves the same host-side cleanup inline (a duplicate
     # of this helper its own comment names); the helper is the shared one.
     verbs._retirement_preflight(home, old_record, old_path.parent.parent, warnings)
+    resolve_in_memory(
+        old_record, "superseded", superseded_by=item.fields["new_id"],
+        note=item.fields.get("note"),
+    )
+    leave_in_preview(old_path, old_record)
 
 
 def _preview_move(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_move(
+    scope, bucket, project_path, _label = verbs._preflight_move(
         home, item.id, to=item.fields["to"], verb=item.verb,
         note=item.fields.get("note"), by=by,
     )
+    path = find_record_path(home, item.id)
+    record = current_record(path)
+    move_in_memory(home, record, path.parent.parent, scope, bucket, by=by or "human")
+    leave_in_preview(path, record, bucket_dir=bucket, project_path=project_path)
 
 
 def _preview_note(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_note(home, item.id, append=item.fields["append"], key=item.fields.get("key"))
+    append, key = item.fields["append"], item.fields.get("key")
+    path = verbs._preflight_note(home, item.id, append=append, key=key)
+    record = current_record(path)
+    record.append_note(append, by=verbs.note_author(by), key=key)
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_confirm_recurrence(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_confirm_recurrence(
+    event, path, record = verbs._preflight_confirm_recurrence(
         home, item.id, event_ref=item.fields["event"],
         tolerate=item.fields.get("tolerate") is True,
         note=item.fields.get("note"),
     )
+    verbs._confirm_recurrence_in_memory(
+        record, event, item.fields["event"], item.fields.get("note")
+    )
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_dismiss_suspect(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_dismiss_suspect(
+    event, path, record = verbs._preflight_dismiss_suspect(
         home, item.id, event_ref=item.fields["event"], note=item.fields.get("note"),
         why=item.fields.get("why"),
     )
+    verbs._dismiss_suspect_in_memory(
+        record, event, item.fields["event"], item.fields.get("why"), item.fields.get("note")
+    )
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_confirm_held(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_confirm_held(home, item.id, note=item.fields.get("note"))
+    path, record = verbs._preflight_confirm_held(home, item.id, note=item.fields.get("note"))
+    record.set_last_confirmed(datetime.now(timezone.utc).date().isoformat())
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_link_contradicts(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_link_contradicts(
+    path, record = verbs._preflight_link_contradicts(
         home, item.id, item.fields["target"], note=item.fields.get("note")
     )
+    verbs._link_contradicts_in_memory(record, item.fields["target"])
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_followup_done(
     home: Path, item: SheetItem, by: str | None, rc: str | None
 ) -> None:
-    verbs._preflight_followup_done(home, item.id, note=item.fields.get("note"))
+    note = item.fields.get("note")
+    path, record = verbs._preflight_followup_done(home, item.id, note=note)
+    verbs._followup_done_in_memory(record, note)
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_premises(
@@ -2724,25 +2779,24 @@ def _preview_premises(
             home, item.id, because=f.get("because"), note=f.get("note"),
         )
         return
-    verbs._preflight_premises(
+    path, record, entries, _lines = verbs._preflight_premises(
         home, item.id, action=f.get("action"), premises=f.get("premises"),
         ids=f.get("ids"), because=f.get("because"), note=f.get("note"),
     )
+    record.set_premises(entries)
+    leave_in_preview(path, record, sweeps=False)
 
 
 def _preview_revise(
-    home: Path, item: SheetItem, by: str | None, rc: str | None,
-    record_override: Record | None = None,
-) -> Record:
-    """The revise's own checks, from *record_override* (an earlier revise
-    of the same lesson in this preview) when there is one. Returns the
-    lesson as this revise would leave it: :func:`dry_run` previews the
-    later lines of the sheet against it (E0b)."""
-    _path, revised = verbs._preflight_revise(
+    home: Path, item: SheetItem, by: str | None, rc: str | None
+) -> None:
+    """The revise's own checks; the later lines of the sheet are previewed
+    against the lesson it would leave (E0b)."""
+    path, revised = verbs._preflight_revise(
         home, item.id, section=item.fields["section"], text=item.fields["text"],
-        because=item.fields["because"], by=by, record_override=record_override,
+        because=item.fields["because"], by=by,
     )
-    return revised
+    leave_in_preview(path, revised, sweeps=False)
 
 
 def _preview_replace(
@@ -2757,20 +2811,12 @@ def _preview_replace(
     # gets (`_fold_context`), so the preview neither refuses the confirmed
     # hand edit nor lets a newer one through.
     if f.get("dest") == REFUSED_HOOK_DESTINATION:
-        # S-243: the gates `_dispatch_replace` runs before the verb.
-        if sys.platform == "win32":
-            from ._windows_integration import refuse_hook
-
-            refuse_hook(item.id)
-        if actor not in HOOK_ROUTING_ACTORS:
-            raise verbs.VerbError(_hook_refused_detail(item.id))
-        if replace_made(home, item.id, f) is None:
-            # MAJOR-3: what `_replace_to_hook_gate` refuses, refused here.
-            _refuse_inert_hook_move(
-                home, item, [item.id, *(f.get("also") or [])], hook_activation=hook_activation,
-            )
+        made = _replace_to_hook_gate(home, item, actor=actor, hook_activation=hook_activation)
+        if made is not None:
+            _leave_hook_activated(home, made.id, hook_activation)
+            return
     with _fold_context(home, item):
-        verbs._preflight_replace(
+        plan = verbs._preflight_replace(
             home, item.id, also=f.get("also"), trigger=f.get("trigger"),
             instruction=f.get("instruction"), fact=f.get("fact"), context=f.get("context"),
             text_from=f.get("text_from"), type=f.get("type"), kind=f.get("kind"),
@@ -2778,6 +2824,23 @@ def _preview_replace(
             because=f["because"], note=f.get("note"), by=by, actor=actor,
             hook_input=f.get("hook"),
         )
+    if plan.record is not None:
+        bucket = verbs._replace_bucket(home, find_record_path(home, item.id), f.get("to"))[1]
+        if plan.spec is not None:
+            fields = verbs._routing_fields(plan.spec, plan.hook_route)
+            plan.record.set_routing(routing_block(
+                fields.pop("destination"), by=by or "human", **fields
+            ))
+            plan.record.set_status("routed")
+        leave_in_preview(bucket / "pending" / f"{plan.new_id}.md", plan.record, sweeps=False)
+        if f.get("dest") == REFUSED_HOOK_DESTINATION:
+            _leave_hook_activated(home, plan.new_id, hook_activation)
+    # Each lesson the new one takes over from is closed for the lines after.
+    for rid in ([] if plan.primary_done else [item.id]) + plan.also_todo:
+        path = find_record_path(home, rid)
+        record = current_record(path)
+        resolve_in_memory(record, "superseded", superseded_by=plan.new_id)
+        leave_in_preview(path, record)
 
 
 def _preview_restate(
@@ -2788,17 +2851,21 @@ def _preview_restate(
     (`verbs._preflight_restate`), the closed lesson's status among them.
     *actor* as `_dispatch_restate` passes it."""
     f = item.fields
-    verbs._preflight_restate(
+    plan = verbs._preflight_restate(
         home, item.id, trigger=f.get("trigger"), instruction=f.get("instruction"),
         fact=f.get("fact"), context=f.get("context"), type=f.get("type"),
         kind=f.get("kind"), to=f.get("to"), because=f["because"], note=f.get("note"),
         by=by, actor=actor,
     )
+    if not plan.done:
+        path = find_record_path(home, item.id)
+        record = current_record(path)
+        verbs._note_restatement(record, plan, f["because"])
+        leave_in_preview(path, record, sweeps=False)
 
 
-#: Each check raises the verb's refusal or returns; only `revise` returns
-#: something, the lesson as it would leave it (E0b).
-_PreviewCheck = Callable[[Path, SheetItem, str | None, str | None], Record | None]
+#: Each check raises the verb's refusal or returns.
+_PreviewCheck = Callable[[Path, SheetItem, str | None, str | None], None]
 
 _PREVIEW_CHECKS: dict[str, _PreviewCheck] = {
     "reject": _preview_reject,
@@ -2835,19 +2902,12 @@ def _preview_checks(
     actor: str,
     sheet_case: str | None,
     reconsidered: frozenset[str] = frozenset(),
-    record_override: Record | None = None,
     hook_activation: bool = False,
-) -> Record | None:
+) -> None:
     """Run the checks the verb would run for a non-`route` *item*, with
     the same `by` and `reconsider_case` `_dispatch` would pass it -- after
     the actor's own refusal of a `covered_by` shelf, as `_dispatch` runs it
-    (2026-10-07).
-
-    *record_override* (E0b): the item's lesson as the earlier lines of the
-    sheet would leave it. Only `revise` reads a lesson's text, so only
-    `revise` is given it; the other verbs' checks read status and
-    frontmatter, which a revise never changes. Returns what the check
-    returns: for a `revise`, the lesson as it would leave it."""
+    (2026-10-07)."""
     _refuse_agent_shelf_cover(item, actor)
     _refuse_agent_replace(item, actor)
     _refuse_agent_restate(item, actor)
@@ -2864,10 +2924,6 @@ def _preview_checks(
     reconsider_case = _reconsider_case_for(
         home, item.id, sheet_case, item.verb, reconsidered
     )
-    if item.verb == "revise":
-        return _preview_revise(
-            home, item, by, reconsider_case, record_override=record_override
-        )
     if item.verb == "replace":
         return _preview_replace(
             home, item, by, reconsider_case, actor=actor, hook_activation=hook_activation,
@@ -2876,6 +2932,8 @@ def _preview_checks(
         return _preview_restate(home, item, by, reconsider_case, actor=actor)
     if item.verb == "reopen":
         return _preview_reopen(home, item, by, reconsider_case, actor=actor)
+    if item.verb == "reject":
+        return _preview_reject(home, item, by, reconsider_case, actor=actor)
     return _PREVIEW_CHECKS[item.verb](home, item, by, reconsider_case)
 
 
@@ -2901,9 +2959,9 @@ def _preview_reroute(
     try:
         if is_hook_dest:
             _refuse_inert_hook_move(home, item, [item.id], hook_activation=hook_activation)
-        verbs._reroute_plan(
-            home, item.id, dest=_reroute_dest(item),
-            by=f.get("by") or (actor if actor != "human" else None),
+        by = f.get("by") or (actor if actor != "human" else None)
+        plan = verbs._reroute_plan(
+            home, item.id, dest=_reroute_dest(item), by=by,
             note=f.get("note"), user_claude_md=None, hook_input=f.get("hook"),
             rules_paths=f.get("rules_paths"),
             allow_empty_glob=f.get("allow_empty_glob") is True,
@@ -2911,8 +2969,71 @@ def _preview_reroute(
     except _PREVIEW_REFUSALS as exc:
         return DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-refuse",
                           detail=refusal_text(exc), kind=_preview_kind([exc]))
+    fields = verbs._routing_fields(plan.spec, plan.hook_route)
+    reroute_in_memory(plan.record, routing_block(
+        fields.pop("destination"), by=by or "human", **fields
+    ))
+    leave_in_preview(plan.path, plan.record, sweeps=False)
+    if is_hook_dest:
+        _leave_hook_activated(home, item.id, hook_activation)
     return DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-apply",
                       detail="reconsider: reroute")
+
+
+def _route_dry_run(home: Path, item: SheetItem) -> "verbs.RouteDryRunResult":
+    f = item.fields
+    return verbs.route_dry_run(
+        home, item.id, dest=f.get("dest"), note=f.get("note"),
+        follow_up=_sheet_follow_up(f), hook_input=f.get("hook"),
+        rules_paths=f.get("rules_paths"),
+        allow_empty_glob=f.get("allow_empty_glob") is True, collapse=f.get("collapse"),
+    )
+
+
+def _preview_into_unwritten(
+    home: Path, item: SheetItem, name: str, actor: str, refusal: "verbs.VerbError",
+    *, moves: bool,
+) -> "DryRunItem":
+    """A route into the skill *name*, which the overseer's run writes before
+    this sheet applies (:func:`_dry_run_items`' ``building``). *refusal* is
+    SK2's, set aside here and nothing else: a fresh route meets its own
+    checks, which need no skill file. A placed lesson that *moves* in by
+    reroute meets the checks on its OLD side (S-110, SK-F), so a line doomed
+    there is dropped before the skill is written; the rest needs the skill
+    and runs when the line applies."""
+    once = f"previewed before {name} is written; checked when it applies"
+    if not moves:
+        dr = _route_dry_run(home, item)
+        return DryRunItem(
+            n=item.n, id=item.id, verb=item.verb,
+            state="would-refuse" if dr.would_refuse else "would-apply",
+            detail="; ".join(dr.would_refuse) or once,
+            kind=_preview_kind(dr.refusal_errors) if dr.would_refuse else None,
+        )
+    problem = verbs.reroute_old_side_problem(home, item.id, note=item.fields.get("note"))
+    if problem is not None:
+        return DryRunItem(
+            n=item.n, id=item.id, verb=item.verb, state="would-refuse",
+            detail=f"reconsider: reroute refused on its old side: {problem}",
+            kind=_preview_kind([refusal]),
+        )
+    path = find_record_path(home, item.id)
+    record = current_record(path)
+    reroute_in_memory(record, routing_block(
+        "new-skill", by=item.fields.get("by") or actor, new_skill=name
+    ))
+    leave_in_preview(path, record, sweeps=False)
+    return DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-apply",
+                      detail=f"reconsider: reroute; {once}")
+
+
+def _leave_hook_activated(home: Path, record_id: str, hook_activation: bool) -> None:
+    """The activation leg a hook line runs after its route, in the preview:
+    the history entry :func:`_hook_activation_registered` reads."""
+    path = find_record_path(home, record_id)
+    record = current_record(path)
+    record.append_history("hook-activated", {"note": "" if hook_activation else "delegated"})
+    leave_in_preview(path, record, sweeps=False)
 
 
 @dataclass
@@ -2974,15 +3095,16 @@ def dry_run(
     hook_activation: bool = False,
     reconsidered: frozenset[str] | set[str] = frozenset(),
     rerouted: frozenset[str] | set[str] = frozenset(),
+    building: frozenset[str] | set[str] = frozenset(),
 ) -> DryRunResult:
     """:func:`_dry_run_items` under an actor scope for *actor*
     (:func:`ledger_ops.acting_as`, S-81): the preview runs the verbs' own
     checks, so it refuses what the run would -- a lesson the overseer
     holds, when the steward previews."""
-    with acting_as(actor, home):
+    with acting_as(actor, home), previewing(Preview()):
         return _dry_run_items(
             home, items, actor=actor, hook_activation=hook_activation,
-            reconsidered=reconsidered, rerouted=rerouted,
+            reconsidered=reconsidered, rerouted=rerouted, building=frozenset(building),
         )
 
 
@@ -2994,6 +3116,7 @@ def _dry_run_items(
     hook_activation: bool = False,
     reconsidered: frozenset[str] | set[str] = frozenset(),
     rerouted: frozenset[str] | set[str] = frozenset(),
+    building: frozenset[str] = frozenset(),
 ) -> DryRunResult:
     """BAT9: writes nothing at all — ledger AND hosts (O-2b: this
     includes the runtime directory — a hook item's preview below never
@@ -3029,17 +3152,29 @@ def _dry_run_items(
     ``route`` line on a routed lesson previews as the reroute
     :func:`_resolution_reroute_for` will make of it at apply time.
 
-    E0b (S-79 as amended): each line is previewed against its lesson as
-    the EARLIER lines of the same sheet would leave it, when those lines
-    would apply. A ``revise`` that previews ``would-apply`` puts the
-    revised lesson in an in-memory overlay, keyed by record id; a later
-    line for the same lesson reads the overlay instead of the file -- its
-    already-applied check (:func:`classify`), a second revise's checks,
-    and every record read inside :func:`verbs.route_dry_run` (S-79's
-    loaded-text check among them). A revise the preview refuses, or one
-    that is already applied, changes nothing. The overlay lives for this
-    one call; :func:`run` reads the disk, where the earlier lines have
-    already landed, so both see the same lesson."""
+    ``building`` (S-107, S-110 SK-F): the skills the overseer's run writes
+    before it applies this sheet. A route into one meets SK2's "not a skill
+    self-learn owns" (:class:`verbs.SkillNotOwned`) only because the preview
+    comes first, so that one refusal is set aside and the line goes on to the
+    route's own checks, or, for a placed lesson that moves in by reroute, to
+    the checks on its old side (:func:`verbs.reroute_old_side_problem`; the
+    new side needs the skill, and runs when the line applies).
+
+    E0b (S-79 as amended), W-316: each line is previewed against the ledger
+    as the EARLIER lines of the same sheet would leave it, when those lines
+    would apply. A line that previews ``would-apply`` leaves its result in
+    memory (:class:`ledger_ops.Preview`): the lesson with its new status,
+    text and routing, the lessons it supersedes, the bucket a move takes it
+    to, and the proposal files the verb deletes. The checks of the later
+    lines read the ledger through that, so `[reopen X, retire X, route X]`
+    refuses its route here as the run does. A line the preview refuses, or
+    one already applied, changes nothing. :func:`run` reads the disk, where
+    the earlier lines have already landed, so both see the same ledger.
+
+    What is not carried is a change to a HOST file: a route's ``diff`` is
+    against the file as it is now, and a line after a ``premises`` line with
+    ``action: restore-region`` is checked against the block before it was
+    put back."""
     if actor not in verbs.ROUTING_BY_VALUES:
         raise BatchError(
             f"batch: actor={actor!r} must be one of "
@@ -3054,12 +3189,9 @@ def _dry_run_items(
         sheet_sha=getattr(items, "sheet_sha", None),
         actor=actor,
     )
-    # E0b: record id -> the lesson as the earlier lines would leave it.
-    overlay: dict[str, Record] = {}
     for item in items:
         applied, unreadable = _classify_or_refuse(
             home, item, actor=actor, hook_activation=hook_activation,
-            record_override=overlay.get(item.id),
         )
         if unreadable is not None:
             result.items.append(
@@ -3101,6 +3233,16 @@ def _dry_run_items(
                 # refusal may be any VerbError kind, so the catch is wider.
                 _refuse_agent_new_skill(home, item.id, resolved, actor)
             except verbs.VerbError as exc:
+                if isinstance(exc, verbs.SkillNotOwned) and resolved and resolved[1] in building:
+                    result.items.append(_preview_into_unwritten(
+                        home, item, str(resolved[1]), actor, exc,
+                        moves=_reconsider_case_for(
+                            home, item.id, sheet_case, item.verb, reconsidered
+                        ) is not None or _resolution_reroute_for(
+                            home, item.id, sheet_case, item.verb, actor, rerouted
+                        ),
+                    ))
+                    continue
                 result.items.append(
                     DryRunItem(n=item.n, id=item.id, verb=item.verb,
                                state="would-refuse", detail=refusal_text(exc),
@@ -3108,14 +3250,22 @@ def _dry_run_items(
                 )
                 continue
             is_hook_dest = resolved is not None and resolved[0] == REFUSED_HOOK_DESTINATION
+            if _only_switches_on(home, item, is_hook_dest=is_hook_dest, actor=actor):
+                # Asked where `_dispatch_route` asks it: before the move and
+                # before the fresh route, which would each refuse the line.
+                result.hook_items.append(item.id)
+                _leave_hook_activated(home, item.id, hook_activation)
+                result.items.append(DryRunItem(
+                    n=item.n, id=item.id, verb=item.verb, state="would-apply",
+                    detail=f"{actor} path: already routed; hook "
+                           + ("activated" if hook_activation else "placed only"),
+                ))
+                continue
             if _reconsider_case_for(
                 home, item.id, sheet_case, item.verb, reconsidered
             ) is not None or _resolution_reroute_for(
                 home, item.id, sheet_case, item.verb, actor, rerouted
             ):
-                # E0b: no overlay can reach a reroute. This branch needs the
-                # lesson ROUTED on disk, and a revise previews would-apply
-                # only for a pending or deferred one (DRAFT_STATUSES).
                 result.items.append(
                     _preview_reroute(home, item, actor, is_hook_dest, hook_activation)
                 )
@@ -3138,18 +3288,11 @@ def _dry_run_items(
                         )
                     )
                     continue
-            dr = verbs.route_dry_run(
-                home, item.id, dest=item.fields.get("dest"),
-                note=item.fields.get("note"),
-                follow_up=_sheet_follow_up(item.fields),
-                hook_input=item.fields.get("hook"),
-                rules_paths=item.fields.get("rules_paths"),
-                allow_empty_glob=item.fields.get("allow_empty_glob") is True,
-                record_override=overlay.get(item.id),
-            )
+            dr = _route_dry_run(home, item)
             state = "would-refuse" if dr.would_refuse else "would-apply"
             detail = "; ".join(dr.would_refuse) or None
             if is_hook_dest and not dr.would_refuse:
+                _leave_hook_activated(home, item.id, hook_activation)
                 label = "activated" if hook_activation else "placed only"
                 detail = f"{actor} path: route, then hook {label}"
             result.items.append(
@@ -3161,10 +3304,9 @@ def _dry_run_items(
             )
             continue
         try:
-            revised = _preview_checks(
+            _preview_checks(
                 home, item, actor=actor, sheet_case=sheet_case,
-                reconsidered=reconsidered, record_override=overlay.get(item.id),
-                hook_activation=hook_activation,
+                reconsidered=reconsidered, hook_activation=hook_activation,
             )
         except _PREVIEW_REFUSALS as exc:
             result.items.append(
@@ -3173,12 +3315,6 @@ def _dry_run_items(
                            kind=_preview_kind([exc]))
             )
             continue
-        # A record file whose frontmatter names another id (hand-corrupted)
-        # gets no overlay: its later lines are previewed against the disk,
-        # as before E0b, never handed to `route_dry_run` as an override it
-        # refuses with a ValueError (E0b gate F1).
-        if revised is not None and revised.id == item.id:
-            overlay[item.id] = revised
         result.items.append(
             DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-apply")
         )

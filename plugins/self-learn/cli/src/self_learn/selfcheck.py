@@ -1702,8 +1702,8 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
 
     rows = reachability_rows(home, claude_dir)
     total = len(rows)
-    # S-203: guards inactive on this machine because of the
-    # operating system are never counted, only named.
+    # S-203, W-453: guards of another system or machine, and guards
+    # switched off, are never counted, only named.
     inactive: tuple = tuple(getattr(rows, "inactive", None) or ())
     inactive_note = ""
     if inactive:

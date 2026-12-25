@@ -898,7 +898,7 @@ section records what the surface is.
   through the ask runner) and open a terminal running `claude`
   (`attention run --login`). A working login clears the item and says
   when the held jobs run next, in the host's words from
-  `serve.heartbeat`; a stale heartbeat (older than one tick: the host
+  `serve.heartbeat`; a stale heartbeat (`serve.heartbeat_is_fresh`: the host
   stopped) names no time, and the page says none is known.
   *(S-130, item 4.)* That result goes to the top of the page in
   plain words and is brought into view: the login works, the item is

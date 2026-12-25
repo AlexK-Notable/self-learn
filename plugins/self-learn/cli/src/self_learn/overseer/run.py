@@ -3724,21 +3724,21 @@ def _preview_refusals(preview: batch.DryRunResult) -> list[batch.DryRunItem]:
     or lock trouble that often clears, so it is left to the S-68 retry path
     exactly as `_refuse_doomed_reconsider` leaves it.
 
-    The preview carries an earlier line's effect forward only for ``revise``
-    (`batch._dry_run_items`), so a line on a lesson an earlier non-revise
-    line of the same sheet already acts on (a ``rehome`` after a ``route``)
-    can preview a refusal it would not meet at apply: such a line is not
-    trusted to the preview and goes ahead to apply."""
-    touched_before: dict[str, int] = {}
+    The preview carries what each earlier line does to the ledger forward
+    (`batch._dry_run_items`), so a refusal after one is believed. Two
+    exceptions go ahead to apply, because the refusal may not be met there: a
+    line whose lesson an earlier line of the sheet failed to reach for git or
+    lock trouble, and one after a ``premises`` line of its lesson, which may
+    put back a host file the preview still reads as it is."""
+    unsure: set[str] = set()
+    refused = []
     for item in preview.items:
-        if item.verb != "revise" and item.id not in touched_before:
-            touched_before[item.id] = item.n
-    return [
-        item for item in preview.items
-        if item.state == "would-refuse"
-        and item.kind not in batch.RETRIED_REFUSAL_KINDS
-        and not (item.id in touched_before and touched_before[item.id] < item.n)
-    ]
+        retried = item.state == "would-refuse" and item.kind in batch.RETRIED_REFUSAL_KINDS
+        if item.state == "would-refuse" and not retried and item.id not in unsure:
+            refused.append(item)
+        if retried or item.verb == "premises":
+            unsure.add(item.id)
+    return refused
 
 
 def _preview_refusal_line(sheet_name: str, item: batch.DryRunItem) -> str:
@@ -8710,18 +8710,19 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                         # every reconsider reroute counted "would refuse".
                         reconsidered=reconsidered,
                         rerouted=rerouted,
+                        # SK3, SK-F: a line routing a lesson into a skill a
+                        # pair of this run builds is previewed before the
+                        # skill exists; only the "not owned yet" refusal is
+                        # set aside, inside this preview, so the line is
+                        # judged with the sheet's earlier lines (W-316).
+                        building={*building, *(
+                            [skill_step.name] if skill_step is not None
+                            and skill_step.action == "write" and not skill_step.updating else []
+                        )},
                     )
-                    # SK3: a line routing a lesson into the skill this pair
-                    # builds is previewed before the skill exists; only
-                    # the "not owned yet" refusal is set aside, and a build
-                    # no line would move a lesson into is dropped (fix
-                    # round 1, gate r1). A placed lesson the pair's
-                    # reconsider case covers moves in by reroute (fix
-                    # round 2, gate r2 MAJOR).
-                    preview = skills_mod.preview_for_step(
-                        home, preview, sheet, skill_step,
-                        reconsidered=reconsidered | rerouted, building=building,
-                    )
+                    # A build no line would move a lesson into is dropped
+                    # (fix round 1, gate r1).
+                    skills_mod.refuse_empty_build(preview, sheet, skill_step)
                     _refuse_doomed_reconsider(case_file, predecessor, preview)
                     # S-101: a preview that says would-refuse is
                     # believed. A maintenance pair with such a line is not
