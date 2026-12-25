@@ -560,6 +560,33 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     return None
 
 
+def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
+    """Only an omitted spending limit may authorize the default amount."""
+    from ruamel.yaml import YAMLError
+
+    from .primitives import yamlio
+
+    try:
+        data = yamlio.load_text(config.config_path(home).read_text(encoding="utf-8"))
+        if data is None:
+            return None
+        section = data.get("occasions", {}) if isinstance(data, dict) else None
+        if isinstance(section, dict):
+            if "embed_monthly_usd" not in section:
+                return None
+            value = _parse_config_value(section["embed_monthly_usd"], setting.kind)
+            if value is not None:
+                cap, _ = _apply_validate(value, setting.validate)
+                if cap is not None:
+                    return cap, f"config:{setting.name}"
+    except FileNotFoundError:
+        return None
+    except (YAMLError, OSError, ValueError, OverflowError, RecursionError):
+        pass
+    _warn(f"Cannot read a valid {setting.name} from config.yaml. Search embeddings are switched off.")
+    return 0.0, f"config:{setting.name}"
+
+
 def _try_config(
     home: Path | str, setting: Setting, *, fallthrough_rung: str
 ) -> tuple[SettingValue, str] | None:
@@ -571,6 +598,8 @@ def _try_config(
     if setting.config_section is None:
         return None
     assert setting.config_key is not None  # invariant: paired at registration
+    if setting.name == "occasions.embed_monthly_usd":
+        return _embedding_cap(home, setting)
     found = config.settings_leaf(home, setting.config_section, setting.config_key)
     if found is not None and setting.kind == "str" and found[1] == "":
         # M-4 fold (review 2026-09-01): an empty config.yaml string is
@@ -1190,6 +1219,33 @@ REGISTRY: tuple[Setting, ...] = (
         description="automatically title lessons and weekly reports",
         tier="C",
     ),
+    # Occasions (S-NEXT-store). Billing and unattended work belong to the user.
+    Setting(
+        "occasions.reader_enabled", None, "occasions", "reader_enabled", "bool", False,
+        "read new work each night to find when lessons applied", tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.search_enabled", None, "occasions", "search_enabled", "bool", True,
+        "search each week for lessons that have not come up", tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.route", None, "occasions", "route", "str", "subscription",
+        "pay for these model calls with the Claude subscription or Anthropic API credits",
+        validate=lambda v: v if v in ("subscription", "api") else "subscription",
+        accepts=lambda v: v in ("subscription", "api"), accepts_hint="subscription or api",
+        tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.embed_monthly_usd", None, "occasions", "embed_monthly_usd", "float", 10.0,
+        "monthly limit in US dollars for search embeddings (0 turns them off)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night"),
+    sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
+    sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
+    sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
+    sizing_knob("occasions.timeout_secs", default=900.0, description="seconds to wait for each answer"),
     Setting(
         name="user_model.enabled",
         env_var=None,
@@ -1938,6 +1994,10 @@ REGISTRY: tuple[Setting, ...] = (
         default=_default_summary_model,
         description="model id for the on-demand report summary (self-learn summarise)",
         direction="env-first",
+    ),
+    Setting(
+        "models.occasions", "SELF_LEARN_OCCASIONS_MODEL", "models", "occasions", "str", "sonnet",
+        "model for finding and checking when lessons applied", direction="env-first",
     ),
     Setting(
         name="models.title",

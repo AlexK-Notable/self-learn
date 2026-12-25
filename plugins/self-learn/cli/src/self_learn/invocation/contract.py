@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
@@ -436,7 +436,7 @@ class SessionSpec:
     #: these on a clash (`invocation_sdk/backend.py`,
     #: `CliSessionPolicy.env`). Keyword, defaulted and LAST, like the two
     #: fields above.
-    extra_env: tuple[tuple[str, str], ...] = ()
+    extra_env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     #: A FILE whose text is appended to Claude Code's system prompt
     #: (`--append-system-prompt-file`, 2026-09-26). The steward puts the
     #: part of its brief shared by every call of a run here, so a later
