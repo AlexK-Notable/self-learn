@@ -35,6 +35,7 @@ KINDS = {
     "decided.ask-default": "Default answer",
     "decided.approved-done": "Approved work finished",
     "decided.ledger-paths": "Ledger path change",
+    "host.commit-refused": "Project refused a commit",
 }
 
 

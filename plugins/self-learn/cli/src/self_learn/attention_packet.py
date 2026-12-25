@@ -964,6 +964,7 @@ _EFFECT_DOES = {
     "other": "records your choice; the overseer reads it",
 }
 _VIA_DOES = {
+    "--json": "reads the inbox again to check whether the project files are up to date",
     "run --login": "opens a terminal running claude; type /login there",
     "check-login": "makes one tiny model call to check the login works again",
     "fix": "restarts self-learn's host service (systemctl --user restart)",
@@ -1048,6 +1049,8 @@ def _why_you(item: dict) -> str | None:
         return "It was decided for you; look when you like, and undo or overturn it if it is wrong."
     if item["class"] == "approved":
         return "You approved it; it is being carried out."
+    if item["kind"] == "host.commit-refused":
+        return "The project's commit check refused the change. You can decide how to satisfy that check."
     because = item.get("because")
     base = attention.KEY_WHY.get(str(because), "You asked to see this kind of item.")
     own = item.get("_why")

@@ -877,6 +877,14 @@ section records what the surface is.
   confirm runs `attention stop` and draws the bar again, with the other
   options clickable and a new terminal offered; otherwise it says to tell
   the session in its own terminal.
+- **A refused project commit** (`host.commit-refused`) names the project,
+  the number of lessons still affected and the project's reason. Fix the
+  cause and run `self-learn recompile` to retry. A file left behind by a
+  move needs the stale line removed by hand only when no resolved lesson,
+  even a retired one, points to it. A refused reference retirement needs
+  the manual removal, commit and adoption in the retirement warning.
+  **Check again** opens a fresh inbox without submitting an answer or
+  attempting a commit.
 - **A hand-edited case** (`conflict.case-tampered`) shows "What was
   decided, and what the file says now" from the packet's `case_edit`
   (follow-ups 2): each passage that differs as "Was decided:" beside

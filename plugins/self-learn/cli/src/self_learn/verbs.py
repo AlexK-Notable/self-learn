@@ -3392,14 +3392,8 @@ def _hook_scope_kind(record: Record) -> str:
     return "skill" if record.scope.startswith("skill:") else record.scope
 
 
-def _write_hook_script(target: Path, script: str) -> HookApplyResult:
-    """Write the APPROVED bytes (verbatim — M3-2) + executable bit.
-    Idempotent: byte-identical executable content reports unchanged.
-
-    Sprint 2 M-I (D6): the hook-script class — ``fsops.atomic_write``
-    with an explicit ``mode=0o755`` (every rwx bit set regardless of
-    umask or whatever the PREVIOUS script's mode was), atomic and
-    fsync'd, symlinks refused (the default)."""
+def hook_script_in_place(target: Path, script: str) -> bool:
+    """The approved script is present and executable where required."""
     current = (
         target.read_text(encoding="utf-8") if target.is_file() else None
     )
@@ -3410,7 +3404,18 @@ def _write_hook_script(target: Path, script: str) -> HookApplyResult:
         # file, never this script (lane w5-activation): byte-identical text
         # is unchanged, or every recompile would rewrite every guard.
         executable = True
-    if current == script and executable:
+    return current == script and executable
+
+
+def _write_hook_script(target: Path, script: str) -> HookApplyResult:
+    """Write the APPROVED bytes (verbatim — M3-2) + executable bit.
+    Idempotent: byte-identical executable content reports unchanged.
+
+    Sprint 2 M-I (D6): the hook-script class — ``fsops.atomic_write``
+    with an explicit ``mode=0o755`` (every rwx bit set regardless of
+    umask or whatever the PREVIOUS script's mode was), atomic and
+    fsync'd, symlinks refused (the default)."""
+    if hook_script_in_place(target, script):
         return HookApplyResult(path=target, changed=False)
     target.parent.mkdir(parents=True, exist_ok=True)
     fsops.atomic_write(target, script, mode=0o755)
@@ -3790,9 +3795,10 @@ def _remove_hook_script(
                 # untracked script: plain unlink — nothing tracked changed,
                 # so there is nothing to commit
                 script.unlink()
+                _record_host_result(home, script)
                 return None
             try:
-                return gitops.commit(
+                sha = gitops.commit(
                     host_repo,
                     f"self-learn: apply {record_id} → {rel} (hook removed)",
                     body=note,
@@ -3806,6 +3812,7 @@ def _remove_hook_script(
                 # retired hook record whose script is still on disk is
                 # exactly what `recompile` removes (m-4).
                 undone = _undo_host_write(host_repo, snapshot, [script])
+                _record_host_result(home, script, exc, ids=[record_id])
                 warning = (
                     f"HOOK REMOVAL REFUSED after the ledger commit ({exc}) — "
                     f"{undone}; the removal of {script} is owed: run "
@@ -3815,6 +3822,8 @@ def _remove_hook_script(
                 print(f"self-learn: {warning}", file=sys.stderr)
                 warnings.append(warning)
                 return None
+            _record_host_result(home, script)
+            return sha
     except (gitops.GitOpsError, OSError, VerbError) as exc:
         warning = (
             f"HOOK REMOVAL FAILED after the ledger commit ({exc}) — remove "
@@ -4673,7 +4682,7 @@ def _retire_reference_host_phase(
                 rel = ref_path.relative_to(spec.host_path)
                 if os.name == "nt":  # the commit subject names it with slashes
                     rel = rel.as_posix()
-                return gitops.commit(  # ... and its deletion committed by the pathspec
+                sha = gitops.commit(  # ... and its deletion committed by the pathspec
                     spec.host_path,
                     f"self-learn: apply {record_id} → {rel} (reference retired)",
                     body=note,
@@ -4681,7 +4690,12 @@ def _retire_reference_host_phase(
                 )
             except gitops.GitOpsError as exc:
                 undone = _undo_host_write(spec.host_path, snapshot, changed)
+                for path in changed:
+                    _record_host_result(home, path, exc, ids=[record_id], reference=True)
                 raise gitops.GitOpsError(f"{exc} — {undone}") from exc
+            for path in changed:
+                _record_host_result(home, path, ids=[record_id], reference=True)
+            return sha
     except (gitops.GitOpsError, OSError, VerbError) as exc:
         warning = _reference_retirement_failure(
             exc, record_id, ref_path, surface if leaves_pointer else None,
@@ -6052,7 +6066,19 @@ def _host_phase(
                         # Sweep 2, R3: this one host write is what the
                         # refusal costs -- never the user's repo state.
                         undone = _undo_host_write(spec.host_path, snapshot, host_paths)
+                        if spec.destination == "reference":
+                            for path in host_paths:
+                                _record_host_result(home, path, exc, ids=[record_id], reference=True)
+                        elif spec.target is not None:
+                            _record_host_result(home, spec.target, exc, snapshot=snapshot,
+                                                rendered=compile_result, ids=[record_id])
                         raise gitops.GitOpsError(f"{exc} — {undone}") from exc
+            if spec.mode == "git":
+                if spec.destination == "reference":
+                    for path in host_paths:
+                        _record_host_result(home, path, ids=[record_id], reference=True)
+                elif spec.target is not None:
+                    _record_host_result(home, spec.target)
             if spec.destination == "new-skill" and routed_record is not None and not removal:
                 # SK2 (D7): only after the write (and its commit) stood, so a
                 # refused commit, whose undo removes a fresh scaffold, never
@@ -13272,25 +13298,86 @@ def post_run_recompile(
 HOST_COMMIT_REFUSED = "host commit refused: "
 
 
+def host_refusal_reason(reason: str) -> str:
+    """One line of what git said, without the command, undo note or request ids.
+    Redact before clipping so a cut cannot hide a secret from the scanner."""
+    from .attention_packet import redact_text
+
+    reason = reason.split(" — ")[0]
+    _command, said, tail = reason.partition(" failed: ")
+    return redact_text(model_failures.strip_ids(tail if said else reason))[:300]
+
+
 def host_refusal_causes(skipped: Iterable[str]) -> list[str]:
-    """The distinct causes behind a post-run recompile's skipped targets
-    that a host commit refused (2026-09-28, follow-up 2): ``"<target>:
-    <reason>"``, the reason cut before the undo note and, when it quotes
-    the failed git command, to what git said after ``failed:``; request and
-    message ids stripped (:func:`model_failures.strip_ids`); at most 300
-    characters. A dirty or unsound target is not a refusal and is left out."""
+    """Distinct refused commits only. Never clip a path used to find the file."""
     causes: list[str] = []
     for line in skipped:
         target, sep, rest = str(line).partition(f": {HOST_COMMIT_REFUSED}")
         if not sep:
             continue
-        reason = rest.split(" — ")[0]
-        _command, said, tail = reason.partition(" failed: ")
-        reason = model_failures.strip_ids(tail if said else reason)
-        cause = f"{target}: {reason}"[:300]
+        cause = f"{target}: {host_refusal_reason(rest)}"
         if cause not in causes:
             causes.append(cause)
     return causes
+
+
+def managed_lines(text: str) -> dict[str, str]:
+    """Only the compiler's region, keyed by each line's final lesson marker."""
+    from .always_budget import entry_lines
+
+    return entry_lines((compiled.region_bytes(text, "managed") or b"").decode())
+
+
+def changed_lines(before: dict[str, str], after: dict[str, str]) -> set[str]:
+    """Lesson ids added, changed or removed between two managed sections."""
+    return {rid for rid in before.keys() | after.keys() if before.get(rid) != after.get(rid)}
+
+
+def _record_host_result(
+    home: Path, target: Path, error: gitops.GitOpsError | None = None, *,
+    snapshot: _HostSnapshot | None = None, rendered: object = None,
+    ids: Iterable[str] = (), reference: bool = False,
+) -> None:
+    """Under the host lock, replace the outcome for what this write covers.
+    Managed sections and scripts are rewritten in full. A reference append
+    or pointer can land independently, even in a file with a refused section.
+    An empty receipt closes older journal evidence, including after rotation.
+    """
+    from .serve import cache_dir_readonly
+
+    try:
+        if isinstance(rendered, NewSkillApplyResult):
+            rendered = rendered.section
+        if error is not None and isinstance(rendered, SectionResult):
+            old = (snapshot or {}).get(target)
+            before = managed_lines(old[0].decode() if old else "")
+            ids = changed_lines(before, managed_lines(rendered.text))
+        target = target.resolve()
+        folder = cache_dir_readonly(home) / "attention" / "host-refusals"
+        path = folder / (hashlib.sha256(os.fsencode(target)).hexdigest() + ".json")
+        pending: dict[str, dict] = {}
+        if path.is_file():
+            try:
+                previous = json.loads(path.read_bytes())
+                if isinstance(previous, dict) and isinstance(previous.get("pending"), dict):
+                    pending = previous["pending"]
+                elif isinstance(previous, dict) and "reason" in previous:
+                    pending["file"] = previous  # original managed-only receipt
+            except ValueError:
+                pass
+        at = chrono.now_iso()
+        changes = {rid: [rid] for rid in ids} if reference else {"file": sorted(ids)}
+        reason = host_refusal_reason(str(error)) if error is not None else None
+        for key, affected in changes.items():
+            pending.pop(key, None)
+            if reason is not None:
+                pending[key] = {"at": at, "ids": affected, "reason": reason}
+        row = {"target": str(target), "at": at, "pending": pending}
+        folder.mkdir(parents=True, exist_ok=True)
+        fsops.atomic_write(path, json.dumps(row) + "\n", fsync=False)
+    except (OSError, RuntimeError, ValueError, compiled.CompiledRecordError):
+        # Evidence is best effort. Preserve the original host outcome.
+        pass
 
 
 def _reference_regions_for_adopt(
@@ -14368,10 +14455,12 @@ def recompile(
                                 )
                             except gitops.GitOpsError as exc:
                                 undone = _undo_host_write(spec.host_path, snapshot, host_paths)
+                                _record_host_result(home, target, exc, snapshot=snapshot, rendered=rendered)
                                 reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
                                 result.entries.append(RecompileEntry(target, False, skipped=reason))
                                 result.warnings.append(f"{target}: {reason}")
                                 continue
+                        _record_host_result(home, target)
                 else:
                     try:
                         _refuse_unsafe_plain_write(spec)
@@ -14543,6 +14632,8 @@ def recompile(
                 )
                 applied = False
                 failed = False
+                added: list[str] = []
+                present: list[str] = []
                 for record in sorted(records, key=lambda r: r.id):
                     try:
                         ref_result = compile_reference(
@@ -14552,7 +14643,13 @@ def recompile(
                         result.warnings.append(f"{record.id}: {exc}")
                         failed = True
                         continue
-                    applied = applied or ref_result.applied or ref_result.created
+                    if ref_result.applied or ref_result.created:
+                        added.append(record.id)
+                        applied = True
+                    else:
+                        present.append(record.id)
+                if spec.mode == "git" and present:
+                    _record_host_result(home, probe, ids=present, reference=True)
 
                 # §3.7 step 2: the pointer write — this IS the R14 backfill.
                 # `UnicodeDecodeError` is a `ValueError`, not an `OSError`
@@ -14576,6 +14673,8 @@ def recompile(
                         result.warnings.append(f"{spec.pointer_surface}: {exc}")
                     else:
                         pointer_changed = pointer.changed
+                        if not pointer_changed and spec.mode == "git":
+                            _record_host_result(home, spec.pointer_surface, ids=added + present, reference=True)
 
                 if not applied and not pointer_changed:
                     if not failed:
@@ -14614,6 +14713,7 @@ def recompile(
                     except gitops.GitOpsError as exc:
                         # Sweep 2, R3: see the managed-target leg above.
                         undone = _undo_host_write(host_repo, ref_snapshot, [probe])
+                        _record_host_result(home, probe, exc, ids=added, reference=True)
                         reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
                         result.entries.append(
                             RecompileEntry(target=probe, changed=False, skipped=reason)
@@ -14621,6 +14721,7 @@ def recompile(
                         result.warnings.append(f"{probe}: {reason}")
                         applied = False
                     else:
+                        _record_host_result(home, probe, ids=added, reference=True)
                         result.entries.append(
                             RecompileEntry(target=probe, changed=True, commit_sha=sha)
                         )
@@ -14642,6 +14743,7 @@ def recompile(
                         undone = _undo_host_write(
                             host_repo, ref_snapshot, [pointer_surface]
                         )
+                        _record_host_result(home, pointer_surface, exc, ids=added + present, reference=True)
                         reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
                         result.entries.append(
                             RecompileEntry(
@@ -14651,6 +14753,7 @@ def recompile(
                         result.warnings.append(f"{pointer_surface}: {reason}")
                         pointer_changed = False
                     else:
+                        _record_host_result(home, pointer_surface, ids=added + present, reference=True)
                         result.entries.append(
                             RecompileEntry(
                                 target=pointer_surface,
@@ -14777,6 +14880,8 @@ def recompile(
                     script_abs, (record.routing or {})["hook"]["script"]
                 )
                 if not apply_result.changed:
+                    if hook_mode == "git":
+                        _record_host_result(home, script_abs)
                     result.entries.append(
                         RecompileEntry(target=script_abs, changed=False)
                     )
@@ -14794,6 +14899,7 @@ def recompile(
                         undone = _undo_host_write(
                             host_repo, hook_snapshot, [script_abs]
                         )
+                        _record_host_result(home, script_abs, exc, ids=[record.id])
                         reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
                         result.entries.append(
                             RecompileEntry(
@@ -14802,6 +14908,7 @@ def recompile(
                         )
                         result.warnings.append(f"{script_abs}: {reason}")
                         continue
+                    _record_host_result(home, script_abs)
             result.hooks_reapplied.append(record.id)
             # D-3 completion: resync the record to the APPROVED bytes
             # this leg just (re-)applied — a standalone ledger commit,

@@ -229,6 +229,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "attention.class.broken-host",  # attention round: answer 7
         "attention.class.broken-stopped",  # attention round: answer 7
         "attention.class.broken-job",  # attention round: answer 7
+        "attention.class.host-commit-refused",  # OS-B9
         "attention.class.conflict-case-tampered",  # attention round: answer 7
         "attention.class.approved-pending",  # attention round: answer 7
         "attention.class.decided-overseer-run",  # attention round: answer 7
