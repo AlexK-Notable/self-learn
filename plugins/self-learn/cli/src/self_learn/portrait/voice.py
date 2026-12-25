@@ -16,9 +16,13 @@ from .. import user_model
 from ..scan import scan as secret_scan
 from . import foresight
 
+#: The product's own names for things. They are no way to name the person, and stay as they are.
+_NAMES = r"(?:the user model|the user-scope|the user scope)\b"
 #: Any of these may mean the person. On their page nobody is "they": the
 #: person is "you", and anyone else is named.
-THIRD = re.compile(r"\b(?:they|them|their|theirs|themself|themselves|the (?:user|person|owner))\b", re.IGNORECASE)
+THIRD = re.compile(rf"\b(?!{_NAMES})(?:they|them|their|theirs|themself|themselves|the (?:user|person|owner))\b", re.IGNORECASE)
+#: The one of them that a rewrite may keep where it stood: only the model can tell whom it means.
+_REFLEXIVE = re.compile(r"\bthemsel(?:f|ves)\b", re.IGNORECASE)
 _YOU = re.compile(r"\byou(?:r|rs|rself)?\b", re.IGNORECASE)
 _QUOTED = re.compile(r"`[^`]+`|\"[^\"]+\"|“[^”]+”")
 ID = re.compile(r"\b(?:um-[0-9a-f]{4}|(?:mo|lrn|case|stmt|chal|disc)-[0-9a-f]{8})\b")
@@ -26,8 +30,9 @@ TITLE_MAX = 160
 
 NOBODY_IS_THEY = """\
 The person is "you" and "your" throughout. Do not use "they", "them" or "their" for anyone or anything: name
-who or what is meant, "the agent", "the files". Not every "they" in the old text is the person, so read it with
-the words beside it. Call self-learn "self-learn", never "it"."""
+who or what is meant, in one word, "the agent", "the files". Not every "they" in the old text is the person, so read it with
+the words beside it. "Themselves" is "yourself" where it is the person, and stays where it is anyone or anything else.
+Call self-learn "self-learn", never "it"."""
 
 #: The same for what a session writes afresh, as :func:`faults` checks it.
 TO_THEM = """\
@@ -66,8 +71,8 @@ Where any part speaks about the person in the third person, give all three parts
 {NOBODY_IS_THEY}
 The title is one short sentence of at most {TITLE_MAX} characters that says "you". Limits stay one
 sentence beginning "Except", and null where there were none. Every other word stays, in the same order, and
-nothing is added or left out: "Does not want X" becomes "You do not want X". No ids, no praise, and never the words "ruled",
-"ratified", "stated" or "contradicted".
+nothing is added or left out: "Does not want X" becomes "You do not want X". An id like "case-..." that stands there
+stays too. Add no id, no praise, and never the words "ruled", "ratified", "stated" or "contradicted".
 
 Answer with one JSON object and nothing else, with every line you were given:
 {{"conclusions": [{{"id": "um-...", "title": "...", "because": "...", "limits": "..." or null}},
@@ -101,6 +106,11 @@ def about_them(text: str | None) -> bool:
     """Whether *text* may speak of the person as somebody else. What stands in
     quotation marks is somebody's own wording and is not asked about."""
     return bool(THIRD.search(_QUOTED.sub(" ", text or "")))
+
+
+def _said_about_them(text: str) -> bool:
+    """The same of a rewrite, whose "themselves" :func:`drift` has seen to."""
+    return about_them(_REFLEXIVE.sub(" ", text))
 
 
 _MIND = ("believed|believes|thought|thinks|guessed|guesses|predicted|predicts|assumed|assumes|expected|expects|concluded|concludes|"
@@ -145,7 +155,12 @@ def named(text: str | None, entries: dict[str, dict]) -> str | None:
 
 # ----------------------------------------------------- the same words as before
 
-_TOKEN = re.compile(_QUOTED.pattern + r"|(?:(?<!\w)[-+](?=\d))?\w+(?:['’.,:/@#-]\w+)*|[%$€£<>=&~]")
+#: What is compared letter by letter.
+_LITERAL = re.compile(_QUOTED.pattern + r"|\[[^\[\]]*\]")
+_TOKEN = re.compile(_LITERAL.pattern + rf"|\b(?i:{_NAMES})" + r"|(?:(?<!\w)[-+](?=\d))?\w+(?:['’.,:/@#-]\w+)*|[%$€£<>=&~\[\]]")
+#: The marks that can set a part of a sentence apart; every dash is the same one.
+_MARK = re.compile("[,:;()]|-+|[\u2013\u2014]")
+_TOKEN_OR_MARK = re.compile(_TOKEN.pattern + "|" + _MARK.pattern)
 _WHO = {"they": "<they>", "them": "<they>", "their": "<their>", "theirs": "<their>", "themself": "<themselves>",
         "themselves": "<themselves>", "you": "<you>", "your": "<your>", "yours": "<your>", "yourself": "<yourself>",
         "yourselves": "<yourself>"}
@@ -155,45 +170,45 @@ _FORMS = {"are": "is", "am": "is", "were": "was", "has": "have", "does": "do"}
 _WHOLE = {"cannot": ("can", "not"), "can't": ("can", "not"), "won't": ("will", "not"), "shan't": ("shall", "not")}
 _ENDS = {"n't": "not", "'re": "is", "'ve": "have", "'ll": "will", "'m": "is", "'d": "'d"}
 _IS = {"it's", "that's", "there's", "what's", "who's", "here's"}
-#: After one of these a line may have left "you" unsaid: "Minds the noise and wants it gone".
-_JOINS = {"and", "but", "or", "when", "if", "that", "what", "because", "who", "while", "so", "then", "until", "than",
-          "before", "after", "where", "how", "why", "which", "as"}
-#: Never part of the name that takes the place of a "they".
-_NOT_A_NAME = _JOINS | {"not", "no", "never", "none", "nor", "without", "only", "except", "is", "was", "have", "do"}
-_BEFORE_A_THING = {"a", "an", "the", "this", "that", "these", "those", "its", "<their>", "<your>", "any", "each", "every",
-                   "no", "all", "some", "many", "few"}
+#: The verbs that may lose or gain their "s" with a subject that changed: "the user wants", "you want". No word that
+#: may be several things ("logs", "asks", "uses"): "the user logs were deleted" is not "you log were deleted". "Works" is
+#: here all the same: what "the user works with" is said often, and "the user works" are hardly ever things.
+_VERBS = {"accepts", "approves", "believes", "comes", "decides", "distrusts", "enjoys", "expects", "gets", "gives", "goes", "keeps",
+          "knows", "lets", "makes", "owns", "prefers", "remembers", "says", "secures", "sees", "tells", "thinks", "wants",
+          "works", "writes"}
+#: Never the name that takes the place of a "they".
+_NOT_A_NAME = {"and", "but", "or", "when", "if", "that", "what", "because", "who", "while", "so", "then", "until", "than", "before",
+               "after", "where", "how", "why", "which", "as", "not", "no", "never", "none", "nor", "without", "only", "except", "is",
+               "was", "have", "do", "user", "owner"}
 
 
 class _Word(NamedTuple):
     text: str
     raw: str
-    opens: bool     #: nothing stands before it in its part of the sentence
-    thing: bool     #: a number, "the" or the like stands before it, so its "s" is a plural
 
 
-def _words(text: str) -> list[_Word]:
+def _words(text: str, marks: bool = False) -> list[_Word]:
     """*text* as the words that have to stay: without the articles, with
-    contractions written out, and one form for each way to name the person."""
-    raw: list[tuple[str, bool]] = []
-    end = 0
-    for m in _TOKEN.finditer(text):
-        raw.append((m[0], not raw or bool(re.search(r"[.,;:!?()\n—–]| - ", text[end:m.start()]))))
-        end = m.end()
+    contractions written out, and one form for each way to name the person;
+    with *marks*, each :data:`_MARK` between them too."""
+    raw = (_TOKEN_OR_MARK if marks else _TOKEN).findall(text)
     out: list[_Word] = []
-    before, n = "", 0
+    n = 0
     while n < len(raw):
-        said, opens = raw[n]
-        word = said if _QUOTED.fullmatch(said) else said.lower().replace("’", "'")
+        said = raw[n]
+        word = said if _LITERAL.fullmatch(said) else said.lower().replace("’", "'")
         person = word in ("the", "this") and n + 1 < len(raw) and re.fullmatch(
-            r"(?:user|person|owner)('s)?", raw[n + 1][0].lower().replace("’", "'"))
+            r"(?:user|person|owner)('s)?", raw[n + 1].lower().replace("’", "'"))
         if person:
-            n, said, parts = n + 1, f"{said} {raw[n + 1][0]}", ("<their>" if person[1] else "<they>",)
+            n, said, parts = n + 1, f"{said} {raw[n + 1]}", ("<their>" if person[1] else "<they>",)
         elif word in _WHOLE:
             parts = _WHOLE[word]
         elif word in _IS:
             parts = (word[:-2], "is")
-        elif _QUOTED.fullmatch(word):
+        elif _LITERAL.fullmatch(word):
             parts = (word,)
+        elif _MARK.fullmatch(word):
+            parts = ("-" if word[0] in "-\u2013\u2014" else word,)
         elif ending := next((e for e in _ENDS if word.endswith(e)), None):
             parts = (word.removesuffix(ending), _ENDS[ending])
         else:
@@ -201,9 +216,7 @@ def _words(text: str) -> list[_Word]:
         for part in parts:
             part = _FORMS.get(part, _WHO.get(part, part))
             if part not in ("a", "an", "the"):
-                out.append(_Word(part, said, opens or before in _JOINS, before in _BEFORE_A_THING or before[:1].isdigit()))
-                opens = False
-            before = part
+                out.append(_Word(part, said))
         n += 1
     return out
 
@@ -215,59 +228,76 @@ def _with_s(word: str) -> set[str]:
 
 
 def _same(old: _Word, new: _Word) -> bool:
-    if old.text == new.text or {old.text, new.text} in ({"'d", "had"}, {"'d", "would"}):
-        return True
-    return not (old.thing or new.thing) and (new.text in _with_s(old.text) or old.text in _with_s(new.text))
+    if old.text == new.text == "<themselves>":
+        return old.raw.lower() == new.raw.lower()
+    return old.text == new.text or {old.text, new.text} in ({"'d", "had"}, {"'d", "would"})
+
+
+def _to_you(old: _Word, new: _Word) -> bool:
+    return new.text == _TO_YOU.get(old.text) and (old.text != "<themselves>" or new.raw.lower() == "yourself")
+
+
+def _agree(old: str, new: str) -> bool:
+    """"wants" as "want", where the subject before it changed."""
+    return old in _VERBS and old in _with_s(new)
 
 
 def drift(old: str, new: str, context: str = "") -> str | None:
     """How *new* says something else than *old*. It has to be the same words in
-    the same order, but for the person becoming "you", the form of a verb that
-    goes with that, and a "they" or "it" that becomes a name found in *old* or
-    in *context*. Whether that is the right name only a reader can tell."""
+    the same order, but for the person becoming "you", also before the verb
+    *old* begins with; a "they" or "it" that becomes one word, a
+    name found in *old* or in *context*; and one of :data:`_VERBS` right after
+    either. "The user" becomes "you" and nothing else. Beside a "themselves"
+    that stays, every :data:`_MARK` stays as well: "The user said the agents themselves
+    signed" is not "You, said the agents themselves, signed". Whether that is
+    the right name, and whether a "themselves" is the person, only a reader can
+    tell."""
     if lost := [q for q in _QUOTED.findall(old) if q not in new]:
         return f"changes quoted words: {lost[0]}"
-    was, now = _words(old), _words(new)
+    marks = bool(_REFLEXIVE.search(_QUOTED.sub(" ", new)))
+    was, now = _words(old, marks), _words(new, marks)
     names = {"agent", "agents", "self-learn"} | {w.text for w in [*was, *_words(context)]}
-    names = {w for w in names | {s for w in names for s in _with_s(w)} if w not in _NOT_A_NAME and w[0] != "<"}
+    names |= {s for w in names for s in _with_s(w)}
     names |= {w[:-1] for w in names if len(w) > 3 and w[-1] == "s"}
-    here, furthest = {0}, 0  # how much of *now* the first words of *was* can account for
-    for at in range(len(was) + 1):
-        word = was[at] if at < len(was) else None
-        for n in sorted(here):
-            if word and word.opens and n < len(now) and now[n].text == "<you>":
-                here.add(n + 1)
-                if n == at == 0 and now[1:] and now[1].text in ("is", "was"):
-                    here.add(2)  # "Careful with glue" is "You are careful with glue"
-            if word and word.text == "own" and n < len(now) and now[n].text == "<your>":
-                here.add(n + 1)
-        if word is None:
-            break
-        after = {n + 1 for n in here if n < len(now) and (_same(word, now[n]) or now[n].text == _TO_YOU.get(word.text))}
-        if word.text in ("<they>", "<their>", "it", "its"):
-            for n in here:
-                for m in range(n, min(n + 4, len(now))):
-                    if now[m].text not in names:
-                        break
-                    after.add(m + 1)
+    names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[]" and not _MARK.fullmatch(w)}
+    # How much of *now* the first words of *was* can account for, and whether a verb there may lose or gain its "s".
+    here: set[tuple[int, str]] = {(0, "")}
+    if was and now and now[0].text == "<you>" and was[0].text in _VERBS | {"do", "have", "is", "was"}:
+        here.add((1, "loses"))  # "Wants glue"
+    for at, word in enumerate(was):
+        after: set[tuple[int, str]] = set()
+        said = word.raw.lower()
+        for n, verb in here:
+            if n == len(now):
+                continue
+            if _to_you(word, now[n]):
+                after.add((n + 1, "loses" if said in ("the user", "the person", "the owner") else ""))
+            elif _same(word, now[n]) or verb and _agree(word.text, now[n].text) or verb == "either" and _agree(now[n].text, word.text):
+                after.add((n + 1, ""))
+            if word.text in ("<they>", "<their>", "it", "its") and not said.startswith(("the ", "this ")) and now[n].text in names:
+                after.add((n + 1, "either" if said in ("they", "it") else ""))
         if not after:
+            where = f'from "{" ".join(w.raw for w in was[at:at + 4])}" on'
             break
-        here, furthest = after, at + 1
-    if furthest == len(was) and len(now) in here:
-        return None
-    where = f'from "{" ".join(w.raw for w in was[furthest:furthest + 4])}" on' if furthest < len(was) else "by adding to the end"
-    return (f"changes the words {where}. Keep every word, in the same order; only who it speaks to, the verb that goes "
-            'with it, and a "they" or "it" that needs a name may change')
+        here = after
+    else:
+        if any(n == len(now) for n, _ in here):
+            return None
+        where = "by adding to the end"
+    return (f"changes the words {where}. Keep every word{', comma, bracket, dash and colon' if marks else ''}, in the same order; only who "
+            'it speaks to, the verb right after it, and a "they" or "it" that needs a name, of one word, may change')
 
 
 def _faults(what: str, old: str, new: str, context: str = "") -> list[str]:
     wrong = []
-    if about_them(new):
+    if _said_about_them(new):
         wrong.append(f'{what} says "they", "them", "their" or "the user"; the person is "you", and anyone else is named')
     if change := drift(old, new, context):
         wrong.append(f"{what} {change}")
-    if ID.search(new) and not ID.search(old):
-        wrong.append(f"{what} names an id")
+    if ID.findall(new) != ID.findall(old):
+        wrong.append(f"{what} names an id that was not there, or not one that was")
+    if _SELF.search(_QUOTED.sub(" ", new)):
+        wrong.append(f'{what} calls self-learn "it", or may; say "self-learn", or name what "it" is')
     if secret_scan(new):
         wrong.append(f"{what} holds something that looks like a secret")
     return wrong
@@ -290,12 +320,16 @@ def told(item: dict, situation: str, said: str | None = None) -> tuple[str, list
 
 def situation(moment: dict) -> str | None:
     """What was going on, as their page says it."""
-    text = moment.get("told")
-    return text if text and not about_them(text) else moment.get("situation")
+    return _usable(moment.get("told")) or moment.get("situation")
+
+
+def _usable(text: Any) -> str | None:
+    """A stored rewrite, unless it breaks the rules of today."""
+    return text if isinstance(text, str) and text and not _said_about_them(text) else None
 
 
 def untold(moment: dict) -> bool:
-    return about_them(situation(moment))
+    return about_them(moment.get("situation")) and not _usable(moment.get("told"))
 
 
 # ------------------------------------------------------------------ a line
@@ -366,9 +400,12 @@ def sorting(item: dict, guess: dict) -> tuple[dict[str, Any], list[str]]:
 
 def guess_part(guess: dict, key: str) -> str | None:
     """One of :data:`PARTS`, as their page says it."""
+    return _retelling(guess, key) or guess.get(key)
+
+
+def _retelling(guess: dict, key: str) -> str | None:
     said = guess.get("told")
-    text = said.get(key) if isinstance(said, dict) else None
-    return text if text and not about_them(text) else guess.get(key)
+    return _usable(said.get(key)) if isinstance(said, dict) else None
 
 
 def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
@@ -378,11 +415,11 @@ def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
     context = " ".join(str(guess.get(key) or "") for key in PARTS)
     found = {key: _line(given, key) for key in PARTS if about_them(guess.get(key))}
     return {key: text for key, text in found.items()
-            if text and not _faults(key, guess[key], text, context) and not faults(key, text)}
+            if text and not _faults(key, guess[key], text, context) and not faults(key, _REFLEXIVE.sub(" ", text))}
 
 
 def unretold(guess: dict) -> list[str]:
-    return [key for key in PARTS if about_them(guess_part(guess, key))]
+    return [key for key in PARTS if about_them(guess.get(key)) and not _retelling(guess, key)]
 
 
 def retold(item: dict, guess: dict) -> tuple[dict[str, str], list[str]]:

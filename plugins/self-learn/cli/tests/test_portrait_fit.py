@@ -343,7 +343,7 @@ def test_a_batch_that_failed_in_the_distil_is_not_tried_again_that_night(home, m
     new = user_model.show(home)["containers"]["F"][0]["id"]
     assert sum(new in p for p in tried) == calls
     assert len(sent.judged) == (1 if failure == "timeout" else 0)  # the rest of the night's work goes on, or stops
-    assert done["problem"] == "no answer"
+    assert done["problem"] == ("no answer" if failure == "login" else "no answer. The next run tries again.")
 
 
 def test_a_failure_on_the_last_call_of_the_night_is_said(home, monkeypatch):  # noqa: F811

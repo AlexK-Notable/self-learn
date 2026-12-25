@@ -6,6 +6,7 @@ of added to, or a stubborn text costing a call every night."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta
@@ -86,7 +87,7 @@ def test_an_older_telling_that_breaks_the_rules_is_done_again(home, monkeypatch)
 @pytest.mark.parametrize("old, new", [
     (THEIRS, YOURS),
     ("Steps were held for their approval, and they were away.", "Steps were held for your approval, and you were away."),
-    ("The user has two printers, and wants them idle.", "You have two printers, and want the printers idle."),
+    ("The user has two printers, and wanted them idle.", "You have two printers, and wanted the printers idle."),
     ("Offered five styles, they said the page's words, such as \"You did.\", made no sense to them.",
      "Offered five styles, you said the page's words, such as \"You did.\", made no sense to you."),
     ("They were stepping away while the build ran, and lined up fixes for when it finished.",
@@ -97,7 +98,7 @@ def test_a_faithful_rewrite_is_accepted(old, new):
 
 
 @pytest.mark.parametrize("new, fault", [
-    (YOURS.replace("yourself", "themselves"), 'says "they"'), (YOURS.replace("9", "10"), "changes the words"),
+    (YOURS.replace("yourself", "they"), 'says "they"'), (YOURS.replace("9", "10"), "changes the words"),
     (YOURS.replace("the agent", "the user"), 'says "they"'),
     ("You shut down the machine at 9 and asked the agent for 2 tests.", "changes the words"),
     ("You shut at 9 with 2.", "changes the words"), (YOURS + " Later you regretted losing several hours of careful printing work.", "changes the words"),
@@ -128,12 +129,166 @@ def test_a_rewrite_never_says_the_opposite_or_something_else(old, new):
 @pytest.mark.parametrize("old, new", [
     ("They don't want it, and doesn't matter why.", "You do not want it, and don't matter why."),
     ("Does not want automatic updates", "You do not want automatic updates"),
-    ("Careful with glue, hates waiting", "You are careful with glue, hate waiting"),
+    ("Is careful with glue", "You are careful with glue"),
     ("They've asked the agents, but they hadn't finished.", "You have asked the agents, but the agents had not finished."),
     ("Asked how it went, they said the owner's printer was idle.", "Asked how it went, you said your printer was idle."),
-    ("Minds the phrasing: wants what is at stake, never the user's fault", "You mind the phrasing: you want what is at stake, never your fault")])
+    ("Wants what is at stake, never the user's fault", "You want what is at stake, never your fault")])
 def test_a_rewrite_may_change_who_it_speaks_to_and_the_verb_with_it(old, new):
     assert voice.told({"told": new}, old) == (new, [])
+
+
+def verdicts(old, new):
+    """Whether each way in lets *new* through as a rewrite of *old*."""
+    line = {"title": "You bind books", "because": old, "limits": None}
+    return {not voice.told({"told": new}, old)[1], not voice.retold({"because": new}, {"because": old})[1],
+            voice.told_at_once({"because": old}, {"because": new}) == {"because": new}, not voice.reworded({**line, "because": new}, line)[1]}
+
+
+@pytest.mark.parametrize("old, new, fine", [  # the twelve probes of the review
+    # 1 and 2: only the model can tell whom "themselves" means, so it may keep the word or write "yourself"; code trusts either.
+    ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive themselves.", True),
+    ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive yourself.", True),
+    ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it themselves.", True),
+    ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it yourself.", True),
+    # 3 and 4 are the same case: nothing in the word itself tells them from 1 and 2, so the same rule accepts them too.
+    ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove themselves.", True),
+    ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in themselves.", True),
+    ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove yourself.", True),
+    ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in yourself.", True),
+    ("They asked whether agents could see their files.", "You asked whether agents could see their files.", False),
+    ("They asked whether the agents could help them.", "You asked whether the agents could help them.", False),
+    ("They asked whether agents could see what they wrote.", "You asked whether agents could see what they wrote.", False),
+    ("They let agents change passwords themselves.", "You let agents change passwords themselves.", True),
+    ("They wanted the agents to keep backups themselves.", "You wanted the agents to keep backup themselves.", False),
+    ("They won't delete the file. They let agents read it.", "You won't delete the file. You let agents read the file and delete it.", False),
+    ("They labeled the user model [logs].", "You labeled the user model [log].", False),
+    ("They asked whether agents could update the user model themselves.", "You asked whether agents could update the user model themselves.", True)])
+def test_what_the_review_tried(old, new, fine):
+    assert verdicts(old, new) == {fine}
+    if fine:
+        m = {"situation": old, "told": new}
+        assert voice.situation(m) == new and not voice.untold(m)
+        guess = {"because": old, "told": {"because": new}}
+        assert voice.guess_part(guess, "because") == new and voice.unretold(guess) == []
+
+
+@pytest.mark.parametrize("old, new", [  # each let a word in that nobody said
+    ("The agent checked the jars and deleted them. They left.", "The agent checked the jars and you deleted the jars. You left."),
+    ("They kept notes and logs.", "You kept notes and you log."),
+    ("They won't delete the file. They let agents read it.", "You won't delete the file. You let agents read the file delete it."),
+    ("The user logs were deleted.", "You log were deleted."),
+    ("The agent stopped, checked it and left. They left.", "The agent stopped, you checked it and left. You left."),
+    ("The agent left. Deleted the jars. They left.", "The agent left. You deleted the jars. You left."),
+    ("The agent waited when asked. They left.", "The agent waited when you asked. You left."), ("The agent had a plan: delete it. They left.", "The agent had a plan: you delete it. You left."),
+    ("The agent used own keys. They left.", "The agent used your own keys. You left."), ("The user trusts were checked.", "You trust were checked."), ("Logs were deleted. They left.", "You log were deleted. You left."),
+    ("The agent deleted the jars. They left.", "You the agent deleted the jars. You left."), ("Agents left. They left.", "You agents left. You left."),
+    ("Asked, the agent left. They left.", "You asked, the agent left. You left."),
+    ("They gave it logs.", "You gave the agents log."), ("They sent the file and the jar. The agent opened it.", "You sent the file and the jar. The agent opened the file jar."),
+    ("They told the research agents that they had keys.", "You told the research agents that the research agents had keys."),
+    # The same with a "themselves" that stays: it lets no other word in.
+    ("The agent sorted the jars and moved the labels themselves. They left.", "The agent sorted the jars and you moved the labels themselves. You left."),
+    ("They won't delete the file. They let agents read it themselves.", "You won't delete the file. You let agents read the file delete it themselves."),
+    ("They won't delete the file. They let agents read it themselves.", "You won't delete the file. You let agents read delete file themselves."),
+    ("They wanted the agents to keep notes and logs themselves.", "You wanted the agents to keep notes and you log themselves.")])
+def test_no_word_is_added_and_nobody_gets_the_act_of_another(old, new):
+    assert verdicts(old, new) == {False}
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They fixed it themselves.", "You fixed it themself."), ("They fixed it themselves.", "You fixed it the agents."),
+    ("They fixed it themselves.", "You fixed it."), ("They fixed it themselves.", "You fixed it themselves [the agents]."),
+    ("They fixed it themselves.", "You fixed it yourselves."), ("They fixed it.", "You fixed it themselves."), ("They fixed it.", "You fixed it yourself."),
+    ("They asked the agents.", "You asked themselves."), ("They fixed it themselves with glue.", "You fixed it with glue themselves."),
+    ("They changed the user model.", "You changed the owner model."), ("They changed the user model.", "You changed the user models."),
+    ("They changed the user model.", "You changed your model."), ("They changed the user model.", "You changed you model."),
+    ("They changed the user model.", "You changed user model."), ("They read the user scope.", "You read the user-scope."),
+    ("They read the user guide.", "You read the user guide."), ("They saw the user-requested part.", "You saw the user-requested part."),
+    ("They copied the user settings.", "You copied the owner settings."), ("They kept notes and logs.", "You kept notes and log."),
+    ("They keep the jars.", "You keep the jar."), ("They bind books.", "You bind book."), ("They want jars.", "You wants jars."), ("The user put jars away.", "You puts jars away."),
+    ("The user let the jars go.", "You lets the jars go."), ("They saw that the clerk keeps jars.", "You saw that the clerk keep jars."),
+    ("They wanted it gone, see case-0000000a.", "You wanted case-0000000a gone, see case-0000000a."),
+    ("They read note [A].", "You read note."), ("They read note [A].", "You read note []."), ("They read note [A].", "You read note [an]."),
+    ("They read note [Old].", "You read note [old]."), ("They read note [it].", "You read note [the note]."),
+    ("They read 'note [A]'.", "You read 'note'."), ("They read note [A] twice.", "You read [A] note twice."),
+    ("They read the note.", "You read the note]."), ("They read the note.", "You read [the note]."),
+    ("The old books and new jars fell, so someone had to sort them.", "The old books and new jars fell, so someone had to sort the books and jars."),
+    ("They did not think it worked.", "You did not think the agent not worked."),
+    ("They told a user to wait, and they left.", "You told a user to wait, and user left."),
+    ("They wanted the note gone (case-0000000a).", "You wanted the note gone (case-0000000as)."),
+    ("They wanted the note gone (case-0000000a).", "You wanted the note gone."),
+    ("They wanted case-0000000a, not case-0000000b.", "You wanted case-0000000b, not case-0000000a.")])
+def test_nothing_else_changes_beside_what_is_kept(old, new):
+    assert verdicts(old, new) == {False}
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They changed the user model.", "You changed the user model."), ("They wanted the user-scope note.", "You wanted the user-scope note."),
+    ("They asked for user scope.", "You asked for user scope."), ("They read the user scope.", "You read the user scope."),
+    ("The user wants jars.", "You want jars."), ("They think it works.", "You think the agents work."), ("They say they work.", "You say the agent works."),
+    ("They had a guide for every agent the user works with.", "You had a guide for every agent you work with."), ("Wants their jars.", "You want your jars."),
+    ("They told the agents that they had keys.", "You told the agents that the agents had keys."),
+    ("They read note [A] in 'box [the red]'.", "You read note [A] in 'box [the red]'.")])
+def test_the_names_of_things_and_a_verb_beside_a_changed_subject(old, new):
+    assert verdicts(old, new) == {True}
+
+
+@pytest.mark.parametrize("old, new", [  # the shapes of the eight texts that were refused on every run, in other words
+    ("The agent offered two ways of letting scripts rename themselves, way A and the bolder way B.",
+     "The agent offered two ways of letting scripts rename themselves, way A and the bolder way B."),
+    ("The agent asked whether the shop's two helpers, the binder and the gluer, could write labels themselves. Only the person could until then.",
+     "The agent asked whether the shop's two helpers, the binder and the gluer, could write labels themselves. Only you could until then."),
+    ("They had asked whether helpers must fetch a jar or box themselves after a sale.",
+     "You had asked whether helpers must fetch a jar or box themselves after a sale."),
+    ("They were painting the sign, and wanted the clerks to see themselves as hosts.",
+     "You were painting the sign, and wanted the clerks to see themselves as hosts."),
+    ("The agent asked for their shelf whether sorting could change the labels themselves. It had just begun.",
+     "The agent asked for your shelf whether sorting could change the labels themselves. It had just begun."),
+    ("They think helpers should do whatever work they can do themselves.", "You think helpers should do whatever work helpers can do themselves."),
+    ("On Monday the user said sales do not concern them; the clerk closed the user-scope note.",
+     "On Monday you said sales do not concern you; the clerk closed the user-scope note."),
+    ("They took the advice: draw up the user model for every helper the user works with, so they stop repeating themselves.",
+     "You took the advice: draw up the user model for every helper you work with, so you stop repeating yourself.")])
+def test_the_eight_that_were_stuck_pass(old, new):
+    assert verdicts(old, new) == {True}
+
+
+@pytest.mark.parametrize("old, new, fine", [  # the review's last two, each with the retelling that is right
+    ("The user model recommended a delay. The user approved the release.", "The user model recommended a delay. The user model approved the release.", False),
+    ("The user model recommended a delay. The user approved the release.", "The user model recommended a delay. You approved the release.", True),
+    ("The user said the agents themselves signed the form.", "You, said the agents themselves, signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You (said the agents themselves) signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You - said the agents themselves - signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You \u2013 said the agents themselves \u2013 signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You\u2014said the agents themselves\u2014signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You: said the agents themselves signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You said the agents themselves; signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You said the agents themselves signed the form.", True),
+    ("The user said (twice) the agents themselves signed - in ink: the form; it held.",
+     "You said (twice) the agents themselves signed \u2014 in ink: the form; it held.", True)])
+def test_the_user_is_only_you_and_marks_stay_beside_a_themselves(old, new, fine):
+    assert verdicts(old, new) == {fine}
+
+
+def test_an_id_that_stands_in_a_line_stays(home, monkeypatch):  # noqa: F811
+    entry = add(home, *(ids := seed(home)), judged=ids, **ACTS)
+    old = {"title": "Wants the note gone", "because": "The user dropped the user-scope note (case-0000000a).", "limits": None}
+    new = {"title": "You want the note gone", "because": "You dropped the user-scope note (case-0000000a).", "limits": None}
+    user_model.revise(home, lambda c: c["D"][-1].update(old), by="distiller", message="seed")
+    model(monkeypatch, answers({"id": entry, **new}))
+    done = job.refresh_words(home)
+    assert (done["reworded"], done["refused"], todo(done)) == (1, [], {})
+    assert {k: held(home, entry).get(k) for k in new} == new
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They read the guide self-learn recommended. It guessed wrong.", "You read the guide self-learn recommended. It guessed wrong."),
+    ("They read the guide it predicted.", "You read the guide it predicted.")])
+def test_a_rewrite_never_calls_self_learn_it_whenever_it_is_made(old, new):
+    fixed = new.replace("It guessed", "Self-learn guessed").replace("it predicted", "self-learn predicted")
+    for text, fine in ((new, False), (fixed, True)):
+        assert bool(voice.told_at_once({"because": old}, {"because": text})) is fine
+        for wrong in (voice.told({"told": text}, old)[1], voice.retold({"because": text}, {"because": old})[1]):
+            assert any('self-learn "it"' in w for w in wrong) is not fine
 
 
 def test_quoted_words_stay_as_they_were():
@@ -426,6 +581,117 @@ def test_a_stubborn_text_is_given_up_on_after_three_nights_but_not_by_hand(home,
     model(monkeypatch, told((bad, YOURS)))
     assert job.refresh_words(home)["told"] == 1 and moments.load(home).moments[bad]["told"] == YOURS
     assert json.loads((page.cache_dir(home) / "word-tries.json").read_text()) == {}
+
+
+def test_a_failure_says_whether_the_next_run_tries_again(home, monkeypatch):  # noqa: F811
+    (bad,) = seed(home, 1, situation=THEIRS)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    monkeypatch.setattr(fit, "answer", lambda *_a, **_k: json.dumps(told((bad, "They did."))))
+    nights = [job.run(home, now=n * 1e9) for n in (1, 2, 3)]
+    again = "could not be used for 1 moment. The next run tries again."
+    for night in nights[:2]:
+        assert again in night["reason"] and todo(night["words"]) == {"situations": 1}
+    third, by_hand = nights[2], job.refresh_words(home)  # by hand it fails a fourth time
+    for problem, words in ((third["reason"], third["words"]), (by_hand["problem"], by_hand)):
+        assert "the nights leave it alone until the instructions for it change" in problem and "refresh-words" in problem
+        assert "next run" not in fit.describe(words) and (words["given_up"], todo(words)) == (1, {})
+    seed(home, 1, start=3, situation=THEIRS)
+    both = job.refresh_words(home)
+    assert "for 2 moments. The next run tries 1 of them again. The other failed 3 times or more" in both["problem"]
+    assert (both["given_up"], todo(both)) == (1, {"situations": 1})
+
+
+def test_a_text_given_up_on_gets_another_chance_when_the_instructions_change(home, monkeypatch):  # noqa: F811
+    (bad,) = seed(home, 1, situation=THEIRS)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    model(monkeypatch, *[told((bad, "They did."))] * 6)
+    for n in range(1, 4):
+        job.run(home, now=n * 1e9)
+    assert job.run(home, now=4e9)["words"]["given_up"] == 1  # the same instructions: no call
+    monkeypatch.setattr(fit, "_STEPS", tuple(s._replace(doctrine=s.doctrine + " Better said.") for s in fit._STEPS))
+    model(monkeypatch, told((bad, YOURS)))
+    words = job.run(home, now=5e9)["words"]
+    assert (words["told"], words["given_up"]) == (1, 0)
+
+
+@pytest.mark.parametrize("a_night, calls", [(1, [1, 1, 1, 1, 1, 1, 0, 0]), (2, [2, 2, 2, 0, 0]), (3, [2, 2, 2, 0, 0])])
+def test_a_short_night_leaves_the_retry_to_the_next_and_still_counts(home, monkeypatch, a_night, calls):  # noqa: F811
+    good, bad = seed(home, 2, situation=THEIRS)
+    prompts = model(monkeypatch, told((good, YOURS), (bad, "They did.")), *[told((bad, "They did."))] * 5)
+    nights = [fit.refresh(home, calls=a_night) for _ in calls]
+    assert [n["calls"] for n in nights] == calls and nights[-1]["given_up"] == 1
+    assert 'says "they"' in prompts[1].partition("COULD NOT")[2] and good not in prompts[1]  # what was wrong is said, whenever it is asked
+    assert sum(n["told"] for n in nights) == 1 and moments.load(home).moments[good]["told"] == YOURS
+    assert sum("leave it alone" in (n["problem"] or "") for n in nights) == 1
+    assert sum("next run tries again" in (n["problem"] or "") for n in nights) == 2
+
+
+def test_a_newcomer_every_night_does_not_keep_an_older_failure_from_counting(home, monkeypatch):  # noqa: F811
+    (old,) = seed(home, 1, situation=THEIRS)
+    prompts = []
+
+    def bad(_home, *, prompt, **_kw):
+        prompts.append(prompt)
+        return json.dumps({"moments": [{"id": i, "told": "They did."} for i in re.findall(r"^(mo-\w+)  ", prompt, re.M)]})
+
+    monkeypatch.setattr(fit, "answer", bad)
+    nights = []
+    for n in range(2, 12):
+        seed(home, 1, start=n, situation=THEIRS)
+        nights.append(fit.refresh(home, calls=1))
+    assert [n["calls"] for n in nights] == [1] * 10
+    assert [old in p for p in prompts] == [True] * 6 + [False] * 4  # two answers a failure, three failures
+    assert [n["given_up"] for n in nights] == [0] * 5 + [2, 3, 4, 5, 6] and "The next run" in nights[1]["problem"]
+    assert "The other 2 failed 3 times or more: the nights leave them alone" in nights[5]["problem"]
+
+
+def test_a_retry_left_to_the_next_night_can_still_be_right(home, monkeypatch):  # noqa: F811
+    ids = seed(home, 2, situation=THEIRS)
+    model(monkeypatch, told((ids[0], YOURS), (ids[1], "They did.")), told((ids[1], YOURS)))
+    assert [fit.refresh(home, calls=1)["told"] for _ in range(3)] == [0, 2, 0]
+    more = seed(home, 1, start=9, situation=THEIRS)
+    prompts = model(monkeypatch, told((more[0], "They did.")), told((more[0], YOURS)))
+    assert fit.refresh(home, calls=2)["told"] == 1 and "COULD NOT" not in prompts[0]  # nothing is left over from before
+
+
+def before(step, text):
+    """The name a piece of work had before its instructions counted."""
+    return hashlib.sha256(f"{step}\n{text}".encode()).hexdigest()[:16]
+
+
+def test_what_was_given_up_on_or_paid_for_before_an_update_is_still_known(home, monkeypatch):  # noqa: F811
+    steps = {s.name: s for s in fit._STEPS}
+    folder = page.cache_dir(home)
+    (guess,) = predictions(home, {"verdict": "same"})
+    unphrased = add(home, guess)
+    (given_up, paid, stale) = seed(home, 3, start=5, situation=THEIRS)
+    known = moments.load(home).moments
+    texts = {"sort": fit._to_sort(by_moment(home)[guess], known), "phrases": fit._to_phrase(held(home, unphrased), known),
+             **{i: fit._to_tell(known[i], known) for i in (given_up, paid, stale)}}
+    (folder / "answers").mkdir(parents=True)
+    counts = {before("sort", texts["sort"]): 3, before("phrases", texts["phrases"]): 3, before("told", texts[given_up]): 3}
+    (folder / "word-tries.json").write_text(json.dumps(counts))
+    (folder / "answers" / before("told", texts[paid])).write_text(json.dumps([{"id": paid, "told": YOURS}]))
+    (folder / "answers" / before("told", texts[stale])).write_text(json.dumps([{"id": stale, "told": "They did."}]))
+    prompts = model(monkeypatch, told((given_up, YOURS)), told((stale, YOURS)))
+    done = fit.refresh(home, calls=4)
+    # Those instructions are the same as before, so what failed under them is not asked again; "told" has new ones.
+    # When one of these three is reworded, take its line out of `fit._FIRST` and out of here.
+    assert {s for s in steps if fit._counted(steps[s], "x") == before(s, "x")} == {"phrases", "fit", "sort"}
+    assert (done["calls"], done["told"], done["given_up"], todo(done)) == (2, 3, 2, {})
+    assert [[i in p for i in (given_up, paid, stale)] for p in prompts] == [[True, False, False], [False, False, True]]
+
+
+@pytest.mark.parametrize("reply", [{}, {"moments": "?"}, "no JSON", []])
+def test_an_answer_that_cannot_be_read_is_also_said_to_be_given_up_on(home, monkeypatch, reply):  # noqa: F811
+    seed(home, 1, situation=THEIRS)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    model(monkeypatch, *[reply] * 6)
+    nights = [job.run(home, now=n * 1e9) for n in range(1, 5)]
+    assert [n["words"]["calls"] for n in nights] == [2, 2, 2, 0]
+    assert all("The next run tries again." in n["reason"] and "The answer" in n["reason"] for n in nights[:2])
+    assert "The answer" in nights[2]["reason"] and "the nights leave it alone" in nights[2]["reason"]
+    assert "next run" not in nights[2]["reason"]
 
 
 def test_the_third_failure_of_a_night_is_still_said(home, monkeypatch):  # noqa: F811

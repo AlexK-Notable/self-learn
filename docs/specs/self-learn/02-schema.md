@@ -6649,12 +6649,23 @@ from and the times it did not hold.
     later, in a new row.
   - *The check* on every such rewrite: it must hold the same words, numbers and
     quoted words in the same order. Only four things may differ: the person
-    becomes "you", also where a line left that unsaid; a verb takes the form that goes with
-    it; "they" or "it" becomes a name that stands in the text itself or beside
+    becomes "you", also before the verb a text begins with ("Wants glue"), and nowhere else; a verb
+    of a fixed list, right after a subject that changed, takes the form that goes with
+    it; "they" or "it" becomes one word, a name that stands in the text itself or beside
     it ("the agent", "the books"); an article or a contraction. So a lost "not", two swapped
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
+  - *What is compared letter by letter* (S-NEXT-op-words). The product's own names "the user
+    model", "the user-scope ..." and "the user scope" are names of things and stay; any other "the
+    user" is the person. What stands in square brackets, and every id, stays as it was. A noun never
+    loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" may stay
+    where it stood or become "yourself", and nothing else may change on its account: only the model can tell
+    whom it means. Beside one that stays, every comma, colon, semicolon, round bracket and dash stays where
+    it was too (all dashes count as one): "The user said the agents
+    themselves signed" is not "You, said the agents themselves, signed". A full stop is not compared.
+    An explicit "the user" becomes "you" and never a name, not even one of the product's own. A rewrite may not call self-learn "it", whenever it
+    is made; what is stored already is not checked for that again.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
     under the same checks, with "you" in the title. It keeps its id, `r`,
@@ -6690,7 +6701,14 @@ from and the times it did not hold.
   twice. Two answers that cannot be used are a problem like a failed call: the
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
-  work to do) until somebody runs the verb.
+  work to do) until somebody runs the verb, or the instructions for that kind of work
+  change: then the nights try it again, three times at most (S-NEXT-op-words). The message of
+  the run in which it failed for the third time already says so, and counts it in `given_up`, not
+  under what the next run goes on with; so does a run by hand that fails on it once more. When the
+  night has no call left for the second answer, the next night's answer is the second, with
+  what was wrong with the first, and the failure is counted then. The good answers beside it wait in the cache.
+  Failures are counted for each kind of work under its instructions, and paid answers are kept whatever the
+  instructions, and checked before they are used.
 - **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
   steward's and overseer's cases (§3a.2) whose frozen text still checks out.
   Each case counts once for each conclusion in `Dependencies.user_model`.
