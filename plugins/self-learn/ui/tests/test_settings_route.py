@@ -742,6 +742,6 @@ def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) 
     client, _ = make_client(sb)
     r = client.get("/settings?group=limits")
     row = _row_html(r.text, "setting-row-occasions-route")
-    assert "In use: the API key. Key present: yes. Spent this month: about $0.00 of $200.00." in row
+    assert "In use: the API key. API key present: yes. Spent on the key this month: about $0.00 of $200.00." in row
     assert "placeholder-ours" not in r.text
     assert "data-setting-now" not in _row_html(r.text, "setting-row-occasions-api_monthly_usd")

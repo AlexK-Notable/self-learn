@@ -15,6 +15,7 @@ from self_learn.invocation_sdk import backend
 from self_learn.mining import sources
 from self_learn.occasions import call, land, pieces, presence, spend, store
 from self_learn.primitives import fsops
+from self_learn.provider import ProviderRefused
 from support import make_home
 from test_skill_loads import _write, _write_always_loaded
 
@@ -230,8 +231,8 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
         backend.options_kwargs(fake.specs[-1])["env"][key] for key in ("ANTHROPIC_API_KEY", "SELF_LEARN_ANTHROPIC_API_KEY"))
     assert call.answer(home, job="checker", **kwargs).text == "paid"
     paid = fake.specs[-1]
-    env = backend.options_kwargs(paid)["env"]
-    assert env["ANTHROPIC_API_KEY"] == "placeholder" and not env["SELF_LEARN_ANTHROPIC_API_KEY"]
+    with pytest.raises(ProviderRefused, match="not booked"):  # it is settled: one booking, one launch
+        backend.options_kwargs(paid)
     assert os.environ["ANTHROPIC_API_KEY"] == "ambient"
     with pytest.raises(call.CallFailed) as exc:
         call.answer(home, job="reader", **kwargs)

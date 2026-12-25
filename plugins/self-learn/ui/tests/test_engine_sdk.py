@@ -510,27 +510,49 @@ async def test_hung_interrupt_then_hung_disconnect_still_returns() -> None:
 
 async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """S-NEXT-billing: the reader's key is for the nightly reader alone, and
-    once there is one an exported ANTHROPIC_API_KEY is left out here too."""
-    dump = tmp_path / "child-env.json"
+    once there is one, or the route is `api`, an exported ANTHROPIC_API_KEY is
+    left out here too: of the session and of the SDK's version check before it."""
+    from self_learn.occasions import billing
+    from self_learn_ui import cli
+
+    names, ours, theirs = (billing.KEY_ENV, "ANTHROPIC_API_KEY"), "placeholder-ours", "placeholder-theirs"
+    seen = tmp_path / "launches"
     shim = tmp_path / "claude"
+    # Each launch notes whose key it was given, never its environment.
     shim.write_text(
-        f"#!{sys.executable}\nimport json, os\n"
-        f"open({str(dump)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        f"whose = {{None: 'none', '': 'none', {ours!r}: 'ours', {theirs!r}: 'theirs'}}\n"
+        f"row = [whose.get(os.environ.get(name), 'another') for name in {names!r}]\n"
+        f"open({str(seen)!r}, 'a').write(json.dumps(row) + '\\n')\n"
+        "if '-v' in sys.argv:\n    print('2.1.358 (Claude Code)', flush=True)\n    sys.exit()\n"
         f"os.execv({sys.executable!r}, [{sys.executable!r}, {str(FAKE_CLI)!r}])\n"
     )
     shim.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setattr(billing, "_held", None)
+    monkeypatch.delenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", raising=False)
 
-    async def child_env() -> dict[str, str]:
+    async def launched(*, enter: bool = True) -> list[list[str]]:
+        if enter:
+            assert cli.main(["paths", "--json"]) == 0
+        seen.unlink(missing_ok=True)
         engine = SdkPaneEngine(model="claude-sonnet-5", max_turns=5, max_budget_usd=1.0, cli_path=shim,
                                canon_read_roots_fn=lambda: [])
         try:
             await _drain(engine.start(_ctx(tmp_path, "happy_path")))
         finally:
             await engine.close()
-        return json.loads(dump.read_text())
+        return [json.loads(line) for line in seen.read_text().splitlines()]
 
-    monkeypatch.delenv("SELF_LEARN_ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-theirs")
-    assert (await child_env())["ANTHROPIC_API_KEY"] == "placeholder-theirs"
-    monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
-    assert not {"placeholder-ours", "placeholder-theirs"} & set((await child_env()).values())
+    monkeypatch.delenv(billing.KEY_ENV, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
+    assert await launched() == [["none", "theirs"]] * 2
+    (home / "config.yaml").write_text("occasions:\n  route: api\n")
+    assert await launched() == [["none", "none"]] * 2
+    (home / "config.yaml").unlink()
+    for name, value in zip(names, (ours, theirs)):
+        monkeypatch.setenv(name, value)
+    assert (await launched(enter=False))[1] == ["none", "none"]  # the session's own options do it too
+    assert await launched() == [["none", "none"]] * 2
