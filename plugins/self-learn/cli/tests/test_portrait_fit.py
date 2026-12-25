@@ -236,21 +236,23 @@ def removed(home, title="You rebind", n=5):  # noqa: F811
     return entry, ids[0], ids[1:]
 
 
+@pytest.mark.parametrize("side", ["moments", "against"])
 @pytest.mark.parametrize("title, stays_off", [("You rebind", True), ("You rebind books at home", False)])
-def test_a_replacement_that_reads_the_same_cannot_bring_it_back(home, title, stays_off):  # noqa: F811
+def test_a_replacement_that_reads_the_same_cannot_bring_it_back(home, title, stays_off, side):  # noqa: F811
     entry, off, ids = removed(home)
     change = {"do": "belief", "key": "k", "title": title, "because": "Said better.", "limits": "", "about": "quality",
-              "moments": [off, *ids], "against": [off], "replaces": [entry], **ACTS}
+              "moments": ids, "against": [], "replaces": [entry], **ACTS}
+    change[side] = [off, *change[side]]
     whole = {"changes": [change], "order": [], "portrait": ["You."]}
     containers, known = user_model.show(home)["containers"], moments.load(home).moments
     assert distil.check(whole, containers, known) == []
-    alone = {**whole, "changes": [{**change, "moments": [off]}]}
+    alone = {**whole, "changes": [{**change, "moments": [off], "against": []}]}
     assert any("rests on no moment" in w for w in distil.check(alone, containers, known)) == stays_off
     distil._apply(home, whole, known, "2026")
     (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
-    assert new["id"] != entry and (off in new["moments"], off in (new.get("against") or [])) == ((False, False) if stays_off else (True, True))
+    assert new["id"] != entry and (off in new["moments"], off in (new.get("against") or [])) == (not stays_off and side == "moments", not stays_off and side == "against")
     assert user_model.taken_off(new) == ([off] if stays_off else [])
-    assert new["ref"] == f"moment:{ids[0] if stays_off else off}"
+    assert new["ref"] == f"moment:{off if side == "moments" and not stays_off else ids[0]}"
 
 
 def test_a_draft_that_reads_the_same_cannot_bring_it_back(home, monkeypatch):  # noqa: F811

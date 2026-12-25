@@ -362,7 +362,7 @@ def test_a_question_keeps_its_links_through_any_number_of_rethinks(home, monkeyp
 
 def test_a_question_about_a_line_that_gives_way_to_one_they_put_back_is_closed(home, two):  # noqa: F811
     a, _b = two
-    new = user_model.revise(home, lambda c: user_model.fresh_entry(c, "D", title="You sew", because="b", **ACTS), by="distiller", message="s")["id"]
+    new = user_model.revise(home, lambda c: user_model.fresh_entry(c, "D", title="You sew", because="b", rewrote=a, **ACTS), by="distiller", message="s")["id"]
     doc = {**view.portrait(home), "unsure": [{"id": "ask-00000001", "text": "Is it?", "beliefs": [new], "moments": [], "misses": ["mo-1"]}]}
 
     def replaced(containers):

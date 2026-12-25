@@ -5766,8 +5766,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     of supporting and opposing moments, distinct supporting conversations,
     the first and last supporting dates, and a date per moment on each side.
     `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
-    with `held` and `since`, the timestamp of its oldest open draft or null, and `went_into`, `{id, title}` when it was brought together with another
-    (the reason is then `dropped_because`), else null.
+    with `held` and `since`, the timestamp of its oldest open draft or null, `joined`, true when it was brought together with another
+    (the reason is then `dropped_because`), and `went_into`, then `{id, title}` of the current entry that came of it, or null if none stands.
     Foresight verdicts are counted by decision week (Monday dates, oldest
     first), and each recent guess includes its reason and when it was made.
     Evidence dates, skipped dates, and decision weeks use the owner's local
@@ -6601,25 +6601,36 @@ from and the times it did not hold.
   entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
   person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
   - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. What spoke
-    against any of them goes along to the new one, as their moments do. It is made of all of them or, when one is no
+    against any of them goes along to the new one, as their moments do; it is refused where a moment behind them was taken off
+    an earlier entry with the title of the new one, because that moment would then stand nowhere. It is made of all of them or, when one is no
     longer to be had at the time of writing, not at all.
   - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
     which may be one the person confirmed. Its moments go along on the side they were on, except those once taken off the other, and the fit
     check then looks at them. Into an entry in the person's own words no moments go. An entry in an open draft, or one that goes in the
     same answer or that a case in it argues against, takes none.
-  - *Never.* No entry ends by more than one change of an answer. No moment changes sides: where one would stand both for and against what
-    comes of it, the entries are not brought together, unless the standing one was looked at for that moment before, whose
+  - *Never.* No entry ends by more than one change of an answer, and none that ends is given anything by the same answer. No moment is on both
+    sides of an entry: where one would stand both for and against what comes of it, counting all that the answer puts there, evidence included, the
+    entries are not brought together, unless the standing one was looked at for that moment before, whose
     finding stands. A last moment that is kept though it belongs elsewhere (`unfit_kept`) goes where it belongs. All of
     this is checked in the answer and again under the lock.
   - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
     `joined_because`, at most 500 characters and kept word for word, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
-    still true, nor for the distiller as replaced by the person. Putting it back leaves the other standing, as
-    it does whenever more than one entry ended in favour of that other, or a principle took the place of a belief. The
-    other keeps that as `gathered`, so it holds however many of them are put back, in any order. One that reads the same as the entry left standing is not put back until the
-    person has put that one in other words.
+    still true, nor for the distiller as replaced by the person.
+  - *Putting one back.* A put-back ends the entry that took its place only when that one exists for no other reason: a job wrote it in place of
+    this one alone, which it keeps as `rewrote`, no other entry went into it since (that takes `rewrote` away), the person did not
+    write or confirm it, and no open draft of theirs would change it, checked under the lock. A principle that took the place of a belief
+    has no `rewrote`. In every other case both stand, and what the person is told says so, by the title of the current entry this one had become.
+    An entry without `rewrote`, from before it existed, is never ended. One that reads the same as the
+    current entry it had become, through as many as it takes, is not put back until the person has put that one in other words. Moments that a rewording was given after
+    it was written end with it. A draft cannot be
+    undone once another entry went into one that it made.
+  - *The switch.* `distil.MERGING = False` turns bringing entries together off in the rethink and in the session about a miss: neither is
+    asked to, and an answer that does is refused, in the check and under the lock. Drafts the person applies are not touched by it.
   - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
     standing entry, or word it better, before it writes a new one. The same two ways, reason included, are open to it. An answer that
-    lets an entry go into one that changed since the session read it is refused.
+    lets an entry go into one that changed since the session read it is refused. Within a batch no answer ends an entry that another
+    one puts a moment on, by evidence or by letting an entry go into it, whichever comes first, in either of the two tries: the later case is left as it is for the next
+    night, which does not count as a failure.
 - **Links follow** *(S-NEXT-op-model-size)*. An id in `yields_to` whose entry ended in favour of another
   means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
   followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names
@@ -6627,7 +6638,7 @@ from and the times it did not hold.
   the page nor any agent is shown it until then. A put-back turns the links of dropped entries back too.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
-  `judged`, `unfit_kept` and `addressed`, below; `joined_because` on an ended entry, and `gathered` on the one it went into, below. Adding evidence does not bump `r`. How strong an
+  `judged`, `unfit_kept` and `addressed`, below; `joined_because` on an ended entry, and `rewrote` on one a job wrote in place of another, above. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the

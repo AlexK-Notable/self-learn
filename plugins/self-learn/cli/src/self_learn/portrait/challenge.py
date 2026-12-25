@@ -356,7 +356,7 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
             containers, "F" if target["container"] == "F" else "D", **new, about=old.get("about") or "person",
             ref=f"moment:{behind[0]}", moments=behind,
             yields_to=[i for i in old.get("yields_to") or []], held_since=min(str(known[m]["at"]) for m in behind)[:10])
-        row["new"] = entry["id"]
+        row["new"], entry["rewrote"] = entry["id"], old["id"]
         if target["kind"] == "not them":
             old["changed_condition"] = f"consolidated-into:{entry['id']}"
             if target["container"] == "F":
@@ -376,7 +376,7 @@ def swap(containers: dict[str, list[dict]], doc: dict, old: str, new: str) -> No
     for entries in containers.values():
         for e in entries:
             if old in (e.get("yields_to") or []):
-                e["yields_to"] = list(dict.fromkeys(new if i == old else i for i in e["yields_to"] if i != e["id"]))
+                e["yields_to"] = [i for i in dict.fromkeys(new if i == old else i for i in e["yields_to"]) if i != e["id"]]
 
 
 def waiting(home: Path, containers: dict[str, list[dict]], doc: dict, *, cases: list[dict] | None = None) -> list[dict]:

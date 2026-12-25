@@ -135,7 +135,7 @@ Each of "changes" is one of these:
 That you also wanted the shelf cleared was for that day." Or: "Self-learn believed you would take any quick fix late
 at night. What you wanted was the short wait, not the patch, and the conclusion now says so."
 {distil.CHANGE_RULES}
-{distil.JOIN}
+{distil.joining()}
 {voice.TO_THEM} This goes for every "why", the questions, and every title, reason and limit."""
 
 
@@ -348,13 +348,17 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
               if any(learned[row["moment"]].values()) else []),
             *([f"  other moments that may bear on it: {', '.join(m['id'] for m in near)}"] if near else [])]))
 
+    now = user_model.became(containers)
+
     def in_full(i: str) -> str:
         e = entries[i]
         fared = f"{record(guessed_by.get(i, []))} {outcomes.record(used.get(i, []))}".strip()
         lines = [_clip(view.entry_text(e, known, stands, show=0, record=fared), 4000)]
         if e["status"] != "CURRENT":
             into, why = str(e.get("changed_condition")).partition("consolidated-into:")[2], _clip(e.get("joined_because"), 300)
-            lines.append(f"    this line is part of {into} now: {why}" if why else f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
+            lines.append(f"    brought together with another line then: {why} " + (
+                f"What they became is {now[i]}." if i in now else "What they became does not stand any more.")
+                if into and why else f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
         elif i in theirs:
             lines.append("    this line is theirs or in a draft of theirs: it stays as it is" + (
                 "" if i in hold or i in {x["id"] for c in "AE" for x in containers[c]} else ", but you may add evidence to it"))
@@ -465,6 +469,24 @@ def _concerns(a: dict) -> set[str]:
     ids = {i for c in a["changes"] for i in (_ids(c, "replaces") if c["do"] in ("principle", "belief") else [str(c["id"])])}
     ids |= {str(c["into"]) for c in a["changes"] if c["do"] == "drop" and c.get("into") is not None}
     return ids | set((a["question"] or {}).get("beliefs") or []) | ({str(a["case"].get("against"))} if a["case"] else set())
+
+
+def _onto_and_ends(a: dict) -> tuple[set[str], set[str]]:
+    """The conclusions that the answer *a* puts moments on, and those it ends
+    or, when its case is won, would end."""
+    from .distil import _ids
+
+    onto = {str(c["into"]) for c in a["changes"] if c["do"] == "drop" and c.get("into") is not None}
+    onto |= {str(c["id"]) for c in a["changes"] if c["do"] == "evidence"}
+    ends = {str(c["id"]) for c in a["changes"] if c["do"] == "drop"} | ({str(a["case"].get("against"))} if a["case"] else set())
+    return onto, ends.union(*(_ids(c, "replaces") for c in a["changes"] if c["do"] in ("principle", "belief")))
+
+
+def _at_odds(a: dict, other: dict) -> bool:
+    """Whether one of two answers ends a conclusion the other puts moments on:
+    those would then stand nowhere, and neither answer knew of the other."""
+    (onto, ends), (onto_too, ends_too) = _onto_and_ends(a), _onto_and_ends(other)
+    return bool(onto & ends_too or ends & onto_too)
 
 
 def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: Path, rows: dict[str, dict], known: dict[str, dict],
@@ -602,9 +624,11 @@ def _first_the_leaders(answers: list[dict]) -> list[dict]:
 
 
 def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[str, dict], containers: dict[str, list[dict]], doc: dict,
-           hold: set[str], home: Path, hearings: int) -> tuple[list[dict], dict[str, list[str]]]:
+           hold: set[str], home: Path, hearings: int, written: list[dict]) -> tuple[list[dict], dict[str, list[str]], set[str]]:
     """The answers in *found* that can be used, each tried out after the ones
-    before it, and what is wrong with the others, by case."""
+    before it; what is wrong with the others, by case; and the cases to leave
+    for another night, because their answer is at odds with one of these or of
+    those *written* for this batch already."""
     from .distil import Refused
 
     given = found.get("misses")
@@ -624,18 +648,17 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
             faults[i] = wrong
         else:
             read.append(a)
-    settled, seen = dict(settled), by_id(containers)
+    settled, seen, later = dict(settled), by_id(containers), set()
     for a in _first_the_leaders(read):
+        if a["same_as"] in later or any(_at_odds(a, g) for g in (*written, *good)):
+            later.add(a["id"])
+            continue
         work, paper = copy.deepcopy(containers), copy.deepcopy(doc)
         try:
             if a["case"] and hearings <= sum(bool(g["case"]) for g in good):
                 raise Refused("no more cases can be heard tonight. Ask the person instead, or keep the line and say why")
             if a["case"] and a["case"].get("against") in {g["case"].get("against") for g in good if g["case"]}:
                 raise Refused("another case argues against the same thing")
-            goes = [{str(c["into"]) for c in g["changes"] if c["do"] == "drop" and c.get("into") is not None} for g in (a, *good)]
-            if (a["case"] and str(a["case"].get("against")) in set().union(*goes)
-                    or goes[0] & {str(g["case"].get("against")) for g in good if g["case"]}):
-                raise Refused("one case argues against a line that another puts a line into, in the same answer; do one or the other")
             row, _none = _carry_out(a, work, paper, home=home, rows=rows, known=known, hold=hold, settled=settled, seen=seen)
         except Refused as exc:
             faults[a["id"]] = [str(exc)]
@@ -643,7 +666,7 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
         containers, doc = work, paper
         settled[a["id"]] = row["outcome"]
         good.append(a)
-    return good, faults
+    return good, faults, later
 
 
 def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dict[str, dict], known: dict[str, dict],
@@ -709,15 +732,17 @@ def _again(found: dict | None, faults: dict[str, list[str]]) -> str:
     return "YOUR LAST ANSWER COULD NOT BE USED FOR THESE CASES. Answer for them again:\n" + "\n".join(lines)
 
 
-def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None) -> tuple[Counter[str], str | None]:
+def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None) -> tuple[Counter[str], str | None, set[str]]:
     """One session about *batch*, or the part of it that fits, and one more
     about what the first left open. Each good answer is written at once,
-    whatever becomes of the others. How often each case was asked about, and why
-    the last call failed, if one did."""
+    whatever becomes of the others. How often each case was asked about, why
+    the last call failed, if one did, and the cases left for another night."""
     from . import discuss, distil
 
     asked: Counter[str] = Counter()
     settled: dict[str, dict] = {}
+    written: list[dict] = []
+    later: set[str] = set()
     left, again = [r["moment"] for r in batch], ""
     failed: str | None = None
     for attempt in (1, 2):
@@ -748,11 +773,12 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         except CallFailed as exc:
             if exc.environment:
                 done.update(problem=str(exc), stopped=True)
-                return asked, None
+                return asked, None, later
             failed = str(exc)
             faults = {r["moment"]: [failed] for r in put}
         else:
-            good, faults = _weigh(found, put, settled, known, containers, doc, hold, home, hearings)
+            good, faults, odd = _weigh(found, put, settled, known, containers, doc, hold, home, hearings, written)
+            later |= odd
         asked.update(r["moment"] for r in put)
         heard: dict[str, dict] = {}
         unheard: set[str] = set()
@@ -764,9 +790,10 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
                 unheard.add(a["id"])  # nothing the next try could put right
         ready = [g for g in good if g["id"] not in unheard]
         faults |= _store(home, ready, heard, settled, known, copy.deepcopy(by_id(containers))) if ready else {}
+        written += [g for g in ready if g["id"] in settled]
         left = [i for i in left if i in faults]
         again = _again(found, {i: faults[i] for i in left})
-    return asked, failed
+    return asked, failed, later
 
 
 def look(home: Path, *, calls: int | None = None, again: bool = False,
@@ -780,11 +807,11 @@ def look(home: Path, *, calls: int | None = None, again: bool = False,
     tries, now, put, vain = _tries(home), time.time(), set(), set()
     skip = set() if again else {i for i, t in tries.items() if t["n"] >= FAILURES and 0 <= now - t["at"] < AGAIN}
     while (calls is None or done["calls"] < calls) and not done["stopped"] and (batch := _next(home, skip | put, set(tries))):
-        asked, failed = _rule(home, batch, done, calls)
+        asked, failed, later = _rule(home, batch, done, calls)
         put |= set(asked)
         still = {r["moment"] for r in waiting(home)}
         done["looked_at"] = len(put - still)
-        if mine := set(asked) & still:
+        if mine := set(asked) & still - later:  # one left for another night did not fail
             vain |= mine
             if not done["stopped"]:
                 done["problem"] = failed or unusable(len(vain))

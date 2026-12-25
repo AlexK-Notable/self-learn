@@ -306,11 +306,11 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 #: another supports the entry ("mo-... neither"); ``addressed`` says that the
 #: line was read and speaks to the person. S-253: ``joined_because`` says why
 #: a lapsed line and the one it went into belong together, when it was not
-#: just reworded (`portrait/distil.py`). ``gathered`` marks the one it went
-#: into: it stands for more than one earlier line, so putting one of those back
-#: never ends it.
+#: just reworded (`portrait/distil.py`). ``rewrote`` names the one line that a
+#: job wrote this one in place of, and is gone once another goes into it: only
+#: with it does putting that line back end this one.
 _TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
-                          "unfit_kept", "confirmed_at", "joined_because"})
+                          "unfit_kept", "confirmed_at", "joined_because", "rewrote"})
 _ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
 
 
@@ -566,8 +566,8 @@ def _render_entry(e: dict) -> str:
         lines.append(f"- unfit_kept: {e['unfit_kept']}")
     if e.get("addressed"):
         lines.append("- addressed: true")
-    if e.get("gathered"):
-        lines.append("- gathered: true")
+    if e.get("rewrote"):
+        lines.append(f"- rewrote: {e['rewrote']}")
     if e.get("confirmed_at"):
         lines.append(f"- confirmed_at: {e['confirmed_at']}")
     if "provisional" in e and e["provisional"] is not None:
@@ -833,6 +833,8 @@ def lapse_entry(
             containers_map[letter] = [
                 new_entry if e["id"] == entry_id else e for e in containers_map[letter]
             ]
+            if consolidated_into and (into := _find(containers_map, consolidated_into)[1]):
+                into.pop("rewrote", None)
 
             path, _new_fm = _save(home, fm, containers_map, by=by)
             message = f"self-learn: user-model lapse {entry_id}"

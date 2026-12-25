@@ -665,10 +665,15 @@ def apply(home: Path, disc: str, n: int) -> dict:
 
 
 def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
-    """Something stands applied, and no line it made was changed since."""
+    """Something stands applied, no line it made was changed since, and no
+    other line went into one of them."""
     applied = _in_force(rows)
-    standing = {e["id"] for c in containers.values() for e in c if e["status"] == "CURRENT"}
-    return applied is not None and set(applied["made"]) <= standing
+    if applied is None:
+        return False
+    entries = [e for c in containers.values() for e in c]
+    went = {str(e.get("changed_condition")).removeprefix("consolidated-into:") for e in entries
+            if e["status"] == "LAPSED" and e["id"] not in applied["before"]["entries"]}
+    return set(applied["made"]) <= {e["id"] for e in entries if e["status"] == "CURRENT"} - went
 
 
 def _unapplied(now: dict, old: dict, new: dict) -> dict:
