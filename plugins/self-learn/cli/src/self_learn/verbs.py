@@ -9685,6 +9685,7 @@ def defer(
     *,
     until=None,
     note: str | None = None,
+    note_by: str | None = None,
     by: str | None = None,
     no_push: bool = False,
     reconsider_case: str | None = None,
@@ -9701,7 +9702,10 @@ def defer(
     contract `reject`/`route` pin.
 
     Fold r1 (F3): *by*, when given, rides the commit body as its own
-    trailing ``By:`` paragraph — see :func:`reject`'s docstring.
+    trailing ``By:`` paragraph — see :func:`reject`'s docstring. *note_by*
+    says who WROTE the note (``human``/``agent``, :func:`attribution.
+    words_writer`) in the same block; without it the steward is told the
+    writer is not recorded (:func:`steward_inputs.deferral_note`).
 
     U5 (`reconsider_case`, default ``None``): same widening `reject`
     gains, and the same reasoning — see its docstring. A record admitted
@@ -9710,11 +9714,19 @@ def defer(
     moves it to ``pending/`` as part of the same write (deferred records
     live there — 02 §2), and its compiled entry drops through the SAME
     retirement leg `reject` takes, in the SAME locked section."""
+    from . import attribution  # local: kept off verbs' import-time graph
+
     home = Path(home)
+    if by is None and attribution.current_actor() in attribution.SHELL_ACTORS:
+        # The verb signs for the shell itself, so the final block is never one
+        # the note brought along (`attribution.stamp` would keep that one).
+        by = attribution.current_actor()
     path, body, extra_allowed = _preflight_reject_or_defer(
         home, record_id, verb="defer", note=note, by=by,
         reconsider_case=reconsider_case, execution=execution,
     )
+    if note and note.strip() and by is not None and execution is None and note_by is not None:
+        body = f"{body}\n{attribution.WORDS_BY}: {note_by}"
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:

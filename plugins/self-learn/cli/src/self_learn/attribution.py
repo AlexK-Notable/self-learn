@@ -39,6 +39,7 @@ import contextlib
 import contextvars
 import functools
 import re
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
@@ -60,7 +61,9 @@ __all__ = [
     "process",
     "refuse_unless_authorized",
     "SHEET_RUNNERS",
+    "WORDS_BY",
     "stamp",
+    "words_writer",
 ]
 
 #: Every value a stamped ``By:`` trailer may carry. ``human``/``agent`` are
@@ -77,6 +80,11 @@ ACTORS = frozenset(
 )
 #: The actors that are a shell someone typed into, not a job.
 SHELL_ACTORS = frozenset({"human", "agent"})
+
+#: The trailer that says who WROTE a commit's own text, apart from who ran
+#: the command (``By:``). A person who confirms an agent's draft on the page
+#: runs the command; the words are still the agent's.
+WORDS_BY = "Words-by"
 
 _PROCESS: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "self_learn_process_actor", default=None
@@ -277,6 +285,24 @@ def _final_block(body: str) -> tuple[str, dict[str, str]]:
     if "By" not in pairs:
         return text, {}
     return head, pairs
+
+
+def words_writer(claimed: str | None = None) -> str | None:
+    """Who wrote the text handed to this command: ``human``, ``agent``, or
+    ``None`` when nothing shows it. An agent's shell is always ``agent``,
+    whatever it claims. Otherwise the caller's own word (*claimed*, which the
+    page passes because it knows what was typed into it), then a terminal
+    someone is sitting at. A command another program ran says nothing."""
+    from . import settings  # late: settings imports this module's callers
+
+    if settings.agent_caller():
+        return "agent"
+    if claimed in SHELL_ACTORS:
+        return claimed
+    try:
+        return "human" if sys.stdin.isatty() else None
+    except (AttributeError, ValueError):  # no stdin, or a closed one
+        return None
 
 
 def _with_paragraph(body: str | None, paragraph: str) -> str:

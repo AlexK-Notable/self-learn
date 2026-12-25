@@ -493,6 +493,11 @@ def _scan_or_refuse(texts: list[str], *, withhold_spans: bool = False) -> None:
 _HEADING_LINE_RE = re.compile(r"^## ", re.MULTILINE)
 
 
+#: How every Later-observations entry starts. A free-text field may not hold
+#: such a line: readers tell the entries apart by it.
+_OBSERVATION_LINE_RE = re.compile(r"- obs-[0-9a-f]{8}\b")
+
+
 def _refuse_headings(texts: list[str]) -> None:
     for text in texts:
         if text and _HEADING_LINE_RE.search(text):
@@ -2200,6 +2205,7 @@ def observe(
     outcome: str | None = None,
     via: str | None = None,
     reserved_id: str | None = None,
+    words_by: str | None = None,
 ) -> str:
     """Append one Later-observations entry (§3a.2 section 6). A
     `presented` observation ALSO writes the frontmatter `presented` entry
@@ -2231,7 +2237,12 @@ def observe(
     next run (`<cache>/steward/reconsider-queue.jsonl`). That queue is
     U5's build (out of scope here per the U2 brief: "no reconsider"); the
     observation itself is recorded correctly, the enqueue side effect is
-    NOT implemented — see the `# U5:` marker below."""
+    NOT implemented — see the `# U5:` marker below.
+
+    A `corrected` observation's commit is signed with its id and with who
+    wrote its words (*words_by*, :func:`attribution.words_writer`): the line's
+    own `human` is only what the caller typed, and a correction reopens the
+    user's decision on their word alone (`steward._correction_notes`)."""
     home = Path(home)
     if kind not in OBSERVE_KINDS:
         raise CaseUsageError(f"case observe: kind must be one of {sorted(OBSERVE_KINDS)}, got {kind!r}")
@@ -2275,6 +2286,11 @@ def observe(
     free_texts = [text] + ([ref] if ref is not None else [])
     _scan_or_refuse(free_texts)
     _refuse_headings(free_texts)
+    if any(_OBSERVATION_LINE_RE.match(line) for value in free_texts for line in value.splitlines()):
+        raise CaseError(
+            "case observe: a free-text field contains a line shaped like another "
+            "observation — refused, it would read as one"
+        )
 
     hold = sentinel.hold()
     sentinel.heartbeat()
@@ -2412,7 +2428,16 @@ def observe(
             # the steward's next `reconsider` run here. Deferred — see
             # docstring.
 
-            sha = gitops.stage_and_commit(home, touched, message, text)
+            from . import attribution  # late: only an observation needs it
+
+            signer = attribution.current_actor()
+            signed = text
+            if kind == "corrected" and signer in attribution.SHELL_ACTORS:
+                signed = (
+                    f"{text.rstrip()}\n\nBy: {signer}\nObservation: {obs_id}\n"
+                    f"{attribution.WORDS_BY}: {words_by or 'unknown'}"
+                )
+            sha = gitops.stage_and_commit(home, touched, message, signed)
             if sha is None:  # pragma: no cover
                 raise CaseError("case observe: internal — commit produced nothing")
             intents.finish(intent)
