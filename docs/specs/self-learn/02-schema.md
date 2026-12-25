@@ -5788,9 +5788,10 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     receipt. It names a place only when the run's record or the lesson's
     history ties it to that case, and a skill only by the case's own scope. It is
     null for a case that cannot be read. `foresight.all` lists every prediction,
-    newest first, as `recent` does the last 30. A foresight row in `recent` adds the person's `quote`, what they
-    `picked`, `from`, `topic` and `missed`; `foresight.missed` counts the misses,
-    with `unsorted` for older rows. `portrait.parts` gives each paragraph with
+    newest first, as `recent` does the last 30. Every moment's `situation` here is
+    its `told` text, or the stored one until there is one. A foresight row in `recent` adds the person's `quote`, what they
+    `picked`, `from` (null when the row does not say), `topic` and `missed`;
+    `foresight.missed` counts the misses, with `unsorted` for rows not sorted yet. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
     distiller named one (`portrait_from` in `user-portrait.json`).
   - `user-discussion` (`id`): one conversation about the model of the
@@ -6459,7 +6460,8 @@ from and the times it did not hold.
   `miner.skip_sessions`, self-learn's own sessions and scheduled jobs are not
   read. Turns newer than an hour wait.
 - **Moments.** `{op: moment, id: mo-<8 hex>, at, ref, uuid, project, quote,
-  picked, situation, shows, mood, call}`. A quote that is not in the turn, or a
+  picked, situation, told, shows, mood, call}`. A later row with the same id takes
+  the place of an earlier one; nothing in the file is rewritten. A quote that is not in the turn, or a
   row that trips the secret scan, is dropped. `call: {before, did}` is a
   decision as it stood before they made it, and what they did. A
   `{op: read, through, turns, sessions, refused, passed_over?, from?, turn_ids?}` row committed
@@ -6473,7 +6475,7 @@ from and the times it did not hold.
   the model first; a second session compares (`same | partly | different`).
   *(S-264.)* A row also keeps `from` (the entries the guess went by), `topic` (a
   short heading) and, for a miss, `missed`: `more`, `less` or `other`. Older rows
-  have none of these.
+  get the last two later, below.
 - **Distilling.** Runs when eight moments are new, when the person answered
   something, or a week after the last one if any moment is new. It proposes
   principles (container F; at least three moments, from two conversations or
@@ -6486,7 +6488,7 @@ from and the times it did not hold.
   evidence to it, and move it only by winning a case (§3a.16).
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
-  `judged` and `unfit_kept`, below. Adding evidence does not bump `r`. How strong an
+  `judged`, `unfit_kept` and `addressed`, below. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the
@@ -6515,17 +6517,39 @@ from and the times it did not hold.
   belongs to ("mo-... neither"), the run names the entry, and it goes there without
   another call as soon as another moment speaks for the entry. The
   three-moments rule for a principle is not applied here.
+- **Speaking to the person** *(S-264, second part, `portrait/voice.py`)*. What
+  the agents read says "they"; the page says "you".
+  - *A moment's* `told` is its `situation` said to the person. The reader writes
+    both; `situation` stays as it was and is what agents read. A stored moment
+    whose situation may speak about the person ("they", "them", "their", "the
+    user", "the person", "the owner", outside quotation marks) gets its `told`
+    later, in a new row. Code refuses a `told` that uses one of those words, changes a
+    number or a quoted word, adds or drops more than a few of the longer words,
+    is much longer or shorter, names an id or trips the secret scan.
+  - *An older line* that may speak about the person is read once by a session
+    that either leaves it as it is or rewrites its title, reason and limits,
+    under the same checks, with "you" in the title. It keeps its id, `r`,
+    evidence, phrases and `held_since`; `addressed` marks it as read. A line in
+    the person's own words, one they confirmed, and one in their open draft are
+    never touched.
+  - *A prediction* made before S-264 gets its `topic` and `missed` from what its row
+    says, in a new row for the same moment that takes the old one's place.
+    `from` stays absent, because the row does not say.
 - **When.** Each distil checks the links it added, right after its own commit.
-  The nightly job then goes on with whatever is still missing anywhere, but not
+  The nightly job then goes on with whatever is still missing anywhere, of any
+  kind, the oldest need first (the day an entry is held since, or of the moment
+  or prediction), but not
   with a batch that already failed twice that night, and not at all when there is
   no login or quota. Both share four model calls a night. `self-learn user-model refresh-words [--json]`
-  does all of it at once, by hand, with real model calls, for an estimated eight
-  at 75 entries and 1,200 moments. Phrases come before fit, an entry is never
+  does all of it at once, by hand, with real model calls: an estimated eight for the
+  phrases and the fit of 75 entries and 1,200 moments, and eight more for the
+  rewrites. An entry's phrases come before its fit, an entry is never
   split over two sessions, each batch is one commit, and what is left out is
   asked for once more, so a run cut short goes on where it stopped. An answer is
   kept in the cache until its commit lands, so an interruption never pays for it
   twice. Two answers that cannot be used are a problem like a failed call: the
-  page says so and the night's result is `failed`.
+  page says so and the night's result is `failed`. What failed on three runs is left
+  as it is (`given_up` counts it) until somebody runs the verb.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
