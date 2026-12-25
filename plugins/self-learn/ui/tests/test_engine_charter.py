@@ -68,6 +68,24 @@ def _build(world: dict[str, Path], canon_roots: list[Path] | None = None):
 # -- three-root read scope --------------------------------------------
 
 
+async def test_bound_project_skill_files_only(world: dict[str, Path]) -> None:
+    host = world["host"]
+    (host / ".self-learn-host").touch()
+    (world["home"] / "hosts.yaml").write_text(f"projects:\n- path: {host}\n  mode: plain\n")
+    (world["bucket"] / "meta.yaml").write_text(f"path: {host}\nplugin: demo\nmode: plain\n")
+    folder = host / "plugins/demo/skills/myskill"
+    folder.mkdir(parents=True)
+    for name in ("SKILL.md", "SKILL.local.md", "other.md"):
+        (folder / name).write_text("example")
+    pane = build_can_use_tool(
+        self_learn_home=world["home"], bucket_root=world["bucket"], record_id="abc123",
+        plugin_references_dir_fn=lambda: world["refs"],
+    )
+    for name in ("SKILL.md", "SKILL.local.md"):
+        assert isinstance(await pane("Read", {"file_path": str(folder / name)}, CTX), PermissionResultAllow)
+    assert isinstance(await pane("Read", {"file_path": str(folder / "other.md")}, CTX), PermissionResultDeny)
+
+
 async def test_ledger_tree_read_allowed(world: dict[str, Path]) -> None:
     can_use_tool = _build(world)
     target = world["bucket"] / "pending" / "lrn-abc123.md"

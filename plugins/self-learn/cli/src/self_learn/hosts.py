@@ -188,8 +188,6 @@ class Hosts:
     #: registry falls out of that for free — nothing to look up, nothing
     #: to re-serialize).
     project_modes: dict[str, str] = field(default_factory=dict)
-    # The pane also needs the ledger's recorded project skill bindings.
-    ledger_home: Path | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -399,7 +397,6 @@ def load_hosts(home: Path | str, *, for_write: bool = False) -> Hosts:
         projects=projects,
         skills_root_mode=skills_root_mode,
         project_modes=project_modes,
-        ledger_home=Path(home),
     )
 
 
@@ -2440,7 +2437,7 @@ def skill_dir_for(hosts: Hosts, name: str) -> Path:
     return matches[0]
 
 
-def canon_read_roots(hosts: Hosts) -> list[Path]:
+def canon_read_roots(hosts: Hosts, *, home: Path | None = None) -> list[Path]:
     """The pane charter's read-scope helper (09 §11 Y-2, built at 10 U0):
     given the registered host set, the CANON-SURFACE read prefixes — never
     a whole host repo (H-3's ``host add`` consents to compilers WRITING
@@ -2471,7 +2468,7 @@ def canon_read_roots(hosts: Hosts) -> list[Path]:
       ``reference`` branch resolves against — covers ``LEARNINGS.md`` and
       any other named reference file inside it; the compiler's own
       ``"references"`` literal is reused here rather than re-listing
-      individual filenames). For a loaded registry also include the
+      individual filenames). When given the ledger home, include the
       specific files of recorded project skills, never their directories.
 
     User scope is deliberately absent: its ``~/.claude/CLAUDE.md`` target
@@ -2492,12 +2489,12 @@ def canon_read_roots(hosts: Hosts) -> list[Path]:
         host = Path(project).resolve()
         roots.append((host / "CLAUDE.md").resolve())
         roots.append((host / "references").resolve())
-    if hosts.ledger_home is not None:
+    if home is not None:
         from . import project_skills
 
-        for meta in sorted((hosts.ledger_home / "skills").glob("*/meta.yaml")):
+        for meta in sorted((home / "skills").glob("*/meta.yaml")):
             try:
-                skill = project_skills.resolve(hosts.ledger_home, meta.parent.name)
+                skill = project_skills.resolve(home, meta.parent.name)
                 if skill is None or skill.host not in hosts.projects:
                     continue
                 roots.append(skill.entry)

@@ -35,14 +35,14 @@ def test_inbox_retries_refused_project_skill_commits(tmp_path, monkeypatch, reti
 def test_pane_can_read_only_bound_project_skill_files(tmp_path, monkeypatch):
     env, project, entry = setup_project(tmp_path, monkeypatch)
     local = entry.with_name("SKILL.local.md")
-    before = set(hosts.canon_read_roots(hosts.load_hosts(env.ledger)))
+    before = set(hosts.canon_read_roots(hosts.load_hosts(env.ledger), home=env.ledger))
     assert teach("--route", "--dest", "skill-md") == 0
-    assert set(hosts.canon_read_roots(hosts.load_hosts(env.ledger))) - before == {entry, local}
+    assert set(hosts.canon_read_roots(hosts.load_hosts(env.ledger), home=env.ledger)) - before == {entry, local}
     secret = tmp_path / "outside"
     secret.write_text("other")
     local.unlink()
     local.symlink_to(secret)
-    roots = hosts.canon_read_roots(hosts.load_hosts(env.ledger))
+    roots = hosts.canon_read_roots(hosts.load_hosts(env.ledger), home=env.ledger)
     assert secret not in roots and local not in roots
 
 
