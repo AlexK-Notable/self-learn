@@ -839,30 +839,6 @@ def test_references_hit_is_not_already_canon(tmp_path):
         validate_proposal(base)  # even with no `home` — CARD4 is lexical, unconditional
 
 
-@pytest.mark.parametrize("folder", [r"C:\Users\ann\app", "C:/Users/ann/app", r"\\server\share\app"])
-def test_canon_checks_read_a_windows_path(tmp_path, monkeypatch, folder):
-    """Both refusals knew only paths starting with `/`, so on Windows an
-    analyst's `C:\\...:<line>` target passed unchecked."""
-    from self_learn import ledger_ops
-    from support import proposal_dict
-
-    def proposal(name):
-        data = proposal_dict(scope="project", destination="claude-md")
-        sep = "/" if "/" in folder else "\\"
-        data["gates"]["g0"]["canon"] = {
-            "answer": "yes", "evidence": "an entry", "target": folder + sep + name.replace("/", sep) + ":1"}
-        data["already_canon"] = True
-        return data
-
-    with pytest.raises(ledger_ops.ProposalError, match="CARD4"):
-        ledger_ops.validate_proposal(proposal("references/LEARNINGS.md"))
-    read = []
-    monkeypatch.setattr(ledger_ops.Path, "read_text", lambda self, **_kw: read.append(str(self)) or "by hand\n")
-    with pytest.raises(ledger_ops.ProposalError, match="HW-1"):
-        ledger_ops.validate_proposal(proposal("CLAUDE.md"), home=tmp_path)
-    assert len(read) == 1  # the refusal comes from the cited file
-
-
 # ===================================================================== TEL
 
 

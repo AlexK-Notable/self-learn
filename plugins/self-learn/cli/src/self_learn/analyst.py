@@ -55,7 +55,7 @@ from typing import Any, cast
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from . import invocation, prompt_platform, provider, settings
+from . import invocation, ledger_ops, prompt_platform, provider, settings
 from .primitives import chrono
 from .ledger_ops import (
     LedgerOpsError,
@@ -345,7 +345,10 @@ def analyze(
     # site ever sees it." record_text= closes containment here; scope=
     # closes Table-1/Render-1 derivation (u-table §3.5) on the same call.
     try:
-        validate_proposal(proposal, record_text=record.to_text(), scope=record.scope)
+        validate_proposal(
+            proposal, record_text=record.to_text(), scope=record.scope,
+            home=Path(home) if ledger_ops.WINDOWS else None,  # as the worker's check
+        )
     except ProposalError as exc:
         raise AnalystError(f"analyst proposal invalid: {exc}") from exc
     return proposal
