@@ -87,19 +87,18 @@ def test_an_older_telling_that_breaks_the_rules_is_done_again(home, monkeypatch)
 @pytest.mark.parametrize("old, new", [
     (THEIRS, YOURS),
     ("Steps were held for their approval, and they were away.", "Steps were held for your approval, and you were away."),
-    ("The user has two printers, and wants them idle.", "You have two printers, and want the printers idle."),
+    ("The user has two printers, and wants them idle.", "You have two printers, and you want the printers idle."),
     ("Offered five styles, they said the page's words, such as \"You did.\", made no sense to them.",
      "Offered five styles, you said the page's words, such as \"You did.\", made no sense to you."),
     ("They were stepping away while the build ran, and lined up fixes for when it finished.",
      "You were stepping away while the build ran, and lined up fixes for when the build finished."),
-    ("The old books and new jars fell, so someone had to sort them.", "The old books and new jars fell, so someone had to sort the books and new jars."),
 ])
 def test_a_faithful_rewrite_is_accepted(old, new):
     assert voice.told({"told": new}, old) == (new, [])
 
 
 @pytest.mark.parametrize("new, fault", [
-    (YOURS.replace("yourself", "themselves"), 'says "they"'), (YOURS.replace("9", "10"), "changes the words"),
+    (YOURS.replace("yourself", "they"), 'says "they"'), (YOURS.replace("9", "10"), "changes the words"),
     (YOURS.replace("the agent", "the user"), 'says "they"'),
     ("You shut down the machine at 9 and asked the agent for 2 tests.", "changes the words"),
     ("You shut at 9 with 2.", "changes the words"), (YOURS + " Later you regretted losing several hours of careful printing work.", "changes the words"),
@@ -130,7 +129,7 @@ def test_a_rewrite_never_says_the_opposite_or_something_else(old, new):
 @pytest.mark.parametrize("old, new", [
     ("They don't want it, and doesn't matter why.", "You do not want it, and don't matter why."),
     ("Does not want automatic updates", "You do not want automatic updates"),
-    ("Careful with glue, hates waiting", "You are careful with glue, hate waiting"),
+    ("Careful with glue, hates waiting", "You are careful with glue, you hate waiting"),
     ("They've asked the agents, but they hadn't finished.", "You have asked the agents, but the agents had not finished."),
     ("Asked how it went, they said the owner's printer was idle.", "Asked how it went, you said your printer was idle."),
     ("Minds the phrasing: wants what is at stake, never the user's fault", "You mind the phrasing: you want what is at stake, never your fault")])
@@ -138,74 +137,84 @@ def test_a_rewrite_may_change_who_it_speaks_to_and_the_verb_with_it(old, new):
     assert voice.told({"told": new}, old) == (new, [])
 
 
-OTHERS = [  # the sentence gives "themselves" another subject, or "the user" is part of a name
-    ("The agent offered two ways of letting scripts rename themselves, way A and the bolder way B.", None),
-    ("The agent asked whether the shop's two helpers, the binder and the gluer, could write labels themselves. Only they could until then.",
-     "The agent asked whether the shop's two helpers, the binder and the gluer, could write labels themselves. Only you could until then."),
-    ("They had asked whether helpers must fetch a jar or box themselves after a sale.",
-     "You had asked whether helpers must fetch a jar or box themselves after a sale."),
-    ("They wanted the clerks to see themselves as hosts.", "You wanted the clerks to see themselves as hosts."),
-    ("The agent asked whether shelf sorting could change the labels themselves. They had just begun.",
-     "The agent asked whether shelf sorting could change the labels themselves. You had just begun."),
-    ("They think helpers should do whatever work they can do themselves.",
-     "You think helpers should do whatever work the helpers can do themselves."),
-    ("They took the advice: design the user model for every helper they work with.",
-     "You took the advice: design the user model for every helper you work with."),
-    ("They wanted the user-scope note gone (case-0000000a).", "You wanted the user-scope note gone (case-0000000a)."),
-    ("They like clerks who see themselves as hosts.", "You like clerks who see themselves as hosts."),
-]
+def verdicts(old, new):
+    """Whether each way in lets *new* through as a rewrite of *old*."""
+    line = {"title": "You bind books", "because": old, "limits": None}
+    return {not voice.told({"told": new}, old)[1], not voice.retold({"because": new}, {"because": old})[1],
+            voice.told_at_once({"because": old}, {"because": new}) == {"because": new}, not voice.reworded({**line, "because": new}, line)[1]}
 
 
-@pytest.mark.parametrize("old, new", OTHERS)
-def test_what_is_not_the_person_keeps_its_words(old, new):
-    new = new or old
-    assert voice.told({"told": new}, old) == (new, [])
-    m = {"situation": old, "told": new}
-    assert not voice.untold(m) and voice.situation(m) == new
-    guess = {"because": old, "told": {"because": new}}
-    assert voice.unretold(guess) == [] and voice.guess_part(guess, "because") == new
-    if voice.about_them(old) and not voice.ID.search(old):  # what is new names no id
-        assert voice.told_at_once({"because": old}, {"because": new}) == {"because": new}
-
-
-@pytest.mark.parametrize("theirs", [  # every "themselves" is the person here
-    "They laid out the choices themselves.", "They needed most of the shelf themselves.", "They fixed the books themselves.",
-    "They waited for the tests and fixed it themselves.", "They took the tests to run themselves.",
-    "They let the tests run and fixed it themselves.", "They did that job themselves.", "Asked whether to write the notes themselves.",
-    "They in most cases could do it themselves.", "They most days could do it themselves.", "They sometimes could do it themselves.",
-    "They in most of the busy printing shops could do it themselves.", "They and the helpers could do it themselves.", "They asked whether they could change the labels themselves.",
-    "The agent asked whether they cared more about moving shelves themselves or pointing at jars.",
-    "The agent could label it or let them do it themselves.", "They did what the agent could not themselves.", "Fixed the books themselves.",
-    "Most days could do it themselves.", "Came back, in most shops could do it themselves.", "The agent said the tests could include fixing it themselves."])
-def test_a_themselves_that_may_be_the_person_is_never_kept(theirs):
-    kept = theirs.replace("They", "You").replace("they", "you").replace("let them", "let you")
-    assert any('says "they"' in w for w in voice.told({"told": kept}, theirs)[1])
-    assert voice.told({"told": kept.replace("themselves", "yourself")}, theirs)[1] == []
-    for note in ("the books", "the tests", "the helpers", "the choices", "the agent", "it", "the plumber who did it"):
-        assert voice.told({"told": kept.replace("themselves", f"themselves [{note}]")}, theirs)[1]
+@pytest.mark.parametrize("old, new, fine", [  # the twelve probes of the review
+    # 1 and 2: only the model can tell whom "themselves" means, so it may keep the word or write "yourself"; code trusts either.
+    ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive themselves.", True),
+    ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive yourself.", True),
+    ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it themselves.", True),
+    ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it yourself.", True),
+    # 3 and 4 are the same case: nothing in the word itself tells them from 1 and 2, so the same rule accepts them too.
+    ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove themselves.", True),
+    ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in themselves.", True),
+    ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove yourself.", True),
+    ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in yourself.", True),
+    ("They asked whether agents could see their files.", "You asked whether agents could see their files.", False),
+    ("They asked whether the agents could help them.", "You asked whether the agents could help them.", False),
+    ("They asked whether agents could see what they wrote.", "You asked whether agents could see what they wrote.", False),
+    ("They let agents change passwords themselves.", "You let agents change passwords themselves.", True),
+    ("They wanted the agents to keep backups themselves.", "You wanted the agents to keep backup themselves.", False),
+    ("They won't delete the file. They let agents read it.", "You won't delete the file. You let agents read the file and delete it.", False),
+    ("They labeled the user model [logs].", "You labeled the user model [log].", False),
+    ("They asked whether agents could update the user model themselves.", "You asked whether agents could update the user model themselves.", True)])
+def test_what_the_review_tried(old, new, fine):
+    assert verdicts(old, new) == {fine}
+    if fine:
+        m = {"situation": old, "told": new}
+        assert voice.situation(m) == new and not voice.untold(m)
+        guess = {"because": old, "told": {"because": new}}
+        assert voice.guess_part(guess, "because") == new and voice.unretold(guess) == []
 
 
 @pytest.mark.parametrize("old, new", [
-    ("They read the user guide they wrote.", "You read the user guide they wrote [guide]."),
-    ("They did it themselves.", "You did it themselves [the plumber who did it]."),
-    ("The user wants the books rebound.", "The user wants [wants] the books rebound."),
-    ("They copied the user settings.", "You copied the owner settings [settings]."),
-    ("They copied the user settings.", "You copied the user setting [setting]."),
+    ("They fixed it themselves.", "You fixed it themself."), ("They fixed it themselves.", "You fixed it the agents."),
+    ("They fixed it themselves.", "You fixed it."), ("They fixed it themselves.", "You fixed it themselves [the agents]."),
+    ("They fixed it themselves.", "You fixed it yourselves."), ("They fixed it.", "You fixed it themselves."), ("They fixed it.", "You fixed it yourself."),
+    ("They asked the agents.", "You asked themselves."), ("They fixed it themselves with glue.", "You fixed it with glue themselves."),
     ("They changed the user model.", "You changed the owner model."), ("They changed the user model.", "You changed the user models."),
-    ("They let the user model it.", "You let the user model it."), ("They changed the user model.", "You changed your model."), ("They changed the user model.", "You changed you model."),
-    ("They changed the user model.", "You changed the agent model."),
-    ("They wanted the clerks to see themselves.", "You wanted the clerks to see themself."),
-    ("They read the user guide [A].", "You read the user guide [guide]."), ("They did not think it worked.", "You did not think the agent not worked."),
-    ("They read note [A].", "You read note."),
-    ("They read note [A].", "You read note []."), ("They read note [A].", "You read note [an]."), ("They read 'note [A]'.", "You read 'note'."),
-    ("They read note [A] twice.", "You read [A] note twice."), ("They read the note.", "You read the note]."),
-    ("They read the note.", "You read [the note]."), ("They told a user to wait, and they left.", "You told a user to wait, and user left."),
+    ("They changed the user model.", "You changed your model."), ("They changed the user model.", "You changed you model."),
+    ("They changed the user model.", "You changed user model."), ("They read the user scope.", "You read the user-scope."),
+    ("They read the user guide.", "You read the user guide."), ("They saw the user-requested part.", "You saw the user-requested part."),
+    ("They copied the user settings.", "You copied the owner settings."), ("They kept notes and logs.", "You kept notes and log."),
+    ("They keep the jars.", "You keep the jar."), ("They bind books.", "You bind book."), ("They want jars.", "You wants jars."),
+    ("They read note [A].", "You read note."), ("They read note [A].", "You read note []."), ("They read note [A].", "You read note [an]."),
+    ("They read note [Old].", "You read note [old]."), ("They read note [it].", "You read note [the note]."),
+    ("They read 'note [A]'.", "You read 'note'."), ("They read note [A] twice.", "You read [A] note twice."),
+    ("They read the note.", "You read the note]."), ("They read the note.", "You read [the note]."),
+    ("The old books and new jars fell, so someone had to sort them.", "The old books and new jars fell, so someone had to sort the books and jars."),
+    ("They did not think it worked.", "You did not think the agent not worked."),
+    ("They told a user to wait, and they left.", "You told a user to wait, and user left."),
     ("They wanted the note gone (case-0000000a).", "You wanted the note gone (case-0000000as)."),
     ("They wanted the note gone (case-0000000a).", "You wanted the note gone."),
     ("They wanted case-0000000a, not case-0000000b.", "You wanted case-0000000b, not case-0000000a.")])
 def test_nothing_else_changes_beside_what_is_kept(old, new):
-    assert voice.told({"told": new}, old)[1] and voice.retold({"because": new}, {"because": old})[1]
-    assert voice.told_at_once({"because": old}, {"because": new}) == {}
+    assert verdicts(old, new) == {False}
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They changed the user model.", "You changed the user model."), ("They wanted the user-scope note.", "You wanted the user-scope note."),
+    ("They asked for user scope.", "You asked for user scope."), ("They read the user scope.", "You read the user scope."),
+    ("The user wants jars.", "You want jars."), ("They think it runs.", "You think the agents run."), ("They say they run.", "You say the agent runs."),
+    ("They read note [A] in 'box [the red]'.", "You read note [A] in 'box [the red]'.")])
+def test_the_names_of_things_and_a_verb_beside_a_changed_subject(old, new):
+    assert verdicts(old, new) == {True}
+
+
+def test_an_id_that_stands_in_a_line_stays(home, monkeypatch):  # noqa: F811
+    entry = add(home, *(ids := seed(home)), judged=ids, **ACTS)
+    old = {"title": "Wants the note gone", "because": "The user dropped the user-scope note (case-0000000a).", "limits": None}
+    new = {"title": "You want the note gone", "because": "You dropped the user-scope note (case-0000000a).", "limits": None}
+    user_model.revise(home, lambda c: c["D"][-1].update(old), by="distiller", message="seed")
+    model(monkeypatch, answers({"id": entry, **new}))
+    done = job.refresh_words(home)
+    assert (done["reworded"], done["refused"], todo(done)) == (1, [], {})
+    assert {k: held(home, entry).get(k) for k in new} == new
 
 
 @pytest.mark.parametrize("old, new", [
@@ -217,22 +226,6 @@ def test_a_rewrite_never_calls_self_learn_it_whenever_it_is_made(old, new):
         assert bool(voice.told_at_once({"because": old}, {"because": text})) is fine
         for wrong in (voice.told({"told": text}, old)[1], voice.retold({"because": text}, {"because": old})[1]):
             assert any('self-learn "it"' in w for w in wrong) is not fine
-
-
-def test_brackets_and_an_id_of_the_text_itself_stay():
-    old, new = "They read note [A] in 'box [the red]' (case-0000000a).", "You read note [A] in 'box [the red]' (case-0000000a)."
-    assert voice.told({"told": new}, old) == (new, []) and voice.situation({"situation": old, "told": new}) == new
-
-
-def test_a_line_that_names_others_and_an_id_is_reworded(home, monkeypatch):  # noqa: F811
-    entry = add(home, *(ids := seed(home)), judged=ids, **ACTS)
-    old = {"title": "Wants clerks who see themselves as hosts", "because": "The user dropped the user-scope note (case-0000000a).", "limits": None}
-    new = {"title": "You want clerks who see themselves as hosts", "because": "You dropped the user-scope note (case-0000000a).", "limits": None}
-    user_model.revise(home, lambda c: c["D"][-1].update(old), by="distiller", message="seed")
-    model(monkeypatch, answers({"id": entry, **new}))
-    done = job.refresh_words(home)
-    assert (done["reworded"], done["refused"], todo(done)) == (1, [], {})
-    assert {k: held(home, entry).get(k) for k in new} == new
 
 
 def test_quoted_words_stay_as_they_were():
@@ -568,6 +561,25 @@ def test_a_short_night_leaves_the_retry_to_the_next_and_still_counts(home, monke
     assert sum(n["told"] for n in nights) == 1 and moments.load(home).moments[good]["told"] == YOURS
     assert sum("leave it alone" in (n["problem"] or "") for n in nights) == 1
     assert sum("next run tries again" in (n["problem"] or "") for n in nights) == 2
+
+
+def test_a_newcomer_every_night_does_not_keep_an_older_failure_from_counting(home, monkeypatch):  # noqa: F811
+    (old,) = seed(home, 1, situation=THEIRS)
+    prompts = []
+
+    def bad(_home, *, prompt, **_kw):
+        prompts.append(prompt)
+        return json.dumps({"moments": [{"id": i, "told": "They did."} for i in re.findall(r"^(mo-\w+)  ", prompt, re.M)]})
+
+    monkeypatch.setattr(fit, "answer", bad)
+    nights = []
+    for n in range(2, 12):
+        seed(home, 1, start=n, situation=THEIRS)
+        nights.append(fit.refresh(home, calls=1))
+    assert [n["calls"] for n in nights] == [1] * 10
+    assert [old in p for p in prompts] == [True] * 6 + [False] * 4  # two answers a failure, three failures
+    assert [n["given_up"] for n in nights] == [0] * 5 + [2, 3, 4, 5, 6] and "The next run" in nights[1]["problem"]
+    assert "The other 2 failed 3 times or more: the nights leave them alone" in nights[5]["problem"]
 
 
 def test_a_retry_left_to_the_next_night_can_still_be_right(home, monkeypatch):  # noqa: F811

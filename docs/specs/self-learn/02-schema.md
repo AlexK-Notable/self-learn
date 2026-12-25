@@ -6639,15 +6639,13 @@ from and the times it did not hold.
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
-  - *Words that stay* (S-NEXT-op-words). "Themselves" stays, unchanged, only where the sentence
-    names several others as its subject in one of these ways: "the agents could do it themselves",
-    "letting scripts rename themselves", "wanted the clerks to see themselves", "whether scripts
-    rename themselves", "clerks who see themselves", "whether sorting could change the labels
-    themselves". Anywhere else it may be the person, and is refused as before, also where a
-    reader could tell: "tools that update themselves", "the scripts rename themselves", one
-    agent. "The user model" and "the user-scope note" are names of things; no other "the user ..."
-    is taken for one. Square brackets and ids stay exactly as they were. A rewrite may
-    not call self-learn "it", whenever it is made; what is stored already is not checked for that again.
+  - *What is compared letter by letter* (S-NEXT-op-words). The product's own names "the user
+    model", "the user-scope ..." and "the user scope" are names of things and stay; any other "the
+    user" is the person. What stands in square brackets, and every id, stays as it was. The "s" of a
+    verb may change only right after a subject that changed ("the user wants", "you want"); a
+    noun never loses or gains one. "Themselves" may stay where it stood or become "yourself":
+    only the model can tell whom it means. A rewrite may not call self-learn "it", whenever it
+    is made; what is stored already is not checked for that again.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
     under the same checks, with "you" in the title. It keeps its id, `r`,
