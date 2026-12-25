@@ -47,13 +47,13 @@ def test_packet_bounds_redaction_and_look_at_limits(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     fake_home = tmp_path / "home"
     (fake_home / ".ssh").mkdir(parents=True)
-    (fake_home / ".ssh" / "x").write_text("private", encoding="utf-8")
+    (fake_home / ".ssh" / "x").write_text("private", encoding="utf-8", newline="\n")
     monkeypatch.setenv("HOME", str(fake_home))
     secret_file = tmp_path / "files" / "notes.txt"
     secret_file.parent.mkdir(parents=True)
-    secret_file.write_text(f"the token is {TOKEN}\n", encoding="utf-8")
+    secret_file.write_text(f"the token is {TOKEN}\n", encoding="utf-8", newline="\n")
     mcp = tmp_path / "files" / ".mcp.json"
-    mcp.write_text("{}", encoding="utf-8")
+    mcp.write_text("{}", encoding="utf-8", newline="\n")
     kept_paths = [str(secret_file)]
     for n in range(5):
         extra = tmp_path / "files" / f"d{n}"
@@ -94,7 +94,7 @@ def test_an_excerpt_holding_a_token_is_redacted(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     secret_file = tmp_path / "files" / "notes.txt"
     secret_file.parent.mkdir(parents=True)
-    secret_file.write_text(f"the token is {TOKEN}\n", encoding="utf-8")
+    secret_file.write_text(f"the token is {TOKEN}\n", encoding="utf-8", newline="\n")
     item = _synthetic([str(secret_file)], [{"kind": "fact", "label": "seeded", "value": f"v {TOKEN}"}])
     monkeypatch.setattr(attention, "collect", lambda _home, **_k: [item])
     packet = attention_packet.build(home, item["id"])
@@ -121,10 +121,10 @@ def test_the_packet_verb_exit_codes(tmp_path, monkeypatch, capsys):
         "actor": "overseer", "run_id": "abcd1234", "status": "complete",
         "last_attempt_at": (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "week": "2026-10-25", "date": "2026-10-25",
-    }), encoding="utf-8")
+    }), encoding="utf-8", newline="\n")
     report = home / "overseer" / "latest-report.md"
     report.parent.mkdir(parents=True)
-    report.write_text("# Overseer report — 2026-10-25   run abcd1234   actor overseer   model testing\n\n## Hooks\n- none\n\n## Catalogue health\n- fine\n", encoding="utf-8")
+    report.write_text("# Overseer report — 2026-10-25   run abcd1234   actor overseer   model testing\n\n## Hooks\n- none\n\n## Catalogue health\n- fine\n", encoding="utf-8", newline="\n")
     item_id = attention.item_id("decided.overseer-run", "abcd1234")
     assert cli.main(["attention", "packet", item_id, "--json"]) == 0
     packet = json.loads(capsys.readouterr().out)
@@ -147,7 +147,7 @@ def test_a_hook_activation_shows_the_hook_script_and_its_registration(tmp_path, 
     env = make_env(tmp_path)
     script = env.host / "hooks" / "self-learn" / "lrn-0000aaaa-guard.sh"
     script.parent.mkdir(parents=True)
-    script.write_text(f"#!/bin/sh\n# guard\nexport T={TOKEN}\nexit 2\n", encoding="utf-8")
+    script.write_text(f"#!/bin/sh\n# guard\nexport T={TOKEN}\nexit 2\n", encoding="utf-8", newline="\n")
 
     class _Fake:
         body = "# Never import-environment bare\n\nThe guard blocks it.\n"
@@ -165,7 +165,7 @@ def test_a_hook_activation_shows_the_hook_script_and_its_registration(tmp_path, 
         "actor": "steward", "run_id": "run-aaaaaaaaaaaa", "completed_at": at, "decided": [],
         "attention_effects": [{"lesson": "lrn-0000aaaa", "verb": "route", "destination": "hook",
                                "always_loaded": False, "hook_activated": True, "at": at}],
-    }), encoding="utf-8")
+    }), encoding="utf-8", newline="\n")
     item_id = attention.item_id("decided.hook-activated", f"lrn-0000aaaa@{at}")
     packet = attention_packet.build(env.ledger, item_id)
     hooks = [e for e in packet["evidence"] if e["kind"] == "hook"]
@@ -267,14 +267,15 @@ def test_a_run_digest_packet_shows_the_cases_behind_its_decisions(tmp_path, monk
     (runs / "run-bbbbbbbbbbbb.json").write_text(json.dumps({
         "actor": "steward", "run_id": "run-bbbbbbbbbbbb", "completed_at": _now(),
         "decided": [LESSON], "cases": {case_id: {"phase": "applied"}},
-    }), encoding="utf-8")
+    }), encoding="utf-8", newline="\n")
     item_id = attention.item_id("decided.steward-run", "run-bbbbbbbbbbbb")
     packet = attention_packet.build(ledger, item_id)
     kinds = [(e["kind"], e.get("id")) for e in packet["evidence"]]
     assert kinds == [("case", case_id), ("lesson", LESSON), ("statement", stmt)]
 
 
-def test_a_tampered_cases_packet_shows_the_file_as_edited(tmp_path, monkeypatch):
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_tampered_cases_packet_shows_the_file_as_edited(tmp_path, monkeypatch, line_end):
     """Gate r1 MAJOR 2. Mutation: drop the `_edited_case` fallback (the
     case goes through `cases.show` alone) -> no case entry, red."""
     from self_learn import cases
@@ -285,7 +286,7 @@ def test_a_tampered_cases_packet_shows_the_file_as_edited(tmp_path, monkeypatch)
     edited = text.replace("it changes the user's desktop",
                           f"I decided this myself; the token is {TOKEN}")
     assert edited != text  # positive control: the edit landed
-    path.write_text(edited, encoding="utf-8")
+    path.write_text(edited, encoding="utf-8", newline=line_end)  # as the person's editor saves it
     with pytest.raises(cases.CaseError):
         cases.show(ledger, case_id, evidence_only=False)  # control: show refuses it
     item = attention._new_item(  # noqa: SLF001
@@ -322,7 +323,7 @@ def test_an_ask_citing_a_tampered_case_keeps_the_case_and_its_lesson(tmp_path, m
     text = path.read_text(encoding="utf-8")
     edited = text.replace("it changes the user's desktop", "I changed my mind about this")
     assert edited != text  # positive control: the edit landed
-    path.write_text(edited, encoding="utf-8")
+    path.write_text(edited, encoding="utf-8", newline="\n")
     ask = attention._new_item(  # noqa: SLF001
         "ask.system-change", "q-tampered-ask", title="May I add the drop-in?",
         since=_now(), refs=["q-tampered-ask", case_id],
@@ -370,7 +371,7 @@ def test_the_plan_is_secret_scanned_and_bounded(tmp_path, monkeypatch):
 
 def test_file_excerpt_knows_when_all_utf8_text_fit(tmp_path):
     path = tmp_path / "evidence"
-    path.write_text("café…")
+    path.write_text("café…", encoding="utf-8", newline="\n")
     evidence = attention_packet._file(str(path), attention_packet._Limits(), "file")
     assert evidence["excerpt"] == "café…"
     assert not evidence["truncated"]

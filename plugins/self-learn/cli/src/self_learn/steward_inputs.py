@@ -3141,14 +3141,16 @@ def tool_reads(outcome: object, home: Path) -> dict | None:
     events = getattr(outcome, "tool_events", None)
     if events is None:
         return None
-    home_text = str(Path(home))
+    # Both sides as JSON spells them, with a Windows path's backslashes as
+    # slashes: a model writes either.
+    home_text = json.dumps(str(Path(home)))[1:-1].replace("\\\\", "/")
     uses = [e for e in events if isinstance(e, dict) and e.get("kind") == "tool_use"]
     transcript = ledger = 0
     by_name: dict[str, int] = {}
     for use in uses:
         name = str(use.get("name"))
         by_name[name] = by_name.get(name, 0) + 1
-        text = json.dumps(use.get("input"), default=str)
+        text = json.dumps(use.get("input"), default=str).replace("\\\\", "/")
         if any(mark in text for mark in TRANSCRIPT_MARKS) and "telemetry" not in text:
             transcript += 1
         elif home_text in text and "lrn-" in text:

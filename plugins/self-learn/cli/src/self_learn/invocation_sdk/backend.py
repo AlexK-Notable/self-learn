@@ -38,7 +38,7 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
 )
 
-from .. import provider, session_copies, settings, worker
+from .. import brief_file, provider, session_copies, settings, worker
 from ..invocation import failure_class as _failure_class
 from ..invocation.contract import (
     LOG_TEMPLATES,
@@ -52,6 +52,7 @@ from ..invocation.contract import (
     ToolReply,
 )
 from ..occasions import billing
+from ..primitives import fsops
 from ..sdksession import policy as sdk_policy
 from ..sdksession import result as sdk_result
 from ..sdksession import session as sdk_session_lib
@@ -115,6 +116,10 @@ if os.name == "nt":
 
 
 T = TypeVar("T")
+
+#: Instructions longer than this go to Claude Code in a file. Only Windows
+#: needs it: the analyst's are twice as long as a command line there may be.
+DOCTRINE_ARG_MAX: int | None = brief_file.ARG_MAX if os.name == "nt" else None
 
 #: `O-1` -- per-surface `max_turns` defaults, keyed by `SELECTOR_FOR_SURFACE`.
 #: U8 (17-invocation-runbook.md §1): `STEWARD`/`OVERSEER` join, matching
@@ -420,6 +425,15 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
     # this field (§2.3.1, measured) -- worker and miner-reader pass
     # `doctrine=None`.
     doctrine = spec.doctrine
+    append_file = spec.append_system_prompt_file
+    if doctrine is not None and append_file is not None:
+        raise ValueError(
+            "a session appends either `doctrine` or an append-system-prompt-file, not both"
+        )
+    if doctrine is not None and DOCTRINE_ARG_MAX is not None and len(doctrine) > DOCTRINE_ARG_MAX:
+        folder = worker.cache_dir(spec.settings_home) / "doctrine"
+        fsops.ensure_private_parent(folder)
+        append_file, doctrine = brief_file.write(folder, doctrine), None
 
     # `A-3`/`F-D` -- never `None` (an absent flag renders `--system-prompt
     # ""`), never a bare `str` (replaces Claude Code's system prompt
@@ -437,12 +451,8 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
     if spec.exclude_dynamic_sections:
         system_prompt["exclude_dynamic_sections"] = True
     extra_args: dict[str, str | None] = {}
-    if spec.append_system_prompt_file is not None:
-        if doctrine is not None:
-            raise ValueError(
-                "a session appends either `doctrine` or an append-system-prompt-file, not both"
-            )
-        extra_args["append-system-prompt-file"] = str(spec.append_system_prompt_file)
+    if append_file is not None:
+        extra_args["append-system-prompt-file"] = str(append_file)
 
     containment = spec.containment
     disallowed = [t for t in (containment.disallowed_tools or "").split(",") if t]
@@ -1059,7 +1069,8 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
 
     try:
         options = _build_options(spec, events)
-    except CharterPatternUnsupported as exc:
+    except (CharterPatternUnsupported, OSError) as exc:
+        # OSError: the file long instructions go in could not be written.
         # `C-7`/`CH7` -- the session never starts: no `ClaudeSDKClient` is
         # ever constructed. FW-108/M-1 (gate r1): this handler renders the
         # same template under the same surface guard as its neighbours

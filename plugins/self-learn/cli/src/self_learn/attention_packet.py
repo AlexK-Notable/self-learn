@@ -508,7 +508,8 @@ def _case_file_now(
             raw = fh.read(MAX_CASE_FILE_BYTES)
     except Exception:  # noqa: BLE001 -- a missing case is no entry
         return None
-    text = raw.decode("utf-8", errors="replace")
+    # Line endings as self-learn writes them, whatever the editor saved.
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
     frontmatter: dict = {}
     sections: dict[str, str] = {}
     frozen: str | None = None

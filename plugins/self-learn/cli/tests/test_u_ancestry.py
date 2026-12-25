@@ -57,14 +57,16 @@ def _ancestor_pair(tmp_path: Path, *, ancestor_rule: str = "Ancestor-only distin
     ancestor = tmp_path / "ancestor-repo"
     init_repo(ancestor)
     (ancestor / "CLAUDE.md").write_text(
-        f"# ancestor project\n\n{ancestor_rule}\n", encoding="utf-8"
+        f"# ancestor project\n\n{ancestor_rule}\n", encoding="utf-8",
+        newline="\n",
     )
     commit_all(ancestor, "ancestor seed")
 
     child = ancestor / "child-repo"
     init_repo(child)
     (child / "CLAUDE.md").write_text(
-        "# child project\n\nChild-only distinctive rule.\n", encoding="utf-8"
+        "# child project\n\nChild-only distinctive rule.\n", encoding="utf-8",
+        newline="\n",
     )
     commit_all(child, "child seed")
 
@@ -148,7 +150,7 @@ def test_unregistered_ancestor_dirs_reports_path_only(tmp_path):
     mid = grandparent / "mid"
     leaf = mid / "leaf"
     leaf.mkdir(parents=True)
-    (mid / "CLAUDE.md").write_text("mid canon, unregistered\n", encoding="utf-8")
+    (mid / "CLAUDE.md").write_text("mid canon, unregistered\n", encoding="utf-8", newline="\n")
 
     hosts = Hosts(projects=[grandparent])
     assert ancestors_of(hosts, leaf) == [grandparent]
@@ -164,7 +166,7 @@ def test_unregistered_ancestor_dirs_finds_dot_claude_form_too(tmp_path):
     leaf = mid / "leaf"
     (mid / ".claude").mkdir(parents=True)
     leaf.mkdir(parents=True)
-    (mid / ".claude" / "CLAUDE.md").write_text("dot-claude canon\n", encoding="utf-8")
+    (mid / ".claude" / "CLAUDE.md").write_text("dot-claude canon\n", encoding="utf-8", newline="\n")
 
     hosts = Hosts(projects=[grandparent])
     assert unregistered_ancestor_dirs(hosts, leaf) == [mid]
@@ -274,10 +276,10 @@ def test_ancestor_blocks_nearest_first_and_capped(tmp_path):
     child = parent / "child"
     for d in (great, grand, parent, child):
         init_repo(d)
-    (great / "CLAUDE.md").write_text("great rule GREATTOKEN\n", encoding="utf-8")
-    (grand / "CLAUDE.md").write_text("grand rule GRANDTOKEN\n", encoding="utf-8")
-    (parent / "CLAUDE.md").write_text("parent rule PARENTTOKEN\n", encoding="utf-8")
-    (child / "CLAUDE.md").write_text("child rule CHILDTOKEN\n", encoding="utf-8")
+    (great / "CLAUDE.md").write_text("great rule GREATTOKEN\n", encoding="utf-8", newline="\n")
+    (grand / "CLAUDE.md").write_text("grand rule GRANDTOKEN\n", encoding="utf-8", newline="\n")
+    (parent / "CLAUDE.md").write_text("parent rule PARENTTOKEN\n", encoding="utf-8", newline="\n")
+    (child / "CLAUDE.md").write_text("child rule CHILDTOKEN\n", encoding="utf-8", newline="\n")
     # Commit INNERMOST first: a nested repo with zero commits makes the
     # outer repo's `git add -A` fail ("does not have a commit checked
     # out"), so the commit order must invert the directory nesting order.
@@ -311,7 +313,7 @@ def test_canon_blocks_no_ancestor_offproject_scopes(tmp_path, monkeypatch):
     `~/.claude` and the guard's absence goes unobserved on that leg)."""
     fake_home = tmp_path / "fake-home"
     (fake_home / ".claude").mkdir(parents=True)
-    (fake_home / ".claude" / "CLAUDE.md").write_text("user canon\n", encoding="utf-8")
+    (fake_home / ".claude" / "CLAUDE.md").write_text("user canon\n", encoding="utf-8", newline="\n")
     monkeypatch.setenv("HOME", str(fake_home))
 
     ledger = tmp_path / "ledger-home"
@@ -322,7 +324,7 @@ def test_canon_blocks_no_ancestor_offproject_scopes(tmp_path, monkeypatch):
     # itself) — the only way to make ANC3's user leg observable.
     parent_host = fake_home
     init_repo(parent_host)
-    (parent_host / "CLAUDE.md").write_text("host canon\n", encoding="utf-8")
+    (parent_host / "CLAUDE.md").write_text("host canon\n", encoding="utf-8", newline="\n")
     commit_all(parent_host, "seed")
     save_hosts(ledger, Hosts(projects=[parent_host]))
     commit_all(ledger, "ledger seed")
@@ -379,11 +381,12 @@ def test_canon_blocks_unregistered_ancestor_path_only(tmp_path):
     child = mid / "child"
     for d in (grandparent, mid, child):
         init_repo(d)
-    (grandparent / "CLAUDE.md").write_text("grandparent canon\n", encoding="utf-8")
+    (grandparent / "CLAUDE.md").write_text("grandparent canon\n", encoding="utf-8", newline="\n")
     (mid / "CLAUDE.md").write_text(
-        "UNREGISTERED-MID-DISTINCTIVE-CONTENT should never be read\n", encoding="utf-8"
+        "UNREGISTERED-MID-DISTINCTIVE-CONTENT should never be read\n", encoding="utf-8",
+        newline="\n",
     )
-    (child / "CLAUDE.md").write_text("child canon\n", encoding="utf-8")
+    (child / "CLAUDE.md").write_text("child canon\n", encoding="utf-8", newline="\n")
     # Innermost first — see the sibling fixture's comment above.
     for d in (child, mid, grandparent):
         commit_all(d, "seed")
@@ -447,17 +450,17 @@ def test_pointer_names_base_predicate_and_end_to_end_emission(tmp_path):
 
     ancestor = tmp_path / "ancestor-repo"
     init_repo(ancestor)
-    (ancestor / "CLAUDE.md").write_text("# ancestor project\n", encoding="utf-8")
+    (ancestor / "CLAUDE.md").write_text("# ancestor project\n", encoding="utf-8", newline="\n")
     commit_all(ancestor, "ancestor seed")
 
     child = ancestor / "child-repo"
     init_repo(child)
-    (child / "CLAUDE.md").write_text("# child project\n", encoding="utf-8")
+    (child / "CLAUDE.md").write_text("# child project\n", encoding="utf-8", newline="\n")
     commit_all(child, "child seed")
 
     standalone = tmp_path / "standalone-repo"
     init_repo(standalone)
-    (standalone / "CLAUDE.md").write_text("# standalone project\n", encoding="utf-8")
+    (standalone / "CLAUDE.md").write_text("# standalone project\n", encoding="utf-8", newline="\n")
     commit_all(standalone, "standalone seed")
 
     home = tmp_path / "ledger-home"
@@ -507,10 +510,12 @@ def test_canon_blocks_references_project_scope_labelled(tmp_path):
     env = make_env(tmp_path)
     (env.host / "references").mkdir()
     (env.host / "references" / "LEARNINGS.md").write_text(
-        "## captured lesson ZEBRA\n", encoding="utf-8"
+        "## captured lesson ZEBRA\n", encoding="utf-8",
+        newline="\n",
     )
     (env.host / "references" / "OTHER.md").write_text(
-        "## captured lesson ALPHA\n", encoding="utf-8"
+        "## captured lesson ALPHA\n", encoding="utf-8",
+        newline="\n",
     )
     record = make_behavior(scope="project", record_id="lrn-00000bc1")
     create_record(env.ledger, record, project_path=env.host)
@@ -534,7 +539,8 @@ def test_canon_blocks_references_skill_scope_labelled(tmp_path):
     env = make_env(tmp_path, skills=("s",))
     (env.skill_dir / "references").mkdir()
     (env.skill_dir / "references" / "LEARNINGS.md").write_text(
-        "## captured skill lesson OKAPI\n", encoding="utf-8"
+        "## captured skill lesson OKAPI\n", encoding="utf-8",
+        newline="\n",
     )
     record = make_behavior(scope="skill:s", record_id="lrn-00000bc2")
     create_record(env.ledger, record)
@@ -552,7 +558,7 @@ def test_canon_blocks_references_absent_at_user_scope(tmp_path, monkeypatch):
     a degraded one, so no sentinel line is emitted either."""
     fake_home = tmp_path / "fake-home"
     (fake_home / ".claude").mkdir(parents=True)
-    (fake_home / ".claude" / "CLAUDE.md").write_text("user canon\n", encoding="utf-8")
+    (fake_home / ".claude" / "CLAUDE.md").write_text("user canon\n", encoding="utf-8", newline="\n")
     monkeypatch.setenv("HOME", str(fake_home))
 
     record = make_knowledge(scope="user", record_id="lrn-00000bc3")
@@ -576,11 +582,11 @@ def test_canon_blocks_reads_nothing_outside_canon_roots(tmp_path):
     contributes NONE of them to the composed canon blocks."""
     env = make_env(tmp_path)
     (env.host / "docs").mkdir()
-    (env.host / "docs" / "known-issues.md").write_text("SENTINEL-DOCS-KI\n", encoding="utf-8")
-    (env.host / "README.md").write_text("SENTINEL-README\n", encoding="utf-8")
+    (env.host / "docs" / "known-issues.md").write_text("SENTINEL-DOCS-KI\n", encoding="utf-8", newline="\n")
+    (env.host / "README.md").write_text("SENTINEL-README\n", encoding="utf-8", newline="\n")
     (env.host / "src").mkdir()
-    (env.host / "src" / "x.md").write_text("SENTINEL-SRC-X\n", encoding="utf-8")
-    (env.host / "CLAUDE.local.md").write_text("SENTINEL-LOCAL\n", encoding="utf-8")
+    (env.host / "src" / "x.md").write_text("SENTINEL-SRC-X\n", encoding="utf-8", newline="\n")
+    (env.host / "CLAUDE.local.md").write_text("SENTINEL-LOCAL\n", encoding="utf-8", newline="\n")
 
     record = make_behavior(scope="project", record_id="lrn-00000bd1")
     create_record(env.ledger, record, project_path=env.host)
@@ -609,7 +615,7 @@ def test_canon_bytes_logged_per_record_and_batch(tmp_path, monkeypatch):
     per_file = "x" * (worker.CANON_BYTES_PER_FILE - 1)
     n_files = (worker.CANON_BYTES_PER_RECORD // worker.CANON_BYTES_PER_FILE) + 2
     for i in range(n_files):
-        (env.host / "references" / f"BIG{i}.md").write_text(per_file, encoding="utf-8")
+        (env.host / "references" / f"BIG{i}.md").write_text(per_file, encoding="utf-8", newline="\n")
     record = make_behavior(scope="project", record_id="lrn-00000bd2")
     create_record(env.ledger, record, project_path=env.host)
     (bucket,) = [b for b in discover_buckets(env.ledger) if b.scope == "project"]
@@ -650,7 +656,7 @@ def test_hand_written_canon_needs_card_and_flag(tmp_path):
     lines = [f"hand-written line {i}" for i in range(50)]
     lines[10] = "the covering hand-written rule lives here"
     text = "\n".join(lines) + "\n"
-    (host / "CLAUDE.md").write_text(text, encoding="utf-8")
+    (host / "CLAUDE.md").write_text(text, encoding="utf-8", newline="\n")
     commit_all(host, "seed")
     target = f"{(host / 'CLAUDE.md').resolve()}:11"
 
@@ -720,7 +726,7 @@ def test_no_autograduate_on_hand_written_hit(tmp_path):
     init_repo(host)
     lines = [f"hand-written line {i}" for i in range(50)]
     lines[10] = "the covering hand-written rule lives here"
-    (host / "CLAUDE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (host / "CLAUDE.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     commit_all(host, "seed")
     target = f"{(host / 'CLAUDE.md').resolve()}:11"
 
@@ -761,7 +767,7 @@ def test_card1_already_kept_registered():
     from ruamel.yaml import YAML
 
     yaml = YAML(typ="rt")
-    data = yaml.load(worker.package_skill_refs().joinpath("card-sections.yaml").read_text())
+    data = yaml.load(worker.package_skill_refs().joinpath("card-sections.yaml").read_text(encoding="utf-8"))
     assert data["already_kept"]["order"] == 35
     assert data["already_kept"]["required"] == "optional"
 
@@ -817,7 +823,7 @@ def test_references_hit_is_not_already_canon(tmp_path):
     host = tmp_path / "host"
     init_repo(host)
     (host / "references").mkdir()
-    (host / "references" / "LEARNINGS.md").write_text("## an entry\n", encoding="utf-8")
+    (host / "references" / "LEARNINGS.md").write_text("## an entry\n", encoding="utf-8", newline="\n")
     commit_all(host, "seed")
     target = f"{(host / 'references' / 'LEARNINGS.md').resolve()}:1"
 
@@ -831,6 +837,30 @@ def test_references_hit_is_not_already_canon(tmp_path):
 
     with pytest.raises(ProposalError, match="CARD4|references/"):
         validate_proposal(base)  # even with no `home` — CARD4 is lexical, unconditional
+
+
+@pytest.mark.parametrize("folder", [r"C:\Users\ann\app", "C:/Users/ann/app", r"\\server\share\app"])
+def test_canon_checks_read_a_windows_path(tmp_path, monkeypatch, folder):
+    """Both refusals knew only paths starting with `/`, so on Windows an
+    analyst's `C:\\...:<line>` target passed unchecked."""
+    from self_learn import ledger_ops
+    from support import proposal_dict
+
+    def proposal(name):
+        data = proposal_dict(scope="project", destination="claude-md")
+        sep = "/" if "/" in folder else "\\"
+        data["gates"]["g0"]["canon"] = {
+            "answer": "yes", "evidence": "an entry", "target": folder + sep + name.replace("/", sep) + ":1"}
+        data["already_canon"] = True
+        return data
+
+    with pytest.raises(ledger_ops.ProposalError, match="CARD4"):
+        ledger_ops.validate_proposal(proposal("references/LEARNINGS.md"))
+    read = []
+    monkeypatch.setattr(ledger_ops.Path, "read_text", lambda self, **_kw: read.append(str(self)) or "by hand\n")
+    with pytest.raises(ledger_ops.ProposalError, match="HW-1"):
+        ledger_ops.validate_proposal(proposal("CLAUDE.md"), home=tmp_path)
+    assert len(read) == 1  # the refusal comes from the cited file
 
 
 # ===================================================================== TEL
@@ -934,7 +964,7 @@ def test_un_block_sha_unchanged(tmp_path):
     routed.set_status("routed")
     compiled = compile_managed_text("", [routed])
     claude_md = env.host / "CLAUDE.md"
-    claude_md.write_text(compiled.text, encoding="utf-8")
+    claude_md.write_text(compiled.text, encoding="utf-8", newline="\n")
     # Base's own branch guard (`len(lines) < 200`) -- confirms this
     # fixture is squarely the unwrapped-content case the derivation
     # above relies on.

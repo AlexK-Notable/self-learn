@@ -214,6 +214,28 @@ def test_the_policys_commits_are_not_hand_steps(tmp_path):
     assert not any(step["commit"][:7] in short for step in census["steps"])
 
 
+@pytest.mark.parametrize("path", [r"C:\Users\ann\my app", "D:/work/app", r"\\server\share\app"])
+def test_the_ledgers_history_is_read_for_a_windows_path(tmp_path, path):
+    """The readers knew only paths starting with `/`, so on Windows a project
+    a person had removed was registered again, and the policy's own switches
+    were missing from the report."""
+    home = make_env(tmp_path).ledger
+
+    def record(subject, body=""):
+        (home / "hosts.yaml").open("a", encoding="utf-8").write("# touched\n")
+        git(home, "commit", "-aqm", subject + body)
+
+    record(f"self-learn: host set-mode project {path} plain → git (policy)", "\n\nBy: policy")
+    for form in ("", "project ", "skills-root "):
+        assert len(hosts.removed_hosts(home)) == 0
+        record(f"self-learn: host remove {form}{path}")
+        (key,) = hosts.removed_hosts(home)
+        assert key.casefold().replace("/", "\\").endswith(path.casefold().replace("/", "\\"))
+        git(home, "reset", "-q", "--soft", "HEAD~1")
+    (switch,) = hosts.policy_commits(home)
+    assert (switch["path"], switch["old"], switch["new"]) == (path, "plain", "git")
+
+
 def test_the_overseers_report_lists_the_policys_switches_with_their_undo(tmp_path):
     """Gate r1 MINOR 1: the policy's switch is decided in the user's
     stead, so the weekly report lists it with its undo. Mutation: drop the

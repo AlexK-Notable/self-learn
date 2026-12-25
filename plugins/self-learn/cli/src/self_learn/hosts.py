@@ -1464,8 +1464,10 @@ def _policy_note(change: PolicyChange) -> str:
     )
 
 
+#: The absolute path in a commit subject, as Unix or as Windows writes one.
+_SUBJECT_PATH = r"((?:/|[A-Za-z]:[\\/]|\\\\).*)"
 _POLICY_SUBJECT_RE = re.compile(
-    r"^self-learn: host set-mode (project|skills-root) (/.*) (git|plain) → (git|plain) \(policy\)$"
+    rf"^self-learn: host set-mode (project|skills-root) {_SUBJECT_PATH} (git|plain) → (git|plain) \(policy\)$"
 )
 
 
@@ -1529,7 +1531,7 @@ def policy_commits(home: Path | str, since: str | None = None) -> list[dict[str,
     return out
 
 
-_REMOVE_SUBJECT_RE = re.compile(r"^self-learn: host remove (?:(?:skills-root|project) )?(/.*)$")
+_REMOVE_SUBJECT_RE = re.compile(rf"^self-learn: host remove (?:(?:skills-root|project) )?{_SUBJECT_PATH}$")
 
 
 def removed_hosts(home: Path | str) -> dict[str, tuple[str, str]]:

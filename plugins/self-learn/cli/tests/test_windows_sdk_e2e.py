@@ -39,6 +39,7 @@ interpreter named ``claude.exe``), here spawning a grandchild off the console.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import json
 import os
@@ -52,8 +53,9 @@ from pathlib import Path
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ClaudeSDKClient, ResultMessage, TextBlock
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-from self_learn import attention, cli, settings, worker
+from self_learn import analyst, attention, brief_file, cli, settings, worker
 from self_learn.invocation.contract import Containment
 from self_learn.invocation_sdk import backend
 from self_learn.invocation_sdk import charter as charter_mod
@@ -72,6 +74,8 @@ INSTRUCTION = "Stop the container first."
 REPORT_DATE = "2026-10-25"
 TARGET = f"overseer-report:{REPORT_DATE}"
 PLAIN_ANSWER = "A plain answer from the stand-in model."
+#: The longest command line Windows starts a program with, its end included.
+WINDOWS_COMMAND_MAX = 32_767
 
 #: The worker's canned proposal (`test_worker.PROPOSAL_YAML_TEMPLATE`, copied:
 #: a behaviour lesson for skill `s` with TRIGGER as its evidence).
@@ -206,9 +210,13 @@ class Actor(FakeSdkClient):
     (the containment tests below run in children)."""
 
     calls: list[str] = []
+    commands: list[list[str]] = []
 
     def __init__(self, options):
         super().__init__(pid=None)
+        # The command the real client would start, which nothing here does.
+        real = SubprocessCLITransport(prompt="", options=dataclasses.replace(options, cli_path="claude.exe"))
+        Actor.commands.append(real._build_command())  # noqa: SLF001
         cwd = getattr(options, "cwd", None)
         self._cwd = None if cwd is None else str(cwd)
 
@@ -240,11 +248,17 @@ def ledger(tmp_path, monkeypatch):
     monkeypatch.chdir(env.host)
     monkeypatch.setattr(backend, "ClaudeSDKClient", Actor)
     monkeypatch.setattr(Actor, "calls", [])
+    monkeypatch.setattr(Actor, "commands", [])
+    # What Windows does, on both systems.
+    monkeypatch.setattr(backend, "DOCTRINE_ARG_MAX", brief_file.ARG_MAX)
     if os.name != "nt":
         # The inbox reader asks systemd about the host once on Linux; not here.
         monkeypatch.setattr(attention, "_systemctl_active", lambda unit: True)
     _seed(env.ledger)
-    return env
+    yield env
+    # Every session the test started, by whichever command.
+    sizes = [len(subprocess.list2cmdline(command)) for command in Actor.commands]
+    assert max(sizes, default=0) < WINDOWS_COMMAND_MAX, sizes
 
 
 def _seed(home: Path) -> None:
@@ -305,6 +319,12 @@ def test_teach_route_places_a_lesson_through_the_analyst(ledger, capsys):
     assert f"*({rid})*" in ledger.skill_md.read_text(encoding="utf-8")
     code, out, _ = run(capsys, "show", rid, "--json")
     assert json.loads(out)["status"] == "routed", out
+    # The whole routing doctrine reaches Claude Code, in a file: it is twice
+    # as long as a Windows command line may be.
+    command, = Actor.commands
+    sent = Path(command[command.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
+    assert len(sent) > WINDOWS_COMMAND_MAX and "--append-system-prompt" not in command
+    assert sent.rstrip().endswith(analyst.doctrine_path().read_text(encoding="utf-8").rstrip()[-200:])
 
 
 def test_overseer_dry_run_then_a_full_run(ledger, capsys):

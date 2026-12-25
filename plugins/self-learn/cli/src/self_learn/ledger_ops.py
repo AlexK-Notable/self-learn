@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import cast
 
 from ruamel.yaml import YAML
@@ -2466,10 +2466,11 @@ def _validate_derivation(data: dict, *, scope: str | None = None) -> None:
 
 
 #: U-ancestry SCAN6/CARD4 — the HW-1 target shape the doctrine amendment
-#: teaches: `<absolute path>:<line>`. A `g0.canon.target` in any other
+#: teaches: `<absolute path>:<line>`, the path as Unix or as Windows writes
+#: one (`C:\...`, `C:/...`, `\\server\...`). A `g0.canon.target` in any other
 #: shape (a managed-section citation, `"SKILL.md rule X"`, ...) is simply
 #: not matched here and neither refusal below can fire on it.
-_CANON_TARGET_RE = re.compile(r"^(?P<path>/.+):(?P<line>\d+)$")
+_CANON_TARGET_RE = re.compile(r"^(?P<path>(?:/|[A-Za-z]:[\\/]|\\\\).+):(?P<line>\d+)$")
 
 
 def _validate_canon_target(data: dict, *, home: Path | None) -> None:
@@ -2525,8 +2526,10 @@ def _validate_canon_target(data: dict, *, home: Path | None) -> None:
     if match is None:
         return
     target_path = Path(match.group("path"))
+    # Lexical, so a Windows path is taken apart the same way everywhere.
+    pure = target_path if match.group("path").startswith("/") else PureWindowsPath(match.group("path"))
 
-    if "references" in target_path.parts:
+    if "references" in pure.parts:
         raise ProposalError(
             f"gates.g0.canon.target {target!r} resolves inside a "
             "references/ directory — a references file is captured, NOT "

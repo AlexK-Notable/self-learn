@@ -65,7 +65,7 @@ def test_fire_pack_uses_shared_event_line_counts(tmp_path, monkeypatch, metadata
             {'type': 'assistant', 'uuid': 'target', 'message': {'content': 'observed action'}},
             {'type': 'assistant', 'uuid': 'later', 'message': {'content': 'later action'}},
         ]
-        path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
+        path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8', newline="\n")
         event = dict(nonce='synthetic-fire', origin=f'transcript:fire-session#L{line}',
                      outcome='suspected-violation', **metadata)
         before = dict(event)
@@ -106,7 +106,7 @@ def _asst(text: str, n: int) -> dict:
 def _write_session(root: Path, session: str, entries: list[dict]) -> None:
     path = root / PROJ / f"{session}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8", newline="\n")
 
 
 @pytest.fixture
@@ -221,7 +221,7 @@ def test_identity_is_the_record_and_changes_when_the_record_changes(tmp_path, ro
     text = record_path.read_text(encoding="utf-8").replace(
         "Stop the container first", "Stop the container and wait first"
     )
-    record_path.write_text(text, encoding="utf-8")
+    record_path.write_text(text, encoding="utf-8", newline="\n")
     commit_all(home, "record edited")
     (_entry, row), = steward._eligible_lessons(home)
     assert row["version"] != first and row["version"] == _blob(home, record_path)
@@ -312,7 +312,7 @@ def test_a_same_session_pair_lands_in_one_packet_through_the_run(tmp_path, roots
 
     result = steward.run(home, dry_run=True)
 
-    run = json.loads((steward.steward_dir(home) / "runs" / result.run_id / "run.json").read_text())
+    run = json.loads((steward.steward_dir(home) / "runs" / result.run_id / "run.json").read_text(encoding="utf-8"))
     packets = [p["records"] for p in run["packets"]]
     together = [p for p in packets if "lrn-d0000001" in p]
     assert "lrn-d00000ff" in together[0], packets
@@ -364,7 +364,7 @@ def test_a_second_copy_of_one_moment_is_one_sighting(tmp_path, roots):
     home = make_env(tmp_path).ledger
     fork = "12121212-3434-5656-7878-909090909090"
     entries = [json.loads(line) for line in
-               (roots / PROJ / f"{SID}.jsonl").read_text().splitlines()]
+               (roots / PROJ / f"{SID}.jsonl").read_text(encoding="utf-8").splitlines()]
     _write_session(roots, fork, entries)  # a resumed copy: same uuids
     rid = "lrn-e0000002"
     ledger_ops.create_record(home, _behavior(rid, evidence=[
@@ -500,7 +500,7 @@ def test_the_steward_is_shown_the_line_the_miner_pointed_at(ledger, roots, extra
     for a line end, so the same number means another row to it."""
     rows = [_user("before\u2028after", 1), _asst("the line that was meant", 2), _asst("another line", 3)]
     (roots / PROJ / f"{SID}.jsonl").write_text(
-        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8", newline="\n")
     _routed(ledger, "lrn-f0000003")
     telemetry.spool_event("fire", record="lrn-f0000003", origin=f"transcript:{SID}#L2",
                           outcome="suspected-violation", **extra)
@@ -611,6 +611,18 @@ def test_a_fake_without_tool_events_reports_no_reads():
     assert steward_inputs.tool_reads(
         Outcome(ok=True, rc=0, stdout="", detail="", failure=None), Path("/h")) is None
     assert refs.VERDICTS  # the verdict vocabulary the pack extends is U1's
+
+
+def test_reads_of_a_windows_ledger_are_counted():
+    home = r"C:\Users\ann\.self-learn"
+    paths = [home + r"\user\pending\lrn-a1000001.md", home.replace("\\", "/") + "/user/pending/lrn-a1000002.md",
+             r"C:\Users\ann\.claude\projects", r"C:\Users\ann\notes\lrn-a1000003.md"]
+    reads = steward_inputs.tool_reads(SdkOutcome(
+        ok=True, rc=0, stdout="", detail="", failure=None,
+        tool_events=tuple({"kind": "tool_use", "name": "Read", "input": {"file_path": p}} for p in paths),
+    ), Path(home))
+    assert reads is not None
+    assert (reads["ledger_record_reads"], reads["transcript_reads"]) == (2, 1)
 
 
 def test_an_excerpt_skips_relayed_rows_that_say_nothing(tmp_path, roots):
