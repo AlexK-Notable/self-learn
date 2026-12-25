@@ -1534,13 +1534,13 @@ session loads, it rewrites the description of a skill self-learn owns or has reg
 a notice for the project of a skill it does not own (or names it in the report), and weighs
 another surface for the lessons; the join is the evidence its skill dispositions asked for
 before moving an always-loaded line into a skill. Neither row moves anything by itself.
-*(Amended, S-NEXT-states.)* A skill no session loaded is no fault by itself. Each `skill-not-loaded`
+*(Amended, S-263.)* A skill no session loaded is no fault by itself. Each `skill-not-loaded`
 entry carries `came_up_without_it`, the lessons in the skill whose state is `misplaced`: the trouble
 happened, checked, while the agent did not have them (null when that is not known). The overseer
 rewrites a description, writes a project notice or weighs another surface only for a skill with
 lessons there. A lesson that came up without its skill and went fine, or unclear, is not named.
 
-*(Added, S-NEXT-states.)* **What the lessons' occasions show.** Five rows in `catalogue_health`
+*(Added, S-263.)* **What the lessons' occasions show.** Five rows in `catalogue_health`
 replace `no-fire-always-loaded`, which listed always-loaded lines with no fire in 30 days and so
 read silence as a fault. They are built from the states of `rule-use` over every placed lesson.
 **`occasions-fine-without-it`**: `[{lesson, came_up, sessions, followed, sentence}]`, the lessons whose
@@ -3713,7 +3713,7 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 |---|---|---|
 | `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal** | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
 | `reconsider` | a record a later observation brought back (unchanged) | `observation:<obs-id>` |
-| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`). Also a ROUTED record whose occasions say it has to change (S-NEXT-states, below) | `fires:<nonce>,<nonce>…`, sorted |
+| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`). Also a ROUTED record whose occasions say it has to change (S-263, below) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
 entry UUID, emitted by session landing when available. `line_format:
@@ -3757,7 +3757,7 @@ them again. A record is in at most one input per run (reconsider first, then les
 since S-104, then premise-moved, then premise-extract, §3a.10.7; since
 S-114, then premise-review).
 
-**Occasions** *(S-NEXT-states)*. A `fire` carrying `result` is an occasion (11 §4.3), and one alone brings
+**Occasions** *(S-263)*. A `fire` carrying `result` is an occasion (11 §4.3), and one alone brings
 nothing here, whatever its outcome. A lesson is offered, under the same kind, when its occasions together put it in
 one of the states `misplaced`, `too-weak` or `hook-gap` (§ `rule-use`). The row then carries the events behind that
 state and `occasions` (`state`, `sentence`, and `earlier`, how many behind the state are settled already). An event is
@@ -3895,7 +3895,7 @@ byte-identical across a run's packets). Under `### brief: <id>`:
    event's nonce (what a sheet item names as `event`), time, outcome,
    pointer resolved, and an excerpt. The pack also shows the event's
    `presence` (`present`, `absent` or `unknown`, defaulting to `unknown`)
-   without removing any suspected violation. *(S-NEXT-states.)* For a lesson
+   without removing any suspected violation. *(S-263.)* For a lesson
    its occasions brought, `[why it is here]` comes before the lesson: the
    state, the counts, what the state means and the fitting remedy (move it;
    reword it or make it a hook; widen the hook's pattern). Its events follow
@@ -3950,7 +3950,7 @@ null when the backend reported no tool events.
 `why`) take the nonce of a `fire` event whose outcome is
 `suspected-violation` as well as a `recurrence-suspect`'s, in the verb and
 in `batch --dry-run` alike; a dismissal of a fire records `basis:
-fire-suspected-violation`. *(S-NEXT-states.)* An occasion with `hook_silent`
+fire-suspected-violation`. *(S-263.)* An occasion with `hook_silent`
 is taken by `dismiss-suspect` whatever its outcome (`basis: hook-silent`), and
 refused by `confirm-recurrence` unless its outcome is `suspected-violation`:
 an agent that did the right thing beside a silent hook broke nothing. A case
@@ -5316,7 +5316,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   said the problem came back. `open` counts undecided `recurrence-suspect`
   nonces of any age. All other fields use the original report time within the
   window, with `reported = accepted + dismissed + open_in_window`.
-  *(S-NEXT-states.)* `occasions` says what the lesson's occasions show: the
+  *(S-263.)* `occasions` says what the lesson's occasions show: the
   moments its situation came up, from `fire` events carrying `result` (11
   §4.3), which `judged` leaves out. It holds `state`, the counts `came_up`,
   `sessions`, `present`, `absent`, `unknown`, `hook_silent`, `followed`,
@@ -5468,7 +5468,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     --include-deferred --surface-fill-id <id>` with `next_id`, the next
     lesson to review (below), or that command's error when the ledger
     folder is missing or not a repository. No merge clusters: a lesson
-    page shows none. *(S-NEXT-page)* A lesson in use also has an optional
+    page shows none. *(S-263)* A lesson in use also has an optional
     `occasions` row from the CLI's current 30-day summary. The page
     displays its `sentence` as plain text and leaves it out if the
     summary is missing or fails. A lesson file that does not read (an I/O
@@ -5543,7 +5543,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     words (its exit 1), or `command-only`.
   - `weekly-report` (`date`, default the latest): `{text, error, dates}`;
     a `date` that is not `YYYY-MM-DD` is "no such report", never a path;
-    `dates` are the dated reports, newest first. *(S-NEXT-page)* A
+    `dates` are the dated reports, newest first. *(S-263)* A
     successful detail read (`detail: true`) may also return
     `occasion_coverage`, the CLI's current 30-day coverage summary. Its
     `sentence` says that the figures are as of now and the
@@ -6561,7 +6561,7 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.
 
-### 3a.17 Finding occasions when a lesson applied *(S-NEXT-store)*
+### 3a.17 Finding occasions when a lesson applied *(S-263)*
 
 The nightly reader and the weekly search have separate switches. The following
 four settings are tier C, with no environment or process override. Change them
@@ -6593,7 +6593,7 @@ seconds per call). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
 
-### 3a.18 What the nightly reader may spend *(S-NEXT-billing)*
+### 3a.18 What the nightly reader may spend *(S-263)*
 
 `occasions.route` (§3a.17) decides who pays for the nightly reader and for the
 agent that re-checks its findings: the plan login (`subscription`, the default)

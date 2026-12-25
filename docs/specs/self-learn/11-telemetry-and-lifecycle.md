@@ -306,7 +306,7 @@ plane, fixes the mechanism.
 | `offer-made` / `offer-declined` | the model, via `telemetry note` (spool-only, cache write — permitted per-session) | decline reason: **closed enum** `not-durable \| wrong \| duplicate \| private \| later \| other` — **no free text** (audit v2) |
 | `capture` | teach/import (CLI) | source, bucket |
 | `card-shown` / `card-decided` | CLI/TUI code paths; tolerated-absent in the slash-review era (prompt-driven surface) | recommendation, decision, overridden: bool, dest-delta |
-| `fire` | CLI from miner candidates or occasions (S-NEXT-store); read by the steward as evidence, never auto-decided — since 2026-09-27 (U3a, `02-schema.md` §3a.8) an unhandled `suspected-violation` fire (legacy `violated`) is a steward INPUT about the routed record it names, decided with `confirm-recurrence` / `dismiss-suspect` on its nonce; before that nothing read it (the 2026-09-26 audit) | **non-textual anchor only: (transcript-id, line-number) or content-hash — never a phrase or span** (audit v2; transcript text is the least-trusted text in the system), confidence, `outcome: suspected-compliance \| suspected-violation \| cannot-tell` (new field, v2 of this kind; `outcome` is the miner's categorical reading, per `12-transcript-miner.md` §1 and §7 — `confidence` is unchanged and continues to carry whatever numeric signal it always did) |
+| `fire` | CLI from miner candidates or occasions (S-263); read by the steward as evidence, never auto-decided — since 2026-09-27 (U3a, `02-schema.md` §3a.8) an unhandled `suspected-violation` fire (legacy `violated`) is a steward INPUT about the routed record it names, decided with `confirm-recurrence` / `dismiss-suspect` on its nonce; before that nothing read it (the 2026-09-26 audit) | **non-textual anchor only: (transcript-id, line-number) or content-hash — never a phrase or span** (audit v2; transcript text is the least-trusted text in the system), confidence, `outcome: suspected-compliance \| suspected-violation \| cannot-tell` (new field, v2 of this kind; `outcome` is the miner's categorical reading, per `12-transcript-miner.md` §1 and §7 — `confidence` is unchanged and continues to carry whatever numeric signal it always did) |
 | `recurrence-suspect` | worker harness (CLI) | matched record id, origin id, similarity basis label, optional `moment` (entry UUID), `line_format: newline-v1` on new miner events |
 | `staleness-flag` | env sweep (CLI) | component, from-version, to-version |
 | `surface-budget` | compilers (CLI, inside verb flow) | target, words, cap, overflow: bool |
@@ -388,7 +388,7 @@ finished look-back and at least one session with complete coverage in the
 window. Otherwise the count is null. A session with unread history cannot
 establish absence.
 
-**Occasions (S-NEXT-store, schema version 6).** The CLI writes one `fire`
+**Occasions (S-263, schema version 6).** The CLI writes one `fire`
 per routed lesson and situation. An existing spooled or tracked fire for the
 same `record` and either the same `origin` or the same `moment` counts,
 including a miner fire. A retry after a crash uses the same test. The origin
@@ -427,7 +427,7 @@ with a stored `presence` of `absent`, before any replacement credit.
 Unknown presence and older events without the field still count. The
 steward can review suspected violations regardless of presence.
 
-**What reads an occasion** *(S-NEXT-states)*. An occasion is a `fire` with a
+**What reads an occasion** *(S-263)*. An occasion is a `fire` with a
 `result`. The four readers above count it like any other fire, so a lesson
 the miner never judged can now count as met, with `ts` the time the event was
 filed. `judged` in `rule-use` leaves occasions out, and the `occasions` block

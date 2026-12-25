@@ -24,7 +24,7 @@ folder (`<cache>/premises/`) and, for a premise marked `on_change: refresh`, one
 ledger commit under the commit lock (the job commits its own writes, as the
 others do); it never calls a model.
 
-An OCCASIONS job (S-NEXT-reader, `occasions/job.py`) runs after the mine and
+An OCCASIONS job (S-263, `occasions/job.py`) runs after the mine and
 before the steward, nightly while the reader is on and otherwise when the weekly
 search is due: it finds when lessons applied and commits telemetry only.
 
@@ -256,7 +256,7 @@ def write_heartbeat(
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
     }
     if billing.key_present():
-        # S-NEXT-billing: only that there is one, for `doctor` and the
+        # S-263: only that there is one, for `doctor` and the
         # settings page, which run in processes that do not have it.
         body["api_key"] = True
     if running is not None:

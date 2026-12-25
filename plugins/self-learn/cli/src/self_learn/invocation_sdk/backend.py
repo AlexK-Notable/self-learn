@@ -214,11 +214,11 @@ class SdkOutcome(Outcome):
     #: ``input_tokens`` when the SDK reports them; ``None`` otherwise.
     usage_first_response: dict[str, int] | None = None
     usage_session: dict[str, int] | None = None
-    #: S-NEXT-billing: every token count of the result message's ``usage``,
+    #: S-263: every token count of the result message's ``usage``,
     #: output and the length of each cache write included, from which a call is
     #: priced. Nothing else of it.
     usage: dict[str, Any] | None = None
-    #: S-NEXT-billing: the HTTP status of the API error that ended the
+    #: S-263: the HTTP status of the API error that ended the
     #: session, when Claude Code gives one.
     api_status: int | None = None
     #: 2026-09-27 (fail-state audit finding 4): what kind of failure a
@@ -386,7 +386,7 @@ class CliSessionPolicy:
         # the steward's and the overseer's auto-memory switch), then the
         # provider's, which win on a clash. `provider_env` is still called
         # at most once (`OP16`): not for a call `billing` let through, which
-        # settled the provider then. Last, who pays (S-NEXT-billing): no API
+        # settled the provider then. Last, who pays (S-263): no API
         # key reaches a session that was not booked for it.
         token = self._spec.billing_token
         return {**dict(self._spec.extra_env), **({} if token else provider_env(self._spec)),
@@ -397,7 +397,7 @@ class CliSessionPolicy:
 
 
 def _paid(spec: SessionSpec) -> bool:
-    """S-NEXT-billing: whether the API key pays for this session. What Claude
+    """S-263: whether the API key pays for this session. What Claude
     Code prints or keeps of it could repeat the key."""
     return getattr(spec.billing_token, "route", None) == "api"
 

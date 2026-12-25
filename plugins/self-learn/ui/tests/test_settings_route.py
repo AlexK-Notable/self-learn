@@ -734,7 +734,7 @@ class TestSettingsSetMalformedConfigYamlErrorStripTrim:
 
 
 def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) -> None:
-    """S-NEXT-billing: the route in use and the month's estimate, in the
+    """S-263: the route in use and the month's estimate, in the
     CLI's own words, and nothing of the key."""
     sb = make_env(tmp_path)
     _write_config(sb.ledger, "occasions", "route", "api")

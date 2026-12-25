@@ -409,7 +409,7 @@ files. Its prompt opens `self-learn summary session for <kind>:<ref>.`, a
 `miner.SELF_PROMPT_HEADERS` entry. With a summary saved for the report's exact
 text (02 §3a.13) and no `--again`, it makes no session at all.
 
-### 1d. Who pays: the API key for the nightly reader *(S-NEXT-billing)*
+### 1d. Who pays: the API key for the nightly reader *(S-263)*
 
 Every session runs on the plan login except, when `occasions.route` is `api`, the
 nightly reader's and its re-checker's. `billing.reserve` runs before every

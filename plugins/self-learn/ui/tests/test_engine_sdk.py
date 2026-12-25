@@ -509,7 +509,7 @@ async def test_hung_interrupt_then_hung_disconnect_still_returns() -> None:
 
 
 async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """S-NEXT-billing: the reader's key is for the nightly reader alone, and
+    """S-263: the reader's key is for the nightly reader alone, and
     once there is one, or the route is `api`, an exported ANTHROPIC_API_KEY is
     left out here too: of the session and of the SDK's version check before it."""
     from self_learn.occasions import billing

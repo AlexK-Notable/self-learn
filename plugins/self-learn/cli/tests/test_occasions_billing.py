@@ -1,4 +1,4 @@
-"""S-NEXT-billing: who pays for the nightly reader, and its monthly limit
+"""S-263: who pays for the nightly reader, and its monthly limit
 (`occasions/billing.py`). No real model is ever called: the sessions run
 against the fake Claude Code. Each launch first writes down whether it was
 given a key and whose, as a word, never what its environment holds."""

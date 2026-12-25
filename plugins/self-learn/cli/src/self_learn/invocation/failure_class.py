@@ -66,7 +66,7 @@ _QUOTA = re.compile(
     re.I,
 )
 
-#: S-NEXT-billing: Anthropic refuses the API key because the money set aside
+#: S-263: Anthropic refuses the API key because the money set aside
 #: for it is spent: a spend limit a person set (a 400), the account's own monthly
 #: cap (a 429, which must not read as a rate limit: a retry cannot help), or no
 #: credit left. The words are Claude Code 2.1.358's for each, given the API's
