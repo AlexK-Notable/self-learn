@@ -196,6 +196,17 @@ class Tracker:
             if len(out) == total:
                 return list(reversed(out))
 
+    def full_title(self, ident: str) -> str:
+        """The whole title of one item: the list cuts a long one short. Any
+        reply that does not give it raises a plain :class:`TrackerError`: a
+        refusal here says nothing about the item being filed."""
+        s = self.structured(self.call("zk_work", {"action": "get", "id": ident}))
+        item = s.get("item")
+        title = item.get("title") if isinstance(item, dict) and item.get("id") == ident else None
+        if s.get("ok") is False or not isinstance(title, str) or not title.strip():
+            raise TrackerError(f"znote did not give the full title of {ident}")
+        return title
+
     def search_notes(self, query: str, project: str | None = None, limit: int = 5) -> str:
         args: dict[str, Any] = {"query": query, "limit": limit, "sources": "notes", "output": "full"}
         if project:

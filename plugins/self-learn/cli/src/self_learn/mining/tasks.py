@@ -820,12 +820,12 @@ def file_approved(
     otherwise skipped ``already-tracked``. A refusal skips that item, and the
     third refusal of one item gives it up (``refused``); a transport failure,
     or a list of the project's titles that is not complete, stops the filing,
-    and what is left stays approved. The list is not complete for an item
-    when a title it cut short may be that item's."""
+    and what is left stays approved. A listed title that was cut short and
+    may be the item's is read whole first, once per call of this function."""
     now = now or _now()
     out = FileOutcome()
     titles: dict[str, dict[str, Mapping[str, Any]]] = {}
-    cuts: dict[str, list[tuple[str, str]]] = {}  # the words shown of each title the list cut, and its id
+    cuts: dict[str, list[tuple[str, dict[str, Any]]]] = {}  # each title the list cut: the words shown, the item
     for item in store.approved():
         if len(out.filed) >= cap:
             break
@@ -840,15 +840,17 @@ def file_approved(
                 for i in tracker.items(project):  # newest first: the newest of a title wins
                     words = _norm(str(i.get("title", "")))
                     if _listed_cut(i):
-                        cuts[project].append((words, str(i.get("id"))))
+                        cuts[project].append((words, i))
                     else:
                         seen.setdefault(words, i)
                 titles[project] = seen
             wanted = _norm(dec["title"])
+            if wanted not in titles[project]:
+                for entry in [c for c in cuts[project] if wanted.startswith(c[0])]:
+                    full = _norm(tracker.full_title(str(entry[1].get("id"))))
+                    titles[project].setdefault(full, entry[1])
+                    cuts[project].remove(entry)
             same = titles[project].get(wanted)
-            unsure = next((wid for words, wid in cuts[project] if wanted.startswith(words)), None)
-            if same is None and unsure is not None:
-                raise TrackerError(f"znote's list cuts the title of {unsure}, which may be this item's")
             if same is not None:
                 held = {i.get("item") for i in store.items.values() if i.get("status") == "filed"}
                 if same.get("owner") == WORKER_LABEL and same.get("stage") == "idea" and same.get("id") not in held:

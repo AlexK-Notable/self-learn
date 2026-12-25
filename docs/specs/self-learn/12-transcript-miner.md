@@ -1494,9 +1494,11 @@ not answer leaves every item where it was. So does a title list that is not
 complete (a page without a usable total or items, an item without an id or a
 title, an id that comes twice, a total that shrank, a count that does not end
 exactly at the total): nothing is filed from it, because a lost create could then
-be made twice. Nor is the list complete for an item when a title znote cut
-short in it (80 characters, ending "…") may be that item's: the words shown cannot
-tell a lost create from another idea, so the filing stops the same way. A check answer of any shape never
+be made twice. znote's list cuts a long title short (80 characters, ending "…"),
+and the words shown cannot tell a lost create from another idea: a cut title that
+begins the item's own is read whole (`zk_work action=get`, once per filing pass)
+and the full titles are compared. When that read fails, the filing stops the same
+way until the next night. A check answer of any shape never
 stops the step, and the store is saved whatever happens. An agent
 cannot drop or park an idea it filed; that stays the owner's.
 

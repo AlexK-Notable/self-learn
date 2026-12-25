@@ -58,6 +58,8 @@ class FakeTracker:
     fail_projects: bool = False
     fail_create: bool = False
     refuse_projects: set = field(default_factory=set)
+    full_titles: dict[str, str] = field(default_factory=dict)
+    titles_read: list[str] = field(default_factory=list)
 
     def projects(self):
         if self.fail_projects:
@@ -69,6 +71,12 @@ class FakeTracker:
             {"id": c["id"], "stage": "idea", "status": "open", "title": c["title"], "owner": "self-learn"}
             for c in self.created if c["project"] == project
         ]
+
+    def full_title(self, ident):
+        self.titles_read.append(ident)
+        if ident not in self.full_titles:
+            raise TrackerError("the znote daemon did not answer (URLError)")
+        return self.full_titles[ident]
 
     def search_notes(self, query, project=None, limit=5):
         return "Searched notes\n\n## Notes (0)\n"
@@ -868,21 +876,55 @@ def test_a_total_that_is_a_boolean_files_nothing(tmp_path):
     assert f.failure and f.filed == [] and s.items["s1#L4"]["status"] == "approved"
 
 
-def test_a_title_the_list_cut_short_decides_nothing_about_a_longer_one(tmp_path):
-    """znote's list shows 80 characters of a title, ours may have 120, and
-    two ideas can differ only after the cut."""
-    stem = "Document the dry-run flag of the export script in the README and in the man page on "
-    linux, windows = stem + "Linux", stem + "Windows"
-    assert linux[:79] == windows[:79]
-    cut = {"id": "W-7", "title": linux[:79] + "…", "owner": "self-learn", "stage": "idea"}
-    # Another idea, the lost create itself, one that is exactly the words shown: the list cannot say which.
-    for title in (windows, linux, linux[:79]):
-        s = _approved_store(tmp_path, title)
-        tr = FakeTracker(existing={"p": [cut]})
-        f = mt.file_approved(s, tr, 5, run_id="r1", now=NOW)
-        assert f.failure and "W-7" in f.failure and tr.created == []
-        assert f.filed == [] and f.duplicates == 0 and s.items["s1#L4"]["status"] == "approved"
-    # control: a cut title that begins otherwise, and a short one that really ends in an ellipsis
-    s = _approved_store(tmp_path, windows)
-    tr = FakeTracker(existing={"p": [{**cut, "title": "Remove" + cut["title"][6:]}, {**cut, "title": "Document the…"}]})
-    assert mt.file_approved(s, tr, 5, run_id="r1", now=NOW).filed == ["W-900"]
+_STEM = "Document the dry-run flag of the export script in the README and in the man page on "
+_LINUX, _WINDOWS = _STEM + "Linux", _STEM + "Windows"
+#: znote's list shows 80 characters of a title; ours may have 120.
+_CUT = {"id": "W-7", "title": _LINUX[:79] + "…", "owner": "self-learn", "stage": "idea"}
+
+
+def _two_long_ideas(tmp_path) -> mt.Store:
+    return mt.Store(tmp_path / "t.json", {
+        f"s{n}#L4": item(f"s{n}#L4", status="approved", when=f"2026-11-0{n}T10:00:00Z", decision={
+            "file": True, "reason": "still-open", "project": "p", "title": title, "why": "w" * 30, "note": ""})
+        for n, title in enumerate((_LINUX, _WINDOWS), 1)})
+
+
+def test_a_cut_title_is_read_whole_to_tell_a_lost_create_from_another_idea(tmp_path):
+    assert _LINUX[:79] == _WINDOWS[:79]
+    s = _two_long_ideas(tmp_path)
+    other = {**_CUT, "id": "W-8", "title": "Remove" + _CUT["title"][6:]}  # cannot match: never read
+    tr = FakeTracker(existing={"p": [_CUT, other]}, full_titles={"W-7": _LINUX})
+    f = mt.file_approved(s, tr, 5, run_id="r1", now=NOW)
+    assert f.failure is None and f.filed == ["W-7", "W-900"]
+    assert s.items["s1#L4"]["item"] == "W-7" and s.items["s1#L4"]["recovered"]  # not filed twice
+    assert [c["title"] for c in tr.created] == [_WINDOWS]
+    assert tr.titles_read == ["W-7"]  # once, though both candidates begin like it
+
+
+def test_a_cut_title_that_cannot_be_read_files_nothing_until_it_can(tmp_path):
+    s = _two_long_ideas(tmp_path)
+    tr = FakeTracker(existing={"p": [_CUT]})
+    f = mt.file_approved(s, tr, 5, run_id="r1", now=NOW)
+    assert f.failure and f.filed == [] and tr.created == [] and tr.titles_read == ["W-7"]
+    assert {i["status"] for i in s.items.values()} == {"approved"}
+    tr.full_titles["W-7"] = _LINUX  # znote answers the next night
+    assert mt.file_approved(s, tr, 5, run_id="r2", now=NOW).filed == ["W-7", "W-900"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "error": {"code": "not_found", "message": "no item"}},
+    {"ok": True},
+    {"ok": True, "item": {"id": "W-7", "title": " "}},
+    {"ok": True, "item": {"id": "W-8", "title": "Another item"}},
+])
+def test_a_full_title_reply_that_does_not_give_it_is_no_refusal_of_the_idea(reply):
+    class Odd(Tracker):
+        def call(self, tool, arguments):
+            assert (tool, arguments) == ("zk_work", {"action": "get", "id": "W-7"})
+            return {"structuredContent": reply}
+
+    with pytest.raises(TrackerError) as err:
+        Odd("http://127.0.0.1:9/mcp").full_title("W-7")
+    assert not isinstance(err.value, TrackerRefused)
+    reply = {"ok": True, "item": {"id": "W-7", "title": _LINUX}}  # control
+    assert Odd("http://127.0.0.1:9/mcp").full_title("W-7") == _LINUX
