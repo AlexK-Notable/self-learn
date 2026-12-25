@@ -91,7 +91,7 @@ def _keep(chunk: list[words.Turn], item: Any) -> dict | None:
     situation, shows = (str(item.get(k) or "").strip() for k in ("situation", "shows"))
     if not situation or not shows:
         return None
-    told, wrong = voice.told(item, situation)
+    told, wrong = voice.told(item, situation, f"{quote or ''} {turn.picked or ''}")
     call = item.get("call")
     if not (isinstance(call, dict) and all(isinstance(call.get(k), str) and call[k].strip()
                                            for k in ("before", "did"))):

@@ -171,11 +171,12 @@ def data(home: Path | str) -> dict[str, Any]:
     def guess(r: dict) -> dict:
         m = known.get(str(r.get("moment")))
         said = _moment(m) if m else {}
-        return {**{k: r.get(k) for k in ("moment", "at", "situation", "guessed", "did", "verdict", "why", "because",
-                                         "guessed_at", "topic", "missed")},
+        went_by = r.get("from")
+        return {**{k: r.get(k) for k in ("moment", "at", "verdict", "why", "guessed_at", "topic", "missed")},
+                **{k: voice.guess_part(r, k) for k in voice.PARTS},
                 "quote": said.get("quote"), "picked": said.get("picked"),
-                "from": [{"id": i, "title": entries[i]["title"]} for i in r["from"] if i in entries]
-                if isinstance(r.get("from"), list) else None}
+                "from": [{"id": i, "title": entries[i]["title"]} for i in went_by or [] if i in entries],
+                "from_known": isinstance(went_by, list)}  # older rows do not say
 
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",

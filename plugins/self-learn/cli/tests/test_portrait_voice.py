@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 
 import pytest
 
-from self_learn import statements, user_model
-from self_learn.portrait import discuss, fit, foresight, job, moments, page, reader, view, voice
+from self_learn import gitops, scan, statements, user_model
+from self_learn.portrait import call, discuss, distil, fit, foresight, job, moments, page, reader, view, voice
 from test_portrait import ACTS, S1, home, model, seed, typed, write  # noqa: F401  (home is a fixture)
 from test_portrait_fit import add, answers, held, todo
 
@@ -31,7 +32,7 @@ def situations(home):  # noqa: F811
 # ------------------------------------------------------------ what was going on
 
 
-@pytest.mark.parametrize("said, kept", [(YOURS, YOURS), ("They shut it down.", None), (None, None), ("sent ghp_" + "a1B2" * 9, None)])
+@pytest.mark.parametrize("said, kept", [(YOURS, YOURS), ("They shut it down.", None), (None, None)])
 def test_a_new_moment_is_told_both_ways_or_kept_without(home, monkeypatch, said, kept):  # noqa: F811
     write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
     model(monkeypatch, {"moments": [{"turn": "T1", "quote": "no, rebind it", "situation": THEIRS, "told": said,
@@ -41,20 +42,35 @@ def test_a_new_moment_is_told_both_ways_or_kept_without(home, monkeypatch, said,
     assert m["situation"] == THEIRS and m["told"] == kept
 
 
+TOKEN = "ghp_" + "a1B2" * 9
+
+
+def test_a_telling_that_leaks_is_dropped_and_its_moment_is_not(home, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(voice, "drift", lambda *_a: None)  # nothing else is wrong with it
+    write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
+    model(monkeypatch, {"moments": [{"turn": "T1", "quote": "no, rebind it", "situation": THEIRS, "told": f"{YOURS} {TOKEN}",
+                                     "shows": "Would rather rebind.", "mood": "plain", "call": None}]})
+    assert reader.read(home)["moments"] == 1
+    (m,) = moments.load(home).moments.values()
+    assert m["told"] is None and m["situation"] == THEIRS
+
+
 def test_stored_moments_are_told_to_them_and_the_agents_read_what_they_did(home, monkeypatch):  # noqa: F811
-    ids = seed(home, 2, situation=THEIRS)
+    ids = seed(home, 2, situation=THEIRS, mood="tired", picked="Sew (asked: how?)", call={"before": "Glue or sew?", "did": "Sewed."})
     plain = seed(home, 1, start=5)
     add(home, *ids, *plain, judged=[*ids, *plain], **ACTS)
-    before, agents = moments.path(home).read_text(), view.for_agents(home)
+    before, agents, was = moments.path(home).read_text(), view.for_agents(home), moments.load(home)
     assert situations(home)[ids[0]] == THEIRS  # until it is told, what there is
     prompts = model(monkeypatch, told((ids[0], YOURS), (ids[1], "They did it.")), told((ids[1], YOURS)))
     done = job.refresh_words(home)
     assert (done["told"], done["calls"], todo(done)) == (2, 2, {})
-    assert ids[0] not in prompts[1] and 'says "they"' in prompts[1] and plain[0] not in prompts[0]
+    assert ids[0] not in prompts[1] and 'says "they"' in prompts[1]
+    assert plain[0] not in prompts[0]
     assert situations(home) == {**dict.fromkeys(ids, YOURS), plain[0]: "A spine had cracked."}
     assert moments.path(home).read_text().startswith(before)  # added to, never rewritten
-    known = moments.load(home).moments
-    assert len(known) == 3 and known[ids[0]]["situation"] == THEIRS and known[ids[0]]["quote"] == "bind it properly 1"
+    now = moments.load(home)
+    assert now._replace(moments={}) == was._replace(moments={})  # how far the reading got, and all it counts
+    assert now.moments == {i: {**m, **({"told": YOURS} if i in ids else {})} for i, m in was.moments.items()}
     assert view.for_agents(home) == agents
     assert "Told what was going on in 2 moments to you" in done["message"]
 
@@ -81,19 +97,104 @@ def test_a_faithful_rewrite_is_accepted(old, new):
 
 
 @pytest.mark.parametrize("new, fault", [
-    (YOURS.replace("yourself", "themselves"), 'says "they"'), (YOURS.replace("9", "10"), "changes the numbers"),
+    (YOURS.replace("yourself", "themselves"), 'says "they"'), (YOURS.replace("9", "10"), "changes the words"),
     (YOURS.replace("the agent", "the user"), 'says "they"'),
-    ("You shut at 9 with 2.", "says more, or less"), (YOURS + " Later you regretted losing several hours of careful printing work.", "says more, or less"),
-    (YOURS + " And so on." * 12, "longer or shorter"), (YOURS + " mo-00000001", "names an id"),
+    ("You shut down the machine at 9 and asked the agent for 2 tests.", "changes the words"),
+    ("You shut at 9 with 2.", "changes the words"), (YOURS + " Later you regretted losing several hours of careful printing work.", "changes the words"),
+    (YOURS + " And so on.", "adding to the end"), (YOURS + " mo-00000001", "names an id"),
     (YOURS + " ghp_" + "a1B2" * 9, "looks like a secret"), ("", "is needed")])
 def test_a_rewrite_that_changes_more_goes_back(new, fault):
     assert any(fault in w for w in voice.told({"told": new}, THEIRS)[1])
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They asked the agent not to deploy.", "You asked it to deploy."),
+    ("They asked the agent not to deploy.", "You asked the agent to deploy."),
+    ("They asked the agent not to deploy.", "You asked it not to deploy."),
+    ("They asked the agent to deploy.", "You asked the agent not to deploy."),
+    ("They didn't want it.", "You did want it."), ("Does not want automatic updates", "You want automatic updates"),
+    ("They only merge after the tests.", "You merge after the tests."), ("They left.", "."), ("They left.", "You."),
+    ("They merged before the tests ran.", "You merged after the tests ran."),
+    ("They cut 10 to 2.", "You cut 2 to 10."), ("They kept two of the files.", "You kept three of the files."),
+    ("They asked the agent to wait.", "The agent asked you to wait."), ("They stopped it.", "It stopped you."),
+    ("They refused the merge that the agent had asked for after the tests.", "You approved the merge that the agent had asked for after the tests."),
+    ("They told self-learn to wait.", "You told the agent to wait."), ("They stopped at 9.", "You were stopped at 9."),
+    ("They tried and stopped.", "You tried and you were stopped."),
+    ("They cut the books.", "You cut the book."), ("They asked them for it.", "You asked the plumber for it.")])
+def test_a_rewrite_never_says_the_opposite_or_something_else(old, new):
+    assert voice.told({"told": new}, old)[1]
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They don't want it, and doesn't matter why.", "You do not want it, and don't matter why."),
+    ("Does not want automatic updates", "You do not want automatic updates"),
+    ("Careful with glue, hates waiting", "You are careful with glue, hate waiting"),
+    ("They've asked the agents, but they hadn't finished.", "You have asked the agents, but the agents had not finished."),
+    ("Asked how it went, they said the owner's printer was idle.", "Asked how it went, you said your printer was idle."),
+    ("Minds the phrasing: wants what is at stake, never the user's fault", "You mind the phrasing: you want what is at stake, never your fault")])
+def test_a_rewrite_may_change_who_it_speaks_to_and_the_verb_with_it(old, new):
+    assert voice.told({"told": new}, old) == (new, [])
 
 
 def test_quoted_words_stay_as_they_were():
     old = 'They read "ask them first" on the page.'
     assert voice.told({"told": 'You read "ask them first" on the page.'}, old)[1] == []
     assert "quoted words" in voice.told({"told": 'You read "ask you first" on the page.'}, old)[1][0]
+
+
+def test_nothing_is_written_until_the_batch_is_right(home, monkeypatch):  # noqa: F811
+    ids = seed(home, 2, situation=THEIRS)
+    before = moments.path(home).read_text()
+    twice = told((ids[0], YOURS), (ids[1], YOURS), (ids[1], "You did not."))
+    seen = []
+
+    def lost(_home, **kw):
+        seen.append(moments.path(home).read_text() == before)
+        if len(seen) == 1:
+            return json.dumps(twice)
+        raise call.CallFailed("no answer")
+
+    with monkeypatch.context() as out:
+        out.setattr(fit, "answer", lost)
+        assert job.refresh_words(home)["told"] == 1  # the one that was right, once the other was set aside
+    assert seen == [True, True]
+    prompts = model(monkeypatch, told((ids[1], YOURS)))
+    assert job.refresh_words(home)["told"] == 1 and ids[0] not in prompts[0]
+
+
+def test_a_retry_that_cannot_be_asked_leaves_the_file_alone(home, monkeypatch):  # noqa: F811
+    ids = seed(home, 2, situation=THEIRS)
+    before = moments.path(home).read_text()
+    model(monkeypatch, told((ids[0], YOURS)))
+    assert fit.refresh(home, calls=1)["told"] == 0 and moments.path(home).read_text() == before
+    prompts = model(monkeypatch, told((ids[1], YOURS)))
+    assert job.refresh_words(home)["told"] == 2 and ids[0] not in prompts[0]  # the first was paid for
+
+
+def test_a_corrected_answer_survives_an_interruption_too(home, monkeypatch):  # noqa: F811
+    ids = seed(home, 2, situation=THEIRS)
+    prompts = model(monkeypatch, told((ids[0], YOURS), (ids[1], "They did.")), told((ids[1], YOURS)))
+    with monkeypatch.context() as out:
+        def refuse(*_a, **_k):
+            raise gitops.GitOpsError("the ledger is locked")
+
+        out.setattr(moments, "append", refuse)
+        with pytest.raises(gitops.GitOpsError):
+            job.refresh_words(home)
+    done = job.refresh_words(home)
+    assert (done["told"], done["calls"], len(prompts)) == (2, 0, 2) and todo(done) == {}
+
+
+def test_a_row_that_would_trip_the_scan_is_not_written(home, monkeypatch):  # noqa: F811
+    old, new = "They checked the token.", "You checked the token=sample"
+    monkeypatch.setattr(voice, "drift", lambda *_a: None)
+    ids = [*seed(home, 1, situation=old), *seed(home, 1, start=5, situation=THEIRS)]
+    before = moments.path(home).read_text()
+    assert not scan.scan(new) and scan.scan(json.dumps({"told": new, "z": 1}))  # only the row gives it away
+    prompts = model(monkeypatch, told((ids[0], new), (ids[1], YOURS)), told((ids[0], new)))
+    done = job.refresh_words(home)
+    assert done["told"] == 1 and "secret" in prompts[1].partition("COULD NOT")[2]
+    assert "sample" not in moments.path(home).read_text().removeprefix(before)
 
 
 # --------------------------------------------------------------- an older line
@@ -128,7 +229,7 @@ def test_an_older_line_is_reworded_in_place(home, monkeypatch):  # noqa: F811
 
 @pytest.mark.parametrize("reply, fault", [
     ({**NEW, "title": "Rebinds books, never glues"}, 'title must say "you"'), ({**NEW, "title": NEW["title"] + "," * 140}, "160"),
-    ({**NEW, "because": OLD["because"]}, 'because says "they"'), ({**NEW, "because": "You lost 3 books to glue."}, "changes the numbers"),
+    ({**NEW, "because": OLD["because"]}, 'because says "they"'), ({**NEW, "because": "You lost 3 books to glue."}, "changes the words"),
     ({**NEW, "limits": None}, "limits is needed"), ({**NEW, "because": "You ruled 2 books lost to glue."}, "never used")])
 def test_a_rewording_that_will_not_do_goes_back_and_leaves_the_line(home, monkeypatch, reply, fault):  # noqa: F811
     entry = old_line(home, seed(home))
@@ -137,6 +238,33 @@ def test_a_rewording_that_will_not_do_goes_back_and_leaves_the_line(home, monkey
     assert fault in prompts[1].partition("COULD NOT ALL BE USED")[2].partition("self-learn keeps a model")[0]
     assert {k: held(home, entry)[k] for k in OLD} == OLD
     assert todo(done) == {"lines": 1} and "could not be used for 1 conclusion" in done["problem"]
+
+
+@pytest.mark.parametrize("settled", ["not-me", "words", "taken off"])
+def test_a_rewording_never_brings_back_what_they_turned_down(home, monkeypatch, settled):  # noqa: F811
+    ids = seed(home)
+    if settled == "taken off":
+        add(home, *ids[1:], judged=ids, title="you want a book rebound, not glued.", **ACTS)
+    else:
+        refused = add(home, *ids, title="you want a book rebound, not glued.", **ACTS)
+        page.answer(home, refused, **({"verdict": "not-me"} if settled == "not-me" else {"words": "I glue books"}))
+    entry = old_line(home, ids)
+    before = held(home, entry)
+    phrases = [{"id": i, **ACTS} for i, e in held(home).items() if e["status"] == "CURRENT" and not e.get("acted_on")]
+    reply = answers({"id": entry, **NEW})
+    prompts = model(monkeypatch, *([answers(*phrases)] if phrases else []), reply, reply)
+    if phrases:  # their own line is newer than the old one
+        user_model.revise(home, lambda c: c["A"][0].update(held_since="2020-01-01"), by="distiller", message="seed")
+    job.refresh_words(home)
+    assert held(home, entry) == before and len(prompts) == 2 + bool(phrases)
+    assert "title reads like" in prompts[-1] or "taken off" in prompts[-1]
+
+
+def test_an_answer_is_one_thing_or_the_other(home, monkeypatch):  # noqa: F811
+    entry = old_line(home, seed(home))
+    prompts = model(monkeypatch, answers({"id": entry, "as_is": True, **NEW}), answers({"id": entry, "as_is": "yes", **NEW}))
+    job.refresh_words(home)
+    assert not held(home, entry).get("addressed") and held(home, entry)["title"] == OLD["title"] and len(prompts) == 2
 
 
 def test_a_line_of_their_own_is_never_reworded(home, monkeypatch):  # noqa: F811
@@ -170,31 +298,90 @@ def test_a_line_in_their_open_draft_waits(home, monkeypatch):  # noqa: F811
     disc = discuss.start(home, "entry", entry)["discussion"]
     model(monkeypatch, f"Yes.\n{discuss.MARK}\n" + json.dumps({"summary": "s", "drop": [{"id": entry, "why": "no"}]}))
     discuss.say(home, disc, "not me")
+    (path,) = discuss.folder(home).glob("disc-*.jsonl")
+    long_ago = (datetime.now().astimezone() - timedelta(days=20)).isoformat()
+    path.write_text("".join(json.dumps({**json.loads(x), "at": long_ago}) + "\n" for x in path.read_text().splitlines()))
+    assert discuss.in_hand(home)[0] == set()  # the nightly rethinking no longer waits, but the draft can still be applied
     assert job.refresh_words(home)["calls"] == 0 and held(home, entry)["title"] == OLD["title"]
 
 
 # --------------------------------------------------------------- a prediction
 
 
-def test_older_predictions_are_sorted_from_what_they_hold(home, monkeypatch):  # noqa: F811
-    ids = seed(home, 3)
-    base = {"situation": "Glue or sew?", "guessed": "Glue", "did": "Sewed.", "why": "You wanted more.", "because": "b"}
+BASE = {"situation": "Glue or sew?", "guessed": "Glue", "did": "Sewed.", "why": "You wanted more.", "because": "b", "guessed_at": "g"}
+
+
+def predictions(home, *rows):  # noqa: F811
+    """Stored predictions, one for each of *rows*, on days of their own."""
+    ids = seed(home, len(rows))
     moments.append(home, foresight.path(home), [
-        {"at": f"2026-01-0{n}T10:00:00Z", "moment": i, "verdict": v, **base}
-        for n, (i, v) in enumerate(zip(ids, ("different", "same", "partly")), 1)], subject="seed")
-    before = foresight.path(home).read_text()
+        {"at": f"2026-01-0{n}T10:00:00Z", "moment": i, **BASE, **row} for n, (i, row) in enumerate(zip(ids, rows), 1)], subject="seed")
+    return ids
+
+
+def by_moment(home):  # noqa: F811
+    return {r["moment"]: r for r in foresight.rows(home)}
+
+
+def test_older_predictions_are_sorted_from_what_they_hold(home, monkeypatch):  # noqa: F811
+    ids = predictions(home, {"verdict": "different"}, {"verdict": "same"}, {"verdict": "partly"})
+    before, was = foresight.path(home).read_text(), by_moment(home)
     assert page.data(home)["foresight"]["missed"] == {"more": 0, "less": 0, "other": 0, "unsorted": 2}
     prompts = model(monkeypatch, {"predictions": [
-        {"id": ids[0], "missed": "more", "topic": "a cracked spine"}, {"id": ids[1], "missed": "less", "topic": "a loose page."},
+        {"id": ids[0], "missed": "more", "topic": "a cracked spine"}, {"id": ids[1], "topic": "a loose page."},
         {"id": ids[2], "missed": "a lot", "topic": "glue"}]}, {"predictions": [{"id": ids[2], "missed": "other", "topic": "glue"}]})
     done = job.refresh_words(home)
     assert (done["sorted"], done["calls"], todo(done)) == (3, 2, {}) and "Glue or sew?" in prompts[0]
     found = page.data(home)["foresight"]
     assert found["total"] == 3 and found["missed"] == {"more": 1, "less": 0, "other": 1, "unsorted": 0}
-    assert [(g["topic"], g["missed"], g["from"]) for g in found["all"]] == [
-        ("glue", "other", None), ("a loose page", None, None), ("a cracked spine", "more", None)]
-    assert foresight.path(home).read_text().startswith(before) and len(foresight.rows(home)) == 3
-    assert all(r["why"] == "You wanted more." for r in foresight.rows(home))
+    assert [(g["topic"], g["missed"], g["from"], g["from_known"]) for g in found["all"]] == [
+        ("glue", "other", [], False), ("a loose page", None, [], False), ("a cracked spine", "more", [], False)]
+    assert foresight.path(home).read_text().startswith(before)
+    new = {ids[0]: ("a cracked spine", "more"), ids[1]: ("a loose page", None), ids[2]: ("glue", "other")}
+    assert by_moment(home) == {i: {**r, "sorted": True, "topic": new[i][0], **({"missed": new[i][1]} if new[i][1] else {})}
+                               for i, r in was.items()}
+
+
+def test_sorting_fills_only_what_is_missing(home, monkeypatch):  # noqa: F811
+    ids = predictions(home, {"verdict": "different", "missed": "more"}, {"verdict": "partly", "topic": "a loose page"})
+    prompts = model(monkeypatch, {"predictions": [{"id": ids[0], "missed": "less", "topic": "glue"},
+                                                  {"id": ids[1], "missed": "other", "topic": "something else"}]})
+    assert job.refresh_words(home)["sorted"] == 2 and len(prompts) == 1
+    assert [(r["topic"], r["missed"]) for r in by_moment(home).values()] == [("glue", "more"), ("a loose page", "other")]
+
+
+def test_what_a_row_does_not_say_is_left_open_and_not_asked_twice(home, monkeypatch):  # noqa: F811
+    nothing = dict.fromkeys(("situation", "guessed", "did", "why", "because"))
+    ids = predictions(home, {"verdict": "same", **nothing}, {"verdict": "different", **nothing}, {"verdict": "different"})
+    prompts = model(monkeypatch, {"predictions": [{"id": ids[2], "missed": None, "topic": None}]})
+    done = job.refresh_words(home)
+    assert ids[0] not in prompts[0] and ids[1] not in prompts[0] and todo(done) == {} and done["problem"] is None
+    assert all(not r.get("topic") and not r.get("missed") for r in by_moment(home).values())
+    assert page.data(home)["foresight"]["missed"]["unsorted"] == 2 and job.refresh_words(home)["calls"] == 0
+
+
+def test_a_prediction_is_told_to_them_and_the_agents_read_the_old_words(home, monkeypatch):  # noqa: F811
+    theirs = {"situation": "They had a cracked spine and could glue or sew it.", "guessed": "They would glue it.",
+              "did": "They sewed it themselves.", "because": "They like it quick."}
+    yours = {"situation": "You had a cracked spine and could glue or sew it.", "guessed": "You would glue it.",
+             "did": "You sewed it yourself.", "because": "You like it quick."}
+    ids = predictions(home, {"verdict": "different", "topic": "a", "missed": "more", **theirs}, {"verdict": "same", "topic": "b"})
+    was = by_moment(home)
+    assert {k: page.data(home)["foresight"]["all"][1][k] for k in theirs} == theirs
+    prompts = model(monkeypatch, {"predictions": [{"id": ids[0], **yours, "did": "You glued it yourself."}]},
+                    {"predictions": [{"id": ids[0], **yours}]})
+    done = job.refresh_words(home)
+    assert (done["retold"], done["calls"], todo(done)) == (1, 2, {}) and ids[1] not in prompts[0]
+    assert "did changes the words" in prompts[1]
+    shown = page.data(home)["foresight"]["all"][1]
+    assert {k: shown[k] for k in yours} == yours and shown["why"] == "You wanted more."
+    assert by_moment(home) == {ids[0]: {**was[ids[0]], "told": yours}, ids[1]: was[ids[1]]}
+    disc = discuss.start(home, "guess", ids[0])["discussion"]
+    discuss._append(home, disc, {"op": "said", "who": "you", "text": "why?"}, subject="said")
+    assert discuss.data(home, disc)["about"]["text"] == discuss.recent(home)[0]["about"]["text"] == yours["situation"]
+    assert "They sewed it themselves." in discuss._behind(home, {"kind": "guess", "ref": ids[0]}, {})[0]
+    text = distil._prompt(home, user_model.show(home)["containers"], moments.load(home).moments, None)
+    assert "They sewed it themselves." in text and "You sewed it yourself." not in text
 
 
 # --------------------------------------------------------------------- the run
@@ -208,7 +395,7 @@ def test_a_night_does_the_oldest_first_in_four_calls_of_any_kind(home, monkeypat
     old, new = seed(home, 1, start=1, situation=THEIRS), seed(home, 1, start=20, situation=THEIRS)
     entry = old_line(home, seed(home, 1, start=9), held_since="2026-01-09")
     guess = seed(home, 1, start=12)
-    moments.append(home, foresight.path(home), [{"at": "2026-01-12T10:00:00Z", "moment": guess[0], "verdict": "same"}], subject="seed")
+    moments.append(home, foresight.path(home), [{"at": "2026-01-12T10:00:00Z", "moment": guess[0], "verdict": "same", **BASE}], subject="seed")
     unphrased = add(home, *seed(home, 1, start=15), title="You sew", held_since="2026-01-15")
     monkeypatch.setattr(fit, "REWRITE_CHARS", 1)
     monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
@@ -241,6 +428,33 @@ def test_a_stubborn_text_is_given_up_on_after_three_nights_but_not_by_hand(home,
     model(monkeypatch, told((bad, YOURS)))
     assert job.refresh_words(home)["told"] == 1 and moments.load(home).moments[bad]["told"] == YOURS
     assert json.loads((page.cache_dir(home) / "word-tries.json").read_text()) == {}
+
+
+def test_the_third_failure_of_a_night_is_still_said(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    (new,) = seed(home, 1, start=9)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: n == 3)
+    entry = add(home, *ids, new, judged=ids, **ACTS)
+    bad = answers({"id": entry, "acting": "?"})
+    for n in (1, 2):
+        model(monkeypatch, bad, bad, fits=False)
+        assert job.run(home, now=n * 1e9)["status"] == "failed"
+    again = {"changes": [{"do": "evidence", "id": entry, "moments": [new]}], "order": [], "portrait": ["You."]}
+    model(monkeypatch, again, bad, bad, fits=False)
+    n = 3
+    third = job.run(home, now=3e9)
+    assert third["status"] == "failed" and third["reason"] == page.data(home)["reading"]["problem"]
+    n = 4
+    assert job.run(home, now=4e9)["status"] == "ok"  # a night that only leaves it alone
+
+
+def test_evidence_that_waits_for_phrases_given_up_on_is_not_still_to_do(home, monkeypatch):  # noqa: F811
+    entry = add(home, *seed(home, 2))
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    model(monkeypatch, *[answers({"id": entry})] * 6)
+    nights = [job.run(home, now=n * 1e9)["words"] for n in range(1, 5)]
+    assert todo(nights[0]) == {"conclusions": 1, "moments": 2} and nights[3]["calls"] == 0
+    assert todo(nights[3]) == {} and nights[3]["given_up"] == 1 and "next run" not in fit.describe(nights[3])
 
 
 def test_a_distil_leaves_the_rewrites_to_the_night(home, monkeypatch):  # noqa: F811

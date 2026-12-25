@@ -28,7 +28,7 @@ from .. import ask as ask_mod
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import fit, foresight, moments, page, view
+from . import fit, foresight, moments, page, view, voice
 from .call import CallFailed, answer, as_json
 from .distil import NOT_THEM, TITLE_MAX, _ids, _text
 
@@ -736,6 +736,16 @@ def undo(home: Path, disc: str) -> dict:
 # -------------------------------------------------------------------- reading
 
 
+def _about(home: Path, rows: list[dict]) -> dict:
+    """What a conversation is about, for the page: a prediction is told to
+    them there."""
+    about = rows[0]["about"]
+    if about["kind"] != "guess":
+        return about
+    guess = next((r for r in foresight.rows(home) if r.get("moment") == about["ref"]), None)
+    return {**about, "text": voice.guess_part(guess, "situation")} if guess else about
+
+
 def data(home: Path, disc: str) -> dict[str, Any]:
     """One conversation as the page shows it."""
     rows = moments.jsonl(_path(home, disc))
@@ -744,7 +754,7 @@ def data(home: Path, disc: str) -> dict[str, Any]:
     undoable = _undoable(rows, user_model.show(home)["containers"])
     applied = _in_force(rows) if undoable else None
     return {
-        "id": disc, "about": rows[0]["about"], "started": rows[0]["at"],
+        "id": disc, "about": _about(home, rows), "started": rows[0]["at"],
         "said": [{"at": r["at"], "who": r["who"], "text": r["text"], "problem": r.get("problem")} if r["op"] == "said"
                  else {"at": r["at"], "who": r["op"], "text": "Applied" if r["op"] == "applied" else "Undone"}
                  for r in rows if r["op"] in ("said", "applied", "undone")],
@@ -763,7 +773,7 @@ def recent(home: Path, n: int = 12) -> list[dict]:
         rows = moments.jsonl(path)
         if len(rows) < 2 or rows[0].get("op") != "start":
             continue
-        out.append({"id": path.stem, "about": rows[0]["about"], "at": rows[-1]["at"],
+        out.append({"id": path.stem, "about": _about(home, rows), "at": rows[-1]["at"],
                     "state": "draft" if _live(rows) else "applied" if _in_force(rows) else "talk"})
     ordered = sorted(out, key=lambda r: r["at"], reverse=True)
     other = [r["id"] for r in ordered if r["state"] != "draft"]
@@ -803,6 +813,12 @@ def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
     return ({i for d in drafts for i in _replaced(d)},
             [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
             {s["text"] for d in drafts for s in d.get("settled") or []})
+
+
+def on_the_table(home: Path) -> set[str]:
+    """The entries any open draft would change, however old it is: they can
+    still apply it."""
+    return {i for rows in _files(home) if (live := _live(rows)) for i in _replaced(live["draft"])}
 
 
 def _talks(home: Path) -> list[tuple[list[dict], datetime | None]]:

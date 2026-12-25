@@ -66,8 +66,7 @@ def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> No
     """Whatever still lacks its words or its check (S-264), oldest first, with the
     calls the distil left of the night's share."""
     words = done["words"] = fit.refresh(home, calls=fit.A_NIGHT, after=(done["distilled"] or {}).get("fit"), say=say)
-    if any(words["left"].values()):
-        done["problem"] = words["problem"]
+    done["problem"] = words["problem"]
 
 
 @attribution.as_job("distiller")
