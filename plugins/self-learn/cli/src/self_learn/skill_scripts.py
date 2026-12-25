@@ -545,7 +545,7 @@ def _integrity(home: Path) -> list[str]:
                 elif row["state"] == "approved" and row is [r for r in group if r["name"] == row["name"]][-1]:
                     from . import script_proof
                     error = script_proof.verify(home, row, notices=evidence_notices)
-                    if error and enforce and "screen refused: " in error:
+                    if error and "screen refused: " in error:
                         # Approved under older rules, never installed: withdraw the approval.
                         notices.append(_deactivate_locked(home, records, row, error))
                     elif error:
