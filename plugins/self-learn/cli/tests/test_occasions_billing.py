@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from _test_script_programs import register
 from claude_agent_sdk import ResultMessage
 
 from self_learn import ask, cli, hook_entry, provider, serve, settings
@@ -131,6 +132,7 @@ def launches(home, tmp_path, monkeypatch):
     shim.write_text(f"#!{sys.executable}\n" + SHIM.format(
         ours={OURS: "ours", THEIRS: "theirs"}, keys=KEYS, switches=SWITCHES, fixtures=str(FAKE_CLI.parent)))
     shim.chmod(0o755)
+    register(shim)
     monkeypatch.setenv("SELF_LEARN_SDK_CLI_PATH", str(shim))
     monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(tmp_path / "claude"))
     monkeypatch.delenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", raising=False)
