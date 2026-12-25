@@ -251,6 +251,8 @@ def write_heartbeat(
     body: dict[str, Any] = {
         "ts": time.time(),
         "pid": pid,
+        # Which process had that id: `host_is_alive` compares it.
+        "pid_started": procs.process_started(pid),
         "next_job": next_job,
         "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
@@ -388,12 +390,18 @@ def host_is_alive(cache_dir: Path, *, now: float | None = None) -> bool:
     come first), so a beat older than one tick is not a missed one. The
     process check is what makes the second tick safe, and it also tells a
     host stopped a few seconds ago from a live one, which
-    :func:`heartbeat_is_fresh` does not: it takes any beat within one tick."""
+    :func:`heartbeat_is_fresh` does not: it takes any beat within one tick.
+    It is the process that wrote the beat, not another that got its id since:
+    its start time must match. Where that cannot be told (an older heartbeat,
+    a system that gives no start time) one tick is the limit."""
     record = read_heartbeat(cache_dir) or {}
     age, pid = heartbeat_age_secs(cache_dir, now=now), record.get("pid")
-    if age is None or not isinstance(pid, int) or pid <= 0:
+    if age is None or not isinstance(pid, int) or pid <= 0 or not procs.pid_alive(pid):
         return False
-    return age <= 2 * _recorded_tick(record) and procs.pid_alive(pid)
+    started = record.get("pid_started")
+    if started is None:
+        return age <= _recorded_tick(record)
+    return age <= 2 * _recorded_tick(record) and procs.process_started(pid) == started
 
 
 def _mine_request_path(cache_dir: Path) -> Path:

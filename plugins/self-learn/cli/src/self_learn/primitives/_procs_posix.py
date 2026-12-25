@@ -175,6 +175,16 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def process_started(pid: int) -> int | None:
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        # The name in parentheses may hold spaces and parentheses of its own;
+        # starttime is field 22, the twentieth after it (proc_pid_stat(5)).
+        return int(raw.rpartition(")")[2].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 # S-174: the calls below are copies of what sdksession/children.py
 # and sdksession/teardown.py do today, so a later lane can switch to them with
 # no behaviour change. Each original statement is quoted beside its copy.

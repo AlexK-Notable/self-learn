@@ -154,6 +154,14 @@ def pid_alive(pid: int) -> bool:
     return _backend().pid_alive(pid)
 
 
+def process_started(pid: int) -> int | None:
+    """When *pid* started, in the system's own units: with the PID, it tells a
+    process from a later one given the same number. ``None`` when it cannot
+    be read. Linux: the start time in ``/proc/<pid>/stat`` (clock ticks since
+    boot; it survives an ``exec``). Windows: ``ProcessIdentity.created``."""
+    return _backend().process_started(pid)
+
+
 @dataclass(frozen=True)
 class ProcessIdentity:
     """Enough to tell, later, whether a PID still names the same process.

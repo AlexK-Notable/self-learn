@@ -622,6 +622,36 @@ def test_hp6_fresh_heartbeat_pokes_and_spawns_nothing(monkeypatch, tmp_path):
     assert (cache_dir / "serve.poke").is_file()
 
 
+def _age_the_beat(cache_dir, secs, **changes):
+    path = serve.heartbeat_path(cache_dir)
+    data = {**json.loads(path.read_text()), "ts": time.time() - secs}
+    data = {k: v for k, v in {**data, **changes}.items() if v is not None}
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "started, result",
+    [("same", "poked"), ("other", "spawned"), ("unrecorded", "spawned")],
+)
+def test_a_reused_process_id_does_not_stand_in_for_a_dead_host(monkeypatch, tmp_path, started, result):
+    """W-454, review finding 6: past one tick a heartbeat counts only while
+    its own process lives. The host died and an unrelated process got its id:
+    poking it would leave an overdue ledger unmined. A heartbeat from before
+    the start time was recorded cannot be checked, so one tick is its limit."""
+    monkeypatch.delenv("SELF_LEARN_MINER_AUTOKICK", raising=False)
+    monkeypatch.delenv("SELF_LEARN_MINER", raising=False)
+    monkeypatch.setattr(miner, "_spawn_run", lambda *a, **k: 4242)
+    home = tmp_path / "home"
+    cache_dir = worker.cache_dir(home)
+    serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+    changes = {"same": {}, "other": {"pid_started": 1}, "unrecorded": {"pid_started": None}}[started]
+    _age_the_beat(cache_dir, 90, **changes)
+
+    assert miner.maybe_kick(home) == result
+    assert (cache_dir / "serve.poke").is_file() == (result == "poked")
+    assert serve.host_is_alive(cache_dir) == (result == "poked")
+
+
 def _noon_today_epoch() -> float:
     """A `now` baseline guaranteed past today's mine target (03:30 local
     +/- 15m jitter, `MINE_HOUR`/`MINE_MINUTE`/`MINE_JITTER_SECS`) and
